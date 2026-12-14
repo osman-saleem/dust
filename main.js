@@ -2470,6 +2470,10 @@ function screenToGround(clientX, clientY) {
     -(clientY / window.innerHeight) * 2 + 1
   );
   const raycaster = new THREE.Raycaster();
+  // setFromCamera reads camera.matrixWorld as-is, but the renderer only
+  // refreshes it at the end of the frame — without this, a camera moved
+  // earlier in the same tick would cast against the previous frame's matrix.
+  camera.updateMatrixWorld();
   raycaster.setFromCamera(ndc, camera);
   const o = raycaster.ray.origin, d = raycaster.ray.direction;
   const lim = WORLD_SIZE / 2 - 2;
