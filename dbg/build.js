@@ -898,6 +898,47 @@ function angDiff(a, b) {
   check('build level survives because other foundations remain',
     cascade.level !== null && Math.abs(cascade.level - built2.level) < 1e-6);
 
+  // ---- K2. build reach clamp ------------------------------------------------------
+  // A free spot is only placeable when it is within BUILD_REACH (8 m) of the
+  // player. Beyond that the ground under it may be perfectly valid, but the
+  // candidate is refused with the 'too far' reason instead of being placed.
+  // Runs on the cleared site (the house photos and cascade are already done),
+  // standing in the flat middle of the scanned site.
+  const reach = await page.evaluate(async (X, Z) => {
+    const isl = window.__island;
+    isl.build.clearAll();
+    isl.build.setPiece('foundation_sq');
+    isl.warp(X, Z); // flat, open middle of the site
+    const read = async (yaw, pitch) => {
+      isl.setYaw(yaw);
+      isl.setPitch(pitch);
+      await new Promise((r) => requestAnimationFrame(r)); // updateGhost runs in the loop
+      const c = isl.build.candidates[0]; // nearest to the aim = the free candidate
+      if (!c || !c.d) return null;
+      const px = isl.player.pos.x, pz = isl.player.pos.z;
+      return { ok: c.ok, reason: c.reason, dist: Math.hypot(c.d.cx - px, c.d.cz - pz) };
+    };
+    // A shallow pitch marches the centre ray far across the ground; a steep one
+    // aims close enough to place. Sweep directions and pitches until one lands
+    // past the reach and one lands inside it.
+    let far = null, near = null;
+    for (const yaw of [0, Math.PI / 2, Math.PI, -Math.PI / 2]) {
+      for (const pitch of [-0.06, -0.12, -0.3, -0.6]) {
+        const r = await read(yaw, pitch);
+        if (!r) continue;
+        if (!far && r.dist > 8.2) far = r;
+        if (!near && r.dist <= 7.8 && r.ok) near = r;
+        if (far && near) break;
+      }
+      if (far && near) break;
+    }
+    return { far, near };
+  }, X, Z);
+  check('beyond the build reach a valid spot is refused as too far',
+    reach.far && !reach.far.ok && reach.far.reason === 'too far' && reach.far.dist > 8);
+  check('within the build reach a valid spot stays placeable',
+    reach.near && reach.near.ok && reach.near.dist <= 8);
+
   // ---- L. Escape exits build mode ------------------------------------------------
   s = await page.evaluate(() => ({ mode: window.__island.build.mode }));
   check('still in build mode before Esc', s.mode === 'build');
