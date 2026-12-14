@@ -1874,11 +1874,13 @@ const keys = Object.create(null);
 const BUILD = {
   mode: null,            // null | 'build' | 'radial'
   piece: null,           // id of the selected piece
-  rot: 0,                // current quarter-turn (0..3)
+  rot: 0,                // orientation step (0..1 for triangles, 0..3 otherwise)
   pieces: [],            // placed pieces, newest last
   level: null,           // shared foundation top Y for the current build
+  nextId: 1,             // piece id generator; walls/floors/stairs cite fid
   ghost: null,           // current ghost Group (rebuilt on piece/rot change)
-  ghostKey: '',          // piece id + rot the ghost was built for
+  ghostKey: '',          // piece id + orientation the ghost was built for
+  ghostAnchor: [0, 0],   // world x,z the ghost was built for; moved by offset
   candidates: [],        // valid placements near the aim, best first
   candIndex: 0,
   radialOpen: false,
@@ -2499,10 +2501,12 @@ function screenToGround(clientX, clientY) {
 // ============================================================
 // ---------------- Building system ----------------
 // ============================================================
-// Eight piece types snap to a 3 m grid. Foundations set the build's shared
-// floor level; walls, floors and stairs attach to them. Everything is kept in
-// BUILD (declared near the player state) so hotbar hooks can branch on it at
-// load without a temporal dead zone.
+// Eight piece types build on a shared 3 m module: foundations are placed
+// freely at the aim point (equilateral triangles get the same side length as
+// the square foundation), while walls, floors and stairs attach to the edges
+// of whichever foundation they belong to. Foundations set the build's shared
+// floor level. Everything is kept in BUILD (declared near the player state) so
+// hotbar hooks can branch on it at load without a temporal dead zone.
 const BUILD_CELL = 3;          // grid pitch in metres
 const BUILD_REACH = 8;         // how far the player may aim to place
 const MAX_PIECES = 500;        // hard cap, toast when hit
@@ -2538,16 +2542,21 @@ scene.add(buildGroup);
 
 const unitBox = new THREE.BoxGeometry(1, 1, 1);
 
-// Triangle footprint for each of the 4 half-cell orientations (CCW in XZ,
-// local cell coords 0..BUILD_CELL). q indexes the right-angle corner.
-const TRI_Q = [
-  [[0, 0], [3, 0], [0, 3]], // right angle at the cell's min corner
-  [[3, 0], [3, 3], [0, 0]], // right angle at max-x corner
-  [[3, 3], [0, 3], [3, 0]], // right angle at max corner
-  [[0, 3], [0, 0], [3, 3]], // right angle at min-x corner
-];
-// Which 4 cell edges (0 S, 1 E, 2 N, 3 W) each triangle's two legs cover.
-const TRI_COVERS = [[0, 3], [0, 1], [1, 2], [2, 3]];
+// Equilateral triangle footprint: side length equals BUILD_CELL, the same as
+// the square foundation, so tiles sit flush side by side. Vertices lie on a
+// circle of radius s/√3 around the centroid. An equilateral triangle maps onto
+// itself every 120°, so two orientation steps already cover every distinct
+// edge direction — six wall sockets across the two orientations.
+const TRI_ORIENTS = 2;
+const TRI_R = BUILD_CELL / Math.sqrt(3);
+function triLocalPoly(q) {
+  const pts = [];
+  for (let k = 0; k < 3; k++) {
+    const a = (90 + 120 * k + 60 * (q % TRI_ORIENTS)) * Math.PI / 180;
+    pts.push([TRI_R * Math.cos(a), TRI_R * Math.sin(a)]);
+  }
+  return pts;
+}
 
 // Build a closed prism (y 0..1) over a CCW XZ polygon. Non-indexed so the
 // faces stay flat-shaded; winding chosen so caps/sides face outward.
@@ -2574,12 +2583,36 @@ function polyCentroid(poly) {
   for (const p of poly) { x += p[0]; z += p[1]; }
   return [x / poly.length, z / poly.length];
 }
-function sqPoly(cx, cz) {
-  const h = BUILD_CELL / 2;
-  return [[cx - h, cz - h], [cx + h, cz - h], [cx + h, cz + h], [cx - h, cz + h]];
+
+// World footprint of a foundation centred at (x, z): squares turn in quarter
+// steps, equilateral triangles in the two orientation steps above.
+function foundationPoly(type, x, z, q) {
+  if (type === 'foundation_sq') {
+    const h = BUILD_CELL / 2, yaw = (q % 4) * Math.PI / 2;
+    const cs = Math.cos(yaw), sn = Math.sin(yaw);
+    return [[-h, -h], [h, -h], [h, h], [-h, h]].map(([lx, lz]) =>
+      [x + lx * cs + lz * sn, z - lx * sn + lz * cs]);
+  }
+  return triLocalPoly(q).map(([lx, lz]) => [x + lx, z + lz]);
 }
-function triWorldPoly(local, i, j) {
-  return local.map(([x, z]) => [i * BUILD_CELL + x, j * BUILD_CELL + z]);
+
+// Per-edge socket data: midpoint, outward normal, and the yaw that lays a
+// wall's 3 m length along the edge (stairs run downhill along local +Z).
+function polyEdges(poly) {
+  const out = [];
+  for (let k = 0; k < poly.length; k++) {
+    const a = poly[k], b = poly[(k + 1) % poly.length];
+    const ex = b[0] - a[0], ez = b[1] - a[1];
+    const len = Math.hypot(ex, ez) || 1;
+    const n = [ez / len, -ex / len];
+    out.push({
+      mid: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2],
+      n,
+      wallYaw: Math.atan2(-ez, ex),
+      stairYaw: Math.atan2(n[0], n[1]),
+    });
+  }
+  return out;
 }
 
 // Sample the terrain under a footprint (vertices + centroid + edge mids).
@@ -2625,16 +2658,41 @@ function polysOverlap(A, B) {
   return minPen > EPS;
 }
 
-// Axis-aligned bounding-box intersection area. Walls are always axis-aligned
-// rectangles, which makes this enough to size a wall/wall joint.
-function rectAreaOverlap(A, B) {
-  let ax0 = Infinity, ax1 = -Infinity, az0 = Infinity, az1 = -Infinity;
-  for (const p of A) { if (p[0] < ax0) ax0 = p[0]; if (p[0] > ax1) ax1 = p[0]; if (p[1] < az0) az0 = p[1]; if (p[1] > az1) az1 = p[1]; }
-  let bx0 = Infinity, bx1 = -Infinity, bz0 = Infinity, bz1 = -Infinity;
-  for (const p of B) { if (p[0] < bx0) bx0 = p[0]; if (p[0] > bx1) bx1 = p[0]; if (p[1] < bz0) bz0 = p[1]; if (p[1] > bz1) bz1 = p[1]; }
-  const w = Math.min(ax1, bx1) - Math.max(ax0, bx0);
-  const h = Math.min(az1, bz1) - Math.max(az0, bz0);
-  return w > 0 && h > 0 ? w * h : 0;
+// Clipped intersection area of two convex polygons (Sutherland-Hodgman).
+// Walls on rotated foundation edges are no longer axis-aligned, so a bounding
+// box would overstate a corner joint; the true area separates carpentry
+// contact (a few square centimetres) from a real crossing.
+function clipHalfPlane(poly, a, b) {
+  const out = [];
+  const ex = b[0] - a[0], ez = b[1] - a[1];
+  const side = (p) => ex * (p[1] - a[1]) - ez * (p[0] - a[0]); // > 0 = interior side
+  for (let m = 0; m < poly.length; m++) {
+    const p = poly[m], q = poly[(m + 1) % poly.length];
+    const sp = side(p), sq = side(q);
+    if (sp >= 0) out.push(p);
+    if ((sp > 0) !== (sq > 0)) {
+      const dx = q[0] - p[0], dz = q[1] - p[1];
+      const det = -ex * dz + dx * ez;
+      if (Math.abs(det) > 1e-12) {
+        const s = (-dz * (p[0] - a[0]) + dx * (p[1] - a[1])) / det;
+        out.push([a[0] + s * ex, a[1] + s * ez]);
+      }
+    }
+  }
+  return out;
+}
+function polyAreaOverlap(A, B) {
+  let poly = A;
+  for (let k = 0; k < B.length; k++) {
+    poly = clipHalfPlane(poly, B[k], B[(k + 1) % B.length]);
+    if (!poly.length) return 0;
+  }
+  let s = 0;
+  for (let k = 0; k < poly.length; k++) {
+    const p = poly[k], q = poly[(k + 1) % poly.length];
+    s += p[0] * q[1] - q[0] * p[1];
+  }
+  return Math.abs(s) / 2;
 }
 
 function closestOnPoly(poly, px, pz) {
@@ -2692,24 +2750,7 @@ const BUILD_BY_ID = {};
 for (const p of BUILD_PIECES) BUILD_BY_ID[p.id] = p;
 // == BUILD CORE END ==
 
-// ---- Slot geometry helpers ------------------------------------------
-// Edge indices: 0 = south (-Z), 1 = east (+X), 2 = north (+Z), 3 = west (-X).
-// WALL_YAW keeps a wall's 3 m length along the edge; STAIR_YAW maps the stair
-// group's local +Z to the outward direction so the steps run downhill.
-const WALL_YAW = [0, Math.PI / 2, 0, Math.PI / 2];
-const STAIR_YAW = [Math.PI, Math.PI / 2, 0, -Math.PI / 2];
-
-// Edge midpoint + outward normal for cell (i, j) edge e.
-function edgeMid(i, j, e) {
-  const cx = i * BUILD_CELL + BUILD_CELL / 2;
-  const cz = j * BUILD_CELL + BUILD_CELL / 2;
-  const h = BUILD_CELL / 2;
-  if (e === 0) return [cx, cz - h, 0, -1];
-  if (e === 1) return [cx + h, cz, 1, 0];
-  if (e === 2) return [cx, cz + h, 0, 1];
-  return [cx - h, cz, -1, 0];
-}
-
+// ---- slot geometry helper -------------------------------------------
 // Thin 3 x WALL_T rectangle centred on an edge midpoint, rotated by yaw.
 function edgeRect(mx, mz, yaw) {
   const cs = Math.cos(yaw), sn = Math.sin(yaw);
@@ -2719,53 +2760,40 @@ function edgeRect(mx, mz, yaw) {
 }
 
 // ---- foundation / wall lookups --------------------------------------
-function foundationAtCell(i, j) {
-  for (const p of BUILD.pieces) {
-    if (p.i === i && p.j === j && (p.type === 'foundation_sq' || p.type === 'foundation_tri')) return p;
-  }
+function foundationById(id) {
+  for (const p of BUILD.pieces)
+    if (p.id === id && (p.type === 'foundation_sq' || p.type === 'foundation_tri')) return p;
   return null;
 }
-function foundationCovers(i, j, e) {
-  const p = foundationAtCell(i, j);
-  return !!p && p.covers.indexOf(e) >= 0;
+function wallsOn(f) {
+  let n = 0;
+  for (const p of BUILD.pieces) if (p.fid === f.id && IS_WALL(p.type)) n++;
+  return n;
 }
-function wallAtCell(i, j) {
-  for (const p of BUILD.pieces) {
-    if (p.i === i && p.j === j &&
-        (p.type === 'wall' || p.type === 'wall_window' || p.type === 'wall_doorway')) return p;
-  }
-  return null;
-}
-function hasWallOnEdge(i, j, e) {
-  for (const p of BUILD.pieces) {
-    if (p.i === i && p.j === j && p.type !== 'foundation_sq' && p.type !== 'foundation_tri' &&
-        (p.type === 'wall' || p.type === 'wall_window' || p.type === 'wall_doorway') && p.e === e) return true;
-  }
+function wallOrStairOnEdge(f, e) {
+  for (const p of BUILD.pieces)
+    if (p.fid === f.id && p.e === e && (IS_WALL(p.type) || p.type === 'stairs')) return true;
   return false;
 }
 
 // ---- placement computation ------------------------------------------
 // Returns a descriptor with every field the visual/collider builders need,
-// or null when the slot is structurally impossible (no support, terrain poke,
-// steep ground). Overlap checks happen separately in conflictReason().
+// or null when the slot is structurally impossible (missing support, terrain
+// poke, steep ground). Overlap checks happen separately in conflictReason().
+// Foundations are free-placed at world (x, z); walls, floors and stairs hang
+// off a foundation id plus one of the polygon edges around it.
 function computePlacement(slot) {
-  const i = slot.i | 0, j = slot.j | 0;
   const t = slot.type;
-  const cx = i * BUILD_CELL + BUILD_CELL / 2;
-  const cz = j * BUILD_CELL + BUILD_CELL / 2;
-  const d = { type: t, i, j, cx, cz };
+  const d = { type: t };
 
   if (t === 'foundation_sq' || t === 'foundation_tri') {
-    let poly;
-    if (t === 'foundation_sq') {
-      poly = sqPoly(cx, cz);
-      d.covers = [0, 1, 2, 3];
-    } else {
-      d.q = slot.q | 0;
-      poly = triWorldPoly(TRI_Q[d.q], i, j);
-      d.covers = TRI_COVERS[d.q];
-    }
-    const tr = terrainUnder(poly);
+    d.x = slot.x; d.z = slot.z;
+    d.cx = d.x; d.cz = d.z;
+    // A square footprint is invariant under 90° turns, so only the triangle
+    // needs more than one orientation step.
+    d.q = t === 'foundation_tri' ? ((slot.q | 0) % TRI_ORIENTS + TRI_ORIENTS) % TRI_ORIENTS : 0;
+    d.poly = foundationPoly(t, d.x, d.z, d.q);
+    const tr = terrainUnder(d.poly);
     const level = BUILD.level !== null ? BUILD.level : tr.max + FOUND_RISE;
     if (BUILD.level !== null) {
       if (tr.max > level - 0.02) return null; // terrain would poke through
@@ -2773,65 +2801,67 @@ function computePlacement(slot) {
     }
     d.top = level;
     d.bottom = tr.min - 0.6;
-    d.poly = poly;
     d.minY = d.bottom; d.maxY = d.top;
     return d;
   }
 
-  if (t === 'wall' || t === 'wall_window' || t === 'wall_doorway') {
-    if (!foundationAtCell(i, j)) return null;
-    const e = slot.e | 0;
-    if (!foundationCovers(i, j, e)) return null;
-    const [mx, mz] = edgeMid(i, j, e);
-    d.e = e;
-    d.yaw = WALL_YAW[e];
-    d.mid = [mx, mz];
+  const f = foundationById(slot.fid);
+  if (!f) return null;
+  d.fid = f.id;
+  const edges = polyEdges(foundationPoly(f.type, f.x, f.z, f.q));
+  const E = edges[slot.e | 0];
+  if (!E) return null;
+
+  if (IS_WALL(t)) {
+    d.e = slot.e | 0;
+    d.mid = E.mid;
+    d.cx = E.mid[0]; d.cz = E.mid[1];
+    d.yaw = E.wallYaw;
     d.base = BUILD.level !== null ? BUILD.level : 0;
     d.top = d.base + WALL_H;
-    d.poly = edgeRect(mx, mz, d.yaw);
+    d.poly = edgeRect(E.mid[0], E.mid[1], d.yaw);
     d.minY = d.base; d.maxY = d.top;
     return d;
   }
 
-  if (t === 'floor_sq' || t === 'floor_tri') {
-    if (!foundationAtCell(i, j)) return null;
-    if (!wallAtCell(i, j)) return null; // no floating floors
-    let poly;
-    if (t === 'floor_sq') poly = sqPoly(cx, cz);
-    else { d.q = slot.q | 0; poly = triWorldPoly(TRI_Q[d.q], i, j); }
+  if (IS_FLOOR(t)) {
+    if (wallsOn(f) === 0) return null; // no floating floors
+    d.x = f.x; d.z = f.z;
+    d.cx = d.x; d.cz = d.z;
+    // Floors seat on their foundation, so a triangle floor copies the
+    // foundation's orientation to keep the wall line up.
+    d.q = t === 'floor_tri' ? f.q : 0;
     d.top = BUILD.level + WALL_H;
     d.minY = d.top - FLOOR_T; d.maxY = d.top;
-    d.poly = poly;
+    d.poly = foundationPoly(t === 'floor_sq' ? 'foundation_sq' : 'foundation_tri', d.x, d.z, d.q);
     return d;
   }
 
   if (t === 'stairs') {
-    if (!foundationAtCell(i, j)) return null;
-    const e = slot.e | 0;
-    if (hasWallOnEdge(i, j, e)) return null; // the stairs take the open edge
-    const [mx, mz, ox, oz] = edgeMid(i, j, e);
+    if (wallOrStairOnEdge(f, slot.e)) return null; // the stairs take the open edge
+    d.e = slot.e | 0;
+    d.mid = E.mid;
+    d.cx = E.mid[0]; d.cz = E.mid[1];
     const level = BUILD.level;
     // The run length and the foot terrain are coupled (run depends on the
     // rise, the rise on the foot height); iterate a few times to settle.
     let run = 2.5, n = 1, terrainFoot = 0;
     for (let k = 0; k < 4; k++) {
-      terrainFoot = sampleTerrain(mx + ox * run, mz + oz * run);
+      terrainFoot = sampleTerrain(E.mid[0] + E.n[0] * run, E.mid[1] + E.n[1] * run);
       const rise = level - terrainFoot;
       n = Math.max(1, Math.min(8, Math.ceil(rise / ST_RISE_MAX)));
       run = n * ST_TREAD;
     }
     const totalRise = level - terrainFoot;
     if (totalRise < 0.05) return null; // nothing to climb
-    d.e = e;
-    d.yaw = STAIR_YAW[e];
-    d.mid = [mx, mz];
+    d.yaw = E.stairYaw;
     d.n = n; d.run = run; d.rise = totalRise / n;
     d.base = level; d.terrainFoot = terrainFoot;
     d.minY = terrainFoot - 0.3; d.maxY = level;
     const cs = Math.cos(d.yaw), sn = Math.sin(d.yaw);
     const hw = ST_W / 2;
     d.poly = [[-hw, 0], [hw, 0], [hw, run], [-hw, run]].map(([lx, lz]) =>
-      [mx + lx * cs + lz * sn, mz - lx * sn + lz * cs]);
+      [E.mid[0] + lx * cs + lz * sn, E.mid[1] - lx * sn + lz * cs]);
     return d;
   }
   return null;
@@ -2852,7 +2882,7 @@ function conflictReason(d) {
     // line by half their thickness; that joint is real carpentry, not a
     // conflict. A duplicate on the same edge (or a true crossing) overlaps
     // orders of magnitude more, so WALL_T^2 separates the two cases.
-    if (IS_WALL(d.type) && IS_WALL(p.type) && rectAreaOverlap(d.poly, p.poly) <= WALL_T * WALL_T) continue;
+    if (IS_WALL(d.type) && IS_WALL(p.type) && polyAreaOverlap(d.poly, p.poly) <= WALL_T * WALL_T) continue;
     if (polysOverlap(d.poly, p.poly)) return 'overlaps another piece';
   }
   for (const t of trees) {
@@ -2913,13 +2943,12 @@ function buildPieceInto(d, group, colliders, floors, ghost) {
     if (t === 'foundation_sq') {
       addMesh(unitBox, buildMatStone, BUILD_CELL, h, BUILD_CELL, d.cx, (d.top + d.bottom) / 2, d.cz, 0);
     } else {
-      addMesh(triPrismGeometry(TRI_Q[d.q]), buildMatStone, 1, h, 1,
-              d.i * BUILD_CELL, d.bottom, d.j * BUILD_CELL, 0);
+      addMesh(triPrismGeometry(triLocalPoly(d.q)), buildMatStone, 1, h, 1, d.x, d.bottom, d.z, 0);
     }
     if (!ghost) {
       const f = t === 'foundation_sq'
         ? { cx: d.cx, cz: d.cz, cs: 1, sn: 0, ox: 0, oz: 0, hx: BUILD_CELL / 2, hz: BUILD_CELL / 2, top: d.top }
-        : { tri: triWorldPoly(TRI_Q[d.q], d.i, d.j), top: d.top };
+        : { tri: foundationPoly('foundation_tri', d.x, d.z, d.q), top: d.top };
       addFloor(f); floors.push(f);
     }
     return;
@@ -2960,13 +2989,12 @@ function buildPieceInto(d, group, colliders, floors, ghost) {
     if (t === 'floor_sq') {
       addMesh(unitBox, buildMatPlank, BUILD_CELL, FLOOR_T, BUILD_CELL, d.cx, d.top - FLOOR_T / 2, d.cz, 0);
     } else {
-      addMesh(triPrismGeometry(TRI_Q[d.q]), buildMatPlank, 1, FLOOR_T, 1,
-              d.i * BUILD_CELL, d.top - FLOOR_T, d.j * BUILD_CELL, 0);
+      addMesh(triPrismGeometry(triLocalPoly(d.q)), buildMatPlank, 1, FLOOR_T, 1, d.x, d.top - FLOOR_T, d.z, 0);
     }
     if (!ghost) {
       const f = t === 'floor_sq'
         ? { cx: d.cx, cz: d.cz, cs: 1, sn: 0, ox: 0, oz: 0, hx: BUILD_CELL / 2, hz: BUILD_CELL / 2, top: d.top }
-        : { tri: triWorldPoly(TRI_Q[d.q], d.i, d.j), top: d.top };
+        : { tri: d.poly, top: d.top };
       addFloor(f); floors.push(f);
     }
     return;
@@ -3011,10 +3039,11 @@ function commitSlot(slot) {
   }
   const d = v.d;
   const piece = {
-    type: d.type, i: d.i, j: d.j, q: d.q, e: d.e, covers: d.covers,
+    type: d.type, id: BUILD.nextId++, fid: d.fid, q: d.q, e: d.e,
     poly: d.poly, minY: d.minY, maxY: d.maxY, d,
     group: new THREE.Group(), meshes: [], colliders: [], floors: [],
   };
+  if (d.x != null) { piece.x = d.x; piece.z = d.z; }
   buildPieceInto(d, piece.group, piece.colliders, piece.floors, false);
   buildGroup.add(piece.group);
   BUILD.pieces.push(piece);
@@ -3025,13 +3054,18 @@ function commitSlot(slot) {
 }
 
 function removePiece(piece) {
+  // Foundations carry everything attached to them: drop the dependents first.
+  if (piece.type === 'foundation_sq' || piece.type === 'foundation_tri') {
+    for (const p of BUILD.pieces.slice())
+      if (p.fid === piece.id) removePiece(p);
+  }
   buildGroup.remove(piece.group);
   for (const c of piece.colliders) removeCollider(c);
   for (const f of piece.floors) removeFloor(f);
   const idx = BUILD.pieces.indexOf(piece);
   if (idx >= 0) BUILD.pieces.splice(idx, 1);
-  if (BUILD.level !== null && !foundationAtCell(0, 0) && BUILD.pieces.every((p) =>
-      p.type !== 'foundation_sq' && p.type !== 'foundation_tri')) {
+  if (BUILD.level !== null && !BUILD.pieces.some((p) =>
+      p.type === 'foundation_sq' || p.type === 'foundation_tri')) {
     BUILD.level = null;
   }
 }
@@ -3059,7 +3093,9 @@ function removeAimed() {
 
 // ---- candidate generation -------------------------------------------
 // Every slot of the given type within reach of the aim, validated and sorted
-// nearest-first. Each entry: { slot, d, ok, reason }.
+// nearest-first. Each entry: { slot, d, ok, reason }. Foundations sit exactly
+// at the aim point — one candidate per orientation step — while walls, floors
+// and stairs attach to the polygon edges of nearby foundations.
 function candidatesFor(type, aim) {
   const out = [];
   const reach2 = (BUILD_REACH + 0.5) * (BUILD_REACH + 0.5);
@@ -3070,37 +3106,29 @@ function candidatesFor(type, aim) {
   const near = (x, z) => (x - aim.x) * (x - aim.x) + (z - aim.z) * (z - aim.z) <= reach2;
 
   if (type === 'foundation_sq' || type === 'foundation_tri') {
-    const ci = Math.floor(aim.x / BUILD_CELL), cj = Math.floor(aim.z / BUILD_CELL);
-    for (let i = ci - 3; i <= ci + 3; i++) for (let j = cj - 3; j <= cj + 3; j++) {
-      const cx = i * BUILD_CELL + 1.5, cz = j * BUILD_CELL + 1.5;
-      if (!near(cx, cz)) continue;
-      push({ type, i, j });
-      if (type === 'foundation_tri') for (let q = 0; q < 4; q++) push({ type, i, j, q });
-    }
-  } else if (type === 'wall' || type === 'wall_window' || type === 'wall_doorway') {
-    for (const p of BUILD.pieces) {
-      if (p.type !== 'foundation_sq' && p.type !== 'foundation_tri') continue;
-      for (const e of p.covers) {
-        const [mx, mz] = edgeMid(p.i, p.j, e);
-        if (!near(mx, mz)) continue;
-        push({ type, i: p.i, j: p.j, e });
+    push({ type, x: aim.x, z: aim.z, q: 0 });
+    if (type === 'foundation_tri') for (let q = 1; q < TRI_ORIENTS; q++) push({ type, x: aim.x, z: aim.z, q });
+  } else if (IS_WALL(type)) {
+    for (const f of BUILD.pieces) {
+      if (f.type !== 'foundation_sq' && f.type !== 'foundation_tri') continue;
+      const edges = polyEdges(foundationPoly(f.type, f.x, f.z, f.q));
+      for (let e = 0; e < edges.length; e++) {
+        if (near(edges[e].mid[0], edges[e].mid[1])) push({ type, fid: f.id, e });
       }
     }
-  } else if (type === 'floor_sq' || type === 'floor_tri') {
-    for (const p of BUILD.pieces) {
-      if (p.type !== 'foundation_sq' && p.type !== 'foundation_tri') continue;
-      const cx = p.i * BUILD_CELL + 1.5, cz = p.j * BUILD_CELL + 1.5;
-      if (!near(cx, cz) || !wallAtCell(p.i, p.j)) continue;
-      push({ type, i: p.i, j: p.j });
-      if (type === 'floor_tri') for (let q = 0; q < 4; q++) push({ type, i: p.i, j: p.j, q });
+  } else if (IS_FLOOR(type)) {
+    for (const f of BUILD.pieces) {
+      if (f.type !== 'foundation_sq' && f.type !== 'foundation_tri') continue;
+      if (wallsOn(f) === 0 || !near(f.x, f.z)) continue;
+      push({ type, fid: f.id });
     }
   } else if (type === 'stairs') {
-    for (const p of BUILD.pieces) {
-      if (p.type !== 'foundation_sq' && p.type !== 'foundation_tri') continue;
-      for (const e of p.covers) {
-        const [mx, mz] = edgeMid(p.i, p.j, e);
-        if (!near(mx, mz)) continue;
-        push({ type: 'stairs', i: p.i, j: p.j, e });
+    for (const f of BUILD.pieces) {
+      if (f.type !== 'foundation_sq' && f.type !== 'foundation_tri') continue;
+      const edges = polyEdges(foundationPoly(f.type, f.x, f.z, f.q));
+      for (let e = 0; e < edges.length; e++) {
+        if (!wallOrStairOnEdge(f, e) && near(edges[e].mid[0], edges[e].mid[1]))
+          push({ type: 'stairs', fid: f.id, e });
       }
     }
   }
@@ -3145,11 +3173,16 @@ function updateGhost() {
     updateBuildBar(cand || null);
     return;
   }
-  const key = BUILD.piece + '|' + cand.d.i + ',' + cand.d.j + ',' + (cand.d.q != null ? cand.d.q : '') +
-              ',' + (cand.d.e != null ? cand.d.e : '');
+  const s = cand.slot;
+  const key = BUILD.piece + '|' + (s.fid != null ? 'f' + s.fid + 'e' + (s.e | 0) : 'q' + ((s.q | 0) % 4));
   if (key !== BUILD.ghostKey) {
     BUILD.ghostKey = key;
     rebuildGhostFor(cand.d);
+    BUILD.ghostAnchor = [cand.d.x != null ? cand.d.x : 0, cand.d.z != null ? cand.d.z : 0];
+  } else if (BUILD.ghost && cand.d.x != null) {
+    // Free-placed foundations never leave the aim: slide the built ghost to it.
+    BUILD.ghost.position.x = cand.d.x - BUILD.ghostAnchor[0];
+    BUILD.ghost.position.z = cand.d.z - BUILD.ghostAnchor[1];
   }
   buildGhostMat.color.setHex(cand.ok ? 0x3dff88 : 0xff4455);
   updateBuildBar(cand);
@@ -3167,7 +3200,9 @@ function buildRadial() {
     w.className = 'wedge';
     w.textContent = p.name;
     w.dataset.idx = String(k);
-    const ang = k * 45 - 90; // 0 at top, clockwise
+    // 0 at top, clockwise. The box centre lands at atan2 angle (45k - 90)°,
+    // which is exactly what radialWedge() maps a free cursor onto.
+    const ang = k * 45;
     w.style.transform = 'rotate(' + ang + 'deg) translateY(-118px) rotate(' + (-ang) + 'deg)';
     w.addEventListener('mousedown', (e) => {
       e.preventDefault();
@@ -3198,6 +3233,7 @@ function openRadial() {
   radialEl.style.display = 'flex';
   updateRadialHighlight();
   document.exitPointerLock(); // free the cursor so the mouse can pick a wedge
+  syncOverlay(); // the menu shows with the lock released — don't let the start overlay cover it
 }
 
 // apply=false cancels the menu without selecting (Esc); R release, a wedge
@@ -3265,23 +3301,32 @@ function cycleCandidate(dir) {
   let at = ok.indexOf(BUILD.candIndex);
   if (at < 0) at = 0;
   BUILD.candIndex = ok[(at + dir + ok.length) % ok.length];
+  const c = BUILD.candidates[BUILD.candIndex];
+  if (c && c.slot.q != null) BUILD.rot = c.slot.q | 0; // keep rot in sync for foundations
 }
 
 function rotatePiece() {
   if (BUILD.mode !== 'build') return;
-  BUILD.rot = (BUILD.rot + 1) % 4;
-  BUILD.ghostKey = ''; // triangles read q from BUILD.rot, so rebuild
-  showToast('Rotation ' + BUILD.rot * 90 + '°');
+  if (BUILD.piece !== 'foundation_tri' && BUILD.piece !== 'foundation_sq') {
+    showToast('Rotation changes foundation orientation only');
+    return;
+  }
+  if (BUILD.piece === 'foundation_sq') { showToast('Square foundation is rotation-symmetric'); return; }
+  BUILD.rot = (BUILD.rot + 1) % TRI_ORIENTS;
+  // Jump the candidate cursor onto the orientation just set.
+  for (let k = 0; k < BUILD.candidates.length; k++) {
+    if ((BUILD.candidates[k].slot.q | 0) === BUILD.rot) { BUILD.candIndex = k; break; }
+  }
+  BUILD.ghostKey = '';
+  showToast('Rotation ' + BUILD.rot * 120 + '°');
 }
 
 function placeFromAim() {
   if (BUILD.mode !== 'build') return;
   const cand = BUILD.candidates[BUILD.candIndex];
   if (!cand || !cand.ok) { showToast(cand ? 'Cannot place: ' + cand.reason : 'No placement in view'); return; }
-  const slot = Object.assign({}, cand.slot);
-  if ((slot.type === 'foundation_tri' || slot.type === 'floor_tri')) slot.q = BUILD.rot;
-  const r = commitSlot(slot);
-  if (r.ok) { showToast('Placed ' + pieceName(slot.type)); BUILD.ghostKey = ''; }
+  const r = commitSlot(Object.assign({}, cand.slot));
+  if (r.ok) { showToast('Placed ' + pieceName(cand.slot.type)); BUILD.ghostKey = ''; }
 }
 
 // ---- HUD ------------------------------------------------------------
@@ -3359,6 +3404,12 @@ const buildAPI = {
   validate: (slot) => validateSlot(slot),
   placeFromAim,
   remove: removeAimed,
+  removePieceById: (id) => {
+    const p = BUILD.pieces.find((q) => q.id === id);
+    if (!p) return false;
+    removePiece(p);
+    return true;
+  },
   enterBuild: enterBuildMode,
   exitBuild: exitBuildMode,
   openRadial, closeRadial,

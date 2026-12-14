@@ -1,12 +1,18 @@
 // Verifies the building system end to end:
 //   - hotbar slot 2 (Building Plan) enters build mode, axe exits it
-//   - radial piece menu (R hold / release / click, Esc cancel),
-//     Q/wheel cycling between valid snap sockets, X removal, Esc exit
-//   - structural build of a 2x2 square-foundation block + triangle foundation,
-//     8 walls (incl. doorway + window), 5 floors (incl. triangle), and stairs
-//   - snapping to the 3 m grid, overlap rejection, ghost colour feedback
+//   - radial piece menu follows the free mouse cursor: hold R to open, move
+//     onto a wedge, release R (or click) to pick — no click on the piece needed;
+//     Esc cancels; wedge clicks and canvas clicks both select
+//   - free placement: foundations sit exactly at the aim point (off-grid),
+//     walls/floors/stairs attach to foundation polygon edges
+//   - equilateral triangle foundations (same side length as the square),
+//     structural build of a 2x2 square-foundation block + a triangle, 8 walls
+//     (incl. doorway, window and a rotated slanted-edge wall), 5 floors
+//     (incl. triangle) and stairs
+//   - overlap rejection, ghost colour feedback
 //   - walking: standing on the foundation/floor with ground queries, through
 //     the doorway, against a wall, up the stairs, and off the edge (fall)
+//   - foundation removal cascades to everything attached to it
 // Screenshots: build_house.png, build_inside.png
 const puppeteer = require('puppeteer-core');
 
@@ -19,33 +25,45 @@ function check(name, cond) {
   console.log((cond ? 'PASS' : 'FAIL') + '  ' + name);
   if (!cond) failures++;
 }
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // The deterministic build plan, in commit order (foundations first so
-// BUILD.level is established before walls/floors read it).
-// Cells are relative to the scanned site origin (I, J); edge ids:
-// 0 = south (-Z), 1 = east (+X), 2 = north (+Z), 3 = west (-X).
-function buildSlots(I, J) {
-  return [
-    { type: 'foundation_sq', i: I,     j: J },
-    { type: 'foundation_sq', i: I + 1, j: J },
-    { type: 'foundation_sq', i: I,     j: J + 1 },
-    { type: 'foundation_sq', i: I + 1, j: J + 1 },
-    { type: 'foundation_tri', i: I - 1, j: J + 1, q: 3 },
-    { type: 'wall_doorway', i: I,     j: J,     e: 0 }, // south face, entry
-    { type: 'wall',        i: I,     j: J,     e: 3 },
-    { type: 'wall_window', i: I + 1, j: J,     e: 1 }, // east face
-    { type: 'stairs',      i: I + 1, j: J,     e: 0 }, // south face next to door
-    { type: 'wall',        i: I + 1, j: J + 1, e: 1 },
-    { type: 'wall',        i: I + 1, j: J + 1, e: 2 },
-    { type: 'wall',        i: I,     j: J + 1, e: 2 },
-    { type: 'wall',        i: I,     j: J + 1, e: 3 },
-    { type: 'wall',        i: I - 1, j: J + 1, e: 3 },
-    { type: 'floor_sq',    i: I,     j: J },
-    { type: 'floor_sq',    i: I + 1, j: J },
-    { type: 'floor_sq',    i: I,     j: J + 1 },
-    { type: 'floor_sq',    i: I + 1, j: J + 1 },
-    { type: 'floor_tri',   i: I - 1, j: J + 1, q: 0 },
-  ];
+// BUILD.level is established before walls/floors read it). Positions are
+// world coordinates relative to the scanned site origin (X, Z); edge ids on
+// a square foundation run 0 = south (-Z), 1 = east (+X), 2 = north (+Z),
+// 3 = west (-X). Symbolic names in `ref`/`fidRef` are resolved to real piece
+// ids inside the page — foundations commit before anything citing them.
+function planSlots(X, Z) {
+  const S = [];
+  const put = (slot) => { S.push(slot); return slot; };
+  put({ type: 'foundation_sq', x: X + 1.5, z: Z + 1.5, q: 0, ref: 'F0' });
+  put({ type: 'foundation_sq', x: X + 4.5, z: Z + 1.5, q: 0, ref: 'F1' });
+  put({ type: 'foundation_sq', x: X + 1.5, z: Z + 4.5, q: 0, ref: 'F2' });
+  put({ type: 'foundation_sq', x: X + 4.5, z: Z + 4.5, q: 0, ref: 'F3' });
+  put({ type: 'foundation_tri', x: X - 2.6, z: Z + 4.5, q: 0, ref: 'FT' });
+  put({ type: 'wall_doorway', fidRef: 'F0', e: 0 }); // south face, entry
+  put({ type: 'wall', fidRef: 'F0', e: 3 });        // west face
+  put({ type: 'wall_window', fidRef: 'F1', e: 1 }); // east face
+  put({ type: 'stairs', fidRef: 'F1', e: 0 });      // south face next to door
+  put({ type: 'wall', fidRef: 'F3', e: 1 });
+  put({ type: 'wall', fidRef: 'F3', e: 2 });
+  put({ type: 'wall', fidRef: 'F2', e: 2 });
+  put({ type: 'wall', fidRef: 'F2', e: 3 });
+  put({ type: 'wall', fidRef: 'FT', e: 0 });        // rotated slanted-edge wall
+  put({ type: 'floor_sq', fidRef: 'F0' });
+  put({ type: 'floor_sq', fidRef: 'F1' });
+  put({ type: 'floor_sq', fidRef: 'F2' });
+  put({ type: 'floor_sq', fidRef: 'F3' });
+  put({ type: 'floor_tri', fidRef: 'FT' });
+  return S;
+}
+
+// Shortest signed angle difference, for comparing atan2 results mod 2π.
+function angDiff(a, b) {
+  let d = (a - b) % (2 * Math.PI);
+  if (d > Math.PI) d -= 2 * Math.PI;
+  if (d < -Math.PI) d += 2 * Math.PI;
+  return Math.abs(d);
 }
 
 (async () => {
@@ -60,7 +78,7 @@ function buildSlots(I, J) {
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
   await page.goto(URL, { waitUntil: 'domcontentloaded', timeout: 60000 });
   await page.waitForFunction('window.__island && window.__island.build', { timeout: 30000 });
-  await new Promise((r) => setTimeout(r, 300)); // let a few frames run
+  await sleep(300); // let a few frames run
 
   // ---- A. load + hotbar wiring -------------------------------------------------
   let s = await page.evaluate(() => {
@@ -98,59 +116,131 @@ function buildSlots(I, J) {
   check('selecting plan enters build mode', s.mode === 'build' && s.piece === 'foundation_sq');
   check('build bar visible in build mode', s.buildbarDisplay === 'block');
 
-  // ---- B. radial menu ---------------------------------------------------------
-  // Pin the yaw so wedge 0 (top wedge) is deterministically under the
-  // crosshair when R is released.
-  await page.evaluate(() => window.__island.setYaw(0));
+  // ---- B. radial menu (cursor-driven) ----------------------------------------
+  // While the menu is up the pointer lock is released and the highlight
+  // follows the free mouse cursor, so the tests steer it with real mouse
+  // positions. Headless Edge grants pointer lock without a user gesture and
+  // a locked cursor freezes clientX/Y, so every cursor-driven step releases
+  // the lock first (openRadial would release it on open anyway).
+  const unlock = async () => {
+    await page.evaluate(() => document.exitPointerLock());
+    await sleep(80);
+  };
+
+  // Measure the (static) on-screen wedge centres once, then cancel.
+  await page.evaluate(() => window.__island.build.setPiece('foundation_sq'));
+  await page.evaluate(() => window.__island.build.openRadial());
+  await sleep(100);
+  const geo = await page.evaluate(() => {
+    const radialEl = document.getElementById('radial');
+    const r = radialEl.getBoundingClientRect();
+    const wedges = [...radialEl.children].map((w) => {
+      const b = w.getBoundingClientRect();
+      return { idx: +w.dataset.idx, name: w.textContent, cx: b.left + b.width / 2, cy: b.top + b.height / 2 };
+    });
+    window.__island.build.closeRadial(false); // cancel: the piece must not change
+    return { cx: r.left + r.width / 2, cy: r.top + r.height / 2, wedges };
+  });
+  check('radial shows 8 wedges', geo.wedges.length === 8);
+  // Wedge k must sit 118 px from the centre at atan2 angle (45k - 90)° —
+  // 0 = top, clockwise — which is exactly the mapping radialWedge() uses.
+  check('each wedge sits at its 45-degree sector (0 top, clockwise)',
+    geo.wedges.every((w, k) => {
+      const dx = w.cx - geo.cx, dy = w.cy - geo.cy;
+      return Math.abs(Math.hypot(dx, dy) - 118) < 2.5 &&
+        angDiff(Math.atan2(dy, dx), (k * 45 - 90) * Math.PI / 180) < 0.05;
+    }));
+
+  // Holding R opens the menu and highlights the wedge under the cursor.
+  const w4 = geo.wedges[4]; // Doorway Wall — bottom sector
+  await unlock();
+  await page.mouse.move(w4.cx, w4.cy);
   await page.keyboard.down('KeyR');
-  await new Promise((r) => setTimeout(r, 120));
+  await sleep(120);
   s = await page.evaluate(() => ({
     open: window.__island.build.radialOpen,
     display: getComputedStyle(document.getElementById('radial')).display,
     hi: window.__island.build.radialHi,
   }));
-  check('holding R opens the radial', s.open === true && s.display === 'flex');
+  check('holding R opens the radial under the cursor',
+    s.open === true && s.display === 'flex' && s.hi === 4);
   await page.keyboard.up('KeyR');
-  await new Promise((r) => setTimeout(r, 120));
-  s = await page.evaluate(() => ({ open: window.__island.build.radialOpen, piece: window.__island.build.selectedPiece }));
-  check('releasing R closes it and picks a piece', s.open === false && s.piece === 'foundation_sq');
+  await sleep(120);
+  s = await page.evaluate(() => ({
+    open: window.__island.build.radialOpen,
+    piece: window.__island.build.selectedPiece,
+  }));
+  check('releasing R picks the highlighted wedge, no click needed',
+    s.open === false && s.piece === 'wall_doorway');
 
   // Esc cancels the radial without changing the selected piece.
+  const w1 = geo.wedges[1]; // Triangle Foundation
+  await unlock();
+  await page.mouse.move(w1.cx, w1.cy);
   await page.keyboard.down('KeyR');
-  await new Promise((r) => setTimeout(r, 100));
+  await sleep(100);
   s = await page.evaluate(() => window.__island.build.radialOpen);
   check('radial re-opens for the cancel test', s === true);
   await page.keyboard.press('Escape');
-  await new Promise((r) => setTimeout(r, 100));
+  await page.keyboard.up('KeyR');
+  await sleep(100);
   s = await page.evaluate(() => ({
     open: window.__island.build.radialOpen,
     piece: window.__island.build.selectedPiece,
     display: getComputedStyle(document.getElementById('radial')).display,
   }));
   check('Esc cancels the radial and keeps the piece',
-    s.open === false && s.display === 'none' && s.piece === 'foundation_sq');
+    s.open === false && s.display === 'none' && s.piece === 'wall_doorway');
 
-  // A click while the menu is open selects the highlighted wedge.
-  // setLocked(true) hides the start overlay so the click reaches the canvas.
-  await page.evaluate(() => window.__island.inventory.setLocked(true));
-  await page.evaluate(() => {
-    window.__island.build.setPiece('stairs');
-    window.__island.setYaw(0); // wedge 0 ends up under the crosshair
-  });
+  // Clicking a wedge directly selects it.
+  await unlock();
+  await page.mouse.move(w1.cx, w1.cy);
   await page.keyboard.down('KeyR');
-  await new Promise((r) => setTimeout(r, 100));
-  s = await page.evaluate(() => ({ open: window.__island.build.radialOpen, hi: window.__island.build.radialHi }));
-  check('radial open again for the click test', s.open === true && s.hi === 0);
-  const c = await page.evaluate(() => ({ w: window.innerWidth, h: window.innerHeight }));
-  await page.mouse.move(c.w / 2, c.h / 2);
-  await page.mouse.down();
-  await page.mouse.up();
-  await new Promise((r) => setTimeout(r, 100));
+  await sleep(100);
+  s = await page.evaluate(() => ({
+    open: window.__island.build.radialOpen,
+    hi: window.__island.build.radialHi,
+  }));
+  check('radial open again with the triangle wedge highlighted', s.open === true && s.hi === 1);
+  await page.mouse.click(w1.cx, w1.cy); // cursor is already over wedge 1
+  await page.keyboard.up('KeyR');
+  await sleep(100);
   s = await page.evaluate(() => ({
     open: window.__island.build.radialOpen,
     piece: window.__island.build.selectedPiece,
   }));
-  check('clicking selects the highlighted wedge', s.open === false && s.piece === 'foundation_sq');
+  check('clicking a wedge selects that piece', s.open === false && s.piece === 'foundation_tri');
+
+  // A click on open canvas (inside the ring hole, no wedge there) confirms
+  // the highlighted wedge too. The highlight follows the free cursor, so the
+  // cursor must not move between settling on the sector and pressing: move
+  // into the hole of the bottom-left sector (wedge 5), let a frame run, then
+  // press and release without moving.
+  const p5 = { x: geo.cx - 30, y: geo.cy + 45 };
+  const onWedge = await page.evaluate((x, y) => {
+    const el = document.elementFromPoint(x, y);
+    return !!(el && el.closest && el.closest('.wedge'));
+  }, p5.x, p5.y);
+  check('the confirm point is open canvas, not a wedge', onWedge === false);
+  await unlock();
+  await page.mouse.move(p5.x, p5.y);
+  await page.keyboard.down('KeyR');
+  await sleep(120);
+  s = await page.evaluate(() => ({
+    open: window.__island.build.radialOpen,
+    hi: window.__island.build.radialHi,
+  }));
+  check('cursor in the bottom-left sector highlights wedge 5', s.open === true && s.hi === 5);
+  await page.mouse.down();
+  await page.keyboard.up('KeyR');
+  await page.mouse.up();
+  await sleep(100);
+  s = await page.evaluate(() => ({
+    open: window.__island.build.radialOpen,
+    piece: window.__island.build.selectedPiece,
+  }));
+  check('canvas click confirms the wedge under the cursor',
+    s.open === false && s.piece === 'floor_sq');
   await page.evaluate(() => window.__island.build.setPiece('foundation_sq'));
 
   // ---- C. axe exits build mode; plan re-enters via Digit2 ---------------------
@@ -167,7 +257,7 @@ function buildSlots(I, J) {
   await page.keyboard.press('Digit2'); // real hotbar key path
   s = await page.evaluate(() => ({ mode: window.__island.build.mode }));
   check('Digit2 re-enters build mode', s.mode === 'build');
-  // Deterministic baseline piece for the snapping tests below.
+  // Deterministic baseline piece for the placement tests below.
   await page.evaluate(() => window.__island.build.setPiece('foundation_sq'));
 
   // ---- D. find a flat, clear site and build the house -------------------------
@@ -179,6 +269,7 @@ function buildSlots(I, J) {
   const site = await page.evaluate(() => {
     const isl = window.__island;
     const CELL = 3;
+    // Cells the house covers, relative to the origin cell (ox, oz).
     const need = [[0, 0], [1, 0], [0, 1], [1, 1], [-1, 1]];
     function cellStat(I, J) {
       let mn = Infinity, mx = -Infinity, slope = 0;
@@ -216,106 +307,111 @@ function buildSlots(I, J) {
           if (!ok) break;
         }
         if (ok && Math.hypot(isl.cabin.x - (ox * CELL + CELL), isl.cabin.z - (oz * CELL + CELL)) < 16) ok = false;
-        if (ok && mx - mn <= 0.15) return { I: ox, J: oz };
+        if (ok && mx - mn <= 0.15) return { X: ox * CELL, Z: oz * CELL };
       }
     }
     return null;
   });
   check('found a flat, clear build site', !!site);
   if (!site) { await browser.close(); console.log('BUILD TESTS FAIL'); process.exit(1); }
+  const { X, Z } = site;
 
-  const built = await page.evaluate((site) => {
+  // Stand well away so "you are standing there" never blocks placement, then
+  // commit the whole plan in one go. Symbolic refs resolve to real piece ids.
+  const built2 = await page.evaluate((slots, site) => {
     const isl = window.__island;
-    const slots = [
-      { type: 'foundation_sq', i: site.I,     j: site.J },
-      { type: 'foundation_sq', i: site.I + 1, j: site.J },
-      { type: 'foundation_sq', i: site.I,     j: site.J + 1 },
-      { type: 'foundation_sq', i: site.I + 1, j: site.J + 1 },
-      { type: 'foundation_tri', i: site.I - 1, j: site.J + 1, q: 3 },
-      { type: 'wall_doorway', i: site.I,     j: site.J,     e: 0 },
-      { type: 'wall',        i: site.I,     j: site.J,     e: 3 },
-      { type: 'wall_window', i: site.I + 1, j: site.J,     e: 1 },
-      { type: 'stairs',      i: site.I + 1, j: site.J,     e: 0 },
-      { type: 'wall',        i: site.I + 1, j: site.J + 1, e: 1 },
-      { type: 'wall',        i: site.I + 1, j: site.J + 1, e: 2 },
-      { type: 'wall',        i: site.I,     j: site.J + 1, e: 2 },
-      { type: 'wall',        i: site.I,     j: site.J + 1, e: 3 },
-      { type: 'wall',        i: site.I - 1, j: site.J + 1, e: 3 },
-      { type: 'floor_sq',    i: site.I,     j: site.J },
-      { type: 'floor_sq',    i: site.I + 1, j: site.J },
-      { type: 'floor_sq',    i: site.I,     j: site.J + 1 },
-      { type: 'floor_sq',    i: site.I + 1, j: site.J + 1 },
-      { type: 'floor_tri',   i: site.I - 1, j: site.J + 1, q: 0 },
-    ];
-    // Stand well away so "you are standing there" never blocks placement.
-    isl.warp((site.I + 6) * 3, (site.J + 6) * 3 + 45);
+    isl.warp(site.X + 18, site.Z + 50);
     const results = [];
+    const refToId = {};
     for (const sl of slots) {
-      const r = isl.build.placeAt(sl.type, sl);
-      results.push({ type: sl.type, i: sl.i, j: sl.j, ok: r.ok, reason: r.reason });
+      const slot = { type: sl.type, x: sl.x, z: sl.z, q: sl.q, e: sl.e };
+      if (sl.fidRef) slot.fid = refToId[sl.fidRef];
+      const r = isl.build.placeAt(sl.type, slot);
+      if (r.piece && sl.ref) refToId[sl.ref] = r.piece.id;
+      results.push({ type: sl.type, x: sl.x, z: sl.z, fid: slot.fid, e: sl.e, ok: r.ok, reason: r.reason });
     }
     return {
       results,
       count: isl.build.count(),
       level: isl.build.level,
       pieces: isl.build.pieces.map((p) => ({
-        type: p.type, i: p.i, j: p.j, q: p.q, e: p.e,
-        minY: p.minY, maxY: p.maxY,
+        type: p.type, id: p.id, fid: p.fid, q: p.q, e: p.e,
+        x: p.x, z: p.z, minY: p.minY, maxY: p.maxY,
       })),
       colliders: isl.colliders.length,
       floors: isl.floorRegions.length,
     };
-  }, site);
+  }, planSlots(X, Z), site);
 
-  const failed = built.results.filter((r) => !r.ok);
+  const failed = built2.results.filter((r) => !r.ok);
   console.log('failed placements: ' + JSON.stringify(failed));
-  check('all ' + built.results.length + ' pieces placed', failed.length === 0);
-  check('piece count is ' + built.results.length, built.count === built.results.length);
-  check('level equals first foundation top', Math.abs(built.level - built.pieces[0].maxY) < 1e-6);
-  const walls = built.pieces.filter((p) => p.type.startsWith('wall'));
-  check('every wall sits on the build level', walls.every((p) => Math.abs(p.minY - built.level) < 1e-6));
-  const floors = built.pieces.filter((p) => p.type.startsWith('floor'));
-  check('every floor top is level + wall height', floors.every((p) => Math.abs(p.maxY - (built.level + 3)) < 1e-6));
-  check('colliders were registered', built.colliders > pre.colliders);
-  check('floor regions were registered', built.floors > pre.floors);
-  check('tri pieces carry their orientation',
-    built.pieces.some((p) => p.type === 'foundation_tri' && p.q === 3) &&
-    built.pieces.some((p) => p.type === 'floor_tri' && p.q === 0));
-  const expected = buildSlots(site.I, site.J).map((sl) => sl.type + '@' + sl.i + ',' + sl.j);
-  const actual = built.pieces.map((p) => p.type + '@' + p.i + ',' + p.j);
-  check('every piece snapped to its intended grid cell',
-    expected.sort().join('|') === actual.sort().join('|'));
+  check('all ' + built2.results.length + ' pieces placed', failed.length === 0);
+  check('piece count is ' + built2.results.length, built2.count === built2.results.length);
+  check('level equals first foundation top', Math.abs(built2.level - built2.pieces[0].maxY) < 1e-6);
+  const walls = built2.pieces.filter((p) => p.type.startsWith('wall'));
+  check('every wall sits on the build level', walls.every((p) => Math.abs(p.minY - built2.level) < 1e-6));
+  const floors = built2.pieces.filter((p) => p.type.startsWith('floor'));
+  check('every floor top is level + wall height', floors.every((p) => Math.abs(p.maxY - (built2.level + 3)) < 1e-6));
+  check('colliders were registered', built2.colliders > pre.colliders);
+  check('floor regions were registered', built2.floors > pre.floors);
+  const triFound = built2.pieces.find((p) => p.type === 'foundation_tri');
+  const triFloor = built2.pieces.find((p) => p.type === 'floor_tri');
+  check('triangle foundation + floor carry the same orientation',
+    triFound && triFound.q === 0 && triFloor && triFloor.q === 0);
+  // Free placement: every piece sits at its intended world position.
+  const expectedTypes = [
+    'foundation_sq', 'foundation_sq', 'foundation_sq', 'foundation_sq', 'foundation_tri',
+    'wall_doorway', 'wall', 'wall_window', 'stairs',
+    'wall', 'wall', 'wall', 'wall', 'wall',
+    'floor_sq', 'floor_sq', 'floor_sq', 'floor_sq', 'floor_tri',
+  ];
+  const actualTypes = built2.pieces.map((p) => p.type);
+  check('all intended piece types present',
+    expectedTypes.slice().sort().join('|') === actualTypes.slice().sort().join('|'));
+  // Attached pieces cite a real foundation, and the slanted wall is on the
+  // triangle foundation.
+  const ids = new Set(built2.pieces.map((p) => p.id));
+  check('attached pieces cite an existing foundation',
+    built2.pieces.every((p) => p.fid == null || ids.has(p.fid)));
+  check('the rotated slanted-edge wall sits on the triangle foundation',
+    triFound && built2.pieces.some((p) => p.type === 'wall' && p.fid === triFound.id));
+  // Foundations keep their exact free coordinates.
+  check('foundations sit at their exact free positions',
+    built2.pieces.filter((p) => p.type === 'foundation_sq').length === 4 &&
+    Math.abs(triFound.x - (X - 2.6)) < 1e-6 && Math.abs(triFound.z - (Z + 4.5)) < 1e-6);
 
-  // ---- E. snapping + overlap rejection ----------------------------------------
-  s = await page.evaluate((site) => {
+  // ---- E. free placement + overlap rejection ------------------------------------
+  s = await page.evaluate((X, Z) => {
     const b = window.__island.build;
-    const free = b.socketsAt((site.I + 2) * 3 + 1.5, site.J * 3 + 1.5); // empty cell east
-    const occ = b.socketsAt(site.I * 3 + 1.5, site.J * 3 + 1.5);        // filled cell
+    b.setPiece('foundation_sq');
+    const free = b.socketsAt(X + 8.2, Z + 2.3); // off-grid, empty
+    const occ = b.socketsAt(X + 1.5, Z + 1.5);  // centre of the first foundation
     return {
-      freeFirst: free[0] ? { i: free[0].slot.i, j: free[0].slot.j, ok: free[0].ok } : null,
+      freeFirst: free[0] ? { x: free[0].slot.x, z: free[0].slot.z, ok: free[0].ok } : null,
       freeCount: free.length,
-      occFirst: occ[0] ? { i: occ[0].slot.i, j: occ[0].slot.j, ok: occ[0].ok, reason: occ[0].reason } : null,
+      occFirst: occ[0] ? { x: occ[0].slot.x, z: occ[0].slot.z, ok: occ[0].ok, reason: occ[0].reason } : null,
     };
-  }, site);
-  check('aiming at an empty cell snaps candidates to that cell',
-    s.freeFirst && s.freeFirst.ok && s.freeFirst.i === site.I + 2 && s.freeFirst.j === site.J);
-  check('overlap on a filled cell is rejected',
-    s.occFirst && !s.occFirst.ok && s.occFirst.i === site.I && s.occFirst.j === site.J &&
-    /overlaps/.test(s.occFirst.reason));
+  }, X, Z);
+  check('free placement: the candidate sits exactly at the aim, off-grid',
+    s.freeFirst && s.freeFirst.ok &&
+    Math.abs(s.freeFirst.x - (X + 8.2)) < 1e-6 && Math.abs(s.freeFirst.z - (Z + 2.3)) < 1e-6);
+  check('overlap on an existing foundation is rejected',
+    s.occFirst && !s.occFirst.ok && /overlaps/.test(s.occFirst.reason));
 
-  // ---- E2. Q / wheel cycle between valid snap candidates ----------------------
-  // Stand south of the free cell looking at it; aim should see several valid
-  // sockets there. Retry a bit farther south if the first aim is too sparse.
+  // ---- E2. Q / wheel cycle between valid candidates -----------------------------
+  // A triangle foundation offers two orientations at the aim; each must be
+  // reachable and valid on open ground.
   let okCount = 0;
-  for (const dz of [3.5, 6.5, 9.5]) {
-    await page.evaluate((site, d) => {
+  for (const pitch of [-0.35, -0.7, -1.0]) {
+    await page.evaluate((X, Z, p) => {
       const isl = window.__island;
-      isl.warp((site.I + 2) * 3 + 1.5, site.J * 3 - d);
+      isl.build.setPiece('foundation_tri');
+      isl.warp(X + 9.5, Z + 1.5);
       isl.setYaw(Math.PI);
-      isl.setPitch(-0.35);
+      isl.setPitch(p);
       isl.tick(1 / 60);
       isl.camera.updateMatrixWorld(true); // ray casts need a fresh matrix
-    }, site, dz);
+    }, X, Z, pitch);
     try {
       await page.waitForFunction(() => {
         const c = window.__island.build.candidates;
@@ -326,14 +422,14 @@ function buildSlots(I, J) {
       window.__island.build.candidates.filter((c) => c.ok).length);
     if (okCount >= 2) break;
   }
-  check('aim yields at least two valid snap sockets', okCount >= 2);
+  check('triangle aim yields two valid orientation candidates', okCount >= 2);
   s = await page.evaluate(() => {
     const b = window.__island.build;
     const before = b.candIndex;
     b.cycleCandidate(-1);
     return { before, after: b.candIndex, ok: b.candidates[b.candIndex] ? b.candidates[b.candIndex].ok : false };
   });
-  check('cycleCandidate moves between valid snap sockets',
+  check('cycleCandidate moves between valid candidates',
     s.after !== s.before && s.ok);
   const i0 = s.after;
   await page.keyboard.press('KeyQ');
@@ -344,20 +440,21 @@ function buildSlots(I, J) {
   check('mouse wheel cycles to another valid candidate', i2 !== i1);
 
   // ---- F. ghost colour feedback ------------------------------------------------
-  // The ghost follows the cycled candidate, so each aim first waits for the
-  // ray-marched candidate list, then pins candIndex at the cell under test.
-  await page.evaluate((site) => {
+  // The ghost follows the aim; each aim first waits for the ray-marched
+  // candidate list, then pins candIndex at the candidate under test.
+  await page.evaluate((X, Z) => {
     const isl = window.__island;
-    isl.warp((site.I + 2) * 3 + 1.5, site.J * 3 - 3.5); // south of the free cell
+    isl.build.setPiece('foundation_sq');
+    isl.warp(X + 7.5, Z - 2); // south of empty ground east of the house
     isl.setYaw(Math.PI);   // face north
-    isl.setPitch(-0.35);   // march the centre ray down into the cell
+    isl.setPitch(-0.35);   // march the centre ray down into the ground
     isl.tick(1 / 60);
     isl.camera.updateMatrixWorld(true);
-  }, site);
-  await page.waitForFunction((site) => {
+  }, X, Z);
+  await page.waitForFunction(() => {
     const c = window.__island.build.candidates;
-    return c.length > 0 && c[0] && c[0].slot.i === site.I + 2 && c[0].slot.j === site.J && c[0].ok;
-  }, { timeout: 5000 }, site);
+    return c.length > 0 && c[0] && c[0].ok;
+  }, { timeout: 5000 });
   await page.evaluate(() => { window.__island.build.candIndex = 0; });
   await page.waitForFunction(() => {
     const g = window.__island.build.ghost;
@@ -371,22 +468,22 @@ function buildSlots(I, J) {
   check('valid ghost is green', s.ghost && s.color === 0x3dff88);
   check('build bar reports the piece and validity', /Square Foundation/.test(s.barText) && /valid/.test(s.barText));
 
-  await page.evaluate((site) => {
+  await page.evaluate((X, Z) => {
     const isl = window.__island;
-    isl.warp(site.I * 3 + 1.5, site.J * 3 - 3.5); // south of the filled cell
+    isl.warp(X + 1.5, Z - 2); // south of the first foundation
     isl.setYaw(Math.PI);
     isl.setPitch(-0.35);
     isl.tick(1 / 60);
     isl.camera.updateMatrixWorld(true);
-  }, site);
-  await page.waitForFunction((site) => {
+  }, X, Z);
+  await page.waitForFunction(() => {
     const c = window.__island.build.candidates;
-    return c.some((x) => x.slot.i === site.I && x.slot.j === site.J && !x.ok);
-  }, { timeout: 5000 }, site);
-  await page.evaluate((site) => {
+    return c.length > 0 && c.some((x) => !x.ok);
+  }, { timeout: 5000 });
+  await page.evaluate(() => {
     window.__island.build.candIndex =
-      window.__island.build.candidates.findIndex((x) => x.slot.i === site.I && x.slot.j === site.J);
-  }, site);
+      window.__island.build.candidates.findIndex((x) => !x.ok);
+  });
   await page.waitForFunction(() => {
     const g = window.__island.build.ghost;
     return !!g && g.children[0].material.color.getHex() === 0xff4455;
@@ -397,27 +494,28 @@ function buildSlots(I, J) {
   }));
   check('invalid ghost is red', s.ghost && s.color === 0xff4455);
 
-  // ---- G. X removes the aimed piece, and it can be re-placed -------------------
-  await page.evaluate((site) => {
+  // ---- G. X removes the aimed piece --------------------------------------------
+  const winFid = built2.pieces.find((p) => p.type === 'wall_window');
+  await page.evaluate((X, Z) => {
     const isl = window.__island;
-    isl.warp((site.I + 2) * 3 + 4, site.J * 3 + 1.5); // stand east of the window wall
-    isl.setYaw(Math.PI / 2); // face west
+    isl.warp(X + 10, Z + 1.5); // stand east of the window wall
+    isl.setYaw(Math.PI / 2);   // face west
     isl.setPitch(-0.05);
     isl.tick(1 / 60); // put the camera where the player is
     isl.camera.updateMatrixWorld(true); // the removal raycast needs it now
-  }, site);
+  }, X, Z);
   await page.keyboard.press('KeyX');
   s = await page.evaluate(() => ({
     count: window.__island.build.count(),
     hasWindow: window.__island.build.pieces.some((p) => p.type === 'wall_window'),
   }));
-  check('X removes the aimed window wall', s.count === built.count - 1 && !s.hasWindow);
+  check('X removes the aimed window wall', s.count === built2.count - 1 && !s.hasWindow);
 
-  s = await page.evaluate((site) => {
-    const r = window.__island.build.placeAt('wall_window', { type: 'wall_window', i: site.I + 1, j: site.J, e: 1 });
+  const winPlace = await page.evaluate((X, Z, fid) => {
+    const r = window.__island.build.placeAt('wall_window', { type: 'wall_window', fid, e: 1 });
     return { ok: r.ok, count: window.__island.build.count() };
-  }, site);
-  check('the window wall can be re-placed', s.ok && s.count === built.count);
+  }, X, Z, winFid.fid);
+  check('the window wall can be re-placed', winPlace.ok && winPlace.count === built2.count);
 
   // ---- H. walking ---------------------------------------------------------------
   const walk = await page.evaluate((site) => {
@@ -427,7 +525,7 @@ function buildSlots(I, J) {
     const out = {};
 
     // 1) stand on the foundation top (not the terrain below it)
-    const fx = site.I * 3 + 1.5, fz = site.J * 3 + 1.5;
+    const fx = site.X + 1.5, fz = site.Z + 1.5;
     isl.warp(fx, fz);
     isl.player.pos.y = level;
     isl.player.vel.set(0, 0, 0);
@@ -453,7 +551,7 @@ function buildSlots(I, J) {
     };
 
     // 2) walk north through the doorway
-    isl.warp(site.I * 3 + 1.5, site.J * 3 - 3);
+    isl.warp(site.X + 1.5, site.Z - 3);
     isl.setYaw(Math.PI);
     isl.keys.KeyW = true;
     for (let k = 0; k < 120; k++) isl.tick(1 / 60);
@@ -461,7 +559,7 @@ function buildSlots(I, J) {
     out.door = { x: isl.player.pos.x, z: isl.player.pos.z, y: isl.player.pos.y };
 
     // 3) walk east into the window wall from inside — the wall must block
-    isl.warp((site.I + 2) * 3 - 2.5, site.J * 3 + 1.5);
+    isl.warp(site.X + 3.5, site.Z + 1.5);
     isl.player.pos.y = level;
     isl.setYaw(-Math.PI / 2); // face east
     isl.keys.KeyW = true;
@@ -469,8 +567,8 @@ function buildSlots(I, J) {
     isl.keys.KeyW = false;
     out.wall = { x: isl.player.pos.x };
 
-    // 4) walk up the stairs from the south
-    isl.warp((site.I + 1) * 3 + 1.5, site.J * 3 - 2.5);
+    // 4) walk up the stairs from the south, next to the doorway
+    isl.warp(site.X + 4.5, site.Z - 2.5);
     isl.setYaw(Math.PI);
     isl.keys.KeyW = true;
     for (let k = 0; k < 120; k++) isl.tick(1 / 60);
@@ -480,7 +578,7 @@ function buildSlots(I, J) {
     // 5) Walk south off the triangle floor slab. No wall covers that edge and
     // the drop is a full floor height, so the player must go airborne and land
     // on the terrain below instead of snapping back onto a surface.
-    isl.warp((site.I - 1) * 3 + 1.5, (site.J + 1) * 3 + 0.8);
+    isl.warp(site.X - 2.6, site.Z + 5);
     isl.setYaw(0); // face south
     isl.keys.KeyW = true;
     let air = 0;
@@ -499,22 +597,22 @@ function buildSlots(I, J) {
   }, site);
 
   check('player stands on the foundation, not the terrain',
-    Math.abs(walk.stand.y - built.level) < 0.02 && walk.stand.y - walk.stand.terrain > 0.15);
+    Math.abs(walk.stand.y - built2.level) < 0.02 && walk.stand.y - walk.stand.terrain > 0.15);
   check('player walked through the doorway into the house',
-    walk.door.z > site.J * 3 + 1 && Math.abs(walk.door.y - built.level) < 0.02);
-  check('window wall blocked the walk', walk.wall.x < (site.I + 2) * 3 - 0.4);
+    walk.door.z > site.Z + 1 && Math.abs(walk.door.y - built2.level) < 0.02);
+  check('window wall blocked the walk', walk.wall.x < site.X + 5.6);
   check('stairs carried the player up to the build level',
-    walk.stairs.y >= built.level - 0.02 && walk.stairs.z > site.J * 3);
+    walk.stairs.y >= built2.level - 0.02 && walk.stairs.z > site.Z);
   check('height-aware ground sees the foundation top under the slab',
-    Math.abs(walk.ground.pgUnder - built.level) < 0.02 &&
-    Math.abs(walk.ground.naive - (built.level + 3)) < 0.02 &&
+    Math.abs(walk.ground.pgUnder - built2.level) < 0.02 &&
+    Math.abs(walk.ground.naive - (built2.level + 3)) < 0.02 &&
     walk.ground.pgUnder < walk.ground.naive - 1);
   check('ground query with feet on the slab returns the slab top',
-    Math.abs(walk.floor.y - (built.level + 3)) < 0.02 &&
-    Math.abs(walk.floor.pg - (built.level + 3)) < 0.02 &&
+    Math.abs(walk.floor.y - (built2.level + 3)) < 0.02 &&
+    Math.abs(walk.floor.pg - (built2.level + 3)) < 0.02 &&
     walk.floor.pg - walk.ground.terrain > 1);
   check('walked off the floor edge and fell to the terrain below',
-    walk.fall.z < (site.J + 1) * 3 - 0.5 && walk.fall.y < walk.fall.top - 0.6 &&
+    walk.fall.z < site.Z + 3.4 && walk.fall.y < walk.fall.top - 0.6 &&
     Math.abs(walk.fall.y - walk.fall.terrain) < 0.35 && walk.fall.air >= 4);
 
   // ---- I. the plan is never consumed -------------------------------------------
@@ -527,26 +625,50 @@ function buildSlots(I, J) {
   // ---- J. screenshots -----------------------------------------------------------
   await page.evaluate((site) => {
     const isl = window.__island;
-    isl.warp((site.I + 2) * 3 + 13, site.J * 3 - 13); // south-east viewpoint
+    isl.warp((site.X + 19), site.Z - 13); // south-east viewpoint
     isl.setYaw(2.4);   // face north-west
     isl.setPitch(-0.06);
     isl.tick(1 / 60);
   }, site);
-  await new Promise((r) => setTimeout(r, 200));
+  await sleep(200);
   await page.screenshot({ path: OUT + '\\build_house.png' });
 
   await page.evaluate((site) => {
     const isl = window.__island;
-    isl.warp(site.I * 3 + 1.5, site.J * 3 + 1.5);
+    isl.warp(site.X + 1.5, site.Z + 1.5);
     isl.player.pos.y = isl.build.level;
     isl.setYaw(0);   // face south, through the doorway
     isl.setPitch(0);
     isl.tick(1 / 60);
   }, site);
-  await new Promise((r) => setTimeout(r, 200));
+  await sleep(200);
   await page.screenshot({ path: OUT + '\\build_inside.png' });
 
-  // ---- K. Escape exits build mode ------------------------------------------------
+  // ---- K. foundation removal cascades to everything attached -------------------
+  // (Runs after the screenshots so the house photos stay intact.)
+  const cascade = await page.evaluate((X, Z) => {
+    const isl = window.__island;
+    const f1 = isl.build.pieces.find((p) =>
+      p.type === 'foundation_sq' && Math.abs(p.x - (X + 4.5)) < 0.01 && Math.abs(p.z - (Z + 1.5)) < 0.01);
+    const attached = isl.build.pieces.filter((p) => p.fid === f1.id).length;
+    const removed = isl.build.removePieceById(f1.id);
+    return {
+      attached,
+      removed,
+      left: isl.build.pieces.filter((p) => p.fid === f1.id).length,
+      hasF1: isl.build.pieces.some((p) => p.id === f1.id),
+      count: isl.build.count(),
+      level: isl.build.level,
+    };
+  }, X, Z);
+  check('removePieceById reports the removal', cascade.removed === true);
+  check('cascade removes the foundation itself', cascade.hasF1 === false);
+  check('cascade removes every attached piece (window wall, stairs, floor)',
+    cascade.left === 0 && cascade.attached === 3);
+  check('build level survives because other foundations remain',
+    cascade.level !== null && Math.abs(cascade.level - built2.level) < 1e-6);
+
+  // ---- L. Escape exits build mode ------------------------------------------------
   s = await page.evaluate(() => ({ mode: window.__island.build.mode }));
   check('still in build mode before Esc', s.mode === 'build');
   await page.keyboard.press('Escape');
