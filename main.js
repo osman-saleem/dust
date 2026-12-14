@@ -2038,8 +2038,10 @@ function buildAxeMesh(scale = 1) {
   const g = new THREE.Group();
   const woodMat = new THREE.MeshStandardMaterial({ color: 0x94694a, roughness: 0.9, metalness: 0 });
   const steelMat = new THREE.MeshStandardMaterial({ color: 0x9ba3aa, roughness: 0.35, metalness: 0.8 });
+  const edgeMat = new THREE.MeshStandardMaterial({ color: 0xd9dee3, roughness: 0.28, metalness: 0.85 });
   capFog(woodMat);
   capFog(steelMat);
+  capFog(edgeMat);
 
   const handle = new THREE.Mesh(
     new THREE.CylinderGeometry(0.022 * scale, 0.034 * scale, 0.66 * scale, 7),
@@ -2048,21 +2050,47 @@ function buildAxeMesh(scale = 1) {
   handle.position.y = 0.05 * scale; // spans -0.28 .. 0.38 along the grip
   g.add(handle);
 
-  // Head: an extruded wedge, wide at the far edge so the bit reads as a blade.
+  // Head: a flared bit centered on the grip so the poll wraps it and the
+  // handle pokes out above like a knob. The bit points to -x, screen-left
+  // when held, matching the icon. A lighter wedge along the bit mimics a
+  // ground bevel.
   const sh = new THREE.Shape();
-  sh.moveTo(-0.02, -0.07);
-  sh.lineTo(0.11, -0.045);
-  sh.lineTo(0.145, 0.03);
-  sh.lineTo(0.02, 0.10);
+  sh.moveTo(0.06, 0.09);     // poll top, just right of the handle
+  sh.lineTo(-0.11, 0.08);    // bit top corner
+  sh.lineTo(-0.155, 0.045);  // bevel top outer
+  sh.lineTo(-0.17, -0.05);   // cutting-edge bulge
+  sh.lineTo(-0.145, -0.14);  // bit tip
+  sh.lineTo(-0.035, -0.07);  // underside meets the handle
+  sh.lineTo(0.06, -0.085);   // poll bottom
   sh.closePath();
   const headGeo = new THREE.ExtrudeGeometry(sh, {
     depth: 0.05 * scale, bevelEnabled: true,
-    bevelSize: 0.005 * scale, bevelThickness: 0.005 * scale, bevelSegments: 1,
+    bevelSize: 0.004 * scale, bevelThickness: 0.004 * scale, bevelSegments: 1,
   });
   headGeo.translate(0, 0, -0.025 * scale); // center the extrusion on z = 0
   const head = new THREE.Mesh(headGeo, steelMat);
-  head.position.set(0.03 * scale, 0.30 * scale, 0);
+  head.position.y = 0.23 * scale; // handle pokes out above as a knob
+  // Cancel the viewmodel's rest yaw so the blade profile faces the player
+  // (bit to screen-left) like the reference art, instead of edge-on.
+  head.rotation.y = -0.5;
   g.add(head);
+
+  // Bright ground-bevel strip hugging the cutting edge, proud of both faces.
+  const bev = new THREE.Shape();
+  bev.moveTo(-0.113, 0.083);
+  bev.lineTo(-0.159, 0.043);
+  bev.lineTo(-0.174, -0.05);
+  bev.lineTo(-0.148, -0.145);
+  bev.lineTo(-0.105, -0.078);
+  bev.lineTo(-0.128, -0.016);
+  bev.lineTo(-0.105, 0.028);
+  bev.closePath();
+  const bevGeo = new THREE.ExtrudeGeometry(bev, { depth: 0.064 * scale, bevelEnabled: false });
+  bevGeo.translate(0, 0, -0.032 * scale);
+  const bevel = new THREE.Mesh(bevGeo, edgeMat);
+  bevel.position.y = 0.23 * scale;
+  bevel.rotation.y = -0.5;
+  g.add(bevel);
 
   return g;
 }
