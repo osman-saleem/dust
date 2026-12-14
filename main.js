@@ -2524,7 +2524,7 @@ const WIN_W = 1.2, WIN_H = 1.2, WIN_SILL = 1.0;
 const ST_W = 1.2;              // stair width
 const ST_TREAD = 0.5;          // stair tread depth per step
 const ST_RISE_MAX = 0.5;       // max riser height (walkable step)
-const MAX_SLOPE = 0.9;         // reject foundations on ground steeper than this
+const MAX_SLOPE = 0.9;         // steeper ground never takes the shared level
 
 // Shared palette (same colours as the cabin, fog-capped like every other mat).
 const buildMatStone = new THREE.MeshStandardMaterial({ color: 0x7d7a72, roughness: 1 });
@@ -2604,23 +2604,26 @@ function foundationPoly(type, x, z, yaw) {
   return triLocalPoly(yaw).map(([lx, lz]) => [x + lx, z + lz]);
 }
 
-// Outward edge-normal angles (x,z plane) of a foundation type at a yaw. Two
-// edges can be shared when snapping only if the normal angles match.
-function edgeNormals(type, yaw) {
-  if (type === 'foundation_sq') {
-    const out = [];
-    for (let j = 0; j < 4; j++) out.push(-yaw + j * Math.PI / 2);
-    return out;
-  }
-  const out = [];
-  for (let k = 0; k < 3; k++) out.push(yaw + Math.PI / 6 + k * (Math.PI * 2 / 3));
-  return out;
-}
-
 function angleGap(a, b) {
   let d = (a - b) % (Math.PI * 2);
   if (d < 0) d += Math.PI * 2;
   return Math.min(d, Math.PI * 2 - d);
+}
+
+// The yaw a foundation of this type takes when it joins an edge whose outward
+// normal is `target`: it has to present the opposite normal across the shared
+// edge, and of the orientations that do, the one closest to the neighbour's
+// own yaw is chosen so a join keeps looking like what already stands there.
+function snapYaw(type, target, nearYaw) {
+  const raw = type === 'foundation_sq'
+    ? [-target, Math.PI / 2 - target, Math.PI - target, -Math.PI / 2 - target]
+    : [target - Math.PI / 6, target - Math.PI / 6 - Math.PI * 2 / 3, target - Math.PI / 6 + Math.PI * 2 / 3];
+  let best = raw[0], bestGap = angleGap(best, nearYaw);
+  for (const y of raw.slice(1)) {
+    const g = angleGap(y, nearYaw);
+    if (g < bestGap) { best = y; bestGap = g; }
+  }
+  return best;
 }
 
 // Horizontal view direction as an (x, z) angle: foundation previews rotate
@@ -2811,10 +2814,23 @@ function wallOrStairOnEdge(f, e) {
   return false;
 }
 
+// A foundation this close to an existing one is part of that structure and
+// keeps the shared build level; beyond it a foundation stands on its own
+// ground (the house plan's longest foundation gap is ~4.1 m).
+function nearFoundation(x, z) {
+  const r2 = (1.5 * BUILD_CELL) * (1.5 * BUILD_CELL);
+  for (const p of BUILD.pieces) {
+    if (p.type !== 'foundation_sq' && p.type !== 'foundation_tri') continue;
+    if ((p.x - x) * (p.x - x) + (p.z - z) * (p.z - z) <= r2) return true;
+  }
+  return false;
+}
+
 // ---- placement computation ------------------------------------------
 // Returns a descriptor with every field the visual/collider builders need,
-// or null when the slot is structurally impossible (missing support, terrain
-// poke, steep ground). Overlap checks happen separately in conflictReason().
+// or null when the slot is structurally impossible (missing support, no
+// walls under a floor, stairs with nothing to climb). Overlap checks happen
+// separately in conflictReason().
 // Foundations are free-placed at world (x, z); walls, floors and stairs hang
 // off a foundation id plus one of the polygon edges around it.
 function computePlacement(slot) {
@@ -2827,12 +2843,14 @@ function computePlacement(slot) {
     d.yaw = slot.yaw || 0;
     d.poly = foundationPoly(t, d.x, d.z, d.yaw);
     const tr = terrainUnder(d.poly);
-    const level = BUILD.level !== null ? BUILD.level : tr.max + FOUND_RISE;
-    if (BUILD.level !== null) {
-      if (tr.max > level - 0.02) return null; // terrain would poke through
-      if (tr.slope > MAX_SLOPE) return null;  // ground too steep to level
-    }
-    d.top = level;
+    // The slab always sits on the ground under the aim, uphill or down. Only a
+    // slot beside an existing foundation keeps the shared build level, so a
+    // structure stays on one floor line; a free placement follows the terrain
+    // instead and terrain alone never blocks it.
+    let top = tr.max + FOUND_RISE;
+    if (BUILD.level !== null && tr.max <= BUILD.level - 0.02 &&
+        tr.slope <= MAX_SLOPE && nearFoundation(d.x, d.z)) top = BUILD.level;
+    d.top = top;
     d.bottom = tr.min - 0.6;
     d.minY = d.bottom; d.maxY = d.top;
     return d;
@@ -2850,7 +2868,7 @@ function computePlacement(slot) {
     d.mid = E.mid;
     d.cx = E.mid[0]; d.cz = E.mid[1];
     d.yaw = E.wallYaw;
-    d.base = BUILD.level !== null ? BUILD.level : 0;
+    d.base = f.maxY;
     d.top = d.base + WALL_H;
     d.poly = edgeRect(E.mid[0], E.mid[1], d.yaw);
     d.minY = d.base; d.maxY = d.top;
@@ -2864,7 +2882,7 @@ function computePlacement(slot) {
     // Floors seat on their foundation, so they copy its yaw to keep the wall
     // line up.
     d.yaw = f.yaw;
-    d.top = BUILD.level + WALL_H;
+    d.top = f.maxY + WALL_H;
     d.minY = d.top - FLOOR_T; d.maxY = d.top;
     d.poly = foundationPoly(t === 'floor_sq' ? 'foundation_sq' : 'foundation_tri', d.x, d.z, d.yaw);
     return d;
@@ -2875,7 +2893,7 @@ function computePlacement(slot) {
     d.e = slot.e | 0;
     d.mid = E.mid;
     d.cx = E.mid[0]; d.cz = E.mid[1];
-    const level = BUILD.level;
+    const level = f.maxY;
     // The run length and the foot terrain are coupled (run depends on the
     // rise, the rise on the foot height); iterate a few times to settle.
     let run = 2.5, n = 1, terrainFoot = 0;
@@ -3141,19 +3159,22 @@ function candidatesFor(type, aim) {
 
   if (type === 'foundation_sq' || type === 'foundation_tri') {
     // Edge-flush join: near an existing foundation, offer the mirrored centre
-    // that shares each matching edge, taking that foundation's yaw.
+    // that shares each edge, at the yaw that lays one of the joiner's edges
+    // along it. Solving the yaw per edge (rather than copying the neighbour's)
+    // lets a square join a triangle edge and vice versa.
     const snaps = [];
     for (const f of BUILD.pieces) {
       if (f.type !== 'foundation_sq' && f.type !== 'foundation_tri') continue;
       const edges = polyEdges(foundationPoly(f.type, f.x, f.z, f.yaw));
-      const tn = edgeNormals(type, f.yaw);
       for (let e = 0; e < edges.length; e++) {
         const N = edges[e].n, M = edges[e].mid;
-        if (!tn.some((a) => angleGap(a, Math.atan2(N[1], N[0])) < 1e-6)) continue;
+        // The joiner presents the opposite normal across the shared edge.
+        const target = Math.atan2(-N[1], -N[0]);
         const dot = (f.x - M[0]) * N[0] + (f.z - M[1]) * N[1];
         const cx = f.x - 2 * dot * N[0], cz = f.z - 2 * dot * N[1];
         const dd = (cx - aim.x) * (cx - aim.x) + (cz - aim.z) * (cz - aim.z);
-        if (dd <= SNAP_JOIN2) snaps.push({ slot: { type, x: cx, z: cz, yaw: f.yaw }, dist: dd });
+        if (dd <= SNAP_JOIN2)
+          snaps.push({ slot: { type, x: cx, z: cz, yaw: snapYaw(type, target, f.yaw) }, dist: dd });
       }
     }
     snaps.sort((a, b) => a.dist - b.dist);
@@ -3219,6 +3240,16 @@ function updateGhost() {
   const aim = buildAimPoint();
   BUILD.aim.copy(aim);
   BUILD.candidates = candidatesFor(BUILD.piece, aim);
+  // The build reaches only so far: a candidate whose spot is beyond it is
+  // shown in red with the reason instead of being placeable.
+  const reach2 = BUILD_REACH * BUILD_REACH;
+  for (const c of BUILD.candidates) {
+    if (!c.ok || !c.d) continue;
+    const px = c.d.cx != null ? c.d.cx : c.slot.x, pz = c.d.cz != null ? c.d.cz : c.slot.z;
+    if ((px - pos.x) * (px - pos.x) + (pz - pos.z) * (pz - pos.z) > reach2) {
+      c.ok = false; c.reason = 'too far';
+    }
+  }
   if (BUILD.candIndex >= BUILD.candidates.length) BUILD.candIndex = 0;
   const cand = BUILD.candidates[BUILD.candIndex];
   if (!cand || !cand.d) {
