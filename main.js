@@ -3145,15 +3145,16 @@ function removeAimed() {
 
 // ---- candidate generation -------------------------------------------
 // Every slot of the given type within reach of the aim, validated and sorted
-// nearest-first. Each entry: { slot, d, ok, reason }. Foundations sit exactly
-// at the aim point — one candidate per orientation step — while walls, floors
-// and stairs attach to the polygon edges of nearby foundations.
+// nearest-first — except a valid edge-flush join near the aim, which outranks
+// everything else so a foundation placed beside an existing one snaps instead
+// of drifting free at the raw aim point. Each entry:
+// { slot, d, ok, reason, snap }.
 function candidatesFor(type, aim) {
   const out = [];
   const reach2 = (BUILD_REACH + 0.5) * (BUILD_REACH + 0.5);
-  const push = (slot) => {
+  const push = (slot, snap) => {
     const v = validateSlot(slot);
-    out.push({ slot, d: v.d, ok: v.ok, reason: v.reason });
+    out.push({ slot, d: v.d, ok: v.ok, reason: v.reason, snap: !!snap });
   };
   const near = (x, z) => (x - aim.x) * (x - aim.x) + (z - aim.z) * (z - aim.z) <= reach2;
 
@@ -3178,7 +3179,7 @@ function candidatesFor(type, aim) {
       }
     }
     snaps.sort((a, b) => a.dist - b.dist);
-    for (const sn of snaps) push(sn.slot);
+    for (const sn of snaps) push(sn.slot, true);
     // Free placement: the preview follows the aim, rotated with the view so a
     // triangle always points away from the player and a square stays aligned.
     const v = viewYaw();
@@ -3212,7 +3213,14 @@ function candidatesFor(type, aim) {
     const px = d.mid ? d.mid[0] : d.cx, pz = d.mid ? d.mid[1] : d.cz;
     return (px - aim.x) * (px - aim.x) + (pz - aim.z) * (pz - aim.z);
   };
-  out.sort((a, b) => distOf(a) - distOf(b));
+  out.sort((a, b) => {
+    // A valid join outranks the free slot even when the free one is closer,
+    // because snapping to the neighbour edge is what the player meant to do;
+    // everything else falls back to nearest-first.
+    const sa = a.ok && a.snap ? 0 : 1, sb = b.ok && b.snap ? 0 : 1;
+    if (sa !== sb) return sa - sb;
+    return distOf(a) - distOf(b);
+  });
   return out;
 }
 
@@ -3387,8 +3395,9 @@ function cyclePiece(dir) {
   setPiece(BUILD_PIECES[((idx + dir) % n + n) % n].id);
 }
 
-// Q / wheel advance between the valid snap sockets of the current piece,
-// nearest first; piece types change only through the radial menu.
+// Q / wheel advance between the valid candidate sockets of the current piece
+// (valid edge-flush joins first, then nearest); piece types change only
+// through the radial menu.
 function cycleCandidate(dir) {
   if (BUILD.mode !== 'build') return;
   const ok = [];

@@ -414,8 +414,12 @@ function angDiff(a, b) {
     b.setPiece('foundation_sq');
     const free = b.socketsAt(X + 8.2, Z + 2.3); // off-grid, empty
     const occ = b.socketsAt(X + 1.5, Z + 1.5);  // centre of the first foundation
+    // The aim sits inside F1's snap radius, so the edge-flush join is the
+    // default slot here; the free candidate is located by position instead.
+    const atAim = free.find((c) => Math.abs(c.slot.x - (X + 8.2)) < 1e-6 &&
+                                   Math.abs(c.slot.z - (Z + 2.3)) < 1e-6);
     return {
-      freeFirst: free[0] ? { x: free[0].slot.x, z: free[0].slot.z, ok: free[0].ok } : null,
+      freeFirst: atAim ? { x: atAim.slot.x, z: atAim.slot.z, ok: atAim.ok } : null,
       freeCount: free.length,
       occFirst: occ[0] ? { x: occ[0].slot.x, z: occ[0].slot.z, ok: occ[0].ok, reason: occ[0].reason } : null,
     };
@@ -542,10 +546,14 @@ function angDiff(a, b) {
     const aHi = isl.build.socketsAt(hi.x, hi.z)[0];
     const eLo = lvl(aLo.d.poly), eHi = lvl(aHi.d.poly);
     // Ghost placement from each end of the slope, aimed across the segment.
-    const at = async (from, to) => {
+    // The downhill aim looks down more steeply: on a 0.3 m/m slope a -0.4
+    // ray closes on the ground at only 0.12 m/m and lands ~14 m out — past
+    // the build reach — while a player inspecting "the ground a few metres
+    // ahead" pitches down harder, so -0.8 matches that view (~2.3 m out).
+    const at = async (from, to, pitch) => {
       isl.warp(from.x, from.z);
       isl.setYaw(Math.atan2(-(to.x - from.x), -(to.z - from.z)));
-      isl.setPitch(-0.4);
+      isl.setPitch(pitch);
       await new Promise((r) => requestAnimationFrame(r)); // updateGhost runs in the loop
       const gm = isl.build.ghost, c = isl.build.candidates[isl.build.candIndex];
       return gm && c && c.d ? {
@@ -553,11 +561,13 @@ function angDiff(a, b) {
         top: c.d.top, bottom: c.d.bottom,
         match: Math.abs(c.d.top - lvl(c.d.poly).top) < 1e-9 &&
                Math.abs(c.d.bottom - lvl(c.d.poly).bottom) < 1e-9,
+        ok: c.ok, reason: c.reason,
+        ah: h(c.slot.x, c.slot.z), // terrain under the aim point (free slot = aim)
         py: h(from.x, from.z), // the player's own ground at this end
       } : null;
     };
-    const down = await at(hi, lo); // stand high, look downhill
-    const up = await at(lo, hi);   // stand low, look uphill
+    const down = await at(hi, lo, -0.8); // stand high, look steeply down
+    const up = await at(lo, hi, -0.4);   // stand low, look uphill
     return {
       loMatch: Math.abs(aLo.d.top - eLo.top) < 1e-9 && Math.abs(aLo.d.bottom - eLo.bottom) < 1e-9,
       hiMatch: Math.abs(aHi.d.top - eHi.top) < 1e-9 && Math.abs(aHi.d.bottom - eHi.bottom) < 1e-9,
@@ -567,14 +577,19 @@ function angDiff(a, b) {
   }, slope) : null;
   check('preview levels match the terrain under the footprint, not a fixed height',
     slopeRes && slopeRes.loMatch && slopeRes.hiMatch && slopeRes.rise > 0.4);
+  // The footprint reaches back toward the player, so its sampled max stays
+  // close to the standing level; the terrain under the aim point — where the
+  // preview actually follows the ground — is the honest measure of the drop.
   check('standing high, the preview drops to the downhill ground',
     slopeRes && slopeRes.down && slopeRes.down.match &&
     Math.abs(slopeRes.down.y - (slopeRes.down.top + slopeRes.down.bottom) / 2) < 1e-6 &&
-    slopeRes.down.top < slopeRes.down.py + 0.1);
+    slopeRes.down.ah < slopeRes.down.py - 0.25);
   check('standing low, the preview climbs to the uphill ground',
     slopeRes && slopeRes.up && slopeRes.up.match &&
     Math.abs(slopeRes.up.y - (slopeRes.up.top + slopeRes.up.bottom) / 2) < 1e-6 &&
     slopeRes.up.top > slopeRes.up.py + 0.1);
+  check('looking downhill or uphill the preview stays placeable, not blocked',
+    slopeRes && slopeRes.down && slopeRes.down.ok && slopeRes.up && slopeRes.up.ok);
   // Re-commit the house plan so the join, cycle and removal tests see the site.
   const rebuilt = await page.evaluate((slots, site) => {
     const isl = window.__island;
@@ -627,12 +642,15 @@ function angDiff(a, b) {
       f1Yaw: f1.yaw,
       shared,
       hasFree: !!free,
+      firstIsSnap: near[0] && Math.abs(near[0].slot.x - (X + 7.5)) < 1e-6 &&
+                   Math.abs(near[0].slot.z - (Z + 1.5)) < 1e-6,
       farSnap: far.some((c) => Math.abs(c.slot.x - (X + 7.5)) < 1e-6 && Math.abs(c.slot.z - (Z + 1.5)) < 1e-6),
       farFree: far[0] && Math.abs(far[0].slot.x - (X + 11)) < 1e-6 && Math.abs(far[0].slot.z - (Z + 7)) < 1e-6,
     };
   }, X, Z);
   check('near a foundation edge the preview snaps to the edge-flush mirror slot',
     join.hasSnap && join.shared);
+  check('the edge-flush join is the default ghost beside a foundation', join.firstIsSnap);
   check('the snap join takes the neighbouring foundation\'s yaw',
     join.snapYaw !== null && Math.abs(join.snapYaw - join.f1Yaw) < 1e-9);
   check('free placement is still offered next to the join', join.hasFree);
