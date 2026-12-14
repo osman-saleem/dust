@@ -336,7 +336,7 @@ function angDiff(a, b) {
       level: isl.build.level,
       pieces: isl.build.pieces.map((p) => ({
         type: p.type, id: p.id, fid: p.fid, q: p.q, e: p.e,
-        x: p.x, z: p.z, minY: p.minY, maxY: p.maxY,
+        x: p.x, z: p.z, minY: p.minY, maxY: p.maxY, poly: p.poly,
       })),
       colliders: isl.colliders.length,
       floors: isl.floorRegions.length,
@@ -358,6 +358,34 @@ function angDiff(a, b) {
   const triFloor = built2.pieces.find((p) => p.type === 'floor_tri');
   check('triangle foundation + floor carry the same orientation',
     triFound && triFound.q === 0 && triFloor && triFloor.q === 0);
+  // Measured equilateralness: edges of the placed world-space footprints,
+  // compared against the square foundation's own edge length.
+  const sqFound = built2.pieces.find((p) => p.type === 'foundation_sq');
+  const sqSide = Math.hypot(sqFound.poly[1][0] - sqFound.poly[0][0],
+                            sqFound.poly[1][1] - sqFound.poly[0][1]);
+  const measureTri = (piece) => {
+    const P = piece.poly, sides = [], angles = [];
+    for (let k = 0; k < P.length; k++) {
+      const a = P[k], b = P[(k + 1) % P.length], c = P[(k + 2) % P.length];
+      sides.push(Math.hypot(b[0] - a[0], b[1] - a[1]));
+      const dot = (a[0] - b[0]) * (c[0] - b[0]) + (a[1] - b[1]) * (c[1] - b[1]);
+      const lb = Math.hypot(a[0] - b[0], a[1] - b[1]);
+      const lc = Math.hypot(c[0] - b[0], c[1] - b[1]);
+      angles.push(Math.acos(dot / (lb * lc)) * 180 / Math.PI);
+    }
+    return { sides, angles };
+  };
+  const mF = measureTri(triFound);
+  check('triangle foundation is a triangle with 3 edges', mF.sides.length === 3);
+  check('triangle foundation edges equal the square foundation edge',
+    mF.sides.every((d) => Math.abs(d - sqSide) < 1e-9));
+  check('triangle foundation interior angles are 60° (not a right triangle)',
+    mF.angles.every((a) => Math.abs(a - 60) < 1e-6));
+  const mT = measureTri(triFloor);
+  check('triangle floor edges equal the square foundation edge',
+    mT.sides.every((d) => Math.abs(d - sqSide) < 1e-9));
+  check('triangle floor interior angles are 60°',
+    mT.angles.every((a) => Math.abs(a - 60) < 1e-6));
   // Free placement: every piece sits at its intended world position.
   const expectedTypes = [
     'foundation_sq', 'foundation_sq', 'foundation_sq', 'foundation_sq', 'foundation_tri',
