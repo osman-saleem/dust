@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Island Walk</title>
+  <link rel="icon" href="data:,">
+  <style>
+    html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: #a9c9e4; }
+    canvas { display: block; }
+    #overlay {
+      position: fixed; inset: 0; z-index: 10;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      gap: 14px; text-align: center; color: #fff; cursor: pointer;
+      background: rgba(8, 24, 40, 0.55); user-select: none;
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    #overlay h1 { margin: 0; font-size: 2.2rem; letter-spacing: 2px; text-shadow: 0 2px 8px rgba(0,0,0,.4); }
+    #overlay p { margin: 0; font-size: 1rem; opacity: .9; }
+    #overlay .keys { display: flex; gap: 18px; flex-wrap: wrap; justify-content: center; max-width: 520px; }
+    #overlay .keys span { display: flex; flex-direction: column; gap: 4px; font-size: .8rem; opacity: .85; }
+    kbd {
+      font: 600 .75rem/1.2 ui-monospace, Consolas, monospace;
+      background: rgba(255,255,255,.15); border: 1px solid rgba(255,255,255,.35);
+      border-radius: 4px; padding: 4px 8px;
+    }
+    #crosshair {
+      position: fixed; top: 50%; left: 50%; z-index: 5; display: none;
+      width: 4px; height: 4px; margin: -2px 0 0 -2px; border-radius: 50%;
+      background: rgba(255,255,255,.85); box-shadow: 0 0 4px rgba(0,0,0,.5);
+      pointer-events: none;
+    }
+    /* ---- HUD: inventory, hotbar, prompts ---- */
+    #inv-upper, #hotbar {
+      position: fixed; left: 50%; transform: translateX(-50%);
+      display: grid; grid-template-columns: repeat(6, auto);
+      gap: 6px; padding: 10px; z-index: 20;
+      background: rgba(12, 16, 24, 0.72);
+      border: 1px solid rgba(255,255,255,0.14);
+      border-radius: 10px;
+      box-shadow: 0 4px 18px rgba(0,0,0,0.35);
+      user-select: none;
+    }
+    #inv-upper { bottom: 96px; display: none; }
+    #inv-upper.open { display: grid; }
+    #hotbar { bottom: 14px; }
+    .slot {
+      width: 52px; height: 52px; border-radius: 6px; position: relative;
+      background-color: rgba(255,255,255,0.06);
+      background-size: 40px 40px; background-repeat: no-repeat; background-position: center;
+      border: 1.5px solid rgba(255,255,255,0.18);
+      transition: border-color .08s, background-color .08s;
+    }
+    .slot:hover { background-color: rgba(255,255,255,0.12); border-color: rgba(255,255,255,0.35); }
+    .slot.sel { border-color: #ffd27f; box-shadow: 0 0 6px rgba(255,205,120,0.55); }
+    .slot.drag-src { opacity: 0.35; }
+    .slot.drag-over { border-color: #9fd8ff; background-color: rgba(159,216,255,0.18); }
+    .slot .num {
+      position: absolute; right: 3px; bottom: 2px;
+      font: 600 10px/1 ui-monospace, Consolas, monospace;
+      color: rgba(255,255,255,0.55);
+    }
+    #drag-ghost {
+      position: fixed; width: 56px; height: 56px; z-index: 30; display: none;
+      pointer-events: none; transform: translate(-50%,-50%);
+      background-size: 44px 44px; background-repeat: no-repeat; background-position: center;
+      filter: drop-shadow(0 2px 6px rgba(0,0,0,.5));
+    }
+    #pickup {
+      position: fixed; left: 50%; transform: translateX(-50%); bottom: 88px;
+      z-index: 20; display: none; pointer-events: none;
+      color: #fff; font: 14px system-ui, -apple-system, "Segoe UI", sans-serif;
+      background: rgba(0,0,0,.5); padding: 6px 14px; border-radius: 6px;
+      text-shadow: 0 1px 3px rgba(0,0,0,.6);
+    }
+    #pickup b { color: #ffd27f; }
+    #toast {
+      position: fixed; left: 50%; top: 30%; transform: translateX(-50%);
+      z-index: 20; pointer-events: none;
+      color: #fff; font: 600 18px system-ui, -apple-system, "Segoe UI", sans-serif;
+      text-shadow: 0 1px 5px rgba(0,0,0,.7);
+      opacity: 0; transition: opacity .25s;
+    }
+    #toast.show { opacity: 1; }
+    /* ---- build mode: radial piece picker + status bar ---- */
+    #radial {
+      position: fixed; left: 50%; top: 50%; z-index: 25;
+      display: none; width: 0; height: 0;
+    }
+    #radial .wedge {
+      position: absolute; left: -78px; top: -24px;
+      width: 156px; height: 48px;
+      display: flex; align-items: center; justify-content: center;
+      color: #fff; font: 600 13px system-ui, -apple-system, "Segoe UI", sans-serif;
+      background: rgba(12, 16, 24, 0.82);
+      border: 1.5px solid rgba(255, 255, 255, 0.25);
+      border-radius: 10px;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+      user-select: none; white-space: nowrap;
+    }
+    #radial .wedge.hi {
+      background: rgba(61, 255, 136, 0.22);
+      border-color: #3dff88; color: #dcffe9;
+      box-shadow: 0 0 12px rgba(61, 255, 136, 0.5);
+    }
+    #buildbar {
+      position: fixed; left: 50%; transform: translateX(-50%); bottom: 84px;
+      z-index: 20; display: none; pointer-events: none;
+      color: #fff; font: 13px system-ui, -apple-system, "Segoe UI", sans-serif;
+      background: rgba(12, 16, 24, 0.72);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 8px; padding: 8px 16px;
+      box-shadow: 0 4px 18px rgba(0, 0, 0, 0.35);
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
+      white-space: nowrap;
+    }
+    #buildbar b { color: #ffd27f; }
+    #buildbar .ok { color: #7dff9e; }
+    #buildbar .no { color: #ff8a8a; }
+    #buildbar .hint { opacity: 0.75; margin-left: 10px; font-size: 11px; }
+  </style>
+  <script type="importmap">
+    { "imports": { "three": "./three.module.js" } }
+  </script>
+  <script>
+    // Surface any JS/module load error visibly instead of a blank page.
+    window.addEventListener('error', function (e) {
+      var d = document.getElementById('error-banner');
+      if (!d) {
+        d = document.createElement('div');
+        d.id = 'error-banner';
+        d.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:999;background:#b00020;color:#fff;padding:8px 12px;font:13px/1.4 ui-monospace,Consolas,monospace;white-space:pre-wrap';
+        document.body.appendChild(d);
+      }
+      d.textContent = 'ERROR: ' + (e.message || e.type) + (e.filename ? ' @ ' + e.filename : '');
+    });
+  </script>
+</head>
+<body>
+  <div id="overlay">
+    <h1>ISLAND WALK</h1>
+    <p>Click anywhere to start</p>
+    <div class="keys">
+      <span><kbd>W A S D</kbd> move</span>
+      <span><kbd>Mouse</kbd> look</span>
+      <span><kbd>Space</kbd> jump</span>
+      <span><kbd>Shift</kbd> sprint</span>
+      <span><kbd>Tab</kbd> inventory</span>
+      <span><kbd>1&ndash;6</kbd> hotbar</span>
+      <span><kbd>E</kbd> pick up</span>
+      <span><kbd>Left Click</kbd> swing axe</span>
+      <span><kbd>2</kbd> building plan</span>
+      <span><kbd>R</kbd> hold: piece menu &middot; <kbd>LMB</kbd> place &middot; <kbd>RMB</kbd> rotate &middot; <kbd>Q</kbd>/<kbd>wheel</kbd> cycle spots &middot; <kbd>X</kbd> remove</span>
+      <span><kbd>Esc</kbd> close menu / exit build</span>
+    </div>
+  </div>
+  <div id="crosshair"></div>
+  <div id="inv-upper"></div>
+  <div id="hotbar"></div>
+  <div id="pickup"></div>
+  <div id="toast"></div>
+  <div id="drag-ghost"></div>
+  <div id="radial"></div>
+  <div id="buildbar"></div>
+  <script type="module" src="./main.js"></script>
+</body>
+</html>

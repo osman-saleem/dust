@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Sky test</title>
+  <style>
+    html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: #000; }
+    canvas { display: block; }
+    #overlay, #crosshair { display: none; }
+  </style>
+  <script type="importmap">
+    { "imports": { "three": "../three.module.js" } }
+  </script>
+</head>
+<body>
+  <!-- main.js expects these elements; kept hidden for the test harness -->
+  <div id="overlay"></div>
+  <div id="crosshair"></div>
+  <script type="module">
+    import '../main.js';
+    // Hash format: #time=pitch=sun|moon[=forest]   e.g. #0.40=0.30=sun=forest
+    const [tS, pitchS, look, warp] = (location.hash || '#0.40=0.30=sun').slice(1).split('=');
+    const api = window.__island;
+    const t = Number(tS);
+    api.setDayTime(t);
+    api.setPitch(Number(pitchS));
+
+    // Recompute the sun's horizontal direction (mirrors main.js orbit math)
+    // and face it, or face the moon when the shot is a night one.
+    const az = t * Math.PI * 2;
+    let dx = Math.cos(az) * Math.cos(0.5);
+    let dz = Math.cos(az) * Math.sin(0.5);
+    if (look === 'moon') { dx = -dx; dz = -dz; }
+    api.setYaw(Math.atan2(-dx, -dz));
+
+    // Warp to an open coastal spot: trees/boulders/deadwood all require
+    // ground above ~20 m, so the beach band is guaranteed empty of props.
+    // The 'forest' variant instead drops the player among sampled trees, so
+    // nearby 3D meshes and distant billboards both land in frame.
+    let spot = null;
+    if (warp === 'forest' && api.treePositions.length) {
+      spot = [api.treePositions[32].x, api.treePositions[32].z];
+    }
+    if (!spot) {
+      for (let r = 2600; r <= 3400 && !spot; r += 50) {
+        for (let a = 0; a < Math.PI * 2 && !spot; a += 0.3) {
+          const x = Math.cos(a) * r, z = Math.sin(a) * r;
+          const h = api.sampleTerrain(x, z);
+          if (h > 1 && h < 18) spot = [x, z];
+        }
+      }
+    }
+    if (spot) api.warp(spot[0], spot[1]);
+  </script>
+</body>
+</html>
