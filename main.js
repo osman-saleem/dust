@@ -1908,7 +1908,12 @@ document.addEventListener('pointerlockchange', () => {
   locked = document.pointerLockElement === renderer.domElement;
   syncOverlay();
 });
+// Raw cursor position, tracked even while pointer lock is released so the
+// radial menu can highlight the wedge under the mouse.
+const mouse = { x: window.innerWidth / 2, y: window.innerHeight / 2 };
 document.addEventListener('mousemove', (e) => {
+  mouse.x = e.clientX;
+  mouse.y = e.clientY;
   if (!locked) return;
   yaw -= e.movementX * 0.0022;
   pitch -= e.movementY * 0.0022;
@@ -2275,7 +2280,9 @@ function showToast(text) {
 }
 
 function syncOverlay() {
-  overlay.style.display = (locked || invOpen) ? 'none' : 'flex';
+  // The radial menu runs with the pointer lock released, so the start overlay
+  // has to stay out of its way while the menu is up.
+  overlay.style.display = (locked || invOpen || BUILD.radialOpen) ? 'none' : 'flex';
   crosshair.style.display = locked ? 'block' : 'none';
 }
 
@@ -3162,15 +3169,26 @@ function buildRadial() {
     w.dataset.idx = String(k);
     const ang = k * 45 - 90; // 0 at top, clockwise
     w.style.transform = 'rotate(' + ang + 'deg) translateY(-118px) rotate(' + (-ang) + 'deg)';
+    w.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      BUILD.radialHi = k;
+      closeRadial(true);
+    });
     radialEl.appendChild(w);
   });
 }
 buildRadial();
 
+// The highlighted wedge is the one under the free mouse cursor: while the menu
+// is up the pointer lock is released, so raw client coordinates map straight
+// onto the eight 45 degree sectors around the screen centre.
 function radialWedge() {
-  let a = (-yaw) % (Math.PI * 2);
-  if (a < 0) a += Math.PI * 2;
-  return Math.floor(a / (Math.PI / 4)) % 8;
+  const r = radialEl.getBoundingClientRect();
+  const dx = mouse.x - (r.left + r.width / 2);
+  const dy = mouse.y - (r.top + r.height / 2);
+  const k = Math.round((Math.atan2(dy, dx) * 180 / Math.PI + 90) / 45);
+  return ((k % 8) + 8) % 8;
 }
 
 function openRadial() {
@@ -3179,14 +3197,18 @@ function openRadial() {
   BUILD.radialHi = radialWedge();
   radialEl.style.display = 'flex';
   updateRadialHighlight();
+  document.exitPointerLock(); // free the cursor so the mouse can pick a wedge
 }
 
-// apply=false cancels the menu without selecting (Esc); R release / click select.
+// apply=false cancels the menu without selecting (Esc); R release, a wedge
+// click or a canvas click select. The pointer is re-locked afterwards so build
+// mode resumes immediately.
 function closeRadial(apply = true) {
   if (!BUILD.radialOpen) return;
   BUILD.radialOpen = false;
   radialEl.style.display = 'none';
   if (apply && BUILD.radialHi >= 0 && BUILD.radialHi < BUILD_PIECES.length) setPiece(BUILD_PIECES[BUILD.radialHi].id);
+  requestLock();
 }
 
 function updateRadialHighlight() {
@@ -3203,7 +3225,7 @@ function enterBuildMode() {
   if (!BUILD.piece) BUILD.piece = 'foundation_sq';
   BUILD.ghostKey = '';
   if (buildbarEl) buildbarEl.style.display = 'block';
-  showToast('Build mode — R pieces · LMB place · RMB rotate · X remove · Esc exit');
+  showToast('Build mode — R pieces (release to pick) · LMB place · RMB rotate · X remove · Esc exit');
 }
 
 function exitBuildMode() {
@@ -3269,7 +3291,7 @@ function updateBuildBar(cand) {
   buildbarEl.style.display = 'block';
   let html = '<b>' + pieceName(BUILD.piece) + '</b>';
   if (cand) html += cand.ok ? ' <span class="ok">✓ valid</span>' : ' <span class="no">✗ ' + cand.reason + '</span>';
-  html += ' <span class="hint">R pieces · LMB place · RMB rotate · Q/wheel cycle spots · X remove · Esc exit</span>';
+  html += ' <span class="hint">R pieces (release to pick) · LMB place · RMB rotate · Q/wheel cycle · X remove · Esc exit</span>';
   buildbarEl.innerHTML = html;
 }
 
