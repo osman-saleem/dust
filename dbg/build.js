@@ -36,11 +36,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function planSlots(X, Z) {
   const S = [];
   const put = (slot) => { S.push(slot); return slot; };
-  put({ type: 'foundation_sq', x: X + 1.5, z: Z + 1.5, q: 0, ref: 'F0' });
-  put({ type: 'foundation_sq', x: X + 4.5, z: Z + 1.5, q: 0, ref: 'F1' });
-  put({ type: 'foundation_sq', x: X + 1.5, z: Z + 4.5, q: 0, ref: 'F2' });
-  put({ type: 'foundation_sq', x: X + 4.5, z: Z + 4.5, q: 0, ref: 'F3' });
-  put({ type: 'foundation_tri', x: X - 2.6, z: Z + 4.5, q: 0, ref: 'FT' });
+  put({ type: 'foundation_sq', x: X + 1.5, z: Z + 1.5, yaw: 0, ref: 'F0' });
+  put({ type: 'foundation_sq', x: X + 4.5, z: Z + 1.5, yaw: 0, ref: 'F1' });
+  put({ type: 'foundation_sq', x: X + 1.5, z: Z + 4.5, yaw: 0, ref: 'F2' });
+  put({ type: 'foundation_sq', x: X + 4.5, z: Z + 4.5, yaw: 0, ref: 'F3' });
+  put({ type: 'foundation_tri', x: X - 2.6, z: Z + 4.5, yaw: 0, ref: 'FT' });
   put({ type: 'wall_doorway', fidRef: 'F0', e: 0 }); // south face, entry
   put({ type: 'wall', fidRef: 'F0', e: 3 });        // west face
   put({ type: 'wall_window', fidRef: 'F1', e: 1 }); // east face
@@ -318,13 +318,13 @@ function angDiff(a, b) {
 
   // Stand well away so "you are standing there" never blocks placement, then
   // commit the whole plan in one go. Symbolic refs resolve to real piece ids.
-  const built2 = await page.evaluate((slots, site) => {
+  let built2 = await page.evaluate((slots, site) => {
     const isl = window.__island;
     isl.warp(site.X + 18, site.Z + 50);
     const results = [];
     const refToId = {};
     for (const sl of slots) {
-      const slot = { type: sl.type, x: sl.x, z: sl.z, q: sl.q, e: sl.e };
+      const slot = { type: sl.type, x: sl.x, z: sl.z, yaw: sl.yaw, e: sl.e };
       if (sl.fidRef) slot.fid = refToId[sl.fidRef];
       const r = isl.build.placeAt(sl.type, slot);
       if (r.piece && sl.ref) refToId[sl.ref] = r.piece.id;
@@ -335,7 +335,7 @@ function angDiff(a, b) {
       count: isl.build.count(),
       level: isl.build.level,
       pieces: isl.build.pieces.map((p) => ({
-        type: p.type, id: p.id, fid: p.fid, q: p.q, e: p.e,
+        type: p.type, id: p.id, fid: p.fid, yaw: p.yaw, e: p.e,
         x: p.x, z: p.z, minY: p.minY, maxY: p.maxY, poly: p.poly,
       })),
       colliders: isl.colliders.length,
@@ -357,7 +357,7 @@ function angDiff(a, b) {
   const triFound = built2.pieces.find((p) => p.type === 'foundation_tri');
   const triFloor = built2.pieces.find((p) => p.type === 'floor_tri');
   check('triangle foundation + floor carry the same orientation',
-    triFound && triFound.q === 0 && triFloor && triFloor.q === 0);
+    triFound && triFound.yaw === 0 && triFloor && triFloor.yaw === 0);
   // Measured equilateralness: edges of the placed world-space footprints,
   // compared against the square foundation's own edge length.
   const sqFound = built2.pieces.find((p) => p.type === 'foundation_sq');
@@ -426,46 +426,248 @@ function angDiff(a, b) {
   check('overlap on an existing foundation is rejected',
     s.occFirst && !s.occFirst.ok && /overlaps/.test(s.occFirst.reason));
 
-  // ---- E2. Q / wheel cycle between valid candidates -----------------------------
-  // A triangle foundation offers two orientations at the aim; each must be
-  // reachable and valid on open ground.
-  let okCount = 0;
-  for (const pitch of [-0.35, -0.7, -1.0]) {
-    await page.evaluate((X, Z, p) => {
+  // ---- E2. foundation preview orientation, terrain height, and joins -----------
+  // Foundations carry a continuous yaw. The free preview spins with the view
+  // (a triangle always points away from the player, a square stays aligned),
+  // levels itself on the ground under the aim rather than on the player's
+  // height, and near an existing foundation it snaps to the mirrored centre
+  // that shares an edge instead of drifting free.
+
+  // E2a. Preview yaw tracks the camera: turning the head re-aims the ghost,
+  // and the triangle's apex always points along the view (away from the player).
+  const orient = [];
+  for (const yaw of [0, Math.PI / 3, Math.PI, -Math.PI / 4]) {
+    orient.push(await page.evaluate(async (y, X, Z) => {
       const isl = window.__island;
       isl.build.setPiece('foundation_tri');
-      isl.warp(X + 9.5, Z + 1.5);
-      isl.setYaw(Math.PI);
-      isl.setPitch(p);
-      isl.tick(1 / 60);
-      isl.camera.updateMatrixWorld(true); // ray casts need a fresh matrix
-    }, X, Z, pitch);
-    try {
-      await page.waitForFunction(() => {
-        const c = window.__island.build.candidates;
-        return c.length > 0 && c[0] && c[0].ok;
-      }, { timeout: 5000 });
-    } catch (e) { /* keep the last candidates and judge them */ }
-    okCount = await page.evaluate(() =>
-      window.__island.build.candidates.filter((c) => c.ok).length);
-    if (okCount >= 2) break;
+      isl.warp(X + 26, Z + 26); // open ground, far from the house and snap range
+      isl.setYaw(y);
+      isl.setPitch(-0.35);
+      await new Promise((r) => requestAnimationFrame(r)); // one rendered frame:
+      // updateGhost runs in the loop, not inside tick()
+      const m = isl.camera.matrixWorld.elements;
+      const v = Math.atan2(-m[10], -m[8]); // camera looks down -Z, onto XZ
+      const gap = (a, b) => {
+        let d = (a - b) % (2 * Math.PI);
+        if (d < 0) d += 2 * Math.PI;
+        return Math.min(d, 2 * Math.PI - d);
+      };
+      const c = isl.build.candidates[0];
+      return c ? { yaw: c.slot.yaw, pointGap: gap(Math.PI / 2 + c.slot.yaw, v) } : null;
+    }, yaw, X, Z));
   }
-  check('triangle aim yields two valid orientation candidates', okCount >= 2);
+  check('free triangle preview points away from the viewer at every head turn',
+    orient.length === 4 && orient.every((o) => o && o.pointGap < 1e-6));
+  check('preview yaw is continuous (distinct at every head angle)',
+    new Set(orient.map((o) => o.yaw.toFixed(4))).size === 4);
+  s = await page.evaluate(async () => {
+    const isl = window.__island;
+    isl.build.setPiece('foundation_sq');
+    isl.setYaw(Math.PI / 3);
+    await new Promise((r) => requestAnimationFrame(r));
+    const m = isl.camera.matrixWorld.elements;
+    const v = Math.atan2(-m[10], -m[8]);
+    const c = isl.build.candidates[0];
+    let d = (c.slot.yaw + v) % (2 * Math.PI);
+    if (d < 0) d += 2 * Math.PI;
+    return Math.min(d, 2 * Math.PI - d) < 1e-6;
+  });
+  check('free square preview stays aligned with the view', s === true);
+
+  // E2b. The preview levels itself on the ground under the aim, not on the
+  // player's height: on a slope the ghost climbs when you aim uphill and drops
+  // when you aim downhill, and both sit exactly at the sampled footprint level.
+  // Once a foundation exists, computePlacement pins every new top to the shared
+  // BUILD.level, so this must run on an empty site — the plan is cleared here
+  // and re-committed afterwards for the join and cycle tests below.
+  await page.evaluate(() => window.__island.build.clearAll());
+  const slope = await page.evaluate((X, Z) => {
+    const isl = window.__island;
+    const h = (x, z) => isl.sampleTerrain(x, z);
+    const DIRS = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
+    let best = null;
+    for (let gx = X - 250; gx <= X + 250; gx += 10) {
+      for (let gz = Z - 250; gz <= Z + 250; gz += 10) {
+        if (h(gx, gz) < 0.5) continue; // open ground, not shoreline
+        for (const [dx0, dz0] of DIRS) {
+          const l = Math.hypot(dx0, dz0);
+          const dx = dx0 / l, dz = dz0 / l;
+          for (const L of [5, 6]) {
+            let prev = h(gx, gz), up = true, down = true, ok = true;
+            for (let u = 1; u <= L; u++) {
+              const hh = h(gx + dx * u, gz + dz * u);
+              if (hh <= prev) up = false;
+              if (hh >= prev) down = false;
+              if (!up && !down) { ok = false; break; }
+              prev = hh;
+            }
+            if (!ok) continue;
+            const rise = prev - h(gx, gz);
+            // Steepest monotonic climb of 0.9 m+ over 5-6 m but no steeper
+            // than 0.3 m/m: a big enough drop to tell apart from the 0.3 m
+            // foundation rise margin, shallow enough to keep the aim geometry
+            // clean over the 4 m the ray travels at pitch -0.4.
+            if (rise < 0.9 || rise / L > 0.3) continue;
+            if (!best || rise > best.rise) {
+              best = { rise, lo: { x: gx, z: gz }, hi: { x: gx + dx * L, z: gz + dz * L } };
+            }
+          }
+        }
+      }
+    }
+    return best;
+  }, X, Z);
+  check('found a sloped patch for the terrain-following check', !!slope);
+  const slopeRes = slope ? await page.evaluate(async (g) => {
+    const isl = window.__island;
+    const h = (x, z) => isl.sampleTerrain(x, z);
+    // Mirrors terrainUnder(): footprint vertices, centroid and edge midpoints
+    // all contribute to the sampled min/max.
+    const lvl = (poly) => {
+      let mn = Infinity, mx = -Infinity;
+      const push = (x, z) => { const hh = h(x, z); mn = Math.min(mn, hh); mx = Math.max(mx, hh); };
+      let cx = 0, cz = 0;
+      for (const p of poly) { push(p[0], p[1]); cx += p[0]; cz += p[1]; }
+      push(cx / poly.length, cz / poly.length);
+      for (let k = 0; k < poly.length; k++) {
+        const a = poly[k], b = poly[(k + 1) % poly.length];
+        push((a[0] + b[0]) / 2, (a[1] + b[1]) / 2);
+      }
+      return { top: mx + 0.3, bottom: mn - 0.6 };
+    };
+    const lo = g.lo, hi = g.hi;
+    isl.build.setPiece('foundation_sq');
+    // Numeric levels at both ends of the segment (socketsAt bypasses the ray).
+    const aLo = isl.build.socketsAt(lo.x, lo.z)[0];
+    const aHi = isl.build.socketsAt(hi.x, hi.z)[0];
+    const eLo = lvl(aLo.d.poly), eHi = lvl(aHi.d.poly);
+    // Ghost placement from each end of the slope, aimed across the segment.
+    const at = async (from, to) => {
+      isl.warp(from.x, from.z);
+      isl.setYaw(Math.atan2(-(to.x - from.x), -(to.z - from.z)));
+      isl.setPitch(-0.4);
+      await new Promise((r) => requestAnimationFrame(r)); // updateGhost runs in the loop
+      const gm = isl.build.ghost, c = isl.build.candidates[isl.build.candIndex];
+      return gm && c && c.d ? {
+        y: gm.children[0].position.y,
+        top: c.d.top, bottom: c.d.bottom,
+        match: Math.abs(c.d.top - lvl(c.d.poly).top) < 1e-9 &&
+               Math.abs(c.d.bottom - lvl(c.d.poly).bottom) < 1e-9,
+        py: h(from.x, from.z), // the player's own ground at this end
+      } : null;
+    };
+    const down = await at(hi, lo); // stand high, look downhill
+    const up = await at(lo, hi);   // stand low, look uphill
+    return {
+      loMatch: Math.abs(aLo.d.top - eLo.top) < 1e-9 && Math.abs(aLo.d.bottom - eLo.bottom) < 1e-9,
+      hiMatch: Math.abs(aHi.d.top - eHi.top) < 1e-9 && Math.abs(aHi.d.bottom - eHi.bottom) < 1e-9,
+      rise: aHi.d.top - aLo.d.top,
+      down, up,
+    };
+  }, slope) : null;
+  check('preview levels match the terrain under the footprint, not a fixed height',
+    slopeRes && slopeRes.loMatch && slopeRes.hiMatch && slopeRes.rise > 0.4);
+  check('standing high, the preview drops to the downhill ground',
+    slopeRes && slopeRes.down && slopeRes.down.match &&
+    Math.abs(slopeRes.down.y - (slopeRes.down.top + slopeRes.down.bottom) / 2) < 1e-6 &&
+    slopeRes.down.top < slopeRes.down.py + 0.1);
+  check('standing low, the preview climbs to the uphill ground',
+    slopeRes && slopeRes.up && slopeRes.up.match &&
+    Math.abs(slopeRes.up.y - (slopeRes.up.top + slopeRes.up.bottom) / 2) < 1e-6 &&
+    slopeRes.up.top > slopeRes.up.py + 0.1);
+  // Re-commit the house plan so the join, cycle and removal tests see the site.
+  const rebuilt = await page.evaluate((slots, site) => {
+    const isl = window.__island;
+    isl.warp(site.X + 18, site.Z + 50);
+    const refToId = {};
+    const results = [];
+    for (const sl of slots) {
+      const slot = { type: sl.type, x: sl.x, z: sl.z, yaw: sl.yaw, e: sl.e };
+      if (sl.fidRef) slot.fid = refToId[sl.fidRef];
+      const r = isl.build.placeAt(sl.type, slot);
+      if (r.piece && sl.ref) refToId[sl.ref] = r.piece.id;
+      results.push({ type: sl.type, ok: r.ok });
+    }
+    return {
+      ok: results.every((r) => r.ok),
+      count: isl.build.count(),
+      level: isl.build.level,
+      pieces: isl.build.pieces.map((p) => ({
+        type: p.type, id: p.id, fid: p.fid, yaw: p.yaw, e: p.e,
+        x: p.x, z: p.z, minY: p.minY, maxY: p.maxY, poly: p.poly,
+      })),
+    };
+  }, planSlots(X, Z), site);
+  check('house plan re-committed after the terrain check',
+    rebuilt.ok && rebuilt.count === planSlots(X, Z).length);
+  built2 = rebuilt;
+
+  // E2c. Edge-flush join: 1.2 m from a neighbouring foundation's mirrored centre
+  // the preview snaps onto that edge-flush slot and takes its yaw; further out,
+  // placement stays free.
+  const join = await page.evaluate((X, Z) => {
+    const isl = window.__island;
+    isl.build.setPiece('foundation_sq');
+    const f1 = isl.build.pieces.find((p) =>
+      p.type === 'foundation_sq' && Math.abs(p.x - (X + 4.5)) < 0.01 && Math.abs(p.z - (Z + 1.5)) < 0.01);
+    const mid = (poly) => poly.map((a, k) => {
+      const b = poly[(k + 1) % poly.length];
+      return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+    });
+    const near = isl.build.socketsAt(X + 8.7, Z + 1.5);
+    const snap = near.find((c) => Math.abs(c.slot.x - (X + 7.5)) < 1e-6 && Math.abs(c.slot.z - (Z + 1.5)) < 1e-6);
+    const free = near.find((c) => Math.abs(c.slot.x - (X + 8.7)) < 1e-6 && Math.abs(c.slot.z - (Z + 1.5)) < 1e-6);
+    const far = isl.build.socketsAt(X + 11, Z + 7); // outside every snap radius
+    const joinMid = snap ? mid(snap.d.poly) : null;
+    const shared = joinMid && mid(f1.poly).some((m) =>
+      joinMid.some((j) => Math.hypot(j[0] - m[0], j[1] - m[1]) < 1e-9));
+    return {
+      hasSnap: !!snap && snap.ok,
+      snapYaw: snap ? snap.slot.yaw : null,
+      f1Yaw: f1.yaw,
+      shared,
+      hasFree: !!free,
+      farSnap: far.some((c) => Math.abs(c.slot.x - (X + 7.5)) < 1e-6 && Math.abs(c.slot.z - (Z + 1.5)) < 1e-6),
+      farFree: far[0] && Math.abs(far[0].slot.x - (X + 11)) < 1e-6 && Math.abs(far[0].slot.z - (Z + 7)) < 1e-6,
+    };
+  }, X, Z);
+  check('near a foundation edge the preview snaps to the edge-flush mirror slot',
+    join.hasSnap && join.shared);
+  check('the snap join takes the neighbouring foundation\'s yaw',
+    join.snapYaw !== null && Math.abs(join.snapYaw - join.f1Yaw) < 1e-9);
+  check('free placement is still offered next to the join', join.hasFree);
+  check('far from any foundation edge placement stays free', !join.farSnap && join.farFree);
+
+  // E2d. Q / wheel / cycleCandidate walk the candidate list (walls attach to
+  // many edges at once, so a near-house aim yields several candidates).
+  await page.evaluate((X, Z) => {
+    const isl = window.__island;
+    isl.build.setPiece('wall');
+    isl.warp(X + 3, Z - 5);
+    isl.setYaw(Math.PI); // face north across the house corner
+    isl.setPitch(-0.35);
+    isl.tick(1 / 60);
+    isl.camera.updateMatrixWorld(true);
+  }, X, Z);
+  await page.waitForFunction(() => window.__island.build.candidates.length >= 2, { timeout: 5000 });
   s = await page.evaluate(() => {
     const b = window.__island.build;
-    const before = b.candIndex;
+    const before = b.candIndex, n = b.candidates.length;
     b.cycleCandidate(-1);
-    return { before, after: b.candIndex, ok: b.candidates[b.candIndex] ? b.candidates[b.candIndex].ok : false };
+    return { before, after: b.candIndex, n };
   });
-  check('cycleCandidate moves between valid candidates',
-    s.after !== s.before && s.ok);
+  check('cycleCandidate moves between candidates', s.after !== s.before && s.n >= 2);
   const i0 = s.after;
   await page.keyboard.press('KeyQ');
   const i1 = await page.evaluate(() => window.__island.build.candIndex);
-  check('KeyQ cycles to another valid candidate', i1 !== i0);
+  check('KeyQ cycles to another candidate', i1 !== i0);
   await page.mouse.wheel({ deltaY: 120 });
   const i2 = await page.evaluate(() => window.__island.build.candIndex);
-  check('mouse wheel cycles to another valid candidate', i2 !== i1);
+  check('mouse wheel cycles to another candidate', i2 !== i1);
+  await page.evaluate((X, Z) => {
+    window.__island.build.setPiece('foundation_sq');
+    window.__island.warp(X + 7.5, Z - 2);
+  }, X, Z);
 
   // ---- F. ghost colour feedback ------------------------------------------------
   // The ghost follows the aim; each aim first waits for the ray-marched
