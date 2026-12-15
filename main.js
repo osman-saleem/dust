@@ -3005,8 +3005,8 @@ const BUILD_PIECES = [
   { id: 'floor_sq', name: 'Square Floor', desc: 'Covers the ground beneath.' },
   { id: 'floor_tri', name: 'Triangle Floor', desc: 'Fills odd corners of a floor.' },
   { id: 'stairs', name: 'Stairs', desc: 'A straight flight between levels.' },
-  { id: 'l_stairs', name: 'L Stairs', desc: 'Turns a corner as it climbs.' },
-  { id: 'u_stairs', name: 'U Stairs', desc: 'Doubles back to climb higher.' },
+  { id: 'l_stairs', name: 'L Stairs', desc: 'Turns a corner, climbing off a floor.' },
+  { id: 'u_stairs', name: 'U Stairs', desc: 'Doubles back, climbing off a floor.' },
 ];
 
 // Line-art pictograms for the radial ring and its hub (48x48, stroked with
@@ -3066,14 +3066,21 @@ function foundationById(id) {
     if (p.id === id && (p.type === 'foundation_sq' || p.type === 'foundation_tri')) return p;
   return null;
 }
+function pieceById(id) {
+  for (const p of BUILD.pieces)
+    if (p.id === id) return p;
+  return null;
+}
 function wallsOn(f) {
   let n = 0;
   for (const p of BUILD.pieces) if (p.fid === f.id && IS_WALL(p.type)) n++;
   return n;
 }
+// Only walls and the plain straight-stairs piece hang off a foundation edge;
+// L/U stairs seat on a support top instead and never claim an edge.
 function wallOrStairOnEdge(f, e) {
   for (const p of BUILD.pieces)
-    if (p.fid === f.id && p.e === e && (IS_WALL(p.type) || IS_STAIRS(p.type))) return true;
+    if (p.fid === f.id && p.e === e && (IS_WALL(p.type) || p.type === 'stairs')) return true;
   return false;
 }
 
@@ -3089,65 +3096,108 @@ function nearFoundation(x, z) {
   return false;
 }
 
-// World layout of a stair piece's treads and landing. Flight A runs straight
-// down the edge normal from the foundation top; the plain piece ends there.
-// L stairs turn 90 degrees on a landing pad and the second flight leaves the
-// pad along the perpendicular axis; U stairs double back alongside flight A,
-// offset one stair width, so both lanes meet at the pad. Every step edge
-// differs by exactly one riser (<= ST_RISE_MAX), so the piece stays walkable.
-// Returns { treads, land, polys }: treads is [{ x, z, yaw, top }] (yaw = mesh
-// rotation, top = walking surface), land the pad descriptor or null, polys the
-// world footprint rectangles used for overlap checks.
+// World layout of the plain straight-stairs piece: the flight runs straight
+// down the edge normal from the foundation top, one riser per step. Returns
+// { treads, land, polys } with the same field shapes as stairsTopLayout.
 function stairLayout(type, d) {
   const yaw = d.yaw, cs = Math.cos(yaw), sn = Math.sin(yaw);
   const [mx, mz] = d.mid;
   const hw = ST_W / 2;
-  const plain = type === 'stairs';
-  const nA = plain ? d.n : Math.ceil(d.n / 2);
-  const nB = d.n - nA;
-  const lzL = (nA + 0.25) * ST_TREAD; // landing centre, just past flight A
   const treads = [];
   const add = (lx, lz, k, ty) => treads.push({
     x: mx + lx * cs + lz * sn, z: mz - lx * sn + lz * cs,
     yaw: ty == null ? yaw : ty, top: d.base - k * d.rise,
   });
-  for (let k = 0; k < nA; k++) add(0, (k + 0.5) * ST_TREAD, k);
-  const land = {
-    x: mx + lzL * sn, z: mz + lzL * cs, yaw,
-    hx: hw, hz: hw, ox: 0, oz: 0,
-    top: d.base - (nA - 1) * d.rise,
-  };
+  for (let k = 0; k < d.n; k++) add(0, (k + 0.5) * ST_TREAD, k);
   const rect = (pts) => pts.map(([lx, lz]) => [mx + lx * cs + lz * sn, mz - lx * sn + lz * cs]);
-  const polys = [rect([[-hw, 0], [hw, 0], [hw, nA * ST_TREAD], [-hw, nA * ST_TREAD]])];
-  if (plain) return { treads, land: null, polys };
-  polys.push(rect([[-hw, lzL - hw], [hw, lzL - hw], [hw, lzL + hw], [-hw, lzL + hw]]));
+  const polys = [rect([[-hw, 0], [hw, 0], [hw, d.n * ST_TREAD], [-hw, d.n * ST_TREAD]])];
+  return { treads, land: null, polys };
+}
+
+// Upward layout for the L/U pieces, which seat on top of a foundation or a
+// floor instead of hanging off an edge: flight A climbs along local +Z from
+// the seat, a landing pad breaks the climb, and the second flight either turns
+// 90 degrees off the pad (L) or doubles back in a parallel lane beside flight
+// A (U). The last tread lands at seat + WALL_H, the height the next floor
+// slab sits at, and every step edge differs by one riser (<= ST_RISE_MAX) so
+// the piece stays walkable. Returns { treads, land, polys, flights }: flights
+// carries the stringer geometry the plank-and-rail mesh is built from.
+function stairsTopLayout(type, d) {
+  const yaw = d.yaw, cs = Math.cos(yaw), sn = Math.sin(yaw);
+  const hw = ST_W / 2;
+  const nA = Math.ceil(d.n / 2), nB = d.n - nA;
+  const T = ST_TREAD;
+  const treads = [];
+  const add = (lx, lz, top, ty) => treads.push({
+    x: d.x + lx * cs + lz * sn, z: d.z - lx * sn + lz * cs,
+    yaw: ty == null ? yaw : ty, top,
+  });
+  for (let k = 0; k < nA; k++) add(0, (k + 0.5) * T, d.base + (k + 1) * d.rise, yaw);
+  const rect = (pts) => pts.map(([lx, lz]) =>
+    [d.x + lx * cs + lz * sn, d.z - lx * sn + lz * cs]);
+  const flights = [];
+  // Landing pad: flush with the top tread of flight A. L's pad is one stair
+  // square wide; U's pad spans both lanes so flight B steps up straight off
+  // it instead of across a gap.
+  const padLx = type === 'u_stairs' ? ST_W / 2 : 0;
+  const padHx = type === 'u_stairs' ? ST_W : hw;
+  const land = {
+    x: d.x + padLx * cs + (nA * T + ST_W / 2) * sn,
+    z: d.z - padLx * sn + (nA * T + ST_W / 2) * cs,
+    yaw, hx: padHx, hz: hw, ox: 0, oz: 0,
+    top: d.base + nA * d.rise,
+  };
+  const polys = [rect([[-hw, 0], [hw, 0], [hw, nA * T], [-hw, nA * T]])];
+  polys.push(rect([[-padLx - padHx, nA * T], [padLx + padHx, nA * T],
+                   [padLx + padHx, nA * T + ST_W], [-padLx - padHx, nA * T + ST_W]]));
+  // Stringer A runs a hair past both ends of flight A, top face under the
+  // tread undersides.
+  flights.push({
+    x: d.x, z: d.z, yaw, len: nA * T + 0.5 * T, y0: d.base + d.rise - 0.09,
+    y1: land.top - 0.09,
+  });
   if (type === 'l_stairs') {
     // Second flight perpendicular: treads leave the pad along dirB.
     const ty = yaw + Math.PI / 2;
     const ds = Math.sin(ty), dc = Math.cos(ty);
     const lx = Math.cos(ty), lz = -Math.sin(ty); // perpendicular to dirB
     for (let j = 0; j < nB; j++) {
-      const along = hw + (j + 0.5) * ST_TREAD;
+      const along = ST_W / 2 + (j + 0.5) * T;
       treads.push({
         x: land.x + along * ds, z: land.z + along * dc,
-        yaw: ty, top: d.base - (nA + j) * d.rise,
+        yaw: ty, top: d.base + (nA + 1 + j) * d.rise,
       });
     }
+    const a0 = ST_W / 2 - 0.25 * T, a1 = ST_W / 2 + nB * T + 0.25 * T;
+    const yAt = (along) => d.base + (nA + 1 + (along - ST_W / 2 - 0.5 * T) / T) * d.rise - 0.09;
+    flights.push({
+      x: land.x + a0 * ds, z: land.z + a0 * dc, yaw: ty,
+      len: a1 - a0, y0: yAt(a0), y1: yAt(a1),
+    });
     polys.push([
-      [land.x + hw * ds - hw * lx, land.z + hw * dc - hw * lz],
-      [land.x + (hw + nB * ST_TREAD) * ds - hw * lx, land.z + (hw + nB * ST_TREAD) * dc - hw * lz],
-      [land.x + (hw + nB * ST_TREAD) * ds + hw * lx, land.z + (hw + nB * ST_TREAD) * dc + hw * lz],
-      [land.x + hw * ds + hw * lx, land.z + hw * dc + hw * lz],
+      [land.x + a0 * ds - hw * lx, land.z + a0 * dc - hw * lz],
+      [land.x + a1 * ds - hw * lx, land.z + a1 * dc - hw * lz],
+      [land.x + a1 * ds + hw * lx, land.z + a1 * dc + hw * lz],
+      [land.x + a0 * ds + hw * lx, land.z + a0 * dc + hw * lz],
     ]);
   } else {
-    // Switchback: parallel flight on the +lx side, running back to the edge.
+    // Switchback: parallel flight one stair width out, running back toward the
+    // seat so its top tread lands at the same height flight A's did.
     for (let j = 0; j < nB; j++)
-      add(ST_W, (nA - 0.5 - j) * ST_TREAD, nA + j);
-    // Tread boxes span [(nA-j-1)T, (nA-j)T], so their union runs [(nA-nB)T, nA*T].
-    polys.push(rect([[ST_W - hw, (nA - nB) * ST_TREAD], [ST_W + hw, (nA - nB) * ST_TREAD],
-                     [ST_W + hw, nA * ST_TREAD], [ST_W - hw, nA * ST_TREAD]]));
+      add(ST_W, (nA - 0.5 - j) * T, d.base + (nA + 1 + j) * d.rise, yaw);
+    const lz0 = nA * T + 0.25 * T, lz1 = (nA - nB) * T - 0.25 * T;
+    const yAt = (lz) => d.base + (nA + 1 + (nA * T - lz - 0.5 * T) / T) * d.rise - 0.09;
+    // Flight B climbs back toward the seat, so its stringer starts at the low
+    // (pad-side) end and runs in -Z; the mesh builder assumes +Z is the run
+    // direction, hence yaw + pi.
+    flights.push({
+      x: d.x + ST_W * cs + lz0 * sn, z: d.z - ST_W * sn + lz0 * cs,
+      yaw: yaw + Math.PI, len: lz0 - lz1, y0: yAt(lz0), y1: yAt(lz1),
+    });
+    polys.push(rect([[ST_W - hw, (nA - nB) * T], [ST_W + hw, (nA - nB) * T],
+                     [ST_W + hw, nA * T], [ST_W - hw, nA * T]]));
   }
-  return { treads, land, polys };
+  return { treads, land, polys, flights };
 }
 
 // ---- placement computation ------------------------------------------
@@ -3189,12 +3239,48 @@ function computePlacement(slot) {
     return d;
   }
 
+  if (t === 'l_stairs' || t === 'u_stairs') {
+    // L/U stairs seat on a support top (foundation or floor) and climb upward;
+    // the seat point is the start of flight A, at the aim the player picked.
+    const sup = slot.sup != null ? pieceById(slot.sup) : null;
+    if (!sup || !IS_SUPPORT_TOP(sup.type) || !sup.d) return null;
+    d.sup = sup.id;
+    d.x = slot.x; d.z = slot.z;
+    d.yaw = slot.yaw || 0;
+    d.base = sup.maxY;
+    d.n = Math.ceil(WALL_H / ST_RISE_MAX);
+    d.rise = WALL_H / d.n;
+    // Centre the piece on the aim: lay it out once at the raw seat, measure
+    // the footprint, shift the seat back by the footprint centre so the
+    // staircase is centred where the player aimed (and fits a square support
+    // when the aim is on one), then lay it out for real.
+    const raw = stairsTopLayout(t, d);
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (const q of raw.polys)
+      for (const [px, pz] of q) {
+        if (px < minX) minX = px;
+        if (px > maxX) maxX = px;
+        if (pz < minZ) minZ = pz;
+        if (pz > maxZ) maxZ = pz;
+      }
+    d.x -= (minX + maxX) / 2 - slot.x;
+    d.z -= (minZ + maxZ) / 2 - slot.z;
+    const lay = stairsTopLayout(t, d);
+    d.treads = lay.treads;
+    d.land = lay.land;
+    d.polys = lay.polys;
+    d.flights = lay.flights;
+    d.cx = d.x; d.cz = d.z;
+    d.minY = d.base; d.maxY = d.base + WALL_H;
+    return d;
+  }
+
   const f = slot.fid != null ? foundationById(slot.fid) : null;
   if (slot.fid != null && !f) return null;
   if (f) d.fid = f.id;
   if (!f && !IS_FLOOR(t)) return null;
 
-  if (IS_WALL(t) || IS_STAIRS(t)) {
+  if (IS_WALL(t) || t === 'stairs') {
     const edges = polyEdges(foundationPoly(f.type, f.x, f.z, f.yaw));
     const E = edges[slot.e | 0];
     if (!E) return null;
@@ -3269,9 +3355,8 @@ function computePlacement(slot) {
 const IS_WALL = (t) => t === 'wall' || t === 'wall_window' || t === 'wall_doorway';
 const IS_FLOOR = (t) => t === 'floor_sq' || t === 'floor_tri';
 const IS_FOUND = (t) => t === 'foundation_sq' || t === 'foundation_tri';
-// Stairs attach to a foundation edge and climb it; L/U variants add a landing
-// and a second flight (90-degree turn / switchback) to the same attachment.
-const IS_STAIRS = (t) => t === 'stairs' || t === 'l_stairs' || t === 'u_stairs';
+// Tops an L/U piece can seat on: a foundation's or a floor's walking surface.
+const IS_SUPPORT_TOP = (t) => IS_FOUND(t) || IS_FLOOR(t);
 
 // Footprint rectangles of a piece or descriptor: L/U stairs span several
 // rects (two flights + landing); everything else is the single d.poly.
@@ -3291,6 +3376,15 @@ function conflictReason(d) {
     // conflict. A duplicate on the same edge (or a true crossing) overlaps
     // orders of magnitude more, so WALL_T^2 separates the two cases.
     if (IS_WALL(d.type) && IS_WALL(p.type) && polyAreaOverlap(d.poly, p.poly) <= WALL_T * WALL_T) continue;
+    // A stair whose top tread lands on a floor slab's walking surface climbs
+    // through the slab like an opening in the deck; that contact is
+    // structural, not a conflict.
+    const slab = IS_FLOOR(d.type) ? d : IS_FLOOR(p.type) ? p : null;
+    if (slab) {
+      const other = slab === d ? p : d;
+      const od = other.d || other; // pieces carry the descriptor under .d
+      if (od.sup != null && Math.abs(other.maxY - slab.top) < 0.05) continue;
+    }
     for (const q of polysOf(d))
       for (const r of polysOf(p))
         if (polysOverlap(q, r)) return 'overlaps another piece';
@@ -3446,10 +3540,50 @@ function buildPieceInto(d, group, colliders, floors, ghost) {
     return;
   }
 
-  if (IS_STAIRS(t)) {
+  if (t === 'l_stairs' || t === 'u_stairs') {
+    // Plank-and-rail ladder: thin treads carried on two inclined stringer
+    // rails per flight over an open gap underneath, plus the landing slab —
+    // the old solid box from the seat up to each tread is gone.
+    const RAIL_T = 0.14, RAIL_H = 0.16, TREAD_T = 0.09;
+    for (const tr of d.treads) {
+      const cs = Math.cos(tr.yaw), sn = Math.sin(tr.yaw);
+      addMesh(unitBox, buildMatPlank, ST_W, TREAD_T, ST_TREAD, tr.x, tr.top - TREAD_T / 2, tr.z, tr.yaw);
+      if (!ghost) {
+        const f = { cx: tr.x, cz: tr.z, cs, sn, ox: 0, oz: 0, hx: ST_W / 2, hz: ST_TREAD / 2, top: tr.top };
+        addFloor(f); floors.push(f);
+      }
+    }
+    if (d.land) {
+      const cs = Math.cos(d.land.yaw), sn = Math.sin(d.land.yaw);
+      addMesh(unitBox, buildMatPlankD, d.land.hx * 2, 0.08, d.land.hz * 2,
+              d.land.x, d.land.top - 0.04, d.land.z, d.land.yaw);
+      if (!ghost) {
+        const f = { cx: d.land.x, cz: d.land.z, cs, sn, ox: 0, oz: 0, hx: d.land.hx, hz: d.land.hz, top: d.land.top };
+        addFloor(f); floors.push(f);
+      }
+    }
+    // Two stringers per flight, one under each side of the treads, tops a hair
+    // above the tread faces so the ladder reads like the reference ladders.
+    for (const fl of d.flights) {
+      const slope = Math.atan2(fl.y1 - fl.y0, fl.len);
+      const cs = Math.cos(fl.yaw), sn = Math.sin(fl.yaw);
+      const midx = fl.x + sn * fl.len / 2, midz = fl.z + cs * fl.len / 2;
+      const midy = (fl.y0 + fl.y1) / 2 + 0.12 - (RAIL_H / 2) * Math.cos(slope);
+      for (const side of [-1, 1]) {
+        const off = side * (ST_W / 2 - RAIL_T / 2);
+        const mesh = addMesh(unitBox, buildMatPlankD, RAIL_T, RAIL_H, fl.len,
+          midx + cs * off, midy, midz - sn * off, fl.yaw);
+        mesh.rotation.order = 'YXZ';
+        mesh.rotation.x = -slope;
+      }
+    }
+    return;
+  }
+
+  if (t === 'stairs') {
     // Treads are oriented boxes: each top is a walking surface, and every
     // step edge differs by one riser (<= ST_RISE_MAX) so the flight stays
-    // walkable. L/U pieces add a landing pad between their flights.
+    // walkable.
     const commonBottom = d.terrainFoot - 0.3;
     for (const tr of d.treads) {
       const h = tr.top - commonBottom;
@@ -3509,6 +3643,9 @@ function commitSlot(slot) {
 }
 
 function removePiece(piece) {
+  // Stairs seated on a support die with it, before anything else goes.
+  for (const p of BUILD.pieces.slice())
+    if (p.d && p.d.sup === piece.id) removePiece(p);
   // Foundations carry everything attached to them: drop the dependents first.
   if (piece.type === 'foundation_sq' || piece.type === 'foundation_tri') {
     for (const p of BUILD.pieces.slice())
@@ -3614,7 +3751,23 @@ function candidatesFor(type, aim) {
     // aim with no foundation underneath it.
     const v = viewYaw();
     push({ type, x: aim.x, z: aim.z, yaw: type === 'floor_tri' ? v - Math.PI / 2 : -v });
-  } else if (IS_STAIRS(type)) {
+  } else if (type === 'l_stairs' || type === 'u_stairs') {
+    // L/U stairs seat on a support top, not an edge: aim inside a foundation's
+    // or floor's walking surface. The flight climbs along the view direction
+    // (local +Z is (sin yaw, cos yaw), and viewYaw is the forward angle),
+    // snapped to quarter turns so flights stay grid-aligned.
+    const climb = Math.round(viewYaw() / (Math.PI / 2)) * (Math.PI / 2);
+    for (const p of BUILD.pieces) {
+      if (!IS_SUPPORT_TOP(p.type) || !p.d) continue;
+      const topPoly = IS_FOUND(p.type) ? foundationPoly(p.type, p.x, p.z, p.yaw) : p.d.poly;
+      if (pointInPoly([aim.x, aim.z], topPoly)) {
+        // Aiming at a stack of supports (floor over foundation), the surface
+        // under the aim is the one the player meant to seat on.
+        const atTop = Math.abs(p.maxY - groundAt(aim.x, aim.z)) < 0.05;
+        push({ type, sup: p.id, x: aim.x, z: aim.z, yaw: climb }, atTop);
+      }
+    }
+  } else if (type === 'stairs') {
     for (const f of BUILD.pieces) {
       if (f.type !== 'foundation_sq' && f.type !== 'foundation_tri') continue;
       const edges = polyEdges(foundationPoly(f.type, f.x, f.z, f.yaw));
@@ -3686,7 +3839,9 @@ function updateGhost() {
   // Foundation previews never rebuild geometry: their transforms are live
   // below, so the mesh always sits on the terrain under the aim and spins with
   // the view. Attached pieces rebuild when their support's edge data changes.
-  const sig = IS_FOUND(d.type) ? d.type : [d.fid, d.e | 0, d.yaw, d.type, d.base, d.top].join(',');
+  const sig = IS_FOUND(d.type) ? d.type
+    : d.sup != null ? [d.type, d.sup, d.x, d.z, d.yaw, d.base].join(',')
+    : [d.fid, d.e | 0, d.yaw, d.type, d.base, d.top].join(',');
   if (sig !== BUILD.ghostKey) {
     BUILD.ghostKey = sig;
     rebuildGhostFor(d);
