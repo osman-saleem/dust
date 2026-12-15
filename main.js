@@ -2564,6 +2564,9 @@ const ST_W = 1.2;              // stair width
 const ST_TREAD = 0.5;          // stair tread depth per step
 const ST_RISE_MAX = 0.5;       // max riser height (walkable step)
 const MAX_SLOPE = 0.9;         // steeper ground never takes the shared level
+const MAX_ABOVE_GROUND = 1.5;  // a snapped top this far above the ground is a
+                               // pillar, not a foundation — refuse the placement
+const FOUND_SINK = 0.6;        // how far the slab buries under its lowest point
 
 // Shared palette (same colours as the cabin, fog-capped like every other mat).
 const buildMatStone = new THREE.MeshStandardMaterial({ color: 0x7d7a72, roughness: 1 });
@@ -2867,11 +2870,11 @@ function nearFoundation(x, z) {
 
 // ---- placement computation ------------------------------------------
 // Returns a descriptor with every field the visual/collider builders need,
-// or null when the slot is structurally impossible (missing support, no
-// walls under a floor, stairs with nothing to climb). Overlap checks happen
-// separately in conflictReason().
-// Foundations are free-placed at world (x, z); walls, floors and stairs hang
-// off a foundation id plus one of the polygon edges around it.
+// or null when the slot is structurally impossible (missing support, stairs
+// with nothing to climb). A descriptor may also carry `bad` for placements
+// the height rules refuse. Overlap checks happen separately in conflictReason().
+// Foundations and floors are free-placed at world (x, z); walls and stairs
+// hang off a foundation id plus one of the polygon edges around it.
 function computePlacement(slot) {
   const t = slot.type;
   const d = { type: t };
@@ -2882,52 +2885,48 @@ function computePlacement(slot) {
     d.yaw = slot.yaw || 0;
     d.poly = foundationPoly(t, d.x, d.z, d.yaw);
     const tr = terrainUnder(d.poly);
-    // The slab always sits on the ground under the aim, uphill or down. Only a
-    // slot beside an existing foundation keeps the shared build level, so a
-    // structure stays on one floor line; a free placement follows the terrain
-    // instead and terrain alone never blocks it.
+    // The slab always sits on the ground under the aim, uphill or down. A slot
+    // that snapped to an existing foundation takes that foundation's exact top
+    // so the join stays level; a slot beside an existing foundation keeps the
+    // shared build level; a free placement follows the terrain instead.
     let top = tr.max + FOUND_RISE;
     if (BUILD.level !== null && tr.max <= BUILD.level - 0.02 &&
         tr.slope <= MAX_SLOPE && nearFoundation(d.x, d.z)) top = BUILD.level;
+    if (slot.snapTo) {
+      const nf = foundationById(slot.snapTo);
+      if (nf) top = nf.maxY;
+    }
     d.top = top;
-    d.bottom = tr.min - 0.6;
+    d.bottom = tr.min - FOUND_SINK;
+    // Clipping part of the slab under the ground is fine, but a snapped top
+    // hanging far above the ground (a pillar) or buried below every terrain
+    // point under the footprint (invisible) are not placements.
+    if (slot.snapTo && top - tr.max > MAX_ABOVE_GROUND) d.bad = 'too far off the ground';
+    else if (top < tr.min - 1e-6) d.bad = 'fully under the terrain';
     d.minY = d.bottom; d.maxY = d.top;
     return d;
   }
 
-  const f = foundationById(slot.fid);
-  if (!f) return null;
-  d.fid = f.id;
-  const edges = polyEdges(foundationPoly(f.type, f.x, f.z, f.yaw));
-  const E = edges[slot.e | 0];
-  if (!E) return null;
+  const f = slot.fid != null ? foundationById(slot.fid) : null;
+  if (slot.fid != null && !f) return null;
+  if (f) d.fid = f.id;
+  if (!f && !IS_FLOOR(t)) return null;
 
-  if (IS_WALL(t)) {
-    d.e = slot.e | 0;
-    d.mid = E.mid;
-    d.cx = E.mid[0]; d.cz = E.mid[1];
-    d.yaw = E.wallYaw;
-    d.base = f.maxY;
-    d.top = d.base + WALL_H;
-    d.poly = edgeRect(E.mid[0], E.mid[1], d.yaw);
-    d.minY = d.base; d.maxY = d.top;
-    return d;
-  }
-
-  if (IS_FLOOR(t)) {
-    if (wallsOn(f) === 0) return null; // no floating floors
-    d.x = f.x; d.z = f.z;
-    d.cx = d.x; d.cz = d.z;
-    // Floors seat on their foundation, so they copy its yaw to keep the wall
-    // line up.
-    d.yaw = f.yaw;
-    d.top = f.maxY + WALL_H;
-    d.minY = d.top - FLOOR_T; d.maxY = d.top;
-    d.poly = foundationPoly(t === 'floor_sq' ? 'foundation_sq' : 'foundation_tri', d.x, d.z, d.yaw);
-    return d;
-  }
-
-  if (t === 'stairs') {
+  if (IS_WALL(t) || t === 'stairs') {
+    const edges = polyEdges(foundationPoly(f.type, f.x, f.z, f.yaw));
+    const E = edges[slot.e | 0];
+    if (!E) return null;
+    if (IS_WALL(t)) {
+      d.e = slot.e | 0;
+      d.mid = E.mid;
+      d.cx = E.mid[0]; d.cz = E.mid[1];
+      d.yaw = E.wallYaw;
+      d.base = f.maxY;
+      d.top = d.base + WALL_H;
+      d.poly = edgeRect(E.mid[0], E.mid[1], d.yaw);
+      d.minY = d.base; d.maxY = d.top;
+      return d;
+    }
     if (wallOrStairOnEdge(f, slot.e)) return null; // the stairs take the open edge
     d.e = slot.e | 0;
     d.mid = E.mid;
@@ -2954,6 +2953,28 @@ function computePlacement(slot) {
       [E.mid[0] + lx * cs + lz * sn, E.mid[1] - lx * sn + lz * cs]);
     return d;
   }
+
+  if (IS_FLOOR(t)) {
+    if (f) {
+      // Floors seat on their foundation, so they copy its yaw to keep the wall
+      // line up.
+      d.x = f.x; d.z = f.z;
+      d.yaw = f.yaw;
+      d.top = f.maxY + WALL_H;
+    } else {
+      // Free floor: overhangs are allowed, so no foundation underneath is
+      // required and the slab is not tied to the terrain height either.
+      d.x = slot.x; d.z = slot.z;
+      d.yaw = slot.yaw || 0;
+      const tr = terrainUnder(foundationPoly(t === 'floor_sq' ? 'foundation_sq' : 'foundation_tri', d.x, d.z, d.yaw));
+      d.top = BUILD.level !== null ? BUILD.level + WALL_H : tr.max + FOUND_RISE + WALL_H;
+    }
+    d.cx = d.x; d.cz = d.z;
+    d.minY = d.top - FLOOR_T; d.maxY = d.top;
+    d.poly = foundationPoly(t === 'floor_sq' ? 'foundation_sq' : 'foundation_tri', d.x, d.z, d.yaw);
+    return d;
+  }
+
   return null;
 }
 
@@ -3011,6 +3032,7 @@ function conflictReason(d) {
 function validateSlot(slot) {
   const d = computePlacement(slot);
   if (!d) return { ok: false, reason: 'blocked', d: null };
+  if (d.bad) return { ok: false, reason: d.bad, d };
   const why = conflictReason(d);
   if (why) return { ok: false, reason: why, d };
   return { ok: true, reason: '', d };
@@ -3234,11 +3256,17 @@ function candidatesFor(type, aim) {
         const N = edges[e].n, M = edges[e].mid;
         // The joiner presents the opposite normal across the shared edge.
         const target = Math.atan2(-N[1], -N[0]);
-        const dot = (f.x - M[0]) * N[0] + (f.z - M[1]) * N[1];
-        const cx = f.x - 2 * dot * N[0], cz = f.z - 2 * dot * N[1];
+        // Park the joiner's centre one centroid-to-edge distance beyond the
+        // shared edge, on the neighbour's far side, so the joiner's own edge
+        // lands exactly on the neighbour's edge. Mirroring the neighbour's
+        // centre instead only works between two squares (or two triangles): a
+        // triangle's centre sits ~0.87 m from its edge, not 1.5 m, so the
+        // mirrored slot leaves a ~0.63 m gap between the two faces.
+        const r = type === 'foundation_sq' ? BUILD_CELL / 2 : TRI_R / 2;
+        const cx = M[0] + N[0] * r, cz = M[1] + N[1] * r;
         const dd = (cx - aim.x) * (cx - aim.x) + (cz - aim.z) * (cz - aim.z);
         if (dd <= SNAP_JOIN2)
-          snaps.push({ slot: { type, x: cx, z: cz, yaw: snapYaw(type, target, f.yaw) }, dist: dd });
+          snaps.push({ slot: { type, x: cx, z: cz, yaw: snapYaw(type, target, f.yaw), snapTo: f.id }, dist: dd });
       }
     }
     snaps.sort((a, b) => a.dist - b.dist);
@@ -3257,10 +3285,17 @@ function candidatesFor(type, aim) {
     }
   } else if (IS_FLOOR(type)) {
     for (const f of BUILD.pieces) {
-      if (f.type !== 'foundation_sq' && f.type !== 'foundation_tri') continue;
-      if (wallsOn(f) === 0 || !near(f.x, f.z)) continue;
-      push({ type, fid: f.id });
+      if (!IS_FOUND(f.type)) continue;
+      if (!near(f.x, f.z)) continue;
+      // Aiming inside a foundation's footprint means the slab it carries is
+      // the join the player meant, so it outranks the free slot below.
+      const over = pointInPoly([aim.x, aim.z], foundationPoly(f.type, f.x, f.z, f.yaw));
+      push({ type, fid: f.id }, over);
     }
+    // Free floor: overhangs are a feature, so a slab can also land at the raw
+    // aim with no foundation underneath it.
+    const v = viewYaw();
+    push({ type, x: aim.x, z: aim.z, yaw: type === 'floor_tri' ? v - Math.PI / 2 : -v });
   } else if (type === 'stairs') {
     for (const f of BUILD.pieces) {
       if (f.type !== 'foundation_sq' && f.type !== 'foundation_tri') continue;
