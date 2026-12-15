@@ -6,7 +6,7 @@ verification command run, and its result. Updated as each task finishes.
 | # | Task | Commit | Verification command | Result |
 |---|------|--------|----------------------|--------|
 | 1 | Dropped stacks return their full count on pickup | 32ee13a | node dbg/task1_stack.js | PASS (ALL PASS) |
-| 2 | Daytime 5 minutes, nighttime 5 minutes | pending | pending | pending |
+| 2 | Daytime 5 minutes, nighttime 5 minutes | 8711933 | node dbg/task2_day.js | PASS (ALL PASS) |
 | 3 | 0.4 s pause before jumping again after landing | pending | pending | pending |
 | 4 | Sprint only while moving straight forward | pending | pending | pending |
 | 5 | Alt frees the head to look around while the body moves forward (±150°) | pending | pending | pending |

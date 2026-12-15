@@ -2021,6 +2021,8 @@ const pos = new THREE.Vector3();
 const vel = new THREE.Vector3();
 let yaw = 0, pitch = 0;
 let onGround = false;
+// Seconds of jump cooldown left after landing from a jump or a fall.
+let landPause = 0;
 const keys = Object.create(null);
 
 // Building system state lives in one object so the hotbar hooks (which run at
@@ -2082,6 +2084,7 @@ window.addEventListener('resize', () => {
 });
 
 function updatePlayer(dt) {
+  if (landPause > 0) landPause = Math.max(0, landPause - dt);
   let fwd = 0, strafe = 0;
   if (!invOpen) {
     if (keys['KeyW']) fwd += 1;
@@ -2129,7 +2132,7 @@ function updatePlayer(dt) {
 
   resolveCollisions();
 
-  if (keys['Space'] && onGround && !invOpen) {
+  if (keys['Space'] && onGround && landPause <= 0 && !invOpen) {
     vel.y = JUMP_VELOCITY;
     onGround = false;
   }
@@ -2171,6 +2174,7 @@ function updatePlayer(dt) {
     pos.y = ground;
     vel.y = 0;
     onGround = true;
+    landPause = 0.4; // no second jump for 0.4 s after landing
   }
 
   camera.position.set(pos.x, pos.y + EYE_HEIGHT, pos.z);
@@ -4208,7 +4212,7 @@ function updateFallingLogs(dt) {
 const clock = new THREE.Clock();
 
 // Debug hook for browser console inspection.
-window.__island = { scene, camera, renderer, terrain, water, sampleTerrain, groundAt, playerGroundAt, cabin, floorRegions, player: { pos, vel }, keys, setYaw: (v) => { yaw = v; }, setPitch: (v) => { pitch = v; }, warp: (x, z) => { pos.set(x, groundAt(x, z), z); vel.set(0, 0, 0); onGround = true; }, tick: updatePlayer, colliderCount: colliders.length, colliders, treeCount, trees, CHOP_HITS, swing: startSwing, get swinging() { return swingT >= 0; }, get vm() { return vmId; }, treeDebug, treePositions, treeBillboards, get treeSpCounts() { return SPECIES.map((s) => s.trees.length); }, species: SPECIES.map((s) => ({ id: s.id, trunkColor: s.trunkColor, canopyColor: s.canopyColor })), boulderCount, boulderPositions, logCount, branchCount, logPositions, branchPositions, woodDiag, setDayTime: (t) => { timeOfDay = ((t % 1) + 1) % 1; }, dayLength: DAY_LENGTH, get timeOfDay() { return timeOfDay; }, inventory: { slots: inv, dropped, get open() { return invOpen; }, get selected() { return selected; }, get target() { return target; }, toggle: toggleInventory, selectHotbar, throwItem, tryPickup, setLocked: (v) => { locked = v; syncOverlay(); } }, build: buildAPI };
+window.__island = { scene, camera, renderer, terrain, water, sampleTerrain, groundAt, playerGroundAt, cabin, floorRegions, player: { pos, vel }, keys, setYaw: (v) => { yaw = v; }, setPitch: (v) => { pitch = v; }, warp: (x, z) => { pos.set(x, groundAt(x, z), z); vel.set(0, 0, 0); onGround = true; }, tick: updatePlayer, get onGround() { return onGround; }, get landPause() { return landPause; }, colliderCount: colliders.length, colliders, treeCount, trees, CHOP_HITS, swing: startSwing, get swinging() { return swingT >= 0; }, get vm() { return vmId; }, treeDebug, treePositions, treeBillboards, get treeSpCounts() { return SPECIES.map((s) => s.trees.length); }, species: SPECIES.map((s) => ({ id: s.id, trunkColor: s.trunkColor, canopyColor: s.canopyColor })), boulderCount, boulderPositions, logCount, branchCount, logPositions, branchPositions, woodDiag, setDayTime: (t) => { timeOfDay = ((t % 1) + 1) % 1; }, dayLength: DAY_LENGTH, get timeOfDay() { return timeOfDay; }, inventory: { slots: inv, dropped, get open() { return invOpen; }, get selected() { return selected; }, get target() { return target; }, toggle: toggleInventory, selectHotbar, throwItem, tryPickup, setLocked: (v) => { locked = v; syncOverlay(); } }, build: buildAPI };
 
 function animate() {
   requestAnimationFrame(animate);
