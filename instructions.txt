@@ -1,0 +1,37 @@
+INSTRUCTIONS - read this file first, then do the work below.
+
+You are working on the Three.js game in this directory. todo.txt holds my task list.
+Re-read todo.txt from disk every time you start (it changes between sessions) and work
+through every numbered task in it, in order, one at a time, until all of them are done.
+
+For each task:
+1. Read the relevant code and existing tests first.
+2. Implement the task. Keep the game playable and do not break existing behavior.
+3. Verify it in the running game with the existing browser probe/test harness
+   (dbg/ scripts, window.__island; use screenshots for visual changes).
+4. git add and git commit the finished task. Do not commit .qwen/ or Microsoft/.
+
+Rules:
+- todo-progress.md is the persistent ledger: keep one line per task with the git
+  commit and the command you ran plus its PASS result. Update it as you go.
+- If a task in todo.txt is already implemented and committed (check git log), verify
+  it still passes and move on; do not redo or revert finished work.
+- Never mark a task done without running its check. Never skip or weaken a test.
+- Do not install packages. Do not modify anything outside this project - not the
+  local Qwen Code/model installation, not other projects, not system files. Only
+  commit project files.
+- Do not ask me questions; I am asleep. If a task is ambiguous, make a reasonable
+  choice, write it down in todo-progress.md, and continue.
+- If a task references an image (e.g. a .webp), the read_file tool can view images;
+  if it cannot read .webp, convert a copy to PNG inside the project and view that.
+- Do not propose the goal as blocked. Do not propose it complete until every task is
+  done and the checks below have been run.
+
+Before calling update_goal with status complete:
+- Re-run one full verification pass covering every task in todo.txt and paste its
+  output in your final message (this is the proof the verifier checks).
+- Confirm git status is clean (ignoring untracked .qwen/ and Microsoft/) and list
+  the commits in your proposal reason.
+
+Done when: every numbered task in todo.txt is implemented and committed, the final
+full verification pass reports PASS, and git status is clean.

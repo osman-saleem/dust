@@ -1,0 +1,17 @@
+1: if i drop a stack of items on the ground and pick them up, i only get one of them back, not the original amount of the stack. fix that
+
+2: make daytime 5 minutes and night time 5 minutes
+
+3: when i land after a jump or a fall, make it so i can only jump again 0.4 seconds later
+
+4: when im holding sprint and forward and i press any of the other movement directions other than forward, i should stop sprinting and just move in that direction that i just pressed. i dont want to be able to sprint in any direction other than directly forward. 
+
+5: if i hold alt it should keep my character pointing in the same direction but free my characters "head" to look around while its body moves forward. what i mean by this is if i hold alt while moving forward with the W key, i should keep moving forward but im free to look around me until a certain limit angle. lets say alt allows me to look at most 150 degrees right and 150 degrees left, this is so i cant spin my "neck" around repeatedly which is unrealistic. basically pressing alt frees my head to look around while my body stays forward.
+
+6: the amount my movement direction keys should move me when im mid-air should be 1/5 the amount it currently is. i dont want my movement speed to be high when im jumping or falling, its unrealisitc. but i dont want it gone completely.
+
+7: look at L-stairs.webp and u-stairs.webp. i want you to add those building blocks for me to the building wheel. if you cant open webp images, find a way to convert them to an image format you can open
+
+8: look at building-radial-menu.webp. i want the radial menu to look very similar to that in terms of style and design language
+
+9: look at inventory-styling.webp. i want the inventory and hotbar to match the styling and design language of the inventory in that screenshot as close as possible. im aware there are elements in there that we havent implemented yet, like armor slots, player preview, crafting etc, thats ok, ignore those. if you cant open webp images find a way to convert it to a format you can open
