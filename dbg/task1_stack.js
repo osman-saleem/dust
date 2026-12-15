@@ -62,8 +62,14 @@ const URL = 'http://localhost:8021/index.html';
     isl.warp(spot.x, spot.z);
     res.standDist = +Math.hypot(isl.player.pos.x - p.x, isl.player.pos.z - p.z,
       isl.player.pos.y - p.y).toFixed(2);
-    isl.setYaw(Math.atan2(-(p.x - isl.player.pos.x), -(p.z - isl.player.pos.z)));
-    isl.setPitch(0);
+    // Aim at the item centre from the eye, as task 10's cone requires; a
+    // level stare past the item's feet no longer targets it.
+    const pos = isl.player.pos;
+    const dx = p.x - pos.x;
+    const dz = p.z - pos.z;
+    const dy = p.y - (pos.y + 1.7);
+    isl.setYaw(Math.atan2(-dx, -dz));
+    isl.setPitch(Math.atan2(dy, Math.hypot(dx, dz)));
     for (let i = 0; i < 30 && isl.inventory.target === null; i++) await sleep(100);
     res.targetSet = isl.inventory.target === it;
     res.prompt = document.getElementById('pickup').innerHTML;

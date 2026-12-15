@@ -5,7 +5,7 @@ verification command run, and its result. Updated as each task finishes.
 
 | # | Task | Commit | Verification command | Result |
 |---|------|--------|----------------------|--------|
-| 1 | Dropped stacks return their full count on pickup | 32ee13a | node dbg/task1_stack.js | PASS (ALL PASS) |
+| 1 | Dropped stacks return their full count on pickup | 32ee13a | node dbg/task1_stack.js | PASS (ALL PASS). Re-verified after the task 10 cone fix; the probe now aims at the item centre from the eye, since a level stare no longer targets ground items |
 | 2 | Daytime 5 minutes, nighttime 5 minutes | 8711933 | node dbg/task2_day.js | PASS (ALL PASS) |
 | 3 | 0.4 s pause before jumping again after landing | 16dd1f3 | node dbg/task3_jump.js | PASS (ALL PASS) |
 | 4 | Sprint only while moving straight forward | eaa4c46 | node dbg/task4_sprint.js | PASS (ALL PASS) |
