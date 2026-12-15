@@ -9,8 +9,8 @@ verification command run, and its result. Updated as each task finishes.
 | 2 | Daytime 5 minutes, nighttime 5 minutes | 8711933 | node dbg/task2_day.js | PASS (ALL PASS) |
 | 3 | 0.4 s pause before jumping again after landing | 16dd1f3 | node dbg/task3_jump.js | PASS (ALL PASS) |
 | 4 | Sprint only while moving straight forward | eaa4c46 | node dbg/task4_sprint.js | PASS (ALL PASS) |
-| 5 | Alt frees the head to look around while the body moves forward (±150°) | pending | pending | pending |
-| 6 | Mid-air movement input is 1/5 of the current amount | pending | pending | pending |
+| 5 | Alt frees the head to look around while the body moves forward (±150°) | 4d2ded2 | node dbg/task5_alt.js | PASS (ALL PASS). Design choice: releasing Alt snaps the body yaw to the head yaw (task did not specify; instant snap, documented here) |
+| 6 | Mid-air movement input is 1/5 of the current amount | 651f391 | node dbg/task6_air.js | PASS (ALL PASS) |
 | 7 | L-stairs and U-stairs building blocks in the building wheel | pending | pending | pending |
 | 8 | Radial menu matches building-radial-menu.webp style | pending | pending | pending |
 | 9 | Inventory + hotbar match inventory-styling.webp style | pending | pending | pending |
