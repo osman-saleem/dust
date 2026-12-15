@@ -13,5 +13,5 @@ verification command run, and its result. Updated as each task finishes.
 | 6 | Mid-air movement input is 1/5 of the current amount | 651f391 | node dbg/task6_air.js | PASS (ALL PASS) |
 | 7 | L-stairs and U-stairs building blocks in the building wheel | 8001c5d | node dbg/task7_stairs.js | PASS (ALL PASS, 30 checks) |
 | 8 | Radial menu matches building-radial-menu.webp style | dbc2b33 | node dbg/task8_radial.js | PASS (ALL PASS, 21 checks) |
-| 9 | Inventory + hotbar match inventory-styling.webp style | pending | pending | pending |
-| 10 | Look directly at a thrown item to pick it up | pending | pending | pending |
+| 9 | Inventory + hotbar match inventory-styling.webp style | c17a3f4 | node dbg/task9_inventory.js | PASS (ALL PASS, 13 checks) |
+| 10 | Look directly at a thrown item to pick it up | d3e0a84 | node dbg/task10_pickup.js | PASS (ALL PASS, 8 checks). Root cause: pickup cone measured the item offset from the feet while comparing against the eye-origin view direction |
