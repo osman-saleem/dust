@@ -8,7 +8,7 @@ verification command run, and its result. Updated as each task finishes.
 | 1 | Dropped stacks return their full count on pickup | 32ee13a | node dbg/task1_stack.js | PASS (ALL PASS) |
 | 2 | Daytime 5 minutes, nighttime 5 minutes | 8711933 | node dbg/task2_day.js | PASS (ALL PASS) |
 | 3 | 0.4 s pause before jumping again after landing | 16dd1f3 | node dbg/task3_jump.js | PASS (ALL PASS) |
-| 4 | Sprint only while moving straight forward | pending | pending | pending |
+| 4 | Sprint only while moving straight forward | eaa4c46 | node dbg/task4_sprint.js | PASS (ALL PASS) |
 | 5 | Alt frees the head to look around while the body moves forward (±150°) | pending | pending | pending |
 | 6 | Mid-air movement input is 1/5 of the current amount | pending | pending | pending |
 | 7 | L-stairs and U-stairs building blocks in the building wheel | pending | pending | pending |
