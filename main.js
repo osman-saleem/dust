@@ -2028,6 +2028,14 @@ let landPause = 0;
 // body's facing direction, up to ±150° in yaw.
 let altHeld = false;
 const HEAD_TURN_LIMIT = (Math.PI * 150) / 180;
+// Releasing Alt eases the head back to the direction the body faced before the
+// key went down (the body yaw never changes while Alt is held, so that is the
+// target) over ALT_SNAP_TIME seconds — a quick return, not an instant snap.
+const ALT_SNAP_TIME = 0.2;
+let altSnapT = 0;      // seconds left on the return tween (0 = idle)
+let altSnapFrom = 0;   // headYaw when the release started
+let altSnapTo = 0;     // direction the head returns to
+const wrapPi = (a) => THREE.MathUtils.euclideanModulo(a + Math.PI, 2 * Math.PI) - Math.PI;
 const keys = Object.create(null);
 
 // Building system state lives in one object so the hotbar hooks (which run at
@@ -2059,16 +2067,19 @@ const isAlt = (code) => code === 'AltLeft' || code === 'AltRight';
 document.addEventListener('keydown', (e) => {
   keys[e.code] = true;
   if (e.code === 'Space') e.preventDefault();
-  if (isAlt(e.code)) { e.preventDefault(); altHeld = true; }
+  if (isAlt(e.code)) { e.preventDefault(); if (!altHeld) { altHeld = true; altSnapT = 0; } }
 });
 document.addEventListener('keyup', (e) => {
   keys[e.code] = false;
   if (isAlt(e.code) && !keys['AltLeft'] && !keys['AltRight']) {
     altHeld = false;
-    yaw = headYaw; // release snaps the body to face where the head looked
+    // Ease the head back to where it faced before Alt, over ALT_SNAP_TIME.
+    altSnapFrom = headYaw;
+    altSnapTo = yaw;
+    altSnapT = ALT_SNAP_TIME;
   }
 });
-window.addEventListener('blur', () => { for (const k in keys) keys[k] = false; altHeld = false; });
+window.addEventListener('blur', () => { for (const k in keys) keys[k] = false; altHeld = false; altSnapT = 0; });
 
 const overlay = document.getElementById('overlay');
 const crosshair = document.getElementById('crosshair');
@@ -2094,6 +2105,7 @@ document.addEventListener('mousemove', (e) => {
   } else {
     yaw -= e.movementX * 0.0022;
     headYaw = yaw;
+    altSnapT = 0; // mouse look cancels any in-flight snap-back tween
   }
   pitch -= e.movementY * 0.0022;
   pitch = THREE.MathUtils.clamp(pitch, -1.45, 1.45);
@@ -2202,6 +2214,16 @@ function updatePlayer(dt) {
     vel.y = 0;
     onGround = true;
     landPause = 0.4; // no second jump for 0.4 s after landing
+  }
+
+  // Snap-back: while the release tween is running, ease the head from where
+  // the key was let go back to the pre-Alt direction with a smoothstep, so
+  // the return is fast (~0.2 s) but not an instant jump.
+  if (altSnapT > 0 && !altHeld) {
+    altSnapT = Math.max(0, altSnapT - dt);
+    const p = 1 - altSnapT / ALT_SNAP_TIME;
+    const e2 = p * p * (3 - 2 * p);
+    headYaw = altSnapFrom + wrapPi(altSnapTo - altSnapFrom) * e2;
   }
 
   camera.position.set(pos.x, pos.y + EYE_HEIGHT, pos.z);
