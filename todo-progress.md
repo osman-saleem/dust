@@ -3,7 +3,11 @@
 Persistent ledger for todo.txt: one line per task with the git commit, the
 verification command run, and its result. Updated as each task finishes.
 
+Rewritten for the current todo.txt task list (3 tasks); the rows below that
+referenced the older list were wiped per instructions.txt.
+
 | # | Task | Commit | Verification command | Result |
 |---|------|--------|----------------------|--------|
-| 1 | L/U stairs sit on top of a support (never a foundation edge) and look like the plank-and-rail references | 39887e6 | node dbg/task1_lu_stairs.js | PASS (ALL PASS, 39 checks). Redesign: seat = support top, top tread = seat + WALL_H; plank ladders with two side stringers per flight; fixed U flight-B stringer anchoring bug (yaw+pi from the pad-side low end) |
-| 2 | Fix axe viewmodel to match correct-axe.jpeg | 187350e | node dbg/task2_axe.js | PASS (ALL PASS). Rework: head/bevel Shape coords now scale with `scale`; head reshaped to a wide bit-dipping wedge with a thin pale band defining the cutting edge; bevel is a sliver hugging the edge (viewmodel materials have depthTest off, so its full cap used to draw over the head); head+bevel tilt so the bit dips lower-left like the reference |
+| 1 | Releasing Alt eases the head back to the pre-Alt viewing direction over ~0.2 s (fast, not instant) | dd00315 | node dbg/task1_altsnap.js | PASS (ALL PASS, 9 checks). Keydown cancels any in-flight tween; keyup starts a 0.2 s smoothstep tween of headYaw back to the body yaw (body yaw is never modified, so it is the return target); mouse look and blur cancel the tween; re-pressing Alt mid-tween freezes the head and a later release still settles back |
+| 2 | L/U stairs: square-foundation/floor-only placement, centred snap, R 90° rotation, reference-accurate steps | pending | node dbg/task2_stairs.js | pending |
+| 3 | Walking speed at 70% of current (sprint unchanged) | pending | node dbg/task3_walkspeed.js | pending |
