@@ -12,6 +12,12 @@ For each task:
 4. git add and git commit the finished task. Do not commit .qwen/ or Microsoft/.
 
 Rules:
+- Never read a whole large file in a single read_file call. main.js is about 195 KB
+  (~50k tokens) and one full read fills half the context window. Use grep_search
+  to find the relevant lines, then read_file with offset and limit (at most about
+  300 lines per call). Read only the sections you need, and do not re-read lines
+  you have already read unless they changed. The same applies to any other large
+  file, log, or output: read a targeted slice or grep the part you need.
 - todo-progress.md is the persistent ledger: keep one line per task with the git
   commit and the command you ran plus its PASS result. Update it as you go. This file will likely hold progress reports from previous tasks that are already completed. In that case, wipe the file and start from scratch, only keeping updates from the current todo tasks.
 - If a task in todo.txt is already implemented and committed (check git log), verify
