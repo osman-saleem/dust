@@ -3795,7 +3795,8 @@ function throwItem(slot) {
   scene.add(mesh);
   const vel = _throwDir.clone().multiplyScalar(THROW_SPEED);
   vel.y = THROW_LIFT;
-  dropped.push({ id: item.id, mesh, vel, sleeping: false });
+  // Keep the whole stack count so picking the item back up returns it all.
+  dropped.push({ id: item.id, count: item.count, mesh, vel, sleeping: false });
   renderSlots();
 }
 
@@ -3878,7 +3879,8 @@ function updatePickupUI() {
   }
   target = best;
   if (target) {
-    pickupEl.innerHTML = 'Press <b>E</b> to pick up ' + ITEMS[target.id].name;
+    const n = target.count > 1 ? ' ×' + target.count : '';
+    pickupEl.innerHTML = 'Press <b>E</b> to pick up ' + ITEMS[target.id].name + n;
     pickupEl.style.display = 'block';
   } else {
     pickupEl.style.display = 'none';
@@ -3887,7 +3889,7 @@ function updatePickupUI() {
 
 function tryPickup() {
   if (!target) return;
-  const slot = addItem(target.id, 1);
+  const slot = addItem(target.id, target.count);
   if (slot < 0) return; // inventory full: the item stays on the ground
   scene.remove(target.mesh);
   dropped.splice(dropped.indexOf(target), 1);
