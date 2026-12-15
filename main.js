@@ -1846,7 +1846,9 @@ function nearbyColliders(x, z) {
 // Push the player out of a convex footprint. The polygon is CCW in XZ, so
 // (ez, -ex) is its outward normal and an interior point has every edge at or
 // behind it. Resolve against whichever edge or vertex is closest.
-function resolvePolygon(poly, pr) {
+// p and v are {x,z} / {vx,vz}-shaped: the player passes pos/vel, thrown
+// items pass their mesh position and velocity.
+function resolvePolygon(poly, pr, p, v) {
   let inside = true;
   let edgeNx = 0, edgeNz = 0, edgeDepth = Infinity;
   let qx = 0, qz = 0, minD2 = Infinity;
@@ -1856,13 +1858,13 @@ function resolvePolygon(poly, pr) {
     const el = Math.hypot(ex, ez);
     if (el < 1e-9) continue;
     const onx = ez / el, onz = -ex / el; // outward normal
-    const sd = (pos.x - a[0]) * onx + (pos.z - a[1]) * onz;
+    const sd = (p.x - a[0]) * onx + (p.z - a[1]) * onz;
     if (sd > 0) inside = false;
     else if (-sd < edgeDepth) { edgeDepth = -sd; edgeNx = onx; edgeNz = onz; }
-    let t = ((pos.x - a[0]) * ex + (pos.z - a[1]) * ez) / (el * el);
+    let t = ((p.x - a[0]) * ex + (p.z - a[1]) * ez) / (el * el);
     t = t < 0 ? 0 : t > 1 ? 1 : t;
     const cx = a[0] + ex * t, cz = a[1] + ez * t;
-    const dx = pos.x - cx, dz = pos.z - cz;
+    const dx = p.x - cx, dz = p.z - cz;
     const d2 = dx * dx + dz * dz;
     if (d2 < minD2) { minD2 = d2; qx = cx; qz = cz; }
   }
@@ -1870,19 +1872,70 @@ function resolvePolygon(poly, pr) {
     // Deep inside: leave through the nearest edge. (Taking the *farthest*
     // edge teleported the player across the rock, so it now uses the min.)
     if (!Number.isFinite(edgeDepth)) return;
-    pos.x += edgeNx * (pr + edgeDepth);
-    pos.z += edgeNz * (pr + edgeDepth);
-    const vn = vel.x * edgeNx + vel.z * edgeNz;
-    if (vn < 0) { vel.x -= vn * edgeNx; vel.z -= vn * edgeNz; }
+    p.x += edgeNx * (pr + edgeDepth);
+    p.z += edgeNz * (pr + edgeDepth);
+    const vn = v.vx * edgeNx + v.z * edgeNz;
+    if (vn < 0) { v.vx -= vn * edgeNx; v.z -= vn * edgeNz; }
   } else {
     const d = Math.sqrt(minD2);
     if (d >= pr) return;
-    const nx = d > 1e-4 ? (pos.x - qx) / d : 1;
-    const nz = d > 1e-4 ? (pos.z - qz) / d : 0;
-    pos.x = qx + nx * pr;
-    pos.z = qz + nz * pr;
-    const vn = vel.x * nx + vel.z * nz;
-    if (vn < 0) { vel.x -= vn * nx; vel.z -= vn * nz; }
+    const nx = d > 1e-4 ? (p.x - qx) / d : 1;
+    const nz = d > 1e-4 ? (p.z - qz) / d : 0;
+    p.x = qx + nx * pr;
+    p.z = qz + nz * pr;
+    const vn = v.vx * nx + v.z * nz;
+    if (vn < 0) { v.vx -= vn * nx; v.z -= vn * nz; }
+  }
+}
+
+// Push a circle out of a cylindrical trunk. No-op when already clear.
+function pushOutCircle(cx, cz, cr, r, p, v) {
+  const dx = p.x - cx, dz = p.z - cz;
+  const d = Math.hypot(dx, dz);
+  if (d >= cr + r) return;
+  const nx = d < 1e-4 ? 1 : dx / d;
+  const nz = d < 1e-4 ? 0 : dz / d;
+  p.x = cx + nx * (cr + r);
+  p.z = cz + nz * (cr + r);
+  const vn = v.vx * nx + v.z * nz;
+  if (vn < 0) { v.vx -= vn * nx; v.z -= vn * nz; }
+}
+
+// Push a box (cabin walls, fireplace mass, table, building pieces) out of the
+// given point. World <-> local via the box yaw: local = R(-yaw)*offset, and a
+// local direction (a,b) points world-ward as (a*cs + b*sn, -a*sn + b*cs).
+function pushOutBox(c, r, p, v) {
+  const dx = p.x - c.x, dz = p.z - c.z;
+  const lx = dx * c.cs - dz * c.sn;
+  const lz = dx * c.sn + dz * c.cs;
+  if (Math.abs(lx) < c.hx && Math.abs(lz) < c.hz) {
+    // Inside: leave through the nearest face.
+    const ex = c.hx - Math.abs(lx), ez = c.hz - Math.abs(lz);
+    const lnx = ex < ez ? (lx >= 0 ? 1 : -1) : 0;
+    const lnz = ex < ez ? 0 : (lz >= 0 ? 1 : -1);
+    const wnx = lnx * c.cs + lnz * c.sn;
+    const wnz = -lnx * c.sn + lnz * c.cs;
+    const push = Math.min(ex, ez) + r;
+    p.x += wnx * push;
+    p.z += wnz * push;
+    const vn = v.vx * wnx + v.z * wnz;
+    if (vn < 0) { v.vx -= vn * wnx; v.z -= vn * wnz; }
+  } else {
+    // Outside: push out along the normal of the closest box point.
+    const clx = THREE.MathUtils.clamp(lx, -c.hx, c.hx);
+    const clz = THREE.MathUtils.clamp(lz, -c.hz, c.hz);
+    const ddx = lx - clx, ddz = lz - clz;
+    const d2 = ddx * ddx + ddz * ddz;
+    if (d2 >= r * r) return;
+    const d = Math.sqrt(d2);
+    const lnx = d > 1e-4 ? ddx / d : (lx >= 0 ? 1 : -1);
+    const lnz = d > 1e-4 ? ddz / d : (lz >= 0 ? 1 : -1);
+    const wnx = lnx * c.cs + lnz * c.sn;
+    const wnz = -lnx * c.sn + lnz * c.cs;
+    p.x = c.x + clx * c.cs + clz * c.sn + wnx * r;
+    p.z = c.z - clx * c.sn + clz * c.cs + wnz * r;
+    const vn = v.vx * wnx + v.z * wnz;
+    if (vn < 0) { v.vx -= vn * wnx; v.z -= vn * wnz; }
   }
 }
 
@@ -1902,13 +1955,13 @@ function resolveCollisions() {
       const uh = THREE.MathUtils.clamp(u, -c.hlx, c.hlx);
       const top = c.seat + c.slope * uh + rr * 1.15;
       if (top - pos.y <= STEP_OVER) continue; // low deadwood: walk over it
-      resolvePolygon(c.poly, pr);
+      resolvePolygon(c.poly, pr, pos, vel);
     } else if (c.t === 3) {
       // Resolve against only the rock cross-sections the body band covers, so
       // the block follows the rock's own silhouette at the player's elevation.
       const yLo = pos.y, yHi = pos.y + PLAYER_HEIGHT;
       for (const lv of c.levels) {
-        if (lv.y >= yLo && lv.y <= yHi) resolvePolygon(lv.poly, pr);
+        if (lv.y >= yLo && lv.y <= yHi) resolvePolygon(lv.poly, pr, pos, vel);
       }
     } else if (c.t === 4) {
       // Oriented box (cabin walls, fireplace mass, table, building pieces).
@@ -1921,38 +1974,7 @@ function resolveCollisions() {
         const yHi = pos.y + PLAYER_HEIGHT;
         if (yHi < c.y0 || pos.y > c.y1 - (c.stepAllow || 0)) continue;
       }
-      const dx = pos.x - c.x, dz = pos.z - c.z;
-      const lx = dx * c.cs - dz * c.sn;
-      const lz = dx * c.sn + dz * c.cs;
-      if (Math.abs(lx) < c.hx && Math.abs(lz) < c.hz) {
-        // Inside: leave through the nearest face.
-        const ex = c.hx - Math.abs(lx), ez = c.hz - Math.abs(lz);
-        const lnx = ex < ez ? (lx >= 0 ? 1 : -1) : 0;
-        const lnz = ex < ez ? 0 : (lz >= 0 ? 1 : -1);
-        const wnx = lnx * c.cs + lnz * c.sn;
-        const wnz = -lnx * c.sn + lnz * c.cs;
-        const push = Math.min(ex, ez) + pr;
-        pos.x += wnx * push;
-        pos.z += wnz * push;
-        const vn = vel.x * wnx + vel.z * wnz;
-        if (vn < 0) { vel.x -= vn * wnx; vel.z -= vn * wnz; }
-      } else {
-        // Outside: push out along the normal of the closest box point.
-        const clx = THREE.MathUtils.clamp(lx, -c.hx, c.hx);
-        const clz = THREE.MathUtils.clamp(lz, -c.hz, c.hz);
-        const ddx = lx - clx, ddz = lz - clz;
-        const d2 = ddx * ddx + ddz * ddz;
-        if (d2 >= pr * pr) continue;
-        const d = Math.sqrt(d2);
-        const lnx = d > 1e-4 ? ddx / d : (lx >= 0 ? 1 : -1);
-        const lnz = d > 1e-4 ? ddz / d : (lz >= 0 ? 1 : -1);
-        const wnx = lnx * c.cs + lnz * c.sn;
-        const wnz = -lnx * c.sn + lnz * c.cs;
-        pos.x = c.x + clx * c.cs + clz * c.sn + wnx * pr;
-        pos.z = c.z - clx * c.sn + clz * c.cs + wnz * pr;
-        const vn = vel.x * wnx + vel.z * wnz;
-        if (vn < 0) { vel.x -= vn * wnx; vel.z -= vn * wnz; }
-      }
+      pushOutBox(c, pr, pos, vel);
     } else if (c.t === 5) {
       // Convex-poly collider (triangle foundations, triangle floors) with the
       // same y0/y1 body-band gating as boxes, plus a stepAllow ledge so low
@@ -1961,17 +1983,10 @@ function resolveCollisions() {
         const yHi = pos.y + PLAYER_HEIGHT;
         if (yHi < c.y0 || pos.y > c.y1 - (c.stepAllow || 0)) continue;
       }
-      resolvePolygon(c.poly, pr);
+      resolvePolygon(c.poly, pr, pos, vel);
     } else {
-      let dx = pos.x - c.x, dz = pos.z - c.z;
-      let d = Math.hypot(dx, dz);
-      if (d >= c.r + pr) continue;
-      const nx = d < 1e-4 ? 1 : dx / d;
-      const nz = d < 1e-4 ? 0 : dz / d;
-      pos.x = c.x + nx * (c.r + pr);
-      pos.z = c.z + nz * (c.r + pr);
-      const vn = vel.x * nx + vel.z * nz;
-      if (vn < 0) { vel.x -= vn * nx; vel.z -= vn * nz; }
+      // Trunk cylinders (t: 0).
+      pushOutCircle(c.x, c.z, c.r, pr, pos, vel);
     }
   }
 }
@@ -2625,7 +2640,7 @@ document.addEventListener('mouseup', (e) => {
       renderSlots();
     }
   } else {
-    dropToWorld(e.clientX, e.clientY, srcSlot);
+    throwItem(srcSlot);
   }
 });
 
@@ -3739,7 +3754,7 @@ const buildAPI = {
 // == BUILD SYSTEM END ==
 
 // ---- Dropped items & pickup ----
-const dropped = []; // { id, mesh }
+const dropped = []; // { id, mesh, vel, sleeping }
 const PICKUP_DIST = 2.6;
 let target = null;
 const pickupTmp = new THREE.Vector3();
@@ -3754,21 +3769,92 @@ function buildItemMesh(id) {
   return mesh;
 }
 
-function spawnDropped(id, p) {
-  const mesh = buildItemMesh(id);
-  mesh.position.set(p.x, groundAt(p.x, p.z) + 0.05, p.z);
-  mesh.rotation.order = 'YXZ';
-  mesh.rotation.set(Math.PI / 2, Math.random() * Math.PI * 2, 0); // lie flat
-  scene.add(mesh);
-  dropped.push({ id, mesh });
-}
+// ---- Thrown items -------------------------------------------------------
+// Dragging an item out of the inventory throws it rather than teleporting it
+// to wherever the cursor happens to point: a physics object leaves the hand
+// with a small forward speed, arcs under gravity, bounces off trunks and
+// structures, and comes to rest on the ground or on a wall top.
+const THROW_SPEED = 4.0; // small starting speed along the view direction
+const THROW_LIFT = 0.9;  // a touch of upward component so the item arcs
+const ITEM_GRAV = 9.8;   // m/s^2; independent of the player's GRAVITY
+const ITEM_R = 0.12;     // collision radius of a thrown item
 
-function dropToWorld(clientX, clientY, slot) {
+const _throwDir = new THREE.Vector3();
+
+function throwItem(slot) {
   const item = inv[slot];
   if (!item) return;
   inv[slot] = null;
-  spawnDropped(item.id, screenToGround(clientX, clientY));
+  camera.getWorldDirection(_throwDir);
+  const mesh = buildItemMesh(item.id);
+  mesh.position.copy(pos);
+  mesh.position.y += 1.35; // chest height
+  mesh.position.addScaledVector(_throwDir, 0.45); // just ahead of the hand
+  mesh.rotation.order = 'YXZ';
+  mesh.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, 0);
+  scene.add(mesh);
+  const vel = _throwDir.clone().multiplyScalar(THROW_SPEED);
+  vel.y = THROW_LIFT;
+  dropped.push({ id: item.id, mesh, vel, sleeping: false });
   renderSlots();
+}
+
+function restItem(it) {
+  it.vel.set(0, 0, 0);
+  it.sleeping = true;
+  it.mesh.rotation.set(Math.PI / 2, Math.random() * Math.PI * 2, 0); // lie flat
+}
+
+// Resolve a thrown item against solid colliders. Returns true when it came
+// to rest on something other than the ground (a wall top), so the ground
+// landing below is skipped.
+function resolveItemColliders(it) {
+  const p = it.mesh.position, v = it.vel;
+  const yTop = p.y + ITEM_R, yBot = p.y - ITEM_R;
+  for (const c of nearbyColliders(p.x, p.z)) {
+    if (c.t === 2) continue; // low deadwood: the item lands on the ground beside it
+    if (c.t === 0) {
+      pushOutCircle(c.x, c.z, c.r, ITEM_R, p, v);
+    } else if (c.t === 3) {
+      for (const lv of c.levels) {
+        if (lv.y >= yBot - 0.05 && lv.y <= yTop + 0.05) resolvePolygon(lv.poly, ITEM_R, p, v);
+      }
+    } else if (c.t === 4) {
+      if (c.y0 !== undefined && (yTop < c.y0 || yBot > c.y1)) continue;
+      // Landing on a wall top: descending while over the box footprint.
+      if (v.y <= 0 && p.y - ITEM_R <= c.y1 + 0.03 && p.y - ITEM_R > c.y1 - 0.5) {
+        const dx = p.x - c.x, dz = p.z - c.z;
+        const lx = dx * c.cs - dz * c.sn, lz = dx * c.sn + dz * c.cs;
+        if (Math.abs(lx) <= c.hx + ITEM_R && Math.abs(lz) <= c.hz + ITEM_R) {
+          p.y = c.y1 + ITEM_R;
+          restItem(it);
+          return true;
+        }
+      }
+      pushOutBox(c, ITEM_R, p, v);
+    } else if (c.t === 5) {
+      if (c.y0 !== undefined && (yTop < c.y0 || yBot > c.y1)) continue;
+      resolvePolygon(c.poly, ITEM_R, p, v);
+    }
+  }
+  return false;
+}
+
+function updateThrown(dt) {
+  for (const it of dropped) {
+    if (it.sleeping) continue;
+    it.vel.y -= ITEM_GRAV * dt;
+    it.mesh.position.addScaledVector(it.vel, dt);
+    it.mesh.rotation.x += 7 * dt; // tumble while airborne
+    it.mesh.rotation.z += 5 * dt;
+    const p = it.mesh.position;
+    if (resolveItemColliders(it)) continue;
+    const gy = groundAt(p.x, p.z);
+    if (p.y - ITEM_R <= gy) {
+      p.y = gy + ITEM_R;
+      restItem(it);
+    }
+  }
 }
 
 function updatePickupUI() {
@@ -4120,7 +4206,7 @@ function updateFallingLogs(dt) {
 const clock = new THREE.Clock();
 
 // Debug hook for browser console inspection.
-window.__island = { scene, camera, renderer, terrain, water, sampleTerrain, groundAt, playerGroundAt, cabin, floorRegions, player: { pos, vel }, keys, setYaw: (v) => { yaw = v; }, setPitch: (v) => { pitch = v; }, warp: (x, z) => { pos.set(x, groundAt(x, z), z); vel.set(0, 0, 0); onGround = true; }, tick: updatePlayer, colliderCount: colliders.length, colliders, treeCount, trees, CHOP_HITS, swing: startSwing, get swinging() { return swingT >= 0; }, get vm() { return vmId; }, treeDebug, treePositions, treeBillboards, boulderCount, boulderPositions, logCount, branchCount, logPositions, branchPositions, woodDiag, setDayTime: (t) => { timeOfDay = ((t % 1) + 1) % 1; }, dayLength: DAY_LENGTH, inventory: { slots: inv, dropped, get open() { return invOpen; }, get selected() { return selected; }, get target() { return target; }, toggle: toggleInventory, selectHotbar, dropToWorld, tryPickup, setLocked: (v) => { locked = v; syncOverlay(); } }, build: buildAPI };
+window.__island = { scene, camera, renderer, terrain, water, sampleTerrain, groundAt, playerGroundAt, cabin, floorRegions, player: { pos, vel }, keys, setYaw: (v) => { yaw = v; }, setPitch: (v) => { pitch = v; }, warp: (x, z) => { pos.set(x, groundAt(x, z), z); vel.set(0, 0, 0); onGround = true; }, tick: updatePlayer, colliderCount: colliders.length, colliders, treeCount, trees, CHOP_HITS, swing: startSwing, get swinging() { return swingT >= 0; }, get vm() { return vmId; }, treeDebug, treePositions, treeBillboards, get treeSpCounts() { return SPECIES.map((s) => s.trees.length); }, species: SPECIES.map((s) => ({ id: s.id, trunkColor: s.trunkColor, canopyColor: s.canopyColor })), boulderCount, boulderPositions, logCount, branchCount, logPositions, branchPositions, woodDiag, setDayTime: (t) => { timeOfDay = ((t % 1) + 1) % 1; }, dayLength: DAY_LENGTH, inventory: { slots: inv, dropped, get open() { return invOpen; }, get selected() { return selected; }, get target() { return target; }, toggle: toggleInventory, selectHotbar, throwItem, tryPickup, setLocked: (v) => { locked = v; syncOverlay(); } }, build: buildAPI };
 
 function animate() {
   requestAnimationFrame(animate);
@@ -4132,6 +4218,7 @@ function animate() {
   updatePlayer(dt);
   updateViewmodel(dt);
   updateSwing(dt);
+  updateThrown(dt);
   updateFallingTrees(dt);
   updateFallingLogs(dt);
   updateSky(dt);
