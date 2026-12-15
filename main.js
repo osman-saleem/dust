@@ -2222,62 +2222,74 @@ const ITEMS = {
 
 function buildAxeMesh(scale = 1) {
   const g = new THREE.Group();
-  const woodMat = new THREE.MeshStandardMaterial({ color: 0x94694a, roughness: 0.9, metalness: 0 });
-  const steelMat = new THREE.MeshStandardMaterial({ color: 0x9ba3aa, roughness: 0.35, metalness: 0.8 });
-  const edgeMat = new THREE.MeshStandardMaterial({ color: 0xd9dee3, roughness: 0.28, metalness: 0.85 });
+  // Warm faceted wood, cool steel body, pale bright bevel — flatShading gives
+  // the crisp polygonal facets the reference shows.
+  const woodMat = new THREE.MeshStandardMaterial({ color: 0xa5683a, roughness: 0.85, metalness: 0, flatShading: true });
+  // Slight emissive so the sun-side faces stay readable dark gray instead of
+  // going near-black when the light grazes past the viewmodel.
+  const steelMat = new THREE.MeshStandardMaterial({
+    color: 0x8b9299, roughness: 0.5, metalness: 0.3, flatShading: true,
+    emissive: 0x42464a, emissiveIntensity: 1.0,
+  });
+  // A touch of emissive keeps the ground bevel reading pale-cream like the
+  // reference even when the sun grazes past the viewmodel's camera-facing side.
+  const edgeMat = new THREE.MeshStandardMaterial({
+    color: 0xefe9dc, roughness: 0.55, metalness: 0.15, flatShading: true,
+    emissive: 0x6b665b, emissiveIntensity: 1.0,
+  });
   capFog(woodMat);
   capFog(steelMat);
   capFog(edgeMat);
 
   const handle = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.022 * scale, 0.034 * scale, 0.66 * scale, 7),
+    new THREE.CylinderGeometry(0.055 * scale, 0.065 * scale, 0.85 * scale, 8),
     woodMat
   );
-  handle.position.y = 0.05 * scale; // spans -0.28 .. 0.38 along the grip
+  handle.position.y = 0.09 * scale; // thick haft; knob pokes above the head
   g.add(handle);
 
-  // Head: a flared bit centered on the grip so the poll wraps the handle —
-  // the wood enters the poll from below and exits above as a knob, intersecting
-  // the head like a real axe. The bit points forward (away from the camera),
-  // into the swing direction. A lighter wedge along the bit mimics a ground
-  // bevel.
+  // Head: a chunky wedge. The bit flares wide with a deep cutting edge; the
+  // poll is a solid block that wraps the handle and pokes a knob out above.
+  // The silhouette faces the camera with a slight turn (like the reference:
+  // bit flaring to the left, bright bevel on the camera-facing side), so a
+  // small yaw keeps the shape readable from the viewmodel's rest pose.
   const sh = new THREE.Shape();
-  sh.moveTo(0.06, 0.09);     // poll top, just right of the handle
-  sh.lineTo(-0.11, 0.08);    // bit top corner
-  sh.lineTo(-0.155, 0.045);  // bevel top outer
-  sh.lineTo(-0.17, -0.05);   // cutting-edge bulge
-  sh.lineTo(-0.145, -0.14);  // bit tip
-  sh.lineTo(-0.035, -0.07);  // underside meets the handle
-  sh.lineTo(0.06, -0.085);   // poll bottom
+  sh.moveTo(0.13 * scale, 0.075 * scale);    // poll top
+  sh.lineTo(-0.05 * scale, 0.085 * scale);   // top ridge, level heading to the bit
+  sh.lineTo(-0.19 * scale, 0.05 * scale);    // bit top corner
+  sh.lineTo(-0.285 * scale, -0.04 * scale);  // outer cutting edge, widest point
+  sh.lineTo(-0.245 * scale, -0.20 * scale);  // bit tip, flared down
+  sh.lineTo(-0.08 * scale, -0.10 * scale);   // concave underside meets the handle
+  sh.lineTo(0.13 * scale, -0.085 * scale);   // poll bottom
   sh.closePath();
   const headGeo = new THREE.ExtrudeGeometry(sh, {
-    depth: 0.05 * scale, bevelEnabled: true,
+    depth: 0.06 * scale, bevelEnabled: true,
     bevelSize: 0.004 * scale, bevelThickness: 0.004 * scale, bevelSegments: 1,
   });
-  headGeo.translate(0, 0, -0.025 * scale); // center the extrusion on z = 0
+  headGeo.translate(0, 0, -0.03 * scale); // center the extrusion on z = 0
   const head = new THREE.Mesh(headGeo, steelMat);
-  head.position.y = 0.23 * scale; // handle pokes out above as a knob
-  // Point the bit forward (into the scene) instead of screen-left: the shape's
-  // -x axis is rotated onto the camera's forward axis, cancelling the
-  // viewmodel's rest yaw so the side profile of the head faces the player.
-  head.rotation.y = -Math.PI / 2 - 0.5;
+  head.position.y = 0.235 * scale;
+  head.rotation.y = -0.5; // bit plane turned toward the left, like the reference
+  head.rotation.z = 0.3;  // bit dips toward the lower-left like the reference
   g.add(head);
 
-  // Bright ground-bevel strip hugging the cutting edge, proud of both faces.
+  // Pale ground-bevel band: a thin sliver hugging the bit's outer contour,
+  // its inner edge buried inside the steel so only the narrow cutting-edge
+  // strip shows, like the bright rim along the edge in the reference.
   const bev = new THREE.Shape();
-  bev.moveTo(-0.113, 0.083);
-  bev.lineTo(-0.159, 0.043);
-  bev.lineTo(-0.174, -0.05);
-  bev.lineTo(-0.148, -0.145);
-  bev.lineTo(-0.105, -0.078);
-  bev.lineTo(-0.128, -0.016);
-  bev.lineTo(-0.105, 0.028);
+  bev.moveTo(-0.195 * scale, 0.055 * scale);   // band tapers to the bit corner
+  bev.lineTo(-0.315 * scale, -0.045 * scale);  // band defines the cutting edge
+  bev.lineTo(-0.27 * scale, -0.21 * scale);    // band tip, past the steel
+  bev.lineTo(-0.215 * scale, -0.165 * scale);  // inner, buried inside the head
+  bev.lineTo(-0.26 * scale, -0.055 * scale);
+  bev.lineTo(-0.195 * scale, 0.0 * scale);
   bev.closePath();
-  const bevGeo = new THREE.ExtrudeGeometry(bev, { depth: 0.064 * scale, bevelEnabled: false });
-  bevGeo.translate(0, 0, -0.032 * scale);
+  const bevGeo = new THREE.ExtrudeGeometry(bev, { depth: 0.062 * scale, bevelEnabled: false });
+  bevGeo.translate(0, 0, -0.031 * scale);
   const bevel = new THREE.Mesh(bevGeo, edgeMat);
-  bevel.position.y = 0.23 * scale;
-  bevel.rotation.y = -Math.PI / 2 - 0.5;
+  bevel.position.y = 0.235 * scale;
+  bevel.rotation.y = -0.62; // turned slightly past the head so the band peeks out
+  bevel.rotation.z = 0.3;   // bit dips toward the lower-left like the reference
   g.add(bevel);
 
   return g;
@@ -2556,8 +2568,8 @@ renderer.domElement.addEventListener('mousedown', (e) => {
 scene.add(camera); // required so the camera's children (the viewmodel) render
 const vmGroup = new THREE.Group();
 camera.add(vmGroup);
-const VM_REST = { p: [0.36, -0.42, -0.55], r: [-0.35, 0.5, -0.2] };
-const VM_START = { p: [0.36, -1.05, -0.30], r: [-1.6, 0.5, -0.2] };
+const VM_REST = { p: [0.17, -0.19, -0.55], r: [-0.25, 0.15, -0.2] };
+const VM_START = { p: [0.17, -1.00, -0.30], r: [-1.6, 0.15, -0.2] };
 let vmMesh = null;
 let vmId = null;
 let vmT = 1;
@@ -2567,7 +2579,7 @@ function equipViewmodel(id) {
   vmId = id;
   if (vmMesh) { vmGroup.remove(vmMesh); vmMesh = null; }
   if (!id || id !== 'axe') { vmGroup.visible = false; return; }
-  vmMesh = buildAxeMesh(1.15);
+  vmMesh = buildAxeMesh(0.46);
   vmMesh.traverse((o) => {
     if (o.isMesh) {
       o.material = o.material.clone();
