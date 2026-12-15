@@ -2995,17 +2995,56 @@ function removeFloor(f) { const i = floorRegions.indexOf(f); if (i >= 0) floorRe
 // Ordered piece list = radial menu order (one wedge per entry, evenly spaced)
 // and Q/wheel cycle order.
 const BUILD_PIECES = [
-  { id: 'foundation_sq', name: 'Square Foundation' },
-  { id: 'foundation_tri', name: 'Triangle Foundation' },
-  { id: 'wall', name: 'Wall' },
-  { id: 'wall_window', name: 'Window Wall' },
-  { id: 'wall_doorway', name: 'Doorway Wall' },
-  { id: 'floor_sq', name: 'Square Floor' },
-  { id: 'floor_tri', name: 'Triangle Floor' },
-  { id: 'stairs', name: 'Stairs' },
-  { id: 'l_stairs', name: 'L Stairs' },
-  { id: 'u_stairs', name: 'U Stairs' },
+  { id: 'foundation_sq', name: 'Square Foundation', desc: 'Every structure starts on a solid base.' },
+  { id: 'foundation_tri', name: 'Triangle Foundation', desc: 'A wedge for angled corners.' },
+  { id: 'wall', name: 'Wall', desc: 'Raises the walls of your build.' },
+  { id: 'wall_window', name: 'Window Wall', desc: 'A wall that lets the light in.' },
+  { id: 'wall_doorway', name: 'Doorway Wall', desc: 'Leaves a way through.' },
+  { id: 'floor_sq', name: 'Square Floor', desc: 'Covers the ground beneath.' },
+  { id: 'floor_tri', name: 'Triangle Floor', desc: 'Fills odd corners of a floor.' },
+  { id: 'stairs', name: 'Stairs', desc: 'A straight flight between levels.' },
+  { id: 'l_stairs', name: 'L Stairs', desc: 'Turns a corner as it climbs.' },
+  { id: 'u_stairs', name: 'U Stairs', desc: 'Doubles back to climb higher.' },
 ];
+
+// Line-art pictograms for the radial ring and its hub (48x48, stroked with
+// currentColor so the ring reads red and the highlight reads white).
+const PIECE_ICONS = {
+  foundation_sq:
+    '<path d="M24 6 L42 15 L42 34 L24 43 L6 34 L6 15 Z"/>' +
+    '<path d="M6 15 L24 24 L42 15"/>' +
+    '<path d="M24 24 V43"/>',
+  foundation_tri:
+    '<path d="M12 21 L24 11 L36 21 V41 H12 Z"/>',
+  wall:
+    '<path d="M14 12 H34 V42 H14 Z"/>' +
+    '<path d="M14 12 L19 8 H39 L34 12"/>' +
+    '<path d="M39 8 V38 L34 42"/>',
+  wall_window:
+    '<path d="M13 9 H35 V43 H13 Z"/>' +
+    '<path d="M19 19 H29 V31 H19 Z"/>',
+  wall_doorway:
+    '<path d="M13 9 H35 V43 H29 V25 H19 V43 H13 Z"/>',
+  floor_sq:
+    '<path d="M24 12 L43 23 L24 34 L5 23 Z"/>' +
+    '<path d="M5 23 V29 L24 40 L43 29 V23"/>',
+  floor_tri:
+    '<path d="M24 13 L43 40 H5 Z"/>' +
+    '<path d="M5 40 L9 44 H39 L43 40"/>',
+  stairs:
+    '<path d="M8 41 H16 V33 H24 V25 H32 V17 H40 V41 Z"/>',
+  l_stairs:
+    '<path d="M11 9 H23 V29 H41 V41 H11 Z"/>' +
+    '<path d="M11 16 H23 M11 23 H23 M29 29 V41 M35 29 V41"/>',
+  u_stairs:
+    '<path d="M10 9 H20 V31 H36 V9 H44 V44 H10 Z"/>' +
+    '<path d="M10 16 H20 M10 23 H20 M36 16 H44 M36 23 H44"/>',
+};
+function pieceIcon(id) {
+  return '<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" ' +
+    'stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round" ' +
+    'aria-hidden="true">' + (PIECE_ICONS[id] || '') + '</svg>';
+}
 const BUILD_BY_ID = {};
 for (const p of BUILD_PIECES) BUILD_BY_ID[p.id] = p;
 // == BUILD CORE END ==
@@ -3669,20 +3708,29 @@ function updateGhost() {
 
 // ---- radial menu ----------------------------------------------------
 const radialEl = document.getElementById('radial');
+const radialFxEl = document.getElementById('radialfx');
 const buildbarEl = document.getElementById('buildbar');
 
 function buildRadial() {
-  if (!radialEl) return;
+  if (!radialEl || !radialFxEl) return;
   radialEl.innerHTML = '';
+  radialFxEl.innerHTML =
+    '<div class="ring"></div>' +
+    '<div class="hub"><div class="ic"></div><div class="nm"></div><div class="ds"></div></div>';
   BUILD_PIECES.forEach((p, k) => {
     const w = document.createElement('div');
     w.className = 'wedge';
-    w.textContent = p.name;
     w.dataset.idx = String(k);
     // 0 at top, clockwise. The box centre lands at atan2 angle (36k - 90)°,
-    // which is exactly what radialWedge() maps a free cursor onto.
+    // which is exactly what radialWedge() maps a free cursor onto. The icon
+    // counter-rotates to stay upright; the selection plate keeps the wedge's
+    // rotated frame so it flares outward like a ring sector.
     const ang = k * 36;
-    w.style.transform = 'rotate(' + ang + 'deg) translateY(-140px) rotate(' + (-ang) + 'deg)';
+    w.innerHTML =
+      '<div class="plate"></div>' +
+      '<span class="ic" style="transform:rotate(' + (-ang) + 'deg)">' + pieceIcon(p.id) + '</span>' +
+      '<span class="lbl">' + p.name + '</span>';
+    w.style.transform = 'rotate(' + ang + 'deg) translateY(-140px)';
     w.addEventListener('mousedown', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -3691,8 +3739,20 @@ function buildRadial() {
     });
     radialEl.appendChild(w);
   });
+  updateHubUI();
 }
 buildRadial();
+
+// The hub shows the piece under the cursor (or the current piece while the
+// menu is closed): big pictogram, name and a one-line description.
+function updateHubUI() {
+  if (!radialFxEl) return;
+  const p = (BUILD.radialOpen ? BUILD_PIECES[BUILD.radialHi] : null) ||
+    BUILD_PIECES.find((q) => q.id === BUILD.piece) || BUILD_PIECES[0];
+  radialFxEl.querySelector('.hub .ic').innerHTML = pieceIcon(p.id);
+  radialFxEl.querySelector('.hub .nm').textContent = p.name;
+  radialFxEl.querySelector('.hub .ds').textContent = p.desc || '';
+}
 
 // The highlighted wedge is the one under the free mouse cursor: while the menu
 // is up the pointer lock is released, so raw client coordinates map straight
@@ -3710,6 +3770,7 @@ function openRadial() {
   BUILD.radialOpen = true;
   BUILD.radialHi = radialWedge();
   radialEl.style.display = 'flex';
+  if (radialFxEl) radialFxEl.style.display = 'block';
   updateRadialHighlight();
   document.exitPointerLock(); // free the cursor so the mouse can pick a wedge
   syncOverlay(); // the menu shows with the lock released — don't let the start overlay cover it
@@ -3722,7 +3783,9 @@ function closeRadial(apply = true) {
   if (!BUILD.radialOpen) return;
   BUILD.radialOpen = false;
   radialEl.style.display = 'none';
+  if (radialFxEl) radialFxEl.style.display = 'none';
   if (apply && BUILD.radialHi >= 0 && BUILD.radialHi < BUILD_PIECES.length) setPiece(BUILD_PIECES[BUILD.radialHi].id);
+  updateHubUI();
   requestLock();
 }
 
@@ -3731,6 +3794,7 @@ function updateRadialHighlight() {
   BUILD.radialHi = radialWedge();
   const wedges = radialEl.children;
   for (let k = 0; k < wedges.length; k++) wedges[k].classList.toggle('hi', k === BUILD.radialHi);
+  updateHubUI();
 }
 
 // ---- mode + piece selection -----------------------------------------
@@ -3748,6 +3812,7 @@ function exitBuildMode() {
   BUILD.mode = null;
   BUILD.radialOpen = false;
   if (radialEl) radialEl.style.display = 'none';
+  if (radialFxEl) radialFxEl.style.display = 'none';
   if (BUILD.ghost) { buildGroup.remove(BUILD.ghost); BUILD.ghost = null; }
   BUILD.ghostKey = '';
   if (buildbarEl) buildbarEl.style.display = 'none';

@@ -86,24 +86,63 @@
     #radial {
       position: fixed; left: 50%; top: 50%; z-index: 25;
       display: none; width: 0; height: 0;
+      pointer-events: none;
     }
+    /* Ring + hub live in a sibling layer so #radial keeps exactly the ten
+       wedge children the probes measure. Both are click-through. */
+    #radialfx {
+      position: fixed; left: 50%; top: 50%; z-index: 24;
+      display: none; width: 0; height: 0;
+      pointer-events: none;
+    }
+    #radialfx .ring {
+      position: absolute; left: -190px; top: -190px;
+      width: 380px; height: 380px; border-radius: 50%;
+      background: radial-gradient(circle at 50% 40%, #f7f0e3 0%, #f0e8d7 60%, #e6dcc6 100%);
+      box-shadow: 0 16px 44px rgba(0, 0, 0, 0.5), inset 0 0 0 1px rgba(255, 255, 255, 0.5);
+      pointer-events: none;
+    }
+    #radialfx .hub {
+      position: absolute; left: -100px; top: -100px;
+      width: 200px; height: 200px; border-radius: 50%;
+      background: rgba(20, 27, 35, 0.78);
+      box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.10), 0 8px 24px rgba(0, 0, 0, 0.35);
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      gap: 5px; padding: 14px; box-sizing: border-box;
+      text-align: center; pointer-events: none; overflow: hidden;
+    }
+    #radialfx .hub .ic { display: flex; align-items: center; justify-content: center; }
+    #radialfx .hub .ic svg { width: 72px; height: 72px; color: #e2574b; }
+    #radialfx .hub .ic svg path { fill: rgba(226, 87, 75, 0.16); }
+    #radialfx .hub .nm { font: 700 20px system-ui, -apple-system, "Segoe UI", sans-serif; color: #fff; line-height: 1.1; }
+    #radialfx .hub .ds { font: 400 12px system-ui, -apple-system, "Segoe UI", sans-serif; color: rgba(255, 255, 255, 0.8); line-height: 1.25; }
     #radial .wedge {
-      position: absolute; left: -40px; top: -21px;
-      width: 80px; height: 42px;
+      position: absolute; left: -32px; top: -32px;
+      width: 64px; height: 64px;
       display: flex; align-items: center; justify-content: center;
-      color: #fff; font: 600 12px system-ui, -apple-system, "Segoe UI", sans-serif;
-      background: rgba(12, 16, 24, 0.82);
-      border: 1.5px solid rgba(255, 255, 255, 0.25);
-      border-radius: 10px;
-      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
-      user-select: none; white-space: nowrap;
-      overflow: hidden; text-overflow: ellipsis;
+      pointer-events: auto;
+      user-select: none;
     }
-    #radial .wedge.hi {
-      background: rgba(61, 255, 136, 0.22);
-      border-color: #3dff88; color: #dcffe9;
-      box-shadow: 0 0 12px rgba(61, 255, 136, 0.5);
+    #radial .wedge .ic {
+      display: flex; align-items: center; justify-content: center;
+      width: 100%; height: 100%;
     }
+    #radial .wedge .ic svg { width: 36px; height: 36px; color: #c9403a; }
+    #radial .wedge .lbl {
+      position: absolute; width: 1px; height: 1px; margin: -1px;
+      overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
+      border: 0; padding: 0;
+    }
+    #radial .wedge .plate {
+      position: absolute; inset: -7px -4px;
+      display: none;
+      background: linear-gradient(180deg, #e2574b 0%, #c2392e 100%);
+      clip-path: polygon(10% 0, 90% 0, 78% 100%, 22% 100%);
+      border-radius: 5px;
+      box-shadow: 0 5px 14px rgba(0, 0, 0, 0.4);
+    }
+    #radial .wedge.hi .plate { display: block; }
+    #radial .wedge.hi .ic svg { width: 40px; height: 40px; color: #fff; }
     #buildbar {
       position: fixed; left: 50%; transform: translateX(-50%); bottom: 84px;
       z-index: 20; display: none; pointer-events: none;
@@ -161,6 +200,7 @@
   <div id="pickup"></div>
   <div id="toast"></div>
   <div id="drag-ghost"></div>
+  <div id="radialfx"></div>
   <div id="radial"></div>
   <div id="buildbar"></div>
   <script type="module" src="./main.js"></script>
