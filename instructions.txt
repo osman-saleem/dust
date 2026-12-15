@@ -11,6 +11,23 @@ For each task:
    (dbg/ scripts, window.__island; use screenshots for visual changes).
 4. git add and git commit the finished task. Do not commit .qwen/ or Microsoft/.
 
+Git branches - do this for every task:
+- Before starting a task, create a branch off the current master:
+  git switch -c task/<number>-<short-name>   (for example task/2-stairs).
+  If that branch already exists, switch to it and continue on it.
+- Make all of that task's edits and commits on its branch, including the
+  todo-progress.md update for that task.
+- When the task is finished and its checks pass, switch back to master and merge:
+  git switch master && git merge --no-ff task/<number>-<short-name>.
+  Then start the next task on a new branch from master.
+- Never work directly on master for a task, never force-push, and never rewrite history.
+- Never delete, rename, switch to, or touch a branch or worktree you did not create.
+  In particular leave the fix/axe-viewmodel branch and its worktree
+  (../worktrees/axe-viewmodel) alone - that is someone else's work in progress.
+  Do not run git worktree remove or git worktree prune.
+- If a git command fails because .git/index.lock is in use, wait a few seconds and
+  retry; never delete the lock file.
+
 Rules:
 - Never read a whole large file in a single read_file call. main.js is about 195 KB
   (~50k tokens) and one full read fills half the context window. Use grep_search
