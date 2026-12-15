@@ -2093,7 +2093,10 @@ function updatePlayer(dt) {
     if (keys['KeyA']) strafe -= 1;
   }
 
-  const speed = (keys['ShiftLeft'] || keys['ShiftRight']) ? RUN_SPEED : WALK_SPEED;
+  // Sprinting only applies while moving straight forward; any strafe or
+  // backward input drops to walk speed.
+  const sprinting = (keys['ShiftLeft'] || keys['ShiftRight']) && fwd === 1 && strafe === 0;
+  const speed = sprinting ? RUN_SPEED : WALK_SPEED;
   const sin = Math.sin(yaw), cos = Math.cos(yaw);
   // forward = (-sin, 0, -cos), right = (cos, 0, -sin)
   const tx = (-sin * fwd + cos * strafe) * speed;
