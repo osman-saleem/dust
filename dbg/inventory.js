@@ -113,14 +113,31 @@ function check(name, cond) {
   // are ignored while the inventory panel is open).
   await page.keyboard.press('Tab');
 
+  // The dropped item can still slide down the slope right after the drop;
+  // wait for it to rest so the aim and the E press hit a stationary target.
+  await page.waitForFunction(
+    'window.__island.inventory.dropped[0] && window.__island.inventory.dropped[0].sleeping',
+    { timeout: 10000 }
+  );
+
   // ---- Walk up to it, look at it, press E ----
   s = await page.evaluate(() => {
     const isl = window.__island;
     const p = isl.inventory.dropped[0].mesh.position;
     isl.warp(p.x, p.z + 1.5); // stand 1.5 m south of the item
-    isl.setYaw(0);            // face -Z, straight at the item
-    isl.setPitch(0);
     return { x: p.x, z: p.z };
+  });
+  await new Promise((r) => setTimeout(r, 200)); // let collisions settle pos
+  // Aim the view exactly at the item centre, as a player looking at it would.
+  await page.evaluate(() => {
+    const isl = window.__island;
+    const it = isl.inventory.dropped[0];
+    const pos = isl.player.pos;
+    const dx = it.mesh.position.x - pos.x;
+    const dz = it.mesh.position.z - pos.z;
+    const dy = it.mesh.position.y - (pos.y + 1.7);
+    isl.setYaw(Math.atan2(-dx, -dz));
+    isl.setPitch(Math.atan2(dy, Math.hypot(dx, dz)));
   });
   await new Promise((r) => setTimeout(r, 200)); // let updatePickupUI run
   s = await page.evaluate(() => {

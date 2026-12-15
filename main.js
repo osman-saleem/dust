@@ -4065,9 +4065,12 @@ function updatePickupUI() {
   camera.getWorldDirection(pickupTmp);
   const fx = pickupTmp.x, fy = pickupTmp.y, fz = pickupTmp.z;
   let best = null, bestD = PICKUP_DIST;
+  // Measure from the eye, not the feet: the view direction comes from the eye,
+  // so mixing origins tilted the cone and made aiming at a nearby ground item
+  // miss (task 10).
   for (const it of dropped) {
     const dx = it.mesh.position.x - pos.x;
-    const dy = it.mesh.position.y - pos.y;
+    const dy = it.mesh.position.y - (pos.y + EYE_HEIGHT);
     const dz = it.mesh.position.z - pos.z;
     const dist = Math.hypot(dx, dy, dz);
     if (dist > PICKUP_DIST) continue;
