@@ -79,6 +79,8 @@ const noiseT = makePerlin(4242); // forest patch mask
 const noiseU = makePerlin(7777); // forest sub-cluster mask
 const noiseR = makePerlin(3131); // boulder zone mask
 const noiseL = makePerlin(6161); // fallen-wood patch mask
+const noiseBirch = makePerlin(5151); // birch-grove mask
+const noiseMaple = makePerlin(7373); // maple-grove mask
 
 function fbm(noise, x, y, octaves) {
   let value = 0, amp = 1, freq = 1, total = 0;
@@ -314,14 +316,14 @@ function updateSky(dt) {
   const nightDim = 1 - 0.62 * nightT;
   terrainMat.color.setScalar(nightDim);
   waterMat.color.copy(WATER_BASE).multiplyScalar(nightDim);
-  if (treeBillboards) {
+  if (treeBillboards.length) {
     // Match the baked daytime sprite to the live light level (normalized
     // against full daylight) so the LOD sprites fade with the scene instead
     // of glowing at night. The floor keeps deep night just dark, not black.
     const lum = THREE.MathUtils.clamp(
       (sun.intensity + 0.55 * moonLight.intensity + 0.9 * hemi.intensity) / 3.39,
       0.10, 1.0);
-    treeBillboards.material.color.setRGB(lum, lum, lum);
+    for (const bb of treeBillboards) bb.material.color.setRGB(lum, lum, lum);
   }
 }
 
@@ -561,64 +563,143 @@ function findSpawn() {
 }
 const SPAWN = findSpawn();
 
-// ---------------- Pine trees ----------------
-// Stylized pine: a short trunk plus three cone spikes merged into a single
-// canopy, each tier capped with a base face so the underside is solid.
-// Both parts render as InstancedMeshes, so a forest of hundreds of
-// thousands of trees costs two draw calls.
+// ---------------- Trees ----------------
+// Four species share one instanced pipeline: each owns a trunk and a canopy
+// geometry, its own pair of InstancedMeshes, its own baked billboard sprite
+// and its own zone weights in the spawn lattice. Chop/fall state, colliders
+// and the tip-lie-shrink animation are identical for all of them — a felled
+// tree falls the same way no matter what grew on it.
 // Placement: a jittered lattice (never a visible grid) whose per-cell
-// acceptance is gated by a slow noise mask, so forests arrive in patches
+// acceptance is gated by the zone weights, so forests arrive in patches
 // with bare gaps and dense thickets instead of uniform random scatter.
 // Eligibility fades out before the rock, sand and snow color bands, so trees
 // stand on grass only.
 const TREE_MAX_DENSITY = 1 / 480; // peak trees per m^2, an eighth of the old 1/60
-const TREE_SCALE = 5; // world-scale bump: the 10 m model reads ~50 m here
+const TREE_SCALE = 5; // world-scale bump: the ~10 m models read ~50 m here
 const BILLBOARD_DIST = 300; // meters: past this, trees render as camera-facing sprites
 const CHOP_HITS = 20; // axe swings needed to fell a tree
-const trees = []; // per-tree chop/fall state, indexed by instanceId
-let treeTrunkMesh = null, treeCanopyMesh = null, treeBillboardMesh = null;
+const trees = []; // per-tree chop/fall state; tree.sp picks the species, tree.inst its slot in that species' meshes
 let treeCount = 0;
 let treeDebug = null;
 let treePositions = []; // sample of world positions, for underside inspection
-let treeBillboards = null; // LOD sprite mesh for trees past BILLBOARD_DIST
+let treeBillboards = []; // LOD sprite meshes for trees past BILLBOARD_DIST
 
-const trunkGeo = (() => {
-  const g = new THREE.CylinderGeometry(0.22, 0.34, 3.4, 5, 1, true);
-  g.translate(0, 1.7, 0);
-  return g;
-})();
-
-const canopyGeo = (() => {
-  // [radius, height, center y] stacked spikes; merged into one geometry so
-  // the whole crown is a single instanced part. Cones are closed rather than
-  // openEnded, so each tier carries a solid base face and the tree reads
-  // opaque from below instead of see-through.
-  const parts = [[2.3, 3.6, 4.6], [1.7, 3.2, 7.2], [1.1, 2.8, 9.2]];
+// Merge geometries (indexed or flat) into a single instanced part.
+function mergeParts(geos) {
   let posLen = 0, idxLen = 0;
-  const geos = parts.map(([r, h, y]) => {
-    const g = new THREE.ConeGeometry(r, h, 5, 1, false);
-    g.translate(0, y, 0);
+  for (const g of geos) {
     posLen += g.attributes.position.count * 3;
-    idxLen += g.index.count;
-    return g;
-  });
+    idxLen += g.index ? g.index.count : g.attributes.position.count;
+  }
   const pos = new Float32Array(posLen);
   const nrm = new Float32Array(posLen);
   const idx = new Uint32Array(idxLen);
   let po = 0, io = 0;
   for (const g of geos) {
+    const n = g.attributes.position.count;
     pos.set(g.attributes.position.array, po);
     nrm.set(g.attributes.normal.array, po);
-    for (let i = 0; i < g.index.array.length; i++) idx[io + i] = g.index.array[i] + po / 3;
-    po += g.attributes.position.array.length;
-    io += g.index.array.length;
+    if (g.index) {
+      for (let i = 0; i < g.index.count; i++) idx[io + i] = g.index.array[i] + po / 3;
+      io += g.index.count;
+    } else {
+      for (let i = 0; i < n; i++) idx[io + i] = i + po / 3;
+      io += n;
+    }
+    po += n * 3;
   }
   const out = new THREE.BufferGeometry();
   out.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   out.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
   out.setIndex(new THREE.BufferAttribute(idx, 1));
   return out;
-})();
+}
+
+// trunkRB is the trunk's base radius; the fall pivot sits above it so a
+// felled trunk lies with its underside resting on the ground instead of
+// half in it. scale/sprH bound the size jitter and the billboard frame.
+const SPECIES = [
+  {
+    id: 'pine',
+    trunkColor: 0x6a4a33, canopyColor: 0x2f5d33,
+    trunkRB: 0.34, scale: [0.85, 1.15], sprH: 11.2,
+    // Stylized pine: a short trunk plus three cone spikes merged into a
+    // single canopy, each tier capped with a base face so the underside is
+    // solid.
+    trunk: (() => {
+      const g = new THREE.CylinderGeometry(0.22, 0.34, 3.4, 5, 1, true);
+      g.translate(0, 1.7, 0);
+      return g;
+    })(),
+    canopy: (() => {
+      // [radius, height, center y] stacked spikes. Cones are closed rather
+      // than openEnded, so each tier carries a solid base face and the tree
+      // reads opaque from below instead of see-through.
+      const parts = [[2.3, 3.6, 4.6], [1.7, 3.2, 7.2], [1.1, 2.8, 9.2]];
+      return mergeParts(parts.map(([r, h, y]) => {
+        const g = new THREE.ConeGeometry(r, h, 5, 1, false);
+        g.translate(0, y, 0);
+        return g;
+      }));
+    })(),
+    trees: [],
+  },
+  {
+    id: 'birch',
+    trunkColor: 0xe9e1d0, canopyColor: 0x9cb852,
+    trunkRB: 0.26, scale: [0.7, 1.0], sprH: 8.0,
+    // Slender birch: a pale narrow trunk under a loose crown of faceted
+    // leaf clusters.
+    trunk: (() => {
+      const g = new THREE.CylinderGeometry(0.14, 0.26, 4.6, 6, 1, true);
+      g.translate(0, 2.3, 0);
+      return g;
+    })(),
+    canopy: mergeParts([
+      new THREE.IcosahedronGeometry(1.6, 1).translate(0, 4.6, 0),
+      new THREE.IcosahedronGeometry(1.1, 1).translate(1.0, 5.7, 0.3),
+      new THREE.IcosahedronGeometry(0.9, 1).translate(-0.8, 6.4, -0.4),
+    ]),
+    trees: [],
+  },
+  {
+    id: 'maple',
+    trunkColor: 0x6f4a33, canopyColor: 0xc2571f,
+    trunkRB: 0.42, scale: [0.8, 1.1], sprH: 7.8,
+    // Broad autumn maple: a thick short trunk under a rounded blob crown in
+    // rust and orange.
+    trunk: (() => {
+      const g = new THREE.CylinderGeometry(0.28, 0.42, 2.6, 7, 1, true);
+      g.translate(0, 1.3, 0);
+      return g;
+    })(),
+    canopy: mergeParts([
+      new THREE.SphereGeometry(2.2, 8, 6).translate(0, 4.2, 0),
+      new THREE.SphereGeometry(1.5, 7, 5).translate(1.7, 5.0, 0.5),
+      new THREE.SphereGeometry(1.3, 7, 5).translate(-1.6, 4.7, -0.7),
+      new THREE.SphereGeometry(1.1, 6, 5).translate(0.3, 6.0, 0.2),
+    ]),
+    trees: [],
+  },
+  {
+    id: 'spruce',
+    trunkColor: 0x5a3d2a, canopyColor: 0x1e4426,
+    trunkRB: 0.24, scale: [0.9, 1.2], sprH: 11.6,
+    // Spruce: a slim, very tall stack of narrow cones in a cool dark green.
+    trunk: (() => {
+      const g = new THREE.CylinderGeometry(0.12, 0.24, 5.4, 5, 1, true);
+      g.translate(0, 2.7, 0);
+      return g;
+    })(),
+    canopy: mergeParts([
+      new THREE.ConeGeometry(1.7, 2.6, 5, 1, false).translate(0, 4.6, 0),
+      new THREE.ConeGeometry(1.4, 2.4, 5, 1, false).translate(0, 6.6, 0),
+      new THREE.ConeGeometry(1.0, 2.2, 5, 1, false).translate(0, 8.4, 0),
+      new THREE.ConeGeometry(0.6, 1.8, 5, 1, false).translate(0, 10.0, 0),
+    ]),
+    trees: [],
+  },
+];
 
 // Forest patchiness: the spawn mask is a smooth Perlin value itself, ramped
 // across its full observed range so it doubles as a per-location probability
@@ -636,6 +717,11 @@ function boulderField(x, z) { return fbm(noiseR, x * 0.0009 + 55, z * 0.0009 - 4
 // top of the forest mask; ramped like the others for soft edges.
 function woodField(x, z) { return fbm(noiseL, x * 0.0016 + 71, z * 0.0016 - 33, 3); }
 
+// Birches favour the open ground beside the forest patches; maples their own
+// slower grove field that can take root in either. Ramped like the others.
+function birchField(x, z) { return fbm(noiseBirch, x * 0.0021 + 41, z * 0.0021 - 17, 3); }
+function mapleField(x, z) { return fbm(noiseMaple, x * 0.0017 - 63, z * 0.0017 + 29, 2); }
+
 // Coarse lookup grids for height, slope and forest mask so the placement
 // loop below never calls heightAt per candidate: PG x PG bilinear samples
 // cover the whole island at ~57 m spacing.
@@ -648,12 +734,18 @@ const pSlope = new Float32Array(pstride * pstride);
 const pMask = new Float32Array(pstride * pstride);
 const pZone = new Float32Array(pstride * pstride);
 const pWood = new Float32Array(pstride * pstride);
+const pBirch = new Float32Array(pstride * pstride);
+const pMaple = new Float32Array(pstride * pstride);
 const f3 = new Float32Array(pstride * pstride);
 const fR = new Float32Array(pstride * pstride);
 const fW = new Float32Array(pstride * pstride);
+const fB = new Float32Array(pstride * pstride);
+const fM = new Float32Array(pstride * pstride);
 let maskLo = 0, maskHi = 1, zoneLo = 0, zoneHi = 1, woodLo = 0, woodHi = 1;
+let birchLo = 0, birchHi = 1, mapleLo = 0, mapleHi = 1;
 {
   let vLo = Infinity, vHi = -Infinity, rLo = Infinity, rHi = -Infinity, wLo = Infinity, wHi = -Infinity;
+  let bLo = Infinity, bHi = -Infinity, mLo = Infinity, mHi = -Infinity;
   for (let j = 0; j <= PG; j++) {
     for (let i = 0; i <= PG; i++) {
       const x = -PR + i * pcell, z = -PR + j * pcell;
@@ -661,6 +753,8 @@ let maskLo = 0, maskHi = 1, zoneLo = 0, zoneHi = 1, woodLo = 0, woodHi = 1;
       f3[k] = maskFieldT(x, z) * 0.65 + maskFieldU(x, z) * 0.35;
       fR[k] = boulderField(x, z);
       fW[k] = woodField(x, z);
+      fB[k] = birchField(x, z);
+      fM[k] = mapleField(x, z);
       pH[k] = heightAt(x, z);
       const e = 8;
       const dhx = (heightAt(x + e, z) - heightAt(x - e, z)) / (2 * e);
@@ -672,6 +766,10 @@ let maskLo = 0, maskHi = 1, zoneLo = 0, zoneHi = 1, woodLo = 0, woodHi = 1;
       if (fR[k] > rHi) rHi = fR[k];
       if (fW[k] < wLo) wLo = fW[k];
       if (fW[k] > wHi) wHi = fW[k];
+      if (fB[k] < bLo) bLo = fB[k];
+      if (fB[k] > bHi) bHi = fB[k];
+      if (fM[k] < mLo) mLo = fM[k];
+      if (fM[k] > mHi) mHi = fM[k];
     }
   }
   // Ramp each field across its own full range: the value at a location
@@ -680,9 +778,12 @@ let maskLo = 0, maskHi = 1, zoneLo = 0, zoneHi = 1, woodLo = 0, woodHi = 1;
     pMask[k] = smoothstep(vLo, vHi, f3[k]);
     pZone[k] = smoothstep(rLo, rHi, fR[k]);
     pWood[k] = smoothstep(wLo, wHi, fW[k]);
+    pBirch[k] = smoothstep(bLo, bHi, fB[k]);
+    pMaple[k] = smoothstep(mLo, mHi, fM[k]);
   }
   maskLo = vLo; maskHi = vHi; zoneLo = rLo; zoneHi = rHi;
   woodLo = wLo; woodHi = wHi;
+  birchLo = bLo; birchHi = bHi; mapleLo = mLo; mapleHi = mHi;
 }
 
 function gridAt(g, x, z) {
@@ -1048,13 +1149,13 @@ const cabin = (() => {
 
 const treeRng = mulberry32(20251210);
 {
-  // Lattice spacing comes straight from the peak density: where the mask
-  // reads 1, one tree per TREE_MAX_DENSITY m^2. Per-cell Bernoulli
-  // acceptance against the smooth mask then lets density roll off to zero
-  // gradually instead of cutting off at a boundary.
+  // Lattice spacing comes straight from the peak density: where the zone
+  // weights sum to 1, one tree per TREE_MAX_DENSITY m^2. A Bernoulli draw
+  // against the weights' total then lets density roll off to zero gradually
+  // instead of cutting off at a boundary.
   const spacing = Math.sqrt(1 / TREE_MAX_DENSITY);
   treeDebug = { spacing, maskLo, maskHi };
-  const matrices = [];
+  const spMatrices = [[], [], [], []]; // one instance-slot list per species
   const m4 = new THREE.Matrix4();
   const q = new THREE.Quaternion();
   const eul = new THREE.Euler();
@@ -1064,10 +1165,19 @@ const treeRng = mulberry32(20251210);
       const px = x + (treeRng() - 0.5) * 0.8 * spacing;
       const pz = z + (treeRng() - 0.5) * 0.8 * spacing;
       if (cabinClears(px, pz)) continue; // keep the cabin's clearing open
-      if (treeRng() >= gridAt(pMask, px, pz)) continue; // spawn probability
       const g = treeEligibility(px, pz);
       if (treeRng() >= g) continue; // not grass or thin at the edge
-      const sc = (0.85 + treeRng() * 0.3) * TREE_SCALE; // slight size variation
+      // Zone weights decide what grows here: pine owns the forest mask,
+      // birch the open ground beside it, maple its own groves, spruce the
+      // deepest forest. A cell too thin for any of them stays clear.
+      const pm = gridAt(pMask, px, pz);
+      const w = [pm, (1 - pm) * gridAt(pBirch, px, pz) * 1.2, gridAt(pMaple, px, pz) * 0.8, pm * pm];
+      const tot = w[0] + w[1] + w[2] + w[3];
+      if (tot <= 0.02) continue;
+      let r = treeRng() * tot, sp = 3;
+      for (let i = 0; i < 4; i++) { r -= w[i]; if (r <= 0) { sp = i; break; } }
+      const S = SPECIES[sp];
+      const sc = (S.scale[0] + treeRng() * (S.scale[1] - S.scale[0])) * TREE_SCALE; // slight size variation
       const ty = sampleTerrain(px, pz) - 1.0;
       eul.set((treeRng() - 0.5) * 0.1, treeRng() * Math.PI * 2, (treeRng() - 0.5) * 0.1);
       m4.compose(
@@ -1075,19 +1185,20 @@ const treeRng = mulberry32(20251210);
         q.setFromEuler(eul),
         v3.clone().set(sc, sc, sc)
       );
-      matrices.push(m4.clone());
+      spMatrices[sp].push(m4.clone());
       // Chop state travels with the instance: health, fall animation, decals.
       const col = { t: 0, x: px, z: pz, r: 0.3 * sc };
       colliders.push(col);
       trees.push({
-        index: matrices.length - 1,
+        sp,
+        index: spMatrices[sp].length - 1,
         matrix0: m4.clone(),
         matrix: m4.clone(),
         base: new THREE.Vector3(px, ty, pz),
         scale: sc,
         // Pivot sits above the buried trunk base so a felled trunk lies with
         // its underside resting on the ground instead of half in it.
-        pivot: new THREE.Vector3(px, ty + 1.0 + 0.34 * sc, pz),
+        pivot: new THREE.Vector3(px, ty + 1.0 + S.trunkRB * sc, pz),
         health: CHOP_HITS,
         state: 'alive',
         fall: null,
@@ -1095,40 +1206,55 @@ const treeRng = mulberry32(20251210);
         axis: new THREE.Vector3(0, 0, 1),
         decals: [],
         col,
+        mesh: null, canopyMesh: null, inst: 0, bbMesh: null,
       });
     }
   }
-  treeCount = matrices.length;
+  treeCount = trees.length;
   // Debug sample: trees well inside the island, spread across the whole
   // forest so inspection scripts can find canopy without guessing.
-  const inside = matrices.filter(
-    (m) => Math.hypot(m.elements[12], m.elements[13]) < ISLAND_RADIUS - 400
+  const inside = trees.filter(
+    (t) => Math.hypot(t.base.x, t.base.z) < ISLAND_RADIUS - 400
   );
   treePositions = Array.from({ length: 64 }, (_, i) => {
-    const m = inside[Math.floor((i * inside.length) / 64)];
-    return { x: m.elements[12], y: m.elements[13], z: m.elements[14] };
+    const t = inside[Math.floor((i * inside.length) / 64)];
+    return { x: t.base.x, y: t.base.y, z: t.base.z };
   });
 
-  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x6a4a33, roughness: 1, metalness: 0 });
-  const canopyMat = new THREE.MeshStandardMaterial({ color: 0x2f5d33, roughness: 1, metalness: 0 });
-  capFog(trunkMat);
-  capFog(canopyMat);
-  const trunkMesh = new THREE.InstancedMesh(trunkGeo, trunkMat, treeCount);
-  const canopyMesh = new THREE.InstancedMesh(canopyGeo, canopyMat, treeCount);
-  for (let i = 0; i < treeCount; i++) {
-    trunkMesh.setMatrixAt(i, matrices[i]);
-    canopyMesh.setMatrixAt(i, matrices[i]);
+  // One InstancedMesh pair per species: the whole forest still costs two
+  // draws per species, and each species keeps its own materials so the
+  // billboard shader patch below binds per species.
+  for (let sp = 0; sp < SPECIES.length; sp++) {
+    const S = SPECIES[sp];
+    const list = spMatrices[sp];
+    if (!list.length) continue;
+    S.trunkMat = new THREE.MeshStandardMaterial({ color: S.trunkColor, roughness: 1, metalness: 0 });
+    S.canopyMat = new THREE.MeshStandardMaterial({ color: S.canopyColor, roughness: 1, metalness: 0 });
+    capFog(S.trunkMat);
+    capFog(S.canopyMat);
+    S.trunkMesh = new THREE.InstancedMesh(S.trunk, S.trunkMat, list.length);
+    S.canopyMesh = new THREE.InstancedMesh(S.canopy, S.canopyMat, list.length);
+    for (let i = 0; i < list.length; i++) {
+      S.trunkMesh.setMatrixAt(i, list[i]);
+      S.canopyMesh.setMatrixAt(i, list[i]);
+    }
+    S.trunkMesh.instanceMatrix.needsUpdate = true;
+    S.canopyMesh.instanceMatrix.needsUpdate = true;
+    // Instance transforms cover the whole island; per-mesh bounds would cull
+    // the forest when the camera looks away from the model's local origin.
+    S.trunkMesh.frustumCulled = false;
+    S.canopyMesh.frustumCulled = false;
+    scene.add(S.trunkMesh, S.canopyMesh);
   }
-  trunkMesh.instanceMatrix.needsUpdate = true;
-  canopyMesh.instanceMatrix.needsUpdate = true;
-  // Instance transforms cover the whole island; per-mesh bounds would cull
-  // the forest when the camera looks away from the model's local origin.
-  trunkMesh.frustumCulled = false;
-  canopyMesh.frustumCulled = false;
-  scene.add(trunkMesh);
-  scene.add(canopyMesh);
-  treeTrunkMesh = trunkMesh;
-  treeCanopyMesh = canopyMesh;
+  // Wire each tree to its species' meshes so the shared fall/decay code can
+  // write the right instance slots without knowing the species.
+  for (const t of trees) {
+    const S = SPECIES[t.sp];
+    S.trees.push(t);
+    t.mesh = S.trunkMesh;
+    t.canopyMesh = S.canopyMesh;
+    t.inst = t.index;
+  }
 
   // ---------------- Tree billboards (distance LOD) ----------------
   // Past BILLBOARD_DIST the camera swaps each tree's 3D geometry for a flat,
@@ -1140,16 +1266,15 @@ const treeRng = mulberry32(20251210);
   // camera and either draws or collapses onto a single point (zero-area
   // triangles rasterize nothing), so walking costs no CPU bookkeeping.
 
-  // Bake the sprite: an orthographic, straight-on view of one tree, framed
-  // to the model bounds plus a margin. The render target aspect matches the
-  // framing exactly so the quad below maps the sprite 1:1. Render targets
-  // store linear data in r160, which lines the bake up colorimetrically
-  // with the final sRGB screen output.
-  const SPR_FRAME_H = 11.2; // model units; the canopy tops out near y = 10.6
-  const bakeTreeSprite = () => {
+  // Bake the sprite: an orthographic, straight-on view of one tree of the
+  // given species, framed to the model bounds plus a margin. The render
+  // target aspect matches the framing exactly so the quad below maps the
+  // sprite 1:1. Render targets store linear data in r160, which lines the
+  // bake up colorimetrically with the final sRGB screen output.
+  const bakeTreeSprite = (S) => {
     const RT_W = 256;
-    const RT_H = Math.round(RT_W * SPR_FRAME_H / 5.2);
-    const frameW = SPR_FRAME_H * RT_W / RT_H;
+    const RT_H = Math.round(RT_W * S.sprH / 5.2);
+    const frameW = S.sprH * RT_W / RT_H;
 
     const rt = new THREE.WebGLRenderTarget(RT_W, RT_H, { generateMipmaps: true });
     rt.texture.magFilter = THREE.LinearFilter;
@@ -1160,12 +1285,12 @@ const treeRng = mulberry32(20251210);
     const bakeSun = new THREE.DirectionalLight(0xfff1d6, 2.4);
     bakeSun.position.set(120, 180, 60);
     bakeScene.add(bakeHemi, bakeSun);
-    const bakeTrunk = new THREE.Mesh(trunkGeo, new THREE.MeshStandardMaterial({ color: 0x6a4a33, roughness: 1, metalness: 0 }));
-    const bakeCanopy = new THREE.Mesh(canopyGeo, new THREE.MeshStandardMaterial({ color: 0x2f5d33, roughness: 1, metalness: 0 }));
+    const bakeTrunk = new THREE.Mesh(S.trunk, new THREE.MeshStandardMaterial({ color: S.trunkColor, roughness: 1, metalness: 0 }));
+    const bakeCanopy = new THREE.Mesh(S.canopy, new THREE.MeshStandardMaterial({ color: S.canopyColor, roughness: 1, metalness: 0 }));
     bakeScene.add(bakeTrunk, bakeCanopy);
 
-    const bakeCam = new THREE.OrthographicCamera(-frameW / 2, frameW / 2, SPR_FRAME_H / 2, -SPR_FRAME_H / 2, 0.1, 100);
-    bakeCam.position.set(0, SPR_FRAME_H / 2, 30); // center the frame on the model, which grows from y = 0
+    const bakeCam = new THREE.OrthographicCamera(-frameW / 2, frameW / 2, S.sprH / 2, -S.sprH / 2, 0.1, 100);
+    bakeCam.position.set(0, S.sprH / 2, 30); // center the frame on the model, which grows from y = 0
 
     const savedColor = renderer.getClearColor(new THREE.Color());
     const savedAlpha = renderer.getClearAlpha();
@@ -1177,19 +1302,6 @@ const treeRng = mulberry32(20251210);
 
     return { texture: rt.texture, frameW };
   };
-
-  const sprite = bakeTreeSprite();
-
-  // The quad grows upward from the tree base, matching the sprite framing;
-  // per-instance scales turn it into world-size trees. Rotation is stripped
-  // from the copies below because a billboard always faces the camera.
-  const bbGeo = new THREE.PlaneGeometry(sprite.frameW, SPR_FRAME_H);
-  bbGeo.translate(0, SPR_FRAME_H / 2, 0);
-
-  // Opaque alpha cutout rather than blending, so overlapping distant
-  // billboards depth-sort correctly like any other opaque geometry.
-  const bbMat = new THREE.MeshBasicMaterial({ map: sprite.texture, alphaTest: 0.5 });
-  capFog(bbMat);
 
   // Swap rule, baked into each vertex shader:
   //   3D meshes -> draw while the instance is within BILLBOARD_DIST
@@ -1249,27 +1361,46 @@ const treeRng = mulberry32(20251210);
     };
   };
 
-  patchProjectVertex(trunkMat, collapse3D);
-  patchProjectVertex(canopyMat, collapse3D);
-  patchProjectVertex(bbMat, collapseBB);
+  // One billboard mesh per species, baked from that species' own geometry
+  // and tinted by its own materials, so the swap rule below patches every
+  // species' shaders.
+  for (const S of SPECIES) {
+    if (!S.trunkMesh) continue;
+    const sprite = bakeTreeSprite(S);
 
-  const billboardMesh = new THREE.InstancedMesh(bbGeo, bbMat, treeCount);
-  {
-    const p = new THREE.Vector3();
-    const s = new THREE.Vector3();
-    const q = new THREE.Quaternion();
-    const noRot = new THREE.Quaternion(); // identity: billboards never tilt
-    const m4 = new THREE.Matrix4();
-    for (let i = 0; i < treeCount; i++) {
-      matrices[i].decompose(p, q, s);
-      billboardMesh.setMatrixAt(i, m4.compose(p, noRot, s));
+    // The quad grows upward from the tree base, matching the sprite framing;
+    // per-instance scales turn it into world-size trees. Rotation is stripped
+    // from the copies below because a billboard always faces the camera.
+    const bbGeo = new THREE.PlaneGeometry(sprite.frameW, S.sprH);
+    bbGeo.translate(0, S.sprH / 2, 0);
+
+    // Opaque alpha cutout rather than blending, so overlapping distant
+    // billboards depth-sort correctly like any other opaque geometry.
+    const bbMat = new THREE.MeshBasicMaterial({ map: sprite.texture, alphaTest: 0.5 });
+    capFog(bbMat);
+
+    patchProjectVertex(S.trunkMat, collapse3D);
+    patchProjectVertex(S.canopyMat, collapse3D);
+    patchProjectVertex(bbMat, collapseBB);
+
+    const billboardMesh = new THREE.InstancedMesh(bbGeo, bbMat, S.trees.length);
+    {
+      const p = new THREE.Vector3();
+      const s = new THREE.Vector3();
+      const noRot = new THREE.Quaternion(); // identity: billboards never tilt
+      const m4 = new THREE.Matrix4();
+      for (let i = 0; i < S.trees.length; i++) {
+        S.trees[i].matrix0.decompose(p, q, s);
+        billboardMesh.setMatrixAt(i, m4.compose(p, noRot, s));
+      }
+      billboardMesh.instanceMatrix.needsUpdate = true;
     }
-    billboardMesh.instanceMatrix.needsUpdate = true;
+    billboardMesh.frustumCulled = false;
+    scene.add(billboardMesh);
+    S.bbMesh = billboardMesh;
+    treeBillboards.push(billboardMesh);
+    for (const t of S.trees) t.bbMesh = billboardMesh;
   }
-  billboardMesh.frustumCulled = false;
-  scene.add(billboardMesh);
-  treeBillboards = billboardMesh;
-  treeBillboardMesh = billboardMesh;
 }
 
 // ---------------- Collision footprints ----------------
@@ -3789,7 +3920,7 @@ const _dx = new THREE.Vector3(), _dh = new THREE.Vector3(), _dv = new THREE.Vect
 const _dm = new THREE.Matrix4(), _dq = new THREE.Quaternion(), _dq2 = new THREE.Quaternion();
 
 function addChopDecal(tree, hit) {
-  treeTrunkMesh.getMatrixAt(hit.instanceId, _dm);
+  hit.object.getMatrixAt(hit.instanceId, _dm);
   _dx.copy(hit.face.normal).transformDirection(_dm).normalize(); // world normal
   // Orient the mark so its long edge wraps horizontally around the trunk and
   // give it a little roll so repeated chops do not line up.
@@ -3838,13 +3969,15 @@ function addLogDecal(c, hit) {
 function chopHit() {
   chopRay.setFromCamera(CENTER_NDC, camera);
   let tree = null, hitObj = null;
-  if (treeTrunkMesh) {
-    const hits = chopRay.intersectObject(treeTrunkMesh, false);
-    for (const h of hits) {
-      const t = trees[h.instanceId];
-      if (t && t.state === 'alive' && h.distance <= CHOP_REACH) {
+  // The closest alive trunk of any species takes the hit; each species has
+  // its own instanced mesh, so scan them all and compare distances.
+  for (const S of SPECIES) {
+    if (!S.trunkMesh) continue;
+    for (const h of chopRay.intersectObject(S.trunkMesh, false)) {
+      const t = S.trees[h.instanceId];
+      if (t && t.state === 'alive' && h.distance <= CHOP_REACH &&
+          (!tree || hitObj.distance > h.distance)) {
         tree = t; hitObj = h;
-        break;
       }
     }
   }
@@ -3886,9 +4019,9 @@ function startFell(tree) {
   tree.axis.set(tree.fallDir.z, 0, -tree.fallDir.x);
   if (tree.col) tree.col.r = 0; // no longer a standing obstacle
   // The far-distance sprite must never show a standing tree again.
-  if (treeBillboardMesh) {
-    treeBillboardMesh.setMatrixAt(tree.index, _zeroM);
-    treeBillboardMesh.instanceMatrix.needsUpdate = true;
+  if (tree.bbMesh) {
+    tree.bbMesh.setMatrixAt(tree.inst, _zeroM);
+    tree.bbMesh.instanceMatrix.needsUpdate = true;
   }
   for (const d of tree.decals) d.mesh.matrixAutoUpdate = false;
   fallingTrees.push(tree);
@@ -3914,10 +4047,10 @@ function updateFallingTrees(dt) {
       f.theta = Math.PI / 2;
       if (u >= 1) {
         // Gone: collapse both instances and drop the marks.
-        treeTrunkMesh.setMatrixAt(tree.index, _zeroM);
-        treeCanopyMesh.setMatrixAt(tree.index, _zeroM);
-        treeTrunkMesh.instanceMatrix.needsUpdate = true;
-        treeCanopyMesh.instanceMatrix.needsUpdate = true;
+        tree.mesh.setMatrixAt(tree.inst, _zeroM);
+        tree.canopyMesh.setMatrixAt(tree.inst, _zeroM);
+        tree.mesh.instanceMatrix.needsUpdate = true;
+        tree.canopyMesh.instanceMatrix.needsUpdate = true;
         for (const d of tree.decals) scene.remove(d.mesh);
         tree.decals.length = 0;
         tree.matrix.makeScale(0, 0, 0);
@@ -3936,11 +4069,11 @@ function updateFallingTrees(dt) {
     _tn.makeTranslation(tree.pivot.x, tree.pivot.y, tree.pivot.z);
     _tm.premultiply(_tn);
     _tm.multiply(tree.matrix0);
-    treeTrunkMesh.setMatrixAt(tree.index, _tm);
-    treeCanopyMesh.setMatrixAt(tree.index, _tm);
+    tree.mesh.setMatrixAt(tree.inst, _tm);
+    tree.canopyMesh.setMatrixAt(tree.inst, _tm);
     tree.matrix.copy(_tm);
-    treeTrunkMesh.instanceMatrix.needsUpdate = true;
-    treeCanopyMesh.instanceMatrix.needsUpdate = true;
+    tree.mesh.instanceMatrix.needsUpdate = true;
+    tree.canopyMesh.instanceMatrix.needsUpdate = true;
     // The cut marks ride along with the trunk.
     for (const d of tree.decals) {
       _td.copy(_tm).multiply(d.local);
