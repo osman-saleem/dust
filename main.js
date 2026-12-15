@@ -1788,7 +1788,7 @@ function resolveCollisions() {
       // openings stay passable. Legacy boxes without bounds block always.
       if (c.y0 !== undefined) {
         const yHi = pos.y + PLAYER_HEIGHT;
-        if (yHi < c.y0 || pos.y > c.y1) continue;
+        if (yHi < c.y0 || pos.y > c.y1 - (c.stepAllow || 0)) continue;
       }
       const dx = pos.x - c.x, dz = pos.z - c.z;
       const lx = dx * c.cs - dz * c.sn;
@@ -1822,6 +1822,15 @@ function resolveCollisions() {
         const vn = vel.x * wnx + vel.z * wnz;
         if (vn < 0) { vel.x -= vn * wnx; vel.z -= vn * wnz; }
       }
+    } else if (c.t === 5) {
+      // Convex-poly collider (triangle foundations, triangle floors) with the
+      // same y0/y1 body-band gating as boxes, plus a stepAllow ledge so low
+      // edges stay step-upable instead of turning into invisible walls.
+      if (c.y0 !== undefined) {
+        const yHi = pos.y + PLAYER_HEIGHT;
+        if (yHi < c.y0 || pos.y > c.y1 - (c.stepAllow || 0)) continue;
+      }
+      resolvePolygon(c.poly, pr);
     } else {
       let dx = pos.x - c.x, dz = pos.z - c.z;
       let d = Math.hypot(dx, dz);
@@ -3030,6 +3039,17 @@ function buildPieceInto(d, group, colliders, floors, ghost) {
         ? { cx: d.cx, cz: d.cz, cs: Math.cos(d.yaw), sn: Math.sin(d.yaw), ox: 0, oz: 0, hx: BUILD_CELL / 2, hz: BUILD_CELL / 2, top: d.top }
         : { tri: d.poly, top: d.top };
       addFloor(f); floors.push(f);
+      // The whole slab is solid, not just its top surface: the sides block
+      // walking through it. stepAllow keeps a low edge step-upable instead of
+      // turning a 30 cm ledge into an invisible wall.
+      const sideCol = { y0: d.bottom, y1: d.top, stepAllow: STEP_OVER };
+      if (t === 'foundation_sq') {
+        const c = Object.assign({ t: 4, x: d.cx, z: d.cz, cs: Math.cos(d.yaw), sn: Math.sin(d.yaw), hx: BUILD_CELL / 2, hz: BUILD_CELL / 2 }, sideCol);
+        addCollider(c); colliders.push(c);
+      } else {
+        const c = Object.assign({ t: 5, poly: d.poly }, sideCol);
+        addCollider(c); colliders.push(c);
+      }
     }
     return;
   }
@@ -3076,6 +3096,17 @@ function buildPieceInto(d, group, colliders, floors, ghost) {
         ? { cx: d.cx, cz: d.cz, cs: Math.cos(d.yaw), sn: Math.sin(d.yaw), ox: 0, oz: 0, hx: BUILD_CELL / 2, hz: BUILD_CELL / 2, top: d.top }
         : { tri: d.poly, top: d.top };
       addFloor(f); floors.push(f);
+      // The slab collides too: jumping up from below stops at the underside
+      // instead of passing through the tile. y1 sits just below the walking
+      // surface so standing on top is never blocked sideways.
+      const y0 = d.top - FLOOR_T, y1 = d.top - 0.01;
+      if (t === 'floor_sq') {
+        const c = { t: 4, x: d.cx, z: d.cz, cs: Math.cos(d.yaw), sn: Math.sin(d.yaw), hx: BUILD_CELL / 2, hz: BUILD_CELL / 2, y0, y1 };
+        addCollider(c); colliders.push(c);
+      } else {
+        const c = { t: 5, poly: d.poly, y0, y1 };
+        addCollider(c); colliders.push(c);
+      }
     }
     return;
   }
