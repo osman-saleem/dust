@@ -12,6 +12,6 @@ verification command run, and its result. Updated as each task finishes.
 | 5 | Alt frees the head to look around while the body moves forward (±150°) | 4d2ded2 | node dbg/task5_alt.js | PASS (ALL PASS). Design choice: releasing Alt snaps the body yaw to the head yaw (task did not specify; instant snap, documented here) |
 | 6 | Mid-air movement input is 1/5 of the current amount | 651f391 | node dbg/task6_air.js | PASS (ALL PASS) |
 | 7 | L-stairs and U-stairs building blocks in the building wheel | 8001c5d | node dbg/task7_stairs.js | PASS (ALL PASS, 30 checks) |
-| 8 | Radial menu matches building-radial-menu.webp style | pending | pending | pending |
+| 8 | Radial menu matches building-radial-menu.webp style | dbc2b33 | node dbg/task8_radial.js | PASS (ALL PASS, 21 checks) |
 | 9 | Inventory + hotbar match inventory-styling.webp style | pending | pending | pending |
 | 10 | Look directly at a thrown item to pick it up | pending | pending | pending |
