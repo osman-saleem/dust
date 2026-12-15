@@ -30,35 +30,52 @@
       background: rgba(255,255,255,.85); box-shadow: 0 0 4px rgba(0,0,0,.5);
       pointer-events: none;
     }
-    /* ---- HUD: inventory, hotbar, prompts ---- */
+    /* ---- HUD: inventory, hotbar, prompts ----
+       Slot chrome follows the reference screenshot: bare warm-grey squares
+       floating on the scene (no container panel), small white stack counts
+       bottom-right, blue fill on the selected slot. */
     #inv-upper, #hotbar {
       position: fixed; left: 50%; transform: translateX(-50%);
       display: grid; grid-template-columns: repeat(6, auto);
-      gap: 6px; padding: 10px; z-index: 20;
-      background: rgba(12, 16, 24, 0.72);
-      border: 1px solid rgba(255,255,255,0.14);
-      border-radius: 10px;
-      box-shadow: 0 4px 18px rgba(0,0,0,0.35);
+      gap: 5px; z-index: 20;
       user-select: none;
     }
     #inv-upper { bottom: 96px; display: none; }
     #inv-upper.open { display: grid; }
     #hotbar { bottom: 14px; }
-    .slot {
-      width: 52px; height: 52px; border-radius: 6px; position: relative;
-      background-color: rgba(255,255,255,0.06);
-      background-size: 40px 40px; background-repeat: no-repeat; background-position: center;
-      border: 1.5px solid rgba(255,255,255,0.18);
-      transition: border-color .08s, background-color .08s;
+    #inv-title {
+      position: fixed; left: 50%; transform: translateX(-50%);
+      bottom: 327px; z-index: 20; display: none; pointer-events: none;
+      font: 700 15px/1 system-ui, -apple-system, "Segoe UI", sans-serif;
+      letter-spacing: 1px; color: #fff;
+      text-shadow: 0 2px 4px rgba(0,0,0,0.7);
     }
-    .slot:hover { background-color: rgba(255,255,255,0.12); border-color: rgba(255,255,255,0.35); }
-    .slot.sel { border-color: #ffd27f; box-shadow: 0 0 6px rgba(255,205,120,0.55); }
+    #inv-title.open { display: block; }
+    .slot {
+      width: 52px; height: 52px; border-radius: 3px; position: relative;
+      background-color: rgba(62,58,52,0.9);
+      background-size: 40px 40px; background-repeat: no-repeat; background-position: center;
+      border: 1px solid rgba(0,0,0,0.45);
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.08), 0 2px 5px rgba(0,0,0,0.35);
+      transition: background-color .08s, border-color .08s;
+    }
+    .slot:hover { background-color: rgba(82,76,68,0.92); }
+    .slot.sel {
+      background-color: rgba(39,100,146,0.9);
+      border-color: #5b93bd;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.15), 0 0 8px rgba(70,140,200,0.45);
+    }
     .slot.drag-src { opacity: 0.35; }
-    .slot.drag-over { border-color: #9fd8ff; background-color: rgba(159,216,255,0.18); }
-    .slot .num {
+    .slot.drag-over { border-color: #7fb2d9; background-color: rgba(39,100,146,0.45); }
+    .slot .count {
       position: absolute; right: 3px; bottom: 2px;
+      font: 700 11px/1 ui-monospace, Consolas, monospace;
+      color: #fff; text-shadow: 0 1px 2px rgba(0,0,0,0.8);
+    }
+    .slot .num {
+      position: absolute; left: 3px; top: 2px;
       font: 600 10px/1 ui-monospace, Consolas, monospace;
-      color: rgba(255,255,255,0.55);
+      color: rgba(255,255,255,0.5); text-shadow: 0 1px 2px rgba(0,0,0,0.6);
     }
     #drag-ghost {
       position: fixed; width: 56px; height: 56px; z-index: 30; display: none;
@@ -195,6 +212,7 @@
     </div>
   </div>
   <div id="crosshair"></div>
+  <div id="inv-title">INVENTORY</div>
   <div id="inv-upper"></div>
   <div id="hotbar"></div>
   <div id="pickup"></div>

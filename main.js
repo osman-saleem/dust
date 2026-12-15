@@ -2413,6 +2413,7 @@ let invOpen = false;
 
 const upperEl = document.getElementById('inv-upper');
 const hotbarEl = document.getElementById('hotbar');
+const titleEl = document.getElementById('inv-title');
 const pickupEl = document.getElementById('pickup');
 const toastEl = document.getElementById('toast');
 const ghostEl = document.getElementById('drag-ghost');
@@ -2452,7 +2453,7 @@ function renderSlots() {
     const el = slotEls[i];
     const item = inv[i];
     el.style.backgroundImage = item ? 'url("' + ITEMS[item.id].iconUrl + '")' : '';
-    countEls[i].textContent = item && item.count > 1 ? String(item.count) : '';
+    countEls[i].textContent = item && item.count > 1 ? 'x' + item.count : '';
     el.classList.toggle('sel', i >= HOTBAR_START && i - HOTBAR_START === selected);
   }
 }
@@ -2514,6 +2515,7 @@ function toggleInventory(open) {
   if (want === invOpen) return;
   invOpen = want;
   upperEl.classList.toggle('open', invOpen);
+  titleEl.classList.toggle('open', invOpen);
   if (invOpen) {
     if (document.exitPointerLock) document.exitPointerLock();
   } else {
