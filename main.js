@@ -12,6 +12,7 @@ const GRAVITY = 25;
 const PLAYER_RADIUS = 0.6;   // horizontal pushout radius for the walking body
 const PLAYER_HEIGHT = 1.8;   // body height; boulders only collide in this band
 const JUMP_HEIGHT = (JUMP_VELOCITY * JUMP_VELOCITY) / (2 * GRAVITY); // 1.62 m
+const AIR_MOVE = 0.2; // mid-air movement input is a fifth of the grounded amount
 const STEP_OVER = 0.55;      // deadwood whose top stays under this is stepped over
 const MAX_CLIMB = 1.0;       // |grad h| within which slopes are walkable floor
                              // (45 degrees, the standard walkable-floor angle;
@@ -2099,8 +2100,10 @@ function updatePlayer(dt) {
   const speed = sprinting ? RUN_SPEED : WALK_SPEED;
   const sin = Math.sin(yaw), cos = Math.cos(yaw);
   // forward = (-sin, 0, -cos), right = (cos, 0, -sin)
-  const tx = (-sin * fwd + cos * strafe) * speed;
-  const tz = (-cos * fwd - sin * strafe) * speed;
+  // Mid-air steering stays available but only at a fifth of the amount.
+  const scale = onGround ? 1 : AIR_MOVE;
+  const tx = (-sin * fwd + cos * strafe) * speed * scale;
+  const tz = (-cos * fwd - sin * strafe) * speed * scale;
 
   const k = Math.min(1, dt * 10);
   vel.x += (tx - vel.x) * k;
