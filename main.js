@@ -2997,7 +2997,9 @@ function conflictReason(d) {
       [cabin.x + lx * cabin.cs + lz * cabin.sn, cabin.z - lx * cabin.sn + lz * cabin.cs]);
     if (polysOverlap(d.poly, cabinPoly)) return 'the cabin is here';
   }
-  {
+  // Floor slabs are ceilings you build overhead as much as decks you stand
+  // on, so standing under one is never a conflict.
+  if (!IS_FLOOR(d.type)) {
     if (pointInPoly([pos.x, pos.z], d.poly)) return 'you are standing there';
     const [qx, qz] = closestOnPoly(d.poly, pos.x, pos.z);
     if ((pos.x - qx) * (pos.x - qx) + (pos.z - qz) * (pos.z - qz) < PLAYER_RADIUS * PLAYER_RADIUS)
