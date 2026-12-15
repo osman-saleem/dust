@@ -2020,10 +2020,14 @@ function updateWater(t) {
 // ---------------- Player ----------------
 const pos = new THREE.Vector3();
 const vel = new THREE.Vector3();
-let yaw = 0, pitch = 0;
+let yaw = 0, pitch = 0, headYaw = 0;
 let onGround = false;
 // Seconds of jump cooldown left after landing from a jump or a fall.
 let landPause = 0;
+// While Alt is held, the head (camera) looks around independently of the
+// body's facing direction, up to ±150° in yaw.
+let altHeld = false;
+const HEAD_TURN_LIMIT = (Math.PI * 150) / 180;
 const keys = Object.create(null);
 
 // Building system state lives in one object so the hotbar hooks (which run at
@@ -2048,14 +2052,23 @@ const BUILD = {
   const [sx, , sz] = SPAWN;
   pos.set(sx, sampleTerrain(sx, sz), sz);
   yaw = Math.atan2(sx - cabin.x, sz - cabin.z); // start facing the cabin
+  headYaw = yaw;
 }
 
+const isAlt = (code) => code === 'AltLeft' || code === 'AltRight';
 document.addEventListener('keydown', (e) => {
   keys[e.code] = true;
   if (e.code === 'Space') e.preventDefault();
+  if (isAlt(e.code)) { e.preventDefault(); altHeld = true; }
 });
-document.addEventListener('keyup', (e) => { keys[e.code] = false; });
-window.addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
+document.addEventListener('keyup', (e) => {
+  keys[e.code] = false;
+  if (isAlt(e.code) && !keys['AltLeft'] && !keys['AltRight']) {
+    altHeld = false;
+    yaw = headYaw; // release snaps the body to face where the head looked
+  }
+});
+window.addEventListener('blur', () => { for (const k in keys) keys[k] = false; altHeld = false; });
 
 const overlay = document.getElementById('overlay');
 const crosshair = document.getElementById('crosshair');
@@ -2073,7 +2086,15 @@ document.addEventListener('mousemove', (e) => {
   mouse.x = e.clientX;
   mouse.y = e.clientY;
   if (!locked) return;
-  yaw -= e.movementX * 0.0022;
+  if (altHeld) {
+    // Head turns freely while the body keeps its facing direction.
+    headYaw -= e.movementX * 0.0022;
+    const off = THREE.MathUtils.euclideanModulo(headYaw - yaw + Math.PI, 2 * Math.PI) - Math.PI;
+    headYaw = yaw + THREE.MathUtils.clamp(off, -HEAD_TURN_LIMIT, HEAD_TURN_LIMIT);
+  } else {
+    yaw -= e.movementX * 0.0022;
+    headYaw = yaw;
+  }
   pitch -= e.movementY * 0.0022;
   pitch = THREE.MathUtils.clamp(pitch, -1.45, 1.45);
 });
@@ -2184,7 +2205,7 @@ function updatePlayer(dt) {
   }
 
   camera.position.set(pos.x, pos.y + EYE_HEIGHT, pos.z);
-  camera.rotation.set(pitch, yaw, 0);
+  camera.rotation.set(pitch, headYaw, 0);
 }
 
 // ---------------- Items & inventory ----------------
@@ -4218,7 +4239,7 @@ function updateFallingLogs(dt) {
 const clock = new THREE.Clock();
 
 // Debug hook for browser console inspection.
-window.__island = { scene, camera, renderer, terrain, water, sampleTerrain, groundAt, playerGroundAt, cabin, floorRegions, player: { pos, vel }, keys, setYaw: (v) => { yaw = v; }, setPitch: (v) => { pitch = v; }, warp: (x, z) => { pos.set(x, groundAt(x, z), z); vel.set(0, 0, 0); onGround = true; }, tick: updatePlayer, get onGround() { return onGround; }, get landPause() { return landPause; }, colliderCount: colliders.length, colliders, treeCount, trees, CHOP_HITS, swing: startSwing, get swinging() { return swingT >= 0; }, get vm() { return vmId; }, treeDebug, treePositions, treeBillboards, get treeSpCounts() { return SPECIES.map((s) => s.trees.length); }, species: SPECIES.map((s) => ({ id: s.id, trunkColor: s.trunkColor, canopyColor: s.canopyColor })), boulderCount, boulderPositions, logCount, branchCount, logPositions, branchPositions, woodDiag, setDayTime: (t) => { timeOfDay = ((t % 1) + 1) % 1; }, dayLength: DAY_LENGTH, get timeOfDay() { return timeOfDay; }, inventory: { slots: inv, dropped, get open() { return invOpen; }, get selected() { return selected; }, get target() { return target; }, toggle: toggleInventory, selectHotbar, throwItem, tryPickup, setLocked: (v) => { locked = v; syncOverlay(); } }, build: buildAPI };
+window.__island = { scene, camera, renderer, terrain, water, sampleTerrain, groundAt, playerGroundAt, cabin, floorRegions, player: { pos, vel }, keys, setYaw: (v) => { yaw = v; headYaw = v; }, setPitch: (v) => { pitch = v; }, get yaw() { return yaw; }, get headYaw() { return headYaw; }, get altHeld() { return altHeld; }, warp: (x, z) => { pos.set(x, groundAt(x, z), z); vel.set(0, 0, 0); onGround = true; }, tick: updatePlayer, get onGround() { return onGround; }, get landPause() { return landPause; }, colliderCount: colliders.length, colliders, treeCount, trees, CHOP_HITS, swing: startSwing, get swinging() { return swingT >= 0; }, get vm() { return vmId; }, treeDebug, treePositions, treeBillboards, get treeSpCounts() { return SPECIES.map((s) => s.trees.length); }, species: SPECIES.map((s) => ({ id: s.id, trunkColor: s.trunkColor, canopyColor: s.canopyColor })), boulderCount, boulderPositions, logCount, branchCount, logPositions, branchPositions, woodDiag, setDayTime: (t) => { timeOfDay = ((t % 1) + 1) % 1; }, dayLength: DAY_LENGTH, get timeOfDay() { return timeOfDay; }, inventory: { slots: inv, dropped, get open() { return invOpen; }, get selected() { return selected; }, get target() { return target; }, toggle: toggleInventory, selectHotbar, throwItem, tryPickup, setLocked: (v) => { locked = v; syncOverlay(); } }, build: buildAPI };
 
 function animate() {
   requestAnimationFrame(animate);
