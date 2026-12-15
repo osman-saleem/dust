@@ -2059,10 +2059,11 @@ function buildAxeMesh(scale = 1) {
   handle.position.y = 0.05 * scale; // spans -0.28 .. 0.38 along the grip
   g.add(handle);
 
-  // Head: a flared bit centered on the grip so the poll wraps it and the
-  // handle pokes out above like a knob. The bit points to -x, screen-left
-  // when held, matching the icon. A lighter wedge along the bit mimics a
-  // ground bevel.
+  // Head: a flared bit centered on the grip so the poll wraps the handle —
+  // the wood enters the poll from below and exits above as a knob, intersecting
+  // the head like a real axe. The bit points forward (away from the camera),
+  // into the swing direction. A lighter wedge along the bit mimics a ground
+  // bevel.
   const sh = new THREE.Shape();
   sh.moveTo(0.06, 0.09);     // poll top, just right of the handle
   sh.lineTo(-0.11, 0.08);    // bit top corner
@@ -2079,9 +2080,10 @@ function buildAxeMesh(scale = 1) {
   headGeo.translate(0, 0, -0.025 * scale); // center the extrusion on z = 0
   const head = new THREE.Mesh(headGeo, steelMat);
   head.position.y = 0.23 * scale; // handle pokes out above as a knob
-  // Cancel the viewmodel's rest yaw so the blade profile faces the player
-  // (bit to screen-left) like the reference art, instead of edge-on.
-  head.rotation.y = -0.5;
+  // Point the bit forward (into the scene) instead of screen-left: the shape's
+  // -x axis is rotated onto the camera's forward axis, cancelling the
+  // viewmodel's rest yaw so the side profile of the head faces the player.
+  head.rotation.y = -Math.PI / 2 - 0.5;
   g.add(head);
 
   // Bright ground-bevel strip hugging the cutting edge, proud of both faces.
@@ -2098,7 +2100,7 @@ function buildAxeMesh(scale = 1) {
   bevGeo.translate(0, 0, -0.032 * scale);
   const bevel = new THREE.Mesh(bevGeo, edgeMat);
   bevel.position.y = 0.23 * scale;
-  bevel.rotation.y = -0.5;
+  bevel.rotation.y = -Math.PI / 2 - 0.5;
   g.add(bevel);
 
   return g;
