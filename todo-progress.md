@@ -1,0 +1,17 @@
+# todo-progress ledger
+
+Persistent ledger for todo.txt: one line per task with the git commit, the
+verification command run, and its result. Updated as each task finishes.
+
+| # | Task | Commit | Verification command | Result |
+|---|------|--------|----------------------|--------|
+| 1 | Dropped stacks return their full count on pickup | 32ee13a | node dbg/task1_stack.js | PASS (ALL PASS) |
+| 2 | Daytime 5 minutes, nighttime 5 minutes | pending | pending | pending |
+| 3 | 0.4 s pause before jumping again after landing | pending | pending | pending |
+| 4 | Sprint only while moving straight forward | pending | pending | pending |
+| 5 | Alt frees the head to look around while the body moves forward (±150°) | pending | pending | pending |
+| 6 | Mid-air movement input is 1/5 of the current amount | pending | pending | pending |
+| 7 | L-stairs and U-stairs building blocks in the building wheel | pending | pending | pending |
+| 8 | Radial menu matches building-radial-menu.webp style | pending | pending | pending |
+| 9 | Inventory + hotbar match inventory-styling.webp style | pending | pending | pending |
+| 10 | Look directly at a thrown item to pick it up | pending | pending | pending |
