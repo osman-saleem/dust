@@ -2242,77 +2242,155 @@ const ITEMS = {
   build_plan: { name: 'Building Plan', stack: 1 },
 };
 
+// The held axe, rebuilt from correct-axe.jpeg.  Proportions are in "head
+// width" units (W = 1) with the origin at the centre of the head's bounding
+// box, blade to -X, poll to +X; the reference is 2926x1408 at FOV 72.
+// The head is two thicknesses: a thin blade (0.06 W) and the chunky poll
+// block (0.26 W) -- which is why the reference shows the poll's lit top face
+// and a dark poll side, but not a thick outline around the cutting edge.
+// Facets are coloured directly (warm grey steel, pale grind band, dark poll,
+// orange-brown haft) instead of relying on the sun, which at some times of
+// day leaves the old lit materials almost black.
+const AXE_TOP = [[-0.468, 0.259], [-0.136, 0.287], [0.168, 0.416], [0.424, 0.420], [0.491, 0.382]];
+const AXE_BOTTOM = [[-0.421, -0.469], [-0.231, -0.320], [-0.079, -0.183], [-0.023, -0.130], [0.168, -0.164], [0.491, -0.087]];
+const AXE_PROFILE = [
+  [-0.468, 0.259], [-0.497, 0.135], [-0.500, 0.021], [-0.482, -0.130], [-0.459, -0.264], [-0.421, -0.469],
+  [-0.231, -0.320], [-0.079, -0.183], [-0.023, -0.130], [0.168, -0.164], [0.491, -0.087],
+  [0.491, 0.382], [0.424, 0.420], [0.168, 0.416], [-0.136, 0.287],
+];
+// the thick poll block: the same outline cut at x = 0.20
+const AXE_POLL = [[0.20, -0.160], [0.491, -0.087], [0.491, 0.382], [0.424, 0.420], [0.20, 0.417]];
+const AXE_POLL_CUT = 0.20;
+
+function axeEdgeY(list, x) {
+  for (let i = 0; i < list.length - 1; i++) {
+    const [x0, y0] = list[i];
+    const [x1, y1] = list[i + 1];
+    if ((x >= x0 && x <= x1) || (x <= x0 && x >= x1)) return y0 + (y1 - y0) * (x - x0) / (x1 - x0);
+  }
+  return list[list.length - 1][1];
+}
+
+function axeSrgb(r, g, b) {
+  // sRGB 0..255 -> linear working space (the renderer outputs sRGB)
+  return new THREE.Color().setRGB(r / 255, g / 255, b / 255, THREE.SRGBColorSpace);
+}
+
+function axePaintFlat(geo, pick) {
+  // Colour every triangle flat according to its outward normal and centroid.
+  const g = geo.index ? geo.toNonIndexed() : geo;
+  g.computeVertexNormals();
+  const pos = g.attributes.position;
+  const colors = new Float32Array(pos.count * 3);
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), n = new THREE.Vector3(), mid = new THREE.Vector3();
+  for (let i = 0; i < pos.count; i += 3) {
+    a.fromBufferAttribute(pos, i); b.fromBufferAttribute(pos, i + 1); c.fromBufferAttribute(pos, i + 2);
+    n.crossVectors(b.clone().sub(a), c.clone().sub(a)).normalize();
+    mid.copy(a).add(b).add(c).multiplyScalar(1 / 3);
+    const col = axeSrgb(...pick(n, mid));
+    for (let k = 0; k < 3; k++) { colors[(i + k) * 3] = col.r; colors[(i + k) * 3 + 1] = col.g; colors[(i + k) * 3 + 2] = col.b; }
+  }
+  g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  return g;
+}
+
+function axePolygonGeo(points) {
+  const s = new THREE.Shape();
+  s.moveTo(points[0][0], points[0][1]);
+  for (let i = 1; i < points.length; i++) s.lineTo(points[i][0], points[i][1]);
+  s.closePath();
+  return new THREE.ShapeGeometry(s);
+}
+
 function buildAxeMesh(scale = 1) {
   const g = new THREE.Group();
-  // Warm faceted wood, cool steel body, pale bright bevel — flatShading gives
-  // the crisp polygonal facets the reference shows.
-  const woodMat = new THREE.MeshStandardMaterial({ color: 0xa5683a, roughness: 0.85, metalness: 0, flatShading: true });
-  // Slight emissive so the sun-side faces stay readable dark gray instead of
-  // going near-black when the light grazes past the viewmodel.
-  const steelMat = new THREE.MeshStandardMaterial({
-    color: 0x8b9299, roughness: 0.5, metalness: 0.3, flatShading: true,
-    emissive: 0x42464a, emissiveIntensity: 1.0,
-  });
-  // A touch of emissive keeps the ground bevel reading pale-cream like the
-  // reference even when the sun grazes past the viewmodel's camera-facing side.
-  const edgeMat = new THREE.MeshStandardMaterial({
-    color: 0xefe9dc, roughness: 0.55, metalness: 0.15, flatShading: true,
-    emissive: 0x6b665b, emissiveIntensity: 1.0,
-  });
-  capFog(woodMat);
-  capFog(steelMat);
-  capFog(edgeMat);
+  const S = scale;
+  const hg = new THREE.Group();
+  g.add(hg);
+  hg.scale.set(0.858, 1.037, 1); // match the reference silhouette on screen
+  const add = (mesh, order, parent) => { mesh.userData.vmOrder = order; (parent || g).add(mesh); return mesh; };
+  const basic = (opts) => { const m = new THREE.MeshBasicMaterial(opts); capFog(m); return m; };
 
-  const handle = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.055 * scale, 0.065 * scale, 0.85 * scale, 8),
-    woodMat
-  );
-  handle.position.y = 0.09 * scale; // thick haft; knob pokes above the head
-  g.add(handle);
-
-  // Head: a chunky wedge. The bit flares wide with a deep cutting edge; the
-  // poll is a solid block that wraps the handle and pokes a knob out above.
-  // The silhouette faces the camera with a slight turn (like the reference:
-  // bit flaring to the left, bright bevel on the camera-facing side), so a
-  // small yaw keeps the shape readable from the viewmodel's rest pose.
-  const sh = new THREE.Shape();
-  sh.moveTo(0.13 * scale, 0.075 * scale);    // poll top
-  sh.lineTo(-0.05 * scale, 0.085 * scale);   // top ridge, level heading to the bit
-  sh.lineTo(-0.19 * scale, 0.05 * scale);    // bit top corner
-  sh.lineTo(-0.285 * scale, -0.04 * scale);  // outer cutting edge, widest point
-  sh.lineTo(-0.245 * scale, -0.20 * scale);  // bit tip, flared down
-  sh.lineTo(-0.08 * scale, -0.10 * scale);   // concave underside meets the handle
-  sh.lineTo(0.13 * scale, -0.085 * scale);   // poll bottom
-  sh.closePath();
-  const headGeo = new THREE.ExtrudeGeometry(sh, {
-    depth: 0.06 * scale, bevelEnabled: true,
-    bevelSize: 0.004 * scale, bevelThickness: 0.004 * scale, bevelSegments: 1,
+  // ---- thin blade: the extruded silhouette (thickness TB along Z) ----------
+  const TB = 0.06, TP = 0.26;
+  const extrude = (pts, depth) => {
+    const s = new THREE.Shape();
+    pts.forEach(([x, y], i) => { if (i === 0) s.moveTo(x * S, y * S); else s.lineTo(x * S, y * S); });
+    s.closePath();
+    const geo = new THREE.ExtrudeGeometry(s, { depth: depth * S, bevelEnabled: false });
+    geo.translate(0, 0, -depth * S / 2);
+    return geo;
+  };
+  const bladeGeo = extrude(AXE_PROFILE, TB);
+  const bladePainted = axePaintFlat(bladeGeo, (n, m) => {
+    if (n.z > 0.5) return [88, 82, 77];      // camera-facing steel (bands are added in front)
+    if (n.y > 0.3) return [104, 96, 89];     // thin lit top edge of the blade
+    if (n.x < -0.3) return [180, 168, 155];  // cutting-edge thickness face
+    if (n.y < -0.3) return [18, 20, 23];     // underside in shadow
+    return [40, 41, 44];                     // poll side
   });
-  headGeo.translate(0, 0, -0.03 * scale); // center the extrusion on z = 0
-  const head = new THREE.Mesh(headGeo, steelMat);
-  head.position.y = 0.235 * scale;
-  head.rotation.y = -0.5; // bit plane turned toward the left, like the reference
-  head.rotation.z = 0.3;  // bit dips toward the lower-left like the reference
-  g.add(head);
+  add(new THREE.Mesh(bladePainted, basic({ vertexColors: true })), 0, hg);
 
-  // Pale ground-bevel band: a thin sliver hugging the bit's outer contour,
-  // its inner edge buried inside the steel so only the narrow cutting-edge
-  // strip shows, like the bright rim along the edge in the reference.
-  const bev = new THREE.Shape();
-  bev.moveTo(-0.195 * scale, 0.055 * scale);   // band tapers to the bit corner
-  bev.lineTo(-0.315 * scale, -0.045 * scale);  // band defines the cutting edge
-  bev.lineTo(-0.27 * scale, -0.21 * scale);    // band tip, past the steel
-  bev.lineTo(-0.215 * scale, -0.165 * scale);  // inner, buried inside the head
-  bev.lineTo(-0.26 * scale, -0.055 * scale);
-  bev.lineTo(-0.195 * scale, 0.0 * scale);
-  bev.closePath();
-  const bevGeo = new THREE.ExtrudeGeometry(bev, { depth: 0.062 * scale, bevelEnabled: false });
-  bevGeo.translate(0, 0, -0.031 * scale);
-  const bevel = new THREE.Mesh(bevGeo, edgeMat);
-  bevel.position.y = 0.235 * scale;
-  bevel.rotation.y = -0.62; // turned slightly past the head so the band peeks out
-  bevel.rotation.z = 0.3;   // bit dips toward the lower-left like the reference
-  g.add(bevel);
+  // ---- chunky poll block, a thick slice of the same outline ---------------
+  const pollGeo = extrude(AXE_POLL, TP);
+  const pollPainted = axePaintFlat(pollGeo, (n, m) => {
+    if (n.z > 0.5) return [88, 82, 77];      // front steel (dark poll face is an overlay)
+    if (n.y > 0.3) return [182, 163, 149];   // the lit top face of the poll
+    if (n.x < -0.3) return [88, 82, 77];     // the hidden cut at x = 0.20
+    if (n.y < -0.3) return [18, 20, 23];     // underside
+    return [40, 41, 44];                     // right side of the poll
+  });
+  add(new THREE.Mesh(pollPainted, basic({ vertexColors: true })), 1, hg);
+
+  // ---- front-face colour bands, flat a hair in front of the relevant face --
+  const zBlade = TB * S / 2 + 0.0012 * S;
+  const zPoll = TP * S / 2 + 0.0012 * S;
+  const panel = (pts, rgb, order, z) => {
+    const geo = axePolygonGeo(pts);
+    geo.translate(0, 0, z);
+    return add(new THREE.Mesh(geo, basic({ color: axeSrgb(...rgb) })), order, hg);
+  };
+  const band = (x0, x1, rgb, order, z) => panel([
+    [x0 * S, axeEdgeY(AXE_BOTTOM, x0) * S], [x1 * S, axeEdgeY(AXE_BOTTOM, x1) * S],
+    [x1 * S, axeEdgeY(AXE_TOP, x1) * S], [x0 * S, axeEdgeY(AXE_TOP, x0) * S],
+  ], rgb, order, z);
+
+  // pale grind band hugging the cutting edge
+  panel([
+    [-0.468, 0.259], [-0.497, 0.135], [-0.500, 0.021], [-0.482, -0.130], [-0.459, -0.264], [-0.421, -0.469],
+    [-0.375, -0.400], [-0.374, -0.245], [-0.425, 0.021], [-0.383, 0.249],
+  ].map(([x, y]) => [x * S, y * S]), [183, 171, 158], 2, zBlade);
+  band(-0.140, -0.030, [70, 66, 62], 2, zBlade);       // darker cheek facet
+  band(0.217, 0.270, [150, 136, 123], 2, zPoll);        // bright ridge between cheek and poll
+  band(0.270, 0.491, [40, 41, 44], 2, zPoll);           // dark poll face
+
+  // ---- handle: an 8-sided faceted haft, thick and warm, knob above the head --
+  const hx = 0.270;        // the haft's axis sits right of the head's centre
+  const yTop = 0.44, yBot = -2.0;
+  const rTop = 0.160, rBot = 0.173;
+  const ang = [-90, 2.9, 45.4, 90, 134.6, 177.1, 225, 270].map((d) => d * Math.PI / 180);
+  const facetCols = [[150, 98, 59], [108, 72, 42], [48, 36, 22], [44, 32, 21], [44, 32, 21], [48, 36, 22], [108, 72, 42], [150, 98, 59]];
+  const hp = [], hc = [];
+  const pushTri = (p1, p2, p3, rgb) => {
+    const c = axeSrgb(...rgb);
+    for (const p of [p1, p2, p3]) { hp.push(p[0] * S, p[1] * S, p[2] * S); hc.push(c.r, c.g, c.b); }
+  };
+  // z is kept behind the front of the head so the head covers the haft where they overlap
+  const P = (i, y, r) => [hx + r * Math.sin(ang[i]), y, r * Math.cos(ang[i]) - 0.115];
+  for (let i = 0; i < 8; i++) {
+    const j = (i + 1) % 8;
+    const col = facetCols[i];
+    pushTri(P(i, yTop, rTop), P(i, yBot, rBot), P(j, yBot, rBot), col);
+    pushTri(P(i, yTop, rTop), P(j, yBot, rBot), P(j, yTop, rTop), col);
+  }
+  for (let i = 1; i < 7; i++) pushTri(P(0, yTop, rTop), P(i, yTop, rTop), P(i + 1, yTop, rTop), [155, 102, 60]); // top cap (wound to face +Y)
+  const hGeo = new THREE.BufferGeometry();
+  hGeo.setAttribute('position', new THREE.Float32BufferAttribute(hp, 3));
+  hGeo.setAttribute('color', new THREE.Float32BufferAttribute(hc, 3));
+  hGeo.computeVertexNormals();
+  // FrontSide only: with depthTest off, back facets drawn later would otherwise
+  // paint over the camera-facing ones.
+  add(new THREE.Mesh(hGeo, basic({ vertexColors: true })), -1); // drawn before the head
 
   return g;
 }
@@ -2590,8 +2668,8 @@ renderer.domElement.addEventListener('mousedown', (e) => {
 scene.add(camera); // required so the camera's children (the viewmodel) render
 const vmGroup = new THREE.Group();
 camera.add(vmGroup);
-const VM_REST = { p: [0.17, -0.19, -0.55], r: [-0.25, 0.15, -0.2] };
-const VM_START = { p: [0.17, -1.00, -0.30], r: [-1.6, 0.15, -0.2] };
+const VM_REST = { p: [0.312, -0.085, -0.55], r: [0.13, -0.03, 0.075] };
+const VM_START = { p: [0.36, -0.95, -0.32], r: [-1.2, -0.03, 0.05] };
 let vmMesh = null;
 let vmId = null;
 let vmT = 1;
@@ -2601,13 +2679,13 @@ function equipViewmodel(id) {
   vmId = id;
   if (vmMesh) { vmGroup.remove(vmMesh); vmMesh = null; }
   if (!id || id !== 'axe') { vmGroup.visible = false; return; }
-  vmMesh = buildAxeMesh(0.46);
+  vmMesh = buildAxeMesh(0.187);
   vmMesh.traverse((o) => {
     if (o.isMesh) {
       o.material = o.material.clone();
       o.material.depthTest = false;
       o.material.depthWrite = false;
-      o.renderOrder = 10;
+      o.renderOrder = 10 + (o.userData.vmOrder || 0);
     }
   });
   vmGroup.add(vmMesh);
