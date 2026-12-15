@@ -2992,7 +2992,8 @@ function removeCollider(c) {
 function addFloor(f) { floorRegions.push(f); }
 function removeFloor(f) { const i = floorRegions.indexOf(f); if (i >= 0) floorRegions.splice(i, 1); }
 
-// Ordered piece list = radial menu order (8 wedges) and Q/wheel cycle order.
+// Ordered piece list = radial menu order (one wedge per entry, evenly spaced)
+// and Q/wheel cycle order.
 const BUILD_PIECES = [
   { id: 'foundation_sq', name: 'Square Foundation' },
   { id: 'foundation_tri', name: 'Triangle Foundation' },
@@ -3002,6 +3003,8 @@ const BUILD_PIECES = [
   { id: 'floor_sq', name: 'Square Floor' },
   { id: 'floor_tri', name: 'Triangle Floor' },
   { id: 'stairs', name: 'Stairs' },
+  { id: 'l_stairs', name: 'L Stairs' },
+  { id: 'u_stairs', name: 'U Stairs' },
 ];
 const BUILD_BY_ID = {};
 for (const p of BUILD_PIECES) BUILD_BY_ID[p.id] = p;
@@ -3029,7 +3032,7 @@ function wallsOn(f) {
 }
 function wallOrStairOnEdge(f, e) {
   for (const p of BUILD.pieces)
-    if (p.fid === f.id && p.e === e && (IS_WALL(p.type) || p.type === 'stairs')) return true;
+    if (p.fid === f.id && p.e === e && (IS_WALL(p.type) || IS_STAIRS(p.type))) return true;
   return false;
 }
 
@@ -3043,6 +3046,67 @@ function nearFoundation(x, z) {
     if ((p.x - x) * (p.x - x) + (p.z - z) * (p.z - z) <= r2) return true;
   }
   return false;
+}
+
+// World layout of a stair piece's treads and landing. Flight A runs straight
+// down the edge normal from the foundation top; the plain piece ends there.
+// L stairs turn 90 degrees on a landing pad and the second flight leaves the
+// pad along the perpendicular axis; U stairs double back alongside flight A,
+// offset one stair width, so both lanes meet at the pad. Every step edge
+// differs by exactly one riser (<= ST_RISE_MAX), so the piece stays walkable.
+// Returns { treads, land, polys }: treads is [{ x, z, yaw, top }] (yaw = mesh
+// rotation, top = walking surface), land the pad descriptor or null, polys the
+// world footprint rectangles used for overlap checks.
+function stairLayout(type, d) {
+  const yaw = d.yaw, cs = Math.cos(yaw), sn = Math.sin(yaw);
+  const [mx, mz] = d.mid;
+  const hw = ST_W / 2;
+  const plain = type === 'stairs';
+  const nA = plain ? d.n : Math.ceil(d.n / 2);
+  const nB = d.n - nA;
+  const lzL = (nA + 0.25) * ST_TREAD; // landing centre, just past flight A
+  const treads = [];
+  const add = (lx, lz, k, ty) => treads.push({
+    x: mx + lx * cs + lz * sn, z: mz - lx * sn + lz * cs,
+    yaw: ty == null ? yaw : ty, top: d.base - k * d.rise,
+  });
+  for (let k = 0; k < nA; k++) add(0, (k + 0.5) * ST_TREAD, k);
+  const land = {
+    x: mx + lzL * sn, z: mz + lzL * cs, yaw,
+    hx: hw, hz: hw, ox: 0, oz: 0,
+    top: d.base - (nA - 1) * d.rise,
+  };
+  const rect = (pts) => pts.map(([lx, lz]) => [mx + lx * cs + lz * sn, mz - lx * sn + lz * cs]);
+  const polys = [rect([[-hw, 0], [hw, 0], [hw, nA * ST_TREAD], [-hw, nA * ST_TREAD]])];
+  if (plain) return { treads, land: null, polys };
+  polys.push(rect([[-hw, lzL - hw], [hw, lzL - hw], [hw, lzL + hw], [-hw, lzL + hw]]));
+  if (type === 'l_stairs') {
+    // Second flight perpendicular: treads leave the pad along dirB.
+    const ty = yaw + Math.PI / 2;
+    const ds = Math.sin(ty), dc = Math.cos(ty);
+    const lx = Math.cos(ty), lz = -Math.sin(ty); // perpendicular to dirB
+    for (let j = 0; j < nB; j++) {
+      const along = hw + (j + 0.5) * ST_TREAD;
+      treads.push({
+        x: land.x + along * ds, z: land.z + along * dc,
+        yaw: ty, top: d.base - (nA + j) * d.rise,
+      });
+    }
+    polys.push([
+      [land.x + hw * ds - hw * lx, land.z + hw * dc - hw * lz],
+      [land.x + (hw + nB * ST_TREAD) * ds - hw * lx, land.z + (hw + nB * ST_TREAD) * dc - hw * lz],
+      [land.x + (hw + nB * ST_TREAD) * ds + hw * lx, land.z + (hw + nB * ST_TREAD) * dc + hw * lz],
+      [land.x + hw * ds + hw * lx, land.z + hw * dc + hw * lz],
+    ]);
+  } else {
+    // Switchback: parallel flight on the +lx side, running back to the edge.
+    for (let j = 0; j < nB; j++)
+      add(ST_W, (nA - 0.5 - j) * ST_TREAD, nA + j);
+    // Tread boxes span [(nA-j-1)T, (nA-j)T], so their union runs [(nA-nB)T, nA*T].
+    polys.push(rect([[ST_W - hw, (nA - nB) * ST_TREAD], [ST_W + hw, (nA - nB) * ST_TREAD],
+                     [ST_W + hw, nA * ST_TREAD], [ST_W - hw, nA * ST_TREAD]]));
+  }
+  return { treads, land, polys };
 }
 
 // ---- placement computation ------------------------------------------
@@ -3089,7 +3153,7 @@ function computePlacement(slot) {
   if (f) d.fid = f.id;
   if (!f && !IS_FLOOR(t)) return null;
 
-  if (IS_WALL(t) || t === 'stairs') {
+  if (IS_WALL(t) || IS_STAIRS(t)) {
     const edges = polyEdges(foundationPoly(f.type, f.x, f.z, f.yaw));
     const E = edges[slot.e | 0];
     if (!E) return null;
@@ -3124,6 +3188,10 @@ function computePlacement(slot) {
     d.n = n; d.run = run; d.rise = totalRise / n;
     d.base = level; d.terrainFoot = terrainFoot;
     d.minY = terrainFoot - 0.3; d.maxY = level;
+    const lay = stairLayout(t, d);
+    d.treads = lay.treads;
+    d.land = lay.land;
+    d.polys = lay.polys;
     const cs = Math.cos(d.yaw), sn = Math.sin(d.yaw);
     const hw = ST_W / 2;
     d.poly = [[-hw, 0], [hw, 0], [hw, run], [-hw, run]].map(([lx, lz]) =>
@@ -3160,6 +3228,16 @@ function computePlacement(slot) {
 const IS_WALL = (t) => t === 'wall' || t === 'wall_window' || t === 'wall_doorway';
 const IS_FLOOR = (t) => t === 'floor_sq' || t === 'floor_tri';
 const IS_FOUND = (t) => t === 'foundation_sq' || t === 'foundation_tri';
+// Stairs attach to a foundation edge and climb it; L/U variants add a landing
+// and a second flight (90-degree turn / switchback) to the same attachment.
+const IS_STAIRS = (t) => t === 'stairs' || t === 'l_stairs' || t === 'u_stairs';
+
+// Footprint rectangles of a piece or descriptor: L/U stairs span several
+// rects (two flights + landing); everything else is the single d.poly.
+const polysOf = (x) => {
+  const ps = x.polys || (x.d && x.d.polys);
+  return ps && ps.length ? ps : [x.poly];
+};
 
 function conflictReason(d) {
   for (const p of BUILD.pieces) {
@@ -3172,36 +3250,49 @@ function conflictReason(d) {
     // conflict. A duplicate on the same edge (or a true crossing) overlaps
     // orders of magnitude more, so WALL_T^2 separates the two cases.
     if (IS_WALL(d.type) && IS_WALL(p.type) && polyAreaOverlap(d.poly, p.poly) <= WALL_T * WALL_T) continue;
-    if (polysOverlap(d.poly, p.poly)) return 'overlaps another piece';
+    for (const q of polysOf(d))
+      for (const r of polysOf(p))
+        if (polysOverlap(q, r)) return 'overlaps another piece';
   }
   for (const t of trees) {
     if (t.state !== 'alive') continue;
     const bx = t.col.x, bz = t.col.z;
     if (Math.abs(bx - d.cx) > 8 || Math.abs(bz - d.cz) > 8) continue;
-    if (pointInPoly([bx, bz], d.poly)) return 'a tree is here';
-    const [qx, qz] = closestOnPoly(d.poly, bx, bz);
-    const rr = t.col.r + 0.05;
-    if ((bx - qx) * (bx - qx) + (bz - qz) * (bz - qz) < rr * rr) return 'a tree is here';
+    let hit = false;
+    for (const q of polysOf(d)) {
+      if (pointInPoly([bx, bz], q)) { hit = true; break; }
+      const [qx, qz] = closestOnPoly(q, bx, bz);
+      const rr = t.col.r + 0.05;
+      if ((bx - qx) * (bx - qx) + (bz - qz) * (bz - qz) < rr * rr) { hit = true; break; }
+    }
+    if (hit) return 'a tree is here';
   }
   for (const b of boulderPositions) {
     if (Math.abs(b.x - d.cx) > 8 || Math.abs(b.z - d.cz) > 8) continue;
-    if (pointInPoly([b.x, b.z], d.poly)) return 'a boulder is here';
-    const [qx, qz] = closestOnPoly(d.poly, b.x, b.z);
-    if ((b.x - qx) * (b.x - qx) + (b.z - qz) * (b.z - qz) < 1.2) return 'a boulder is here';
+    let hit = false;
+    for (const q of polysOf(d)) {
+      if (pointInPoly([b.x, b.z], q)) { hit = true; break; }
+      const [qx, qz] = closestOnPoly(q, b.x, b.z);
+      if ((b.x - qx) * (b.x - qx) + (b.z - qz) * (b.z - qz) < 1.2) { hit = true; break; }
+    }
+    if (hit) return 'a boulder is here';
   }
   {
     const hx = 4.9, hz = 3.9; // cabin footprint + margin
     const cabinPoly = [[-hx, -hz], [hx, -hz], [hx, hz], [-hx, hz]].map(([lx, lz]) =>
       [cabin.x + lx * cabin.cs + lz * cabin.sn, cabin.z - lx * cabin.sn + lz * cabin.cs]);
-    if (polysOverlap(d.poly, cabinPoly)) return 'the cabin is here';
+    for (const q of polysOf(d))
+      if (polysOverlap(q, cabinPoly)) return 'the cabin is here';
   }
   // Floor slabs are ceilings you build overhead as much as decks you stand
   // on, so standing under one is never a conflict.
   if (!IS_FLOOR(d.type)) {
-    if (pointInPoly([pos.x, pos.z], d.poly)) return 'you are standing there';
-    const [qx, qz] = closestOnPoly(d.poly, pos.x, pos.z);
-    if ((pos.x - qx) * (pos.x - qx) + (pos.z - qz) * (pos.z - qz) < PLAYER_RADIUS * PLAYER_RADIUS)
-      return 'you are standing there';
+    for (const q of polysOf(d)) {
+      if (pointInPoly([pos.x, pos.z], q)) return 'you are standing there';
+      const [qx, qz] = closestOnPoly(q, pos.x, pos.z);
+      if ((pos.x - qx) * (pos.x - qx) + (pos.z - qz) * (pos.z - qz) < PLAYER_RADIUS * PLAYER_RADIUS)
+        return 'you are standing there';
+    }
   }
   return null;
 }
@@ -3314,21 +3405,30 @@ function buildPieceInto(d, group, colliders, floors, ghost) {
     return;
   }
 
-  if (t === 'stairs') {
-    const yaw = d.yaw, cs = Math.cos(yaw), sn = Math.sin(yaw);
-    const [mx, mz] = d.mid;
+  if (IS_STAIRS(t)) {
+    // Treads are oriented boxes: each top is a walking surface, and every
+    // step edge differs by one riser (<= ST_RISE_MAX) so the flight stays
+    // walkable. L/U pieces add a landing pad between their flights.
     const commonBottom = d.terrainFoot - 0.3;
-    const hw = ST_W / 2;
-    for (let k = 0; k < d.n; k++) {
-      const topK = d.base - k * d.rise;
-      const h = topK - commonBottom;
+    for (const tr of d.treads) {
+      const h = tr.top - commonBottom;
       if (h <= 0) continue;
-      const lz = (k + 0.5) * ST_TREAD;
-      const wx = mx + lz * sn, wz = mz + lz * cs;
-      addMesh(unitBox, buildMatPlank, ST_W, h, ST_TREAD, wx, (commonBottom + topK) / 2, wz, yaw);
+      const cs = Math.cos(tr.yaw), sn = Math.sin(tr.yaw);
+      addMesh(unitBox, buildMatPlank, ST_W, h, ST_TREAD, tr.x, (commonBottom + tr.top) / 2, tr.z, tr.yaw);
       if (!ghost) {
-        const f = { cx: wx, cz: wz, cs, sn, ox: 0, oz: 0, hx: hw, hz: ST_TREAD / 2, top: topK };
+        const f = { cx: tr.x, cz: tr.z, cs, sn, ox: 0, oz: 0, hx: ST_W / 2, hz: ST_TREAD / 2, top: tr.top };
         addFloor(f); floors.push(f);
+      }
+    }
+    if (d.land) {
+      const padH = d.land.top - commonBottom;
+      if (padH > 0) {
+        const cs = Math.cos(d.land.yaw), sn = Math.sin(d.land.yaw);
+        addMesh(unitBox, buildMatPlankD, ST_W, padH, ST_W, d.land.x, (commonBottom + d.land.top) / 2, d.land.z, d.land.yaw);
+        if (!ghost) {
+          const f = { cx: d.land.x, cz: d.land.z, cs, sn, ox: d.land.ox, oz: d.land.oz, hx: d.land.hx, hz: d.land.hz, top: d.land.top };
+          addFloor(f); floors.push(f);
+        }
       }
     }
     return;
@@ -3473,13 +3573,13 @@ function candidatesFor(type, aim) {
     // aim with no foundation underneath it.
     const v = viewYaw();
     push({ type, x: aim.x, z: aim.z, yaw: type === 'floor_tri' ? v - Math.PI / 2 : -v });
-  } else if (type === 'stairs') {
+  } else if (IS_STAIRS(type)) {
     for (const f of BUILD.pieces) {
       if (f.type !== 'foundation_sq' && f.type !== 'foundation_tri') continue;
       const edges = polyEdges(foundationPoly(f.type, f.x, f.z, f.yaw));
       for (let e = 0; e < edges.length; e++) {
         if (!wallOrStairOnEdge(f, e) && near(edges[e].mid[0], edges[e].mid[1]))
-          push({ type: 'stairs', fid: f.id, e });
+          push({ type, fid: f.id, e });
       }
     }
   }
@@ -3545,7 +3645,7 @@ function updateGhost() {
   // Foundation previews never rebuild geometry: their transforms are live
   // below, so the mesh always sits on the terrain under the aim and spins with
   // the view. Attached pieces rebuild when their support's edge data changes.
-  const sig = IS_FOUND(d.type) ? d.type : [d.fid, d.e | 0, d.yaw, d.base, d.top].join(',');
+  const sig = IS_FOUND(d.type) ? d.type : [d.fid, d.e | 0, d.yaw, d.type, d.base, d.top].join(',');
   if (sig !== BUILD.ghostKey) {
     BUILD.ghostKey = sig;
     rebuildGhostFor(d);
@@ -3579,10 +3679,10 @@ function buildRadial() {
     w.className = 'wedge';
     w.textContent = p.name;
     w.dataset.idx = String(k);
-    // 0 at top, clockwise. The box centre lands at atan2 angle (45k - 90)°,
+    // 0 at top, clockwise. The box centre lands at atan2 angle (36k - 90)°,
     // which is exactly what radialWedge() maps a free cursor onto.
-    const ang = k * 45;
-    w.style.transform = 'rotate(' + ang + 'deg) translateY(-118px) rotate(' + (-ang) + 'deg)';
+    const ang = k * 36;
+    w.style.transform = 'rotate(' + ang + 'deg) translateY(-140px) rotate(' + (-ang) + 'deg)';
     w.addEventListener('mousedown', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -3596,13 +3696,13 @@ buildRadial();
 
 // The highlighted wedge is the one under the free mouse cursor: while the menu
 // is up the pointer lock is released, so raw client coordinates map straight
-// onto the eight 45 degree sectors around the screen centre.
+// onto the ten 36 degree sectors around the screen centre.
 function radialWedge() {
   const r = radialEl.getBoundingClientRect();
   const dx = mouse.x - (r.left + r.width / 2);
   const dy = mouse.y - (r.top + r.height / 2);
-  const k = Math.round((Math.atan2(dy, dx) * 180 / Math.PI + 90) / 45);
-  return ((k % 8) + 8) % 8;
+  const k = Math.round((Math.atan2(dy, dx) * 180 / Math.PI + 90) / 36);
+  return ((k % 10) + 10) % 10;
 }
 
 function openRadial() {

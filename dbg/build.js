@@ -100,7 +100,7 @@ function angDiff(a, b) {
   check('building plan lives in hotbar slot 2', s.buildPlan === 'build_plan' && s.count === 1);
   check('build mode off at load', s.mode === null);
   check('radial + buildbar DOM present', s.radialExists && s.buildbarExists);
-  check('radial pre-built with 8 named wedges', s.wedgeCount === 8 && s.firstWedge === 'Square Foundation');
+  check('radial pre-built with 10 named wedges', s.wedgeCount === 10 && s.firstWedge === 'Square Foundation');
   check('radial + buildbar hidden at load', s.radialDisplay === 'none' && s.buildbarDisplay === 'none');
 
   // Selecting the plan (hotbar slot 2, index 1) enters build mode.
@@ -141,18 +141,18 @@ function angDiff(a, b) {
     window.__island.build.closeRadial(false); // cancel: the piece must not change
     return { cx: r.left + r.width / 2, cy: r.top + r.height / 2, wedges };
   });
-  check('radial shows 8 wedges', geo.wedges.length === 8);
-  // Wedge k must sit 118 px from the centre at atan2 angle (45k - 90)° —
+  check('radial shows 10 wedges', geo.wedges.length === 10);
+  // Wedge k must sit 140 px from the centre at atan2 angle (36k - 90)° —
   // 0 = top, clockwise — which is exactly the mapping radialWedge() uses.
-  check('each wedge sits at its 45-degree sector (0 top, clockwise)',
+  check('each wedge sits at its 36-degree sector (0 top, clockwise)',
     geo.wedges.every((w, k) => {
       const dx = w.cx - geo.cx, dy = w.cy - geo.cy;
-      return Math.abs(Math.hypot(dx, dy) - 118) < 2.5 &&
-        angDiff(Math.atan2(dy, dx), (k * 45 - 90) * Math.PI / 180) < 0.05;
+      return Math.abs(Math.hypot(dx, dy) - 140) < 2.5 &&
+        angDiff(Math.atan2(dy, dx), (k * 36 - 90) * Math.PI / 180) < 0.05;
     }));
 
   // Holding R opens the menu and highlights the wedge under the cursor.
-  const w4 = geo.wedges[4]; // Doorway Wall — bottom sector
+  const w4 = geo.wedges[4]; // Doorway Wall — bottom-right sector
   await unlock();
   await page.mouse.move(w4.cx, w4.cy);
   await page.keyboard.down('KeyR');
@@ -214,9 +214,9 @@ function angDiff(a, b) {
   // A click on open canvas (inside the ring hole, no wedge there) confirms
   // the highlighted wedge too. The highlight follows the free cursor, so the
   // cursor must not move between settling on the sector and pressing: move
-  // into the hole of the bottom-left sector (wedge 5), let a frame run, then
+  // into the hole of the bottom sector (wedge 5), let a frame run, then
   // press and release without moving.
-  const p5 = { x: geo.cx - 30, y: geo.cy + 45 };
+  const p5 = { x: geo.cx, y: geo.cy + 45 };
   const onWedge = await page.evaluate((x, y) => {
     const el = document.elementFromPoint(x, y);
     return !!(el && el.closest && el.closest('.wedge'));
@@ -230,7 +230,7 @@ function angDiff(a, b) {
     open: window.__island.build.radialOpen,
     hi: window.__island.build.radialHi,
   }));
-  check('cursor in the bottom-left sector highlights wedge 5', s.open === true && s.hi === 5);
+  check('cursor in the bottom sector highlights wedge 5', s.open === true && s.hi === 5);
   await page.mouse.down();
   await page.keyboard.up('KeyR');
   await page.mouse.up();
