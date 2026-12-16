@@ -3318,7 +3318,6 @@ const upperEl = document.getElementById('inv-upper');
 const hotbarEl = document.getElementById('hotbar');
 const titleEl = document.getElementById('inv-title');
 const pickupEl = document.getElementById('pickup');
-const toastEl = document.getElementById('toast');
 const ghostEl = document.getElementById('drag-ghost');
 const slotEls = [];
 
@@ -3388,15 +3387,6 @@ function addItem(id, count) {
     if (count <= 0) { renderSlots(); return free; }
   }
   return -1; // unreachable: every unit placed above
-}
-
-let toastTimer = 0;
-function showToast(text) {
-  if (!text) { toastEl.classList.remove('show'); return; }
-  toastEl.textContent = text;
-  toastEl.classList.add('show');
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => toastEl.classList.remove('show'), 1400);
 }
 
 function syncOverlay() {
@@ -3807,13 +3797,11 @@ function selectHotbar(i) {
   const item = inv[HOTBAR_START + selected];
   if (item) {
     equipViewmodel(item.id);
-    showToast(ITEMS[item.id].name);
     // The building plan toggles build mode on/off; any other item leaves it.
     if (item.id === 'build_plan') enterBuildMode();
     else exitBuildMode();
   } else {
     equipViewmodel(null);
-    showToast('');
     exitBuildMode();
   }
 }
@@ -4996,12 +4984,10 @@ function pieceName(type) {
 // ---- commit / remove ------------------------------------------------
 function commitSlot(slot) {
   if (BUILD.pieces.length >= MAX_PIECES) {
-    showToast('Building limit reached (' + MAX_PIECES + ' pieces)');
     return { ok: false, reason: 'limit' };
   }
   const v = validateSlot(slot);
   if (!v.ok) {
-    showToast(v.reason && v.reason !== 'blocked' ? 'Cannot place: ' + v.reason : 'Cannot place here');
     return { ok: false, reason: v.reason };
   }
   const d = v.d;
@@ -5052,12 +5038,10 @@ function removeAimed() {
     for (const p of BUILD.pieces) {
       if (p.group === obj) {
         removePiece(p);
-        showToast('Removed ' + pieceName(p.type));
         return { ok: true };
       }
     }
   }
-  showToast('No piece in view');
   return { ok: false };
 }
 
@@ -5571,7 +5555,6 @@ function enterBuildMode() {
   if (!BUILD.piece) BUILD.piece = 'foundation_sq';
   BUILD.ghostKey = '';
   if (buildbarEl) buildbarEl.style.display = 'block';
-  showToast('Build mode — hold RMB: pieces (release to pick) · R rotate stairs · LMB place · X remove · Esc exit');
 }
 
 function exitBuildMode() {
@@ -5613,9 +5596,9 @@ function cycleCandidate(dir) {
 function placeFromAim() {
   if (BUILD.mode !== 'build') return;
   const cand = BUILD.candidates[BUILD.candIndex];
-  if (!cand || !cand.ok) { showToast(cand ? 'Cannot place: ' + cand.reason : 'No placement in view'); return; }
+  if (!cand || !cand.ok) return;
   const r = commitSlot(Object.assign({}, cand.slot));
-  if (r.ok) { showToast('Placed ' + pieceName(cand.slot.type)); BUILD.ghostKey = ''; }
+  if (r.ok) BUILD.ghostKey = '';
 }
 
 // ---- HUD ------------------------------------------------------------
@@ -5925,7 +5908,6 @@ function startBowDraw() {
   BOW.rmbHeld = true;
   if (BOW.chambered <= 0) {
     if (!consumeArrowFromInventory()) {
-      showToast('No arrows');
       return false;
     }
     BOW.chambered = 1; // loading the imaginary magazine as the pull starts
@@ -5954,7 +5936,6 @@ function updateBow(dt) {
   if (BOW.rmbHeld && BOW.drawing && BOW.chambered > 0) {
     BOW.drawT = Math.min(BOW.drawTime, BOW.drawT + dt);
     if (BOW.drawT >= BOW.drawTime) {
-      if (!BOW.ready) showToast('Bow drawn');
       BOW.ready = true;
     }
   }
@@ -6047,7 +6028,6 @@ function stickArrow(a, hitX, hitY, hitZ) {
   dropped.push(rec);
   const i = flyingArrows.indexOf(a);
   if (i >= 0) flyingArrows.splice(i, 1);
-  showToast('Arrow stuck');
 }
 
 function updateArrows(dt) {
@@ -6099,7 +6079,6 @@ function tryFireBow() {
   BOW.lastShotAge = 0;
   if (vmBowArrow) vmBowArrow.visible = false;
   spawnPlayerArrow();
-  showToast('Arrow fired');
   return true;
 }
 
@@ -6426,8 +6405,7 @@ function chopHit() {
   const hitPoint = tree ? hitObj.point : logHit.point;
   spawnToolSparks(hitPoint, chopRay.ray.direction.clone().negate(), 'axe', tree ? 'tree' : 'log', 15);
   const woodGain = tree ? TREE_WOOD_PER_HIT : 1;
-  if (addItem('wood', woodGain) < 0) showToast('Inventory full!');
-  else showToast('Wood +' + woodGain);
+  addItem('wood', woodGain);
   if (tree) {
     tree.health--;
     addChopDecal(tree, hitObj);
@@ -6459,17 +6437,13 @@ function pickaxeHit() {
   node.health--;
   node.hitsTaken++;
   const hitNo = node.hitsTaken;
-  const gained = {};
   for (const [item, total] of Object.entries(node.rewards)) {
     const amount = Math.floor(total * hitNo / node.maxHealth) - Math.floor(total * (hitNo - 1) / node.maxHealth);
     if (amount <= 0) continue;
-    gained[item] = amount;
     node.collected[item] = (node.collected[item] || 0) + amount;
     addItem(item, amount);
   }
   spawnToolSparks(hit.point, chopRay.ray.direction.clone().negate(), 'pickaxe', node.type, node.type === 'metal' ? 18 : 14);
-  const parts = Object.entries(gained).map(([item, amount]) => '+' + amount + ' ' + ITEMS[item].name);
-  showToast(parts.join('  ·  ') + (node.health <= 0 ? '  ·  ' + RESOURCE_TYPES[node.type].label + ' broken!' : ''));
   if (node.health <= 0) {
     node.alive = false;
     scene.remove(node.mesh);
@@ -6494,7 +6468,6 @@ function startFell(tree) {
   }
   for (const d of tree.decals) d.mesh.matrixAutoUpdate = false;
   fallingTrees.push(tree);
-  showToast('Tree felled!');
 }
 
 function updateFallingTrees(dt) {
@@ -6558,7 +6531,6 @@ function updateFallingTrees(dt) {
 function startLogDecay(c) {
   c.alive = false;
   fallingLogs.push({ c, t: 0 });
-  showToast('Log destroyed!');
 }
 
 function updateFallingLogs(dt) {
