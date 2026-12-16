@@ -2229,6 +2229,7 @@ const BUILD = {
 
 const isAlt = (code) => code === 'AltLeft' || code === 'AltRight';
 document.addEventListener('keydown', (e) => {
+  if (optionsOpen) return; // options dialog owns the keyboard; Esc is handled below
   keys[e.code] = true;
   if (e.code === 'Space') e.preventDefault();
   if (isAlt(e.code)) { e.preventDefault(); if (!altHeld) { altHeld = true; altSnapT = 0; } }
@@ -2247,7 +2248,11 @@ window.addEventListener('blur', () => { for (const k in keys) keys[k] = false; a
 
 const overlay = document.getElementById('overlay');
 const crosshair = document.getElementById('crosshair');
+const optionsEl = document.getElementById('options');
+const fovSliderEl = document.getElementById('fov-slider');
+const fovValueEl = document.getElementById('fov-value');
 let locked = false;
+let optionsOpen = false;
 
 overlay.addEventListener('click', () => renderer.domElement.requestPointerLock());
 document.addEventListener('pointerlockchange', () => {
@@ -3044,8 +3049,8 @@ function showToast(text) {
 function syncOverlay() {
   // The radial menu runs with the pointer lock released, so the start overlay
   // has to stay out of its way while the menu is up.
-  overlay.style.display = (locked || invOpen || BUILD.radialOpen) ? 'none' : 'flex';
-  crosshair.style.display = locked ? 'block' : 'none';
+  overlay.style.display = (locked || invOpen || BUILD.radialOpen || optionsOpen) ? 'none' : 'flex';
+  crosshair.style.display = (locked && !optionsOpen) ? 'block' : 'none';
 }
 
 function requestLock() {
@@ -3054,6 +3059,45 @@ function requestLock() {
     if (p && p.catch) p.catch(() => {});
   } catch (e) { /* older browsers: ignore */ }
 }
+
+// ---- Escape options menu ------------------------------------------------
+// FOV is live: every slider input updates the camera projection immediately.
+// The range/limit lives in the HTML (min70 max90) and is clamped here too.
+function applyFov(value) {
+  const fov = THREE.MathUtils.clamp(Number(value), 70, 90);
+  if (!Number.isFinite(fov)) return;
+  camera.fov = fov;
+  camera.updateProjectionMatrix();
+  if (fovSliderEl) fovSliderEl.value = String(fov);
+  if (fovValueEl) fovValueEl.textContent = Math.round(fov) + '°';
+}
+
+function openOptions() {
+  if (optionsOpen || invOpen || BUILD.mode === 'build') return;
+  optionsOpen = true;
+  optionsEl.classList.add('open');
+  // Releasing lock hands control to the real cursor so the slider can be
+  // dragged. Do not leave a movement key latched while the dialog is up.
+  for (const k of ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ShiftLeft', 'ShiftRight', 'Space']) keys[k] = false;
+  applyFov(camera.fov);
+  if (document.pointerLockElement && document.exitPointerLock) document.exitPointerLock();
+  locked = false;
+  syncOverlay();
+  try { fovSliderEl.focus({ preventScroll: true }); } catch (e) { /* older browsers */ }
+}
+
+function closeOptions() {
+  if (!optionsOpen) return;
+  optionsOpen = false;
+  optionsEl.classList.remove('open');
+  try { fovSliderEl.blur(); } catch (e) { /* ignore */ }
+  if (!invOpen && !BUILD.radialOpen) requestLock();
+  syncOverlay();
+}
+
+fovSliderEl.addEventListener('input', () => applyFov(fovSliderEl.value));
+fovSliderEl.addEventListener('change', () => applyFov(fovSliderEl.value));
+applyFov(camera.fov);
 
 function toggleInventory(open) {
   const want = open !== undefined ? open : !invOpen;
@@ -3072,13 +3116,21 @@ function toggleInventory(open) {
 }
 
 document.addEventListener('keydown', (e) => {
+  if (optionsOpen) {
+    if (e.code === 'Escape') { e.preventDefault(); closeOptions(); }
+    else if (e.code === 'Tab' || e.code === 'Space') e.preventDefault();
+    return; // dialog owns keyboard input; gameplay hotkeys are inactive
+  }
   if (e.code === 'Tab') {
     e.preventDefault();
     if (locked || invOpen) toggleInventory();
     return;
   }
   if (e.code === 'Escape') {
-    if (invOpen) toggleInventory(false);
+    if (invOpen) { toggleInventory(false); return; }
+    // In build mode the build-system handler below consumes Esc to leave the
+    // build first; otherwise Esc is the options-menu toggle.
+    if (BUILD.mode !== 'build') { e.preventDefault(); openOptions(); }
     return;
   }
   if (e.code === 'KeyE') {
@@ -6105,7 +6157,7 @@ function bowTipNdcNow() {
 }
 
 // Debug hook for browser console inspection.
-window.__island = { scene, camera, renderer, terrain, water, sampleTerrain, groundAt, playerGroundAt, cabin, floorRegions, player: { pos, vel }, keys, get walkSpeed() { return WALK_SPEED; }, get runSpeed() { return RUN_SPEED; }, get airMove() { return AIR_MOVE; }, get airControl() { return AIR_CONTROL; }, setYaw: (v) => { yaw = v; headYaw = v; }, setPitch: (v) => { pitch = v; }, get yaw() { return yaw; }, get headYaw() { return headYaw; }, get altHeld() { return altHeld; }, warp: (x, z) => { pos.set(x, groundAt(x, z), z); vel.set(0, 0, 0); onGround = true; }, tick: updatePlayer, get onGround() { return onGround; }, get landPause() { return landPause; }, colliderCount: colliders.length, colliders, treeCount, trees, CHOP_HITS, swing: startSwing, get swinging() { return swingT >= 0; }, get vm() { return vmId; }, get vmGroup() { return vmGroup; }, get vmSway() { return { phase: VM_SWAY.phase, blend: VM_SWAY.blend, sprintMix: VM_SWAY.sprintMix, rate: VM_SWAY.rate, offset: { ...VM_SWAY.offset } }; }, get sprintingNow() { return playerSprinting; }, get bow() { return { drawTime: BOW.drawTime, chambered: BOW.chambered, magazineSize: BOW.magazineSize, drawing: BOW.drawing, drawT: BOW.drawT, drawProgress: BOW.drawing ? BOW.drawT / BOW.drawTime : 0, ready: BOW.ready, rmbHeld: BOW.rmbHeld, shots: BOW.shots, ammo: countArrows() }; }, get bowArrowView() { return vmBowArrow; }, get bowTipNdc() { return bowTipNdcNow(); }, get arrowProjectiles() { return flyingArrows; }, bowStart: startBowDraw, bowRelease: releaseBowDraw, bowFire: tryFireBow, get vmLookSway() { return { yawVel: VM_LOOK.yawVel, pitchVel: VM_LOOK.pitchVel, rawYawVel: VM_LOOK.rawYawVel, rawPitchVel: VM_LOOK.rawPitchVel, targetX: VM_LOOK.targetX, targetY: VM_LOOK.targetY, x: VM_LOOK.x, y: VM_LOOK.y, maxX: VM_LOOK.maxX, maxY: VM_LOOK.maxY, ref: VM_LOOK.ref, velTau: VM_LOOK.velTau, offsetTau: VM_LOOK.offsetTau }; }, treeDebug, treePositions, treeBillboards, get treeSpCounts() { return SPECIES.map((s) => s.trees.length); }, species: SPECIES.map((s) => ({ id: s.id, trunkColor: s.trunkColor, canopyColor: s.canopyColor })), boulderCount, boulderPositions, logCount, branchCount, logPositions, branchPositions, woodDiag, setDayTime: (t) => { timeOfDay = ((t % 1) + 1) % 1; }, dayLength: DAY_LENGTH, get timeOfDay() { return timeOfDay; }, inventory: { slots: inv, dropped, get open() { return invOpen; }, get selected() { return selected; }, get target() { return target; }, toggle: toggleInventory, selectHotbar, throwItem, tryPickup, setLocked: (v) => { locked = v; syncOverlay(); } }, build: buildAPI };
+window.__island = { scene, camera, renderer, terrain, water, sampleTerrain, groundAt, playerGroundAt, cabin, floorRegions, player: { pos, vel }, keys, get walkSpeed() { return WALK_SPEED; }, get runSpeed() { return RUN_SPEED; }, get airMove() { return AIR_MOVE; }, get airControl() { return AIR_CONTROL; }, setYaw: (v) => { yaw = v; headYaw = v; }, setPitch: (v) => { pitch = v; }, get yaw() { return yaw; }, get headYaw() { return headYaw; }, get altHeld() { return altHeld; }, get optionsOpen() { return optionsOpen; }, warp: (x, z) => { pos.set(x, groundAt(x, z), z); vel.set(0, 0, 0); onGround = true; }, tick: updatePlayer, get onGround() { return onGround; }, get landPause() { return landPause; }, colliderCount: colliders.length, colliders, treeCount, trees, CHOP_HITS, swing: startSwing, get swinging() { return swingT >= 0; }, get vm() { return vmId; }, get vmGroup() { return vmGroup; }, get vmSway() { return { phase: VM_SWAY.phase, blend: VM_SWAY.blend, sprintMix: VM_SWAY.sprintMix, rate: VM_SWAY.rate, offset: { ...VM_SWAY.offset } }; }, get sprintingNow() { return playerSprinting; }, get bow() { return { drawTime: BOW.drawTime, chambered: BOW.chambered, magazineSize: BOW.magazineSize, drawing: BOW.drawing, drawT: BOW.drawT, drawProgress: BOW.drawing ? BOW.drawT / BOW.drawTime : 0, ready: BOW.ready, rmbHeld: BOW.rmbHeld, shots: BOW.shots, ammo: countArrows() }; }, get bowArrowView() { return vmBowArrow; }, get bowTipNdc() { return bowTipNdcNow(); }, get arrowProjectiles() { return flyingArrows; }, bowStart: startBowDraw, bowRelease: releaseBowDraw, bowFire: tryFireBow, get vmLookSway() { return { yawVel: VM_LOOK.yawVel, pitchVel: VM_LOOK.pitchVel, rawYawVel: VM_LOOK.rawYawVel, rawPitchVel: VM_LOOK.rawPitchVel, targetX: VM_LOOK.targetX, targetY: VM_LOOK.targetY, x: VM_LOOK.x, y: VM_LOOK.y, maxX: VM_LOOK.maxX, maxY: VM_LOOK.maxY, ref: VM_LOOK.ref, velTau: VM_LOOK.velTau, offsetTau: VM_LOOK.offsetTau }; }, treeDebug, treePositions, treeBillboards, get treeSpCounts() { return SPECIES.map((s) => s.trees.length); }, species: SPECIES.map((s) => ({ id: s.id, trunkColor: s.trunkColor, canopyColor: s.canopyColor })), boulderCount, boulderPositions, logCount, branchCount, logPositions, branchPositions, woodDiag, setDayTime: (t) => { timeOfDay = ((t % 1) + 1) % 1; }, dayLength: DAY_LENGTH, get timeOfDay() { return timeOfDay; }, inventory: { slots: inv, dropped, get open() { return invOpen; }, get selected() { return selected; }, get target() { return target; }, toggle: toggleInventory, selectHotbar, throwItem, tryPickup, setLocked: (v) => { locked = v; syncOverlay(); } }, build: buildAPI };
 
 function animate() {
   requestAnimationFrame(animate);
