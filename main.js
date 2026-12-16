@@ -3262,7 +3262,7 @@ function angleGap(a, b) {
 // edge, and of the orientations that do, the one closest to the neighbour's
 // own yaw is chosen so a join keeps looking like what already stands there.
 function snapYaw(type, target, nearYaw) {
-  const raw = type === 'foundation_sq'
+  const raw = (type === 'foundation_sq' || type === 'floor_sq')
     ? [-target, Math.PI / 2 - target, Math.PI - target, -Math.PI / 2 - target]
     : [target - Math.PI / 6, target - Math.PI / 6 - Math.PI * 2 / 3, target - Math.PI / 6 + Math.PI * 2 / 3];
   let best = raw[0], bestGap = angleGap(best, nearYaw);
@@ -3808,19 +3808,28 @@ function computePlacement(slot) {
   }
 
   if (IS_FLOOR(t)) {
-    if (f) {
+    if (slot.snapFloor != null) {
+      // A floor joined flush to another floor/walkable slab: copy the top of
+      // the slab it snapped to instead of floating at a global build height.
+      // The anchor may be a floor slab or (when standing on a foundation) the
+      // foundation's walking top.
+      const anchor = pieceById(slot.snapFloor);
+      if (!anchor || !anchor.d || !(IS_FLOOR(anchor.type) || IS_FOUND(anchor.type))) return null;
+      d.x = slot.x; d.z = slot.z;
+      d.yaw = slot.yaw || 0;
+      d.top = anchor.maxY;
+      d.snapFloor = anchor.id;
+    } else if (f) {
       // Floors seat on their foundation, so they copy its yaw to keep the wall
       // line up.
       d.x = f.x; d.z = f.z;
       d.yaw = f.yaw;
       d.top = f.maxY + WALL_H;
     } else {
-      // Free floor: overhangs are allowed, so no foundation underneath is
-      // required and the slab is not tied to the terrain height either.
-      d.x = slot.x; d.z = slot.z;
-      d.yaw = slot.yaw || 0;
-      const tr = terrainUnder(foundationPoly(t === 'floor_sq' ? 'foundation_sq' : 'foundation_tri', d.x, d.z, d.yaw));
-      d.top = BUILD.level !== null ? BUILD.level + WALL_H : tr.max + FOUND_RISE + WALL_H;
+      // No free-floating slabs in mid-air. A floor must either sit on its
+      // foundation or snap edge-to-edge onto an existing floor (or the
+      // walkable slab under the player's feet).
+      return null;
     }
     d.cx = d.x; d.cz = d.z;
     d.minY = d.top - FLOOR_T; d.maxY = d.top;
@@ -3839,6 +3848,44 @@ const IS_FOUND = (t) => t === 'foundation_sq' || t === 'foundation_tri';
 // Tops an L/U piece can seat on: the walking surface of a square foundation
 // or a square floor only — triangular tiles and bare ground are not supports.
 const IS_SUPPORT_TOP = (t) => t === 'foundation_sq' || t === 'floor_sq';
+
+// Existing walkable slabs that a new floor can join edge-to-edge. `underfoot`
+// is the actual slab supporting the player's feet (the one the new tile is
+// placed in front of); `others` are other built floor slabs, used to continue
+// a platform's frontier when the adjacent tile is already occupied.
+function floorJoinAnchors() {
+  const underfoot = [], others = [];
+  for (const p of BUILD.pieces) {
+    if (!p.d || !p.d.poly) continue;
+    const walkTop = IS_FLOOR(p.type) || IS_FOUND(p.type);
+    if (!walkTop) continue;
+    const under = Math.abs(pos.y - p.maxY) <= 0.1 &&
+      pointInPoly([pos.x, pos.z], p.d.poly);
+    if (under) underfoot.push(p);
+    else if (IS_FLOOR(p.type)) others.push(p);
+  }
+  return { underfoot, others };
+}
+
+// The four/three edge-flush neighbour slots for a new floor of `type` around
+// an existing slab `anchor`, at the anchor's own top. Same centroid-to-edge
+// geometry snapYaw already uses for foundations, so triangle/square mixes
+// share their full edge without a gap or overlap.
+function floorJoinSlots(type, anchor) {
+  const edges = polyEdges(anchor.d.poly);
+  const r = type === 'floor_sq' ? BUILD_CELL / 2 : TRI_R / 2;
+  const out = [];
+  for (const E of edges) {
+    const target = Math.atan2(-E.n[1], -E.n[0]);
+    const x = E.mid[0] + E.n[0] * r;
+    const z = E.mid[1] + E.n[1] * r;
+    out.push({
+      type, x, z, yaw: snapYaw(type, target, anchor.yaw),
+      snapFloor: anchor.id,
+    });
+  }
+  return out;
+}
 
 // Footprint rectangles of a piece or descriptor: L/U stairs span several
 // rects (two flights + landing); everything else is the single d.poly.
@@ -4273,6 +4320,8 @@ function candidatesFor(type, aim) {
       if (near(p.d.mid[0], p.d.mid[1])) push({ type, sup: p.id });
     }
   } else if (IS_FLOOR(type)) {
+    // A floor placed over a foundation is that foundation's elevated slab;
+    // aiming inside the footprint makes it the preferred join.
     for (const f of BUILD.pieces) {
       if (!IS_FOUND(f.type)) continue;
       if (!near(f.x, f.z)) continue;
@@ -4281,10 +4330,18 @@ function candidatesFor(type, aim) {
       const over = pointInPoly([aim.x, aim.z], foundationPoly(f.type, f.x, f.z, f.yaw));
       push({ type, fid: f.id }, over);
     }
-    // Free floor: overhangs are a feature, so a slab can also land at the raw
-    // aim with no foundation underneath it.
-    const v = viewYaw();
-    push({ type, x: aim.x, z: aim.z, yaw: type === 'floor_tri' ? v - Math.PI / 2 : -v });
+    // Floors also snap edge-flush to other floors. Every edge-adjacent slot
+    // around the slab underfoot is offered (so the player can extend the
+    // platform in any direction they face); other built floors within reach
+    // can supply the next free tile along an already larger platform.
+    const ctx2 = (BUILD_REACH + BUILD_CELL * 2) * (BUILD_REACH + BUILD_CELL * 2);
+    const { underfoot, others } = floorJoinAnchors();
+    for (const p of underfoot)
+      for (const slot of floorJoinSlots(type, p)) push(slot, true);
+    for (const p of others) {
+      if (!near(p.x, p.z) && (p.x - pos.x) ** 2 + (p.z - pos.z) ** 2 > ctx2) continue;
+      for (const slot of floorJoinSlots(type, p)) push(slot, true);
+    }
   } else if (type === 'l_stairs' || type === 'u_stairs') {
     // L/U stairs seat on the walking surface of a square foundation or square
     // floor only — never a triangular tile or bare ground. Aim inside a
@@ -4456,9 +4513,71 @@ function lookCandidatesFor(type, aim) {
     return valid.length ? valid : out;
   }
 
-  // Foundations and floors: existing aim-anchored candidates, but keep only
-  // spots in front of the camera. Stable valid-first ordering preserves the
-  // edge-snap priority candidatesFor already computed.
+  if (IS_FLOOR(type)) {
+    // Aimed foundation slabs keep their existing snap priority. Otherwise a
+    // valid edge-flush floor-to-floor join in front of the player wins:
+    // first around the actual slab underfoot, then around other built floors
+    // (which lets a multi-tile platform grow at its forward frontier). A free
+    // mid-air tile is never offered.
+    const footIds = new Set(floorJoinAnchors().underfoot.map((p) => p.id));
+    let fx = _lookD.x, fz = _lookD.z;
+    const fl = Math.hypot(fx, fz);
+    if (fl > 1e-6) { fx /= fl; fz /= fl; }
+    else { fx = -Math.sin(headYaw); fz = -Math.cos(headYaw); }
+    const rx = -fz, rz = fx;
+    for (const c of candidatesFor(type, aim)) {
+      const d = c.d || {};
+      const px = d.cx != null ? d.cx : c.slot.x, pz = d.cz != null ? d.cz : c.slot.z;
+      if (px == null || pz == null) continue;
+      if ((px - o.x) * _lookD.x + (pz - o.z) * _lookD.z <= 0) continue;
+      let tier = 0, lateral = 0, along = 0, align = 0;
+      if (c.slot.snapFloor != null) {
+        const anchor = pieceById(c.slot.snapFloor);
+        if (!anchor) continue;
+        const ux0 = px - anchor.x, uz0 = pz - anchor.z;
+        const ul = Math.hypot(ux0, uz0) || 1;
+        align = (ux0 * fx + uz0 * fz) / ul;
+        // Only the anchor edges facing the gaze are candidates for a placement
+        // "in front" of the player; never silently choose an edge behind or
+        // square to the side of the look direction.
+        if (align <= 0.15) continue;
+        const relx = px - pos.x, relz = pz - pos.z;
+        along = relx * fx + relz * fz;
+        lateral = Math.abs(relx * rx + relz * rz);
+        if (footIds.has(anchor.id)) tier = 1;       // the slab underfoot
+        else if (IS_FLOOR(anchor.type)) tier = 2;    // other floors' forward edges
+        else continue;                               // foundations only when underfoot
+      } else {
+        // Floor slab carried by a foundation: aimed (snap) beats merely nearby.
+        tier = c.snap ? 0 : 3;
+        lateral = Math.hypot(px - aim.x, pz - aim.z);
+        along = lateral;
+      }
+      markReach(c);
+      c._floorTier = tier; c._floorLateral = lateral; c._floorAlong = along; c._floorAlign = align;
+      out.push(c);
+    }
+    out.sort((a, b) => {
+      const va = a.ok ? 0 : 1, vb = b.ok ? 0 : 1;
+      if (va !== vb) return va - vb;
+      if (a._floorTier !== b._floorTier) return a._floorTier - b._floorTier;
+      if (a._floorTier === 1) {
+        // Around the slab underfoot the most directly-forward edge wins.
+        if (Math.abs(a._floorAlign - b._floorAlign) > 1e-6) return b._floorAlign - a._floorAlign;
+      } else if (Math.abs(a._floorLateral - b._floorLateral) > 1e-3) {
+        // Otherwise prefer the tile straight ahead (small sideways offset).
+        return a._floorLateral - b._floorLateral;
+      }
+      if (Math.abs(a._floorAlong - b._floorAlong) > 1e-3) return a._floorAlong - b._floorAlong;
+      return a._floorLateral - b._floorLateral;
+    });
+    const valid = out.filter((c) => c.ok);
+    return valid.length ? valid : out;
+  }
+
+  // Foundations: existing aim-anchored candidates, but keep only spots in
+  // front of the camera. Stable valid-first ordering preserves the edge-snap
+  // priority candidatesFor already computed.
   for (const c of candidatesFor(type, aim)) {
     const d = c.d || {};
     const px = d.cx != null ? d.cx : c.slot.x, pz = d.cz != null ? d.cz : c.slot.z;
