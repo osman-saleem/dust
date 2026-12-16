@@ -565,6 +565,22 @@ function findSpawn() {
 }
 const SPAWN = findSpawn();
 
+// Terrain slope magnitude (|grad h|) sampled from the same height field the
+// player walks on. Also used to decide what reads as green ground rather than
+// grey rock/sand so scattered scenery stays off beaches and steep faces.
+function terrainSlopeAt(x, z, e = 2) {
+  const gx = (sampleTerrain(x + e, z) - sampleTerrain(x - e, z)) / (2 * e);
+  const gz = (sampleTerrain(x, z + e) - sampleTerrain(x, z - e)) / (2 * e);
+  return Math.hypot(gx, gz);
+}
+// Green ground: above the beach band, below the snow blend, and gentler than
+// the slope where the terrain colour starts turning to grey rock.
+function isGreenGround(x, z, slopeLimit = 0.45) {
+  const h = sampleTerrain(x, z);
+  if (h < SAND_TOP + 4 || h > SNOW_LINE - 24) return false;
+  return terrainSlopeAt(x, z) <= slopeLimit;
+}
+
 // ---------------- Trees ----------------
 // Four species share one instanced pipeline: each owns a trunk and a canopy
 // geometry, its own pair of InstancedMeshes, its own baked billboard sprite
@@ -2075,49 +2091,91 @@ function resourceSpotClear(x, z, r) {
 
 {
   const rng = mulberry32(0x5eedd057 | 0);
+  const kinds = Object.keys(RESOURCE_TYPES);
   const nearSpawn = 3; // first three of each kind in the open area around spawn
-  for (const kind of Object.keys(RESOURCE_TYPES)) {
+  const addResourceNode = (kind, x, z, sc) => {
+    const made = resourceNodes.filter((n) => n.kind === kind).length;
+    const h = sampleTerrain(x, z), r = 0.63 * sc, y = h;
+    const mesh = new THREE.Mesh(resourceNodeGeo, resourceMats[kind]);
+    mesh.position.set(x, y + 0.47 * sc, z);
+    mesh.scale.setScalar(sc);
+    mesh.rotation.y = rng() * Math.PI * 2;
+    mesh.name = 'resource_' + kind + '_' + made;
+    mesh.updateMatrixWorld(true);
+    scene.add(mesh);
+    const col = { t: 0, x, z, r, topY: y + 1.29 * sc, resource: true };
+    addCollider(col);
+    const node = {
+      id: kind + '-' + made, type: kind, kind,
+      mesh, collider: col, x, y, z, scale: sc, radius: r, height: 1.29 * sc,
+      health: RESOURCE_NODE_HITS, maxHealth: RESOURCE_NODE_HITS,
+      alive: true, hitsTaken: 0, rewards: RESOURCE_TYPES[kind].rewards, collected: {},
+    };
+    mesh.userData.resourceNode = node;
+    resourceNodes.push(node);
+  };
+
+  // A few friendly starter nodes in the clearing around spawn...
+  for (const kind of kinds) {
     let made = 0, attempts = 0;
-    while (made < RESOURCE_NODE_COUNT_PER_TYPE && attempts < 60000) {
+    while (made < nearSpawn && attempts < 60000) {
       attempts++;
-      let x, z;
-      if (made < nearSpawn) {
-        const a = rng() * Math.PI * 2, rr = 8 + rng() * 19;
-        x = SPAWN[0] + Math.cos(a) * rr; z = SPAWN[2] + Math.sin(a) * rr;
-      } else {
-        // Uniform over the island's land-bearing disk, biased away from edges.
-        const a = rng() * Math.PI * 2, rr = Math.sqrt(rng()) * (ISLAND_RADIUS * 0.74);
-        x = Math.cos(a) * rr; z = Math.sin(a) * rr;
-      }
-      const h = sampleTerrain(x, z);
-      if (h < SAND_TOP + 3 || h > SNOW_LINE - 20) continue;
-      const e = 2;
-      const gx = (sampleTerrain(x + e, z) - sampleTerrain(x - e, z)) / (2 * e);
-      const gz = (sampleTerrain(x, z + e) - sampleTerrain(x, z - e)) / (2 * e);
-      if (Math.hypot(gx, gz) > 0.82) continue;
+      const a = rng() * Math.PI * 2, rr = 8 + rng() * 19;
+      const x = SPAWN[0] + Math.cos(a) * rr, z = SPAWN[2] + Math.sin(a) * rr;
+      if (!isGreenGround(x, z, 0.45)) continue;
       if (Math.hypot(x - cabin.x, z - cabin.z) < 8.0) continue;
-      const sc = 0.92 + rng() * 0.26;
-      const r = 0.63 * sc;
+      const sc = 0.92 + rng() * 0.26, r = 0.63 * sc;
       if (!resourceSpotClear(x, z, r)) continue;
-      const y = h;
-      const mesh = new THREE.Mesh(resourceNodeGeo, resourceMats[kind]);
-      mesh.position.set(x, y + 0.47 * sc, z);
-      mesh.scale.setScalar(sc);
-      mesh.rotation.y = rng() * Math.PI * 2;
-      mesh.name = 'resource_' + kind + '_' + made;
-      mesh.updateMatrixWorld(true);
-      scene.add(mesh);
-      const col = { t: 0, x, z, r, topY: y + 1.29 * sc, resource: true };
-      addCollider(col);
-      const node = {
-        id: kind + '-' + made, type: kind, kind,
-        mesh, collider: col, x, y, z, scale: sc, radius: r, height: 1.29 * sc,
-        health: RESOURCE_NODE_HITS, maxHealth: RESOURCE_NODE_HITS,
-        alive: true, hitsTaken: 0, rewards: RESOURCE_TYPES[kind].rewards, collected: {},
-      };
-      mesh.userData.resourceNode = node;
-      resourceNodes.push(node);
+      addResourceNode(kind, x, z, sc);
       made++;
+    }
+  }
+
+  // ...then cover the WHOLE island, not just a disk around spawn. Build a
+  // deterministic field of eligible green-ground sites across the full world
+  // bounds (off beaches, snow and steep rocky faces, and clear of scenery),
+  // then greedily pick the site farthest from everything already placed. That
+  // farthest-point covering spreads the remaining nodes evenly into every
+  // quadrant/region out to the far coast instead of clustering by chance.
+  const farSlots = (RESOURCE_NODE_COUNT_PER_TYPE - nearSpawn) * kinds.length;
+  const maxNodeR = 0.63 * 1.18 + 1e-6;
+  const field = [];
+  const GRID_STEP = 32;
+  for (let x = -ISLAND_RADIUS; x <= ISLAND_RADIUS; x += GRID_STEP) {
+    for (let z = -ISLAND_RADIUS; z <= ISLAND_RADIUS; z += GRID_STEP) {
+      if (!isGreenGround(x, z, 0.42)) continue;
+      if (Math.hypot(x - cabin.x, z - cabin.z) < 8.0) continue;
+      if (!resourceSpotClear(x, z, maxNodeR)) continue;
+      field.push([x, z]);
+    }
+  }
+  const seeded = resourceNodes.map((n) => [n.x, n.z]);
+  // Nearest-squared-distance from each field site to the placed anchors.
+  let minD2 = field.map(([x, z]) => {
+    let best = Infinity;
+    for (const [sx, sz] of seeded) { const d = (x - sx) * (x - sx) + (z - sz) * (z - sz); if (d < best) best = d; }
+    return best;
+  });
+  const picked = [];
+  const farByKind = Object.fromEntries(kinds.map((k) => [k, []]));
+  for (let i = 0; i < farSlots && field.length; i++) {
+    let bi = -1, bd = -1;
+    for (let j = 0; j < field.length; j++) if (minD2[j] > bd) { bd = minD2[j]; bi = j; }
+    if (bi < 0) break;
+    const [px, pz] = field[bi];
+    picked.push([px, pz]);
+    farByKind[kinds[i % kinds.length]].push([px, pz]);
+    minD2[bi] = -1;
+    for (let j = 0; j < field.length; j++) {
+      if (minD2[j] < 0) continue;
+      const d = (field[j][0] - px) * (field[j][0] - px) + (field[j][1] - pz) * (field[j][1] - pz);
+      if (d < minD2[j]) minD2[j] = d;
+    }
+  }
+  for (const kind of kinds) {
+    for (const [x, z] of farByKind[kind]) {
+      const sc = 0.92 + rng() * 0.26;
+      addResourceNode(kind, x, z, sc);
     }
   }
 }
