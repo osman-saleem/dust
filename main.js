@@ -1941,6 +1941,28 @@ function pushOutBox(c, r, p, v) {
   }
 }
 
+// True when the player's circular footprint at (x,z) overlaps a solid box or
+// convex polygon collider. Used by the vertical head/ceiling test: only a
+// body actually underneath a slab may bump its underside.
+function footprintOverlap(c, x, z, r) {
+  if (c.t === 4) {
+    const dx = x - c.x, dz = z - c.z;
+    const lx = dx * c.cs - dz * c.sn;
+    const lz = dx * c.sn + dz * c.cs;
+    if (Math.abs(lx) <= c.hx && Math.abs(lz) <= c.hz) return true;
+    const qx = THREE.MathUtils.clamp(lx, -c.hx, c.hx);
+    const qz = THREE.MathUtils.clamp(lz, -c.hz, c.hz);
+    const ddx = lx - qx, ddz = lz - qz;
+    return ddx * ddx + ddz * ddz < r * r;
+  }
+  if (c.t === 5) {
+    if (pointInPoly([x, z], c.poly)) return true;
+    const [qx, qz] = closestOnPoly(c.poly, x, z);
+    return (x - qx) * (x - qx) + (z - qz) * (z - qz) < r * r;
+  }
+  return false;
+}
+
 // Push the player out of anything solid at their feet. Trunks resolve as
 // circles. Boulders (t: 3) and fallen wood (t: 2) resolve against the convex
 // footprint of what is visible at the player's height, so blocking matches the
@@ -1977,9 +1999,14 @@ function resolveCollisions() {
       // Legacy boxes without bounds block always.
       if (c.y0 !== undefined) {
         const yHi = pos.y + PLAYER_HEIGHT;
-        if (yHi < c.y0 || pos.y >= c.y1 - (c.stepAllow || 0)) continue;
+        // Touching the underside counts as clear here: upward head collision
+        // is resolved vertically in updatePlayer, not by shoving sideways.
+        if (yHi <= c.y0 + 1e-6 || pos.y >= c.y1 - (c.stepAllow || 0)) continue;
       }
-      pushOutBox(c, pr, pos, vel);
+      // Stair rungs/landing opt into a slim lateral clearance too (c.hr):
+      // their staircase is exactly one player-width wide, so a full 0.6 m
+      // pushout would let neighbouring rungs shove a climber sideways.
+      pushOutBox(c, c.hr !== undefined ? c.hr : pr, pos, vel);
     } else if (c.t === 5) {
       // Convex-poly collider (triangle foundations, triangle floors) with the
       // same y0/y1 body-band gating as boxes (feet at or above the top clear,
@@ -1987,9 +2014,42 @@ function resolveCollisions() {
       // turning into invisible walls.
       if (c.y0 !== undefined) {
         const yHi = pos.y + PLAYER_HEIGHT;
-        if (yHi < c.y0 || pos.y >= c.y1 - (c.stepAllow || 0)) continue;
+        if (yHi <= c.y0 + 1e-6 || pos.y >= c.y1 - (c.stepAllow || 0)) continue;
       }
       resolvePolygon(c.poly, pr, pos, vel);
+    } else if (c.t === 6) {
+      // Inclined stair stringer (an oriented box, t: 6). The staircase is
+      // exactly one player-width wide, so rails use a slim body clearance:
+      // enough to fence the sides, while the middle of each lane stays fully
+      // walkable. A player's vertical axis is tested against the rail's own
+      // box (expanded by that clearance), and a contact is pushed out along
+      // the rail's horizontal lateral axis.
+      const H = PLAYER_HEIGHT, r = 0.05;
+      const rx = pos.x - c.x, ry = pos.y - c.y, rz = pos.z - c.z;
+      const ox = rx * c.ax.x + ry * c.ax.y + rz * c.ax.z;
+      const oy = rx * c.ay.x + ry * c.ay.y + rz * c.ay.z;
+      const oz = rx * c.az.x + ry * c.az.y + rz * c.az.z;
+      const ex = c.hx + r, ey = c.hy + r, ez = c.hz + r;
+      // Direction of the player's feet->head segment in the rail's local box.
+      const dx = H * c.ax.y, dy = H * c.ay.y, dz = H * c.az.y;
+      let t0 = 0, t1 = 1;
+      let hit = true;
+      for (const [o, d, e] of [[ox, dx, ex], [oy, dy, ey], [oz, dz, ez]]) {
+        if (Math.abs(d) < 1e-9) { if (Math.abs(o) > e) { hit = false; break; } continue; }
+        let a = (-e - o) / d, b = (e - o) / d;
+        if (a > b) { const s = a; a = b; b = s; }
+        if (a > t0) t0 = a;
+        if (b < t1) t1 = b;
+        if (t0 > t1) { hit = false; break; }
+      }
+      if (!hit) continue;
+      const side = ox >= 0 ? 1 : -1;
+      const push = (ex - Math.abs(ox)) * side;
+      const nx = c.ax.x * side, nz = c.ax.z * side;
+      pos.x += c.ax.x * push;
+      pos.z += c.ax.z * push;
+      const vn = vel.x * nx + vel.z * nz;
+      if (vn < 0) { vel.x -= vn * nx; vel.z -= vn * nz; }
     } else {
       // Trunk cylinders (t: 0).
       pushOutCircle(c.x, c.z, c.r, pr, pos, vel);
@@ -2224,7 +2284,28 @@ function updatePlayer(dt) {
   }
 
   if (!onGround) vel.y -= GRAVITY * dt;
+  const oldFeetY = pos.y;
   pos.y += vel.y * dt;
+
+  // Vertical ceiling collision: a rising head stops at the underside of any
+  // floor slab, stair tread or landing overhead instead of passing through it.
+  // (Horizontal overlap is handled separately below; at the clamped height the
+  // head merely touches c.y0, which resolveCollisions treats as clear.)
+  if (vel.y > 0) {
+    let ceilY = Infinity;
+    for (const c of nearbyColliders(pos.x, pos.z)) {
+      if ((c.t !== 4 && c.t !== 5) || c.y0 === undefined) continue;
+      if (oldFeetY + PLAYER_HEIGHT <= c.y0 + 1e-6 &&
+          pos.y + PLAYER_HEIGHT > c.y0 &&
+          footprintOverlap(c, pos.x, pos.z, PLAYER_RADIUS)) {
+        if (c.y0 < ceilY) ceilY = c.y0;
+      }
+    }
+    if (ceilY < Infinity) {
+      pos.y = ceilY - PLAYER_HEIGHT;
+      vel.y = 0;
+    }
+  }
 
   const ground = playerGroundAt(pos.x, pos.z, pos.y);
   if (onGround) {
@@ -3774,6 +3855,16 @@ function buildPieceInto(d, group, colliders, floors, ghost) {
       if (!ghost) {
         const f = { cx: tr.x, cz: tr.z, cs, sn, ox: 0, oz: 0, hx: ST_W / 2, hz: d.tread / 2, top: tr.top, ladder: true };
         addFloor(f); floors.push(f);
+        // The rung is a real slab too: its sides stop anyone walking into the
+        // staircase at this height. stepAllow lets a climber rise onto the
+        // next tread exactly as the walking-surface snap already does.
+        // The walking body is 0.6 m wide, wider than a 0.167 m tread, so while
+        // centred on one rung its footprint also overlaps up to four higher
+        // rungs ahead. Allow those as steps too; the ground snap still only
+        // lifts the feet onto a rung once its top is within STEP_OVER.
+        const c = { t: 4, x: tr.x, z: tr.z, cs, sn, hx: ST_W / 2, hz: d.tread / 2,
+          y0: tr.top - TREAD_T, y1: tr.top, stepAllow: Math.max(STEP_OVER, 4.5 * d.rise), hr: 0.05 };
+        addCollider(c); colliders.push(c);
       }
     }
     if (d.land) {
@@ -3783,6 +3874,9 @@ function buildPieceInto(d, group, colliders, floors, ghost) {
       if (!ghost) {
         const f = { cx: d.land.x, cz: d.land.z, cs, sn, ox: 0, oz: 0, hx: d.land.hx, hz: d.land.hz, top: d.land.top, ladder: true };
         addFloor(f); floors.push(f);
+        const c = { t: 4, x: d.land.x, z: d.land.z, cs, sn, hx: d.land.hx, hz: d.land.hz,
+          y0: d.land.top - 0.08, y1: d.land.top, stepAllow: STEP_OVER, hr: 0.05 };
+        addCollider(c); colliders.push(c);
       }
     }
     // Two stringers per flight, one under each side of the treads, tops a hair
@@ -3792,12 +3886,26 @@ function buildPieceInto(d, group, colliders, floors, ghost) {
       const cs = Math.cos(fl.yaw), sn = Math.sin(fl.yaw);
       const midx = fl.x + sn * fl.len / 2, midz = fl.z + cs * fl.len / 2;
       const midy = (fl.y0 + fl.y1) / 2 + 0.12 - (RAIL_H / 2) * Math.cos(slope);
+      const orient = new THREE.Matrix4().makeRotationFromEuler(
+        new THREE.Euler(-slope, fl.yaw, 0, 'YXZ'));
+      const ax = new THREE.Vector3().setFromMatrixColumn(orient, 0);
+      const ay = new THREE.Vector3().setFromMatrixColumn(orient, 1);
+      const az = new THREE.Vector3().setFromMatrixColumn(orient, 2);
       for (const side of [-1, 1]) {
         const off = side * (ST_W / 2 - RAIL_T / 2);
         const mesh = addMesh(unitBox, buildMatPlankD, RAIL_T, RAIL_H, fl.len,
           midx + cs * off, midy, midz - sn * off, fl.yaw);
         mesh.rotation.order = 'YXZ';
         mesh.rotation.x = -slope;
+        if (!ghost) {
+          // Same oriented box as the visible inclined stringer. t: 6 resolves
+          // against the player's vertical span, so it blocks from every side
+          // at the exact heights the rail occupies.
+          const c = { t: 6, x: mesh.position.x, y: mesh.position.y, z: mesh.position.z,
+            ax: ax.clone(), ay: ay.clone(), az: az.clone(),
+            hx: RAIL_T / 2, hy: RAIL_H / 2, hz: fl.len / 2 };
+          addCollider(c); colliders.push(c);
+        }
       }
     }
     return;
