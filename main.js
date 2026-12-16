@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { createItemModels } from './item-models.js';
 
 // ---------------- Config ----------------
 const WORLD_SIZE = 8400;       // meters, square terrain (10x scale)
@@ -4463,6 +4464,19 @@ function makeLadderIconUrl() {
 }
 ITEMS.ladder.iconUrl = makeLadderIconUrl();
 
+// Builders for the carried/dropped resource chunks, tied log bundle and the
+// rolled blueprint. Shared by the viewmodel and buildItemMesh (world drops).
+const ITEM_MODELS = createItemModels({
+  resourceNodeGeo, resourceMats, renderer, capFog, mulberry32, smoothstep, HIGH_QUALITY_RESOURCE_KIND,
+});
+const {
+  RESOURCE_ITEM_KIND, ITEM_VIEWMODEL_BUILDERS, ITEM_VIEWMODEL_POSES,
+  buildResourceItemMesh, buildWoodBundleMesh, buildBlueprintMesh,
+} = ITEM_MODELS;
+for (const [id, def] of Object.entries(ITEM_VIEWMODEL_BUILDERS)) {
+  ITEMS[id].viewmodel = { kind: def.kind, scale: def.scale };
+}
+
 // ---- Inventory state ----
 const INV_COLS = 6;
 const INV_ROWS = 5;
@@ -4831,8 +4845,12 @@ function prepareViewmodelObj(obj, baseOrder) {
   obj.traverse((o) => {
     if (o.isMesh) {
       o.material = o.material.clone();
-      o.material.depthTest = false;
-      o.material.depthWrite = false;
+      // Solid multi-part models (logs, rolled blueprint, lit ore chunks) keep
+      // their depth buffer so near parts correctly occlude far parts. The old
+      // flat/unlit tool meshes keep the original always-on-top treatment.
+      const keepDepth = o.userData.vmDepthTest === true;
+      o.material.depthTest = keepDepth;
+      o.material.depthWrite = keepDepth;
       o.renderOrder = baseOrder + (o.userData.vmOrder || 0);
     }
   });
@@ -4858,12 +4876,12 @@ function equipViewmodel(id) {
   vmId = id;
   if (vmMesh) { vmGroup.remove(vmMesh); vmMesh = null; }
   if (vmBowArrow) vmBowArrow.visible = false;
-  if (!id || (id !== 'axe' && id !== 'bow' && id !== 'pickaxe')) { vmGroup.visible = false; return; }
+  if (!id || (id !== 'axe' && id !== 'bow' && id !== 'pickaxe' && !ITEM_VIEWMODEL_BUILDERS[id])) { vmGroup.visible = false; return; }
   if (id === 'axe') {
     vmMesh = buildAxeMesh(0.187);
   } else if (id === 'pickaxe') {
     vmMesh = buildPickaxeMesh(0.187);
-  } else {
+  } else if (id === 'bow') {
     vmMesh = buildBowMesh(1);
     if (!vmBowArrow) {
       vmBowArrow = buildArrowMesh(1);
@@ -4874,6 +4892,11 @@ function equipViewmodel(id) {
     const arrowLen = new THREE.Vector3(0, 0, -BOW_AIM_TIP_Z).sub(n1).length();
     vmBowArrow.scale.setScalar(arrowLen / 1.1);
     vmBowArrow.visible = false;
+  } else {
+    const def = ITEM_VIEWMODEL_BUILDERS[id];
+    if (def.kind === 'resource') vmMesh = buildResourceItemMesh(id, def.scale);
+    else if (def.kind === 'wood') vmMesh = buildWoodBundleMesh(def.scale);
+    else if (def.kind === 'blueprint') vmMesh = buildBlueprintMesh(def.scale);
   }
   prepareViewmodelObj(vmMesh, 10);
   vmGroup.add(vmMesh);
@@ -4888,8 +4911,9 @@ function updateViewmodel(dt) {
   updateViewmodelSway(dt);
   if (!vmMesh) return;
   const isBow = vmId === 'bow';
-  const rest = isBow ? VM_BOW_REST : VM_REST;
-  const start = isBow ? VM_BOW_START : VM_START;
+  const customPose = ITEM_VIEWMODEL_POSES[vmId];
+  const rest = isBow ? VM_BOW_REST : customPose ? customPose.rest : VM_REST;
+  const start = isBow ? VM_BOW_START : customPose ? (customPose.start || VM_START) : VM_START;
   if (vmT < 1) {
     vmT = Math.min(1, vmT + dt / 0.22);
     const e = 1 - Math.pow(1 - vmT, 3); // ease-out
@@ -7761,13 +7785,16 @@ const PICKUP_DIST = 2.6;
 let target = null;
 const pickupTmp = new THREE.Vector3();
 
-// World mesh for a dropped item: the axe has its own model, anything else
-// gets a small log-shaped stand-in.
+// World mesh for a dropped item. Tools, every resource chunk, wood and the
+// building plan each have their real model; unknown future items keep the
+// old small wooden stand-in.
 function buildItemMesh(id) {
   if (id === 'axe') return buildAxeMesh(1);
   if (id === 'pickaxe') return buildPickaxeMesh(1);
   if (id === 'bow') return buildBowMesh(1);
   if (id === 'arrow') return buildArrowMesh(1);
+  const modelled = ITEM_MODELS.buildItemMesh(id);
+  if (modelled) return modelled;
   const mat = new THREE.MeshStandardMaterial({ color: 0x8a6240, roughness: 1, metalness: 0 });
   capFog(mat);
   const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.16, 0.16), mat);
@@ -7811,6 +7838,11 @@ function restItem(it) {
   it.mesh.rotation.set(Math.PI / 2, Math.random() * Math.PI * 2, 0); // lie flat
 }
 
+function itemRestLift(mesh) {
+  const lift = mesh && mesh.userData ? mesh.userData.restLift : undefined;
+  return Number.isFinite(lift) ? lift : ITEM_R;
+}
+
 // Resolve a thrown item against solid colliders. Returns true when it came
 // to rest on something other than the ground (a wall top), so the ground
 // landing below is skipped.
@@ -7832,7 +7864,7 @@ function resolveItemColliders(it) {
         const dx = p.x - c.x, dz = p.z - c.z;
         const lx = dx * c.cs - dz * c.sn, lz = dx * c.sn + dz * c.cs;
         if (Math.abs(lx) <= c.hx + ITEM_R && Math.abs(lz) <= c.hz + ITEM_R) {
-          p.y = c.y1 + ITEM_R;
+          p.y = c.y1 + itemRestLift(it.mesh);
           restItem(it);
           return true;
         }
@@ -7856,8 +7888,9 @@ function updateThrown(dt) {
     const p = it.mesh.position;
     if (resolveItemColliders(it)) continue;
     const gy = groundAt(p.x, p.z);
-    if (p.y - ITEM_R <= gy) {
-      p.y = gy + ITEM_R;
+    const lift = itemRestLift(it.mesh);
+    if (p.y - lift <= gy) {
+      p.y = gy + lift;
       restItem(it);
     }
   }
@@ -8711,7 +8744,7 @@ function bowTipNdcNow() {
 }
 
 // Debug hook for browser console inspection.
-window.__island = { scene, camera, renderer, terrain, water, sampleTerrain, groundAt, playerGroundAt, cabin, floorRegions, addItem, items: ITEMS, player: { pos, vel }, keys, get walkSpeed() { return WALK_SPEED; }, get runSpeed() { return RUN_SPEED; }, get airMove() { return AIR_MOVE; }, get airControl() { return AIR_CONTROL; }, get jumpVelocity() { return JUMP_VELOCITY; }, get jumpHeight() { return JUMP_HEIGHT; }, get wallTopMargin() { return WALL_TOP_MARGIN; }, setYaw: (v) => { yaw = v; headYaw = v; }, setPitch: (v) => { pitch = v; }, get yaw() { return yaw; }, get headYaw() { return headYaw; }, get altHeld() { return altHeld; }, get optionsOpen() { return optionsOpen; }, get started() { return started; }, warp: (x, z) => { pos.set(x, groundAt(x, z), z); vel.set(0, 0, 0); onGround = true; }, tick: updatePlayer, get onGround() { return onGround; }, get landPause() { return landPause; }, colliderCount: colliders.length, colliders, treeCount, trees, CHOP_HITS, TREE_WOOD_PER_HIT, RESOURCE_NODE_HITS, resourceNodes, resourceTypes: RESOURCE_TYPES, get sparkStats() { return { ...SPARK_STATS, active: sparks.length }; }, get swingState() { const pose = swingT >= 0 && swingTool && SWING_ANIM[swingTool] ? swingPose(swingTool, THREE.MathUtils.clamp(swingT, 0, 1)) : null; return { t: swingT, tool: swingTool, cooldown: swingCooldown, primaryHeld, pose }; }, swing: startSwing, pickaxeHit, chopHit, get swingCfg() { return { axe: { ...SWING_CFG.axe }, pickaxe: { ...SWING_CFG.pickaxe } }; }, swingPoseAt: (tool, u) => swingPose(tool, u), get swingAnimKeys() { return SWING_ANIM; }, get swinging() { return swingT >= 0; }, get vm() { return vmId; }, get vmGroup() { return vmGroup; }, get vmBowRest() { return { p: VM_BOW_REST.p.slice(), r: VM_BOW_REST.r.slice() }; }, get vmBowAim() { return { p: VM_BOW_AIM.p.slice(), r: VM_BOW_AIM.r.slice() }; }, get vmSway() { return { phase: VM_SWAY.phase, blend: VM_SWAY.blend, sprintMix: VM_SWAY.sprintMix, rate: VM_SWAY.rate, offset: { ...VM_SWAY.offset } }; }, get sprintingNow() { return playerSprinting; }, get bow() { return { drawTime: BOW.drawTime, chambered: BOW.chambered, magazineSize: BOW.magazineSize, drawing: BOW.drawing, drawT: BOW.drawT, drawProgress: BOW.drawing ? BOW.drawT / BOW.drawTime : 0, ready: BOW.ready, rmbHeld: BOW.rmbHeld, shots: BOW.shots, ammo: countArrows(), returnT: BOW.returnT, returnTime: BOW.returnTime }; }, get bowArrowView() { return vmBowArrow; }, get bowTipNdc() { return bowTipNdcNow(); }, get arrowProjectiles() { return flyingArrows; }, get arrowSpeed() { return ARROW_SPEED; }, bowStart: startBowDraw, bowRelease: releaseBowDraw, bowFire: tryFireBow, get vmLookSway() { return { yawVel: VM_LOOK.yawVel, pitchVel: VM_LOOK.pitchVel, rawYawVel: VM_LOOK.rawYawVel, rawPitchVel: VM_LOOK.rawPitchVel, targetX: VM_LOOK.targetX, targetY: VM_LOOK.targetY, x: VM_LOOK.x, y: VM_LOOK.y, maxX: VM_LOOK.maxX, maxY: VM_LOOK.maxY, ref: VM_LOOK.ref, velTau: VM_LOOK.velTau, offsetTau: VM_LOOK.offsetTau }; }, treeDebug, treePositions, treeBillboards, get treeSpCounts() { return SPECIES.map((s) => s.trees.length); }, species: SPECIES.map((s) => ({ id: s.id, trunkColor: s.trunkColor, canopyColor: s.canopyColor })), boulderCount, boulderPositions, logCount, branchCount, logPositions, branchPositions, woodDiag, setDayTime: (t) => { timeOfDay = ((t % 1) + 1) % 1; }, dayLength: DAY_LENGTH, get timeOfDay() { return timeOfDay; }, inventory: { slots: inv, dropped, get open() { return invOpen; }, get selected() { return selected; }, get target() { return target; }, toggle: toggleInventory, selectHotbar, throwItem, tryPickup, setLocked: (v) => { locked = v; syncOverlay(); } }, build: buildAPI, deploy: deployAPI, foliage: foliageAPI, treeModels: treeModelAPI, buildModels: buildModelsAPI, shortGrass: shortGrassAPI, grass: shortGrassAPI, get billboardDist() { return BILLBOARD_DIST; } };
+window.__island = { scene, camera, renderer, terrain, water, sampleTerrain, groundAt, playerGroundAt, cabin, floorRegions, addItem, items: ITEMS, itemModels: ITEM_MODELS, player: { pos, vel }, keys, get walkSpeed() { return WALK_SPEED; }, get runSpeed() { return RUN_SPEED; }, get airMove() { return AIR_MOVE; }, get airControl() { return AIR_CONTROL; }, get jumpVelocity() { return JUMP_VELOCITY; }, get jumpHeight() { return JUMP_HEIGHT; }, get wallTopMargin() { return WALL_TOP_MARGIN; }, setYaw: (v) => { yaw = v; headYaw = v; }, setPitch: (v) => { pitch = v; }, get yaw() { return yaw; }, get headYaw() { return headYaw; }, get altHeld() { return altHeld; }, get optionsOpen() { return optionsOpen; }, get started() { return started; }, warp: (x, z) => { pos.set(x, groundAt(x, z), z); vel.set(0, 0, 0); onGround = true; }, tick: updatePlayer, get onGround() { return onGround; }, get landPause() { return landPause; }, colliderCount: colliders.length, colliders, treeCount, trees, CHOP_HITS, TREE_WOOD_PER_HIT, RESOURCE_NODE_HITS, resourceNodes, resourceTypes: RESOURCE_TYPES, get sparkStats() { return { ...SPARK_STATS, active: sparks.length }; }, get swingState() { const pose = swingT >= 0 && swingTool && SWING_ANIM[swingTool] ? swingPose(swingTool, THREE.MathUtils.clamp(swingT, 0, 1)) : null; return { t: swingT, tool: swingTool, cooldown: swingCooldown, primaryHeld, pose }; }, swing: startSwing, pickaxeHit, chopHit, get swingCfg() { return { axe: { ...SWING_CFG.axe }, pickaxe: { ...SWING_CFG.pickaxe } }; }, swingPoseAt: (tool, u) => swingPose(tool, u), get swingAnimKeys() { return SWING_ANIM; }, get swinging() { return swingT >= 0; }, get vm() { return vmId; }, get vmGroup() { return vmGroup; }, get vmBowRest() { return { p: VM_BOW_REST.p.slice(), r: VM_BOW_REST.r.slice() }; }, get vmBowAim() { return { p: VM_BOW_AIM.p.slice(), r: VM_BOW_AIM.r.slice() }; }, get vmSway() { return { phase: VM_SWAY.phase, blend: VM_SWAY.blend, sprintMix: VM_SWAY.sprintMix, rate: VM_SWAY.rate, offset: { ...VM_SWAY.offset } }; }, get sprintingNow() { return playerSprinting; }, get bow() { return { drawTime: BOW.drawTime, chambered: BOW.chambered, magazineSize: BOW.magazineSize, drawing: BOW.drawing, drawT: BOW.drawT, drawProgress: BOW.drawing ? BOW.drawT / BOW.drawTime : 0, ready: BOW.ready, rmbHeld: BOW.rmbHeld, shots: BOW.shots, ammo: countArrows(), returnT: BOW.returnT, returnTime: BOW.returnTime }; }, get bowArrowView() { return vmBowArrow; }, get bowTipNdc() { return bowTipNdcNow(); }, get arrowProjectiles() { return flyingArrows; }, get arrowSpeed() { return ARROW_SPEED; }, bowStart: startBowDraw, bowRelease: releaseBowDraw, bowFire: tryFireBow, get vmLookSway() { return { yawVel: VM_LOOK.yawVel, pitchVel: VM_LOOK.pitchVel, rawYawVel: VM_LOOK.rawYawVel, rawPitchVel: VM_LOOK.rawPitchVel, targetX: VM_LOOK.targetX, targetY: VM_LOOK.targetY, x: VM_LOOK.x, y: VM_LOOK.y, maxX: VM_LOOK.maxX, maxY: VM_LOOK.maxY, ref: VM_LOOK.ref, velTau: VM_LOOK.velTau, offsetTau: VM_LOOK.offsetTau }; }, treeDebug, treePositions, treeBillboards, get treeSpCounts() { return SPECIES.map((s) => s.trees.length); }, species: SPECIES.map((s) => ({ id: s.id, trunkColor: s.trunkColor, canopyColor: s.canopyColor })), boulderCount, boulderPositions, logCount, branchCount, logPositions, branchPositions, woodDiag, setDayTime: (t) => { timeOfDay = ((t % 1) + 1) % 1; }, dayLength: DAY_LENGTH, get timeOfDay() { return timeOfDay; }, inventory: { slots: inv, dropped, get open() { return invOpen; }, get selected() { return selected; }, get target() { return target; }, toggle: toggleInventory, selectHotbar, throwItem, tryPickup, setLocked: (v) => { locked = v; syncOverlay(); } }, build: buildAPI, deploy: deployAPI, foliage: foliageAPI, treeModels: treeModelAPI, buildModels: buildModelsAPI, shortGrass: shortGrassAPI, grass: shortGrassAPI, get billboardDist() { return BILLBOARD_DIST; } };
 
 function animate() {
   requestAnimationFrame(animate);
