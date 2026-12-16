@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { createItemModels } from './item-models.js';
+import { buildFurnaceModel, updateFurnaceFire } from './furnace-model.js';
 
 // ---------------- Config ----------------
 const WORLD_SIZE = 8400;       // meters, square terrain (10x scale)
@@ -3487,7 +3488,7 @@ const BUILD = {
 
 const isAlt = (code) => code === 'AltLeft' || code === 'AltRight';
 document.addEventListener('keydown', (e) => {
-  if (optionsOpen) return; // options dialog owns the keyboard; Esc is handled below
+  if (optionsOpen || furnaceOpen || furnaceRadialOpen) return; // dialogs own the keyboard
   keys[e.code] = true;
   if (e.code === 'Space') e.preventDefault();
   if (isAlt(e.code)) { e.preventDefault(); if (!altHeld) { altHeld = true; altSnapT = 0; } }
@@ -3599,7 +3600,7 @@ function onLadder() {
 function updatePlayer(dt) {
   if (landPause > 0) landPause = Math.max(0, landPause - dt);
   let fwd = 0, strafe = 0;
-  if (!invOpen) {
+  if (!invOpen && !furnaceOpen && !furnaceRadialOpen) {
     if (keys['KeyW']) fwd += 1;
     if (keys['KeyS']) fwd -= 1;
     if (keys['KeyD']) strafe += 1;
@@ -3851,10 +3852,16 @@ const ITEMS = {
   pickaxe: { name: 'Pickaxe', stack: 1 },
   door: { name: 'Door', stack: MAX_STACK, category: 'deployable' },
   ladder: { name: 'Ladder', stack: MAX_STACK, category: 'deployable' },
+  furnace: { name: 'Furnace', stack: MAX_STACK, category: 'deployable' },
   stone: { name: 'Stone', stack: MAX_STACK },
   metal_ore: { name: 'Metal Ore', stack: MAX_STACK },
   high_quality_metal_ore: { name: 'High Quality Metal Ore', stack: MAX_STACK },
   sulfur_ore: { name: 'Sulfur Ore', stack: MAX_STACK },
+  // Refined outputs produced only by the furnace.
+  metal: { name: 'Metal', stack: MAX_STACK, refined: true },
+  high_quality_metal: { name: 'High Quality Metal', stack: MAX_STACK, refined: true },
+  sulfur: { name: 'Sulfur', stack: MAX_STACK, refined: true },
+  charcoal: { name: 'Charcoal', stack: MAX_STACK, refined: true },
 };
 
 // The held axe, rebuilt from correct-axe.jpeg.  Proportions are in "head
@@ -4464,6 +4471,72 @@ function makeLadderIconUrl() {
 }
 ITEMS.ladder.iconUrl = makeLadderIconUrl();
 
+// Furnace icon: a little terracotta kiln with a glowing arched mouth.
+function makeFurnaceIconUrl() {
+  const cv = document.createElement('canvas'); cv.width = cv.height = 64;
+  const c = cv.getContext('2d');
+  c.lineJoin = 'round'; c.lineCap = 'round';
+  const body = c.createLinearGradient(8, 0, 56, 0);
+  body.addColorStop(0, '#8f4e35'); body.addColorStop(.42, '#d08a5e'); body.addColorStop(1, '#9a5438');
+  c.fillStyle = body;
+  c.beginPath();
+  c.moveTo(12, 58); c.quadraticCurveTo(4, 36, 17, 23); c.quadraticCurveTo(22, 18, 22, 10);
+  c.lineTo(42, 10); c.quadraticCurveTo(42, 18, 47, 23); c.quadraticCurveTo(60, 36, 52, 58);
+  c.closePath(); c.fill();
+  c.strokeStyle = '#5f2c1d'; c.lineWidth = 2; c.stroke();
+  c.fillStyle = '#7d412c'; c.beginPath(); c.roundRect(19, 7, 26, 6, 2); c.fill();
+  c.fillStyle = '#4a2218'; c.beginPath(); c.roundRect(24, 4, 16, 5, 1.5); c.fill();
+  c.fillStyle = '#23100b'; c.beginPath(); c.moveTo(25, 55); c.lineTo(25, 42); c.arc(32, 42, 7, Math.PI, 0); c.lineTo(39, 55); c.closePath(); c.fill();
+  c.fillStyle = '#ff9b32'; c.beginPath(); c.moveTo(32, 55); c.quadraticCurveTo(25, 49, 30, 43); c.quadraticCurveTo(34, 47, 32, 55); c.fill();
+  c.fillStyle = '#ffe59a'; c.beginPath(); c.moveTo(32, 55); c.quadraticCurveTo(29, 51, 32, 47); c.quadraticCurveTo(35, 51, 32, 55); c.fill();
+  c.strokeStyle = 'rgba(255,207,159,.43)'; c.lineWidth = 1.5;
+  c.beginPath(); c.moveTo(20, 27); c.quadraticCurveTo(14, 38, 19, 52); c.stroke();
+  return cv.toDataURL();
+}
+ITEMS.furnace.iconUrl = makeFurnaceIconUrl();
+
+function makeRefinedIconUrl(kind) {
+  const cv = document.createElement('canvas'); cv.width = cv.height = 64;
+  const c = cv.getContext('2d');
+  c.lineJoin = 'round'; c.lineCap = 'round';
+  if (kind === 'metal' || kind === 'high_quality_metal') {
+    const hq = kind === 'high_quality_metal';
+    const g = c.createLinearGradient(6, 18, 56, 50);
+    if (hq) { g.addColorStop(0, '#ffffff'); g.addColorStop(.35, '#c7efff'); g.addColorStop(.66, '#9ec9e6'); g.addColorStop(1, '#e7d9b4'); }
+    else { g.addColorStop(0, '#d6dce1'); g.addColorStop(.42, '#919ba5'); g.addColorStop(1, '#5d6873'); }
+    const ingot = (pts, fill) => { c.beginPath(); pts.forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y)); c.closePath(); c.fillStyle = fill; c.fill(); c.strokeStyle = hq ? '#f8fcff' : '#43505b'; c.lineWidth = 1.8; c.stroke(); };
+    ingot([[17, 20], [41, 20], [49, 30], [25, 30]], hq ? '#eaf9ff' : '#c4ccd3');
+    ingot([[11, 30], [25, 30], [49, 30], [55, 42], [39, 49], [17, 49], [7, 40]], g);
+    ingot([[39, 49], [55, 42], [55, 48], [43, 53]], hq ? '#b1d8ee' : '#687581');
+    ingot([[7, 40], [17, 49], [17, 54], [7, 47]], hq ? '#93c5e1' : '#4e5a65');
+    c.strokeStyle = hq ? '#ffffff' : '#e9eef2'; c.lineWidth = hq ? 2.2 : 1.5;
+    c.beginPath(); c.moveTo(16, 34); c.lineTo(39, 34); c.stroke();
+    if (hq) { c.fillStyle = '#fff8c9'; for (const [x, y] of [[47, 24], [18, 40], [37, 45]]) { c.beginPath(); c.arc(x, y, 1.7, 0, Math.PI * 2); c.fill(); } }
+  } else if (kind === 'sulfur') {
+    const crystal = (pts, fill, stroke) => { c.beginPath(); pts.forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y)); c.closePath(); c.fillStyle = fill; c.fill(); c.strokeStyle = stroke; c.lineWidth = 1.8; c.stroke(); };
+    crystal([[8, 46], [20, 37], [28, 50], [15, 56]], '#d7a618', '#8a6a0c');
+    crystal([[20, 37], [29, 15], [40, 22], [33, 38], [28, 50]], '#ffe146', '#aa820c');
+    crystal([[29, 15], [40, 22], [34, 32], [29, 25]], '#fff68f');
+    crystal([[33, 38], [46, 31], [57, 42], [50, 54], [39, 52]], '#f3c927', '#9a740d');
+    crystal([[46, 31], [54, 35], [57, 42], [49, 38]], '#fff27a');
+    c.fillStyle = '#fffbd0'; c.beginPath(); c.arc(33, 25, 1.6, 0, Math.PI * 2); c.arc(24, 45, 1.4, 0, Math.PI * 2); c.fill();
+  } else if (kind === 'charcoal') {
+    const lump = (pts, fill, edge) => { c.beginPath(); pts.forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y)); c.closePath(); c.fillStyle = fill; c.fill(); c.strokeStyle = edge; c.lineWidth = 1.7; c.stroke(); };
+    lump([[11, 27], [30, 12], [39, 19], [35, 35], [18, 41]], '#2a2a2d', '#606068');
+    lump([[36, 34], [52, 26], [58, 39], [47, 52], [33, 48]], '#222226', '#525259');
+    lump([[13, 40], [34, 35], [42, 46], [37, 56], [18, 56], [8, 48]], '#333338', '#6e6e76');
+    c.strokeStyle = 'rgba(166,166,176,.55)'; c.lineWidth = 1.5;
+    c.beginPath(); c.moveTo(18, 27); c.lineTo(30, 18); c.lineTo(34, 24); c.stroke();
+    c.beginPath(); c.moveTo(40, 41); c.lineTo(52, 32); c.stroke();
+    c.fillStyle = '#ff9b46'; c.beginPath(); c.arc(48, 47, 1.4, 0, Math.PI * 2); c.arc(27, 36, 1.1, 0, Math.PI * 2); c.fill();
+  }
+  return cv.toDataURL();
+}
+ITEMS.metal.iconUrl = makeRefinedIconUrl('metal');
+ITEMS.high_quality_metal.iconUrl = makeRefinedIconUrl('high_quality_metal');
+ITEMS.sulfur.iconUrl = makeRefinedIconUrl('sulfur');
+ITEMS.charcoal.iconUrl = makeRefinedIconUrl('charcoal');
+
 // Builders for the carried/dropped resource chunks, tied log bundle and the
 // rolled blueprint. Shared by the viewmodel and buildItemMesh (world drops).
 const ITEM_MODELS = createItemModels({
@@ -4476,6 +4549,10 @@ const {
 for (const [id, def] of Object.entries(ITEM_VIEWMODEL_BUILDERS)) {
   ITEMS[id].viewmodel = { kind: def.kind, scale: def.scale };
 }
+// The clay furnace viewmodel is literally the placed model at a smaller scale.
+ITEM_VIEWMODEL_BUILDERS.furnace = { kind: 'furnace', scale: 0.20 };
+ITEM_VIEWMODEL_POSES.furnace = { rest: { p: [0.29, -0.255, -0.585], r: [0.075, 0.20, 0.018] } };
+ITEMS.furnace.viewmodel = { kind: 'furnace', scale: 0.20 };
 
 // ---- Inventory state ----
 const INV_COLS = 6;
@@ -4490,8 +4567,15 @@ inv[HOTBAR_START + 3] = { id: 'arrow', count: 40 }; // starting ammunition for t
 inv[HOTBAR_START + 4] = { id: 'pickaxe', count: 1 }; // pickaxe starts in hotbar slot 5
 inv[HOTBAR_START + 5] = { id: 'door', count: 3 }; // deployable door starts in hotbar slot 6
 inv[0] = { id: 'ladder', count: 5 }; // deployable ladders start in the first upper-inventory slot (drag to a hotbar slot to equip)
+inv[1] = { id: 'furnace', count: 6 }; // start with six deployable clay furnaces
 let selected = 0; // selected hotbar index, 0..5
 let invOpen = false;
+let furnaceOpen = false;   // clay furnace workbench dialog is open
+let furnaceOpenRec = null; // the placed furnace record its slots edit
+let furnaceRadialOpen = false; // hold-E two-choice radial on a furnace
+let furnaceRadialHi = -1;
+let furnaceRadialRec = null;
+let furnaceHold = null; // { rec, t, active, down } while E is held on a furnace
 
 const upperEl = document.getElementById('inv-upper');
 const hotbarEl = document.getElementById('hotbar');
@@ -4520,7 +4604,7 @@ function buildSlots() {
       if (e.button !== 0) return;
       e.preventDefault();
       if (i >= HOTBAR_START) selectHotbar(i - HOTBAR_START);
-      if (invOpen && inv[i]) startDrag(i);
+      if ((invOpen || furnaceOpen) && inv[i]) startDrag(i);
     });
     (i < HOTBAR_START ? upperEl : hotbarEl).appendChild(el);
     slotEls.push(el);
@@ -4572,8 +4656,8 @@ function syncOverlay() {
   // The start title/prompt exists only until the first successful lock. After
   // that Escape/options (or any other pointer-lock release) only ever shows the
   // relevant game UI: there is no controls/pause screen to pop back up.
-  overlay.style.display = (!started && !invOpen && !BUILD.radialOpen && !optionsOpen) ? 'flex' : 'none';
-  crosshair.style.display = (locked && !optionsOpen) ? 'block' : 'none';
+  overlay.style.display = (!started && !invOpen && !BUILD.radialOpen && !optionsOpen && !furnaceOpen && !furnaceRadialOpen) ? 'flex' : 'none';
+  crosshair.style.display = (locked && !optionsOpen && !furnaceOpen && !furnaceRadialOpen) ? 'block' : 'none';
 }
 
 function requestLock() {
@@ -4644,6 +4728,15 @@ document.addEventListener('keydown', (e) => {
     else if (e.code === 'Tab' || e.code === 'Space') e.preventDefault();
     return; // dialog owns keyboard input; gameplay hotkeys are inactive
   }
+  if (furnaceOpen) {
+    if ((e.code === 'Escape' || e.code === 'KeyE') && !e.repeat) closeFurnace();
+    e.preventDefault();
+    return;
+  }
+  if (furnaceRadialOpen) {
+    if (e.code === 'Escape') { closeFurnaceRadial(); furnaceHold = null; }
+    e.preventDefault(); return;
+  }
   if (e.code === 'Tab') {
     e.preventDefault();
     if (locked || invOpen) toggleInventory();
@@ -4658,9 +4751,13 @@ document.addEventListener('keydown', (e) => {
   }
   if (e.code === 'KeyE') {
     // Existing dropped-item pickup keeps priority; otherwise E operates a
-    // door the player is looking at. (inventory/options return earlier.)
+    // door the player is looking at, or begins the tap/hold gesture on a
+    // clay furnace (tap = GUI, hold = two-option radial).
     if (!invOpen && locked) {
-      if (!tryPickup()) tryToggleDoor();
+      if (!tryPickup() && !tryToggleDoor()) {
+        const furn = !e.repeat ? furnaceUnderCrosshair() : null;
+        if (furn && !furnaceHold) furnaceHold = { rec: furn, t: 0, active: false, down: true };
+      }
     }
     return;
   }
@@ -4669,6 +4766,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 renderer.domElement.addEventListener('mousedown', (e) => {
+  if (furnaceOpen || furnaceRadialOpen) return; // dialogs own the pointer
   // Clicking the world with the inventory open closes it.
   if (invOpen && e.button === 0) { toggleInventory(false); return; }
   // After the one-time start title is gone, losing the pointer lock (for
@@ -4897,6 +4995,7 @@ function equipViewmodel(id) {
     if (def.kind === 'resource') vmMesh = buildResourceItemMesh(id, def.scale);
     else if (def.kind === 'wood') vmMesh = buildWoodBundleMesh(def.scale);
     else if (def.kind === 'blueprint') vmMesh = buildBlueprintMesh(def.scale);
+    else if (def.kind === 'furnace') vmMesh = buildFurnaceModel({ scale: def.scale }).root;
   }
   prepareViewmodelObj(vmMesh, 10);
   vmGroup.add(vmMesh);
@@ -5042,6 +5141,7 @@ function startDrag(slot) {
 
 function endDragVisuals() {
   for (const el of slotEls) el.classList.remove('drag-src', 'drag-over');
+  for (const el of document.querySelectorAll('.furnace-slot')) el.classList.remove('drag-src', 'drag-over', 'accepts', 'reject');
   ghostEl.style.display = 'none';
   dragOverEl = null;
 }
@@ -5051,21 +5151,46 @@ document.addEventListener('mousemove', (e) => {
   ghostEl.style.left = e.clientX + 'px';
   ghostEl.style.top = e.clientY + 'px';
   const under = document.elementFromPoint(e.clientX, e.clientY);
-  const el = under && under.closest ? under.closest('[data-slot]') : null;
+  const fEl = under && under.closest ? under.closest('[data-furnace-slot]') : null;
+  const el = fEl || (under && under.closest ? under.closest('[data-slot]') : null);
   if (el !== dragOverEl) {
     if (dragOverEl) dragOverEl.classList.remove('drag-over');
     dragOverEl = el;
-    if (el) el.classList.add('drag-over');
+    if (el) {
+      el.classList.add('drag-over');
+      // While carrying an inventory item over the furnace, hint which slots
+      // accept it. Output slots are take-only and always reject deposits.
+      if (fEl && !drag.furnace) {
+        const src = inv[drag.slot];
+        for (const fs of document.querySelectorAll('.furnace-slot')) {
+          const ok = src && furnaceSlotAccepts(fs.dataset.furnaceSlot, src.id);
+          fs.classList.toggle('accepts', !!ok); fs.classList.toggle('reject', !ok);
+        }
+      }
+    }
   }
 });
 
 document.addEventListener('mouseup', (e) => {
   if (!drag) return;
-  const srcSlot = drag.slot;
+  const src = drag;
   const under = document.elementFromPoint(e.clientX, e.clientY);
+  const fEl = under && under.closest ? under.closest('[data-furnace-slot]') : null;
   const el = under && under.closest ? under.closest('[data-slot]') : null;
   endDragVisuals();
   drag = null;
+  if (src.furnace) {
+    // Dragging out of a furnace: fuel/ore stacks return to inventory, and
+    // finished output stacks are collected the same way. A furnace slot can
+    // never be dropped into another furnace slot (no input shuffling).
+    if (el) withdrawFurnaceStack(src, Number(el.dataset.slot));
+    return;
+  }
+  const srcSlot = src.slot;
+  if (fEl) {
+    depositInventorySlotToFurnace(srcSlot, fEl);
+    return;
+  }
   if (el) {
     const j = Number(el.dataset.slot);
     if (j !== srcSlot && inv[j] !== undefined) {
@@ -7268,6 +7393,161 @@ const DEPLOY = {
   ghostKind: '',
 };
 
+// ---- Clay furnace: dimensions, fuel/smelt chemistry and deterministic tick --
+// A furnace is 1/3 of the 3 m wall module wide (1.00 m), so three fit across a
+// foundation/floor and nine fit in the 3x3 m square cell (a 1x1 build room).
+const FURNACE_WIDTH = BUILD_CELL / 3;              // 1.00 m
+const FURNACE_GRID = FURNACE_WIDTH;                // lattice pitch for 3 x 3 placements
+const FURNACE_HEIGHT = 1.405;
+const FURNACE_COLLIDER_RADIUS = 0.46;
+const FURNACE_REACH = 8.0;
+const FURNACE_WOOD_CAPACITY = MAX_STACK;            // one stack = 1000 wood
+const FURNACE_BURN_SECONDS = 30 * 60;              // 1000 wood lasts exactly 30 minutes
+const FURNACE_WOOD_PER_SECOND = FURNACE_WOOD_CAPACITY / FURNACE_BURN_SECONDS; // 5/9 wood/s
+const FURNACE_CHARCOAL_FROM_FULL = 800;            // always produced while wood burns
+const FURNACE_CHARCOAL_PER_WOOD = FURNACE_CHARCOAL_FROM_FULL / FURNACE_WOOD_CAPACITY; // 0.8
+const FURNACE_ORE_KINDS = ['metal_ore', 'sulfur_ore', 'high_quality_metal_ore'];
+const FURNACE_OUTPUT_KINDS = ['metal', 'high_quality_metal', 'sulfur', 'charcoal'];
+// 1000 wood (= 1800 furnace-seconds) makes exactly the listed amount of each
+// refined product when smelted alone. The per-item time follows directly:
+//   sulfur 1800/1200 = 1.5 s, metal 1800/600 = 3 s, high-quality 1800/200 = 9 s.
+const FURNACE_RECIPES = {
+  metal_ore: { input: 'metal_ore', output: 'metal', perFullFuel: 600, burnSecondsPerItem: FURNACE_BURN_SECONDS / 600 },
+  sulfur_ore: { input: 'sulfur_ore', output: 'sulfur', perFullFuel: 1200, burnSecondsPerItem: FURNACE_BURN_SECONDS / 1200 },
+  high_quality_metal_ore: { input: 'high_quality_metal_ore', output: 'high_quality_metal', perFullFuel: 200, burnSecondsPerItem: FURNACE_BURN_SECONDS / 200 },
+};
+const FURNACE_SMELT_TIME = Object.fromEntries(Object.entries(FURNACE_RECIPES).map(([k, r]) => [k, r.burnSecondsPerItem]));
+const FURNACE_SIM_STEP = 0.25; // seconds; deterministic small integration slices
+const FURNACES = []; // convenient direct references to every placed furnace record
+
+function isFurnaceOre(id) { return FURNACE_ORE_KINDS.includes(id); }
+function furnaceSlotAccepts(kind, id) {
+  if (kind === 'fuel') return id === 'wood';
+  if (kind === 'ore') return isFurnaceOre(id);
+  return false; // output slots are take-only
+}
+function furnaceOreCount(f, id) {
+  let n = 0;
+  for (const s of f.ore) if (s && s.id === id) n += s.count;
+  return n;
+}
+function furnaceOutputFree(f, id) {
+  let n = 0;
+  for (const s of f.output) {
+    if (!s) n += MAX_STACK;
+    else if (s.id === id) n += Math.max(0, MAX_STACK - s.count);
+  }
+  return n;
+}
+function furnaceOutputCanAccept(f, id, amount = 1) { return furnaceOutputFree(f, id) >= amount; }
+function addFurnaceOutput(f, id, amount) {
+  let left = amount;
+  for (const s of f.output) {
+    if (left <= 0) break;
+    if (s && s.id === id && s.count < MAX_STACK) { const a = Math.min(left, MAX_STACK - s.count); s.count += a; left -= a; }
+  }
+  for (let i = 0; i < f.output.length && left > 0; i++) {
+    if (f.output[i]) continue;
+    const a = Math.min(left, MAX_STACK); f.output[i] = { id, count: a }; left -= a;
+  }
+  return left;
+}
+function takeFurnaceOre(f, id) {
+  for (let i = 0; i < f.ore.length; i++) {
+    const s = f.ore[i];
+    if (s && s.id === id && s.count > 0) { s.count--; if (s.count <= 0) f.ore[i] = null; return true; }
+  }
+  return false;
+}
+function furnaceSecondsOfFuel(f) { return Math.max(0, f.fuel.count) / FURNACE_WOOD_PER_SECOND; }
+
+// Continuous fuel burn with exact single-ore yields:
+//   wood burns at 5/9 per second (1000 in 1800 s) and creates 0.8 charcoal per
+//   wood burned, independently of ore smelting.
+// One furnace has one smelt-time budget per second. Each active ore kind gets
+// an equal slice of that budget; its slice fills its own smelt clock at that
+// kind's time-per-item (sulfur 1.5 s, metal 3 s, HQ metal 9 s). Thus every
+// type keeps its own output-per-wood ratio when mixed, the burn rate (and
+// charcoal rate) never changes with the recipe, and two slots holding the same
+// ore simply act as one larger stock of that type. Fractional clocks carry
+// across ticks and across off/on toggles, so no fuel or partial progress is
+// lost and outputs remain integers.
+function simulateFurnace(f, seconds) {
+  if (!(seconds > 0) || !f.on || f.fuel.count <= 0) return f;
+  let remaining = Math.min(seconds, furnaceSecondsOfFuel(f));
+  f.blocked = false;
+  while (remaining > 1e-10 && f.on && f.fuel.count > 1e-9) {
+    const h = Math.min(remaining, FURNACE_SIM_STEP);
+    // If charcoal cannot be stored there is nowhere for the by-product to go;
+    // pause at this boundary instead of voiding material.
+    if (!furnaceOutputCanAccept(f, 'charcoal', 1)) { f.blocked = true; f.stopReason = 'output full'; break; }
+    const active = FURNACE_ORE_KINDS.filter((id) =>
+      furnaceOreCount(f, id) > 0 && furnaceOutputCanAccept(f, FURNACE_RECIPES[id].output, 1));
+    const burn = Math.min(f.fuel.count, FURNACE_WOOD_PER_SECOND * h);
+    const t = burn / FURNACE_WOOD_PER_SECOND;
+    f.fuel.count -= burn;
+    if (f.fuel.count < 1e-8) f.fuel.count = 0;
+    f.burnedWood += burn;
+    f.burnTime += t;
+    // Charcoal by-product — always, whether or not ore is present.
+    f.charcoalProgress += burn * FURNACE_CHARCOAL_PER_WOOD;
+    const wholeChar = Math.floor(f.charcoalProgress + 1e-7);
+    if (wholeChar > 0) {
+      if (!furnaceOutputCanAccept(f, 'charcoal', wholeChar)) {
+        // Roll this tiny slice back; the furnace will pause next iteration.
+        f.fuel.count += burn; f.burnedWood -= burn; f.burnTime -= t; f.charcoalProgress -= burn * FURNACE_CHARCOAL_PER_WOOD;
+        f.blocked = true; f.stopReason = 'output full'; break;
+      }
+      f.charcoalProgress -= wholeChar;
+      addFurnaceOutput(f, 'charcoal', wholeChar);
+      f.produced.charcoal += wholeChar;
+    }
+    if (active.length) {
+      const share = t / active.length;
+      for (const id of active) {
+        const recipe = FURNACE_RECIPES[id];
+        f.smeltProgress[id] += share;
+        while (f.smeltProgress[id] >= recipe.burnSecondsPerItem - 1e-7 && furnaceOreCount(f, id) > 0) {
+          if (!furnaceOutputCanAccept(f, recipe.output, 1)) break;
+          f.smeltProgress[id] -= recipe.burnSecondsPerItem;
+          takeFurnaceOre(f, id);
+          addFurnaceOutput(f, recipe.output, 1);
+          f.produced[recipe.output]++;
+        }
+      }
+    }
+    remaining -= t;
+    if (f.fuel.count <= 0) { f.fuel.count = 0; f.on = false; f.stopReason = 'out of wood'; break; }
+  }
+  // Normalise tiny floating-point crumbs at exact event boundaries.
+  if (Math.abs(f.fuel.count) < 1e-7) f.fuel.count = 0;
+  if (Math.abs(f.charcoalProgress) < 1e-7) f.charcoalProgress = 0;
+  for (const id of FURNACE_ORE_KINDS) if (Math.abs(f.smeltProgress[id]) < 1e-9) f.smeltProgress[id] = 0;
+  return f;
+}
+
+function tickFurnaces(dt) {
+  for (const f of FURNACES) {
+    if (f.on && f.fuel.count <= 0) f.on = false;
+    if (dt > 0 && f.on) simulateFurnace(f, dt);
+    const burning = f.on && f.fuel.count > 0;
+    updateFurnaceFire(f.model.parts, burning, dt);
+  }
+  if (furnaceOpen) renderFurnaceUI();
+}
+
+function furnaceToggle(rec, force) {
+  if (!rec || rec.type !== 'furnace') return false;
+  const want = force === undefined ? !rec.on : !!force;
+  if (want) {
+    if (rec.fuel.id !== 'wood' || rec.fuel.count <= 0) return false;
+    rec.on = true; rec.stopReason = null; rec.blocked = false;
+  } else rec.on = false;
+  updateFurnaceFire(rec.model.parts, rec.on && rec.fuel.count > 0, 0);
+  if (furnaceOpenRec === rec) renderFurnaceUI();
+  return rec.on;
+}
+
 function buildDoorModel(ghost) {
   const root = new THREE.Group();
   root.name = ghost ? 'door-ghost' : 'door';
@@ -7371,6 +7651,8 @@ function ensureDeployGhost(kind) {
       DEPLOY.ghost = buildDoorModel(true).root;
     } else if (kind === 'ladder') {
       DEPLOY.ghost = buildLadderModel(true).root;
+    } else if (kind === 'furnace') {
+      DEPLOY.ghost = buildFurnaceModel({ ghost: true, ghostMat: buildGhostMat }).root;
     } else {
       DEPLOY.ghost = new THREE.Group();
       DEPLOY.ghostKind = '';
@@ -7565,9 +7847,62 @@ function ladderCandidateForRay(ray) {
   };
 }
 
+// ---- Furnace placement: third-of-a-tile lattice on foundations/floors -----
+// Only horizontal top surfaces of a foundation_* or floor_* piece are valid.
+// Square tiles expose a 3 x 3 lattice (local offsets -1, 0, +1 m, pitch 1 m):
+// nine furnaces fit in one 1x1 room cell. A triangular tile accepts the one
+// position where the 1 m kiln fits: its centroid.
+function furnaceCandidateForRay(ray) {
+  camera.updateMatrixWorld(true);
+  const supports = BUILD.pieces.filter((p) => p.d && p.d.poly && (IS_FOUND(p.type) || IS_FLOOR(p.type)));
+  if (!supports.length) return null;
+  _deployRay.set(ray.origin, ray.direction);
+  // Cast against every building piece so aiming at a wall/stair cannot place
+  // "through" it onto a slab hidden behind. Existing furnaces are deliberately
+  // not blockers: the 3x3 lattice must stay placeable from one viewpoint even
+  // when nearer kilns stand between the player and the back row.
+  const hits = _deployRay.intersectObjects(BUILD.pieces.map((p) => p.group), true);
+  for (const hit of hits) {
+    if (hit.distance > FURNACE_REACH) break;
+    if (!hit.object || !hit.object.isMesh) continue;
+    let owner = hit.object, piece = null;
+    while (owner) { piece = BUILD.pieces.find((p) => p.group === owner) || null; if (piece) break; owner = owner.parent; }
+    if (!piece) continue;
+    if (!supports.includes(piece)) return null; // first visible build surface is not a foundation/floor
+    // Must be hit on the walkable top (small grout/trim relief is accepted),
+    // never the side or underside of the slab.
+    if (hit.point.y < piece.maxY - 0.035 || hit.point.y > piece.maxY + 0.16) continue;
+    const d = piece.d;
+    let x, z;
+    if (piece.type === 'foundation_sq' || piece.type === 'floor_sq') {
+      const cs = Math.cos(d.yaw), sn = Math.sin(d.yaw);
+      const dx = hit.point.x - d.cx, dz = hit.point.z - d.cz;
+      const lx = dx * cs - dz * sn, lz = dx * sn + dz * cs;
+      const u = THREE.MathUtils.clamp(Math.round(lx / FURNACE_GRID), -1, 1) * FURNACE_GRID;
+      const v = THREE.MathUtils.clamp(Math.round(lz / FURNACE_GRID), -1, 1) * FURNACE_GRID;
+      x = d.cx + u * cs + v * sn;
+      z = d.cz - u * sn + v * cs;
+    } else {
+      [x, z] = polyCentroid(d.poly);
+    }
+    if (!pointInPoly([x, z], d.poly)) continue;
+    const occupied = DEPLOY.placed.some((q) => q.type === 'furnace' &&
+      (q.x - x) * (q.x - x) + (q.z - z) * (q.z - z) < FURNACE_GRID * FURNACE_GRID - 1e-5);
+    // Turn the firebox toward the player so the flames are visible on placing.
+    const yaw = Math.atan2(pos.x - x, pos.z - z);
+    return {
+      type: 'furnace', valid: !occupied, reason: occupied ? 'occupied' : null,
+      x, z, base: piece.maxY, top: piece.maxY, yaw, width: FURNACE_WIDTH, height: FURNACE_HEIGHT,
+      hostId: piece.id, supportId: piece.id, supportType: piece.type, snappedLocal: piece.type === 'foundation_sq' || piece.type === 'floor_sq',
+    };
+  }
+  return null;
+}
+
 function deployCandidateFor(kind, ray) {
   if (kind === 'door') return doorCandidateForRay(ray);
   if (kind === 'ladder') return ladderCandidateForRay(ray);
+  if (kind === 'furnace') return furnaceCandidateForRay(ray);
   return null;
 }
 
@@ -7651,8 +7986,52 @@ function placeLadder(cand) {
   return ladder;
 }
 
+function placeFurnace(cand) {
+  const host = BUILD.pieces.find((p) => p.id === cand.supportId && p.d && (IS_FOUND(p.type) || IS_FLOOR(p.type)));
+  if (!host) return null;
+  if (DEPLOY.placed.some((q) => q.type === 'furnace' &&
+      (q.x - cand.x) ** 2 + (q.z - cand.z) ** 2 < FURNACE_GRID * FURNACE_GRID - 1e-5)) return null;
+  const model = buildFurnaceModel({ scale: 1 });
+  const root = model.root;
+  root.position.set(cand.x, cand.base, cand.z);
+  root.rotation.set(0, cand.yaw, 0);
+  deployGroup.add(root);
+  const rec = {
+    id: DEPLOY.nextId++, type: 'furnace', hostId: host.id, supportId: host.id,
+    group: root, model, meshes: model.meshes,
+    x: cand.x, z: cand.z, base: cand.base, top: cand.base, yaw: cand.yaw,
+    width: FURNACE_WIDTH, height: FURNACE_HEIGHT, supportType: host.type,
+    on: false, // user power state; needs wood and turns itself off when empty
+    fuel: { id: 'wood', count: 0 }, // one stack, 1000 max
+    ore: [null, null],              // two independent stacks of any smeltable ore
+    output: [null, null, null],     // three take-only stacks (products + charcoal)
+    burnedWood: 0, burnTime: 0,
+    charcoalProgress: 0,
+    smeltProgress: { metal_ore: 0, sulfur_ore: 0, high_quality_metal_ore: 0 },
+    produced: { metal: 0, high_quality_metal: 0, sulfur: 0, charcoal: 0 },
+    blocked: false, stopReason: null, colliderActive: true,
+    collider: { t: 0, x: cand.x, z: cand.z, r: FURNACE_COLLIDER_RADIUS, topY: cand.base + FURNACE_HEIGHT, furnace: true },
+  };
+  Object.defineProperties(rec, {
+    wood: { enumerable: true, get() { return this.fuel.count; }, set(v) { this.fuel.count = Math.max(0, Math.min(FURNACE_WOOD_CAPACITY, Number(v) || 0)); } },
+    burning: { enumerable: true, get() { return this.on && this.fuel.count > 0; } },
+  });
+  root.userData.deploy = rec; root.userData.furnace = rec;
+  addCollider(rec.collider);
+  DEPLOY.placed.push(rec);
+  FURNACES.push(rec);
+  updateFurnaceFire(model.parts, false, 0);
+  return rec;
+}
+
 function removeDeployable(rec) {
   if (rec.type === 'door') removeDoorCollider(rec);
+  if (rec.type === 'furnace') {
+    if (rec.colliderActive) { removeCollider(rec.collider); rec.colliderActive = false; }
+    const fi = FURNACES.indexOf(rec); if (fi >= 0) FURNACES.splice(fi, 1);
+    updateFurnaceFire(rec.model.parts, false, 0);
+    if (furnaceOpenRec === rec) closeFurnace();
+  }
   deployGroup.remove(rec.group);
   const i = DEPLOY.placed.indexOf(rec);
   if (i >= 0) DEPLOY.placed.splice(i, 1);
@@ -7697,6 +8076,367 @@ function tryToggleDoor() {
   return true;
 }
 
+// ---- Furnace GUI, inventory transfers, and hold-E radial ------------------
+const furnaceEl = document.getElementById('furnace-ui');
+const furnaceStateEl = document.getElementById('furnace-state');
+const furnaceWoodReadout = document.getElementById('furnace-wood-readout');
+const furnaceBurnReadout = document.getElementById('furnace-burn-readout');
+const furnaceToggleBtn = document.getElementById('furnace-toggle');
+const furnaceTakeBtn = document.getElementById('furnace-take');
+const furnaceSlotEls = Array.from(document.querySelectorAll('.furnace-slot'));
+const furnaceRadialEl = document.getElementById('furnace-radial');
+const furnaceRadialSub = document.getElementById('furnace-radial-sub');
+const furnaceRadialAction = document.getElementById('furnace-radial-fr-action');
+const furnaceRadialPickup = document.getElementById('furnace-radial-fr-pickup');
+const furnaceRadialActionLabel = document.getElementById('furnace-radial-action-label');
+
+function inventoryFreeFor(id) {
+  const max = ITEMS[id].stack || 1;
+  let free = 0;
+  for (const s of inv) { if (!s) free += max; else if (s.id === id) free += Math.max(0, max - s.count); }
+  return free;
+}
+
+function paintFurnaceSlot(el, stack) {
+  const icon = el.querySelector('.f-icon'), count = el.querySelector('.f-count');
+  if (stack && stack.count > 0) {
+    const def = ITEMS[stack.id];
+    icon.style.backgroundImage = 'url("' + def.iconUrl + '")';
+    count.textContent = 'x' + Math.floor(stack.count + 1e-9);
+    el.dataset.item = stack.id;
+    el.title = def.name + ' ×' + Math.floor(stack.count + 1e-9);
+  } else {
+    icon.style.backgroundImage = ''; count.textContent = ''; el.dataset.item = ''; el.title = '';
+  }
+}
+
+function renderFurnaceUI() {
+  const f = furnaceOpenRec;
+  if (!furnaceOpen) return;
+  if (!f) { closeFurnace(); return; }
+  const burning = f.on && f.fuel.count > 0;
+  furnaceStateEl.textContent = f.on ? (f.blocked ? 'STOKED' : 'ON') : 'OFF';
+  furnaceStateEl.classList.toggle('on', !!f.on);
+  const woodShown = Math.floor(f.fuel.count + 1e-9);
+  furnaceWoodReadout.innerHTML = 'Wood <b>' + woodShown + '</b> / ' + FURNACE_WOOD_CAPACITY;
+  const secs = furnaceSecondsOfFuel(f);
+  const whole = Math.max(0, Math.floor(secs + 1e-6));
+  const mm = Math.floor(whole / 60), ss = whole % 60;
+  furnaceBurnReadout.textContent = f.blocked && f.on ? 'Output full — clear a stack'
+    : (burning ? 'Burning · ' : '') + mm + 'm ' + String(ss).padStart(2, '0') + 's of fuel remaining';
+  furnaceToggleBtn.textContent = f.on ? 'Turn Off' : 'Turn On';
+  furnaceToggleBtn.disabled = !f.on && !(f.fuel.id === 'wood' && f.fuel.count > 0);
+  furnaceToggleBtn.title = furnaceToggleBtn.disabled ? 'Add wood first' : '';
+  furnaceTakeBtn.disabled = !f.output.some((s) => s && s.count > 0);
+  for (const el of furnaceSlotEls) {
+    const kind = el.dataset.furnaceSlot, i = Number(el.dataset.index);
+    const stack = kind === 'fuel' ? f.fuel : kind === 'ore' ? f.ore[i] : f.output[i];
+    paintFurnaceSlot(el, stack);
+  }
+}
+
+function startFurnaceDrag(rec, kind, index, el) {
+  const stack = kind === 'fuel' ? rec.fuel : kind === 'ore' ? rec.ore[index] : rec.output[index];
+  if (!stack || stack.count <= 0) return;
+  drag = { furnace: rec, kind, index };
+  el.classList.add('drag-src');
+  ghostEl.style.backgroundImage = 'url("' + ITEMS[stack.id].iconUrl + '")';
+  ghostEl.style.display = 'block';
+}
+
+function withdrawFurnaceStack(src, invIndex) {
+  const rec = src.furnace, kind = src.kind, index = src.index;
+  if (!rec || rec.type !== 'furnace' || !Number.isInteger(invIndex) || invIndex < 0 || invIndex >= inv.length) return false;
+  let stack;
+  if (kind === 'fuel') stack = rec.fuel;
+  else if (kind === 'ore') stack = rec.ore[index];
+  else if (kind === 'output') stack = rec.output[index];
+  if (!stack || stack.count <= 0) return false;
+  const dst = inv[invIndex], max = ITEMS[stack.id].stack || 1;
+  if (dst && dst.id !== stack.id) return false;
+  const room = dst ? Math.max(0, max - dst.count) : max;
+  // Fuel burns continuously, so its stack may have a partial unit left from
+  // the fuel currently being consumed. Only whole wood units can move into
+  // the player's normal (integer-count) inventory stacks; the partial burning
+  // unit stays in the firebox until burnt or the player leaves it behind.
+  const take = kind === 'fuel' ? Math.min(Math.floor(stack.count + 1e-9), room) : Math.min(stack.count, room);
+  if (take <= 0) return false;
+  if (dst) dst.count += take; else inv[invIndex] = { id: stack.id, count: take };
+  stack.count -= take;
+  if (kind === 'fuel') {
+    // Taking the stack takes every whole unit; a leftover sub-unit of the
+    // currently burning log cannot be placed in inventory, so finish that
+    // partial unit instead of leaving an invisible fraction in the firebox.
+    if (stack.count < 1 - 1e-9) stack.count = 0;
+  }
+  else if (stack.count <= 0) { if (kind === 'ore') rec.ore[index] = null; else rec.output[index] = null; }
+  if (rec.fuel.count <= 0 && rec.on) { rec.fuel.count = 0; rec.on = false; }
+  renderSlots(); renderFurnaceUI();
+  return true;
+}
+
+function depositInventorySlotToFurnace(srcSlot, fEl) {
+  const rec = furnaceOpenRec;
+  const item = inv[srcSlot];
+  if (!rec || !item || !furnaceOpen) return false;
+  const kind = fEl.dataset.furnaceSlot, index = Number(fEl.dataset.index);
+  if (!furnaceSlotAccepts(kind, item.id)) return false; // wrong fuel/ore or any deposit to output
+  let dst, take;
+  if (kind === 'fuel') {
+    if (item.id !== 'wood') return false;
+    take = Math.min(item.count, Math.floor(MAX_STACK - rec.fuel.count + 1e-9));
+    if (take <= 0) return false;
+    rec.fuel.count += take; rec.fuel.id = 'wood';
+  } else if (kind === 'ore' && index >= 0 && index < rec.ore.length) {
+    if (!isFurnaceOre(item.id)) return false;
+    dst = rec.ore[index];
+    if (dst && dst.id !== item.id) return false; // deposit into the other ore slot instead
+    take = Math.min(item.count, dst ? MAX_STACK - dst.count : MAX_STACK);
+    if (take <= 0) return false;
+    if (!dst) { dst = rec.ore[index] = { id: item.id, count: 0 }; }
+    dst.count += take;
+  } else return false;
+  item.count -= take; if (item.count <= 0) inv[srcSlot] = null;
+  renderSlots(); renderFurnaceUI();
+  return true;
+}
+
+function collectFurnaceOutputs(rec) {
+  if (!rec || rec.type !== 'furnace') return 0;
+  let total = 0;
+  for (let i = 0; i < rec.output.length; i++) {
+    const stack = rec.output[i];
+    if (!stack || stack.count <= 0) continue;
+    const take = Math.min(stack.count, inventoryFreeFor(stack.id));
+    if (take <= 0) continue;
+    const before = stack.count;
+    addItem(stack.id, take); // count is guaranteed to fit, so only a whole stack move happens
+    const moved = before - (stack.count - take);
+    stack.count -= take; total += take;
+    if (stack.count <= 0) rec.output[i] = null;
+  }
+  renderSlots(); if (furnaceOpen) renderFurnaceUI();
+  return total;
+}
+
+for (const el of furnaceSlotEls) {
+  el.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const f = furnaceOpenRec; if (!f || !furnaceOpen) return;
+    const kind = el.dataset.furnaceSlot, index = Number(el.dataset.index);
+    const stack = kind === 'fuel' ? f.fuel : kind === 'ore' ? f.ore[index] : f.output[index];
+    if (stack && stack.count > 0) startFurnaceDrag(f, kind, index, el);
+  });
+}
+furnaceToggleBtn.addEventListener('click', () => {
+  const f = furnaceOpenRec; if (!f) return;
+  furnaceToggle(f);
+  renderFurnaceUI();
+});
+furnaceTakeBtn.addEventListener('click', () => { collectFurnaceOutputs(furnaceOpenRec); });
+
+function furnaceUnderCrosshair(maxDist = 5.5) {
+  camera.updateMatrixWorld(true);
+  _deployRay.setFromCamera(_deployCenter, camera);
+  let best = null, bestDist = maxDist;
+  for (const rec of FURNACES) {
+    rec.group.updateMatrixWorld(true);
+    const hits = _deployRay.intersectObject(rec.group, true);
+    for (const h of hits) if (h.distance < bestDist && h.object && h.object.isMesh) { bestDist = h.distance; best = rec; }
+  }
+  return best;
+}
+
+function openFurnace(rec) {
+  if (!rec || rec.type !== 'furnace') return false;
+  if (furnaceOpen || optionsOpen || invOpen || BUILD.mode === 'build' || BUILD.radialOpen) return false;
+  furnaceOpen = true; furnaceOpenRec = rec;
+  document.body.classList.add('furnace-open');
+  furnaceEl.classList.add('open'); furnaceEl.setAttribute('aria-hidden', 'false');
+  // Show the normal inventory grid next to the workbench for drag-and-drop.
+  upperEl.classList.add('open'); titleEl.classList.add('open');
+  for (const k of ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ShiftLeft', 'ShiftRight', 'Space']) keys[k] = false;
+  primaryHeld = false;
+  if (document.pointerLockElement && document.exitPointerLock) document.exitPointerLock();
+  locked = false;
+  syncOverlay(); renderFurnaceUI();
+  return true;
+}
+
+function closeFurnace() {
+  if (!furnaceOpen) return;
+  furnaceOpen = false; furnaceOpenRec = null;
+  document.body.classList.remove('furnace-open');
+  furnaceEl.classList.remove('open'); furnaceEl.setAttribute('aria-hidden', 'true');
+  if (!invOpen) { upperEl.classList.remove('open'); titleEl.classList.remove('open'); }
+  if (drag) { endDragVisuals(); drag = null; }
+  requestLock(); syncOverlay();
+}
+
+function tryOpenFurnace() {
+  const rec = furnaceUnderCrosshair();
+  if (!rec) return false;
+  return openFurnace(rec);
+}
+
+// ---- Furnace pickup, both from the radial and as an ordinary dropped item --
+function spawnDroppedStack(id, count, x, z, baseY, yaw) {
+  const mesh = buildItemMesh(id);
+  const lift = itemRestLift(mesh);
+  mesh.position.set(x, baseY + lift, z);
+  mesh.rotation.order = 'YXZ';
+  if (mesh.userData && mesh.userData.restUpright) mesh.rotation.set(0, yaw === undefined ? Math.random() * Math.PI * 2 : yaw, 0);
+  else mesh.rotation.set(Math.PI / 2, Math.random() * Math.PI * 2, 0);
+  scene.add(mesh);
+  const rec = { id, count, mesh, vel: new THREE.Vector3(), sleeping: true };
+  dropped.push(rec);
+  return rec;
+}
+
+function restoreFurnaceContents(items, x, z, baseY) {
+  let dropN = 0;
+  for (const [id, amount] of items) {
+    if (!(amount > 0)) continue;
+    let left = amount;
+    const room = Math.min(left, inventoryFreeFor(id));
+    if (room > 0) { addItem(id, room); left -= room; }
+    while (left > 0) {
+      const chunk = Math.min(left, ITEMS[id].stack || MAX_STACK);
+      const a = dropN * 2.399963 + 0.7, rr = dropN === 0 ? 0 : 0.36 + (dropN % 3) * 0.11;
+      spawnDroppedStack(id, chunk, x + Math.cos(a) * rr, z + Math.sin(a) * rr, baseY);
+      left -= chunk; dropN++;
+    }
+  }
+  renderSlots();
+}
+
+// Pick up from the hold-E radial. With room the furnace stack goes straight
+// into the player's inventory; with no room the furnace itself becomes an
+// upright dropped world item at its old position and is picked up with E just
+// like every other dropped stack. Stored resources are never silently lost:
+// each whole stack is returned to free inventory space, with any overflow
+// dropped alongside as its own normal world stack.
+function pickUpFurnace(rec) {
+  if (!rec || rec.type !== 'furnace' || !DEPLOY.placed.includes(rec)) return { ok: false, reason: 'missing' };
+  const x = rec.x, z = rec.z, baseY = rec.base, yaw = rec.yaw;
+  const contents = [];
+  const woodWhole = Math.floor(rec.fuel.count + 1e-6);
+  if (woodWhole > 0) contents.push(['wood', woodWhole]);
+  for (const s of rec.ore) if (s && s.count > 0) contents.push([s.id, s.count]);
+  for (const s of rec.output) if (s && s.count > 0) contents.push([s.id, s.count]);
+  if (furnaceOpenRec === rec) closeFurnace();
+  if (inventoryFreeFor('furnace') >= 1) {
+    addItem('furnace', 1);
+    removeDeployable(rec);
+    restoreFurnaceContents(contents, x, z, baseY);
+    return { ok: true, pickedUp: true, dropped: false };
+  }
+  removeDeployable(rec);
+  restoreFurnaceContents(contents, x, z, baseY);
+  // Spawn the furnace itself last so it is the most recent dropped item at the
+  // player's crosshair; any overflowing stacks lie beside it.
+  const drop = spawnDroppedStack('furnace', 1, x, z, baseY, yaw);
+  return { ok: true, pickedUp: false, dropped: true, drop };
+}
+
+// ---- Hold-E radial: two choices (dynamic power action + pick up) ----------
+const FURNACE_HOLD_TIME = 0.32; // seconds before a held E turns into the radial
+
+function updateFurnaceRadialUI() {
+  const f = furnaceRadialRec;
+  if (!f) return;
+  const can = !!f.on || (f.fuel.id === 'wood' && f.fuel.count > 0);
+  const label = f.on ? 'Turn Off' : can ? 'Turn On' : 'Needs Wood';
+  furnaceRadialActionLabel.textContent = label;
+  furnaceRadialAction.setAttribute('aria-label', label);
+  furnaceRadialAction.classList.toggle('disabled', !can);
+  furnaceRadialAction.setAttribute('aria-disabled', can ? 'false' : 'true');
+  furnaceRadialSub.textContent = (f.on ? 'ON' : 'OFF') + ' · ' + Math.floor(f.fuel.count + 1e-9) + ' wood';
+}
+
+function updateFurnaceRadialHighlight() {
+  if (!furnaceRadialOpen) return;
+  const dx = mouse.x - window.innerWidth / 2, dy = mouse.y - window.innerHeight / 2;
+  const hi = Math.hypot(dx, dy) > 66 ? (dy < 0 ? 0 : 1) : -1;
+  furnaceRadialHi = hi;
+  furnaceRadialAction.classList.toggle('hi', hi === 0);
+  furnaceRadialPickup.classList.toggle('hi', hi === 1);
+}
+
+function openFurnaceRadial(rec) {
+  if (!rec || rec.type !== 'furnace' || !DEPLOY.placed.includes(rec) || furnaceRadialOpen) return false;
+  furnaceRadialRec = rec; furnaceRadialOpen = true; furnaceRadialHi = -1;
+  mouse.x = window.innerWidth / 2; mouse.y = window.innerHeight / 2;
+  furnaceRadialEl.classList.add('open'); furnaceRadialEl.setAttribute('aria-hidden', 'false');
+  updateFurnaceRadialUI(); updateFurnaceRadialHighlight();
+  for (const k of ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ShiftLeft', 'ShiftRight', 'Space']) keys[k] = false;
+  if (document.pointerLockElement && document.exitPointerLock) document.exitPointerLock();
+  locked = false; syncOverlay();
+  return true;
+}
+
+function closeFurnaceRadial(relock = true) {
+  if (!furnaceRadialOpen) return;
+  furnaceRadialOpen = false; furnaceRadialRec = null; furnaceRadialHi = -1;
+  furnaceRadialEl.classList.remove('open'); furnaceRadialEl.setAttribute('aria-hidden', 'true');
+  furnaceRadialAction.classList.remove('hi'); furnaceRadialPickup.classList.remove('hi');
+  if (relock) { requestLock(); syncOverlay(); }
+}
+
+function applyFurnaceRadialAction(rec, index) {
+  if (!rec || rec.type !== 'furnace' || !DEPLOY.placed.includes(rec)) return false;
+  if (index === 0) return !!furnaceToggle(rec);
+  if (index === 1) { pickUpFurnace(rec); return true; }
+  return false;
+}
+
+function updateFurnaceHold(dt) {
+  if (!furnaceHold) return;
+  if (!furnaceHold.down) { furnaceHold = null; return; }
+  if (!DEPLOY.placed.includes(furnaceHold.rec)) { if (furnaceRadialOpen) closeFurnaceRadial(false); furnaceHold = null; return; }
+  if (!furnaceHold.active && !furnaceRadialOpen) {
+    furnaceHold.t += dt;
+    if (furnaceHold.t >= FURNACE_HOLD_TIME) {
+      furnaceHold.active = true;
+      openFurnaceRadial(furnaceHold.rec);
+    }
+  }
+  if (furnaceRadialOpen) {
+    updateFurnaceRadialHighlight();
+    updateFurnaceRadialUI();
+  }
+}
+
+document.addEventListener('keyup', (e) => {
+  if (e.code !== 'KeyE' || !furnaceHold) return;
+  const h = furnaceHold;
+  if (h.active && furnaceRadialOpen) {
+    updateFurnaceRadialHighlight();
+    const hi = furnaceRadialHi, rec = furnaceRadialRec || h.rec;
+    furnaceHold = null;
+    closeFurnaceRadial();
+    if (hi >= 0) applyFurnaceRadialAction(rec, hi);
+  } else {
+    furnaceHold = null;
+    openFurnace(h.rec);
+  }
+});
+for (const [el, idx] of [[furnaceRadialAction, 0], [furnaceRadialPickup, 1]]) {
+  el.addEventListener('click', (e) => {
+    if (!furnaceRadialOpen) return;
+    e.preventDefault(); e.stopPropagation();
+    const rec = furnaceRadialRec;
+    furnaceHold = null;
+    closeFurnaceRadial();
+    applyFurnaceRadialAction(rec, idx);
+  });
+}
+window.addEventListener('blur', () => {
+  if (furnaceRadialOpen) closeFurnaceRadial(false);
+  furnaceHold = null;
+});
+
 function tryPlaceDeployable() {
   const id = heldDeployableId();
   if (!id) return false;
@@ -7706,6 +8446,7 @@ function tryPlaceDeployable() {
   let rec = null;
   if (id === 'door') rec = placeDoor(cand);
   else if (id === 'ladder') rec = placeLadder(cand);
+  else if (id === 'furnace') rec = placeFurnace(cand);
   if (!rec) return false;
   const slot = HOTBAR_START + selected;
   const it = inv[slot];
@@ -7725,6 +8466,8 @@ function tryPlaceDeployable() {
 function updateDeploy(dt) {
   // Existing deployables keep animating even while the preview is hidden.
   for (const rec of DEPLOY.placed) if (rec.type === 'door') updateDoor(rec, dt);
+  // Furnace clocks advance in real play time; dt=0 only refreshes visuals.
+  tickFurnaces(dt);
   const id = heldDeployableId();
   if (!id) {
     DEPLOY.preview = null;
@@ -7774,7 +8517,45 @@ const deployAPI = {
     toggleDoor(d);
     return true;
   },
-  update: () => updateDeploy(0),
+  // ---- clay furnace API ----
+  get furnaces() { return FURNACES; },
+  get furnaceConfig() {
+    return {
+      width: FURNACE_WIDTH, height: FURNACE_HEIGHT, grid: FURNACE_GRID, colliderRadius: FURNACE_COLLIDER_RADIUS,
+      burnSecondsForFullStack: FURNACE_BURN_SECONDS, woodCapacity: FURNACE_WOOD_CAPACITY,
+      woodPerSecond: FURNACE_WOOD_PER_SECOND, charcoalFromFullStack: FURNACE_CHARCOAL_FROM_FULL,
+      charcoalPerWood: FURNACE_CHARCOAL_PER_WOOD, inputSlots: 2, outputSlots: 3,
+      oreKinds: FURNACE_ORE_KINDS.slice(), outputKinds: FURNACE_OUTPUT_KINDS.slice(),
+      recipes: Object.fromEntries(Object.entries(FURNACE_RECIPES).map(([k, r]) => [k, { ...r }])),
+      smeltSecondsPerItem: { ...FURNACE_SMELT_TIME },
+    };
+  },
+  get openFurnaceId() { return furnaceOpenRec ? furnaceOpenRec.id : null; },
+  get open() { return furnaceOpen; },
+  get radialOpen() { return furnaceRadialOpen; },
+  get radialHi() { return furnaceRadialHi; },
+  get radialConfig() { return { holdTime: FURNACE_HOLD_TIME, options: 2 }; },
+  get heldGesture() { return furnaceHold ? { furnaceId: furnaceHold.rec.id, t: furnaceHold.t, active: furnaceHold.active } : null; },
+  furnace: (id) => FURNACES.find((f) => f.id === id) || furnaceOpenRec || FURNACES[0] || null,
+  openFurnace, closeFurnace, tryOpenFurnace,
+  openFurnaceRadial, closeFurnaceRadial, pickUpFurnace, spawnDroppedStack,
+  toggleFurnace: (recOrId, force) => {
+    const rec = typeof recOrId === 'object' ? recOrId : FURNACES.find((f) => f.id === recOrId);
+    return furnaceToggle(rec, force);
+  },
+  takeOutputs: (recOrId) => collectFurnaceOutputs(typeof recOrId === 'object' ? recOrId : FURNACES.find((f) => f.id === recOrId)),
+  tickFurnace: (recOrId, seconds) => {
+    const rec = typeof recOrId === 'object' ? recOrId : FURNACES.find((f) => f.id === recOrId);
+    if (!rec) return null; simulateFurnace(rec, seconds); renderFurnaceUI(); return rec;
+  },
+  tickFurnaces: (dt) => { tickFurnaces(dt); },
+  deposit: (srcSlot, kind, index) => {
+    const el = furnaceSlotEls.find((q) => q.dataset.furnaceSlot === kind && Number(q.dataset.index) === index);
+    return el ? depositInventorySlotToFurnace(srcSlot, el) : false;
+  },
+  withdraw: (kind, index, invIndex) => withdrawFurnaceStack({ furnace: furnaceOpenRec, kind, index }, invIndex),
+  furnaceUnderCrosshair,
+  update: (dt = 0) => updateDeploy(dt),
 };
 
 // == BUILD SYSTEM END ==
@@ -7793,6 +8574,11 @@ function buildItemMesh(id) {
   if (id === 'pickaxe') return buildPickaxeMesh(1);
   if (id === 'bow') return buildBowMesh(1);
   if (id === 'arrow') return buildArrowMesh(1);
+  if (id === 'furnace') {
+    const root = buildFurnaceModel({ scale: 1, withLight: false }).root;
+    root.userData.pickupCenter = { x: 0, y: 0.68, z: 0 };
+    return root;
+  }
   const modelled = ITEM_MODELS.buildItemMesh(id);
   if (modelled) return modelled;
   const mat = new THREE.MeshStandardMaterial({ color: 0x8a6240, roughness: 1, metalness: 0 });
@@ -7835,7 +8621,12 @@ function throwItem(slot) {
 function restItem(it) {
   it.vel.set(0, 0, 0);
   it.sleeping = true;
-  it.mesh.rotation.set(Math.PI / 2, Math.random() * Math.PI * 2, 0); // lie flat
+  if (it.mesh.userData && it.mesh.userData.restUpright) {
+    // Stoves/furnaces stay standing upright on their base.
+    it.mesh.rotation.set(0, Math.random() * Math.PI * 2, 0);
+  } else {
+    it.mesh.rotation.set(Math.PI / 2, Math.random() * Math.PI * 2, 0); // lie flat
+  }
 }
 
 function itemRestLift(mesh) {
@@ -7909,9 +8700,12 @@ function updatePickupUI() {
   // so mixing origins tilted the cone and made aiming at a nearby ground item
   // miss (task 10).
   for (const it of dropped) {
-    const dx = it.mesh.position.x - pos.x;
-    const dy = it.mesh.position.y - (pos.y + EYE_HEIGHT);
-    const dz = it.mesh.position.z - pos.z;
+    // Tall upright items (dropped furnace) are targeted at their body centre,
+    // not their ground-level origin pivot.
+    const pc = it.mesh.userData && it.mesh.userData.pickupCenter;
+    const dx = it.mesh.position.x + (pc ? pc.x : 0) - pos.x;
+    const dy = it.mesh.position.y + (pc ? pc.y : 0) - (pos.y + EYE_HEIGHT);
+    const dz = it.mesh.position.z + (pc ? pc.z : 0) - pos.z;
     const dist = Math.hypot(dx, dy, dz);
     if (dist > PICKUP_DIST) continue;
     // Must be roughly in front of the view, not just nearby.
@@ -8744,7 +9538,7 @@ function bowTipNdcNow() {
 }
 
 // Debug hook for browser console inspection.
-window.__island = { scene, camera, renderer, terrain, water, sampleTerrain, groundAt, playerGroundAt, cabin, floorRegions, addItem, items: ITEMS, itemModels: ITEM_MODELS, player: { pos, vel }, keys, get walkSpeed() { return WALK_SPEED; }, get runSpeed() { return RUN_SPEED; }, get airMove() { return AIR_MOVE; }, get airControl() { return AIR_CONTROL; }, get jumpVelocity() { return JUMP_VELOCITY; }, get jumpHeight() { return JUMP_HEIGHT; }, get wallTopMargin() { return WALL_TOP_MARGIN; }, setYaw: (v) => { yaw = v; headYaw = v; }, setPitch: (v) => { pitch = v; }, get yaw() { return yaw; }, get headYaw() { return headYaw; }, get altHeld() { return altHeld; }, get optionsOpen() { return optionsOpen; }, get started() { return started; }, warp: (x, z) => { pos.set(x, groundAt(x, z), z); vel.set(0, 0, 0); onGround = true; }, tick: updatePlayer, get onGround() { return onGround; }, get landPause() { return landPause; }, colliderCount: colliders.length, colliders, treeCount, trees, CHOP_HITS, TREE_WOOD_PER_HIT, RESOURCE_NODE_HITS, resourceNodes, resourceTypes: RESOURCE_TYPES, get sparkStats() { return { ...SPARK_STATS, active: sparks.length }; }, get swingState() { const pose = swingT >= 0 && swingTool && SWING_ANIM[swingTool] ? swingPose(swingTool, THREE.MathUtils.clamp(swingT, 0, 1)) : null; return { t: swingT, tool: swingTool, cooldown: swingCooldown, primaryHeld, pose }; }, swing: startSwing, pickaxeHit, chopHit, get swingCfg() { return { axe: { ...SWING_CFG.axe }, pickaxe: { ...SWING_CFG.pickaxe } }; }, swingPoseAt: (tool, u) => swingPose(tool, u), get swingAnimKeys() { return SWING_ANIM; }, get swinging() { return swingT >= 0; }, get vm() { return vmId; }, get vmGroup() { return vmGroup; }, get vmBowRest() { return { p: VM_BOW_REST.p.slice(), r: VM_BOW_REST.r.slice() }; }, get vmBowAim() { return { p: VM_BOW_AIM.p.slice(), r: VM_BOW_AIM.r.slice() }; }, get vmSway() { return { phase: VM_SWAY.phase, blend: VM_SWAY.blend, sprintMix: VM_SWAY.sprintMix, rate: VM_SWAY.rate, offset: { ...VM_SWAY.offset } }; }, get sprintingNow() { return playerSprinting; }, get bow() { return { drawTime: BOW.drawTime, chambered: BOW.chambered, magazineSize: BOW.magazineSize, drawing: BOW.drawing, drawT: BOW.drawT, drawProgress: BOW.drawing ? BOW.drawT / BOW.drawTime : 0, ready: BOW.ready, rmbHeld: BOW.rmbHeld, shots: BOW.shots, ammo: countArrows(), returnT: BOW.returnT, returnTime: BOW.returnTime }; }, get bowArrowView() { return vmBowArrow; }, get bowTipNdc() { return bowTipNdcNow(); }, get arrowProjectiles() { return flyingArrows; }, get arrowSpeed() { return ARROW_SPEED; }, bowStart: startBowDraw, bowRelease: releaseBowDraw, bowFire: tryFireBow, get vmLookSway() { return { yawVel: VM_LOOK.yawVel, pitchVel: VM_LOOK.pitchVel, rawYawVel: VM_LOOK.rawYawVel, rawPitchVel: VM_LOOK.rawPitchVel, targetX: VM_LOOK.targetX, targetY: VM_LOOK.targetY, x: VM_LOOK.x, y: VM_LOOK.y, maxX: VM_LOOK.maxX, maxY: VM_LOOK.maxY, ref: VM_LOOK.ref, velTau: VM_LOOK.velTau, offsetTau: VM_LOOK.offsetTau }; }, treeDebug, treePositions, treeBillboards, get treeSpCounts() { return SPECIES.map((s) => s.trees.length); }, species: SPECIES.map((s) => ({ id: s.id, trunkColor: s.trunkColor, canopyColor: s.canopyColor })), boulderCount, boulderPositions, logCount, branchCount, logPositions, branchPositions, woodDiag, setDayTime: (t) => { timeOfDay = ((t % 1) + 1) % 1; }, dayLength: DAY_LENGTH, get timeOfDay() { return timeOfDay; }, inventory: { slots: inv, dropped, get open() { return invOpen; }, get selected() { return selected; }, get target() { return target; }, toggle: toggleInventory, selectHotbar, throwItem, tryPickup, setLocked: (v) => { locked = v; syncOverlay(); } }, build: buildAPI, deploy: deployAPI, foliage: foliageAPI, treeModels: treeModelAPI, buildModels: buildModelsAPI, shortGrass: shortGrassAPI, grass: shortGrassAPI, get billboardDist() { return BILLBOARD_DIST; } };
+window.__island = { scene, camera, renderer, terrain, water, sampleTerrain, groundAt, playerGroundAt, cabin, floorRegions, addItem, items: ITEMS, itemModels: ITEM_MODELS, player: { pos, vel }, keys, get walkSpeed() { return WALK_SPEED; }, get runSpeed() { return RUN_SPEED; }, get airMove() { return AIR_MOVE; }, get airControl() { return AIR_CONTROL; }, get jumpVelocity() { return JUMP_VELOCITY; }, get jumpHeight() { return JUMP_HEIGHT; }, get wallTopMargin() { return WALL_TOP_MARGIN; }, setYaw: (v) => { yaw = v; headYaw = v; }, setPitch: (v) => { pitch = v; }, get yaw() { return yaw; }, get headYaw() { return headYaw; }, get altHeld() { return altHeld; }, get optionsOpen() { return optionsOpen; }, get started() { return started; }, warp: (x, z) => { pos.set(x, groundAt(x, z), z); vel.set(0, 0, 0); onGround = true; }, tick: updatePlayer, get onGround() { return onGround; }, get landPause() { return landPause; }, colliderCount: colliders.length, colliders, treeCount, trees, CHOP_HITS, TREE_WOOD_PER_HIT, RESOURCE_NODE_HITS, resourceNodes, resourceTypes: RESOURCE_TYPES, get sparkStats() { return { ...SPARK_STATS, active: sparks.length }; }, get swingState() { const pose = swingT >= 0 && swingTool && SWING_ANIM[swingTool] ? swingPose(swingTool, THREE.MathUtils.clamp(swingT, 0, 1)) : null; return { t: swingT, tool: swingTool, cooldown: swingCooldown, primaryHeld, pose }; }, swing: startSwing, pickaxeHit, chopHit, get swingCfg() { return { axe: { ...SWING_CFG.axe }, pickaxe: { ...SWING_CFG.pickaxe } }; }, swingPoseAt: (tool, u) => swingPose(tool, u), get swingAnimKeys() { return SWING_ANIM; }, get swinging() { return swingT >= 0; }, get vm() { return vmId; }, get vmGroup() { return vmGroup; }, get vmBowRest() { return { p: VM_BOW_REST.p.slice(), r: VM_BOW_REST.r.slice() }; }, get vmBowAim() { return { p: VM_BOW_AIM.p.slice(), r: VM_BOW_AIM.r.slice() }; }, get vmSway() { return { phase: VM_SWAY.phase, blend: VM_SWAY.blend, sprintMix: VM_SWAY.sprintMix, rate: VM_SWAY.rate, offset: { ...VM_SWAY.offset } }; }, get sprintingNow() { return playerSprinting; }, get bow() { return { drawTime: BOW.drawTime, chambered: BOW.chambered, magazineSize: BOW.magazineSize, drawing: BOW.drawing, drawT: BOW.drawT, drawProgress: BOW.drawing ? BOW.drawT / BOW.drawTime : 0, ready: BOW.ready, rmbHeld: BOW.rmbHeld, shots: BOW.shots, ammo: countArrows(), returnT: BOW.returnT, returnTime: BOW.returnTime }; }, get bowArrowView() { return vmBowArrow; }, get bowTipNdc() { return bowTipNdcNow(); }, get arrowProjectiles() { return flyingArrows; }, get arrowSpeed() { return ARROW_SPEED; }, bowStart: startBowDraw, bowRelease: releaseBowDraw, bowFire: tryFireBow, get vmLookSway() { return { yawVel: VM_LOOK.yawVel, pitchVel: VM_LOOK.pitchVel, rawYawVel: VM_LOOK.rawYawVel, rawPitchVel: VM_LOOK.rawPitchVel, targetX: VM_LOOK.targetX, targetY: VM_LOOK.targetY, x: VM_LOOK.x, y: VM_LOOK.y, maxX: VM_LOOK.maxX, maxY: VM_LOOK.maxY, ref: VM_LOOK.ref, velTau: VM_LOOK.velTau, offsetTau: VM_LOOK.offsetTau }; }, treeDebug, treePositions, treeBillboards, get treeSpCounts() { return SPECIES.map((s) => s.trees.length); }, species: SPECIES.map((s) => ({ id: s.id, trunkColor: s.trunkColor, canopyColor: s.canopyColor })), boulderCount, boulderPositions, logCount, branchCount, logPositions, branchPositions, woodDiag, setDayTime: (t) => { timeOfDay = ((t % 1) + 1) % 1; }, dayLength: DAY_LENGTH, get timeOfDay() { return timeOfDay; }, inventory: { slots: inv, dropped, get open() { return invOpen; }, get selected() { return selected; }, get target() { return target; }, toggle: toggleInventory, selectHotbar, throwItem, tryPickup, setLocked: (v) => { locked = v; syncOverlay(); } }, build: buildAPI, deploy: deployAPI, furnace: deployAPI, foliage: foliageAPI, treeModels: treeModelAPI, buildModels: buildModelsAPI, shortGrass: shortGrassAPI, grass: shortGrassAPI, get billboardDist() { return BILLBOARD_DIST; } };
 
 function animate() {
   requestAnimationFrame(animate);
@@ -8755,6 +9549,7 @@ function animate() {
   }
   updatePlayer(dt);
   updateDeploy(dt);
+  updateFurnaceHold(dt);
   updateBow(dt);
   updateViewmodel(dt);
   updateSwing(dt);
