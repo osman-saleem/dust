@@ -74,9 +74,9 @@ const URL = 'http://localhost:8021/index.html';
 
   const near = (v, t, tol) => v !== undefined && v >= t - tol && v <= t + tol;
   const checks = [
-    ['grounded W gives full walk speed', near(r.walkSpeed, 6.5, 0.7)],
+    ['grounded W gives full walk speed', near(r.walkSpeed, 4.55, 0.7)],
     ['player is airborne while measuring', r.airborne === true],
-    ['mid-air W gives ~1/5 of walk speed (1.3)', near(r.airSpeed, 1.3, 0.4)],
+    ['mid-air W gives ~1/5 of walk speed (0.91)', near(r.airSpeed, 0.91, 0.4)],
     ['mid-air movement is not gone completely', r.airSpeed > 0.5],
     ['no page errors', errs.length === 0],
   ];

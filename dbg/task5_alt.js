@@ -109,9 +109,15 @@ const URL = 'http://localhost:8021/index.html';
     };
     isl.keys['KeyW'] = false;
 
-    // 5) Releasing Alt snaps the body to the head, then both turn together.
+    // 5) Releasing Alt eases the head back to the body yaw over ~0.2 s (task 1),
+    //    then mouse turns body and head together again.
     key('AltLeft', 'keyup');
     await sleep(60);
+    res.releaseMid = {
+      altHeld: isl.altHeld,
+      off: +wrap(isl.yaw - isl.headYaw).toFixed(3),
+    };
+    await sleep(260); // let the 0.2 s smoothstep tween finish
     res.release = { altHeld: isl.altHeld, snap: +wrap(isl.yaw - isl.headYaw).toFixed(6) };
     const yR = isl.yaw, hR = isl.headYaw;
     sendMouse(500);
@@ -135,8 +141,10 @@ const URL = 'http://localhost:8021/index.html';
     ['head clamps at 150° on the other side too', near(r.otherSide.off, LIMIT, 0.01)],
     ['camera follows the head yaw', r.cameraFollowsHead === true],
     ['W moves along the body while the head looks 150° away',
-      Math.abs(r.moveWhileHeadTurned.vx) < 0.5 && near(r.moveWhileHeadTurned.vz, -6.5, 0.9) && r.moveWhileHeadTurned.onGround],
-    ['releasing Alt clears the flag and snaps body to head',
+      Math.abs(r.moveWhileHeadTurned.vx) < 0.5 && near(r.moveWhileHeadTurned.vz, -4.55, 0.9) && r.moveWhileHeadTurned.onGround],
+    ['releasing Alt clears the flag and eases the head back, not instantly',
+      r.releaseMid.altHeld === false && r.releaseMid.off > 0.5 && r.releaseMid.off < 2.6],
+    ['after the ease, body and head are aligned again',
       r.release.altHeld === false && near(r.release.snap, 0, 1e-6)],
     ['after release, mouse turns body and head together again',
       near(r.afterRelease.dyaw, -1.1, 0.05) && near(r.afterRelease.dhead, -1.1, 0.05)],
