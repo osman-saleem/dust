@@ -17,13 +17,6 @@
     }
     #overlay h1 { margin: 0; font-size: 2.2rem; letter-spacing: 2px; text-shadow: 0 2px 8px rgba(0,0,0,.4); }
     #overlay p { margin: 0; font-size: 1rem; opacity: .9; }
-    #overlay .keys { display: flex; gap: 18px; flex-wrap: wrap; justify-content: center; max-width: 520px; }
-    #overlay .keys span { display: flex; flex-direction: column; gap: 4px; font-size: .8rem; opacity: .85; }
-    kbd {
-      font: 600 .75rem/1.2 ui-monospace, Consolas, monospace;
-      background: rgba(255,255,255,.15); border: 1px solid rgba(255,255,255,.35);
-      border-radius: 4px; padding: 4px 8px;
-    }
     /* ---- Escape options menu ---- */
     #options {
       position: fixed; inset: 0; z-index: 40; display: none;
@@ -243,19 +236,6 @@
   <div id="overlay">
     <h1>DUST</h1>
     <p>Click anywhere to start</p>
-    <div class="keys">
-      <span><kbd>W A S D</kbd> move</span>
-      <span><kbd>Mouse</kbd> look</span>
-      <span><kbd>Space</kbd> jump</span>
-      <span><kbd>Shift</kbd> sprint</span>
-      <span><kbd>Tab</kbd> inventory</span>
-      <span><kbd>1&ndash;6</kbd> hotbar</span>
-      <span><kbd>E</kbd> pick up</span>
-      <span><kbd>Left Click</kbd> swing axe</span>
-      <span><kbd>2</kbd> building plan</span>
-      <span>building plan: hold <kbd>RMB</kbd> for the piece menu &mdash; the cursor starts centred; move onto a piece and release to pick &middot; <kbd>R</kbd> rotate U/L stairs &middot; <kbd>LMB</kbd> place &middot; <kbd>X</kbd> remove</span>
-      <span><kbd>Esc</kbd> close menu / exit build</span>
-    </div>
   </div>
   <div id="crosshair"></div>
   <div id="inv-title">INVENTORY</div>
