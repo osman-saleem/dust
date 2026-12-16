@@ -2105,6 +2105,207 @@ const foliageAPI = {
   get countsByVariant() { return foliageVariants.map((v) => ({ type: v.type, variant: v.variant, count: v.count })); },
 };
 
+// ---------------- Short grass carpet (transient, player-local) ----------------
+// A dense carpet of tiny grass tufts that only exists in a radius around the
+// player. It is not stored in the world/save data: tufts are derived on the
+// fly from deterministic world-space hashes in the local ring, written into
+// one reusable InstancedMesh, and discarded again as the player walks away.
+// A vertex shader supplies the gentle wind sway; distance fade uses a
+// smoothstep plus ordered dithering so the outer cutoff is a soft dissolve,
+// never a hard circular boundary, and geometry past fadeEnd is discarded.
+const SHORT_GRASS = {
+  capacity: 42000,      // reusable instance slots (nothing is saved to the map)
+  spacing: 0.32,        // metres between potential tuft sites
+  accept: 0.68,         // fraction of lattice sites that grow a tuft
+  fadeStart: 23.0,      // metres from player where the soft distance fade begins
+  fadeEnd: 34.0,        // metres: at/after this the shader discards every fragment
+  regenStep: 1.5,       // rebuild the local instance list after moving this far
+  padding: 2.2,         // extra rebuilt ring beyond fadeEnd to cover between rebuilds
+  tuftHeight: 0.30,     // model height used by the wind bend normalisation
+  windAmp: 0.058,       // metres of tip sway at full strength
+  windSpeed: 1.9,       // base phase speed
+};
+const shortGrassUniforms = {
+  uGrassTime: { value: 0 },
+  uGrassCenter: { value: new THREE.Vector3() },
+  uGrassFadeStart: { value: SHORT_GRASS.fadeStart },
+  uGrassFadeEnd: { value: SHORT_GRASS.fadeEnd },
+  uGrassWind: { value: SHORT_GRASS.windAmp },
+};
+const shortGrass = { mesh: null, regenCenter: new THREE.Vector2(1e9, 1e9), regenCount: 0, lastRebuildMs: 0, lastCandidateCount: 0, lastTintSeed: 0 };
+
+// One tuft: 8 short tapered blades with a 3-segment gentle outward arc and a
+// per-vertex colour gradient (dark rooted bases -> sunlit yellow-green tips).
+const shortGrassGeometry = (() => {
+  const pos = [], col = [], nrm = [];
+  const rng = mulberry32(0x52107a55);
+  const blades = 8, segs = 3;
+  const dark = [0.145, 0.27, 0.078], light = [0.43, 0.65, 0.225];
+  for (let b = 0; b < blades; b++) {
+    const ang = (b / blades) * Math.PI * 2 + (rng() - 0.5) * 0.9;
+    const rad = 0.035 + rng() * 0.115;
+    const bx = Math.cos(ang) * rad, bz = Math.sin(ang) * rad;
+    const h = 0.15 + rng() * 0.14;
+    const bend = 0.035 + rng() * 0.09;
+    const dirx = Math.cos(ang), dirz = Math.sin(ang);
+    // Tangent of the blade ribbon, plus a little twist around the centreline.
+    const tw = (rng() - 0.5) * 0.9;
+    const sx = Math.cos(ang + Math.PI / 2 + tw), sz = Math.sin(ang + Math.PI / 2 + tw);
+    const wBase = 0.022 + rng() * 0.017;
+    const P = (t) => [bx + dirx * bend * t * t, h * t, bz + dirz * bend * t * t];
+    const C = (t) => [dark[0] + (light[0] - dark[0]) * t, dark[1] + (light[1] - dark[1]) * t, dark[2] + (light[2] - dark[2]) * t];
+    const N = (() => { const nx = dirx * 0.22, ny = 0.95, nz = dirz * 0.22, l = Math.hypot(nx, ny, nz); return [nx / l, ny / l, nz / l]; })();
+    for (let s = 0; s < segs; s++) {
+      const t0 = s / segs, t1 = (s + 1) / segs;
+      const p0 = P(t0), p1 = P(t1), c0 = C(t0), c1 = C(t1);
+      const w0 = wBase * Math.pow(1 - t0, 0.75) + 0.0012, w1 = wBase * Math.pow(1 - t1, 0.75) + 0.0012;
+      const a = [p0[0] - sx * w0, p0[1], p0[2] - sz * w0];
+      const bb = [p0[0] + sx * w0, p0[1], p0[2] + sz * w0];
+      const c = [p1[0] - sx * w1, p1[1], p1[2] - sz * w1];
+      const d = [p1[0] + sx * w1, p1[1], p1[2] + sz * w1];
+      for (const [v, cc] of [[a, c0], [bb, c0], [c, c1], [bb, c0], [d, c1], [c, c1]]) { pos.push(v[0], v[1], v[2]); col.push(cc[0], cc[1], cc[2]); nrm.push(N[0], N[1], N[2]); }
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+  return g;
+})();
+const shortGrassMat = new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true, side: THREE.DoubleSide });
+capFog(shortGrassMat);
+shortGrassMat.onBeforeCompile = (shader) => {
+  Object.assign(shader.uniforms, shortGrassUniforms);
+  shader.vertexShader = shader.vertexShader.replace('#include <common>', `#include <common>
+uniform float uGrassTime;
+uniform vec3 uGrassCenter;
+uniform float uGrassFadeStart;
+uniform float uGrassFadeEnd;
+uniform float uGrassWind;
+varying float vGrassFade;`);
+  shader.vertexShader = shader.vertexShader.replace('#include <project_vertex>', `
+vec4 mvPosition = vec4( transformed, 1.0 );
+#ifdef USE_INSTANCING
+  vec4 sgInst = instanceMatrix * mvPosition;
+  vec3 sgOrigin = ( modelMatrix * instanceMatrix * vec4( 0.0, 0.0, 0.0, 1.0 ) ).xyz;
+#else
+  vec4 sgInst = mvPosition;
+  vec3 sgOrigin = ( modelMatrix * vec4( 0.0, 0.0, 0.0, 1.0 ) ).xyz;
+#endif
+vec4 sgWorld = modelMatrix * sgInst;
+float sgDist = distance( sgOrigin.xz, uGrassCenter.xz );
+vGrassFade = 1.0 - smoothstep( uGrassFadeStart, uGrassFadeEnd, sgDist );
+// Soft breeze: layered travelling waves bend each blade more toward its tip.
+float sgHt = clamp( position.y / ${SHORT_GRASS.tuftHeight.toFixed(3)}, 0.0, 1.5 );
+float sgPhase = sgWorld.x * 0.41 + sgWorld.z * 0.33;
+float sgWave = sin( sgPhase + uGrassTime * 1.9 ) * 0.62
+             + sin( sgPhase * 2.31 + uGrassTime * 3.1 ) * 0.24
+             + sin( sgPhase * 0.57 - uGrassTime * 1.2 ) * 0.34;
+float sgBend = sgHt * sgHt * uGrassWind * ( 0.48 + sgWave );
+sgWorld.x += sgBend;
+sgWorld.z += sgBend * 0.52;
+mvPosition = viewMatrix * sgWorld;
+gl_Position = projectionMatrix * mvPosition;
+`);
+  shader.fragmentShader = shader.fragmentShader.replace('#include <common>', `#include <common>
+varying float vGrassFade;`);
+  shader.fragmentShader = shader.fragmentShader.replace('#include <alphatest_fragment>', `#include <alphatest_fragment>
+if ( vGrassFade < 0.999 ) {
+  // Screen-space ordered dither dissolves density smoothly with distance.
+  float sgDither = fract( sin( dot( floor( gl_FragCoord.xy ), vec2( 12.9898, 78.233 ) ) ) * 43758.5453 );
+  if ( sgDither > vGrassFade ) discard;
+}`);
+};
+shortGrassMat.customProgramCacheKey = () => 'short-grass-wind-fade-v1';
+{
+  shortGrass.mesh = new THREE.InstancedMesh(shortGrassGeometry, shortGrassMat, SHORT_GRASS.capacity);
+  shortGrass.mesh.name = 'short_grass_instances';
+  shortGrass.mesh.count = 0;
+  shortGrass.mesh.frustumCulled = false; // instances surround the player; no saved bounds
+  shortGrass.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  shortGrass.mesh.userData.shortGrass = true;
+  scene.add(shortGrass.mesh);
+}
+function shortGrassHash(ix, iz, salt) {
+  let h = Math.imul(ix | 0, 374761393) ^ Math.imul(iz | 0, 668265263) ^ Math.imul((salt | 0) + 1, 1442695041);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  h ^= h >>> 16;
+  return (h >>> 0) / 4294967296;
+}
+const _sgM = new THREE.Matrix4(), _sgQ = new THREE.Quaternion(), _sgP = new THREE.Vector3(), _sgS = new THREE.Vector3();
+const _sgColor = new THREE.Color(), _sgYAxis = new THREE.Vector3(0, 1, 0);
+function rebuildShortGrass(cx, cz) {
+  const t0 = performance.now();
+  const mesh = shortGrass.mesh, cap = SHORT_GRASS.capacity, step = SHORT_GRASS.spacing;
+  const R = SHORT_GRASS.fadeEnd + SHORT_GRASS.padding, R2 = R * R;
+  const cand = Math.ceil(R / step), cix = Math.floor(cx / step), ciz = Math.floor(cz / step);
+  let n = 0, tried = 0;
+  outer: for (let ix = cix - cand; ix <= cix + cand; ix++) {
+    for (let iz = ciz - cand; iz <= ciz + cand; iz++) {
+      tried++;
+      if (shortGrassHash(ix, iz, 11) >= SHORT_GRASS.accept) continue;
+      const jx = shortGrassHash(ix, iz, 23), jz = shortGrassHash(ix, iz, 37);
+      const x = (ix + 0.12 + jx * 0.76) * step, z = (iz + 0.12 + jz * 0.76) * step;
+      const dx = x - cx, dz = z - cz;
+      if (dx * dx + dz * dz > R2) continue;
+      if (!isGreenGround(x, z, 0.42)) continue;
+      const h = sampleTerrain(x, z);
+      // Do not poke through solid cabin / foundation / floor surfaces above terrain.
+      if (groundAt(x, z) > h + 0.02) continue;
+      if (n >= cap) break outer;
+      const rot = shortGrassHash(ix, iz, 53) * Math.PI * 2;
+      const s = 0.78 + shortGrassHash(ix, iz, 71) * 0.58;
+      const sy = s * (0.82 + shortGrassHash(ix, iz, 83) * 0.47);
+      _sgQ.setFromAxisAngle(_sgYAxis, rot);
+      _sgP.set(x, h - 0.008, z); _sgS.set(s, sy, s);
+      _sgM.compose(_sgP, _sgQ, _sgS);
+      _sgM.toArray(mesh.instanceMatrix.array, n * 16);
+      // Per-tuft tint multiplier (slight yellow-green to blue-green range).
+      const tint = shortGrassHash(ix, iz, 97);
+      _sgColor.setRGB(0.78 + tint * 0.30, 0.86 + tint * 0.22, 0.76 + (1 - tint) * 0.24);
+      mesh.setColorAt(n, _sgColor);
+      n++;
+    }
+  }
+  mesh.count = n;
+  mesh.instanceMatrix.needsUpdate = true;
+  if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+  shortGrass.regenCenter.set(cx, cz);
+  shortGrass.regenCount++;
+  shortGrass.lastCandidateCount = tried;
+  shortGrass.lastRebuildMs = performance.now() - t0;
+}
+function updateShortGrass(dt) {
+  shortGrassUniforms.uGrassTime.value += dt;
+  shortGrassUniforms.uGrassCenter.value.set(pos.x, pos.y, pos.z);
+  const dx = pos.x - shortGrass.regenCenter.x, dz = pos.z - shortGrass.regenCenter.y;
+  if (shortGrass.regenCount === 0 || dx * dx + dz * dz > SHORT_GRASS.regenStep * SHORT_GRASS.regenStep) rebuildShortGrass(pos.x, pos.z);
+}
+const shortGrassAPI = {
+  get config() { return { ...SHORT_GRASS }; },
+  get uniforms() { return { time: shortGrassUniforms.uGrassTime.value, center: shortGrassUniforms.uGrassCenter.value.toArray(), fadeStart: shortGrassUniforms.uGrassFadeStart.value, fadeEnd: shortGrassUniforms.uGrassFadeEnd.value, wind: shortGrassUniforms.uGrassWind.value }; },
+  get totalInstances() { return shortGrass.mesh.count; },
+  get maxInstances() { return SHORT_GRASS.capacity; },
+  get visibleInstances() {
+    let n = 0; const a = shortGrass.mesh.instanceMatrix.array, p = shortGrassUniforms.uGrassCenter.value, end2 = SHORT_GRASS.fadeEnd * SHORT_GRASS.fadeEnd;
+    for (let i = 0; i < shortGrass.mesh.count; i++) { const dx = a[i * 16 + 12] - p.x, dz = a[i * 16 + 14] - p.z; if (dx * dx + dz * dz < end2) n++; }
+    return n;
+  },
+  get regenCount() { return shortGrass.regenCount; },
+  get regenCenter() { return shortGrass.regenCenter.toArray(); },
+  get lastRebuildMs() { return shortGrass.lastRebuildMs; },
+  get lastCandidateCount() { return shortGrass.lastCandidateCount; },
+  get persistedOnMap() { return false; },
+  get shaderPatched() { return typeof shortGrassMat.onBeforeCompile === 'function' && !!shortGrassMat.customProgramCacheKey; },
+  get meshInScene() { return !!shortGrass.mesh.parent; },
+  get meshName() { return shortGrass.mesh.name; },
+  get fade() { const s = SHORT_GRASS; return { mode: 'smoothstep + screen-space ordered dither dissolve', formula: 'fade = 1 - smoothstep(fadeStart, fadeEnd, distance(player.xz, tuft.xz))', hardCutoffAtOrBeyond: 'fadeEnd', continuous: true, start: s.fadeStart, end: s.fadeEnd }; },
+  get sway() { return { vertexShader: true, amplitudeMetres: SHORT_GRASS.windAmp, baseSpeed: SHORT_GRASS.windSpeed, formula: 'tip bend = (localY/tuftHeight)^2 * windAmp * (0.48 + layered travelling sine waves of world xz and uGrassTime)', uniform: 'uGrassTime' }; },
+  // CPU mirror of the smooth fade curve for verification.
+  fadeAt(distance) { const t = Math.min(1, Math.max(0, (distance - SHORT_GRASS.fadeStart) / (SHORT_GRASS.fadeEnd - SHORT_GRASS.fadeStart))); return 1 - t * t * (3 - 2 * t); },
+  rebuildNow() { rebuildShortGrass(pos.x, pos.z); return shortGrass.mesh.count; },
+};
+
 // ---------------- Collision footprints ----------------
 // Every collider is built from convex polygons in XZ (CCW), so what blocks is
 // the shape the player sees rather than a circle or capsule that only roughly
@@ -8392,7 +8593,7 @@ function bowTipNdcNow() {
 }
 
 // Debug hook for browser console inspection.
-window.__island = { scene, camera, renderer, terrain, water, sampleTerrain, groundAt, playerGroundAt, cabin, floorRegions, addItem, items: ITEMS, player: { pos, vel }, keys, get walkSpeed() { return WALK_SPEED; }, get runSpeed() { return RUN_SPEED; }, get airMove() { return AIR_MOVE; }, get airControl() { return AIR_CONTROL; }, get jumpVelocity() { return JUMP_VELOCITY; }, get jumpHeight() { return JUMP_HEIGHT; }, get wallTopMargin() { return WALL_TOP_MARGIN; }, setYaw: (v) => { yaw = v; headYaw = v; }, setPitch: (v) => { pitch = v; }, get yaw() { return yaw; }, get headYaw() { return headYaw; }, get altHeld() { return altHeld; }, get optionsOpen() { return optionsOpen; }, get started() { return started; }, warp: (x, z) => { pos.set(x, groundAt(x, z), z); vel.set(0, 0, 0); onGround = true; }, tick: updatePlayer, get onGround() { return onGround; }, get landPause() { return landPause; }, colliderCount: colliders.length, colliders, treeCount, trees, CHOP_HITS, TREE_WOOD_PER_HIT, RESOURCE_NODE_HITS, resourceNodes, resourceTypes: RESOURCE_TYPES, get sparkStats() { return { ...SPARK_STATS, active: sparks.length }; }, get swingState() { const pose = swingT >= 0 && swingTool && SWING_ANIM[swingTool] ? swingPose(swingTool, THREE.MathUtils.clamp(swingT, 0, 1)) : null; return { t: swingT, tool: swingTool, cooldown: swingCooldown, primaryHeld, pose }; }, swing: startSwing, pickaxeHit, chopHit, get swingCfg() { return { axe: { ...SWING_CFG.axe }, pickaxe: { ...SWING_CFG.pickaxe } }; }, swingPoseAt: (tool, u) => swingPose(tool, u), get swingAnimKeys() { return SWING_ANIM; }, get swinging() { return swingT >= 0; }, get vm() { return vmId; }, get vmGroup() { return vmGroup; }, get vmBowRest() { return { p: VM_BOW_REST.p.slice(), r: VM_BOW_REST.r.slice() }; }, get vmBowAim() { return { p: VM_BOW_AIM.p.slice(), r: VM_BOW_AIM.r.slice() }; }, get vmSway() { return { phase: VM_SWAY.phase, blend: VM_SWAY.blend, sprintMix: VM_SWAY.sprintMix, rate: VM_SWAY.rate, offset: { ...VM_SWAY.offset } }; }, get sprintingNow() { return playerSprinting; }, get bow() { return { drawTime: BOW.drawTime, chambered: BOW.chambered, magazineSize: BOW.magazineSize, drawing: BOW.drawing, drawT: BOW.drawT, drawProgress: BOW.drawing ? BOW.drawT / BOW.drawTime : 0, ready: BOW.ready, rmbHeld: BOW.rmbHeld, shots: BOW.shots, ammo: countArrows(), returnT: BOW.returnT, returnTime: BOW.returnTime }; }, get bowArrowView() { return vmBowArrow; }, get bowTipNdc() { return bowTipNdcNow(); }, get arrowProjectiles() { return flyingArrows; }, get arrowSpeed() { return ARROW_SPEED; }, bowStart: startBowDraw, bowRelease: releaseBowDraw, bowFire: tryFireBow, get vmLookSway() { return { yawVel: VM_LOOK.yawVel, pitchVel: VM_LOOK.pitchVel, rawYawVel: VM_LOOK.rawYawVel, rawPitchVel: VM_LOOK.rawPitchVel, targetX: VM_LOOK.targetX, targetY: VM_LOOK.targetY, x: VM_LOOK.x, y: VM_LOOK.y, maxX: VM_LOOK.maxX, maxY: VM_LOOK.maxY, ref: VM_LOOK.ref, velTau: VM_LOOK.velTau, offsetTau: VM_LOOK.offsetTau }; }, treeDebug, treePositions, treeBillboards, get treeSpCounts() { return SPECIES.map((s) => s.trees.length); }, species: SPECIES.map((s) => ({ id: s.id, trunkColor: s.trunkColor, canopyColor: s.canopyColor })), boulderCount, boulderPositions, logCount, branchCount, logPositions, branchPositions, woodDiag, setDayTime: (t) => { timeOfDay = ((t % 1) + 1) % 1; }, dayLength: DAY_LENGTH, get timeOfDay() { return timeOfDay; }, inventory: { slots: inv, dropped, get open() { return invOpen; }, get selected() { return selected; }, get target() { return target; }, toggle: toggleInventory, selectHotbar, throwItem, tryPickup, setLocked: (v) => { locked = v; syncOverlay(); } }, build: buildAPI, deploy: deployAPI, foliage: foliageAPI, treeModels: treeModelAPI, buildModels: buildModelsAPI, get billboardDist() { return BILLBOARD_DIST; } };
+window.__island = { scene, camera, renderer, terrain, water, sampleTerrain, groundAt, playerGroundAt, cabin, floorRegions, addItem, items: ITEMS, player: { pos, vel }, keys, get walkSpeed() { return WALK_SPEED; }, get runSpeed() { return RUN_SPEED; }, get airMove() { return AIR_MOVE; }, get airControl() { return AIR_CONTROL; }, get jumpVelocity() { return JUMP_VELOCITY; }, get jumpHeight() { return JUMP_HEIGHT; }, get wallTopMargin() { return WALL_TOP_MARGIN; }, setYaw: (v) => { yaw = v; headYaw = v; }, setPitch: (v) => { pitch = v; }, get yaw() { return yaw; }, get headYaw() { return headYaw; }, get altHeld() { return altHeld; }, get optionsOpen() { return optionsOpen; }, get started() { return started; }, warp: (x, z) => { pos.set(x, groundAt(x, z), z); vel.set(0, 0, 0); onGround = true; }, tick: updatePlayer, get onGround() { return onGround; }, get landPause() { return landPause; }, colliderCount: colliders.length, colliders, treeCount, trees, CHOP_HITS, TREE_WOOD_PER_HIT, RESOURCE_NODE_HITS, resourceNodes, resourceTypes: RESOURCE_TYPES, get sparkStats() { return { ...SPARK_STATS, active: sparks.length }; }, get swingState() { const pose = swingT >= 0 && swingTool && SWING_ANIM[swingTool] ? swingPose(swingTool, THREE.MathUtils.clamp(swingT, 0, 1)) : null; return { t: swingT, tool: swingTool, cooldown: swingCooldown, primaryHeld, pose }; }, swing: startSwing, pickaxeHit, chopHit, get swingCfg() { return { axe: { ...SWING_CFG.axe }, pickaxe: { ...SWING_CFG.pickaxe } }; }, swingPoseAt: (tool, u) => swingPose(tool, u), get swingAnimKeys() { return SWING_ANIM; }, get swinging() { return swingT >= 0; }, get vm() { return vmId; }, get vmGroup() { return vmGroup; }, get vmBowRest() { return { p: VM_BOW_REST.p.slice(), r: VM_BOW_REST.r.slice() }; }, get vmBowAim() { return { p: VM_BOW_AIM.p.slice(), r: VM_BOW_AIM.r.slice() }; }, get vmSway() { return { phase: VM_SWAY.phase, blend: VM_SWAY.blend, sprintMix: VM_SWAY.sprintMix, rate: VM_SWAY.rate, offset: { ...VM_SWAY.offset } }; }, get sprintingNow() { return playerSprinting; }, get bow() { return { drawTime: BOW.drawTime, chambered: BOW.chambered, magazineSize: BOW.magazineSize, drawing: BOW.drawing, drawT: BOW.drawT, drawProgress: BOW.drawing ? BOW.drawT / BOW.drawTime : 0, ready: BOW.ready, rmbHeld: BOW.rmbHeld, shots: BOW.shots, ammo: countArrows(), returnT: BOW.returnT, returnTime: BOW.returnTime }; }, get bowArrowView() { return vmBowArrow; }, get bowTipNdc() { return bowTipNdcNow(); }, get arrowProjectiles() { return flyingArrows; }, get arrowSpeed() { return ARROW_SPEED; }, bowStart: startBowDraw, bowRelease: releaseBowDraw, bowFire: tryFireBow, get vmLookSway() { return { yawVel: VM_LOOK.yawVel, pitchVel: VM_LOOK.pitchVel, rawYawVel: VM_LOOK.rawYawVel, rawPitchVel: VM_LOOK.rawPitchVel, targetX: VM_LOOK.targetX, targetY: VM_LOOK.targetY, x: VM_LOOK.x, y: VM_LOOK.y, maxX: VM_LOOK.maxX, maxY: VM_LOOK.maxY, ref: VM_LOOK.ref, velTau: VM_LOOK.velTau, offsetTau: VM_LOOK.offsetTau }; }, treeDebug, treePositions, treeBillboards, get treeSpCounts() { return SPECIES.map((s) => s.trees.length); }, species: SPECIES.map((s) => ({ id: s.id, trunkColor: s.trunkColor, canopyColor: s.canopyColor })), boulderCount, boulderPositions, logCount, branchCount, logPositions, branchPositions, woodDiag, setDayTime: (t) => { timeOfDay = ((t % 1) + 1) % 1; }, dayLength: DAY_LENGTH, get timeOfDay() { return timeOfDay; }, inventory: { slots: inv, dropped, get open() { return invOpen; }, get selected() { return selected; }, get target() { return target; }, toggle: toggleInventory, selectHotbar, throwItem, tryPickup, setLocked: (v) => { locked = v; syncOverlay(); } }, build: buildAPI, deploy: deployAPI, foliage: foliageAPI, treeModels: treeModelAPI, buildModels: buildModelsAPI, shortGrass: shortGrassAPI, grass: shortGrassAPI, get billboardDist() { return BILLBOARD_DIST; } };
 
 function animate() {
   requestAnimationFrame(animate);
@@ -8415,6 +8616,7 @@ function animate() {
   updateWater(clock.elapsedTime);
   updatePickupUI();
   updateBuild(dt);
+  updateShortGrass(dt);
   renderer.render(scene, camera);
 }
 animate();
