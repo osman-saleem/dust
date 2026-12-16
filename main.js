@@ -3688,6 +3688,34 @@ function stairsTopLayout(type, d) {
     polys.push(rect([[ST_W - hw, (nA - nB) * T], [ST_W + hw, (nA - nB) * T],
                      [ST_W + hw, nA * T], [ST_W - hw, nA * T]]));
   }
+  // Handedness: mirror the whole generated layout horizontally across the
+  // local X=0 plane (the anchor's forward/back centerline). Flight A stays on
+  // the centerline, while the L turn and the U switchback now fold out toward
+  // the -X side instead of +X. Reflection maps a yaw angle t to 2*yaw - t;
+  // heights and the climb direction along Z are unchanged. Doing it here keeps
+  // the rendered treads/stringers, their colliders, walkable floor regions and
+  // footprint polygons exactly in sync.
+  {
+    const csM = Math.cos(yaw), snM = Math.sin(yaw);
+    const flip = (x, z) => {
+      const dx = x - d.x, dz = z - d.z;
+      const lx = dx * csM - dz * snM;
+      const lz = dx * snM + dz * csM;
+      const mx = -lx;
+      return [d.x + mx * csM + lz * snM, d.z - mx * snM + lz * csM];
+    };
+    for (const tr of treads) {
+      [tr.x, tr.z] = flip(tr.x, tr.z);
+      tr.yaw = 2 * yaw - tr.yaw;
+    }
+    [land.x, land.z] = flip(land.x, land.z);
+    land.yaw = 2 * yaw - land.yaw;
+    for (const fl of flights) {
+      [fl.x, fl.z] = flip(fl.x, fl.z);
+      fl.yaw = 2 * yaw - fl.yaw;
+    }
+    for (let i = 0; i < polys.length; i++) polys[i] = polys[i].map(([x, z]) => flip(x, z));
+  }
   return { treads, land, polys, flights };
 }
 
@@ -3960,6 +3988,16 @@ const polysOf = (x) => {
 function conflictReason(d) {
   for (const p of BUILD.pieces) {
     if (d.maxY <= p.minY + 1e-3 || d.minY >= p.maxY - 1e-3) continue; // no vertical overlap
+    // L/U stairs seat flush against the tile edge where their low entrance
+    // starts. A wall/window/doorway on that same entrance edge is therefore a
+    // doorframe the ladder is allowed to stand against, not an overlap
+    // conflict. (The wall keeps its own collider; this only permits placing
+    // the stairs there, in either order.) Walls elsewhere do not intersect the
+    // stair footprint and remain conflicts as usual.
+    const stairD = d.type === 'l_stairs' || d.type === 'u_stairs';
+    const stairP = p.type === 'l_stairs' || p.type === 'u_stairs';
+    if (stairD && IS_WALL(p.type) && p.d && Math.abs(p.d.base - d.base) < 1e-3) continue;
+    if (stairP && IS_WALL(d.type) && p.d && Math.abs(p.d.base - d.base) < 1e-3) continue;
     // Floor slabs seat on the wall tops, so their footprints necessarily cross
     // the walls' top edge band — that is structural contact, not a conflict.
     if ((IS_FLOOR(d.type) && IS_WALL(p.type)) || (IS_FLOOR(p.type) && IS_WALL(d.type))) continue;
@@ -4183,26 +4221,16 @@ function buildPieceInto(d, group, colliders, floors, ghost) {
       const cs = Math.cos(fl.yaw), sn = Math.sin(fl.yaw);
       const midx = fl.x + sn * fl.len / 2, midz = fl.z + cs * fl.len / 2;
       const midy = (fl.y0 + fl.y1) / 2 + 0.12 - (RAIL_H / 2) * Math.cos(slope);
-      const orient = new THREE.Matrix4().makeRotationFromEuler(
-        new THREE.Euler(-slope, fl.yaw, 0, 'YXZ'));
-      const ax = new THREE.Vector3().setFromMatrixColumn(orient, 0);
-      const ay = new THREE.Vector3().setFromMatrixColumn(orient, 1);
-      const az = new THREE.Vector3().setFromMatrixColumn(orient, 2);
       for (const side of [-1, 1]) {
         const off = side * (ST_W / 2 - RAIL_T / 2);
         const mesh = addMesh(unitBox, buildMatPlankD, RAIL_T, RAIL_H, fl.len,
           midx + cs * off, midy, midz - sn * off, fl.yaw);
         mesh.rotation.order = 'YXZ';
         mesh.rotation.x = -slope;
-        if (!ghost) {
-          // Same oriented box as the visible inclined stringer. t: 6 resolves
-          // against the player's vertical span, so it blocks from every side
-          // at the exact heights the rail occupies.
-          const c = { t: 6, x: mesh.position.x, y: mesh.position.y, z: mesh.position.z,
-            ax: ax.clone(), ay: ay.clone(), az: az.clone(),
-            hx: RAIL_T / 2, hy: RAIL_H / 2, hz: fl.len / 2 };
-          addCollider(c); colliders.push(c);
-        }
+        // The inclined stringers are visible hand-rails only. They deliberately
+        // have no collision record: a climber on an L/U stair must be able to
+        // walk straight off the open side (and step off the end) into a fall
+        // instead of being fenced in by an invisible-to-jump rail hitbox.
       }
     }
     return;
