@@ -2392,7 +2392,7 @@ function buildAxeMesh(scale = 1) {
 
   // ---- handle: an 8-sided faceted haft, thick and warm, knob above the head --
   const hx = 0.270;        // the haft's axis sits right of the head's centre
-  const yTop = 0.44, yBot = -2.0;
+  const yTop = 0.56, yBot = -2.0;
   const rTop = 0.160, rBot = 0.173;
   const ang = [-90, 2.9, 45.4, 90, 134.6, 177.1, 225, 270].map((d) => d * Math.PI / 180);
   const facetCols = [[150, 98, 59], [108, 72, 42], [48, 36, 22], [44, 32, 21], [44, 32, 21], [48, 36, 22], [108, 72, 42], [150, 98, 59]];
@@ -2401,8 +2401,10 @@ function buildAxeMesh(scale = 1) {
     const c = axeSrgb(...rgb);
     for (const p of [p1, p2, p3]) { hp.push(p[0] * S, p[1] * S, p[2] * S); hc.push(c.r, c.g, c.b); }
   };
-  // z is kept behind the front of the head so the head covers the haft where they overlap
-  const P = (i, y, r) => [hx + r * Math.sin(ang[i]), y, r * Math.cos(ang[i]) - 0.115];
+  // The haft runs through the centre of the head's thickness: the head is drawn
+  // over it (renderOrder) where they overlap, so the wood shows below and pokes
+  // out above the head as the knob - the stick goes through the axe head.
+  const P = (i, y, r) => [hx + r * Math.sin(ang[i]), y, r * Math.cos(ang[i])];
   for (let i = 0; i < 8; i++) {
     const j = (i + 1) % 8;
     const col = facetCols[i];
@@ -2694,8 +2696,8 @@ renderer.domElement.addEventListener('mousedown', (e) => {
 scene.add(camera); // required so the camera's children (the viewmodel) render
 const vmGroup = new THREE.Group();
 camera.add(vmGroup);
-const VM_REST = { p: [0.312, -0.085, -0.55], r: [0.13, -0.03, 0.075] };
-const VM_START = { p: [0.36, -0.95, -0.32], r: [-1.2, -0.03, 0.05] };
+const VM_REST = { p: [0.312, -0.085, -0.55], r: [0.13, -1.53, 0.075] };
+const VM_START = { p: [0.36, -0.95, -0.32], r: [-1.2, -1.53, 0.05] };
 let vmMesh = null;
 let vmId = null;
 let vmT = 1;
