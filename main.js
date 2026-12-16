@@ -2053,6 +2053,7 @@ const BUILD = {
   candIndex: 0,
   radialOpen: false,
   radialHi: -1,
+  stairRot: 0,              // quarter turns cycled with R on L/U stairs
   aim: new THREE.Vector3(),
 };
 
@@ -2117,6 +2118,16 @@ window.addEventListener('resize', () => {
   renderer.setSize(window.innerWidth, window.innerHeight);
 });
 
+// True while the feet rest on a ladder tread: the L/U ladders are steeper
+// than the walkable-slope limit, so climbing them is allowed by design.
+function onLadder() {
+  for (const f of floorRegions) {
+    if (!f.ladder) continue;
+    if (Math.abs(pos.y - f.top) <= STEP_OVER + 1e-3 && floorRegionContains(f, pos.x, pos.z)) return true;
+  }
+  return false;
+}
+
 function updatePlayer(dt) {
   if (landPause > 0) landPause = Math.max(0, landPause - dt);
   let fwd = 0, strafe = 0;
@@ -2153,7 +2164,10 @@ function updatePlayer(dt) {
     const gx = (playerGroundAt(pos.x + e, pos.z, pos.y) - playerGroundAt(pos.x - e, pos.z, pos.y)) / (2 * e);
     const gz = (playerGroundAt(pos.x, pos.z + e, pos.y) - playerGroundAt(pos.x, pos.z - e, pos.y)) / (2 * e);
     const g2 = gx * gx + gz * gz;
-    if (g2 > MAX_CLIMB * MAX_CLIMB) {
+    // The reference ladders are steeper than the 45-degree walkable-slope
+    // limit, so while the feet rest on a ladder tread (the treads tile the
+    // flight continuously) the climb restriction is lifted.
+    if (g2 > MAX_CLIMB * MAX_CLIMB && !onLadder()) {
       const climb = vel.x * gx + vel.z * gz; // > 0: motion heads uphill
       if (climb > 0) {
         vel.x -= climb * gx / g2;
@@ -2776,6 +2790,10 @@ const WIN_W = 1.2, WIN_H = 1.2, WIN_SILL = 1.0;
 const ST_W = 1.2;              // stair width
 const ST_TREAD = 0.5;          // stair tread depth per step
 const ST_RISE_MAX = 0.5;       // max riser height (walkable step)
+// L/U ladders mirror the reference photos: thin rungs on steep stringers,
+// nine per flight over the full wall height (WALL_H / 18 each).
+const LADDER_TREAD = 0.1;      // ladder rung depth
+const LADDER_RISERS = 18;      // ladder riser count, 9 per flight
 const MAX_SLOPE = 0.9;         // steeper ground never takes the shared level
 const MAX_ABOVE_GROUND = 1.5;  // a snapped top this far above the ground is a
                                // pillar, not a foundation — refuse the placement
@@ -3160,7 +3178,7 @@ function stairsTopLayout(type, d) {
   const yaw = d.yaw, cs = Math.cos(yaw), sn = Math.sin(yaw);
   const hw = ST_W / 2;
   const nA = Math.ceil(d.n / 2), nB = d.n - nA;
-  const T = ST_TREAD;
+  const T = d.tread;
   const treads = [];
   const add = (lx, lz, top, ty) => treads.push({
     x: d.x + lx * cs + lz * sn, z: d.z - lx * sn + lz * cs,
@@ -3182,8 +3200,10 @@ function stairsTopLayout(type, d) {
     top: d.base + nA * d.rise,
   };
   const polys = [rect([[-hw, 0], [hw, 0], [hw, nA * T], [-hw, nA * T]])];
-  polys.push(rect([[-padLx - padHx, nA * T], [padLx + padHx, nA * T],
-                   [padLx + padHx, nA * T + ST_W], [-padLx - padHx, nA * T + ST_W]]));
+  // padLx is the pad centre offset along local +X, padHx its half-width, so
+  // the pad spans padLx +/- padHx and covers both U lanes exactly.
+  polys.push(rect([[padLx - padHx, nA * T], [padLx + padHx, nA * T],
+                   [padLx + padHx, nA * T + ST_W], [padLx - padHx, nA * T + ST_W]]));
   // Stringer A runs a hair past both ends of flight A, top face under the
   // tread undersides.
   flights.push({
@@ -3274,20 +3294,22 @@ function computePlacement(slot) {
   }
 
   if (t === 'l_stairs' || t === 'u_stairs') {
-    // L/U stairs seat on a support top (foundation or floor) and climb upward;
-    // the seat point is the start of flight A, at the aim the player picked.
+    // L/U stairs seat on a square foundation or square floor top only, and
+    // snap onto that tile: the footprint is centred on the support centre
+    // (square-on over the tile, like the reference photos) and the yaw is the
+    // support's own yaw offset by quarter turns, cycled with R.
     const sup = slot.sup != null ? pieceById(slot.sup) : null;
     if (!sup || !IS_SUPPORT_TOP(sup.type) || !sup.d) return null;
     d.sup = sup.id;
-    d.x = slot.x; d.z = slot.z;
     d.yaw = slot.yaw || 0;
     d.base = sup.maxY;
-    d.n = Math.ceil(WALL_H / ST_RISE_MAX);
+    d.n = LADDER_RISERS;
     d.rise = WALL_H / d.n;
-    // Centre the piece on the aim: lay it out once at the raw seat, measure
-    // the footprint, shift the seat back by the footprint centre so the
-    // staircase is centred where the player aimed (and fits a square support
-    // when the aim is on one), then lay it out for real.
+    d.tread = LADDER_TREAD;
+    // Centre the piece on the support tile: lay it out once, measure the
+    // footprint, shift it so its centre lands on the support centre, then lay
+    // it out for real.
+    d.x = sup.x; d.z = sup.z;
     const raw = stairsTopLayout(t, d);
     let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
     for (const q of raw.polys)
@@ -3297,8 +3319,8 @@ function computePlacement(slot) {
         if (pz < minZ) minZ = pz;
         if (pz > maxZ) maxZ = pz;
       }
-    d.x -= (minX + maxX) / 2 - slot.x;
-    d.z -= (minZ + maxZ) / 2 - slot.z;
+    d.x -= (minX + maxX) / 2 - sup.x;
+    d.z -= (minZ + maxZ) / 2 - sup.z;
     const lay = stairsTopLayout(t, d);
     d.treads = lay.treads;
     d.land = lay.land;
@@ -3389,8 +3411,9 @@ function computePlacement(slot) {
 const IS_WALL = (t) => t === 'wall' || t === 'wall_window' || t === 'wall_doorway';
 const IS_FLOOR = (t) => t === 'floor_sq' || t === 'floor_tri';
 const IS_FOUND = (t) => t === 'foundation_sq' || t === 'foundation_tri';
-// Tops an L/U piece can seat on: a foundation's or a floor's walking surface.
-const IS_SUPPORT_TOP = (t) => IS_FOUND(t) || IS_FLOOR(t);
+// Tops an L/U piece can seat on: the walking surface of a square foundation
+// or a square floor only — triangular tiles and bare ground are not supports.
+const IS_SUPPORT_TOP = (t) => t === 'foundation_sq' || t === 'floor_sq';
 
 // Footprint rectangles of a piece or descriptor: L/U stairs span several
 // rects (two flights + landing); everything else is the single d.poly.
@@ -3581,9 +3604,9 @@ function buildPieceInto(d, group, colliders, floors, ghost) {
     const RAIL_T = 0.14, RAIL_H = 0.16, TREAD_T = 0.09;
     for (const tr of d.treads) {
       const cs = Math.cos(tr.yaw), sn = Math.sin(tr.yaw);
-      addMesh(unitBox, buildMatPlank, ST_W, TREAD_T, ST_TREAD, tr.x, tr.top - TREAD_T / 2, tr.z, tr.yaw);
+      addMesh(unitBox, buildMatPlank, ST_W, TREAD_T, d.tread, tr.x, tr.top - TREAD_T / 2, tr.z, tr.yaw);
       if (!ghost) {
-        const f = { cx: tr.x, cz: tr.z, cs, sn, ox: 0, oz: 0, hx: ST_W / 2, hz: ST_TREAD / 2, top: tr.top };
+        const f = { cx: tr.x, cz: tr.z, cs, sn, ox: 0, oz: 0, hx: ST_W / 2, hz: d.tread / 2, top: tr.top, ladder: true };
         addFloor(f); floors.push(f);
       }
     }
@@ -3592,7 +3615,7 @@ function buildPieceInto(d, group, colliders, floors, ghost) {
       addMesh(unitBox, buildMatPlankD, d.land.hx * 2, 0.08, d.land.hz * 2,
               d.land.x, d.land.top - 0.04, d.land.z, d.land.yaw);
       if (!ghost) {
-        const f = { cx: d.land.x, cz: d.land.z, cs, sn, ox: 0, oz: 0, hx: d.land.hx, hz: d.land.hz, top: d.land.top };
+        const f = { cx: d.land.x, cz: d.land.z, cs, sn, ox: 0, oz: 0, hx: d.land.hx, hz: d.land.hz, top: d.land.top, ladder: true };
         addFloor(f); floors.push(f);
       }
     }
@@ -3786,21 +3809,21 @@ function candidatesFor(type, aim) {
     const v = viewYaw();
     push({ type, x: aim.x, z: aim.z, yaw: type === 'floor_tri' ? v - Math.PI / 2 : -v });
   } else if (type === 'l_stairs' || type === 'u_stairs') {
-    // L/U stairs seat on a support top, not an edge: aim inside a foundation's
-    // or floor's walking surface. The flight climbs along the view direction
-    // (local +Z is (sin yaw, cos yaw), and viewYaw is the forward angle),
-    // snapped to quarter turns so flights stay grid-aligned.
-    const climb = Math.round(viewYaw() / (Math.PI / 2)) * (Math.PI / 2);
+    // L/U stairs seat on the walking surface of a square foundation or square
+    // floor only — never a triangular tile or bare ground. Aim inside a
+    // support top and the slot snaps to that tile: the piece centres itself on
+    // the support centre in computePlacement, and the yaw is the support's own
+    // yaw offset by the quarter turns cycled with R. Stacked supports (a floor
+    // over a foundation) resolve to the topmost surface under the aim.
+    const rot = BUILD.stairRot * (Math.PI / 2);
+    let best = null;
     for (const p of BUILD.pieces) {
       if (!IS_SUPPORT_TOP(p.type) || !p.d) continue;
-      const topPoly = IS_FOUND(p.type) ? foundationPoly(p.type, p.x, p.z, p.yaw) : p.d.poly;
-      if (pointInPoly([aim.x, aim.z], topPoly)) {
-        // Aiming at a stack of supports (floor over foundation), the surface
-        // under the aim is the one the player meant to seat on.
-        const atTop = Math.abs(p.maxY - groundAt(aim.x, aim.z)) < 0.05;
-        push({ type, sup: p.id, x: aim.x, z: aim.z, yaw: climb }, atTop);
-      }
+      const topPoly = p.type === 'foundation_sq' ? foundationPoly(p.type, p.x, p.z, p.yaw) : p.d.poly;
+      if (!pointInPoly([aim.x, aim.z], topPoly)) continue;
+      if (!best || p.maxY > best.maxY + 1e-6) best = p;
     }
+    if (best) push({ type, sup: best.id, x: best.x, z: best.z, yaw: best.yaw + rot }, true);
   } else if (type === 'stairs') {
     for (const f of BUILD.pieces) {
       if (f.type !== 'foundation_sq' && f.type !== 'foundation_tri') continue;
@@ -4061,7 +4084,19 @@ function updateBuildBar(cand) {
 // ---- input listeners ------------------------------------------------
 document.addEventListener('keydown', (e) => {
   if (BUILD.mode !== 'build') return;
-  if (e.code === 'KeyR' && !BUILD.radialOpen) { openRadial(); e.preventDefault(); return; }
+  if (e.code === 'KeyR' && !BUILD.radialOpen) {
+    // While an L/U staircase is the selected piece and the aim sits over a
+    // square support it can seat on, R cycles its orientation through the
+    // four quarter turns instead of opening the pieces wheel. Everywhere
+    // else R keeps opening the wheel.
+    if ((BUILD.piece === 'l_stairs' || BUILD.piece === 'u_stairs') &&
+        candidatesFor(BUILD.piece, buildAimPoint()).length > 0) {
+      BUILD.stairRot = (BUILD.stairRot + 1) % 4;
+      e.preventDefault();
+      return;
+    }
+    openRadial(); e.preventDefault(); return;
+  }
   if (BUILD.radialOpen) {
     // Esc cancels the menu without picking; Q/X stay inert while it is up.
     if (e.code === 'Escape') { closeRadial(false); e.preventDefault(); }
@@ -4114,6 +4149,8 @@ const buildAPI = {
   get ghost() { return BUILD.ghost; },
   get radialOpen() { return BUILD.radialOpen; },
   get radialHi() { return BUILD.radialHi; },
+  get stairRot() { return BUILD.stairRot; },
+  set stairRot(v) { BUILD.stairRot = ((v % 4) + 4) % 4; },
   get candIndex() { return BUILD.candIndex; },
   set candIndex(v) { BUILD.candIndex = v; },
   setPiece, cyclePiece, cycleCandidate,
