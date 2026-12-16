@@ -119,6 +119,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     await sleep(1200);
 
     res.restPos = restPos; res.restRot = restRot;
+    res.constants = { walk: isl.walkSpeed, run: isl.runSpeed };
     res.restSway = { phase: round(restSway.phase), blend: round(restSway.blend), x: round(restSway.offset.x), y: round(restSway.offset.y) };
     res.restSettled = restSway.blend < 1e-3 && Math.abs(restSway.offset.x) < 1e-4 && Math.abs(restSway.offset.y) < 1e-4;
     return res;
@@ -146,13 +147,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const near = (v, t, tol) => Math.abs(v - t) <= tol;
   const checks = [
     ['at rest the held item starts in its default pose with no sway', r.restSettled && near(r.restSway.x, 0, 1e-4) && near(r.restSway.y, 0, 1e-4)],
-    ['walking on flat ground reaches normal speed', w && w.grounded && near(w.speed, 4.55, 0.5)],
+    ['walking on flat ground reaches the configured normal walking speed (3.64 m/s after task 4)', w && w.grounded && near(w.speed, r.constants.walk, 0.12)],
     ['walk sway blends in fully', w && w.blendMin > 0.97 && w.blendMax > 0.98 && w.sprintMix < 0.02],
     ['walk sway uses the walking cadence (~8.4 rad/s)', w && near(w.rate, 8.4, 0.15) && near(w.measuredRate, 8.4, 0.8)],
     ['walk sway visibly moves/rocks the held item in a side-to-side cycle', w && w.distinctXSigns && w.offsetXRange > 0.024 && w.offsetYRange > 0.016 && w.offsetRZRange > 0.035],
     ['the actual camera-child viewmodel receives the sway offsets', w && w.groupXRange > 0.024 && w.groupYRange > 0.016 && w.groupRZRange > 0.035],
     ['sway stops and the item returns exactly to its default pose', r.stopAfterWalk.blend === 0 && r.stopAfterWalk.x < 1e-4 && r.stopAfterWalk.y < 1e-4 && r.groupsMatchRestAfterWalk],
-    ['sprinting reaches run speed and is flagged as sprinting', s && s.grounded && s.sprinting && near(s.speed, 11, 0.7)],
+    ['sprinting reaches the configured run speed (4.732 m/s after task 4) and is flagged as sprinting', s && s.grounded && s.sprinting && near(s.speed, r.constants.run, 0.12)],
     ['sprint sway has a faster cadence than walking', s && near(s.rate, 13.6, 0.2) && s.rate > w.rate * 1.5 && s.measuredRate > w.measuredRate * 1.5],
     ['sprint sway uses the stronger sprint amplitude', s && s.offsetXRange > w.offsetXRange * 1.4 && s.offsetYRange > w.offsetYRange * 1.4 && s.offsetRZRange > w.offsetRZRange * 1.4 && s.groupXPeak > w.groupXPeak * 1.4],
     ['sprinting sway makes multiple visible cycles', s && s.sprintMix > 0.9 && s.offsetXRange > 0.05 && s.groupYRange > 0.035],

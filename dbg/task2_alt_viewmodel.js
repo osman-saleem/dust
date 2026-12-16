@@ -75,12 +75,26 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const dist = (a, b) => Math.sqrt(a.reduce((s, v, i) => s + (v - b[i]) * (v - b[i]), 0));
     const qdot = (a, b) => Math.abs(a.reduce((s, v, i) => s + v * b[i], 0));
     const res = { rest };
+    // Task 5 adds a transient camera-look sway for normal mouse look. Let
+    // that settle before measuring the resting camera-local pose this probe
+    // is about; Alt free-look itself must not trigger it.
+    const settleLookSway = async () => {
+      await sleep(70);
+      for (let i = 0; i < 120; i++) {
+        const s = isl.vmLookSway;
+        if (s.x === 0 && s.y === 0 && s.yawVel === 0 && s.pitchVel === 0) return true;
+        await sleep(16);
+      }
+      return false;
+    };
+    res.initialLookSwaySettled = isl.vmLookSway.x === 0 && isl.vmLookSway.y === 0;
     res.base = sample();
 
     // Normal camera look: body and head both turn, so the held axe keeps its
     // screen position exactly as a first-person viewmodel normally does.
     sendMouse(500);
-    await sleep(140);
+    await sleep(90);
+    res.normalLookSwaySettled = await settleLookSway();
     res.normal = sample();
     res.normal.localShift = round(dist(res.normal.localP, res.base.localP));
     res.normal.screenShift = round(dist(res.normal.ndc.slice(0, 2), res.base.ndc.slice(0, 2)));
@@ -89,7 +103,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     // Alt look right by ~63 degrees (500 px): only the head turns.
     isl.setYaw(0);
     isl.setPitch(0.28);
-    await sleep(160);
+    await sleep(100);
+    res.resetLookSwaySettled = await settleLookSway();
     const beforeAlt = sample();
     key('AltLeft', 'keydown');
     await sleep(40);
@@ -164,7 +179,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     ['at rest the camera-child viewmodel is at its default local pose',
       r.base.localP.every((v, i) => near(v, r.rest.p[i], 1e-4)) && r.base.localR.every((v, i) => near(v, r.rest.r[i], 1e-4))],
     ['normal mouse look turns body and head together', near(n.yaw, -1.1, 0.04) && near(n.headYaw, n.yaw, 1e-5) && near(n.camRot[1], n.yaw, 1e-4)],
-    ['normal look keeps the viewmodel fixed relative to the camera screen', n.localShift < 1e-4 && n.screenShift < 1e-3],
+    ['normal look keeps the viewmodel fixed relative to the camera screen once look-sway eases', r.normalLookSwaySettled === true && r.resetLookSwaySettled === true && n.localShift < 1e-4 && n.screenShift < 1e-3],
     ['normal look does move the held item in world space with the turning body', n.worldShift > 0.3],
     ['Alt look right changes head/camera yaw while body yaw stays fixed', ar.alt === true && ar.bodyUnchanged && near(ar.yaw, 0, 1e-6) && near(ar.headYaw, -1.1, 0.04) && near(ar.camRot[1], ar.headYaw, 1e-4)],
     ['Alt look right detaches the axe from its old screen position', ar.localShift > 0.3 && ar.screenShift > 0.5 && ar.screenDx < -0.4],
