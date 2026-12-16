@@ -4525,10 +4525,9 @@ const fallingLogs = [];
 
 const chopRay = new THREE.Raycaster();
 const CENTER_NDC = new THREE.Vector2(0, 0);
-const _tm = new THREE.Matrix4(), _tn = new THREE.Matrix4(), _td = new THREE.Matrix4();
+const _tm = new THREE.Matrix4(), _tn = new THREE.Matrix4();
 const _tq = new THREE.Quaternion();
 const _zeroM = new THREE.Matrix4().makeScale(0, 0, 0);
-const _Z = new THREE.Vector3(0, 0, 1);
 
 function startSwing() {
   if (!locked || invOpen || vmId !== 'axe' || swingT >= 0) return;
@@ -4606,56 +4605,152 @@ const chopTex = new THREE.CanvasTexture(makeChopMarkTexture());
 chopTex.colorSpace = THREE.SRGBColorSpace;
 const decalMat = new THREE.MeshStandardMaterial({
   map: chopTex, alphaTest: 0.45, roughness: 1, metalness: 0,
+  polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
 });
 capFog(decalMat);
-const decalGeo = new THREE.PlaneGeometry(1, 1);
+// The mark is a tiny painted patch in the struck mesh's own geometry space:
+// 0.10 model units here versus the old 0.30 * tree.scale world quad, i.e. a
+// third of its width. It is lifted just enough to stay in front of the bark.
+const TREE_DECAL_WIDTH = 0.1;
+const DECAL_LIFT = 0.002;
+const _dm = new THREE.Matrix4();
 
-const _dx = new THREE.Vector3(), _dh = new THREE.Vector3(), _dv = new THREE.Vector3();
-const _dm = new THREE.Matrix4(), _dq = new THREE.Quaternion(), _dq2 = new THREE.Quaternion();
+// Clip a convex decal-space polygon against one side of its square.
+function clipDecalPoly(poly, axis, bound, keepGreater) {
+  const out = [];
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i], b = poly[(i + 1) % poly.length];
+    const da = keepGreater ? a[axis] - bound : bound - a[axis];
+    const db = keepGreater ? b[axis] - bound : bound - b[axis];
+    const ina = da >= -1e-12, inb = db >= -1e-12;
+    if (ina) out.push(a);
+    if (ina !== inb) {
+      const f = da / (da - db);
+      out.push({
+        s: a.s + (b.s - a.s) * f, t: a.t + (b.t - a.t) * f,
+        x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f, z: a.z + (b.z - a.z) * f,
+      });
+    }
+  }
+  return out;
+}
+
+// Build a decal by clipping the surface itself instead of pasting a flat quad
+// over it. A half-size window is projected along the struck face's normal onto
+// every front-facing triangle, clipped to the window, then lifted along each
+// triangle's own normal. The result hugs faceted trunks/logs and simply stops
+// at silhouette edges, so no part of the picture extends into thin air.
+function makeSurfaceDecalGeometry(geo, hit, matrix, width, lift) {
+  const inv = new THREE.Matrix4().copy(matrix).invert();
+  const P = hit.point.clone().applyMatrix4(inv);
+  const N = hit.face.normal.clone().normalize();
+  const ref = Math.abs(N.y) < 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0);
+  const U = new THREE.Vector3().crossVectors(ref, N).normalize();
+  const V = new THREE.Vector3().crossVectors(N, U).normalize();
+  // A little roll so repeated chops do not line up (same range as before).
+  const roll = (Math.random() - 0.5) * 0.6;
+  const cs = Math.cos(roll), sn = Math.sin(roll);
+  // Rolled decal axes; U x V is still the hit face's normal N.
+  const U2 = U.clone().multiplyScalar(cs).addScaledVector(V, sn);
+  const V2 = V.clone().multiplyScalar(cs).addScaledVector(U, -sn);
+  const h = width / 2;
+  const pos = geo.attributes.position;
+  const idx = geo.index;
+  const triCount = idx ? idx.count / 3 : pos.count / 3;
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+  const e1 = new THREE.Vector3(), e2 = new THREE.Vector3(), fn = new THREE.Vector3();
+  const positions = [], normals = [], uvs = [];
+  const project = (p) => {
+    const dx = p.x - P.x, dy = p.y - P.y, dz = p.z - P.z;
+    return {
+      s: dx * U2.x + dy * U2.y + dz * U2.z,
+      t: dx * V2.x + dy * V2.y + dz * V2.z,
+      x: p.x, y: p.y, z: p.z,
+    };
+  };
+  for (let ti = 0; ti < triCount; ti++) {
+    const ia = idx ? idx.getX(ti * 3) : ti * 3;
+    const ib = idx ? idx.getX(ti * 3 + 1) : ti * 3 + 1;
+    const ic = idx ? idx.getX(ti * 3 + 2) : ti * 3 + 2;
+    a.fromBufferAttribute(pos, ia);
+    b.fromBufferAttribute(pos, ib);
+    c.fromBufferAttribute(pos, ic);
+    e1.subVectors(b, a); e2.subVectors(c, a);
+    fn.crossVectors(e1, e2);
+    if (fn.lengthSq() < 1e-14) continue;
+    fn.normalize();
+    // Only the outward-visible part of the surface can receive paint.
+    if (fn.dot(N) <= 1e-4) continue;
+    let poly = [project(a), project(b), project(c)];
+    poly = clipDecalPoly(poly, 's', -h, true);
+    if (poly.length < 3) continue;
+    poly = clipDecalPoly(poly, 's', h, false);
+    if (poly.length < 3) continue;
+    poly = clipDecalPoly(poly, 't', -h, true);
+    if (poly.length < 3) continue;
+    poly = clipDecalPoly(poly, 't', h, false);
+    if (poly.length < 3) continue;
+    // Keep the winding facing outward along the triangle normal.
+    let area2 = 0;
+    for (let i = 0; i < poly.length; i++) {
+      const p = poly[i], q = poly[(i + 1) % poly.length];
+      area2 += p.s * q.t - q.s * p.t;
+    }
+    if (area2 < 0) poly.reverse();
+    if (Math.abs(area2) < 1e-12) continue;
+    const tri = [];
+    for (const p of poly) {
+      tri.push({
+        x: p.x + fn.x * lift, y: p.y + fn.y * lift, z: p.z + fn.z * lift,
+        u: p.s / width + 0.5, v: p.t / width + 0.5,
+      });
+    }
+    for (let i = 1; i < tri.length - 1; i++) {
+      for (const p of [tri[0], tri[i], tri[i + 1]]) {
+        positions.push(p.x, p.y, p.z);
+        normals.push(fn.x, fn.y, fn.z);
+        uvs.push(p.u, p.v);
+      }
+    }
+  }
+  if (!positions.length) return null;
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  out.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  out.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  return out;
+}
 
 function addChopDecal(tree, hit) {
   hit.object.getMatrixAt(hit.instanceId, _dm);
-  _dx.copy(hit.face.normal).transformDirection(_dm).normalize(); // world normal
-  // Orient the mark so its long edge wraps horizontally around the trunk and
-  // give it a little roll so repeated chops do not line up.
-  _dh.set(0, 1, 0).cross(_dx);
-  if (_dh.lengthSq() < 1e-6) _dh.set(1, 0, 0);
-  _dh.normalize();
-  _dv.crossVectors(_dx, _dh).normalize();
-  _dm.makeBasis(_dh, _dv, _dx);
-  _dq.setFromRotationMatrix(_dm);
-  _dq2.setFromAxisAngle(_Z, (Math.random() - 0.5) * 0.6);
-  _dq.multiply(_dq2);
-  const mesh = new THREE.Mesh(decalGeo, decalMat);
-  mesh.quaternion.copy(_dq);
-  mesh.position.copy(hit.point).addScaledVector(_dx, 0.03 + Math.random() * 0.05);
-  mesh.scale.setScalar(0.3 * tree.scale);
+  const geo = makeSurfaceDecalGeometry(hit.object.geometry, hit, _dm, TREE_DECAL_WIDTH, DECAL_LIFT);
+  if (!geo) return;
+  const mesh = new THREE.Mesh(geo, decalMat);
+  // Geometry is in the trunk's own space, so the decal uses the tree's current
+  // instance matrix. When the tree tips, updateFallingTrees() copies each new
+  // instance matrix to these meshes as well: the paint stays on the bark.
+  mesh.matrixAutoUpdate = false;
+  mesh.matrix.copy(_dm);
+  mesh.matrixWorldNeedsUpdate = true;
   scene.add(mesh);
-  // Local transform relative to the tree's original frame, so the mark rides
-  // along while the tree falls.
-  tree.decals.push({
-    mesh,
-    local: new THREE.Matrix4().compose(mesh.position, mesh.quaternion, mesh.scale),
-  });
+  tree.decals.push({ mesh });
 }
 
-// A gouge on a fallen log. The log never moves, so the mark is a plain
-// world-space mesh; it is removed again when the log vanishes.
+// A gouge on a fallen log, projected/clipped onto its facets the same way.
+// It is big and stationary, so keep its old world-size rule and remove the
+// mesh when the log finishes shrinking away.
 function addLogDecal(c, hit) {
   logMesh.getMatrixAt(c.idx, _dm);
-  _dx.copy(hit.face.normal).transformDirection(_dm).normalize();
-  _dh.set(0, 1, 0).cross(_dx);
-  if (_dh.lengthSq() < 1e-6) _dh.set(1, 0, 0);
-  _dh.normalize();
-  _dv.crossVectors(_dx, _dh).normalize();
-  _dm.makeBasis(_dh, _dv, _dx);
-  _dq.setFromRotationMatrix(_dm);
-  _dq2.setFromAxisAngle(_Z, (Math.random() - 0.5) * 0.6);
-  _dq.multiply(_dq2);
-  const mesh = new THREE.Mesh(decalGeo, decalMat);
-  mesh.quaternion.copy(_dq);
-  mesh.position.copy(hit.point).addScaledVector(_dx, 0.03 + Math.random() * 0.05);
-  mesh.scale.setScalar(Math.min(0.5 * c.r1, 1.8)); // mark scales with the trunk
+  const girth = new THREE.Vector3().setFromMatrixColumn(_dm, 0).length();
+  const worldWidth = Math.min(0.5 * c.r1, 1.8);
+  const geo = makeSurfaceDecalGeometry(
+    hit.object.geometry, hit, _dm, worldWidth / girth, 0.012 / girth
+  );
+  if (!geo) return;
+  const mesh = new THREE.Mesh(geo, decalMat);
+  mesh.matrixAutoUpdate = false;
+  mesh.matrix.copy(_dm);
+  mesh.matrixWorldNeedsUpdate = true;
   scene.add(mesh);
   c.decals.push(mesh);
 }
@@ -4770,8 +4865,8 @@ function updateFallingTrees(dt) {
     tree.canopyMesh.instanceMatrix.needsUpdate = true;
     // The cut marks ride along with the trunk.
     for (const d of tree.decals) {
-      _td.copy(_tm).multiply(d.local);
-      d.mesh.matrix.copy(_td);
+      d.mesh.matrix.copy(_tm);
+      d.mesh.matrixWorldNeedsUpdate = true;
     }
   }
 }
@@ -4807,6 +4902,10 @@ function updateFallingLogs(dt) {
     _tm.scale(shrink, shrink, shrink);
     logMesh.setMatrixAt(c.idx, _tm);
     logMesh.instanceMatrix.needsUpdate = true;
+    for (const m of c.decals) {
+      m.matrix.copy(_tm);
+      m.matrixWorldNeedsUpdate = true;
+    }
   }
 }
 
