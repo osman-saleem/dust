@@ -26,8 +26,8 @@
     }
     #crosshair {
       position: fixed; top: 50%; left: 50%; z-index: 5; display: none;
-      width: 4px; height: 4px; margin: -2px 0 0 -2px; border-radius: 50%;
-      background: rgba(255,255,255,.85); box-shadow: 0 0 4px rgba(0,0,0,.5);
+      width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: 50%;
+      background: rgba(255,255,255,.85); box-shadow: 0 0 8px rgba(0,0,0,.5);
       pointer-events: none;
     }
     /* ---- HUD: inventory, hotbar, prompts ----
@@ -37,65 +37,65 @@
     #inv-upper, #hotbar {
       position: fixed; left: 50%; transform: translateX(-50%);
       display: grid; grid-template-columns: repeat(6, auto);
-      gap: 5px; z-index: 20;
+      gap: 10px; z-index: 20;
       user-select: none;
     }
-    #inv-upper { bottom: 96px; display: none; }
+    #inv-upper { bottom: 192px; display: none; }
     #inv-upper.open { display: grid; }
-    #hotbar { bottom: 14px; }
+    #hotbar { bottom: 28px; }
     #inv-title {
       position: fixed; left: 50%; transform: translateX(-50%);
-      bottom: 327px; z-index: 20; display: none; pointer-events: none;
-      font: 700 15px/1 system-ui, -apple-system, "Segoe UI", sans-serif;
-      letter-spacing: 1px; color: #fff;
-      text-shadow: 0 2px 4px rgba(0,0,0,0.7);
+      bottom: 654px; z-index: 20; display: none; pointer-events: none;
+      font: 700 30px/1 system-ui, -apple-system, "Segoe UI", sans-serif;
+      letter-spacing: 2px; color: #fff;
+      text-shadow: 0 4px 8px rgba(0,0,0,0.7);
     }
     #inv-title.open { display: block; }
     .slot {
-      width: 52px; height: 52px; border-radius: 3px; position: relative;
+      width: 104px; height: 104px; border-radius: 6px; position: relative;
       background-color: rgba(62,58,52,0.9);
-      background-size: 40px 40px; background-repeat: no-repeat; background-position: center;
-      border: 1px solid rgba(0,0,0,0.45);
-      box-shadow: inset 0 1px 0 rgba(255,255,255,0.08), 0 2px 5px rgba(0,0,0,0.35);
+      background-size: 80px 80px; background-repeat: no-repeat; background-position: center;
+      border: 2px solid rgba(0,0,0,0.45);
+      box-shadow: inset 0 2px 0 rgba(255,255,255,0.08), 0 4px 10px rgba(0,0,0,0.35);
       transition: background-color .08s, border-color .08s;
     }
     .slot:hover { background-color: rgba(82,76,68,0.92); }
     .slot.sel {
       background-color: rgba(39,100,146,0.9);
       border-color: #5b93bd;
-      box-shadow: inset 0 1px 0 rgba(255,255,255,0.15), 0 0 8px rgba(70,140,200,0.45);
+      box-shadow: inset 0 2px 0 rgba(255,255,255,0.15), 0 0 16px rgba(70,140,200,0.45);
     }
     .slot.drag-src { opacity: 0.35; }
     .slot.drag-over { border-color: #7fb2d9; background-color: rgba(39,100,146,0.45); }
     .slot .count {
-      position: absolute; right: 3px; bottom: 2px;
-      font: 700 11px/1 ui-monospace, Consolas, monospace;
-      color: #fff; text-shadow: 0 1px 2px rgba(0,0,0,0.8);
+      position: absolute; right: 6px; bottom: 4px;
+      font: 700 22px/1 ui-monospace, Consolas, monospace;
+      color: #fff; text-shadow: 0 2px 4px rgba(0,0,0,0.8);
     }
     .slot .num {
-      position: absolute; left: 3px; top: 2px;
-      font: 600 10px/1 ui-monospace, Consolas, monospace;
-      color: rgba(255,255,255,0.5); text-shadow: 0 1px 2px rgba(0,0,0,0.6);
+      position: absolute; left: 6px; top: 4px;
+      font: 600 20px/1 ui-monospace, Consolas, monospace;
+      color: rgba(255,255,255,0.5); text-shadow: 0 2px 4px rgba(0,0,0,0.6);
     }
     #drag-ghost {
-      position: fixed; width: 56px; height: 56px; z-index: 30; display: none;
+      position: fixed; width: 112px; height: 112px; z-index: 30; display: none;
       pointer-events: none; transform: translate(-50%,-50%);
-      background-size: 44px 44px; background-repeat: no-repeat; background-position: center;
-      filter: drop-shadow(0 2px 6px rgba(0,0,0,.5));
+      background-size: 88px 88px; background-repeat: no-repeat; background-position: center;
+      filter: drop-shadow(0 4px 12px rgba(0,0,0,.5));
     }
     #pickup {
-      position: fixed; left: 50%; transform: translateX(-50%); bottom: 88px;
+      position: fixed; left: 50%; transform: translateX(-50%); bottom: 176px;
       z-index: 20; display: none; pointer-events: none;
-      color: #fff; font: 14px system-ui, -apple-system, "Segoe UI", sans-serif;
-      background: rgba(0,0,0,.5); padding: 6px 14px; border-radius: 6px;
-      text-shadow: 0 1px 3px rgba(0,0,0,.6);
+      color: #fff; font: 28px system-ui, -apple-system, "Segoe UI", sans-serif;
+      background: rgba(0,0,0,.5); padding: 12px 28px; border-radius: 12px;
+      text-shadow: 0 2px 6px rgba(0,0,0,.6);
     }
     #pickup b { color: #ffd27f; }
     #toast {
       position: fixed; left: 50%; top: 30%; transform: translateX(-50%);
       z-index: 20; pointer-events: none;
-      color: #fff; font: 600 18px system-ui, -apple-system, "Segoe UI", sans-serif;
-      text-shadow: 0 1px 5px rgba(0,0,0,.7);
+      color: #fff; font: 600 36px system-ui, -apple-system, "Segoe UI", sans-serif;
+      text-shadow: 0 2px 10px rgba(0,0,0,.7);
       opacity: 0; transition: opacity .25s;
     }
     #toast.show { opacity: 1; }
@@ -113,29 +113,29 @@
       pointer-events: none;
     }
     #radialfx .ring {
-      position: absolute; left: -190px; top: -190px;
-      width: 380px; height: 380px; border-radius: 50%;
+      position: absolute; left: -380px; top: -380px;
+      width: 760px; height: 760px; border-radius: 50%;
       background: radial-gradient(circle at 50% 40%, #f7f0e3 0%, #f0e8d7 60%, #e6dcc6 100%);
-      box-shadow: 0 16px 44px rgba(0, 0, 0, 0.5), inset 0 0 0 1px rgba(255, 255, 255, 0.5);
+      box-shadow: 0 32px 88px rgba(0, 0, 0, 0.5), inset 0 0 0 2px rgba(255, 255, 255, 0.5);
       pointer-events: none;
     }
     #radialfx .hub {
-      position: absolute; left: -100px; top: -100px;
-      width: 200px; height: 200px; border-radius: 50%;
+      position: absolute; left: -200px; top: -200px;
+      width: 400px; height: 400px; border-radius: 50%;
       background: rgba(20, 27, 35, 0.78);
-      box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.10), 0 8px 24px rgba(0, 0, 0, 0.35);
+      box-shadow: inset 0 0 0 4px rgba(255, 255, 255, 0.10), 0 16px 48px rgba(0, 0, 0, 0.35);
       display: flex; flex-direction: column; align-items: center; justify-content: center;
-      gap: 5px; padding: 14px; box-sizing: border-box;
+      gap: 10px; padding: 28px; box-sizing: border-box;
       text-align: center; pointer-events: none; overflow: hidden;
     }
     #radialfx .hub .ic { display: flex; align-items: center; justify-content: center; }
-    #radialfx .hub .ic svg { width: 72px; height: 72px; color: #e2574b; }
+    #radialfx .hub .ic svg { width: 144px; height: 144px; color: #e2574b; }
     #radialfx .hub .ic svg path { fill: rgba(226, 87, 75, 0.16); }
-    #radialfx .hub .nm { font: 700 20px system-ui, -apple-system, "Segoe UI", sans-serif; color: #fff; line-height: 1.1; }
-    #radialfx .hub .ds { font: 400 12px system-ui, -apple-system, "Segoe UI", sans-serif; color: rgba(255, 255, 255, 0.8); line-height: 1.25; }
+    #radialfx .hub .nm { font: 700 40px system-ui, -apple-system, "Segoe UI", sans-serif; color: #fff; line-height: 1.1; }
+    #radialfx .hub .ds { font: 400 24px system-ui, -apple-system, "Segoe UI", sans-serif; color: rgba(255, 255, 255, 0.8); line-height: 1.25; }
     #radial .wedge {
-      position: absolute; left: -32px; top: -32px;
-      width: 64px; height: 64px;
+      position: absolute; left: -64px; top: -64px;
+      width: 128px; height: 128px;
       display: flex; align-items: center; justify-content: center;
       pointer-events: auto;
       user-select: none;
@@ -144,48 +144,52 @@
       display: flex; align-items: center; justify-content: center;
       width: 100%; height: 100%;
     }
-    #radial .wedge .ic svg { width: 36px; height: 36px; color: #c9403a; }
+    #radial .wedge .ic svg { width: 72px; height: 72px; color: #c9403a; }
     #radial .wedge .lbl {
       position: absolute; width: 1px; height: 1px; margin: -1px;
       overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
       border: 0; padding: 0;
     }
     #radial .wedge .plate {
-      position: absolute; inset: -7px -4px;
+      position: absolute; inset: -14px -8px;
       display: none;
       background: linear-gradient(180deg, #e2574b 0%, #c2392e 100%);
       clip-path: polygon(10% 0, 90% 0, 78% 100%, 22% 100%);
-      border-radius: 5px;
-      box-shadow: 0 5px 14px rgba(0, 0, 0, 0.4);
+      border-radius: 10px;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.4);
     }
     #radial .wedge.hi .plate { display: block; }
-    #radial .wedge.hi .ic svg { width: 40px; height: 40px; color: #fff; }
+    #radial .wedge.hi .ic svg { width: 80px; height: 80px; color: #fff; }
     /* While right mouse holds the ring open, draw our own pointer so every
        opening visibly starts at the exact hub centre, independent of where
        the OS pointer was parked before the pointer lock was released. */
     body.radial-open, body.radial-open #radial .wedge { cursor: none; }
     #radial-cursor {
       position: fixed; left: 50%; top: 50%; z-index: 30; display: none;
-      width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%;
-      background: #fff; border: 2px solid #17202a;
-      box-shadow: 0 1px 5px rgba(0,0,0,.65);
+      /* 28 px content + 4 px border each side = 36 px visible dot (2x the
+         original 18 px visible dot); offsets use the outer radius so the dot
+         stays exactly centred on the tracked pointer. */
+      width: 28px; height: 28px; margin: -18px 0 0 -18px; border-radius: 50%;
+      background: #fff; border: 4px solid #17202a;
+      box-shadow: 0 2px 10px rgba(0,0,0,.65);
       pointer-events: none;
     }
     #buildbar {
-      position: fixed; left: 50%; transform: translateX(-50%); bottom: 84px;
+      position: fixed; left: 50%; transform: translateX(-50%); bottom: 168px;
       z-index: 20; display: none; pointer-events: none;
-      color: #fff; font: 13px system-ui, -apple-system, "Segoe UI", sans-serif;
+      color: #fff; font: 26px system-ui, -apple-system, "Segoe UI", sans-serif;
       background: rgba(12, 16, 24, 0.72);
-      border: 1px solid rgba(255, 255, 255, 0.14);
-      border-radius: 8px; padding: 8px 16px;
-      box-shadow: 0 4px 18px rgba(0, 0, 0, 0.35);
-      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
-      white-space: nowrap;
+      border: 2px solid rgba(255, 255, 255, 0.14);
+      border-radius: 16px; padding: 16px 32px;
+      box-shadow: 0 8px 36px rgba(0, 0, 0, 0.35);
+      text-shadow: 0 2px 6px rgba(0, 0, 0, 0.6);
+      width: max-content; max-width: calc(100vw - 24px); box-sizing: border-box;
+      white-space: normal; text-align: center;
     }
     #buildbar b { color: #ffd27f; }
     #buildbar .ok { color: #7dff9e; }
     #buildbar .no { color: #ff8a8a; }
-    #buildbar .hint { opacity: 0.75; margin-left: 10px; font-size: 11px; }
+    #buildbar .hint { opacity: 0.75; margin-left: 20px; font-size: 22px; }
   </style>
   <script type="importmap">
     { "imports": { "three": "./three.module.js" } }

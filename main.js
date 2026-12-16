@@ -4481,7 +4481,7 @@ function buildRadial() {
       '<div class="plate"></div>' +
       '<span class="ic" style="transform:rotate(' + (-ang) + 'deg)">' + pieceIcon(p.id) + '</span>' +
       '<span class="lbl">' + p.name + '</span>';
-    w.style.transform = 'rotate(' + ang + 'deg) translateY(-140px)';
+    w.style.transform = 'rotate(' + ang + 'deg) translateY(-280px)';
     radialEl.appendChild(w);
   });
   updateHubUI();
