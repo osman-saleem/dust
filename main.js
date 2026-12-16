@@ -3602,6 +3602,8 @@ const BOW = {
   shots: 0,
   lastShotAge: 0,
   magazineSize: 1,
+  returnT: 0,         // 0..1 phase of the smooth post-draw/after-shot lowering
+  returnTime: 0.35,   // seconds to ease from the aimed pose back to the resting pose
 };
 // Temporary rotation used to keep the arm body-fixed while the head free-looks.
 const _vmAltAxis = new THREE.Vector3();
@@ -3709,6 +3711,7 @@ function equipViewmodel(id) {
     // imaginary size-one magazine until it is actually fired.
     BOW.drawing = false; BOW.drawT = 0; BOW.ready = false; BOW.rmbHeld = false;
   }
+  if (id === 'bow') BOW.returnT = 0; // a freshly equipped bow raises from its normal start pose
   vmId = id;
   if (vmMesh) { vmGroup.remove(vmMesh); vmMesh = null; }
   if (vmBowArrow) vmBowArrow.visible = false;
@@ -3762,8 +3765,19 @@ function updateViewmodel(dt) {
     vmGroup.rotation.set(rest.r[0], rest.r[1], rest.r[2]);
   }
   if (isBow) {
-    const raw = BOW.drawing ? THREE.MathUtils.clamp(BOW.drawT / BOW.drawTime, 0, 1) : 0;
-    const ep = raw * raw * (3 - 2 * raw);
+    // While drawing, the aim blend follows the pull. After firing or releasing
+    // the pull, returnT carries the pose smoothly back to rest over returnTime
+    // instead of dropping drawT to zero and snapping the model down at once.
+    let raw = 0;
+    if (BOW.drawing) {
+      raw = THREE.MathUtils.clamp(BOW.drawT / BOW.drawTime, 0, 1);
+      if (BOW.returnT > 0) BOW.returnT = Math.max(0, BOW.returnT - dt / BOW.returnTime);
+    } else if (BOW.returnT > 0) {
+      BOW.returnT = Math.max(0, BOW.returnT - dt / BOW.returnTime);
+    }
+    if (BOW.returnT < 1e-7) BOW.returnT = 0;
+    const phase = Math.max(raw, BOW.returnT);
+    const ep = phase * phase * (3 - 2 * phase);
     if (ep > 0) {
       // Raise from the resting carry pose into the diagonal full-draw pose.
       vmGroup.position.set(
@@ -6286,7 +6300,10 @@ function startBowDraw() {
 
 function releaseBowDraw() {
   BOW.rmbHeld = false;
-  if (BOW.drawing) { BOW.drawing = false; BOW.drawT = 0; BOW.ready = false; }
+  if (BOW.drawing) {
+    BOW.returnT = Math.max(BOW.returnT, THREE.MathUtils.clamp(BOW.drawT / BOW.drawTime, 0, 1));
+    BOW.drawing = false; BOW.drawT = 0; BOW.ready = false;
+  }
 }
 
 function updateBow(dt) {
@@ -6294,6 +6311,7 @@ function updateBow(dt) {
     // Losing focus/opening inventory/equipping another item cancels the pull.
     // The arrow stays chambered (already removed from the inventory).
     if (BOW.drawing || BOW.rmbHeld) {
+      if (BOW.drawing) BOW.returnT = Math.max(BOW.returnT, THREE.MathUtils.clamp(BOW.drawT / BOW.drawTime, 0, 1));
       BOW.rmbHeld = false; BOW.drawing = false; BOW.drawT = 0; BOW.ready = false;
     }
     return;
@@ -6438,6 +6456,7 @@ function tryFireBow() {
   // pulled back launches it. Early clicks are ignored (not queued).
   if (!BOW.rmbHeld || !BOW.drawing || !BOW.ready || BOW.chambered < 1 || BOW.drawT < BOW.drawTime) return false;
   BOW.chambered = 0; // firing empties the size-one magazine
+  BOW.returnT = 1; // hold the aimed pose on this frame, then ease down to rest
   BOW.drawing = false;
   BOW.ready = false;
   BOW.drawT = 0;
@@ -6455,7 +6474,10 @@ window.addEventListener('mouseup', (e) => {
 window.addEventListener('blur', () => {
   BOW.rmbHeld = false;
   primaryHeld = false;
-  if (BOW.drawing) { BOW.drawing = false; BOW.drawT = 0; BOW.ready = false; }
+  if (BOW.drawing) {
+    BOW.returnT = Math.max(BOW.returnT, THREE.MathUtils.clamp(BOW.drawT / BOW.drawTime, 0, 1));
+    BOW.drawing = false; BOW.drawT = 0; BOW.ready = false;
+  }
 });
 
 // ---------------- Chopping trees ----------------
@@ -6941,7 +6963,7 @@ function bowTipNdcNow() {
 }
 
 // Debug hook for browser console inspection.
-window.__island = { scene, camera, renderer, terrain, water, sampleTerrain, groundAt, playerGroundAt, cabin, floorRegions, addItem, items: ITEMS, player: { pos, vel }, keys, get walkSpeed() { return WALK_SPEED; }, get runSpeed() { return RUN_SPEED; }, get airMove() { return AIR_MOVE; }, get airControl() { return AIR_CONTROL; }, get jumpVelocity() { return JUMP_VELOCITY; }, get jumpHeight() { return JUMP_HEIGHT; }, get wallTopMargin() { return WALL_TOP_MARGIN; }, setYaw: (v) => { yaw = v; headYaw = v; }, setPitch: (v) => { pitch = v; }, get yaw() { return yaw; }, get headYaw() { return headYaw; }, get altHeld() { return altHeld; }, get optionsOpen() { return optionsOpen; }, get started() { return started; }, warp: (x, z) => { pos.set(x, groundAt(x, z), z); vel.set(0, 0, 0); onGround = true; }, tick: updatePlayer, get onGround() { return onGround; }, get landPause() { return landPause; }, colliderCount: colliders.length, colliders, treeCount, trees, CHOP_HITS, TREE_WOOD_PER_HIT, RESOURCE_NODE_HITS, resourceNodes, resourceTypes: RESOURCE_TYPES, get sparkStats() { return { ...SPARK_STATS, active: sparks.length }; }, get swingState() { return { t: swingT, tool: swingTool, cooldown: swingCooldown, primaryHeld }; }, swing: startSwing, pickaxeHit, chopHit, get swinging() { return swingT >= 0; }, get vm() { return vmId; }, get vmGroup() { return vmGroup; }, get vmBowRest() { return { p: VM_BOW_REST.p.slice(), r: VM_BOW_REST.r.slice() }; }, get vmBowAim() { return { p: VM_BOW_AIM.p.slice(), r: VM_BOW_AIM.r.slice() }; }, get vmSway() { return { phase: VM_SWAY.phase, blend: VM_SWAY.blend, sprintMix: VM_SWAY.sprintMix, rate: VM_SWAY.rate, offset: { ...VM_SWAY.offset } }; }, get sprintingNow() { return playerSprinting; }, get bow() { return { drawTime: BOW.drawTime, chambered: BOW.chambered, magazineSize: BOW.magazineSize, drawing: BOW.drawing, drawT: BOW.drawT, drawProgress: BOW.drawing ? BOW.drawT / BOW.drawTime : 0, ready: BOW.ready, rmbHeld: BOW.rmbHeld, shots: BOW.shots, ammo: countArrows() }; }, get bowArrowView() { return vmBowArrow; }, get bowTipNdc() { return bowTipNdcNow(); }, get arrowProjectiles() { return flyingArrows; }, get arrowSpeed() { return ARROW_SPEED; }, bowStart: startBowDraw, bowRelease: releaseBowDraw, bowFire: tryFireBow, get vmLookSway() { return { yawVel: VM_LOOK.yawVel, pitchVel: VM_LOOK.pitchVel, rawYawVel: VM_LOOK.rawYawVel, rawPitchVel: VM_LOOK.rawPitchVel, targetX: VM_LOOK.targetX, targetY: VM_LOOK.targetY, x: VM_LOOK.x, y: VM_LOOK.y, maxX: VM_LOOK.maxX, maxY: VM_LOOK.maxY, ref: VM_LOOK.ref, velTau: VM_LOOK.velTau, offsetTau: VM_LOOK.offsetTau }; }, treeDebug, treePositions, treeBillboards, get treeSpCounts() { return SPECIES.map((s) => s.trees.length); }, species: SPECIES.map((s) => ({ id: s.id, trunkColor: s.trunkColor, canopyColor: s.canopyColor })), boulderCount, boulderPositions, logCount, branchCount, logPositions, branchPositions, woodDiag, setDayTime: (t) => { timeOfDay = ((t % 1) + 1) % 1; }, dayLength: DAY_LENGTH, get timeOfDay() { return timeOfDay; }, inventory: { slots: inv, dropped, get open() { return invOpen; }, get selected() { return selected; }, get target() { return target; }, toggle: toggleInventory, selectHotbar, throwItem, tryPickup, setLocked: (v) => { locked = v; syncOverlay(); } }, build: buildAPI, deploy: deployAPI };
+window.__island = { scene, camera, renderer, terrain, water, sampleTerrain, groundAt, playerGroundAt, cabin, floorRegions, addItem, items: ITEMS, player: { pos, vel }, keys, get walkSpeed() { return WALK_SPEED; }, get runSpeed() { return RUN_SPEED; }, get airMove() { return AIR_MOVE; }, get airControl() { return AIR_CONTROL; }, get jumpVelocity() { return JUMP_VELOCITY; }, get jumpHeight() { return JUMP_HEIGHT; }, get wallTopMargin() { return WALL_TOP_MARGIN; }, setYaw: (v) => { yaw = v; headYaw = v; }, setPitch: (v) => { pitch = v; }, get yaw() { return yaw; }, get headYaw() { return headYaw; }, get altHeld() { return altHeld; }, get optionsOpen() { return optionsOpen; }, get started() { return started; }, warp: (x, z) => { pos.set(x, groundAt(x, z), z); vel.set(0, 0, 0); onGround = true; }, tick: updatePlayer, get onGround() { return onGround; }, get landPause() { return landPause; }, colliderCount: colliders.length, colliders, treeCount, trees, CHOP_HITS, TREE_WOOD_PER_HIT, RESOURCE_NODE_HITS, resourceNodes, resourceTypes: RESOURCE_TYPES, get sparkStats() { return { ...SPARK_STATS, active: sparks.length }; }, get swingState() { return { t: swingT, tool: swingTool, cooldown: swingCooldown, primaryHeld }; }, swing: startSwing, pickaxeHit, chopHit, get swinging() { return swingT >= 0; }, get vm() { return vmId; }, get vmGroup() { return vmGroup; }, get vmBowRest() { return { p: VM_BOW_REST.p.slice(), r: VM_BOW_REST.r.slice() }; }, get vmBowAim() { return { p: VM_BOW_AIM.p.slice(), r: VM_BOW_AIM.r.slice() }; }, get vmSway() { return { phase: VM_SWAY.phase, blend: VM_SWAY.blend, sprintMix: VM_SWAY.sprintMix, rate: VM_SWAY.rate, offset: { ...VM_SWAY.offset } }; }, get sprintingNow() { return playerSprinting; }, get bow() { return { drawTime: BOW.drawTime, chambered: BOW.chambered, magazineSize: BOW.magazineSize, drawing: BOW.drawing, drawT: BOW.drawT, drawProgress: BOW.drawing ? BOW.drawT / BOW.drawTime : 0, ready: BOW.ready, rmbHeld: BOW.rmbHeld, shots: BOW.shots, ammo: countArrows(), returnT: BOW.returnT, returnTime: BOW.returnTime }; }, get bowArrowView() { return vmBowArrow; }, get bowTipNdc() { return bowTipNdcNow(); }, get arrowProjectiles() { return flyingArrows; }, get arrowSpeed() { return ARROW_SPEED; }, bowStart: startBowDraw, bowRelease: releaseBowDraw, bowFire: tryFireBow, get vmLookSway() { return { yawVel: VM_LOOK.yawVel, pitchVel: VM_LOOK.pitchVel, rawYawVel: VM_LOOK.rawYawVel, rawPitchVel: VM_LOOK.rawPitchVel, targetX: VM_LOOK.targetX, targetY: VM_LOOK.targetY, x: VM_LOOK.x, y: VM_LOOK.y, maxX: VM_LOOK.maxX, maxY: VM_LOOK.maxY, ref: VM_LOOK.ref, velTau: VM_LOOK.velTau, offsetTau: VM_LOOK.offsetTau }; }, treeDebug, treePositions, treeBillboards, get treeSpCounts() { return SPECIES.map((s) => s.trees.length); }, species: SPECIES.map((s) => ({ id: s.id, trunkColor: s.trunkColor, canopyColor: s.canopyColor })), boulderCount, boulderPositions, logCount, branchCount, logPositions, branchPositions, woodDiag, setDayTime: (t) => { timeOfDay = ((t % 1) + 1) % 1; }, dayLength: DAY_LENGTH, get timeOfDay() { return timeOfDay; }, inventory: { slots: inv, dropped, get open() { return invOpen; }, get selected() { return selected; }, get target() { return target; }, toggle: toggleInventory, selectHotbar, throwItem, tryPickup, setLocked: (v) => { locked = v; syncOverlay(); } }, build: buildAPI, deploy: deployAPI };
 
 function animate() {
   requestAnimationFrame(animate);
