@@ -335,7 +335,7 @@ const near = (v, t, tol) => v !== undefined && Math.abs(v - t) <= tol;
     window.__wl = p.piece;
     const d = p.piece.d;
     // Hold W until a threshold is met (or give up): fixed sleeps are useless
-    // here — the whole L is ~3 m of treads and the walk speed is 6.5 m/s.
+    // here — the whole L is ~3 m of treads and the walk speed is 4.55 m/s.
     // Reports whether the threshold was actually reached.
     const hold = async (test, maxMs) => {
       isl.keys['KeyW'] = true;

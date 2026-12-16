@@ -66,7 +66,7 @@ const URL = 'http://localhost:8021/index.html';
 
     res.runFwd = await measure(spot, ['KeyW', 'ShiftLeft'], 500);           // sprint forward
     // Diagonal input is not normalized by the engine, so a diagonal walk
-    // covers 6.5 * sqrt(2) ≈ 9.19 m/s; the gate must still drop the sprint.
+    // covers 4.55 * sqrt(2) ≈ 6.43 m/s; the gate must still drop the sprint.
     res.runFwdStrafe = await measure(spot, ['KeyW', 'KeyD', 'ShiftLeft'], 500); // W+D+Shift
     res.walkFwdShift = await measure(spot, ['KeyW', 'ShiftLeft'], 500);      // back to pure forward
     res.walkBack = await measure(spot, ['KeyS', 'ShiftLeft'], 500);          // S+Shift
@@ -80,10 +80,10 @@ const URL = 'http://localhost:8021/index.html';
   const near = (v, t, tol) => v !== undefined && v >= t - tol && v <= t + tol;
   const checks = [
     ['W+Shift sprints at run speed', near(r.runFwd, 11, 0.7)],
-    ['W+D+Shift drops to (diagonal) walk speed', near(r.runFwdStrafe, 6.5 * Math.SQRT2, 0.7)],
+    ['W+D+Shift drops to (diagonal) walk speed', near(r.runFwdStrafe, 4.55 * Math.SQRT2, 0.7)],
     ['W+Shift alone sprints again', near(r.walkFwdShift, 11, 0.7)],
-    ['S+Shift walks (no backward sprint)', near(r.walkBack, 6.5, 0.7)],
-    ['A+Shift walks', near(r.walkStrafe, 6.5, 0.7)],
+    ['S+Shift walks (no backward sprint)', near(r.walkBack, 4.55, 0.7)],
+    ['A+Shift walks', near(r.walkStrafe, 4.55, 0.7)],
     ['no page errors', errs.length === 0],
   ];
   let pass = true;
