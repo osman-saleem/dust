@@ -13,7 +13,7 @@ const PLAYER_RADIUS = 0.6;   // horizontal pushout radius for the walking body
 const PLAYER_HEIGHT = 1.8;   // body height; boulders only collide in this band
 const JUMP_HEIGHT = (JUMP_VELOCITY * JUMP_VELOCITY) / (2 * GRAVITY); // ~2.51 m
 const AIR_MOVE = 0.2; // mid-air WASD steering only adds up to a fifth of grounded move speed
-const AIR_CONTROL = WALK_SPEED * AIR_MOVE * 10; // m/s² of gentle mid-air steering acceleration
+const AIR_CONTROL = WALK_SPEED * AIR_MOVE * 10; // m/sÂ² of gentle mid-air steering acceleration
 const STEP_OVER = 0.55;      // deadwood whose top stays under this is stepped over
 const MAX_CLIMB = 1.0;       // |grad h| within which slopes are walkable floor
                              // (45 degrees, the standard walkable-floor angle;
@@ -21,7 +21,7 @@ const MAX_CLIMB = 1.0;       // |grad h| within which slopes are walkable floor
                              // like walls: only the climbing component is
                              // blocked, contour and downhill travel stay free.
 const SNAP_DIST = 0.6;       // how far the feet may leave the surface while
-                             // grounded — the step-up/step-down limit (cf.
+                             // grounded â€” the step-up/step-down limit (cf.
                              // Godot's floor_snap_length, Unity's Step Offset)
 
 // ---------------- Seeded Perlin noise ----------------
@@ -118,7 +118,7 @@ const mix = (a, b, t) => a + (b - a) * t;
 // ---------------- Island height field ----------------
 // Organic island: a lobed coast from a noise-corrected shore distance, wide
 // flat coastal lowlands, several mountain ranges clustered inland (ridged
-// crests — no single central cone), and flat benches carved onto the slopes
+// crests â€” no single central cone), and flat benches carved onto the slopes
 // and summits by snapping terrain to contour steps inside slow mask blobs.
 // Every noise runs at low-to-medium frequency only, so nothing reads as
 // fine-scale jaggedness.
@@ -171,7 +171,7 @@ function heightShape(x, z) {
 // ---------------- Scene ----------------
 const scene = new THREE.Scene();
 // Distance fog: three.js fades every fragment by its view-space depth (the
-// same info a depth map carries), smoothly between near and far — a gradient,
+// same info a depth map carries), smoothly between near and far â€” a gradient,
 // not a cutoff. Near is almost at the player so the island's own terrain,
 // not just the open water, sits inside the visible part of the gradient.
 scene.fog = new THREE.Fog(0xffffff, 10, 1000);
@@ -318,7 +318,7 @@ function updateSky(dt) {
   const nightDim = 1 - 0.62 * nightT;
   terrainMat.color.setScalar(nightDim);
   waterMat.color.copy(WATER_BASE).multiplyScalar(nightDim);
-  if (treeBillboards.length) {
+  if (treeBillboards.length || foliageBillboardMeshes.length) {
     // Match the baked daytime sprite to the live light level (normalized
     // against full daylight) so the LOD sprites fade with the scene instead
     // of glowing at night. The floor keeps deep night just dark, not black.
@@ -326,6 +326,7 @@ function updateSky(dt) {
       (sun.intensity + 0.55 * moonLight.intensity + 0.9 * hemi.intensity) / 3.39,
       0.10, 1.0);
     for (const bb of treeBillboards) bb.material.color.setRGB(lum, lum, lum);
+    for (const bb of foliageBillboardMeshes) bb.material.color.setRGB(lum, lum, lum);
   }
 }
 
@@ -533,7 +534,7 @@ scene.add(terrain);
 // Height lookup for physics, matching the rendered mesh exactly.
 // After rotateX(-PI/2), PlaneGeometry rows run from z = -W/2 up to +W/2
 // (row iy is at z = -W/2 + iy*cell), and each cell is split by the
-// index buffer into triangles (h00,h01,h10) and (h01,h11,h10) — the
+// index buffer into triangles (h00,h01,h10) and (h01,h11,h10) â€” the
 // barycentric formulas below reproduce the GPU's linear interpolation.
 function sampleTerrain(x, z) {
   const gx = THREE.MathUtils.clamp((x + WORLD_SIZE / 2) / WORLD_SIZE * SEGMENTS, 0, SEGMENTS);
@@ -585,7 +586,7 @@ function isGreenGround(x, z, slopeLimit = 0.45) {
 // Four species share one instanced pipeline: each owns a trunk and a canopy
 // geometry, its own pair of InstancedMeshes, its own baked billboard sprite
 // and its own zone weights in the spawn lattice. Chop/fall state, colliders
-// and the tip-lie-shrink animation are identical for all of them — a felled
+// and the tip-lie-shrink animation are identical for all of them â€” a felled
 // tree falls the same way no matter what grew on it.
 // Placement: a jittered lattice (never a visible grid) whose per-cell
 // acceptance is gated by the zone weights, so forests arrive in patches
@@ -601,6 +602,7 @@ let treeCount = 0;
 let treeDebug = null;
 let treePositions = []; // sample of world positions, for underside inspection
 let treeBillboards = []; // LOD sprite meshes for trees past BILLBOARD_DIST
+const foliageBillboardMeshes = []; // LOD sprite meshes for ground foliage, same swap distance as trees
 
 // Merge geometries (indexed or flat) into a single instanced part.
 function mergeParts(geos) {
@@ -1328,7 +1330,7 @@ const treeRng = mulberry32(20251210);
   // camera-facing sprite. The sprite is not an approximation: the real tree
   // model is rendered once into a render target with the same lights and
   // materials, so the silhouette, shading and fog match the 3D mesh as
-  // closely as a flat image can. The swap happens entirely on the GPU —
+  // closely as a flat image can. The swap happens entirely on the GPU â€”
   // every tree mesh's vertex shader compares its instance origin to the
   // camera and either draws or collapses onto a single point (zero-area
   // triangles rasterize nothing), so walking costs no CPU bookkeeping.
@@ -1469,6 +1471,354 @@ const treeRng = mulberry32(20251210);
     for (const t of S.trees) t.bbMesh = billboardMesh;
   }
 }
+
+// ---------------- Ground foliage: bush / fern / tall grass ----------------
+// Three foliage types, each with three distinct hand-built low-poly variants
+// (different silhouettes and sizes). Like the trees they are instanced, and
+// every variant has a baked camera-facing billboard LOD that takes over at the
+// exact same BILLBOARD_DIST as trees do (the swap lives in the vertex shader).
+const foliageEntries = []; // { type, variant, x, y, z, scale, yaw }
+const foliageVariants = [];
+const FOLIAGE_TYPES = ['bush', 'fern', 'tall_grass'];
+{
+  const UP = new THREE.Vector3(0, 1, 0);
+
+  // ---- geometry builders ----
+  // Bush: clusters of faceted leaf lobes, sculpted per variant by scaling,
+  // rotating and overlapping low-poly icosahedra.
+  const bushParts = (parts) => mergeParts(parts.map(([sx, sy, sz, x, y, z, rx = 0, ry = 0, rz = 0]) => {
+    const g = new THREE.IcosahedronGeometry(1, 0);
+    g.scale(sx, sy, sz);
+    if (rx) g.rotateX(rx); if (ry) g.rotateY(ry); if (rz) g.rotateZ(rz);
+    g.translate(x, y, z);
+    return g;
+  }));
+
+  // Fern: one arching frond is a thin rachis ribbon plus paired lanceolate
+  // pinnae sweeping out to both sides. A rosette of rotated fronds is merged.
+  const makeFrondGeometry = ({ reach, rise, tipLift, width, leaflets, segs = 7, rachisW = 0.022 }) => {
+    const path = (t) => new THREE.Vector2(reach * t, rise * Math.sin(Math.PI * Math.pow(t, 0.88)) + tipLift * t * t);
+    const P3 = (t) => { const p = path(t); return new THREE.Vector3(p.x, p.y, 0); };
+    const pos = [];
+    const tri = (a, b, c) => pos.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
+    for (let k = 0; k < leaflets; k++) {
+      const t = 0.14 + 0.80 * (k / (leaflets - 1));
+      const P = P3(t);
+      const T = P3(Math.min(1, t + 0.004)).sub(P3(Math.max(0, t - 0.004))).normalize();
+      const prof = Math.pow(Math.max(0, Math.sin(Math.PI * Math.min(1, Math.max(0, (t - 0.03) / 0.97)))), 0.7);
+      for (const side of [-1, 1]) {
+        const dir = new THREE.Vector3(T.x * 0.26, T.y * 0.10 - 0.07, side * 0.96).normalize();
+        const len = width * prof * (side > 0 ? 1.0 : 0.95);
+        const tip = P.clone().addScaledVector(dir, len);
+        const mid = P.clone().addScaledVector(dir, len * 0.46);
+        // Tilt each pinna out of the horizontal plane (a shallow V that rises
+        // away from the rachis) and give it real width so the frond reads as
+        // a leafy fern from the side as well as from above, not edge-on lines.
+        const perp = new THREE.Vector3().crossVectors(dir, UP).normalize();
+        const upish = new THREE.Vector3().crossVectors(perp, dir).normalize();
+        const widthDir = perp.multiplyScalar(0.80).addScaledVector(upish, 0.60).normalize();
+        const v1 = mid.clone().addScaledVector(widthDir, len * 0.36);
+        const v2 = mid.clone().addScaledVector(widthDir, -len * 0.36);
+        tri(P, v1, tip); tri(P, tip, v2);
+      }
+    }
+    for (let s = 0; s < segs; s++) {
+      const t0 = s / segs, t1 = (s + 1) / segs;
+      const P0 = P3(t0), P1 = P3(t1);
+      const h0 = rachisW * (1 - t0 * 0.8), h1 = rachisW * (1 - t1 * 0.8);
+      const a = P0.clone().setZ(-h0), b = P0.clone().setZ(h0), c = P1.clone().setZ(-h1), d = P1.clone().setZ(h1);
+      tri(a, b, c); tri(b, d, c);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.computeVertexNormals();
+    return g;
+  };
+  const makeFernGeometry = (spec) => {
+    const rng = mulberry32(spec.seed);
+    const geos = [];
+    for (let i = 0; i < spec.fronds; i++) {
+      const angle = (i / spec.fronds) * Math.PI * 2 + (rng() - 0.5) * spec.angleJitter;
+      const reach = spec.reach[0] + rng() * (spec.reach[1] - spec.reach[0]);
+      const rise = spec.rise[0] + rng() * (spec.rise[1] - spec.rise[0]);
+      const tipLift = spec.tip[0] + rng() * (spec.tip[1] - spec.tip[0]);
+      const width = spec.width[0] + rng() * (spec.width[1] - spec.width[0]);
+      const g = makeFrondGeometry({ reach, rise, tipLift, width, leaflets: spec.leaflets, segs: spec.segs || 7 });
+      g.rotateY(angle);
+      geos.push(g);
+    }
+    return mergeParts(geos);
+  };
+
+  // Tall grass: a blade is a tapered vertical ribbon bending outward along +X.
+  // Tufts merge many such blades at radial angles; the tall variant also adds
+  // elongated seed-head cones on its tallest stalks.
+  const makeBladeGeometry = (h, lean, width, bend = 1.7, segs = 4) => {
+    const pos = [];
+    const halfW = (t) => Math.max(0.002, width * Math.pow(Math.max(0, 1 - t), 0.72));
+    const X = (t) => lean * Math.pow(t, bend), Y = (t) => h * t;
+    for (let s = 0; s < segs; s++) {
+      const t0 = s / segs, t1 = (s + 1) / segs;
+      const x0 = X(t0), y0 = Y(t0), x1 = X(t1), y1 = Y(t1), w0 = halfW(t0), w1 = halfW(t1);
+      // two triangles per segment, slightly overlapping the next for a clean taper
+      pos.push(x0, y0, -w0, x0, y0, w0, x1, y1, -w1);
+      pos.push(x0, y0, w0, x1, y1, w1, x1, y1, -w1);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.computeVertexNormals();
+    return g;
+  };
+  const makeGrassGeometry = (spec) => {
+    const rng = mulberry32(spec.seed);
+    const geos = [];
+    const planted = [];
+    for (let i = 0; i < spec.blades; i++) {
+      const angle = (i / spec.blades) * Math.PI * 2 + (rng() - 0.5) * spec.angleJitter;
+      const h = spec.h[0] + rng() * (spec.h[1] - spec.h[0]);
+      const lean = spec.lean[0] + rng() * (spec.lean[1] - spec.lean[0]);
+      const width = spec.width[0] + rng() * (spec.width[1] - spec.width[0]);
+      const g = makeBladeGeometry(h, lean, width, spec.bend || 1.7, spec.segs || 4);
+      g.rotateY(angle);
+      const rr = Math.sqrt(rng()) * spec.rootRadius, ra = rng() * Math.PI * 2;
+      const ox = Math.cos(ra) * rr, oz = Math.sin(ra) * rr;
+      g.translate(ox, 0, oz);
+      geos.push(g);
+      planted.push({ angle, h, lean, ox, oz });
+    }
+    if (spec.plumes) {
+      const tallest = planted.slice().sort((a, b) => b.h - a.h).slice(0, spec.plumes);
+      const ph = spec.plumeHeight || 0.34, pr = spec.plumeRadius || 0.06;
+      for (const p of tallest) {
+        const head = new THREE.ConeGeometry(pr, ph, 6);
+        head.rotateZ(-Math.atan2(p.lean, p.h) * 0.65);
+        head.rotateY(p.angle);
+        const tx = p.ox + Math.cos(p.angle) * p.lean, tz = p.oz - Math.sin(p.angle) * p.lean;
+        head.translate(tx, p.h + ph * 0.30, tz);
+        geos.push(head);
+      }
+    }
+    return mergeParts(geos);
+  };
+
+  // ---- the nine variants ----
+  const FOLIAGE_DEFS = [
+    // Bushes: rounded (medium), wide-low (large footprint), tall-column (tall).
+    { type: 'bush', variant: 0, name: 'round bush', color: 0x3f8137, make: () => bushParts([
+      [0.52, 0.48, 0.52, 0, 0.48, 0, 0.1, 0.3, 0.05],
+      [0.42, 0.38, 0.42, 0.38, 0.34, 0.04, 0.2, 0.5, -0.3],
+      [0.42, 0.37, 0.40, -0.34, 0.35, 0.20, -0.1, 0.9, 0.2],
+      [0.40, 0.36, 0.42, 0.10, 0.34, -0.38, 0.1, 0.3, -0.5],
+      [0.41, 0.38, 0.40, -0.18, 0.35, -0.34, 0.3, 0.1, 0.1],
+      [0.36, 0.34, 0.36, 0.28, 0.60, 0.10, 0.5, 0.2, 0.2],
+      [0.32, 0.30, 0.32, -0.12, 0.78, 0, 0.1, 0.5, 0.3],
+    ]) },
+    { type: 'bush', variant: 1, name: 'wide low bush', color: 0x4d8b3b, make: () => bushParts([
+      [0.66, 0.34, 0.62, 0, 0.32, 0, 0, 0.2, 0],
+      ...[0, 1, 2, 3, 4, 5].map((k) => { const a = k * Math.PI / 3 + 0.2; return [0.43, 0.29, 0.40, Math.cos(a) * 0.55, 0.25, Math.sin(a) * 0.55, 0.15, k * 0.8, 0.1]; }),
+      [0.34, 0.28, 0.34, 0.22, 0.50, 0.06, 0.3, 0.7, 0],
+      [0.32, 0.27, 0.32, -0.24, 0.48, -0.08, 0.2, 0.4, 0.1],
+    ]) },
+    { type: 'bush', variant: 2, name: 'tall bush', color: 0x2f7038, make: () => bushParts([
+      [0.46, 0.42, 0.46, 0, 0.34, 0, 0.1, 0.4, 0],
+      [0.34, 0.36, 0.34, 0.24, 0.36, 0.10, 0.2, 0.7, 0.2],
+      [0.33, 0.35, 0.32, -0.24, 0.40, -0.08, -0.2, 0.2, 0.1],
+      [0.38, 0.40, 0.36, 0.04, 0.68, 0.02, 0.2, 0.9, 0.1],
+      [0.30, 0.33, 0.30, 0.20, 0.64, -0.12, 0.3, 0.1, 0.2],
+      [0.29, 0.34, 0.28, -0.03, 0.99, 0, -0.1, 0.5, 0.1],
+    ]) },
+    // Ferns: classic arching rosette, tall narrow upright, low and very wide.
+    { type: 'fern', variant: 0, name: 'arching fern', color: 0x5aa646, doubleSided: true, make: () => makeFernGeometry({
+      seed: 0xfe001, fronds: 7, angleJitter: 0.22, reach: [0.76, 0.90], rise: [0.60, 0.74], tip: [0.04, 0.10], width: [0.20, 0.25], leaflets: 8, segs: 7,
+    }) },
+    { type: 'fern', variant: 1, name: 'tall upright fern', color: 0x62b35d, doubleSided: true, make: () => makeFernGeometry({
+      seed: 0xfe002, fronds: 8, angleJitter: 0.26, reach: [0.42, 0.56], rise: [0.88, 1.06], tip: [0.12, 0.22], width: [0.19, 0.24], leaflets: 9, segs: 8,
+    }) },
+    { type: 'fern', variant: 2, name: 'low spreading fern', color: 0x73b955, doubleSided: true, make: () => makeFernGeometry({
+      seed: 0xfe003, fronds: 9, angleJitter: 0.18, reach: [1.0, 1.20], rise: [0.34, 0.48], tip: [0.06, 0.12], width: [0.22, 0.27], leaflets: 10, segs: 7,
+    }) },
+    // Tall grass: dense upright tuft, tall slender plume grass, wide short clump.
+    { type: 'tall_grass', variant: 0, name: 'dense upright tuft', color: 0x6fa343, doubleSided: true, make: () => makeGrassGeometry({
+      seed: 0x6a001, blades: 20, angleJitter: 0.75, h: [0.85, 1.15], lean: [0.12, 0.35], width: [0.045, 0.07], rootRadius: 0.11, bend: 1.65, segs: 4,
+    }) },
+    { type: 'tall_grass', variant: 1, name: 'tall plume grass', color: 0xa9ad52, doubleSided: true, make: () => makeGrassGeometry({
+      seed: 0x6a002, blades: 14, angleJitter: 0.8, h: [1.25, 1.65], lean: [0.08, 0.28], width: [0.032, 0.052], rootRadius: 0.09, bend: 1.75, segs: 5, plumes: 5, plumeHeight: 0.36, plumeRadius: 0.058,
+    }) },
+    { type: 'tall_grass', variant: 2, name: 'wide short clump', color: 0x5f9a3f, doubleSided: true, make: () => makeGrassGeometry({
+      seed: 0x6a003, blades: 26, angleJitter: 0.7, h: [0.50, 0.80], lean: [0.28, 0.68], width: [0.045, 0.075], rootRadius: 0.14, bend: 1.55, segs: 4,
+    }) },
+  ];
+
+  // ---- placement: dense natural patchwork over all green ground ----
+  // A jittered 8 m lattice with patch-noise acceptance. Only isGreenGround
+  // sites (above beach, below snow, not grey rock slope) are eligible; the
+  // cabin's 30 m clearing stays open. Types and variants are picked uniformly.
+  const rng = mulberry32(0x70f011a9);
+  const spacing = 8;
+  const perVariant = FOLIAGE_DEFS.map(() => []);
+  const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), eul = new THREE.Euler(), pv = new THREE.Vector3(), sv = new THREE.Vector3();
+  for (let x = -PR; x <= PR; x += spacing) {
+    for (let z = -PR; z <= PR; z += spacing) {
+      const px = x + (rng() - 0.5) * 0.9 * spacing, pz = z + (rng() - 0.5) * 0.9 * spacing;
+      if (cabinClears(px, pz)) continue;
+      if (!isGreenGround(px, pz, 0.42)) continue;
+      const patch = 0.5 + 0.5 * fbm(noiseT, px * 0.006 + 37, pz * 0.006 - 19, 2);
+      const accept = 0.09 + 0.28 * patch;
+      if (rng() >= accept) continue;
+      const tr = rng();
+      const typeIdx = tr < 1 / 3 ? 0 : tr < 2 / 3 ? 1 : 2;
+      const variant = Math.floor(rng() * 3) % 3;
+      const defIdx = typeIdx * 3 + variant;
+      const scale = 0.82 + rng() * 0.45;
+      const yy = sampleTerrain(px, pz) - 0.015;
+      const yaw = rng() * Math.PI * 2;
+      eul.set(0, yaw, 0);
+      m4.compose(pv.set(px, yy, pz), q.setFromEuler(eul), sv.set(scale, scale, scale));
+      perVariant[defIdx].push(m4.clone());
+      foliageEntries.push({ type: FOLIAGE_DEFS[defIdx].type, variant, x: px, y: yy, z: pz, scale, yaw });
+    }
+  }
+
+  // ---- shader LOD (same swap radius as the trees) ----
+  const D = BILLBOARD_DIST.toFixed(1);
+  const collapse3D = `vec4 mvPosition = vec4( transformed, 1.0 );
+#ifdef USE_INSTANCING
+	mvPosition = instanceMatrix * mvPosition;
+	vec3 wOrigin = ( modelMatrix * instanceMatrix * vec4( 0.0, 0.0, 0.0, 1.0 ) ).xyz;
+	if ( distance( wOrigin, cameraPosition ) > ${D} ) {
+		gl_Position = vec4( 0.0, 0.0, 0.0, 1.0 );
+	} else {
+		mvPosition = modelViewMatrix * mvPosition;
+		gl_Position = projectionMatrix * mvPosition;
+	}
+#else
+	mvPosition = modelViewMatrix * mvPosition;
+	gl_Position = projectionMatrix * mvPosition;
+#endif`;
+  const collapseBB = `vec4 mvPosition = vec4( transformed, 1.0 );
+#ifdef USE_INSTANCING
+	mvPosition = instanceMatrix * mvPosition;
+	vec3 iTr = ( instanceMatrix * vec4( 0.0, 0.0, 0.0, 1.0 ) ).xyz;
+	vec3 wOrigin = ( modelMatrix * vec4( iTr, 1.0 ) ).xyz;
+	vec3 off = mvPosition.xyz - iTr;
+	vec3 toCam = cameraPosition - wOrigin;
+	if ( length( toCam ) <= ${D} ) {
+		gl_Position = vec4( 0.0, 0.0, 0.0, 1.0 );
+	} else {
+		vec3 fwd = toCam / max( length( toCam ), 1e-4 );
+		vec3 rightv = cross( vec3( 0.0, 1.0, 0.0 ), fwd );
+		if ( length( rightv ) < 1e-5 ) rightv = vec3( 1.0, 0.0, 0.0 );
+		rightv = normalize( rightv );
+		vec3 upv = vec3( 0.0, 1.0, 0.0 );
+		mvPosition = viewMatrix * vec4( wOrigin + rightv * off.x + upv * off.y, 1.0 );
+		gl_Position = projectionMatrix * mvPosition;
+	}
+#else
+	mvPosition = modelViewMatrix * mvPosition;
+	gl_Position = projectionMatrix * mvPosition;
+#endif`;
+  const patchFoliageProject = (material, chunk) => {
+    material.onBeforeCompile = (shader) => { shader.vertexShader = shader.vertexShader.replace('#include <project_vertex>', chunk); };
+  };
+  // Bake a straight-on orthographic sprite of the variant's real geometry.
+  const bakeFoliageSprite = (geo, color, side, sprH, frameW) => {
+    const RT_H = 128, RT_W = Math.max(32, Math.min(512, Math.round(RT_H * frameW / sprH)));
+    const rt = new THREE.WebGLRenderTarget(RT_W, RT_H, { generateMipmaps: true });
+    rt.texture.magFilter = THREE.LinearFilter;
+    rt.texture.minFilter = THREE.LinearMipmapLinearFilter;
+    const bakeScene = new THREE.Scene();
+    bakeScene.add(new THREE.HemisphereLight(0xcfe5ff, 0x8f7a5a, 1.1));
+    const bakeSun = new THREE.DirectionalLight(0xfff1d6, 2.4);
+    bakeSun.position.set(120, 180, 60);
+    bakeScene.add(bakeSun);
+    const bakeMat = new THREE.MeshStandardMaterial({ color, roughness: 1, metalness: 0, side });
+    bakeScene.add(new THREE.Mesh(geo, bakeMat));
+    const bakeCam = new THREE.OrthographicCamera(-frameW / 2, frameW / 2, sprH / 2, -sprH / 2, 0.1, 100);
+    bakeCam.position.set(0, sprH / 2, 30);
+    const savedColor = renderer.getClearColor(new THREE.Color());
+    const savedAlpha = renderer.getClearAlpha();
+    renderer.setClearColor(0x000000, 0);
+    renderer.setRenderTarget(rt);
+    renderer.render(bakeScene, bakeCam);
+    renderer.setRenderTarget(null);
+    renderer.setClearColor(savedColor, savedAlpha);
+    return rt.texture;
+  };
+
+  for (let i = 0; i < FOLIAGE_DEFS.length; i++) {
+    const def = FOLIAGE_DEFS[i];
+    const list = perVariant[i];
+    if (!list.length) continue;
+    const geo = def.make();
+    geo.computeBoundingBox();
+    const bb = geo.boundingBox;
+    const sprH = Math.max(bb.max.y, 0.2) + 0.06;
+    const halfW = Math.max(Math.abs(bb.min.x), Math.abs(bb.max.x), Math.abs(bb.min.z), Math.abs(bb.max.z)) + 0.06;
+    const frameW = halfW * 2;
+    const side = def.doubleSided ? THREE.DoubleSide : THREE.FrontSide;
+    const texture = bakeFoliageSprite(geo, def.color, side, sprH, frameW);
+
+    const mat = new THREE.MeshStandardMaterial({ color: def.color, roughness: 1, metalness: 0, side });
+    capFog(mat);
+    const detail = new THREE.InstancedMesh(geo, mat, list.length);
+    for (let k = 0; k < list.length; k++) detail.setMatrixAt(k, list[k]);
+    detail.instanceMatrix.needsUpdate = true;
+    detail.frustumCulled = false;
+    detail.name = 'foliage_' + def.type + '_v' + def.variant + '_3d';
+    patchFoliageProject(mat, collapse3D);
+    scene.add(detail);
+
+    const bbGeo = new THREE.PlaneGeometry(frameW, sprH);
+    bbGeo.translate(0, sprH / 2, 0);
+    const bbMat = new THREE.MeshBasicMaterial({ map: texture, alphaTest: 0.5 });
+    capFog(bbMat);
+    patchFoliageProject(bbMat, collapseBB);
+    const billboards = new THREE.InstancedMesh(bbGeo, bbMat, list.length);
+    {
+      const p = new THREE.Vector3(), s = new THREE.Vector3(), noRot = new THREE.Quaternion(), mm = new THREE.Matrix4();
+      for (let k = 0; k < list.length; k++) {
+        list[k].decompose(p, q, s);
+        billboards.setMatrixAt(k, mm.compose(p, noRot, s));
+      }
+      billboards.instanceMatrix.needsUpdate = true;
+    }
+    billboards.frustumCulled = false;
+    billboards.name = 'foliage_' + def.type + '_v' + def.variant + '_billboard';
+    scene.add(billboards);
+    foliageBillboardMeshes.push(billboards);
+
+    foliageVariants.push({
+      type: def.type, variant: def.variant, name: def.name, color: def.color, count: list.length,
+      detailMesh: detail, billboardMesh: billboards, geometry: geo, material: mat, billboardMaterial: bbMat,
+      spriteWidth: Math.max(32, Math.min(512, Math.round(128 * frameW / sprH))), spriteHeight: 128, frameW, frameH: sprH, triangles: geo.index ? geo.index.count / 3 : geo.attributes.position.count / 3,
+    });
+  }
+}
+
+const foliageAPI = {
+  lodDistance: BILLBOARD_DIST,
+  treeLodDistance: BILLBOARD_DIST,
+  types: FOLIAGE_TYPES.slice(),
+  get total() { return foliageEntries.length; },
+  get instances() { return foliageEntries; },
+  get variants() {
+    return foliageVariants.map((v) => ({
+      type: v.type, variant: v.variant, name: v.name, count: v.count, triangles: v.triangles,
+      detailName: v.detailMesh.name, billboardName: v.billboardMesh.name,
+      detailInScene: !!v.detailMesh.parent, billboardInScene: !!v.billboardMesh.parent,
+      detailKind: v.detailMesh.type, billboardKind: v.billboardMesh.type,
+      detailIsInstanced: !!v.detailMesh.isInstancedMesh, billboardIsInstanced: !!v.billboardMesh.isInstancedMesh,
+      detailInstances: v.detailMesh.count, billboardInstances: v.billboardMesh.count,
+      frameW: v.frameW, frameH: v.frameH, vertexCount: v.geometry.attributes.position.count,
+      billboardHasTexture: !!(v.billboardMaterial.map && v.billboardMaterial.map.isTexture),
+      doubleSided: v.material.side === THREE.DoubleSide,
+      shaderPatched: typeof v.material.onBeforeCompile === 'function' && typeof v.billboardMaterial.onBeforeCompile === 'function',
+      spriteWidth: v.spriteWidth, spriteHeight: v.spriteHeight,
+    }));
+  },
+  get countsByType() { return FOLIAGE_TYPES.reduce((a, t) => (a[t] = foliageEntries.filter((e) => e.type === t).length, a), {}); },
+  get countsByVariant() { return foliageVariants.map((v) => ({ type: v.type, variant: v.variant, count: v.count })); },
+};
 
 // ---------------- Collision footprints ----------------
 // Every collider is built from convex polygons in XZ (CCW), so what blocks is
@@ -1616,7 +1966,7 @@ function boulderLevels(geo, mtx, cx, cz) {
 }
 
 // Footprint of a fallen log: the horizontal projection of a tilted cylinder.
-// That is a tapered rectangle with elliptical end caps, not a capsule — a
+// That is a tapered rectangle with elliptical end caps, not a capsule â€” a
 // capsule rounds the flat cut ends and blocks up to a full radius past them,
 // which on a 36 m trunk with a 6 m girth is metres of invisible wall.
 function logFootprint(cx, cz, hx, hz, slope, hl, r0, r1) {
@@ -1783,7 +2133,7 @@ const logColliders = []; // instanceId -> collider record, for chop targeting
   const scale = new THREE.Vector3();
 
   // A cylinder rests ON the ground, so its centreline must sit at roughly
-  // ground level plus its own radius — centering it on the mean height
+  // ground level plus its own radius â€” centering it on the mean height
   // buries half of every trunk. The trunk rides a least-squares slope line
   // through the terrain under it; candidates whose ground deviates too much
   // from that line (lumpy terrain, bench steps) are rerolled, so trunks only
@@ -1944,7 +2294,7 @@ function nearbyColliders(x, z) {
 // ---------------- Harvestable rock nodes & tool sparks ----------------
 // Three ore kinds share one lovingly lumpy low-poly boulder geometry; only the
 // procedural canvas texture and material response differ. They are scattered
-// with a fixed seed (reproducible across runs) — a few in the open clearing
+// with a fixed seed (reproducible across runs) â€” a few in the open clearing
 // around spawn for discoverability, the rest across the island's land.
 const RESOURCE_NODE_HITS = 14;
 const RESOURCE_NODE_COUNT_PER_TYPE = 20;
@@ -2493,12 +2843,12 @@ let playerSprinting = false;
 // Seconds of jump cooldown left after landing from a jump or a fall.
 let landPause = 0;
 // While Alt is held, the head (camera) looks around independently of the
-// body's facing direction, up to ±150° in yaw.
+// body's facing direction, up to Â±150Â° in yaw.
 let altHeld = false;
 const HEAD_TURN_LIMIT = (Math.PI * 150) / 180;
 // Releasing Alt eases the head back to the direction the body faced before the
 // key went down (the body yaw never changes while Alt is held, so that is the
-// target) over ALT_SNAP_TIME seconds — a quick return, not an instant snap.
+// target) over ALT_SNAP_TIME seconds â€” a quick return, not an instant snap.
 const ALT_SNAP_TIME = 0.2;
 let altSnapT = 0;      // seconds left on the return tween (0 = idle)
 let altSnapFrom = 0;   // headYaw when the release started
@@ -2576,7 +2926,7 @@ document.addEventListener('mousemove', (e) => {
   if (altHeld) {
     // Head turns freely while the body keeps its facing direction.
     // Clamp the offset after adding this event's delta, without reducing the
-    // result modulo 2π first: a fast flick past the boundary must saturate
+    // result modulo 2Ï€ first: a fast flick past the boundary must saturate
     // there, not wrap a full turn back to the inside of the allowed arc.
     const turn = -e.movementX * 0.0022;
     const off = wrapPi(headYaw - yaw);
@@ -2756,12 +3106,12 @@ function updatePlayer(dt) {
   // the ground snap below carries the player up and down the surface. Beyond
   // it the slope acts like a wall: only the component of motion that would
   // climb it is removed, so contour travel and downhill travel stay available.
-  // Airborne movement is never restricted — a jump plus forward input is how
+  // Airborne movement is never restricted â€” a jump plus forward input is how
   // you clear anything steeper than the walkable limit.
   if (onGround) {
     // The climb limit is a terrain rule, and floor building pieces are flat
     // by construction. Sampling +-2 m around the feet would straddle a slab
-    // edge onto terrain metres below — a fabricated cliff whose "uphill"
+    // edge onto terrain metres below â€” a fabricated cliff whose "uphill"
     // component cancels legitimate walking whenever the surface underfoot
     // is a piece (foundations rise only FOUND_RISE, floors sit WALL_H up).
     const groundHere = playerGroundAt(pos.x, pos.z, pos.y);
@@ -2834,7 +3184,7 @@ function updatePlayer(dt) {
   const ground = playerGroundAt(pos.x, pos.z, pos.y);
   if (onGround) {
     // Stick to the ground the way floor snapping does in Godot and Unity:
-    // while the surface stays within one step of the feet, follow it — down
+    // while the surface stays within one step of the feet, follow it â€” down
     // over dips and down slopes without hopping, up over bumps and small
     // steps. Ground falling away by more than one step means an edge was
     // walked off, which becomes a fall.
@@ -3273,7 +3623,7 @@ function makeAxeIconUrl() {
 }
 ITEMS.axe.iconUrl = makeAxeIconUrl();
 
-// Wood: a cut log seen slightly from the side — bark body with a ringed end
+// Wood: a cut log seen slightly from the side â€” bark body with a ringed end
 // face, drawn in the same flat style as the axe icon.
 function makeWoodIconUrl() {
   const cv = document.createElement('canvas');
@@ -3626,7 +3976,7 @@ function applyFov(value) {
   camera.fov = fov;
   camera.updateProjectionMatrix();
   if (fovSliderEl) fovSliderEl.value = String(fov);
-  if (fovValueEl) fovValueEl.textContent = Math.round(fov) + '°';
+  if (fovValueEl) fovValueEl.textContent = Math.round(fov) + 'Â°';
 }
 
 function openOptions() {
@@ -3754,17 +4104,17 @@ const VM_SWAY = {
 // Camera-look sway. Turning the view lags the held item behind the head:
 // looking right translates it left on screen, and looking left translates it
 // right. The steady offset is proportional to camera angular velocity, from
-// zero up to ±max at the 90°/s reference; faster turns clamp at the maximum.
+// zero up to Â±max at the 90Â°/s reference; faster turns clamp at the maximum.
 // Vertical pitch gets the matching opposite-direction Y response. Both the
 // measured angular velocity and the offset are low-pass filtered so a quick
 // turn ramps in smoothly and the item eases back to its default pose on stop.
 const VM_LOOK = {
   ref: Math.PI / 2,      // 90 degrees per second = full reference sway
-  maxX: 0.075,           // camera-local metres at 90°/s (moving right => -X)
-  maxY: 0.045,           // camera-local metres for pitch at 90°/s
+  maxX: 0.075,           // camera-local metres at 90Â°/s (moving right => -X)
+  maxY: 0.045,           // camera-local metres for pitch at 90Â°/s
   velTau: 0.035,         // seconds: angular-velocity smoothing
   offsetTau: 0.05,       // seconds: viewmodel sway easing
-  maxMeasured: Math.PI * 4, // ignore absurd single-frame teleport spikes beyond 720°/s
+  maxMeasured: Math.PI * 4, // ignore absurd single-frame teleport spikes beyond 720Â°/s
   yawVel: 0, pitchVel: 0, rawYawVel: 0, rawPitchVel: 0,
   targetX: 0, targetY: 0, x: 0, y: 0,
   prevYaw: null, prevPitch: null,
@@ -4111,7 +4461,7 @@ function screenToGround(clientX, clientY) {
   );
   const raycaster = new THREE.Raycaster();
   // setFromCamera reads camera.matrixWorld as-is, but the renderer only
-  // refreshes it at the end of the frame — without this, a camera moved
+  // refreshes it at the end of the frame â€” without this, a camera moved
   // earlier in the same tick would cast against the previous frame's matrix.
   camera.updateMatrixWorld();
   raycaster.setFromCamera(ndc, camera);
@@ -4171,12 +4521,12 @@ const WIN_W = 1.2, WIN_H = 1.2, WIN_SILL = 1.0;
 const ST_W = 1.2;              // stair width
 const ST_TREAD = 0.5;          // stair tread depth per step
 const ST_RISE_MAX = 0.5;       // max riser height (walkable step)
-// L/U ladders mirror the reference photos: treads on 45° stringers (tread
+// L/U ladders mirror the reference photos: treads on 45Â° stringers (tread
 // depth = riser height), nine risers per flight over the full wall height.
 const LADDER_RISERS = 18;      // ladder riser count, 9 per flight
 const MAX_SLOPE = 0.9;         // steeper ground never takes the shared level
 const MAX_ABOVE_GROUND = 1.5;  // a snapped top this far above the ground is a
-                               // pillar, not a foundation — refuse the placement
+                               // pillar, not a foundation â€” refuse the placement
 const FOUND_SINK = 0.6;        // how far the slab buries under its lowest point
 
 // Shared palette (same colours as the cabin, fog-capped like every other mat).
@@ -4200,7 +4550,7 @@ const unitBox = new THREE.BoxGeometry(1, 1, 1);
 
 // Equilateral triangle footprint: side length equals BUILD_CELL, the same as
 // the square foundation, so tiles sit flush side by side. Vertices lie on a
-// circle of radius s/√3 around the centroid. Foundations carry a continuous
+// circle of radius s/âˆš3 around the centroid. Foundations carry a continuous
 // yaw (not fixed grid steps): the preview rotates with the camera so a
 // triangle always points away from the player and a square stays aligned with
 // the view.
@@ -4245,8 +4595,8 @@ function polyCentroid(poly) {
 }
 
 // World footprint of a foundation centred at (x, z), rotated by a continuous
-// yaw. Square edge normals sit at -yaw + 90° steps; triangle edge normals at
-// yaw + 30° + 120° steps.
+// yaw. Square edge normals sit at -yaw + 90Â° steps; triangle edge normals at
+// yaw + 30Â° + 120Â° steps.
 function foundationPoly(type, x, z, yaw) {
   if (type === 'foundation_sq') {
     const h = BUILD_CELL / 2;
@@ -4707,7 +5057,7 @@ function computePlacement(slot) {
     // seat-side face sits flush with the support tile's edge on the climbing
     // side (the stairs start right on the edge, not inset) while the
     // perpendicular extent stays centred on the tile; the yaw is the support's
-    // own yaw offset by quarter turns, cycled with R. The slope is 45°: the
+    // own yaw offset by quarter turns, cycled with R. The slope is 45Â°: the
     // tread depth equals the riser height.
     const sup = slot.sup != null ? pieceById(slot.sup) : null;
     if (!sup || !IS_SUPPORT_TOP(sup.type) || !sup.d) return null;
@@ -4753,9 +5103,9 @@ function computePlacement(slot) {
   if (slot.fid != null && !f) return null;
   if (f) d.fid = f.id;
 
-  // Walls snap to three kinds of support — the top of an existing wall (the
+  // Walls snap to three kinds of support â€” the top of an existing wall (the
   // next storey stacks straight up), an edge of a floor slab, or an edge of a
-  // foundation — and never land free: every wall placement must find one.
+  // foundation â€” and never land free: every wall placement must find one.
   if (IS_WALL(t)) {
     const sup = slot.sup != null ? pieceById(slot.sup) : null;
     if (slot.sup != null && (!sup || !sup.d)) return null;
@@ -4880,7 +5230,7 @@ const IS_WALL = (t) => t === 'wall' || t === 'wall_window' || t === 'wall_doorwa
 const IS_FLOOR = (t) => t === 'floor_sq' || t === 'floor_tri';
 const IS_FOUND = (t) => t === 'foundation_sq' || t === 'foundation_tri';
 // Tops an L/U piece can seat on: the walking surface of a square foundation
-// or a square floor only — triangular tiles and bare ground are not supports.
+// or a square floor only â€” triangular tiles and bare ground are not supports.
 const IS_SUPPORT_TOP = (t) => t === 'foundation_sq' || t === 'floor_sq';
 
 // Existing walkable slabs that a new floor can join edge-to-edge. `underfoot`
@@ -4942,7 +5292,7 @@ function conflictReason(d) {
     if (stairD && IS_WALL(p.type) && p.d && Math.abs(p.d.base - d.base) < 1e-3) continue;
     if (stairP && IS_WALL(d.type) && p.d && Math.abs(p.d.base - d.base) < 1e-3) continue;
     // Floor slabs seat on the wall tops, so their footprints necessarily cross
-    // the walls' top edge band — that is structural contact, not a conflict.
+    // the walls' top edge band â€” that is structural contact, not a conflict.
     if ((IS_FLOOR(d.type) && IS_WALL(p.type)) || (IS_FLOOR(p.type) && IS_WALL(d.type))) continue;
     // Perpendicular walls meeting at a cell corner each overhang the corner
     // line by half their thickness; that joint is real carpentry, not a
@@ -5135,7 +5485,7 @@ function buildPieceInto(d, group, colliders, floors, ghost) {
 
   if (t === 'l_stairs' || t === 'u_stairs') {
     // Plank-and-rail ladder: thin treads carried on two inclined stringer
-    // rails per flight over an open gap underneath, plus the landing slab —
+    // rails per flight over an open gap underneath, plus the landing slab â€”
     // the old solid box from the seat up to each tread is gone.
     const RAIL_T = 0.14, RAIL_H = 0.16, TREAD_T = 0.09;
     for (const tr of d.treads) {
@@ -5293,7 +5643,7 @@ function removeAimed() {
 
 // ---- candidate generation -------------------------------------------
 // Every slot of the given type within reach of the aim, validated and sorted
-// nearest-first — except a valid edge-flush join near the aim, which outranks
+// nearest-first â€” except a valid edge-flush join near the aim, which outranks
 // everything else so a foundation placed beside an existing one snaps instead
 // of drifting free at the raw aim point. Each entry:
 // { slot, d, ok, reason, snap }.
@@ -5348,7 +5698,7 @@ function candidatesFor(type, aim) {
       }
     }
     // Floor edges (upper storeys): the same edge sockets a foundation gives,
-    // seated on the slab top — this is what lets a building grow past one
+    // seated on the slab top â€” this is what lets a building grow past one
     // storey instead of being stuck with walls only on foundations.
     for (const p of BUILD.pieces) {
       if (!IS_FLOOR(p.type) || !p.d) continue;
@@ -5387,7 +5737,7 @@ function candidatesFor(type, aim) {
     }
   } else if (type === 'l_stairs' || type === 'u_stairs') {
     // L/U stairs seat on the walking surface of a square foundation or square
-    // floor only — never a triangular tile or bare ground. Aim inside a
+    // floor only â€” never a triangular tile or bare ground. Aim inside a
     // support top and the slot snaps to that tile: the piece centres itself on
     // the support centre in computePlacement, and the yaw is the support's own
     // yaw offset by the quarter turns cycled with R. Stacked supports (a floor
@@ -5711,7 +6061,7 @@ function buildRadial() {
     const w = document.createElement('div');
     w.className = 'wedge';
     w.dataset.idx = String(k);
-    // 0 at top, clockwise. The box centre lands at atan2 angle (36k - 90)°,
+    // 0 at top, clockwise. The box centre lands at atan2 angle (36k - 90)Â°,
     // which is exactly what radialWedge() maps a free cursor onto. The icon
     // counter-rotates to stay upright; the selection plate keeps the wedge's
     // rotated frame so it flares outward like a ring sector.
@@ -5768,7 +6118,7 @@ function openRadial() {
   // Release pointer lock so the real OS cursor is visible over the ring and
   // raw client coordinates can highlight/select the wedge beneath it.
   document.exitPointerLock();
-  syncOverlay(); // the menu shows with the lock released — don't let the start overlay cover it
+  syncOverlay(); // the menu shows with the lock released â€” don't let the start overlay cover it
 }
 
 // Right-button release selects whatever wedge the cursor is on at that exact
@@ -5853,8 +6203,8 @@ function updateBuildBar(cand) {
   if (BUILD.mode !== 'build') { buildbarEl.style.display = 'none'; return; }
   buildbarEl.style.display = 'block';
   let html = '<b>' + pieceName(BUILD.piece) + '</b>';
-  if (cand) html += cand.ok ? ' <span class="ok">✓ valid</span>' : ' <span class="no">✗ ' + cand.reason + '</span>';
-  html += ' <span class="hint">hold RMB: pieces (release to pick) · R rotate stairs · LMB place · X remove · Esc exit</span>';
+  if (cand) html += cand.ok ? ' <span class="ok">âœ“ valid</span>' : ' <span class="no">âœ— ' + cand.reason + '</span>';
+  html += ' <span class="hint">hold RMB: pieces (release to pick) Â· R rotate stairs Â· LMB place Â· X remove Â· Esc exit</span>';
   buildbarEl.innerHTML = html;
 }
 
@@ -6634,7 +6984,7 @@ function updatePickupUI() {
   }
   target = best;
   if (target) {
-    const n = target.count > 1 ? ' ×' + target.count : '';
+    const n = target.count > 1 ? ' Ã—' + target.count : '';
     pickupEl.innerHTML = 'Press <b>E</b> to pick up ' + ITEMS[target.id].name + n;
     pickupEl.style.display = 'block';
   } else {
@@ -6969,7 +7319,7 @@ function updateSwing(dt) {
   if (primaryHeld && tool && swingT < 0 && swingCooldown <= 0) startSwing();
 }
 
-// The cut mark: an irregular gouge — dark shadowed rim around lighter fresh
+// The cut mark: an irregular gouge â€” dark shadowed rim around lighter fresh
 // wood, grain scratches inside, a couple of splinters at the lip.
 function makeChopMarkTexture() {
   const cv = document.createElement('canvas');
@@ -7220,8 +7570,8 @@ function chopHit() {
 // Pickaxe contact: only the three harvestable rock kinds. Each of the 14 hits
 // immediately deposits that hit's share into the inventory. Rewards use floor
 // cumulative shares so integer counts add up exactly to the node's totals:
-// stone1000 → mostly71/72 per hit; metal600 →43/42 + rare high-quality at hits
-// 7 and14 (2 total); sulfur300 →22/21 per hit. The 14th hit breaks/removes it.
+// stone1000 â†’ mostly71/72 per hit; metal600 â†’43/42 + rare high-quality at hits
+// 7 and14 (2 total); sulfur300 â†’22/21 per hit. The 14th hit breaks/removes it.
 function pickaxeHit() {
   chopRay.setFromCamera(CENTER_NDC, camera);
   const aliveMeshes = resourceNodes.filter((n) => n.alive).map((n) => n.mesh);
@@ -7301,7 +7651,7 @@ function updateFallingTrees(dt) {
         continue;
       }
     }
-    // M = T(pivot) · R(axis, θ) · T(-pivot) · M0, with a uniform shrink
+    // M = T(pivot) Â· R(axis, Î¸) Â· T(-pivot) Â· M0, with a uniform shrink
     // centred on the pivot layered on top (uniform scale commutes with
     // rotation, so folding it into the rotation matrix is exact).
     _tm.makeRotationAxis(tree.axis, f.theta);
@@ -7375,7 +7725,7 @@ function bowTipNdcNow() {
 }
 
 // Debug hook for browser console inspection.
-window.__island = { scene, camera, renderer, terrain, water, sampleTerrain, groundAt, playerGroundAt, cabin, floorRegions, addItem, items: ITEMS, player: { pos, vel }, keys, get walkSpeed() { return WALK_SPEED; }, get runSpeed() { return RUN_SPEED; }, get airMove() { return AIR_MOVE; }, get airControl() { return AIR_CONTROL; }, get jumpVelocity() { return JUMP_VELOCITY; }, get jumpHeight() { return JUMP_HEIGHT; }, get wallTopMargin() { return WALL_TOP_MARGIN; }, setYaw: (v) => { yaw = v; headYaw = v; }, setPitch: (v) => { pitch = v; }, get yaw() { return yaw; }, get headYaw() { return headYaw; }, get altHeld() { return altHeld; }, get optionsOpen() { return optionsOpen; }, get started() { return started; }, warp: (x, z) => { pos.set(x, groundAt(x, z), z); vel.set(0, 0, 0); onGround = true; }, tick: updatePlayer, get onGround() { return onGround; }, get landPause() { return landPause; }, colliderCount: colliders.length, colliders, treeCount, trees, CHOP_HITS, TREE_WOOD_PER_HIT, RESOURCE_NODE_HITS, resourceNodes, resourceTypes: RESOURCE_TYPES, get sparkStats() { return { ...SPARK_STATS, active: sparks.length }; }, get swingState() { return { t: swingT, tool: swingTool, cooldown: swingCooldown, primaryHeld }; }, swing: startSwing, pickaxeHit, chopHit, get swinging() { return swingT >= 0; }, get vm() { return vmId; }, get vmGroup() { return vmGroup; }, get vmBowRest() { return { p: VM_BOW_REST.p.slice(), r: VM_BOW_REST.r.slice() }; }, get vmBowAim() { return { p: VM_BOW_AIM.p.slice(), r: VM_BOW_AIM.r.slice() }; }, get vmSway() { return { phase: VM_SWAY.phase, blend: VM_SWAY.blend, sprintMix: VM_SWAY.sprintMix, rate: VM_SWAY.rate, offset: { ...VM_SWAY.offset } }; }, get sprintingNow() { return playerSprinting; }, get bow() { return { drawTime: BOW.drawTime, chambered: BOW.chambered, magazineSize: BOW.magazineSize, drawing: BOW.drawing, drawT: BOW.drawT, drawProgress: BOW.drawing ? BOW.drawT / BOW.drawTime : 0, ready: BOW.ready, rmbHeld: BOW.rmbHeld, shots: BOW.shots, ammo: countArrows(), returnT: BOW.returnT, returnTime: BOW.returnTime }; }, get bowArrowView() { return vmBowArrow; }, get bowTipNdc() { return bowTipNdcNow(); }, get arrowProjectiles() { return flyingArrows; }, get arrowSpeed() { return ARROW_SPEED; }, bowStart: startBowDraw, bowRelease: releaseBowDraw, bowFire: tryFireBow, get vmLookSway() { return { yawVel: VM_LOOK.yawVel, pitchVel: VM_LOOK.pitchVel, rawYawVel: VM_LOOK.rawYawVel, rawPitchVel: VM_LOOK.rawPitchVel, targetX: VM_LOOK.targetX, targetY: VM_LOOK.targetY, x: VM_LOOK.x, y: VM_LOOK.y, maxX: VM_LOOK.maxX, maxY: VM_LOOK.maxY, ref: VM_LOOK.ref, velTau: VM_LOOK.velTau, offsetTau: VM_LOOK.offsetTau }; }, treeDebug, treePositions, treeBillboards, get treeSpCounts() { return SPECIES.map((s) => s.trees.length); }, species: SPECIES.map((s) => ({ id: s.id, trunkColor: s.trunkColor, canopyColor: s.canopyColor })), boulderCount, boulderPositions, logCount, branchCount, logPositions, branchPositions, woodDiag, setDayTime: (t) => { timeOfDay = ((t % 1) + 1) % 1; }, dayLength: DAY_LENGTH, get timeOfDay() { return timeOfDay; }, inventory: { slots: inv, dropped, get open() { return invOpen; }, get selected() { return selected; }, get target() { return target; }, toggle: toggleInventory, selectHotbar, throwItem, tryPickup, setLocked: (v) => { locked = v; syncOverlay(); } }, build: buildAPI, deploy: deployAPI };
+window.__island = { scene, camera, renderer, terrain, water, sampleTerrain, groundAt, playerGroundAt, cabin, floorRegions, addItem, items: ITEMS, player: { pos, vel }, keys, get walkSpeed() { return WALK_SPEED; }, get runSpeed() { return RUN_SPEED; }, get airMove() { return AIR_MOVE; }, get airControl() { return AIR_CONTROL; }, get jumpVelocity() { return JUMP_VELOCITY; }, get jumpHeight() { return JUMP_HEIGHT; }, get wallTopMargin() { return WALL_TOP_MARGIN; }, setYaw: (v) => { yaw = v; headYaw = v; }, setPitch: (v) => { pitch = v; }, get yaw() { return yaw; }, get headYaw() { return headYaw; }, get altHeld() { return altHeld; }, get optionsOpen() { return optionsOpen; }, get started() { return started; }, warp: (x, z) => { pos.set(x, groundAt(x, z), z); vel.set(0, 0, 0); onGround = true; }, tick: updatePlayer, get onGround() { return onGround; }, get landPause() { return landPause; }, colliderCount: colliders.length, colliders, treeCount, trees, CHOP_HITS, TREE_WOOD_PER_HIT, RESOURCE_NODE_HITS, resourceNodes, resourceTypes: RESOURCE_TYPES, get sparkStats() { return { ...SPARK_STATS, active: sparks.length }; }, get swingState() { return { t: swingT, tool: swingTool, cooldown: swingCooldown, primaryHeld }; }, swing: startSwing, pickaxeHit, chopHit, get swinging() { return swingT >= 0; }, get vm() { return vmId; }, get vmGroup() { return vmGroup; }, get vmBowRest() { return { p: VM_BOW_REST.p.slice(), r: VM_BOW_REST.r.slice() }; }, get vmBowAim() { return { p: VM_BOW_AIM.p.slice(), r: VM_BOW_AIM.r.slice() }; }, get vmSway() { return { phase: VM_SWAY.phase, blend: VM_SWAY.blend, sprintMix: VM_SWAY.sprintMix, rate: VM_SWAY.rate, offset: { ...VM_SWAY.offset } }; }, get sprintingNow() { return playerSprinting; }, get bow() { return { drawTime: BOW.drawTime, chambered: BOW.chambered, magazineSize: BOW.magazineSize, drawing: BOW.drawing, drawT: BOW.drawT, drawProgress: BOW.drawing ? BOW.drawT / BOW.drawTime : 0, ready: BOW.ready, rmbHeld: BOW.rmbHeld, shots: BOW.shots, ammo: countArrows(), returnT: BOW.returnT, returnTime: BOW.returnTime }; }, get bowArrowView() { return vmBowArrow; }, get bowTipNdc() { return bowTipNdcNow(); }, get arrowProjectiles() { return flyingArrows; }, get arrowSpeed() { return ARROW_SPEED; }, bowStart: startBowDraw, bowRelease: releaseBowDraw, bowFire: tryFireBow, get vmLookSway() { return { yawVel: VM_LOOK.yawVel, pitchVel: VM_LOOK.pitchVel, rawYawVel: VM_LOOK.rawYawVel, rawPitchVel: VM_LOOK.rawPitchVel, targetX: VM_LOOK.targetX, targetY: VM_LOOK.targetY, x: VM_LOOK.x, y: VM_LOOK.y, maxX: VM_LOOK.maxX, maxY: VM_LOOK.maxY, ref: VM_LOOK.ref, velTau: VM_LOOK.velTau, offsetTau: VM_LOOK.offsetTau }; }, treeDebug, treePositions, treeBillboards, get treeSpCounts() { return SPECIES.map((s) => s.trees.length); }, species: SPECIES.map((s) => ({ id: s.id, trunkColor: s.trunkColor, canopyColor: s.canopyColor })), boulderCount, boulderPositions, logCount, branchCount, logPositions, branchPositions, woodDiag, setDayTime: (t) => { timeOfDay = ((t % 1) + 1) % 1; }, dayLength: DAY_LENGTH, get timeOfDay() { return timeOfDay; }, inventory: { slots: inv, dropped, get open() { return invOpen; }, get selected() { return selected; }, get target() { return target; }, toggle: toggleInventory, selectHotbar, throwItem, tryPickup, setLocked: (v) => { locked = v; syncOverlay(); } }, build: buildAPI, deploy: deployAPI, foliage: foliageAPI, get billboardDist() { return BILLBOARD_DIST; } };
 
 function animate() {
   requestAnimationFrame(animate);
