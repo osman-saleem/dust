@@ -14,3 +14,23 @@
 ## Probe compatibility maintenance (after all tasks)
 
 Follow-up test-only commits keep earlier probes meaningful under the new requested behavior: `b235224` extended task5 pointer-lock recovery check (now11/11); `0ddae59` updated task2 probe to move the later-added door out of hotbar slot6 before the two-stone x1000 rendering sample (new default ladder/door fill those slots) and let task6's unfired-draw settle wait0.65s for task7's smooth0.35s return (task2 now9/9, task6 now7/7); `9866358` gated task1's screenshot writes behind `SHOT` so final no-SHOT verification does not rewrite tracked PNGs. No product assertions were weakened; only setup/timing for later tasks' explicitly changed defaults/animations.
+
+## Final verification pass
+
+Rerun on merged `master` (HEAD `635c1cf`), from this project directory with `http://localhost:8021` serving the live merged source and **no `SHOT` override**, so no tracked screenshots were rewritten. All eight numbered tasks were run in order, one probe command each: `node dbg/task1_remove_toasts.js`, `node dbg/task2_stack_limit.js`, `node dbg/task3_arrow_speed.js`, `node dbg/task4_door.js`, `node dbg/task5_escape_options.js`, `node dbg/task6_bow_rest_lower.js`, `node dbg/task7_bow_return_smooth.js`, `node dbg/task8_ladder.js`. Exact summary output:
+
+```
+TASK 1 exit=0 5.3s | ALL PASS (9/9) | PASS-lines=9 FAIL-lines=0
+TASK 2 exit=0 5.3s | ALL PASS (9/9) | PASS-lines=9 FAIL-lines=0
+TASK 3 exit=0 5.6s | ALL PASS (7/7) | PASS-lines=7 FAIL-lines=0
+TASK 4 exit=0 11.6s | ALL PASS (20/20) | PASS-lines=20 FAIL-lines=0
+TASK 5 exit=0 8s | ALL PASS (11/11) | PASS-lines=11 FAIL-lines=0
+TASK 6 exit=0 7.8s | ALL PASS (7/7) | PASS-lines=7 FAIL-lines=0
+TASK 7 exit=0 8.2s | ALL PASS (10/10) | PASS-lines=10 FAIL-lines=0
+TASK 8 exit=0 10.3s | ALL PASS (22/22) | PASS-lines=22 FAIL-lines=0
+FINAL_VERIFY_ALL_PASS=True
+```
+
+Total: 8/8 probes exited 0, 95/95 checks PASS, zero FAIL lines, zero page errors. Supplemental existing-behavior regressions on this same merged master: `node dbg/task8_bow_arrows.js` exit=0 ALL PASS (25/25); `node dbg/task10_options_fov.js` exit=0 ALL PASS (15/15). `git status --short` after the pass showed only the never-committed, intentionally ignored untracked `.qwen/` and `Microsoft/` directories. No tracked or untracked verification-temp files remained.
+
+Final feature/fix commits (all merged with --no-ff): task1 `3b9be85`/ledger `cf7ba66`/merge `1cc9ed9`; task2 `dcd2b08`/ledger `2b69719`/merge `1136a19`; task3 `3d866c1`/ledger `227f8b2`/merge `3be1e83`; task4 `dc09446`/ledger `7a78376`/merge `febf7b4`; task5 `27bb208`/ledger `f2e5f57`/merge `58417c7` plus pointer-lock follow-up `b235224`/ledger `78494f3`/merge `4073d67`; task6 `a29ed2e`/ledger `b80328f`/merge `805f2d0`; task7 `2bd5498`/ledger `7b018e9`/merge `2ce414f`; task8 `675a778` + probe maintenance `0ddae59`,`9866358` + ledger/task-list `68fe868`/merge `635c1cf`; final verification documentation on `docs/task8-final-verification` (this section). Untracked `.qwen/` and `Microsoft/` were never staged or committed.
