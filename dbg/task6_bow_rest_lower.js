@@ -84,7 +84,7 @@ const near = (a, b, tol) => typeof a === 'number' && typeof b === 'number' && Ma
     return { bow: isl.bow, pos: g.position.toArray(), rot: g.rotation.toArray().slice(0, 3), arrowVisible: !!(isl.bowArrowView && isl.bowArrowView.visible), tip: isl.bowTipNdc };
   });
   await page.mouse.up({ button: 'right' });
-  await sleep(260);
+  await sleep(650); // task 7: the unfired release now eases back over 0.35 s instead of snapping
   r.restAgain = await page.evaluate(() => ({ pos: window.__island.vmGroup.position.toArray(), rot: window.__island.vmGroup.rotation.toArray().slice(0, 3), bow: window.__island.bow }));
 
   console.log(JSON.stringify(r, null, 2));
