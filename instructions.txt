@@ -21,10 +21,11 @@ Git branches - do this for every task:
   git switch master && git merge --no-ff task/<number>-<short-name>.
   Then start the next task on a new branch from master.
 - Never work directly on master for a task, never force-push, and never rewrite history.
-- Never delete, rename, switch to, or touch a branch or worktree you did not create.
-  In particular leave the fix/axe-viewmodel branch and its worktree
-  (../worktrees/axe-viewmodel) alone - that is someone else's work in progress.
-  Do not run git worktree remove or git worktree prune.
+- Do not delete, rename or rewrite a branch or worktree you did not create, and do
+  not run git worktree remove or git worktree prune. Leave other agents' branches
+  and worktree checkouts alone. Exception: if todo.txt explicitly asks you to merge
+  another branch into master, that is allowed and expected - merge it and resolve
+  any conflicts, without deleting the branch.
 - If a git command fails because .git/index.lock is in use, wait a few seconds and
   retry; never delete the lock file.
 
