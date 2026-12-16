@@ -3,14 +3,15 @@
 //   * placement: L/U seat on square foundations / square floors only — the
 //     triangular tile and bare ground offer no slot; a hand-made slot on a
 //     triangular support is refused
-//   * snap: the piece centres itself on the support tile centre; yaw is the
-//     support's yaw offset by the quarter turns cycled with R; stacked
-//     supports (floor over foundation) resolve to the topmost surface; a free
-//     floor_sq is a valid support too
-//   * geometry: 18 risers (9 per flight) of WALL_H/18 each over thin ladder
-//     rungs; every step edge differs by one riser; last tread lands exactly on
-//     the next slab height; footprint stays inside the 3 m tile; mesh census
-//     18 rungs + 4 stringers + 1 landing
+//   * snap: the piece anchors flush to the support tile edge on the climbing
+//     side (first step starts right on the edge) with its perpendicular extent
+//     centred on the tile; yaw is the support's yaw offset by the quarter turns
+//     cycled with R; stacked supports (floor over foundation) resolve to the
+//     topmost surface; a free floor_sq is a valid support too
+//   * geometry: 18 risers (9 per flight) of WALL_H/18 each on a 45-degree
+//     slope (tread depth = riser height); every step edge differs by one
+//     riser; last tread lands exactly on the next slab height; footprint stays
+//     inside the 3 m tile; mesh census 18 treads + 4 stringers + 1 landing
 //   * R: cycles stairRot while the aim is over a support, falls through to the
 //     pieces wheel otherwise (the wheel regression in task7_stairs.js)
 //   * walking: up flight A, across the landing, up flight B for both pieces
@@ -159,9 +160,15 @@ const near = (v, t, tol) => v !== undefined && Math.abs(v - t) <= tol;
         if (pz > maxZ) maxZ = pz;
       }
     res.footprint = (maxX - minX) <= 2.9 && (maxZ - minZ) <= 2.9;
-    // snap means the footprint centre lands on the support centre; the piece
-    // anchor is only the layout origin, not the centre
-    res.centred = Math.abs((minX + maxX) / 2) < 1e-6 && Math.abs((minZ + maxZ) / 2) < 1e-6;
+    // snap means the seat-side face sits flush with the tile edge on the
+    // climbing side (here yaw 0: the south edge at z = -1.5) while the
+    // perpendicular extent stays centred on the tile centre (x = 0)
+    res.flushSouth = Math.abs(minZ - -1.5) < 1e-6;
+    res.centrePerp = Math.abs((minX + maxX) / 2) < 1e-6;
+    res.slope45 = Math.abs(Math.atan2(d.rise, d.tread) * 180 / Math.PI - 45) < 1e-9;
+    // the first tread's south face is the footprint's south edge: it must
+    // start right on the tile edge, not inset
+    res.firstFlush = Math.abs((d.treads[0].z - d.tread / 2) - -1.5) < 1e-6;
     const ms = pc.group.children.filter((m) => m.isMesh).map((m) => ({
       sx: m.scale.x, sy: m.scale.y, sz: m.scale.z,
     }));
@@ -172,7 +179,10 @@ const near = (v, t, tol) => v !== undefined && Math.abs(v - t) <= tol;
     return res;
   });
   check('the candidate places', B.placedOk);
-  check('the staircase centres on the tile centre', B.centred);
+  check('the footprint sits flush with the tile edge on the climbing side', B.flushSouth);
+  check('the perpendicular extent stays centred on the tile', B.centrePerp);
+  check('the slope is 45 degrees', B.slope45);
+  check('the first tread starts right on the tile edge', B.firstFlush);
   check('yaw 0 copies the support yaw', B.yaw0);
   check('18 risers over 18 treads', B.risers);
   check('riser height is WALL_H/18', B.rise);
@@ -261,24 +271,32 @@ const near = (v, t, tol) => v !== undefined && Math.abs(v - t) <= tol;
     const c = B.candidates;
     res.floorCandidate = c.length === 1 && c[0].slot.sup === fl.piece.id;
     B.removePieceById(fl.piece.id);
-    // a free floor_sq with no foundation underneath is a support too, and
-    // there the piece can actually be placed: stand in the open notch of the
-    // tile and aim straight down at the top plane.
+    // A free floor_sq with no foundation underneath is a support too. Its
+    // top sits WALL_H + FOUND_RISE over the terrain, so a ground eye line
+    // cannot aim at it, and the anchored footprint leaves no standable notch
+    // on its own tile (every point of the tile is within PLAYER_RADIUS of a
+    // tread poly). Stand on a second free slab of the same height beside the
+    // support and aim down-axis at it: the eye is ~1.7 m above the target
+    // plane, the ray crosses it strictly inside the tile, and it clears the
+    // support's east face before that.
     const ff = B.placeAt('floor_sq', { type: 'floor_sq', x: 6, z: 6, yaw: 0 });
     res.freeFloorPlaced = ff.ok === true;
     res.freeFloorReason = ff.ok ? null : ff.reason;
-    // the notch depends on the quarter turn, so park stairRot back at 0
-    // before aiming (section C left it at 1, whose flight B covers this
-    // rot-0 notch and would fire "you are standing there")
+    const st = B.placeAt('floor_sq', { type: 'floor_sq', x: 10, z: 6, yaw: 0 });
+    res.standPlaced = st.ok === true;
+    // the quarter turn depends on earlier sections, so park stairRot back at
+    // 0 while a candidate is aimed at (the contextual R handler only rotates
+    // then), then take the off-tile aim at the free support's top plane.
     window.__lookDown(6, 6);
     await sleep(200);
     await window.__spinTo0();
-    window.__lookDown(6.8, 5.2);
+    window.__aimAt(10, 6, 3, 6, ff.piece.d.top);
     await sleep(200);
     const c2 = B.candidates;
     res.freeFloorCands = c2.length;
-    res.freeFloorCandidate = c2.length === 1 && ff.ok && c2[0].slot.sup === ff.piece.id;
-    const p = c2.length ? B.placeAt(c2[0].slot.type, c2[0].slot) : { ok: false, reason: 'no candidates' };
+    res.freeFloorOk = c2.length === 1 && c2[0].ok === true && c2[0].slot.sup === ff.piece.id;
+    const p = c2.length && c2[0].ok ?
+      B.placeAt(c2[0].slot.type, c2[0].slot) : { ok: false, reason: 'no valid candidate' };
     res.freeFloorRefusal = p.ok ? null : p.reason;
     if (p.ok && p.piece) {
       let cMinX = 1e9, cMaxX = -1e9, cMinZ = 1e9, cMaxZ = -1e9;
@@ -289,23 +307,29 @@ const near = (v, t, tol) => v !== undefined && Math.abs(v - t) <= tol;
           if (pz < cMinZ) cMinZ = pz;
           if (pz > cMaxZ) cMaxZ = pz;
         }
+      // rot 0 anchored at (6,6): the perpendicular extent is centred on the
+      // tile (x centre 6) and the climbing extent starts flush with the
+      // south edge (z = 4.5), seated on the floor top.
       res.floorSeat = Math.abs((cMinX + cMaxX) / 2 - 6) < 1e-6 &&
-        Math.abs((cMinZ + cMaxZ) / 2 - 6) < 1e-6 &&
+        Math.abs(cMinZ - 4.5) < 1e-6 &&
         Math.abs(p.piece.d.base - ff.piece.d.top) < 1e-6;
       B.removePieceById(p.piece.id);
     }
+    if (st.ok) B.removePieceById(st.piece.id);
     if (ff.ok) B.removePieceById(ff.piece.id);
     B.clearAll();
     return res;
   });
   check('a floor_sq seats on the foundation', D.floorPlaced);
   check('aiming over stacked supports picks the floor', D.floorCandidate);
-  check('the staircase seats on the floor top, centred', D.floorSeat);
+  check('the staircase seats on the floor top, flush and centred', D.floorSeat);
   check('a free floor_sq places', D.freeFloorPlaced);
-  check('a free floor_sq is a valid support', D.freeFloorCandidate);
-  if (!D.freeFloorPlaced || !D.freeFloorCandidate || !D.floorSeat)
+  check('the standing slab places', D.standPlaced);
+  check('a free floor_sq is a valid support', D.freeFloorOk);
+  if (!D.freeFloorPlaced || !D.standPlaced || !D.freeFloorOk || !D.floorSeat)
     console.log('  D diagnostics: placed=' + D.freeFloorPlaced + ' reason=' + D.freeFloorReason +
-      ' cands=' + D.freeFloorCands + ' refusal=' + D.freeFloorRefusal);
+      ' stand=' + D.standPlaced + ' cands=' + D.freeFloorCands +
+      ' ok=' + D.freeFloorOk + ' refusal=' + D.freeFloorRefusal + ' seat=' + D.floorSeat);
 
   // ---- E. walking up the L -----------------------------------------------------
   await page.evaluate(async () => {

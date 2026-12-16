@@ -2790,9 +2790,8 @@ const WIN_W = 1.2, WIN_H = 1.2, WIN_SILL = 1.0;
 const ST_W = 1.2;              // stair width
 const ST_TREAD = 0.5;          // stair tread depth per step
 const ST_RISE_MAX = 0.5;       // max riser height (walkable step)
-// L/U ladders mirror the reference photos: thin rungs on steep stringers,
-// nine per flight over the full wall height (WALL_H / 18 each).
-const LADDER_TREAD = 0.1;      // ladder rung depth
+// L/U ladders mirror the reference photos: treads on 45° stringers (tread
+// depth = riser height), nine risers per flight over the full wall height.
 const LADDER_RISERS = 18;      // ladder riser count, 9 per flight
 const MAX_SLOPE = 0.9;         // steeper ground never takes the shared level
 const MAX_ABOVE_GROUND = 1.5;  // a snapped top this far above the ground is a
@@ -3295,9 +3294,12 @@ function computePlacement(slot) {
 
   if (t === 'l_stairs' || t === 'u_stairs') {
     // L/U stairs seat on a square foundation or square floor top only, and
-    // snap onto that tile: the footprint is centred on the support centre
-    // (square-on over the tile, like the reference photos) and the yaw is the
-    // support's own yaw offset by quarter turns, cycled with R.
+    // snap onto that tile: the footprint is anchored so the first step's
+    // seat-side face sits flush with the support tile's edge on the climbing
+    // side (the stairs start right on the edge, not inset) while the
+    // perpendicular extent stays centred on the tile; the yaw is the support's
+    // own yaw offset by quarter turns, cycled with R. The slope is 45°: the
+    // tread depth equals the riser height.
     const sup = slot.sup != null ? pieceById(slot.sup) : null;
     if (!sup || !IS_SUPPORT_TOP(sup.type) || !sup.d) return null;
     d.sup = sup.id;
@@ -3305,22 +3307,29 @@ function computePlacement(slot) {
     d.base = sup.maxY;
     d.n = LADDER_RISERS;
     d.rise = WALL_H / d.n;
-    d.tread = LADDER_TREAD;
-    // Centre the piece on the support tile: lay it out once, measure the
-    // footprint, shift it so its centre lands on the support centre, then lay
-    // it out for real.
+    d.tread = d.rise; // 45 degrees: tread depth = riser height
+    // Anchor to the tile: lay it out once at the seat, project the footprint
+    // along the climb direction u=(sin yaw, cos yaw) and its perpendicular
+    // v=(cos yaw, -sin yaw), then slide it so the seat-side face is flush
+    // with the tile edge on that side and the other extent is centred.
+    const cs = Math.cos(d.yaw), sn = Math.sin(d.yaw);
     d.x = sup.x; d.z = sup.z;
     const raw = stairsTopLayout(t, d);
-    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
     for (const q of raw.polys)
       for (const [px, pz] of q) {
-        if (px < minX) minX = px;
-        if (px > maxX) maxX = px;
-        if (pz < minZ) minZ = pz;
-        if (pz > maxZ) maxZ = pz;
+        const rx = px - sup.x, rz = pz - sup.z;
+        const pu = rx * sn + rz * cs;
+        const pv = rx * cs - rz * sn;
+        if (pu < minU) minU = pu;
+        if (pu > maxU) maxU = pu;
+        if (pv < minV) minV = pv;
+        if (pv > maxV) maxV = pv;
       }
-    d.x -= (minX + maxX) / 2 - sup.x;
-    d.z -= (minZ + maxZ) / 2 - sup.z;
+    const du = -BUILD_CELL / 2 - minU;
+    const dv = -(minV + maxV) / 2;
+    d.x += du * sn + dv * cs;
+    d.z += du * cs - dv * sn;
     const lay = stairsTopLayout(t, d);
     d.treads = lay.treads;
     d.land = lay.land;
