@@ -1970,19 +1970,23 @@ function resolveCollisions() {
       // direction (a,b) points world-ward as (a*cs + b*sn, -a*sn + b*cs).
       // Walls built by the building system carry y0/y1: the box only blocks
       // where the body band actually overlaps it, so doorways and window
-      // openings stay passable. Legacy boxes without bounds block always.
+      // openings stay passable. Feet at or above the box top count as clear:
+      // a floor slab seated flush over a wall band (top = base + WALL_H)
+      // would otherwise be shoved sideways by a wall entirely below it.
+      // Legacy boxes without bounds block always.
       if (c.y0 !== undefined) {
         const yHi = pos.y + PLAYER_HEIGHT;
-        if (yHi < c.y0 || pos.y > c.y1 - (c.stepAllow || 0)) continue;
+        if (yHi < c.y0 || pos.y >= c.y1 - (c.stepAllow || 0)) continue;
       }
       pushOutBox(c, pr, pos, vel);
     } else if (c.t === 5) {
       // Convex-poly collider (triangle foundations, triangle floors) with the
-      // same y0/y1 body-band gating as boxes, plus a stepAllow ledge so low
-      // edges stay step-upable instead of turning into invisible walls.
+      // same y0/y1 body-band gating as boxes (feet at or above the top clear,
+      // stepAllow ledge below it), so low edges stay step-upable instead of
+      // turning into invisible walls.
       if (c.y0 !== undefined) {
         const yHi = pos.y + PLAYER_HEIGHT;
-        if (yHi < c.y0 || pos.y > c.y1 - (c.stepAllow || 0)) continue;
+        if (yHi < c.y0 || pos.y >= c.y1 - (c.stepAllow || 0)) continue;
       }
       resolvePolygon(c.poly, pr, pos, vel);
     } else {
@@ -2160,18 +2164,26 @@ function updatePlayer(dt) {
   // Airborne movement is never restricted — a jump plus forward input is how
   // you clear anything steeper than the walkable limit.
   if (onGround) {
-    const e = 2;
-    const gx = (playerGroundAt(pos.x + e, pos.z, pos.y) - playerGroundAt(pos.x - e, pos.z, pos.y)) / (2 * e);
-    const gz = (playerGroundAt(pos.x, pos.z + e, pos.y) - playerGroundAt(pos.x, pos.z - e, pos.y)) / (2 * e);
-    const g2 = gx * gx + gz * gz;
-    // The reference ladders are steeper than the 45-degree walkable-slope
-    // limit, so while the feet rest on a ladder tread (the treads tile the
-    // flight continuously) the climb restriction is lifted.
-    if (g2 > MAX_CLIMB * MAX_CLIMB && !onLadder()) {
-      const climb = vel.x * gx + vel.z * gz; // > 0: motion heads uphill
-      if (climb > 0) {
-        vel.x -= climb * gx / g2;
-        vel.z -= climb * gz / g2;
+    // The climb limit is a terrain rule, and floor building pieces are flat
+    // by construction. Sampling +-2 m around the feet would straddle a slab
+    // edge onto terrain metres below — a fabricated cliff whose "uphill"
+    // component cancels legitimate walking whenever the surface underfoot
+    // is a piece (foundations rise only FOUND_RISE, floors sit WALL_H up).
+    const onPiece = playerGroundAt(pos.x, pos.z, pos.y) > sampleTerrain(pos.x, pos.z) + 1e-3;
+    if (!onPiece) {
+      const e = 2;
+      const gx = (playerGroundAt(pos.x + e, pos.z, pos.y) - playerGroundAt(pos.x - e, pos.z, pos.y)) / (2 * e);
+      const gz = (playerGroundAt(pos.x, pos.z + e, pos.y) - playerGroundAt(pos.x, pos.z - e, pos.y)) / (2 * e);
+      const g2 = gx * gx + gz * gz;
+      // The reference ladders are steeper than the 45-degree walkable-slope
+      // limit, so while the feet rest on a ladder tread (the treads tile the
+      // flight continuously) the climb restriction is lifted.
+      if (g2 > MAX_CLIMB * MAX_CLIMB && !onLadder()) {
+        const climb = vel.x * gx + vel.z * gz; // > 0: motion heads uphill
+        if (climb > 0) {
+          vel.x -= climb * gx / g2;
+          vel.z -= climb * gz / g2;
+        }
       }
     }
   }
