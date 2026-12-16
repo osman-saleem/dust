@@ -2733,6 +2733,7 @@ const ITEMS = {
   bow: { name: 'Bow', stack: 1 },
   arrow: { name: 'Arrow', stack: MAX_STACK },
   pickaxe: { name: 'Pickaxe', stack: 1 },
+  door: { name: 'Door', stack: MAX_STACK, category: 'deployable' },
   stone: { name: 'Stone', stack: MAX_STACK },
   metal_ore: { name: 'Metal Ore', stack: MAX_STACK },
   high_quality_metal_ore: { name: 'High Quality Metal Ore', stack: MAX_STACK },
@@ -3301,6 +3302,31 @@ function makeBuildPlanIconUrl() {
 }
 ITEMS.build_plan.iconUrl = makeBuildPlanIconUrl();
 
+// Door item icon: a warm wooden panelled door with dark braces and a brass knob.
+function makeDoorIconUrl() {
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = 64;
+  const c = cv.getContext('2d');
+  c.lineJoin = 'round'; c.lineCap = 'round';
+  c.fillStyle = '#4a2f1b';
+  c.beginPath(); c.roundRect(12, 5, 40, 55, 3); c.fill();
+  c.fillStyle = '#9a6438';
+  c.beginPath(); c.roundRect(16, 8, 32, 49, 2); c.fill();
+  c.strokeStyle = '#6f4424'; c.lineWidth = 1.5;
+  for (const x of [24, 32, 40]) { c.beginPath(); c.moveTo(x, 8); c.lineTo(x, 57); c.stroke(); }
+  c.fillStyle = '#7d512c';
+  c.fillRect(16, 13, 32, 6); c.fillRect(16, 46, 32, 6);
+  c.strokeStyle = '#5e3b20'; c.lineWidth = 3;
+  c.beginPath(); c.moveTo(19, 46); c.lineTo(45, 17); c.stroke();
+  c.fillStyle = '#343b44';
+  c.fillRect(15, 20, 8, 3); c.fillRect(15, 42, 8, 3);
+  c.beginPath(); c.arc(41, 32, 3.6, 0, Math.PI * 2);
+  c.fillStyle = '#e7bd62'; c.fill();
+  c.strokeStyle = '#7d5c22'; c.lineWidth = 1; c.stroke();
+  return cv.toDataURL();
+}
+ITEMS.door.iconUrl = makeDoorIconUrl();
+
 // ---- Inventory state ----
 const INV_COLS = 6;
 const INV_ROWS = 5;
@@ -3312,6 +3338,7 @@ inv[HOTBAR_START + 1] = { id: 'build_plan', count: 1 }; // build mode, never con
 inv[HOTBAR_START + 2] = { id: 'bow', count: 1 }; // bow starts in the 3rd inventory/hotbar slot
 inv[HOTBAR_START + 3] = { id: 'arrow', count: 40 }; // starting ammunition for the bow
 inv[HOTBAR_START + 4] = { id: 'pickaxe', count: 1 }; // pickaxe starts in hotbar slot 5
+inv[HOTBAR_START + 5] = { id: 'door', count: 3 }; // deployable door starts in hotbar slot 6
 let selected = 0; // selected hotbar index, 0..5
 let invOpen = false;
 
@@ -3478,7 +3505,11 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   if (e.code === 'KeyE') {
-    if (!invOpen && locked) tryPickup();
+    // Existing dropped-item pickup keeps priority; otherwise E operates a
+    // door the player is looking at. (inventory/options return earlier.)
+    if (!invOpen && locked) {
+      if (!tryPickup()) tryToggleDoor();
+    }
     return;
   }
   const m = /^Digit([1-6])$/.exec(e.code);
@@ -3492,6 +3523,7 @@ renderer.domElement.addEventListener('mousedown', (e) => {
   if (BUILD.mode === 'build') return;
   if (e.button === 0) {
     if (vmId === 'bow') tryFireBow(); // only fires when RMB holds a fully drawn bow
+    else if (ITEMS[vmId] && ITEMS[vmId].category === 'deployable') tryPlaceDeployable();
     else if (SWING_CFG[vmId]) {
       primaryHeld = true; // holding LMB keeps swinging axe/pickaxe at its cadence
       startSwing();
@@ -5008,6 +5040,8 @@ function commitSlot(slot) {
 }
 
 function removePiece(piece) {
+  // Anything deployed into/onto this piece goes with it.
+  removeDeployablesOnHost(piece.id);
   // Stairs seated on a support die with it, before anything else goes.
   for (const p of BUILD.pieces.slice())
     if (p.d && p.d.sup === piece.id) removePiece(p);
@@ -5715,6 +5749,330 @@ const buildAPI = {
   },
 };
 
+// ============================================================
+// ---------------- Deployables ----------------
+// ============================================================
+// Deployables are a separate item category from building pieces. They are
+// never listed in the building plan's radial menu: equipping one of these
+// items shows its own world-relative placement preview. Doors snap only into
+// the opening of an existing wall_doorway building piece.
+const DOOR_ANIM_TIME = 0.5;      // seconds from closed to fully open, and back
+const DOOR_OPEN_ANGLE = Math.PI * 0.58; // swing about the hinge when fully open
+const DOOR_PANEL_W = 1.42, DOOR_PANEL_H = 2.04, DOOR_PANEL_T = 0.09;
+const DOOR_HINGE_X = -0.71;
+const DOOR_REACH = 4.0;
+const doorWoodMat = new THREE.MeshStandardMaterial({ color: 0x9a6438, roughness: 0.92 });
+const doorWoodDarkMat = new THREE.MeshStandardMaterial({ color: 0x6f4424, roughness: 0.95 });
+const doorIronMat = new THREE.MeshStandardMaterial({ color: 0x343b44, roughness: 0.55, metalness: 0.55 });
+const doorBrassMat = new THREE.MeshStandardMaterial({ color: 0xd2a34a, roughness: 0.4, metalness: 0.6 });
+for (const m of [doorWoodMat, doorWoodDarkMat, doorIronMat, doorBrassMat]) capFog(m);
+const doorKnobGeo = new THREE.SphereGeometry(0.055, 12, 8);
+
+// World container for placed deployables. The ghost lives separately and is
+// rendered with the same translucent green/red material as building previews.
+const deployGroup = new THREE.Group();
+deployGroup.name = 'deployables';
+scene.add(deployGroup);
+const DEPLOY = {
+  placed: [],       // deployed records (doors now, more kinds can share this list)
+  nextId: 1,
+  preview: null,    // current snapped candidate descriptor, or null
+  ghost: null,      // preview Group
+  ghostKind: '',
+};
+
+function buildDoorModel(ghost) {
+  const root = new THREE.Group();
+  root.name = ghost ? 'door-ghost' : 'door';
+  const pivot = new THREE.Group();
+  pivot.name = 'door-hinge';
+  pivot.position.x = DOOR_HINGE_X;
+  root.add(pivot);
+  root.userData.hinge = pivot;
+  const meshes = [];
+  const mat = (m) => ghost ? buildGhostMat : m;
+  const addBox = (w, h, d, x, y, z, m, rz = 0) => {
+    const mesh = new THREE.Mesh(unitBox, mat(m));
+    mesh.scale.set(w, h, d);
+    mesh.position.set(x, y, z);
+    mesh.rotation.z = rz;
+    pivot.add(mesh);
+    meshes.push(mesh);
+    return mesh;
+  };
+  // Five vertical boards make up the leaf.
+  const boards = 5, gap = 0.014;
+  const bw = (DOOR_PANEL_W - gap * (boards - 1)) / boards;
+  for (let i = 0; i < boards; i++) {
+    addBox(bw, DOOR_PANEL_H, DOOR_PANEL_T, i * (bw + gap) + bw / 2, DOOR_PANEL_H / 2 + 0.03, 0,
+      i % 2 ? doorWoodDarkMat : doorWoodMat);
+  }
+  // A dark ledger at the top and bottom plus a diagonal brace.
+  addBox(DOOR_PANEL_W, 0.16, 0.125, DOOR_PANEL_W / 2, 0.25, 0, doorWoodDarkMat);
+  addBox(DOOR_PANEL_W, 0.16, 0.125, DOOR_PANEL_W / 2, DOOR_PANEL_H - 0.19, 0, doorWoodDarkMat);
+  const braceLen = Math.hypot(DOOR_PANEL_W - 0.24, DOOR_PANEL_H - 0.46);
+  addBox(braceLen, 0.12, 0.125, DOOR_PANEL_W / 2, DOOR_PANEL_H / 2 + 0.03, 0, doorWoodDarkMat,
+    Math.atan2(DOOR_PANEL_H - 0.46, DOOR_PANEL_W - 0.24));
+  // Three black iron strap hinges on the pivot edge.
+  for (const y of [0.38, 1.09, 1.80]) {
+    addBox(0.28, 0.09, 0.13, 0.14, y, 0, doorIronMat);
+  }
+  // Brass knob and backplate on both faces, near the free edge.
+  for (const side of [-1, 1]) {
+    addBox(0.11, 0.25, 0.03, DOOR_PANEL_W - 0.17, 1.05, side * (DOOR_PANEL_T / 2 + 0.012), doorBrassMat);
+    const knob = new THREE.Mesh(doorKnobGeo, mat(doorBrassMat));
+    knob.position.set(DOOR_PANEL_W - 0.17, 1.05, side * (DOOR_PANEL_T / 2 + 0.06));
+    pivot.add(knob);
+    meshes.push(knob);
+  }
+  return { root, pivot, meshes };
+}
+
+function ensureDeployGhost(kind) {
+  if (!DEPLOY.ghost || DEPLOY.ghostKind !== kind) {
+    if (DEPLOY.ghost) scene.remove(DEPLOY.ghost);
+    if (kind === 'door') {
+      DEPLOY.ghost = buildDoorModel(true).root;
+    } else {
+      DEPLOY.ghost = new THREE.Group();
+      DEPLOY.ghostKind = '';
+      scene.add(DEPLOY.ghost);
+      return DEPLOY.ghost;
+    }
+    DEPLOY.ghostKind = kind;
+    scene.add(DEPLOY.ghost);
+  }
+  return DEPLOY.ghost;
+}
+
+// The item currently held in the selected hotbar slot, when it is a
+// deployable and gameplay (not inventory/options/build mode) owns input.
+function heldDeployableId() {
+  if (!locked || invOpen || optionsOpen || BUILD.mode === 'build') return null;
+  const it = inv[HOTBAR_START + selected];
+  if (!it || it.count <= 0 || vmId !== it.id) return null;
+  const def = ITEMS[it.id];
+  return def && def.category === 'deployable' ? it.id : null;
+}
+
+const _deployRay = new THREE.Raycaster();
+const _deployCenter = new THREE.Vector2(0, 0);
+
+// Door frames only: intersect the view ray with each doorway wall's plane and
+// accept it only when the hit lies on that doorway piece's rectangular face.
+// The door then snaps exactly to the frame's midpoint, base and yaw.
+function doorCandidateForRay(ray) {
+  let best = null;
+  for (const p of BUILD.pieces) {
+    if (p.type !== 'wall_doorway' || !p.d) continue;
+    const d = p.d, yaw = d.yaw;
+    const cs = Math.cos(yaw), sn = Math.sin(yaw);
+    const nx = sn, nz = cs; // wall's local +z normal in world space
+    const denom = ray.direction.x * nx + ray.direction.z * nz;
+    if (Math.abs(denom) < 1e-5) continue;
+    const t = ((d.mid[0] - ray.origin.x) * nx + (d.mid[1] - ray.origin.z) * nz) / denom;
+    if (t < 0.05 || t > DOOR_REACH) continue;
+    const px = ray.origin.x + ray.direction.x * t;
+    const py = ray.origin.y + ray.direction.y * t;
+    const pz = ray.origin.z + ray.direction.z * t;
+    const dx = px - d.mid[0], dz = pz - d.mid[1];
+    const lx = dx * cs - dz * sn;
+    const ly = py - d.base;
+    if (Math.abs(lx) > BUILD_CELL / 2 + 0.03 || ly < -0.04 || ly > WALL_H + 0.04) continue;
+    if (!best || t < best.t) best = { piece: p, t, lx, ly };
+  }
+  if (!best) return null;
+  const p = best.piece, d = p.d;
+  const occupied = DEPLOY.placed.some((q) => q.type === 'door' && q.hostId === p.id);
+  return {
+    type: 'door', hostId: p.id, valid: !occupied, reason: occupied ? 'occupied' : null,
+    x: d.mid[0], z: d.mid[1], base: d.base, yaw: d.yaw,
+    aim: { x: best.lx, y: best.ly, distance: best.t },
+  };
+}
+
+function deployCandidateFor(kind, ray) {
+  if (kind === 'door') return doorCandidateForRay(ray);
+  return null;
+}
+
+function addDoorCollider(door) {
+  const c = door.collider;
+  if (door.colliderActive) return;
+  c.x = door.x; c.z = door.z; c.cs = Math.cos(door.yaw); c.sn = Math.sin(door.yaw);
+  door.colliderActive = true;
+  addCollider(c);
+}
+
+function removeDoorCollider(door) {
+  if (!door.colliderActive) return;
+  removeCollider(door.collider);
+  door.colliderActive = false;
+}
+
+function toggleDoor(door) {
+  if (door.open && door.openT === 1) {
+    door.open = false; // start closing
+    return;
+  }
+  if (!door.open && door.openT === 0) {
+    door.open = true; // start opening; the leaf no longer blocks the way
+    removeDoorCollider(door);
+    return;
+  }
+  // Reversing part-way through a swing: head back from the current angle.
+  door.open = !door.open;
+  if (door.open) removeDoorCollider(door);
+}
+
+function updateDoor(door, dt) {
+  const target = door.open ? 1 : 0;
+  if (door.openT === target) return;
+  const step = dt / DOOR_ANIM_TIME;
+  door.openT = door.open ? Math.min(1, door.openT + step) : Math.max(0, door.openT - step);
+  door.angle = -DOOR_OPEN_ANGLE * door.openT;
+  door.pivot.rotation.y = door.angle;
+  if (!door.open && door.openT === 0) addDoorCollider(door);
+}
+
+function placeDoor(cand) {
+  const frame = BUILD.pieces.find((p) => p.id === cand.hostId && p.type === 'wall_doorway');
+  if (!frame) return null;
+  const model = buildDoorModel(false);
+  model.root.position.set(cand.x, cand.base, cand.z);
+  model.root.rotation.y = cand.yaw;
+  deployGroup.add(model.root);
+  const door = {
+    id: DEPLOY.nextId++, type: 'door', hostId: frame.id,
+    group: model.root, pivot: model.pivot, meshes: model.meshes,
+    x: cand.x, z: cand.z, base: cand.base, yaw: cand.yaw,
+    open: false, openT: 0, angle: 0, animDuration: DOOR_ANIM_TIME,
+    colliderActive: false,
+    collider: { t: 4, x: cand.x, z: cand.z, cs: Math.cos(cand.yaw), sn: Math.sin(cand.yaw),
+      hx: DOOR_PANEL_W / 2, hz: DOOR_PANEL_T / 2, y0: cand.base + 0.03, y1: cand.base + DOOR_PANEL_H + 0.03, door: true },
+  };
+  model.root.userData.deploy = door;
+  addDoorCollider(door);
+  DEPLOY.placed.push(door);
+  return door;
+}
+
+function removeDeployable(rec) {
+  if (rec.type === 'door') removeDoorCollider(rec);
+  deployGroup.remove(rec.group);
+  const i = DEPLOY.placed.indexOf(rec);
+  if (i >= 0) DEPLOY.placed.splice(i, 1);
+}
+
+// A building piece that is removed takes anything deployed on it with it.
+function removeDeployablesOnHost(hostId) {
+  for (const rec of DEPLOY.placed.slice()) if (rec.hostId === hostId) removeDeployable(rec);
+}
+
+// E interaction: the nearest door leaf under the crosshair within reach. An
+// open leaf has swung out of the doorway, so also accept the closed-leaf
+// footprint in the frame: looking at the doorway still operates its door.
+function tryToggleDoor() {
+  camera.updateMatrixWorld(true);
+  _deployRay.setFromCamera(_deployCenter, camera);
+  let best = null, bestDist = DOOR_REACH;
+  for (const rec of DEPLOY.placed) {
+    if (rec.type !== 'door') continue;
+    let dist = Infinity;
+    rec.group.updateMatrixWorld(true);
+    const hits = _deployRay.intersectObject(rec.group, true);
+    for (const h of hits) if (h.distance < dist) dist = h.distance;
+    // Virtual closed leaf: ray/plane hit inside the panel rectangle.
+    const ray = _deployRay.ray, cs = Math.cos(rec.yaw), sn = Math.sin(rec.yaw);
+    const nx = sn, nz = cs;
+    const denom = ray.direction.x * nx + ray.direction.z * nz;
+    if (Math.abs(denom) > 1e-5) {
+      const t = ((rec.x - ray.origin.x) * nx + (rec.z - ray.origin.z) * nz) / denom;
+      if (t > 0.05 && t < dist) {
+        const dx = ray.origin.x + ray.direction.x * t - rec.x;
+        const dz = ray.origin.z + ray.direction.z * t - rec.z;
+        const lx = dx * cs - dz * sn;
+        const ly = ray.origin.y + ray.direction.y * t - rec.base;
+        if (Math.abs(lx) <= DOOR_PANEL_W / 2 + 0.02 && ly >= 0 && ly <= DOOR_PANEL_H + 0.03) dist = t;
+      }
+    }
+    if (dist <= bestDist) { bestDist = dist; best = rec; }
+  }
+  if (!best) return false;
+  toggleDoor(best);
+  return true;
+}
+
+function tryPlaceDeployable() {
+  const id = heldDeployableId();
+  if (!id) return false;
+  updateDeploy(0); // make sure the preview is this frame's snapped candidate
+  const cand = DEPLOY.preview;
+  if (!cand || cand.type !== id || !cand.valid) return false;
+  let rec = null;
+  if (id === 'door') rec = placeDoor(cand);
+  if (!rec) return false;
+  const slot = HOTBAR_START + selected;
+  const it = inv[slot];
+  if (!it || it.id !== id) return false;
+  it.count--;
+  if (it.count <= 0) {
+    inv[slot] = null;
+    renderSlots();
+    equipViewmodel(null);
+  } else {
+    renderSlots();
+  }
+  updateDeploy(0);
+  return true;
+}
+
+function updateDeploy(dt) {
+  // Existing deployables keep animating even while the preview is hidden.
+  for (const rec of DEPLOY.placed) if (rec.type === 'door') updateDoor(rec, dt);
+  const id = heldDeployableId();
+  if (!id) {
+    DEPLOY.preview = null;
+    if (DEPLOY.ghost) DEPLOY.ghost.visible = false;
+    return;
+  }
+  camera.updateMatrixWorld(true);
+  _deployRay.setFromCamera(_deployCenter, camera);
+  const cand = deployCandidateFor(id, _deployRay.ray);
+  DEPLOY.preview = cand;
+  if (!cand) {
+    if (DEPLOY.ghost) DEPLOY.ghost.visible = false;
+    return;
+  }
+  const ghost = ensureDeployGhost(cand.type);
+  ghost.visible = true;
+  ghost.position.set(cand.x, cand.base, cand.z);
+  ghost.rotation.set(0, cand.yaw, 0);
+  if (ghost.userData.hinge) ghost.userData.hinge.rotation.y = 0;
+  // Identical colors to the building pieces' ghost: green valid, red blocked.
+  buildGhostMat.color.setHex(cand.valid ? 0x3dff88 : 0xff4455);
+}
+
+const deployAPI = {
+  get placed() { return DEPLOY.placed; },
+  get preview() { return DEPLOY.preview; },
+  get ghost() { return DEPLOY.ghost; },
+  get ghostVisible() { return !!(DEPLOY.ghost && DEPLOY.ghost.visible); },
+  get doorDuration() { return DOOR_ANIM_TIME; },
+  get doorOpenAngle() { return DOOR_OPEN_ANGLE; },
+  get reach() { return DOOR_REACH; },
+  held: heldDeployableId,
+  place: tryPlaceDeployable,
+  interact: tryToggleDoor,
+  toggleDoor: (id) => {
+    const d = DEPLOY.placed.find((q) => q.id === id);
+    if (!d || d.type !== 'door') return false;
+    toggleDoor(d);
+    return true;
+  },
+  update: () => updateDeploy(0),
+};
+
 // == BUILD SYSTEM END ==
 
 // ---- Dropped items & pickup ----
@@ -5858,14 +6216,15 @@ function updatePickupUI() {
 }
 
 function tryPickup() {
-  if (!target) return;
+  if (!target) return false;
   const slot = addItem(target.id, target.count);
-  if (slot < 0) return; // inventory full: the item stays on the ground
+  if (slot < 0) return false; // inventory full: the item stays on the ground
   scene.remove(target.mesh);
   dropped.splice(dropped.indexOf(target), 1);
   // Ammo picked back up stays in its inventory stack; it should not yank the
   // bow out of the player's hands just because the stack lives on the hotbar.
   if (slot >= HOTBAR_START && target.id !== 'arrow') selectHotbar(slot - HOTBAR_START);
+  return true;
 }
 
 // ---------------- Bow & arrows ----------------
@@ -6576,7 +6935,7 @@ function bowTipNdcNow() {
 }
 
 // Debug hook for browser console inspection.
-window.__island = { scene, camera, renderer, terrain, water, sampleTerrain, groundAt, playerGroundAt, cabin, floorRegions, addItem, items: ITEMS, player: { pos, vel }, keys, get walkSpeed() { return WALK_SPEED; }, get runSpeed() { return RUN_SPEED; }, get airMove() { return AIR_MOVE; }, get airControl() { return AIR_CONTROL; }, get jumpVelocity() { return JUMP_VELOCITY; }, get jumpHeight() { return JUMP_HEIGHT; }, get wallTopMargin() { return WALL_TOP_MARGIN; }, setYaw: (v) => { yaw = v; headYaw = v; }, setPitch: (v) => { pitch = v; }, get yaw() { return yaw; }, get headYaw() { return headYaw; }, get altHeld() { return altHeld; }, get optionsOpen() { return optionsOpen; }, warp: (x, z) => { pos.set(x, groundAt(x, z), z); vel.set(0, 0, 0); onGround = true; }, tick: updatePlayer, get onGround() { return onGround; }, get landPause() { return landPause; }, colliderCount: colliders.length, colliders, treeCount, trees, CHOP_HITS, TREE_WOOD_PER_HIT, RESOURCE_NODE_HITS, resourceNodes, resourceTypes: RESOURCE_TYPES, get sparkStats() { return { ...SPARK_STATS, active: sparks.length }; }, get swingState() { return { t: swingT, tool: swingTool, cooldown: swingCooldown, primaryHeld }; }, swing: startSwing, pickaxeHit, chopHit, get swinging() { return swingT >= 0; }, get vm() { return vmId; }, get vmGroup() { return vmGroup; }, get vmSway() { return { phase: VM_SWAY.phase, blend: VM_SWAY.blend, sprintMix: VM_SWAY.sprintMix, rate: VM_SWAY.rate, offset: { ...VM_SWAY.offset } }; }, get sprintingNow() { return playerSprinting; }, get bow() { return { drawTime: BOW.drawTime, chambered: BOW.chambered, magazineSize: BOW.magazineSize, drawing: BOW.drawing, drawT: BOW.drawT, drawProgress: BOW.drawing ? BOW.drawT / BOW.drawTime : 0, ready: BOW.ready, rmbHeld: BOW.rmbHeld, shots: BOW.shots, ammo: countArrows() }; }, get bowArrowView() { return vmBowArrow; }, get bowTipNdc() { return bowTipNdcNow(); }, get arrowProjectiles() { return flyingArrows; }, get arrowSpeed() { return ARROW_SPEED; }, bowStart: startBowDraw, bowRelease: releaseBowDraw, bowFire: tryFireBow, get vmLookSway() { return { yawVel: VM_LOOK.yawVel, pitchVel: VM_LOOK.pitchVel, rawYawVel: VM_LOOK.rawYawVel, rawPitchVel: VM_LOOK.rawPitchVel, targetX: VM_LOOK.targetX, targetY: VM_LOOK.targetY, x: VM_LOOK.x, y: VM_LOOK.y, maxX: VM_LOOK.maxX, maxY: VM_LOOK.maxY, ref: VM_LOOK.ref, velTau: VM_LOOK.velTau, offsetTau: VM_LOOK.offsetTau }; }, treeDebug, treePositions, treeBillboards, get treeSpCounts() { return SPECIES.map((s) => s.trees.length); }, species: SPECIES.map((s) => ({ id: s.id, trunkColor: s.trunkColor, canopyColor: s.canopyColor })), boulderCount, boulderPositions, logCount, branchCount, logPositions, branchPositions, woodDiag, setDayTime: (t) => { timeOfDay = ((t % 1) + 1) % 1; }, dayLength: DAY_LENGTH, get timeOfDay() { return timeOfDay; }, inventory: { slots: inv, dropped, get open() { return invOpen; }, get selected() { return selected; }, get target() { return target; }, toggle: toggleInventory, selectHotbar, throwItem, tryPickup, setLocked: (v) => { locked = v; syncOverlay(); } }, build: buildAPI };
+window.__island = { scene, camera, renderer, terrain, water, sampleTerrain, groundAt, playerGroundAt, cabin, floorRegions, addItem, items: ITEMS, player: { pos, vel }, keys, get walkSpeed() { return WALK_SPEED; }, get runSpeed() { return RUN_SPEED; }, get airMove() { return AIR_MOVE; }, get airControl() { return AIR_CONTROL; }, get jumpVelocity() { return JUMP_VELOCITY; }, get jumpHeight() { return JUMP_HEIGHT; }, get wallTopMargin() { return WALL_TOP_MARGIN; }, setYaw: (v) => { yaw = v; headYaw = v; }, setPitch: (v) => { pitch = v; }, get yaw() { return yaw; }, get headYaw() { return headYaw; }, get altHeld() { return altHeld; }, get optionsOpen() { return optionsOpen; }, warp: (x, z) => { pos.set(x, groundAt(x, z), z); vel.set(0, 0, 0); onGround = true; }, tick: updatePlayer, get onGround() { return onGround; }, get landPause() { return landPause; }, colliderCount: colliders.length, colliders, treeCount, trees, CHOP_HITS, TREE_WOOD_PER_HIT, RESOURCE_NODE_HITS, resourceNodes, resourceTypes: RESOURCE_TYPES, get sparkStats() { return { ...SPARK_STATS, active: sparks.length }; }, get swingState() { return { t: swingT, tool: swingTool, cooldown: swingCooldown, primaryHeld }; }, swing: startSwing, pickaxeHit, chopHit, get swinging() { return swingT >= 0; }, get vm() { return vmId; }, get vmGroup() { return vmGroup; }, get vmSway() { return { phase: VM_SWAY.phase, blend: VM_SWAY.blend, sprintMix: VM_SWAY.sprintMix, rate: VM_SWAY.rate, offset: { ...VM_SWAY.offset } }; }, get sprintingNow() { return playerSprinting; }, get bow() { return { drawTime: BOW.drawTime, chambered: BOW.chambered, magazineSize: BOW.magazineSize, drawing: BOW.drawing, drawT: BOW.drawT, drawProgress: BOW.drawing ? BOW.drawT / BOW.drawTime : 0, ready: BOW.ready, rmbHeld: BOW.rmbHeld, shots: BOW.shots, ammo: countArrows() }; }, get bowArrowView() { return vmBowArrow; }, get bowTipNdc() { return bowTipNdcNow(); }, get arrowProjectiles() { return flyingArrows; }, get arrowSpeed() { return ARROW_SPEED; }, bowStart: startBowDraw, bowRelease: releaseBowDraw, bowFire: tryFireBow, get vmLookSway() { return { yawVel: VM_LOOK.yawVel, pitchVel: VM_LOOK.pitchVel, rawYawVel: VM_LOOK.rawYawVel, rawPitchVel: VM_LOOK.rawPitchVel, targetX: VM_LOOK.targetX, targetY: VM_LOOK.targetY, x: VM_LOOK.x, y: VM_LOOK.y, maxX: VM_LOOK.maxX, maxY: VM_LOOK.maxY, ref: VM_LOOK.ref, velTau: VM_LOOK.velTau, offsetTau: VM_LOOK.offsetTau }; }, treeDebug, treePositions, treeBillboards, get treeSpCounts() { return SPECIES.map((s) => s.trees.length); }, species: SPECIES.map((s) => ({ id: s.id, trunkColor: s.trunkColor, canopyColor: s.canopyColor })), boulderCount, boulderPositions, logCount, branchCount, logPositions, branchPositions, woodDiag, setDayTime: (t) => { timeOfDay = ((t % 1) + 1) % 1; }, dayLength: DAY_LENGTH, get timeOfDay() { return timeOfDay; }, inventory: { slots: inv, dropped, get open() { return invOpen; }, get selected() { return selected; }, get target() { return target; }, toggle: toggleInventory, selectHotbar, throwItem, tryPickup, setLocked: (v) => { locked = v; syncOverlay(); } }, build: buildAPI, deploy: deployAPI };
 
 function animate() {
   requestAnimationFrame(animate);
@@ -6586,6 +6945,7 @@ function animate() {
     cabin.fireLight.intensity = 2.4 + Math.sin(t * 9.3) * 0.35 + Math.sin(t * 23.7) * 0.2;
   }
   updatePlayer(dt);
+  updateDeploy(dt);
   updateBow(dt);
   updateViewmodel(dt);
   updateSwing(dt);
