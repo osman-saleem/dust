@@ -1,15 +1,19 @@
-1. remove the text on screen that announces whatever just happened, like annoucing that a tree was felled or a node was broken. its just dumb
+1. ladders are almost perfect. right now it doesnt let me place a ladder directly above another ladder, if i have a wall 2 storeys high. fix that. 
 
-2. make the max stack of inventory items 1000
+2. sprinting should actually be 60% faster than walking speed
 
-3. triple the start velocity of fired arrows please
+3. i need resource nodes to spawn all over the map, not just near the starting position. dont spawn them on the beach and where its too steep.
 
-4. add a door item that i can place inside the doorframe building pieces. give me 3 to start with in my inventory by default. this item is the first in a new type: deployable. deployables are placed relative to other things in the world. for example: ladder is placed on the faces of building pieces only (we havent added that yet), campfire is placed on the ground of the terrain or on building pieces, etc (also havent added that yet). make the door have snapping when im trying to find a spot to place it, only allow it to snap to doorframes. this is a separate item from the building plan. remember the building plan is only for building pieces, not deployables. let me open and close the door with E, and make it take 0.5 seconds. 
+4. add sparks effect to wherever an arrow lands, same effect as when i hit something with axe/pickaxe
 
-5. there seems to be 2 actions the game is trying to do when i press ESC. one is open the menu that lets me change fov, and the other is to show me the controls. remove the menu that shows controls entirely. just make ESC take me to the options menu where i change fov. we'll add more options to that menu later. 
+5. add three types of ground foliage to the game. bush, fern, tall grass. each should have three variants, with different shapes and sizes, and all of them should have LOD support, meaning they turn into a billboard at the same distance that trees do. spawn these all over the map wherever the ground is green.
 
-6. move the bow viewmodel when its at rest slightly lower on the screen
+6. improve the hit animations for the axe and pickaxe. i want the part of the animation where it actually hits something to have the toolhead reaching near the center of the screen, so it looks like im actually hitting what im pointing at. right now the tool just swings in place, no good. make it feel snappy and juicy and satisfying.
 
-7. when i fire an arrow from the bow, it goes from the aiming position to the rest position immediately, this should not happen. it needs to smoothly transition back to the resting position from the aiming position. 
+7. improve the 3d models of the trees. theyre too basic. add some texture to the surfaces too
 
-8. add a new deployable: ladder. give me 5 in my inventory to start with. this deployable can only be placed on building pieces. lets say i have a ladder equipped and look at a wall, i want to see the same colored building outline that the building pieces use, but for where the ladder would be placed instead. it should lie on the surface of the wall, and only allow me to place it if the ladder is not clipping through anything else. the way its climed is like this: theres an invisible area along the length of the ladder that makes the characters movement different when theyre in it. when theyre in that area, gravity doesnt affect them, sprinting doesnt affect them, and they move slowly. so basically im in zero gravity and am moving through molasses. im able to move in any direction when in this zone, so if i look up and press w i start moving in that direction. if i look away from the ladder perpendicularly, i can move a tiny bit before i leave that zone and fall off (because regular gravity and movement would apply then). if im in that zone and jump, it should give me a push upwards, and if im holding any of the movement keys while i do that, add that direction to the start direction of the initial velocity vector of the jump. i hope that makes sense. but the "jump" on a ladder is really just a brief push that brings me back to zero velocity because, again, imagine we're in molasses. if at any point i leave the ladders zone, use whatever velocity i was traveling at in it just before leaving to make my velocity when i start moving again in normal movement. when im on the ladder im free to look in any direction and i wont fall. if you dont understand fully what im asking, do not implement this tasks and instead ask me questions.
+8. improve the 3d models of the building pieces. i like what you did for the door, it has a good amount of detail, use a similar style for the building pieces. 
+
+9. add short grass to the entire map on areas where the ground is green. these dont need to be actual objects that are saved to the map, but just something that renders nearby the player. make it slightly sway to indicate wind. dont render it after a certain point past the player, and try to make the cutoff from where it renders to where it doesnt smooth enough so its not too noticable. 
+
+10. when i fell a tree and it tilts over and i see the underside, i can see the bottom face of the trunk is missing, allowing me to see through it, fix that

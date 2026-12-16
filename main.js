@@ -5990,6 +5990,7 @@ const LADDER_W = 0.72;
 const LADDER_H = 3.05;       // pokes slightly above a 3 m wall top to ease dismount
 const LADDER_STANDOFF = 0.006;
 const LADDER_BOTTOM_GAP = 0.04;
+const LADDER_CLIMB_JOIN_TOL = 0.03; // aim at least this far above a lower ladder's top to stack on it
 const LADDER_VOL_MIN_Z = 0.012, LADDER_VOL_MAX_Z = 0.132;
 const LADDER_ZONE_HALF_WIDTH = LADDER_W / 2 + PLAYER_RADIUS * 0.5; // 0.66 m each side of centre
 const LADDER_ZONE_DEPTH = PLAYER_RADIUS + 0.18;                   // 0.78 m out from the wall surface
@@ -6191,9 +6192,28 @@ function ladderCandidateForRay(ray) {
   const maxOffset = Math.max(0, halfW - LADDER_W / 2);
   const offset = THREE.MathUtils.clamp(hitOffset, -maxOffset, maxOffset);
   // Move from hit point to snapped lateral position; include outward standoff.
-  const x = hit.point.x + tangent.x * (offset - hitOffset) + nx * LADDER_STANDOFF;
-  const z = hit.point.z + tangent.z * (offset - hitOffset) + nz * LADDER_STANDOFF;
-  const base = faceBottom + LADDER_BOTTOM_GAP;
+  let x = hit.point.x + tangent.x * (offset - hitOffset) + nx * LADDER_STANDOFF;
+  let z = hit.point.z + tangent.z * (offset - hitOffset) + nz * LADDER_STANDOFF;
+  let base = faceBottom + LADDER_BOTTOM_GAP;
+  // Stacking: when the aim is on a wall storey above a ladder already on this
+  // same face, the new ladder continues from the top of the highest one below.
+  // Aligning it laterally makes the pair one seamless climb (no overlap that
+  // would wrongly read as "occupied"). Aiming alongside the existing ladder
+  // within its width also snaps directly above it; aiming at the ladder's own
+  // storey keeps the normal occupied check below.
+  let stackTop = -Infinity;
+  for (const rec of DEPLOY.placed) {
+    if (rec.type !== 'ladder') continue;
+    if (rec.normal.x * nx + rec.normal.z * nz < 0.9995) continue;
+    const dx = rec.x - x, dz = rec.z - z;
+    const planeDist = dx * nx + dz * nz;
+    const lateral = dx * tangent.x + dz * tangent.z;
+    if (Math.abs(planeDist) > 0.03 || Math.abs(lateral) > LADDER_W * 0.6) continue;
+    const top = rec.base + LADDER_H;
+    if (hit.point.y < top - LADDER_CLIMB_JOIN_TOL) continue; // aiming at/under this ladder, not above it
+    if (top > stackTop) { stackTop = top; x = rec.x; z = rec.z; }
+  }
+  if (stackTop > base) base = stackTop;
   const yaw = Math.atan2(nx, nz);
   const widthOK = halfW * 2 >= LADDER_W - 1e-4;
   // Most of the ladder must be backed by the wall face; its top may poke a
