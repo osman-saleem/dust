@@ -3723,8 +3723,14 @@ function conflictReason(d) {
   // Floor slabs are ceilings you build overhead as much as decks you stand
   // on, so standing under one is never a conflict.
   if (!IS_FLOOR(d.type)) {
+    // L/U stairs are checked against the player's actual centre point: their
+    // footprint already reaches the edges of the support tile, so the usual
+    // radius margin wrongly vetoed a stair on the neighbouring tile while the
+    // player stood just across the shared edge of a 2x1 room.
+    const stairFootprint = d.type === 'l_stairs' || d.type === 'u_stairs';
     for (const q of polysOf(d)) {
       if (pointInPoly([pos.x, pos.z], q)) return 'you are standing there';
+      if (stairFootprint) continue;
       const [qx, qz] = closestOnPoly(q, pos.x, pos.z);
       if ((pos.x - qx) * (pos.x - qx) + (pos.z - qz) * (pos.z - qz) < PLAYER_RADIUS * PLAYER_RADIUS)
         return 'you are standing there';
@@ -4140,6 +4146,150 @@ function candidatesFor(type, aim) {
   return out;
 }
 
+// Entry distance of a world-space ray into a yaw-oriented box, or null when
+// the ray misses it. Origin inside the box returns 0. Used to ask which piece
+// outlines the player is actually looking through.
+function rayOBBEntry(o, dir, cx, cy, cz, hx, hy, hz, yaw) {
+  const cs = Math.cos(yaw), sn = Math.sin(yaw);
+  const dx = o.x - cx, dy = o.y - cy, dz = o.z - cz;
+  const ox = dx * cs - dz * sn, oz = dx * sn + dz * cs;
+  const rx = dir.x * cs - dir.z * sn, ry = dir.y, rz = dir.x * sn + dir.z * cs;
+  let tMin = 0, tMax = Infinity;
+  for (const [p, r, h] of [[ox, rx, hx], [dy, ry, hy], [oz, rz, hz]]) {
+    if (Math.abs(r) < 1e-9) {
+      if (p < -h || p > h) return null;
+      continue;
+    }
+    let a = (-h - p) / r, b = (h - p) / r;
+    if (a > b) { const s = a; a = b; b = s; }
+    if (a > tMin) tMin = a;
+    if (b < tMax) tMax = b;
+    if (tMin > tMax) return null;
+  }
+  return tMax >= 0 ? tMin : null;
+}
+
+const _lookO = new THREE.Vector3(), _lookD = new THREE.Vector3();
+
+// ---- gaze-only placement outline -------------------------------------
+// The outline is chosen from the current piece and the direction the camera
+// is actually looking, never by cycling a list:
+//   * walls/window walls/doorway walls: every socket is tested as its exact
+//     oriented wall volume. Only the volumes the centre view ray passes
+//     through (and which are not hidden behind existing geometry) survive.
+//     Looking at the top of a wall therefore hits that wall's next-storey
+//     socket, not a foundation edge behind/below it.
+//   * L/U stairs: a square support is aimed when the view ray either lands on
+//     its top surface or enters the stair's tile volume from outside. This
+//     works whether the aimed tile is the one underfoot or the neighbour in
+//     front; nothing behind the camera or hidden under a stacked support is
+//     offered.
+//   * foundations/floors: the aimed ground point still anchors the existing
+//     snap/free candidates, filtered to those in front of the camera.
+// Valid aimed candidates outrank blocked ones, then the nearest along the
+// view ray (or nearest the aim for ground-placed pieces) supplies the outline.
+function lookCandidatesFor(type, aim) {
+  const o = _lookO.copy(camera.position);
+  camera.getWorldDirection(_lookD);
+  const ray = new THREE.Raycaster(o, _lookD, 0, BUILD_REACH + 4);
+  const sceneHit = ray.intersectObjects(BUILD.pieces.map((p) => p.group), true);
+  const hitDist = sceneHit.length ? sceneHit[0].distance : Infinity;
+  const reach2 = BUILD_REACH * BUILD_REACH;
+  const markReach = (c) => {
+    const d = c.d || {};
+    const px = d.cx != null ? d.cx : (d.mid ? d.mid[0] : c.slot.x);
+    const pz = d.cz != null ? d.cz : (d.mid ? d.mid[1] : c.slot.z);
+    if (px != null && pz != null &&
+        (px - pos.x) * (px - pos.x) + (pz - pos.z) * (pz - pos.z) > reach2) {
+      c.ok = false; c.reason = 'too far';
+    }
+    return c;
+  };
+  let out = [];
+
+  if (IS_WALL(type)) {
+    // Generate every wall-family socket around the player, then let the ray
+    // pick the one being looked at.
+    const here = new THREE.Vector3(pos.x, groundAt(pos.x, pos.z), pos.z);
+    for (const c of candidatesFor(type, here)) {
+      const d = c.d;
+      if (!d || !d.mid) continue;
+      const halfH = (d.top - d.base) / 2;
+      const t = rayOBBEntry(o, _lookD, d.mid[0], d.base + halfH, d.mid[1],
+        BUILD_CELL / 2 + 0.04, halfH + 0.04, WALL_T / 2 + 0.05, d.yaw);
+      if (t === null || t > hitDist + 0.15) continue;
+      c.lookT = t;
+      out.push(markReach(c));
+    }
+    out.sort((a, b) => ((a.ok ? 0 : 1) - (b.ok ? 0 : 1)) || (a.lookT - b.lookT));
+    // The outline is always the closest *placeable* aimed socket. Only when
+    // every aimed socket is blocked do we keep a red invalid outline for
+    // feedback (an occupied wall-top's duplicate ghost below it is discarded
+    // in the normal case because the upper socket is valid).
+    const valid = out.filter((c) => c.ok);
+    return valid.length ? valid : out;
+  }
+
+  if (type === 'l_stairs' || type === 'u_stairs') {
+    const rot = BUILD.stairRot * (Math.PI / 2);
+    const half = BUILD_CELL / 2;
+    for (const p of BUILD.pieces) {
+      if (!IS_SUPPORT_TOP(p.type) || !p.d) continue;
+      const cx = p.d.cx, cz = p.d.cz, top = p.maxY, yaw = p.yaw;
+      // A support buried directly under another support is not the surface
+      // being looked at (the upper floor hides it).
+      if (BUILD.pieces.some((q) => q !== p && IS_SUPPORT_TOP(q.type) && q.d &&
+          q.maxY > top + 1e-4 && Math.abs(q.d.cx - cx) < 1e-3 && Math.abs(q.d.cz - cz) < 1e-3)) continue;
+      const cs = Math.cos(yaw), sn = Math.sin(yaw);
+      // Top-surface hit.
+      let topT = null;
+      if (Math.abs(_lookD.y) > 1e-8) {
+        const t = (top - o.y) / _lookD.y;
+        if (t > 1e-6) {
+          const px = o.x + _lookD.x * t, pz = o.z + _lookD.z * t;
+          const rx = px - cx, rz = pz - cz;
+          if (Math.abs(rx * cs - rz * sn) <= half && Math.abs(rx * sn + rz * cs) <= half) topT = t;
+        }
+      }
+      // Exterior ray entering the stair/prism volume over this support.
+      const dx = o.x - cx, dz = o.z - cz;
+      const lx = dx * cs - dz * sn, lz = dx * sn + dz * cs;
+      const originInside = Math.abs(lx) < half - 1e-5 && Math.abs(lz) < half - 1e-5 &&
+        o.y > top + 1e-4 && o.y < top + WALL_H - 1e-4;
+      let t = null;
+      if (originInside) {
+        if (topT !== null) t = topT;
+      } else {
+        const entry = rayOBBEntry(o, _lookD, cx, top + WALL_H / 2, cz,
+          half, WALL_H / 2, half, yaw);
+        if (entry !== null) t = entry;
+        if (topT !== null && (t === null || topT < t)) t = topT;
+      }
+      if (t === null || t > hitDist + 0.2) continue;
+      const slot = { type, sup: p.id, x: p.d.x, z: p.d.z, yaw: yaw + rot };
+      const v = validateSlot(slot);
+      out.push(markReach({ slot, d: v.d, ok: v.ok, reason: v.reason, snap: true, lookT: t }));
+    }
+    out.sort((a, b) => ((a.ok ? 0 : 1) - (b.ok ? 0 : 1)) || (a.lookT - b.lookT));
+    const valid = out.filter((c) => c.ok);
+    return valid.length ? valid : out;
+  }
+
+  // Foundations and floors: existing aim-anchored candidates, but keep only
+  // spots in front of the camera. Stable valid-first ordering preserves the
+  // edge-snap priority candidatesFor already computed.
+  for (const c of candidatesFor(type, aim)) {
+    const d = c.d || {};
+    const px = d.cx != null ? d.cx : c.slot.x, pz = d.cz != null ? d.cz : c.slot.z;
+    if (px == null || pz == null) continue;
+    if ((px - o.x) * _lookD.x + (pz - o.z) * _lookD.z <= 0) continue;
+    out.push(markReach(c));
+  }
+  out.sort((a, b) => (a.ok ? 0 : 1) - (b.ok ? 0 : 1));
+  const valid = out.filter((c) => c.ok);
+  return valid.length ? valid : out;
+}
+
 // ---- aim point (screen centre, ground-marched) ----------------------
 function buildAimPoint() {
   return screenToGround(window.innerWidth / 2, window.innerHeight / 2);
@@ -4163,19 +4313,12 @@ function updateGhost() {
   }
   const aim = buildAimPoint();
   BUILD.aim.copy(aim);
-  BUILD.candidates = candidatesFor(BUILD.piece, aim);
-  // The build reaches only so far: a candidate whose spot is beyond it is
-  // shown in red with the reason instead of being placeable.
-  const reach2 = BUILD_REACH * BUILD_REACH;
-  for (const c of BUILD.candidates) {
-    if (!c.ok || !c.d) continue;
-    const px = c.d.cx != null ? c.d.cx : c.slot.x, pz = c.d.cz != null ? c.d.cz : c.slot.z;
-    if ((px - pos.x) * (px - pos.x) + (pz - pos.z) * (pz - pos.z) > reach2) {
-      c.ok = false; c.reason = 'too far';
-    }
-  }
-  if (BUILD.candIndex >= BUILD.candidates.length) BUILD.candIndex = 0;
-  const cand = BUILD.candidates[BUILD.candIndex];
+  // Placement follows the gaze only: the list contains aimed spots, already
+  // nearest-first, and the first one is always the outline. There is no
+  // independent candidate index to cycle.
+  BUILD.candidates = lookCandidatesFor(BUILD.piece, aim);
+  BUILD.candIndex = 0;
+  const cand = BUILD.candidates[0];
   if (!cand || !cand.d) {
     if (BUILD.ghost) { buildGroup.remove(BUILD.ghost); BUILD.ghost = null; }
     BUILD.ghostKey = '';
@@ -4308,7 +4451,7 @@ function enterBuildMode() {
   if (!BUILD.piece) BUILD.piece = 'foundation_sq';
   BUILD.ghostKey = '';
   if (buildbarEl) buildbarEl.style.display = 'block';
-  showToast('Build mode — R pieces (release to pick) · LMB place · Q/wheel cycle · X remove · Esc exit');
+  showToast('Build mode — R pieces (release to pick) · LMB place · X remove · Esc exit');
 }
 
 function exitBuildMode() {
@@ -4339,17 +4482,11 @@ function cyclePiece(dir) {
   setPiece(BUILD_PIECES[((idx + dir) % n + n) % n].id);
 }
 
-// Q / wheel advance between the valid candidate sockets of the current piece
-// (valid edge-flush joins first, then nearest); piece types change only
-// through the radial menu.
+// Kept as a debug/API no-op for compatibility. Placement sockets are never
+// cycled: updateGhost always outlines the best spot the player is looking at,
+// so turning the view is the only way to move to a different socket.
 function cycleCandidate(dir) {
-  if (BUILD.mode !== 'build') return;
-  const ok = [];
-  for (let k = 0; k < BUILD.candidates.length; k++) if (BUILD.candidates[k].ok) ok.push(k);
-  if (ok.length < 2) return;
-  let at = ok.indexOf(BUILD.candIndex);
-  if (at < 0) at = 0;
-  BUILD.candIndex = ok[(at + dir + ok.length) % ok.length];
+  return;
 }
 
 function placeFromAim() {
@@ -4367,7 +4504,7 @@ function updateBuildBar(cand) {
   buildbarEl.style.display = 'block';
   let html = '<b>' + pieceName(BUILD.piece) + '</b>';
   if (cand) html += cand.ok ? ' <span class="ok">✓ valid</span>' : ' <span class="no">✗ ' + cand.reason + '</span>';
-  html += ' <span class="hint">R pieces (release to pick) · LMB place · Q/wheel cycle · X remove · Esc exit</span>';
+  html += ' <span class="hint">R pieces (release to pick) · LMB place · X remove · Esc exit</span>';
   buildbarEl.innerHTML = html;
 }
 
@@ -4392,7 +4529,7 @@ document.addEventListener('keydown', (e) => {
     if (e.code === 'Escape') { closeRadial(false); e.preventDefault(); }
     return;
   }
-  if (e.code === 'KeyQ') { cycleCandidate(-1); e.preventDefault(); }
+  if (e.code === 'KeyQ') { e.preventDefault(); } // sockets follow gaze only
   else if (e.code === 'KeyX') { removeAimed(); e.preventDefault(); }
   else if (e.code === 'Escape') { exitBuildMode(); e.preventDefault(); }
 });
@@ -4413,7 +4550,6 @@ renderer.domElement.addEventListener('mousedown', (e) => {
 renderer.domElement.addEventListener('contextmenu', (e) => e.preventDefault());
 renderer.domElement.addEventListener('wheel', (e) => {
   if (BUILD.mode === 'build' && !BUILD.radialOpen) {
-    cycleCandidate(e.deltaY > 0 ? 1 : -1);
     e.preventDefault();
   }
 }, { passive: false });
