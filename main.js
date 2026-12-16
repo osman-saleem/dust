@@ -613,12 +613,17 @@ function mergeParts(geos) {
   }
   const pos = new Float32Array(posLen);
   const nrm = new Float32Array(posLen);
+  const uv = new Float32Array((posLen / 3) * 2);
   const idx = new Uint32Array(idxLen);
-  let po = 0, io = 0;
+  let po = 0, io = 0, uo = 0;
   for (const g of geos) {
     const n = g.attributes.position.count;
     pos.set(g.attributes.position.array, po);
     nrm.set(g.attributes.normal.array, po);
+    // Preserve texture coordinates when the source parts carry them (tree
+    // bark / needle / leaf maps rely on this); untextured ribbon parts just
+    // get zeroed UVs so the shared instanced vertex layout stays valid.
+    if (g.attributes.uv) uv.set(g.attributes.uv.array, uo);
     if (g.index) {
       for (let i = 0; i < g.index.count; i++) idx[io + i] = g.index.array[i] + po / 3;
       io += g.index.count;
@@ -626,14 +631,184 @@ function mergeParts(geos) {
       for (let i = 0; i < n; i++) idx[io + i] = i + po / 3;
       io += n;
     }
-    po += n * 3;
+    po += n * 3; uo += n * 2;
   }
   const out = new THREE.BufferGeometry();
   out.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   out.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
+  out.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
   out.setIndex(new THREE.BufferAttribute(idx, 1));
   return out;
 }
+
+// ---- Procedural surface textures for the four tree species ----------------
+// Painted once into small canvases and mapped onto the instanced trunk and
+// canopy geometry (mergeParts preserves their UVs). Each species gets its own
+// bark and foliage map: pine/spruce needle mottling + furrowed bark, birch
+// cream bark with dark lenticels, maple fissured bark and autumn leaf dapple.
+const TREE_BARK_PALETTES = {
+  pine:   { base: [106, 74, 51], dark: [43, 27, 18], light: [172, 121, 80], style: 'plates' },
+  birch:  { base: [231, 223, 207], dark: [52, 45, 40], light: [251, 247, 238], style: 'lenticels' },
+  maple:  { base: [111, 73, 50], dark: [48, 30, 20], light: [164, 112, 73], style: 'fissures' },
+  spruce: { base: [91, 60, 41], dark: [38, 24, 17], light: [138, 96, 63], style: 'flakes' },
+};
+const TREE_LEAF_PALETTES = {
+  pine:   { base: [49, 96, 53], dark: [19, 46, 27], light: [91, 139, 79], accent: [124, 154, 89], style: 'needles' },
+  birch:  { base: [157, 185, 83], dark: [95, 128, 55], light: [204, 216, 114], accent: [229, 220, 124], style: 'leaves' },
+  maple:  { base: [193, 86, 31], dark: [128, 44, 21], light: [244, 151, 48], accent: [230, 187, 63], style: 'leaves' },
+  spruce: { base: [31, 69, 39], dark: [10, 32, 19], light: [62, 105, 69], accent: [88, 131, 92], style: 'needles' },
+};
+const cssRgb = (c, a = 1) => 'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',' + a + ')';
+
+function makeBarkTexture(species) {
+  const P = TREE_BARK_PALETTES[species];
+  const cv = document.createElement('canvas'); cv.width = 128; cv.height = 256;
+  const c = cv.getContext('2d');
+  const rng = mulberry32((0xba4c000 ^ species.length * 7919 ^ species.charCodeAt(0) * 131) | 0);
+  c.fillStyle = cssRgb(P.base); c.fillRect(0, 0, 128, 256);
+  // Broad soft colour patches so no patch of bark is one flat tone.
+  for (let i = 0; i < 34; i++) {
+    const col = rng() < 0.55 ? P.light : P.dark;
+    c.fillStyle = cssRgb(col, 0.06 + rng() * 0.12);
+    c.beginPath(); c.ellipse(rng() * 160 - 16, rng() * 280 - 12, 6 + rng() * 22, 18 + rng() * 52, (rng() - 0.5) * 0.5, 0, Math.PI * 2); c.fill();
+  }
+  if (P.style === 'lenticels') {
+    // Birch: characteristic dark horizontal breathing slits and knots.
+    for (let i = 0; i < 44; i++) {
+      const x = rng() * 128, y = rng() * 256, len = 4 + rng() * 30, th = 0.6 + rng() * 1.9;
+      c.save(); c.translate(x, y); c.rotate((rng() - 0.5) * 0.16 + (x > 100 ? 0.12 : -0.08));
+      c.fillStyle = cssRgb(P.dark, 0.30 + rng() * 0.48);
+      c.beginPath(); c.ellipse(0, 0, len / 2, th, 0, 0, Math.PI * 2); c.fill();
+      if (rng() < 0.35) { c.fillStyle = cssRgb(P.light, 0.5); c.beginPath(); c.ellipse(-len * 0.08, -th - 0.4, len * 0.35, 0.45, 0, 0, Math.PI * 2); c.fill(); }
+      c.restore();
+    }
+    for (let i = 0; i < 5; i++) { // dark branch-scar knots
+      const x = rng() * 128, y = rng() * 256, rx = 2.5 + rng() * 4;
+      c.fillStyle = cssRgb(P.dark, 0.45 + rng() * 0.25); c.beginPath(); c.ellipse(x, y, rx, rx * (0.45 + rng() * 0.4), (rng() - 0.5), 0, Math.PI * 2); c.fill();
+      c.strokeStyle = cssRgb(P.dark, 0.25); c.lineWidth = 0.8; c.beginPath(); c.ellipse(x, y, rx * 1.7, rx * 0.8, 0.1, 0, Math.PI * 2); c.stroke();
+    }
+    for (let i = 0; i < 46; i++) { // faint grey/ochre weather streaks
+      const col = rng() < 0.5 ? [166, 151, 128] : [203, 193, 171];
+      c.fillStyle = cssRgb(col, 0.08 + rng() * 0.14);
+      c.fillRect(rng() * 128, rng() * 256, 1 + rng() * 2, 12 + rng() * 38);
+    }
+  } else {
+    // Bark furrows: wavy dark fissures of varying weight plus lit ridges.
+    const count = P.style === 'plates' ? 24 : P.style === 'flakes' ? 38 : 27;
+    for (let i = 0; i < count; i++) {
+      let x = rng() * 128, y = -18 + rng() * 70, len = P.style === 'flakes' ? 30 + rng() * 90 : 70 + rng() * 190, w = P.style === 'plates' ? 1.4 + rng() * 3.8 : 0.9 + rng() * 2.6;
+      const drift = (rng() - 0.5) * 0.45;
+      c.strokeStyle = cssRgb(P.dark, 0.38 + rng() * 0.42); c.lineWidth = w; c.lineCap = 'round';
+      const pts = []; c.beginPath(); c.moveTo(x, y); pts.push([x, y]);
+      for (let s = 0; s < 9; s++) { x += (rng() - 0.5) * 8 + drift * 4; y += len / 9; if (y > 266) break; c.lineTo(x, y); pts.push([x, y]); }
+      c.stroke();
+      if (pts.length > 3) { // bright lip on one side gives the furrow depth
+        c.strokeStyle = cssRgb(P.light, 0.16 + rng() * 0.20); c.lineWidth = w * 0.55;
+        c.beginPath(); for (let k = 0; k < pts.length; k++) { const px = pts[k][0] + w + 0.8 + Math.sin(k * 1.7) * 0.5, py = pts[k][1]; if (k === 0) c.moveTo(px, py); else c.lineTo(px, py); } c.stroke();
+      }
+    }
+    if (P.style === 'plates') { // pine: chunky cross-cracks dividing bark into scaly plates
+      for (let i = 0; i < 52; i++) {
+        const x = rng() * 128, y = rng() * 256, len = 5 + rng() * 18;
+        c.strokeStyle = cssRgb(P.dark, 0.24 + rng() * 0.30); c.lineWidth = 0.7 + rng() * 1.5;
+        c.beginPath(); c.moveTo(x, y); c.quadraticCurveTo(x + len * 0.5, y + (rng() - 0.5) * 4, x + len, y + (rng() - 0.5) * 3); c.stroke();
+      }
+      for (let i = 0; i < 22; i++) { c.fillStyle = cssRgb(P.light, 0.10 + rng() * 0.12); c.beginPath(); c.ellipse(rng() * 128, rng() * 256, 3 + rng() * 6, 6 + rng() * 13, (rng() - 0.5) * 0.5, 0, Math.PI * 2); c.fill(); }
+    } else if (P.style === 'flakes') { // spruce: many small flaking scales
+      for (let i = 0; i < 74; i++) {
+        const x = rng() * 128, y = rng() * 256, len = 3 + rng() * 12;
+        c.strokeStyle = rng() < 0.5 ? cssRgb(P.dark, 0.26 + rng() * 0.32) : cssRgb(P.light, 0.16 + rng() * 0.22); c.lineWidth = 0.7 + rng() * 1.2;
+        c.beginPath(); c.moveTo(x, y); c.lineTo(x + (rng() - 0.5) * len, y + len); c.stroke();
+      }
+    } else { // maple: mossy flecks in the furrows
+      for (let i = 0; i < 18; i++) { c.fillStyle = 'rgba(91,113,58,' + (0.06 + rng() * 0.10) + ')'; c.beginPath(); c.ellipse(rng() * 128, rng() * 256, 4 + rng() * 13, 9 + rng() * 26, 0.25, 0, Math.PI * 2); c.fill(); }
+    }
+  }
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(P.style === 'lenticels' ? 2 : 2, P.style === 'flakes' ? 1.3 : 1.7);
+  tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function makeLeafTexture(species) {
+  const P = TREE_LEAF_PALETTES[species];
+  const cv = document.createElement('canvas'); cv.width = 128; cv.height = 128;
+  const c = cv.getContext('2d');
+  const rng = mulberry32((0x1eaf000 ^ species.length * 6151 ^ species.charCodeAt(0) * 197) | 0);
+  c.fillStyle = cssRgb(P.base); c.fillRect(0, 0, 128, 128);
+  // Soft light/dark foliage clouds first.
+  for (let i = 0; i < 30; i++) {
+    const col = rng() < 0.5 ? P.light : P.dark;
+    c.fillStyle = cssRgb(col, 0.10 + rng() * 0.15);
+    c.beginPath(); c.ellipse(rng() * 128, rng() * 128, 8 + rng() * 20, 6 + rng() * 16, rng() * 3.14, 0, Math.PI * 2); c.fill();
+  }
+  if (P.style === 'needles') {
+    // Hundreds of short needle strokes give a dense, bristly conifer surface.
+    for (let i = 0; i < 520; i++) {
+      const x = rng() * 128, y = rng() * 128, len = 3 + rng() * 8;
+      const ang = Math.PI * 0.5 + (rng() - 0.5) * 2.4 + Math.sin(y * 0.11 + x * 0.05) * 0.25;
+      c.strokeStyle = rng() < 0.48 ? cssRgb(P.light, 0.20 + rng() * 0.38) : rng() < 0.86 ? cssRgb(P.dark, 0.24 + rng() * 0.35) : cssRgb(P.accent, 0.20 + rng() * 0.28);
+      c.lineWidth = 0.6 + rng() * 1.25; c.lineCap = 'round';
+      c.beginPath(); c.moveTo(x, y); c.lineTo(x + Math.cos(ang) * len, y + Math.sin(ang) * len); c.stroke();
+    }
+    for (let i = 0; i < 20; i++) { c.fillStyle = cssRgb(P.accent, 0.14 + rng() * 0.16); c.beginPath(); c.ellipse(rng() * 128, rng() * 128, 2 + rng() * 5, 5 + rng() * 11, (rng() - 0.5), 0, Math.PI * 2); c.fill(); }
+  } else {
+    // Broadleaf: overlapping little leaf/leaflet dabs in light, shade and accent.
+    const cols = [P.light, P.dark, P.base, P.accent, P.light, P.dark];
+    for (let i = 0; i < 260; i++) {
+      const x = rng() * 128, y = rng() * 128, r = 1.1 + rng() * 3.2;
+      const col = rng() < 0.42 ? P.light : rng() < 0.80 ? P.dark : P.accent;
+      c.save(); c.translate(x, y); c.rotate(rng() * Math.PI);
+      c.fillStyle = cssRgb(col, 0.22 + rng() * 0.38);
+      c.beginPath(); c.ellipse(0, 0, r * 1.8, r * 0.82, 0, 0, Math.PI * 2); c.fill();
+      if (rng() < 0.28) { c.strokeStyle = cssRgb(P.dark, 0.25); c.lineWidth = 0.5; c.beginPath(); c.moveTo(-r * 1.4, 0); c.lineTo(r * 1.4, 0); c.stroke(); }
+      c.restore();
+    }
+  }
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(2, 2);
+  tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  tex.needsUpdate = true;
+  return tex;
+}
+
+// Geometry helpers for the richer tree models.
+const treePart = (geo, o = {}) => {
+  const s = o.s ?? [1, 1, 1]; geo.scale(...(Array.isArray(s) ? s : [s, s, s]));
+  if (o.rz) geo.rotateZ(o.rz); if (o.rx) geo.rotateX(o.rx); if (o.ry) geo.rotateY(o.ry);
+  if (o.pos) geo.translate(o.pos[0], o.pos[1], o.pos[2]);
+  return geo;
+};
+// Tapered limb (open cylinder) stretched between two points in tree-local space.
+const treeLimb = (sx, sy, sz, ex, ey, ez, rTop, rBot, sides = 6, hSeg = 1, open = true) => {
+  const a = new THREE.Vector3(sx, sy, sz), b = new THREE.Vector3(ex, ey, ez), d = b.clone().sub(a), len = d.length();
+  const g = new THREE.CylinderGeometry(rTop, rBot, len, sides, hSeg, open);
+  const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.clone().normalize());
+  g.applyMatrix4(new THREE.Matrix4().compose(a.clone().addScaledVector(d, 0.5), q, new THREE.Vector3(1, 1, 1)));
+  return g;
+};
+// Flared root buttresses radiating around the buried trunk foot at ground level.
+const treeRoots = (count, len, rad, sides, y = 0.93, inset = 0.27) => {
+  const out = [];
+  for (let k = 0; k < count; k++) {
+    const a = k * Math.PI * 2 / count + 0.23;
+    const g = new THREE.ConeGeometry(rad, len, sides, 1, false);
+    g.rotateZ(-Math.PI / 2 - 0.10); g.rotateY(a);
+    g.translate(Math.cos(a) * inset, y, -Math.sin(a) * inset);
+    out.push(g);
+  }
+  return out;
+};
+const treeLobes = (list, detail = 1) => mergeParts(list.map(([r, x, y, z, sx, sy, sz, rx = 0, ry = 0, rz = 0]) => {
+  const g = new THREE.IcosahedronGeometry(r, detail);
+  g.scale(sx, sy, sz); if (rx) g.rotateX(rx); if (ry) g.rotateY(ry); if (rz) g.rotateZ(rz);
+  g.translate(x, y, z); return g;
+}));
 
 // trunkRB is the trunk's base radius; the fall pivot sits above it so a
 // felled trunk lies with its underside resting on the ground instead of
@@ -643,24 +818,36 @@ const SPECIES = [
     id: 'pine',
     trunkColor: 0x6a4a33, canopyColor: 0x2f5d33,
     trunkRB: 0.34, scale: [0.85, 1.15], sprH: 11.2,
-    // Stylized pine: a short trunk plus three cone spikes merged into a
-    // single canopy, each tier capped with a base face so the underside is
-    // solid.
+    // Scots-pine style: a tall tapered, subtly ridged-segment trunk with
+    // flared root buttresses and branch stubs under a crown of seven layered
+    // needle tiers. Each tier has a central skirt plus drooping side boughs,
+    // with closed cone bases so the underside reads solid.
     trunk: (() => {
-      const g = new THREE.CylinderGeometry(0.22, 0.34, 3.4, 5, 1, true);
-      g.translate(0, 1.7, 0);
-      return g;
+      const geos = [new THREE.CylinderGeometry(0.15, 0.39, 4.15, 9, 1, true).translate(0, 2.075, 0)];
+      geos.push(...treeRoots(6, 0.64, 0.160, 5, 0.16, 0.19));
+      for (let k = 0; k < 7; k++) {
+        const a = k * 2.399 + 0.4, y = 2.25 + k * 0.24, reach = 0.52 + 0.18 * Math.sin(k * 1.7);
+        geos.push(treeLimb(Math.cos(a) * 0.08, y, -Math.sin(a) * 0.08, Math.cos(a) * reach, y + 0.10, -Math.sin(a) * reach, 0.022, 0.085, 5, 1, true));
+      }
+      return mergeParts(geos);
     })(),
     canopy: (() => {
-      // [radius, height, center y] stacked spikes. Cones are closed rather
-      // than openEnded, so each tier carries a solid base face and the tree
-      // reads opaque from below instead of see-through.
-      const parts = [[2.3, 3.6, 4.6], [1.7, 3.2, 7.2], [1.1, 2.8, 9.2]];
-      return mergeParts(parts.map(([r, h, y]) => {
-        const g = new THREE.ConeGeometry(r, h, 5, 1, false);
-        g.translate(0, y, 0);
-        return g;
-      }));
+      const geos = [];
+      const tiers = [[2.34, 2.12, 3.70, 7], [2.02, 2.02, 4.92, 7], [1.68, 1.92, 6.10, 7], [1.33, 1.82, 7.24, 7], [0.96, 1.72, 8.42, 7], [0.60, 1.68, 9.52, 6], [0.30, 1.28, 10.34, 6]];
+      for (let ti = 0; ti < tiers.length; ti++) {
+        const [r, h, y, sides] = tiers[ti];
+        geos.push(new THREE.ConeGeometry(r, h, sides, 1, false).translate(0, y, 0));
+        if (ti < 6) {
+          for (let k = 0; k < 4; k++) {
+            const a = k * Math.PI / 2 + ti * 0.62, br = r * 0.54, bh = h * 0.88;
+            const g = new THREE.ConeGeometry(br, bh, 6, 1, false);
+            g.rotateZ(-0.29); g.rotateY(a);
+            g.translate(Math.cos(a) * r * 0.48, y - h * 0.035, -Math.sin(a) * r * 0.48);
+            geos.push(g);
+          }
+        }
+      }
+      return mergeParts(geos);
     })(),
     trees: [],
   },
@@ -668,58 +855,124 @@ const SPECIES = [
     id: 'birch',
     trunkColor: 0xe9e1d0, canopyColor: 0x9cb852,
     trunkRB: 0.26, scale: [0.7, 1.0], sprH: 8.0,
-    // Slender birch: a pale narrow trunk under a loose crown of faceted
-    // leaf clusters.
+    // Silver birch: pale bark with dark lenticels, a taller main stem plus two
+    // leaning secondary stems, forked upper limbs and small root flares under
+    // a loose, airy crown of eleven irregular faceted leaf clusters.
     trunk: (() => {
-      const g = new THREE.CylinderGeometry(0.14, 0.26, 4.6, 6, 1, true);
-      g.translate(0, 2.3, 0);
-      return g;
+      const geos = [new THREE.CylinderGeometry(0.105, 0.245, 5.3, 9, 1, true).translate(0, 2.65, 0)];
+      geos.push(treeLimb(-0.04, 1.35, 0.03, -0.66, 4.95, 0.22, 0.035, 0.115, 6, 4, true));
+      geos.push(treeLimb(0.05, 1.25, -0.02, 0.60, 4.55, -0.36, 0.035, 0.105, 6, 4, true));
+      geos.push(treeLimb(0.02, 3.40, 0.0, 0.92, 4.75, 0.35, 0.028, 0.070, 5, 2, true));
+      geos.push(treeLimb(-0.02, 3.65, 0.0, -0.80, 5.05, -0.32, 0.026, 0.065, 5, 2, true));
+      geos.push(treeLimb(0.0, 4.15, 0.02, 0.35, 5.75, 0.55, 0.022, 0.055, 5, 2, true));
+      geos.push(treeLimb(0.0, 4.30, -0.03, -0.25, 6.10, -0.45, 0.020, 0.050, 5, 2, true));
+      geos.push(...treeRoots(4, 0.44, 0.072, 5, 0.20, 0.14));
+      return mergeParts(geos);
     })(),
-    canopy: mergeParts([
-      new THREE.IcosahedronGeometry(1.6, 1).translate(0, 4.6, 0),
-      new THREE.IcosahedronGeometry(1.1, 1).translate(1.0, 5.7, 0.3),
-      new THREE.IcosahedronGeometry(0.9, 1).translate(-0.8, 6.4, -0.4),
-    ]),
+    canopy: treeLobes([
+      [1.55, 0.00, 4.85, 0.00, 1.05, 0.95, 1.05, 0.15, 0.3, 0.20],
+      [1.22, 1.15, 5.00, 0.35, 1.05, 0.85, 0.95, 0.20, 0.5, 0.00],
+      [1.25, -1.05, 4.75, -0.35, 0.95, 1.00, 1.08, -0.10, 0.2, 0.15],
+      [1.05, 0.35, 5.95, 0.55, 1.00, 0.86, 1.00, 0.25, 0.9, -0.10],
+      [1.10, -0.45, 5.75, 0.10, 0.90, 1.05, 0.95, -0.20, 0.4, 0.15],
+      [0.90, 0.80, 6.50, -0.40, 0.95, 0.80, 0.90, 0.10, 0.7, 0.20],
+      [0.95, -0.82, 5.55, -0.90, 0.95, 0.80, 0.95, -0.15, 0.3, -0.10],
+      [0.82, 0.10, 4.00, -0.65, 1.00, 0.80, 0.95, 0.20, 0.8, 0.10],
+      [0.82, -0.25, 4.15, 0.95, 1.00, 0.85, 0.90, -0.10, 0.2, 0.20],
+      [0.80, 0.95, 5.75, 0.95, 0.90, 0.80, 0.85, 0.30, 0.6, -0.10],
+      [0.75, -1.15, 6.15, 0.45, 0.90, 0.80, 0.90, -0.20, 0.4, 0.10],
+    ], 1),
     trees: [],
   },
   {
     id: 'maple',
     trunkColor: 0x6f4a33, canopyColor: 0xc2571f,
     trunkRB: 0.42, scale: [0.8, 1.1], sprH: 7.8,
-    // Broad autumn maple: a thick short trunk under a rounded blob crown in
-    // rust and orange.
+    // Autumn maple: a thick buttressed trunk with six flared roots, four big
+    // forking scaffolds and twigs carrying a broad lobed crown of ten
+    // irregular faceted leaf masses in rust, orange and gold.
     trunk: (() => {
-      const g = new THREE.CylinderGeometry(0.28, 0.42, 2.6, 7, 1, true);
-      g.translate(0, 1.3, 0);
-      return g;
+      const geos = [new THREE.CylinderGeometry(0.255, 0.48, 3.0, 10, 1, true).translate(0, 1.5, 0)];
+      geos.push(...treeRoots(6, 0.62, 0.175, 5, 0.16, 0.20));
+      const limbs = [
+        [1.38, 4.00, 0.45, 0.075, 0.19], [-1.35, 3.90, -0.32, 0.075, 0.19],
+        [0.35, 4.15, -1.15, 0.070, 0.18], [-0.30, 3.85, 1.20, 0.070, 0.18],
+      ];
+      for (const [x, y, z, rt, rb] of limbs) geos.push(treeLimb(0, 2.05, 0, x, y, z, rt, rb, 7, 3, true));
+      const twigs = [
+        [0.68, 3.02, 0.22, 1.95, 4.25, 0.80, 0.040, 0.085], [-0.68, 3.00, -0.16, -1.90, 4.20, -0.88, 0.040, 0.085],
+        [0.18, 3.15, -0.56, 0.62, 4.35, -1.92, 0.036, 0.080], [-0.15, 2.98, 0.60, -0.62, 4.25, 1.95, 0.036, 0.080],
+      ];
+      for (const [sx, sy, sz, ex, ey, ez, rt, rb] of twigs) geos.push(treeLimb(sx, sy, sz, ex, ey, ez, rt, rb, 5, 2, true));
+      return mergeParts(geos);
     })(),
-    canopy: mergeParts([
-      new THREE.SphereGeometry(2.2, 8, 6).translate(0, 4.2, 0),
-      new THREE.SphereGeometry(1.5, 7, 5).translate(1.7, 5.0, 0.5),
-      new THREE.SphereGeometry(1.3, 7, 5).translate(-1.6, 4.7, -0.7),
-      new THREE.SphereGeometry(1.1, 6, 5).translate(0.3, 6.0, 0.2),
-    ]),
+    canopy: treeLobes([
+      [2.05, 0.00, 4.15, 0.00, 1.00, 0.82, 1.00, 0.00, 0.2, 0.05],
+      [1.50, 1.65, 4.50, 0.45, 0.98, 0.82, 1.00, 0.10, 0.4, 0.00],
+      [1.55, -1.60, 4.30, -0.45, 1.00, 0.84, 0.96, -0.10, 0.3, 0.10],
+      [1.42, 0.20, 5.65, 0.15, 0.98, 0.84, 1.00, 0.15, 0.6, 0.00],
+      [1.25, 0.45, 4.00, 1.35, 1.00, 0.82, 0.92, 0.20, 0.2, -0.10],
+      [1.30, -0.30, 4.15, -1.50, 0.95, 0.80, 1.00, -0.15, 0.5, 0.10],
+      [1.05, 1.25, 5.40, -0.55, 0.95, 0.82, 0.95, 0.25, 0.8, -0.10],
+      [1.08, -1.25, 5.20, 0.50, 0.95, 0.82, 0.95, -0.15, 0.4, 0.10],
+      [0.95, -0.85, 3.35, 0.75, 0.95, 0.78, 0.90, 0.10, 0.9, 0.20],
+      [0.92, 0.95, 3.45, -0.75, 0.95, 0.80, 0.90, -0.20, 0.3, -0.10],
+    ], 1),
     trees: [],
   },
   {
     id: 'spruce',
     trunkColor: 0x5a3d2a, canopyColor: 0x1e4426,
     trunkRB: 0.24, scale: [0.9, 1.2], sprH: 11.6,
-    // Spruce: a slim, very tall stack of narrow cones in a cool dark green.
+    // Norway-spruce style: slim tall furrowed trunk with root flares and
+    // whorls of dead lower twig stubs, under eight dense narrow tiers with
+    // extra drooping side boughs in cool dark blue-green.
     trunk: (() => {
-      const g = new THREE.CylinderGeometry(0.12, 0.24, 5.4, 5, 1, true);
-      g.translate(0, 2.7, 0);
-      return g;
+      const geos = [new THREE.CylinderGeometry(0.085, 0.26, 6.2, 8, 1, true).translate(0, 3.1, 0)];
+      geos.push(...treeRoots(5, 0.50, 0.100, 5, 0.15, 0.14));
+      for (let k = 0; k < 5; k++) {
+        const a = k * 2.20 + 0.8, y = 1.42 + k * 0.32, reach = 0.42 + 0.13 * Math.sin(k * 2.1);
+        geos.push(treeLimb(Math.cos(a) * 0.08, y, -Math.sin(a) * 0.08, Math.cos(a) * reach, y + 0.02, -Math.sin(a) * reach, 0.018, 0.045, 5, 1, true));
+      }
+      return mergeParts(geos);
     })(),
-    canopy: mergeParts([
-      new THREE.ConeGeometry(1.7, 2.6, 5, 1, false).translate(0, 4.6, 0),
-      new THREE.ConeGeometry(1.4, 2.4, 5, 1, false).translate(0, 6.6, 0),
-      new THREE.ConeGeometry(1.0, 2.2, 5, 1, false).translate(0, 8.4, 0),
-      new THREE.ConeGeometry(0.6, 1.8, 5, 1, false).translate(0, 10.0, 0),
-    ]),
+    canopy: (() => {
+      const geos = [];
+      const tiers = [[2.05, 2.20, 3.75, 7], [1.78, 2.05, 5.05, 7], [1.50, 1.95, 6.30, 7], [1.20, 1.85, 7.50, 7], [0.92, 1.72, 8.65, 7], [0.65, 1.58, 9.75, 7], [0.42, 1.42, 10.70, 6], [0.24, 1.10, 11.35, 6]];
+      for (let ti = 0; ti < tiers.length; ti++) {
+        const [r, h, y, sides] = tiers[ti];
+        geos.push(new THREE.ConeGeometry(r, h, sides, 1, false).translate(0, y, 0));
+        if (ti < 6) {
+          for (let k = 0; k < 4; k++) {
+            const a = k * Math.PI / 2 + ti * 0.53 + 0.4, br = r * 0.52, bh = h * 0.88;
+            const g = new THREE.ConeGeometry(br, bh, 6, 1, false);
+            g.rotateZ(-0.30); g.rotateY(a);
+            g.translate(Math.cos(a) * r * 0.48, y - h * 0.02, -Math.sin(a) * r * 0.48);
+            geos.push(g);
+          }
+        }
+      }
+      return mergeParts(geos);
+    })(),
     trees: [],
   },
 ];
+
+// Auto-fit each species' billboard frame around the richer geometry so no
+// bough, branch or root gets clipped by the baked sprite.
+for (const S of SPECIES) {
+  S.trunk.computeBoundingBox(); S.canopy.computeBoundingBox();
+  const tb = S.trunk.boundingBox, cb = S.canopy.boundingBox;
+  const top = Math.max(tb.max.y, cb.max.y);
+  const halfW = Math.max(Math.abs(tb.min.x), Math.abs(tb.max.x), Math.abs(cb.min.x), Math.abs(cb.max.x));
+  S.modelTop = top;
+  S.sprW = halfW * 2 + 0.30;
+  S.sprH = top + 0.18;
+  S.triangles = {
+    trunk: (S.trunk.index ? S.trunk.index.count : S.trunk.attributes.position.count) / 3,
+    canopy: (S.canopy.index ? S.canopy.index.count : S.canopy.attributes.position.count) / 3,
+  };
+}
 
 // Forest patchiness: the spawn mask is a smooth Perlin value itself, ramped
 // across its full observed range so it doubles as a per-location probability
@@ -1297,12 +1550,16 @@ const treeRng = mulberry32(20251210);
     const S = SPECIES[sp];
     const list = spMatrices[sp];
     if (!list.length) continue;
-    S.trunkMat = new THREE.MeshStandardMaterial({ color: S.trunkColor, roughness: 1, metalness: 0 });
-    S.canopyMat = new THREE.MeshStandardMaterial({ color: S.canopyColor, roughness: 1, metalness: 0 });
+    S.trunkTex = makeBarkTexture(S.id);
+    S.canopyTex = makeLeafTexture(S.id);
+    S.trunkMat = new THREE.MeshStandardMaterial({ map: S.trunkTex, color: 0xffffff, roughness: 0.94, metalness: 0, bumpMap: S.trunkTex, bumpScale: 0.035 });
+    S.canopyMat = new THREE.MeshStandardMaterial({ map: S.canopyTex, color: 0xffffff, roughness: 0.88, metalness: 0 });
     capFog(S.trunkMat);
     capFog(S.canopyMat);
     S.trunkMesh = new THREE.InstancedMesh(S.trunk, S.trunkMat, list.length);
     S.canopyMesh = new THREE.InstancedMesh(S.canopy, S.canopyMat, list.length);
+    S.trunkMesh.name = 'tree_' + S.id + '_trunk_3d';
+    S.canopyMesh.name = 'tree_' + S.id + '_canopy_3d';
     for (let i = 0; i < list.length; i++) {
       S.trunkMesh.setMatrixAt(i, list[i]);
       S.canopyMesh.setMatrixAt(i, list[i]);
@@ -1341,9 +1598,9 @@ const treeRng = mulberry32(20251210);
   // sprite 1:1. Render targets store linear data in r160, which lines the
   // bake up colorimetrically with the final sRGB screen output.
   const bakeTreeSprite = (S) => {
+    const frameW = S.sprW; // actual bounds of the upgraded model, with margin
     const RT_W = 256;
-    const RT_H = Math.round(RT_W * S.sprH / 5.2);
-    const frameW = S.sprH * RT_W / RT_H;
+    const RT_H = Math.max(64, Math.round(RT_W * S.sprH / frameW));
 
     const rt = new THREE.WebGLRenderTarget(RT_W, RT_H, { generateMipmaps: true });
     rt.texture.magFilter = THREE.LinearFilter;
@@ -1354,8 +1611,8 @@ const treeRng = mulberry32(20251210);
     const bakeSun = new THREE.DirectionalLight(0xfff1d6, 2.4);
     bakeSun.position.set(120, 180, 60);
     bakeScene.add(bakeHemi, bakeSun);
-    const bakeTrunk = new THREE.Mesh(S.trunk, new THREE.MeshStandardMaterial({ color: S.trunkColor, roughness: 1, metalness: 0 }));
-    const bakeCanopy = new THREE.Mesh(S.canopy, new THREE.MeshStandardMaterial({ color: S.canopyColor, roughness: 1, metalness: 0 }));
+    const bakeTrunk = new THREE.Mesh(S.trunk, new THREE.MeshStandardMaterial({ map: S.trunkTex, color: 0xffffff, roughness: 0.94, metalness: 0 }));
+    const bakeCanopy = new THREE.Mesh(S.canopy, new THREE.MeshStandardMaterial({ map: S.canopyTex, color: 0xffffff, roughness: 0.88, metalness: 0 }));
     bakeScene.add(bakeTrunk, bakeCanopy);
 
     const bakeCam = new THREE.OrthographicCamera(-frameW / 2, frameW / 2, S.sprH / 2, -S.sprH / 2, 0.1, 100);
@@ -1465,12 +1722,40 @@ const treeRng = mulberry32(20251210);
       billboardMesh.instanceMatrix.needsUpdate = true;
     }
     billboardMesh.frustumCulled = false;
+    billboardMesh.name = 'tree_' + S.id + '_billboard';
     scene.add(billboardMesh);
     S.bbMesh = billboardMesh;
     treeBillboards.push(billboardMesh);
     for (const t of S.trees) t.bbMesh = billboardMesh;
   }
 }
+
+// Read-only summary of the upgraded tree models / their surface maps, for
+// inspection from browser probes (the live objects remain on scene + SPECIES).
+const treeModelAPI = {
+  get species() {
+    return SPECIES.map((S) => ({
+      id: S.id, trees: S.trees.length, trunkColor: S.trunkColor, canopyColor: S.canopyColor,
+      trunkTriangles: S.triangles.trunk, canopyTriangles: S.triangles.canopy, totalTriangles: S.triangles.trunk + S.triangles.canopy,
+      trunkVertices: S.trunk.attributes.position.count, canopyVertices: S.canopy.attributes.position.count,
+      trunkHasUv: !!S.trunk.attributes.uv, canopyHasUv: !!S.canopy.attributes.uv,
+      trunkHasTexture: !!(S.trunkMat && S.trunkMat.map), canopyHasTexture: !!(S.canopyMat && S.canopyMat.map),
+      trunkHasBumpMap: !!(S.trunkMat && S.trunkMat.bumpMap), trunkRoughness: S.trunkMat && S.trunkMat.roughness, canopyRoughness: S.canopyMat && S.canopyMat.roughness,
+      trunkMaterial: S.trunkMat && S.trunkMat.type, canopyMaterial: S.canopyMat && S.canopyMat.type,
+      trunkInScene: !!(S.trunkMesh && S.trunkMesh.parent), canopyInScene: !!(S.canopyMesh && S.canopyMesh.parent),
+      trunkName: S.trunkMesh && S.trunkMesh.name, canopyName: S.canopyMesh && S.canopyMesh.name, billboardName: S.bbMesh && S.bbMesh.name,
+      trunkInstances: S.trunkMesh && S.trunkMesh.count, canopyInstances: S.canopyMesh && S.canopyMesh.count, billboardInstances: S.bbMesh && S.bbMesh.count,
+      billboardHasMap: !!(S.bbMesh && S.bbMesh.material.map), spriteHeight: S.sprH, spriteWidth: S.sprW,
+    }));
+  },
+  get maps() {
+    return SPECIES.map((S) => ({
+      id: S.id,
+      trunk: S.trunkTex ? { width: S.trunkTex.image.width, height: S.trunkTex.image.height, uuid: S.trunkTex.uuid, colorSpace: S.trunkTex.colorSpace, canvas: S.trunkTex.image } : null,
+      canopy: S.canopyTex ? { width: S.canopyTex.image.width, height: S.canopyTex.image.height, uuid: S.canopyTex.uuid, colorSpace: S.canopyTex.colorSpace, canvas: S.canopyTex.image } : null,
+    }));
+  },
+};
 
 // ---------------- Ground foliage: bush / fern / tall grass ----------------
 // Three foliage types, each with three distinct hand-built low-poly variants
@@ -7808,7 +8093,7 @@ function bowTipNdcNow() {
 }
 
 // Debug hook for browser console inspection.
-window.__island = { scene, camera, renderer, terrain, water, sampleTerrain, groundAt, playerGroundAt, cabin, floorRegions, addItem, items: ITEMS, player: { pos, vel }, keys, get walkSpeed() { return WALK_SPEED; }, get runSpeed() { return RUN_SPEED; }, get airMove() { return AIR_MOVE; }, get airControl() { return AIR_CONTROL; }, get jumpVelocity() { return JUMP_VELOCITY; }, get jumpHeight() { return JUMP_HEIGHT; }, get wallTopMargin() { return WALL_TOP_MARGIN; }, setYaw: (v) => { yaw = v; headYaw = v; }, setPitch: (v) => { pitch = v; }, get yaw() { return yaw; }, get headYaw() { return headYaw; }, get altHeld() { return altHeld; }, get optionsOpen() { return optionsOpen; }, get started() { return started; }, warp: (x, z) => { pos.set(x, groundAt(x, z), z); vel.set(0, 0, 0); onGround = true; }, tick: updatePlayer, get onGround() { return onGround; }, get landPause() { return landPause; }, colliderCount: colliders.length, colliders, treeCount, trees, CHOP_HITS, TREE_WOOD_PER_HIT, RESOURCE_NODE_HITS, resourceNodes, resourceTypes: RESOURCE_TYPES, get sparkStats() { return { ...SPARK_STATS, active: sparks.length }; }, get swingState() { const pose = swingT >= 0 && swingTool && SWING_ANIM[swingTool] ? swingPose(swingTool, THREE.MathUtils.clamp(swingT, 0, 1)) : null; return { t: swingT, tool: swingTool, cooldown: swingCooldown, primaryHeld, pose }; }, swing: startSwing, pickaxeHit, chopHit, get swingCfg() { return { axe: { ...SWING_CFG.axe }, pickaxe: { ...SWING_CFG.pickaxe } }; }, swingPoseAt: (tool, u) => swingPose(tool, u), get swingAnimKeys() { return SWING_ANIM; }, get swinging() { return swingT >= 0; }, get vm() { return vmId; }, get vmGroup() { return vmGroup; }, get vmBowRest() { return { p: VM_BOW_REST.p.slice(), r: VM_BOW_REST.r.slice() }; }, get vmBowAim() { return { p: VM_BOW_AIM.p.slice(), r: VM_BOW_AIM.r.slice() }; }, get vmSway() { return { phase: VM_SWAY.phase, blend: VM_SWAY.blend, sprintMix: VM_SWAY.sprintMix, rate: VM_SWAY.rate, offset: { ...VM_SWAY.offset } }; }, get sprintingNow() { return playerSprinting; }, get bow() { return { drawTime: BOW.drawTime, chambered: BOW.chambered, magazineSize: BOW.magazineSize, drawing: BOW.drawing, drawT: BOW.drawT, drawProgress: BOW.drawing ? BOW.drawT / BOW.drawTime : 0, ready: BOW.ready, rmbHeld: BOW.rmbHeld, shots: BOW.shots, ammo: countArrows(), returnT: BOW.returnT, returnTime: BOW.returnTime }; }, get bowArrowView() { return vmBowArrow; }, get bowTipNdc() { return bowTipNdcNow(); }, get arrowProjectiles() { return flyingArrows; }, get arrowSpeed() { return ARROW_SPEED; }, bowStart: startBowDraw, bowRelease: releaseBowDraw, bowFire: tryFireBow, get vmLookSway() { return { yawVel: VM_LOOK.yawVel, pitchVel: VM_LOOK.pitchVel, rawYawVel: VM_LOOK.rawYawVel, rawPitchVel: VM_LOOK.rawPitchVel, targetX: VM_LOOK.targetX, targetY: VM_LOOK.targetY, x: VM_LOOK.x, y: VM_LOOK.y, maxX: VM_LOOK.maxX, maxY: VM_LOOK.maxY, ref: VM_LOOK.ref, velTau: VM_LOOK.velTau, offsetTau: VM_LOOK.offsetTau }; }, treeDebug, treePositions, treeBillboards, get treeSpCounts() { return SPECIES.map((s) => s.trees.length); }, species: SPECIES.map((s) => ({ id: s.id, trunkColor: s.trunkColor, canopyColor: s.canopyColor })), boulderCount, boulderPositions, logCount, branchCount, logPositions, branchPositions, woodDiag, setDayTime: (t) => { timeOfDay = ((t % 1) + 1) % 1; }, dayLength: DAY_LENGTH, get timeOfDay() { return timeOfDay; }, inventory: { slots: inv, dropped, get open() { return invOpen; }, get selected() { return selected; }, get target() { return target; }, toggle: toggleInventory, selectHotbar, throwItem, tryPickup, setLocked: (v) => { locked = v; syncOverlay(); } }, build: buildAPI, deploy: deployAPI, foliage: foliageAPI, get billboardDist() { return BILLBOARD_DIST; } };
+window.__island = { scene, camera, renderer, terrain, water, sampleTerrain, groundAt, playerGroundAt, cabin, floorRegions, addItem, items: ITEMS, player: { pos, vel }, keys, get walkSpeed() { return WALK_SPEED; }, get runSpeed() { return RUN_SPEED; }, get airMove() { return AIR_MOVE; }, get airControl() { return AIR_CONTROL; }, get jumpVelocity() { return JUMP_VELOCITY; }, get jumpHeight() { return JUMP_HEIGHT; }, get wallTopMargin() { return WALL_TOP_MARGIN; }, setYaw: (v) => { yaw = v; headYaw = v; }, setPitch: (v) => { pitch = v; }, get yaw() { return yaw; }, get headYaw() { return headYaw; }, get altHeld() { return altHeld; }, get optionsOpen() { return optionsOpen; }, get started() { return started; }, warp: (x, z) => { pos.set(x, groundAt(x, z), z); vel.set(0, 0, 0); onGround = true; }, tick: updatePlayer, get onGround() { return onGround; }, get landPause() { return landPause; }, colliderCount: colliders.length, colliders, treeCount, trees, CHOP_HITS, TREE_WOOD_PER_HIT, RESOURCE_NODE_HITS, resourceNodes, resourceTypes: RESOURCE_TYPES, get sparkStats() { return { ...SPARK_STATS, active: sparks.length }; }, get swingState() { const pose = swingT >= 0 && swingTool && SWING_ANIM[swingTool] ? swingPose(swingTool, THREE.MathUtils.clamp(swingT, 0, 1)) : null; return { t: swingT, tool: swingTool, cooldown: swingCooldown, primaryHeld, pose }; }, swing: startSwing, pickaxeHit, chopHit, get swingCfg() { return { axe: { ...SWING_CFG.axe }, pickaxe: { ...SWING_CFG.pickaxe } }; }, swingPoseAt: (tool, u) => swingPose(tool, u), get swingAnimKeys() { return SWING_ANIM; }, get swinging() { return swingT >= 0; }, get vm() { return vmId; }, get vmGroup() { return vmGroup; }, get vmBowRest() { return { p: VM_BOW_REST.p.slice(), r: VM_BOW_REST.r.slice() }; }, get vmBowAim() { return { p: VM_BOW_AIM.p.slice(), r: VM_BOW_AIM.r.slice() }; }, get vmSway() { return { phase: VM_SWAY.phase, blend: VM_SWAY.blend, sprintMix: VM_SWAY.sprintMix, rate: VM_SWAY.rate, offset: { ...VM_SWAY.offset } }; }, get sprintingNow() { return playerSprinting; }, get bow() { return { drawTime: BOW.drawTime, chambered: BOW.chambered, magazineSize: BOW.magazineSize, drawing: BOW.drawing, drawT: BOW.drawT, drawProgress: BOW.drawing ? BOW.drawT / BOW.drawTime : 0, ready: BOW.ready, rmbHeld: BOW.rmbHeld, shots: BOW.shots, ammo: countArrows(), returnT: BOW.returnT, returnTime: BOW.returnTime }; }, get bowArrowView() { return vmBowArrow; }, get bowTipNdc() { return bowTipNdcNow(); }, get arrowProjectiles() { return flyingArrows; }, get arrowSpeed() { return ARROW_SPEED; }, bowStart: startBowDraw, bowRelease: releaseBowDraw, bowFire: tryFireBow, get vmLookSway() { return { yawVel: VM_LOOK.yawVel, pitchVel: VM_LOOK.pitchVel, rawYawVel: VM_LOOK.rawYawVel, rawPitchVel: VM_LOOK.rawPitchVel, targetX: VM_LOOK.targetX, targetY: VM_LOOK.targetY, x: VM_LOOK.x, y: VM_LOOK.y, maxX: VM_LOOK.maxX, maxY: VM_LOOK.maxY, ref: VM_LOOK.ref, velTau: VM_LOOK.velTau, offsetTau: VM_LOOK.offsetTau }; }, treeDebug, treePositions, treeBillboards, get treeSpCounts() { return SPECIES.map((s) => s.trees.length); }, species: SPECIES.map((s) => ({ id: s.id, trunkColor: s.trunkColor, canopyColor: s.canopyColor })), boulderCount, boulderPositions, logCount, branchCount, logPositions, branchPositions, woodDiag, setDayTime: (t) => { timeOfDay = ((t % 1) + 1) % 1; }, dayLength: DAY_LENGTH, get timeOfDay() { return timeOfDay; }, inventory: { slots: inv, dropped, get open() { return invOpen; }, get selected() { return selected; }, get target() { return target; }, toggle: toggleInventory, selectHotbar, throwItem, tryPickup, setLocked: (v) => { locked = v; syncOverlay(); } }, build: buildAPI, deploy: deployAPI, foliage: foliageAPI, treeModels: treeModelAPI, get billboardDist() { return BILLBOARD_DIST; } };
 
 function animate() {
   requestAnimationFrame(animate);
