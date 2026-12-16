@@ -2781,12 +2781,16 @@ function nearbyColliders(x, z) {
 }
 
 // ---------------- Harvestable rock nodes & tool sparks ----------------
-// Three ore kinds share one lovingly lumpy low-poly boulder geometry; only the
-// procedural canvas texture and material response differ. They are scattered
-// with a fixed seed (reproducible across runs) â€” a few in the open clearing
-// around spawn for discoverability, the rest across the island's land.
+// Stone, metal and sulfur share one lovingly lumpy low-poly boulder geometry.
+// A rare high-quality metal node uses that exact same shape with a brighter
+// crystalline ore texture and a polished-metal PBR response. Every kind is
+// scattered with a fixed seed (reproducible across runs): the three common
+// kinds have a few starter nodes in the open clearing around spawn and cover
+// the rest of the island; high-quality metal occurs roughly once per 20 nodes.
 const RESOURCE_NODE_HITS = 14;
 const RESOURCE_NODE_COUNT_PER_TYPE = 20;
+const HIGH_QUALITY_RESOURCE_KIND = 'high_quality_metal';
+const HIGH_QUALITY_NODE_COUNT = 3; // 3 of 63 live nodes = 4.76%, roughly one in 20
 const RESOURCE_TYPES = {
   stone: {
     label: 'Stone Node', color: '#8c9297',
@@ -2799,6 +2803,11 @@ const RESOURCE_TYPES = {
   sulfur: {
     label: 'Sulfur Node', color: '#858a8f',
     rewards: { sulfur_ore: 300 },
+  },
+  [HIGH_QUALITY_RESOURCE_KIND]: {
+    label: 'High Quality Metal Node', color: '#aebdca',
+    rewards: { metal_ore: 400, high_quality_metal_ore: 20 },
+    rare: true, highQuality: true,
   },
 };
 const resourceNodes = [];
@@ -2826,7 +2835,8 @@ function makeResourceTexture(kind) {
   const cv = document.createElement('canvas');
   cv.width = cv.height = 256;
   const c = cv.getContext('2d');
-  const rng = mulberry32(kind === 'stone' ? 901 : kind === 'metal' ? 902 : 903);
+  const rng = mulberry32(kind === 'stone' ? 901 : kind === 'metal' ? 902 :
+    kind === 'sulfur' ? 903 : 904);
   c.fillStyle = RESOURCE_TYPES[kind].color;
   c.fillRect(0, 0, 256, 256);
   // Mottled mineral base so no face reads as one flat colour.
@@ -2842,6 +2852,7 @@ function makeResourceTexture(kind) {
     c.closePath();
     if (kind === 'stone') c.fillStyle = rng() < 0.5 ? 'rgba(220,226,230,0.16)' : 'rgba(45,54,62,0.14)';
     else if (kind === 'metal') c.fillStyle = rng() < 0.5 ? 'rgba(150,168,185,0.13)' : 'rgba(8,12,18,0.20)';
+    else if (kind === HIGH_QUALITY_RESOURCE_KIND) c.fillStyle = rng() < 0.5 ? 'rgba(245,252,255,0.22)' : 'rgba(25,48,70,0.18)';
     else c.fillStyle = rng() < 0.5 ? 'rgba(225,230,232,0.16)' : 'rgba(62,66,72,0.16)';
     c.fill();
   }
@@ -2863,7 +2874,42 @@ function makeResourceTexture(kind) {
       draw(hi, 1.7 + rng() * 1.4, -4.5);
     }
   };
-  if (kind === 'metal') {
+  if (kind === HIGH_QUALITY_RESOURCE_KIND) {
+    // Silver/platinum ore: bright polished facets with icy-blue highlights,
+    // dark seams between the crystals, and warm champagne reflections so it
+    // reads as a precious metal rather than the darker ordinary metal node.
+    const sheen = c.createLinearGradient(0, 0, 256, 256);
+    sheen.addColorStop(0, 'rgba(255,250,226,0.30)');
+    sheen.addColorStop(0.38, 'rgba(174,215,238,0.16)');
+    sheen.addColorStop(0.66, 'rgba(67,109,148,0.18)');
+    sheen.addColorStop(1, 'rgba(255,232,163,0.30)');
+    c.fillStyle = sheen; c.fillRect(0, 0, 256, 256);
+    // Overlapping angular crystal planes catch light in different directions.
+    for (let i = 0; i < 48; i++) {
+      const x = rng() * 256, y = rng() * 256, r = 10 + rng() * 30;
+      c.beginPath();
+      for (let k = 0; k < 5; k++) {
+        const a = k * Math.PI * 0.4 + rng() * 0.35;
+        const rr = r * (0.45 + rng() * 0.65);
+        if (k === 0) c.moveTo(x + Math.cos(a) * rr, y + Math.sin(a) * rr);
+        else c.lineTo(x + Math.cos(a) * rr, y + Math.sin(a) * rr);
+      }
+      c.closePath();
+      c.fillStyle = ['rgba(240,249,255,0.21)', 'rgba(139,185,219,0.18)',
+        'rgba(35,65,94,0.22)', 'rgba(255,230,164,0.18)'][Math.floor(rng() * 4)];
+      c.fill();
+      if (rng() < 0.42) { c.strokeStyle = 'rgba(240,248,255,0.34)'; c.lineWidth = 0.8; c.stroke(); }
+    }
+    // Bright metallic veins with a dark groove and a hot white specular edge.
+    streaks(8, 'rgba(24,48,69,0.78)', 'rgba(160,213,241,0.94)', 'rgba(255,255,245,0.97)');
+    for (let i = 0; i < 46; i++) {
+      const x = rng() * 256, y = rng() * 256, r = 0.8 + rng() * 2.1;
+      const g = c.createRadialGradient(x, y, 0, x, y, r * 2.6);
+      g.addColorStop(0, 'rgba(255,255,248,1)'); g.addColorStop(0.32, 'rgba(191,235,255,0.9)');
+      g.addColorStop(1, 'rgba(192,230,255,0)');
+      c.fillStyle = g; c.beginPath(); c.arc(x, y, r * 2.6, 0, Math.PI * 2); c.fill();
+    }
+  } else if (kind === 'metal') {
     // Darker grey matrix, even darker shiny mineral streaks through it.
     streaks(7, 'rgba(7,11,17,0.92)', 'rgba(24,32,44,0.95)', 'rgba(154,188,216,0.78)');
     for (let i = 0; i < 24; i++) {
@@ -2891,15 +2937,62 @@ function makeResourceTexture(kind) {
   return tex;
 }
 
+// Small procedural studio environment used only by the polished high-quality
+// ore. Metals are mostly reflection (PBR metalness has almost no diffuse
+// response), so a bright sky, warm sun and a few cool studio softboxes give
+// the flat facets real silver highlights and let them glint as the player
+// moves around the node. Nothing else in the scene uses this environment.
+const polishedOreEnv = (() => {
+  const cv = document.createElement('canvas'); cv.width = 512; cv.height = 256;
+  const c = cv.getContext('2d');
+  const sky = c.createLinearGradient(0, 0, 0, 256);
+  sky.addColorStop(0, '#f8fdff'); sky.addColorStop(0.25, '#c7e7ff');
+  sky.addColorStop(0.48, '#fff8e8'); sky.addColorStop(0.53, '#b7a88d');
+  sky.addColorStop(0.72, '#4b596a'); sky.addColorStop(1, '#111a27');
+  c.fillStyle = sky; c.fillRect(0, 0, 512, 256);
+  const glow = (x, y, rx, ry, color) => {
+    c.save(); c.translate(x, y); c.scale(rx, ry);
+    const g = c.createRadialGradient(0, 0, 0, 0, 0, 1);
+    g.addColorStop(0, color); g.addColorStop(0.55, color); g.addColorStop(1, 'rgba(255,255,255,0)');
+    c.fillStyle = g; c.beginPath(); c.arc(0, 0, 1, 0, Math.PI * 2); c.fill(); c.restore();
+  };
+  glow(118, 62, 80, 52, 'rgba(255,252,224,1)');   // warm key softbox
+  glow(320, 88, 105, 40, 'rgba(219,247,255,0.98)'); // cool strip light
+  glow(424, 44, 56, 35, 'rgba(255,235,186,0.96)'); // amber rim light
+  c.fillStyle = 'rgba(255,255,255,0.96)';
+  c.beginPath(); c.roundRect(292, 76, 72, 15, 6); c.fill();
+  c.fillStyle = 'rgba(205,241,255,0.95)';
+  c.beginPath(); c.roundRect(230, 112, 100, 8, 4); c.fill();
+  const tex = new THREE.CanvasTexture(cv);
+  tex.mapping = THREE.EquirectangularReflectionMapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const pm = new THREE.PMREMGenerator(renderer);
+  const env = pm.fromEquirectangular(tex).texture;
+  tex.dispose(); pm.dispose();
+  return env;
+})();
+
 const resourceMats = {};
 for (const kind of Object.keys(RESOURCE_TYPES)) {
   const metal = kind === 'metal';
-  const mat = new THREE.MeshStandardMaterial({
+  const hq = kind === HIGH_QUALITY_RESOURCE_KIND;
+  const mat = hq ? new THREE.MeshPhysicalMaterial({
+    map: makeResourceTexture(kind), color: 0xffffff,
+    // Polished ore: mostly metallic with a very smooth top coat. The faint
+    // self-lit tint keeps the facets legible even in shade, while the strong
+    // directional sun produces moving silver glints on the same node geometry.
+    roughness: 0.13, metalness: 0.9,
+    clearcoat: 1.0, clearcoatRoughness: 0.06,
+    envMap: polishedOreEnv, envMapIntensity: 2.15, reflectivity: 1,
+    emissive: new THREE.Color(0x304355), emissiveIntensity: 0.34, emissiveMap: null,
+    flatShading: true,
+  }) : new THREE.MeshStandardMaterial({
     map: makeResourceTexture(kind), color: 0xffffff,
     roughness: metal ? 0.28 : (kind === 'stone' ? 0.94 : 0.72),
     metalness: metal ? 0.42 : 0.03,
     flatShading: true,
   });
+  if (hq) mat.emissiveMap = mat.map;
   capFog(mat);
   resourceMats[kind] = mat;
 }
@@ -2930,7 +3023,8 @@ function resourceSpotClear(x, z, r) {
 
 {
   const rng = mulberry32(0x5eedd057 | 0);
-  const kinds = Object.keys(RESOURCE_TYPES);
+  const rareKinds = [HIGH_QUALITY_RESOURCE_KIND];
+  const kinds = Object.keys(RESOURCE_TYPES).filter((k) => !rareKinds.includes(k));
   const nearSpawn = 3; // first three of each kind in the open area around spawn
   const addResourceNode = (kind, x, z, sc) => {
     const made = resourceNodes.filter((n) => n.kind === kind).length;
@@ -3016,6 +3110,25 @@ function resourceSpotClear(x, z, r) {
       const sc = 0.92 + rng() * 0.26;
       addResourceNode(kind, x, z, sc);
     }
+  }
+  // Rare high-quality metal: after the common kinds are anchored, add only
+  // HIGH_QUALITY_NODE_COUNT sites (3 of 63 = 4.76%, approximately one in 20).
+  // They take the next farthest-point sites so the rare nodes are also spread
+  // over the island instead of clustering around one lucky spot.
+  for (let r = 0; r < HIGH_QUALITY_NODE_COUNT; r++) {
+    let bi = -1, bd = -1;
+    for (let j = 0; j < field.length; j++) if (minD2[j] > bd) { bd = minD2[j]; bi = j; }
+    if (bi < 0) break;
+    const [px, pz] = field[bi];
+    minD2[bi] = -1;
+    for (let j = 0; j < field.length; j++) {
+      if (minD2[j] < 0) continue;
+      const d = (field[j][0] - px) ** 2 + (field[j][1] - pz) ** 2;
+      if (d < minD2[j]) minD2[j] = d;
+    }
+    const kind = rareKinds[0];
+    const sc = 0.92 + rng() * 0.26;
+    addResourceNode(kind, px, pz, sc);
   }
 }
 
@@ -8438,11 +8551,12 @@ function chopHit() {
   if (logC.health <= 0) startLogDecay(logC);
 }
 
-// Pickaxe contact: only the three harvestable rock kinds. Each of the 14 hits
+// Pickaxe contact: only the harvestable rock kinds. Each of the 14 hits
 // immediately deposits that hit's share into the inventory. Rewards use floor
 // cumulative shares so integer counts add up exactly to the node's totals:
 // stone1000 â†’ mostly71/72 per hit; metal600 â†’43/42 + rare high-quality at hits
-// 7 and14 (2 total); sulfur300 â†’22/21 per hit. The 14th hit breaks/removes it.
+// 7 and14 (2 total); sulfur300 â†’22/21 per hit; high-quality metal gives 400
+// metal ore + 20 high-quality metal ore over its 14 hits. The 14th breaks it.
 function pickaxeHit() {
   chopRay.setFromCamera(CENTER_NDC, camera);
   const aliveMeshes = resourceNodes.filter((n) => n.alive).map((n) => n.mesh);
@@ -8464,7 +8578,8 @@ function pickaxeHit() {
     node.collected[item] = (node.collected[item] || 0) + amount;
     addItem(item, amount);
   }
-  spawnToolSparks(hit.point, chopRay.ray.direction.clone().negate(), 'pickaxe', node.type, node.type === 'metal' ? 18 : 14);
+  spawnToolSparks(hit.point, chopRay.ray.direction.clone().negate(), 'pickaxe', node.type,
+    node.type === 'metal' ? 18 : node.type === HIGH_QUALITY_RESOURCE_KIND ? 22 : 14);
   if (node.health <= 0) {
     node.alive = false;
     scene.remove(node.mesh);
