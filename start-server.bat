@@ -1,7 +1,7 @@
 @echo off
 setlocal
 
-rem Island Walk - start the static game server and open it in the browser.
+rem Dust - start the static game server and open it in the browser.
 rem Usage: double-click this file, or run "start-server.bat [port]".
 
 set PORT=8021
@@ -22,7 +22,7 @@ if not errorlevel 1 (
 )
 
 echo Starting static server: %PYCMD% -m http.server %PORT%
-start "Island Walk server" %PYCMD% -m http.server %PORT%
+start "Dust server" %PYCMD% -m http.server %PORT%
 
 rem Wait for the server to accept connections (about 10s), then open browser.
 set /a tries=0
@@ -32,7 +32,7 @@ curl -s -o nul "http://localhost:%PORT%/" 2>nul
 if not errorlevel 1 goto up
 set /a tries+=1
 if %tries% lss 10 goto waitloop
-echo Timed out waiting for the server on port %PORT%. Check the "Island Walk server" window for errors.
+echo Timed out waiting for the server on port %PORT%. Check the "Dust server" window for errors.
 start "" "http://localhost:%PORT%/"
 exit /b 1
 

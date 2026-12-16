@@ -172,7 +172,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const checks = [];
   const near = (a, b, tol = 0.02) => typeof a === 'number' && typeof b === 'number' && Math.abs(a - b) <= tol;
   const E = r.overlay;
-  checks.push(['escape/start overlay keeps original layout metrics (title 35.2px, body16px, keys12.8px, gap14px, max-width520px)', E.display === 'flex' && E.h1Font === '35.2px' && E.pFont === '16px' && E.keysSpanFont === '12.8px' && E.gap === '14px' && E.keysMaxWidth === '520px' && E.kbdFont === '12px' && E.title === 'ISLAND WALK']);
+  checks.push(['escape/start overlay keeps original layout metrics (title 35.2px, body16px, keys12.8px, gap14px, max-width520px)', E.display === 'flex' && E.h1Font === '35.2px' && E.pFont === '16px' && E.keysSpanFont === '12.8px' && E.gap === '14px' && E.keysMaxWidth === '520px' && E.kbdFont === '12px' && E.title === 'DUST']);
   const I = r.inventory;
   checks.push(['hotbar slots doubled from 52px to 104px with 10px gaps', I.slotW === '104px' && I.slotH === '104px' && I.hotbarGap === '10px' && I.hotbarSlots === 6]);
   checks.push(['slot icons doubled 40px to 80px; slot radius doubled', I.slotIcon === '80px 80px' && I.slotRadius === '6px']);
