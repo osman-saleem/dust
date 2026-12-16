@@ -1238,6 +1238,7 @@ const treeRng = mulberry32(20251210);
       spMatrices[sp].push(m4.clone());
       // Chop state travels with the instance: health, fall animation, decals.
       const col = { t: 0, x: px, z: pz, r: 0.3 * sc };
+      col.topY = ty + 12 * sc; // arrow-flight bound (canopy top is below this)
       colliders.push(col);
       trees.push({
         sp,
@@ -2476,6 +2477,8 @@ const ITEMS = {
   axe: { name: 'Axe', stack: 1 },
   wood: { name: 'Wood', stack: 99 },
   build_plan: { name: 'Building Plan', stack: 1 },
+  bow: { name: 'Bow', stack: 1 },
+  arrow: { name: 'Arrow', stack: 99 },
 };
 
 // The held axe, rebuilt from correct-axe.jpeg.  Proportions are in "head
@@ -2633,6 +2636,139 @@ function buildAxeMesh(scale = 1) {
   return g;
 }
 
+// ---- Bow and arrow models ------------------------------------------------
+// Projectile / inventory arrow. Its local +Z points at the arrowhead, the
+// tail is at z=-0.55*scale and the exact tip at z=+0.55*scale. A named
+// `arrowTip` marker lets tests and the aiming viewmodel read that tip.
+function buildArrowMesh(scale = 1) {
+  const g = new THREE.Group();
+  const S = scale;
+  const basic = (opts) => { const m = new THREE.MeshBasicMaterial(opts); return m; };
+  const add = (geo, mat, order) => {
+    const m = new THREE.Mesh(geo, mat);
+    m.userData.vmOrder = order;
+    g.add(m); return m;
+  };
+  // Shaft: warm pale wood with a brighter central highlight strip.
+  const shaftGeo = new THREE.CylinderGeometry(0.019 * S, 0.019 * S, 0.95 * S, 8);
+  shaftGeo.rotateX(Math.PI / 2);
+  shaftGeo.translate(0, 0, -0.075 * S);
+  add(shaftGeo, basic({ color: axeSrgb(190, 143, 83) }), 1);
+  // Broadhead: dark steel cone, tip exactly at +0.55*S.
+  const headGeo = new THREE.ConeGeometry(0.052 * S, 0.16 * S, 8);
+  headGeo.rotateX(Math.PI / 2);
+  headGeo.translate(0, 0, 0.47 * S);
+  add(headGeo, basic({ color: axeSrgb(165, 175, 180) }), 4);
+  // Dark ferrule at the head/shaft join and a red nock binding at the tail.
+  const collar = new THREE.CylinderGeometry(0.026 * S, 0.026 * S, 0.042 * S, 8);
+  collar.rotateX(Math.PI / 2); collar.translate(0, 0, 0.382 * S);
+  add(collar, basic({ color: axeSrgb(78, 86, 92) }), 3);
+  const bind = new THREE.CylinderGeometry(0.027 * S, 0.027 * S, 0.045 * S, 8);
+  bind.rotateX(Math.PI / 2); bind.translate(0, 0, -0.49 * S);
+  add(bind, basic({ color: axeSrgb(172, 67, 48) }), 2);
+  // Three feather fletchings around the tail: cream with red-tipped accents.
+  for (let k = 0; k < 3; k++) {
+    const fg = new THREE.BoxGeometry(0.076 * S, 0.005 * S, 0.155 * S);
+    fg.translate(0.047 * S, 0, -0.458 * S);
+    const feather = add(fg, basic({ color: axeSrgb(k === 1 ? 190 : 232, k === 1 ? 72 : 221, k === 1 ? 51 : 197) }), 0);
+    feather.rotation.z = k * (Math.PI * 2 / 3) + 0.25;
+    // A darker quill line along the feather.
+    const qg = new THREE.BoxGeometry(0.058 * S, 0.006 * S, 0.010 * S);
+    qg.translate(0.050 * S, 0, -0.458 * S);
+    const quill = add(qg, basic({ color: axeSrgb(90, 56, 42) }), 1);
+    quill.rotation.z = feather.rotation.z;
+  }
+  const tip = new THREE.Object3D();
+  tip.name = 'arrowTip';
+  tip.position.set(0, 0, 0.55 * S);
+  g.add(tip);
+  return g;
+}
+
+// Update the two visible cable segments from the limb tips to the nock.
+function setBowString(g, progress) {
+  const d = g.userData.bow;
+  if (!d) return;
+  const n = d.nockRest.clone().lerp(d.nockDrawn, THREE.MathUtils.clamp(progress, 0, 1));
+  const UP = new THREE.Vector3(0, 1, 0);
+  for (const [mesh, tip] of [[d.stringUpper, d.tipUpper], [d.stringLower, d.tipLower]]) {
+    const dir = n.clone().sub(tip);
+    const len = dir.length();
+    mesh.position.copy(tip).add(n).multiplyScalar(0.5);
+    mesh.quaternion.setFromUnitVectors(UP, dir.normalize());
+    mesh.scale.set(0.0065 * d.S, len, 0.0065 * d.S);
+  }
+  d.nockLocal.copy(n);
+}
+
+// Stylized wooden recurve bow with dark cams, green cables and a leather grip.
+// Local +Y is the upper limb, -Y the lower limb, -Z the shooting direction.
+// `scale` is used for the world item/viewmodel (1 = about 1.68 m tall).
+function buildBowMesh(scale = 1) {
+  const g = new THREE.Group();
+  const S = scale;
+  const basic = (opts) => new THREE.MeshBasicMaterial(opts);
+  const add = (geo, mat, order) => {
+    const m = new THREE.Mesh(geo, mat);
+    m.userData.vmOrder = order;
+    g.add(m); return m;
+  };
+  const wood = basic({ color: axeSrgb(129, 66, 40) });
+  const woodLight = basic({ color: axeSrgb(164, 91, 51) });
+  const leather = basic({ color: axeSrgb(47, 29, 23) });
+  const metal = basic({ color: axeSrgb(83, 88, 94) });
+  const metalHi = basic({ color: axeSrgb(152, 150, 138) });
+  const green = basic({ color: axeSrgb(78, 178, 104) });
+  // Limbs curve away toward the belly and curl back at the cam tips.
+  const limbPts = [
+    [0.000, 0.000, 0.000], [-0.012, 0.115, -0.012], [-0.040, 0.285, -0.030],
+    [-0.074, 0.465, -0.040], [-0.079, 0.615, -0.028], [-0.052, 0.725, -0.012],
+    [-0.006, 0.800, 0.008], [0.040, 0.840, 0.030],
+  ].map(([x, y, z]) => new THREE.Vector3(x * S, y * S, z * S));
+  const lowerPts = limbPts.map((p) => new THREE.Vector3(p.x, -p.y, p.z));
+  const upperCurve = new THREE.CatmullRomCurve3(limbPts);
+  const lowerCurve = new THREE.CatmullRomCurve3(lowerPts);
+  add(new THREE.TubeGeometry(upperCurve, 25, 0.027 * S, 7, false), woodLight, 2);
+  add(new THREE.TubeGeometry(lowerCurve, 25, 0.027 * S, 7, false), wood, 2);
+  // Shorter outer lamination strips give the limbs a two-tone carved look.
+  const upperInner = new THREE.CatmullRomCurve3(limbPts.slice(1, 7).map((p) => new THREE.Vector3(p.x + 0.014 * S, p.y, p.z - 0.007 * S)));
+  const lowerInner = new THREE.CatmullRomCurve3(lowerPts.slice(1, 7).map((p) => new THREE.Vector3(p.x + 0.014 * S, p.y, p.z - 0.007 * S)));
+  add(new THREE.TubeGeometry(upperInner, 20, 0.015 * S, 6, false), wood, 3);
+  add(new THREE.TubeGeometry(lowerInner, 20, 0.015 * S, 6, false), woodLight, 3);
+  // Chunky wrapped riser/grip, with two narrow lighter binding rings.
+  const grip = add(new THREE.CylinderGeometry(0.048 * S, 0.056 * S, 0.255 * S, 8), leather, 5);
+  for (const yy of [-0.085, 0.0, 0.085]) {
+    const ring = add(new THREE.TorusGeometry(0.052 * S, 0.010 * S, 6, 12), woodLight, 6);
+    ring.position.y = yy * S; ring.rotation.x = Math.PI / 2;
+  }
+  // Cams/wheels at both recurved tips.
+  const tipUpper = limbPts[limbPts.length - 1].clone();
+  const tipLower = tipUpper.clone(); tipLower.y *= -1;
+  for (const tip of [tipUpper, tipLower]) {
+    const cam = add(new THREE.TorusGeometry(0.048 * S, 0.014 * S, 7, 18), metal, 4);
+    cam.position.copy(tip);
+    const hub = add(new THREE.CircleGeometry(0.031 * S, 14), metalHi, 5);
+    hub.material.side = THREE.DoubleSide;
+    hub.position.copy(tip); hub.position.z += 0.004 * S;
+    const pin = add(new THREE.CircleGeometry(0.011 * S, 10), metal, 6);
+    pin.material.side = THREE.DoubleSide;
+    pin.position.copy(tip); pin.position.z += 0.006 * S;
+  }
+  // Cables are real cylinders so they read clearly at the doubled UI scale.
+  const unitStr = new THREE.CylinderGeometry(1, 1, 1, 6);
+  const stringUpper = add(unitStr, green, 8);
+  const stringLower = add(unitStr, green, 8);
+  stringUpper.frustumCulled = false; stringLower.frustumCulled = false;
+  g.userData.bow = {
+    S, stringUpper, stringLower, tipUpper, tipLower,
+    nockRest: new THREE.Vector3(0.040 * S, 0, 0.030 * S),
+    nockDrawn: new THREE.Vector3(0.040 * S, 0, 0.325 * S),
+    nockLocal: new THREE.Vector3(0.040 * S, 0, 0.030 * S),
+  };
+  setBowString(g, 0);
+  return g;
+}
+
 // Slot icons are drawn once to a canvas and reused as CSS background images.
 function makeAxeIconUrl() {
   const cv = document.createElement('canvas');
@@ -2715,6 +2851,63 @@ function makeWoodIconUrl() {
 }
 ITEMS.wood.iconUrl = makeWoodIconUrl();
 
+// Bow icon: a curved wooden bow with green string and a nocked arrow.
+function makeBowIconUrl() {
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = 64;
+  const c = cv.getContext('2d');
+  c.lineCap = 'round';
+  c.lineJoin = 'round';
+  // Upper and lower curved limbs.
+  c.strokeStyle = '#7a4528';
+  c.lineWidth = 5;
+  c.beginPath(); c.moveTo(44, 6); c.quadraticCurveTo(16, 10, 24, 32); c.quadraticCurveTo(16, 54, 44, 58); c.stroke();
+  c.strokeStyle = '#b06a3c';
+  c.lineWidth = 2;
+  c.beginPath(); c.moveTo(43, 6); c.quadraticCurveTo(17, 11, 25, 32); c.quadraticCurveTo(17, 53, 43, 58); c.stroke();
+  // Grip.
+  c.strokeStyle = '#3a2419'; c.lineWidth = 6;
+  c.beginPath(); c.moveTo(25, 25); c.lineTo(25, 39); c.stroke();
+  // Green string, drawn back to the arrow nock.
+  c.strokeStyle = '#61b56b'; c.lineWidth = 2;
+  c.beginPath(); c.moveTo(44, 6); c.lineTo(31, 32); c.lineTo(44, 58); c.stroke();
+  // Nocked arrow pointing left across the bow.
+  c.strokeStyle = '#d7b070'; c.lineWidth = 2.5;
+  c.beginPath(); c.moveTo(59, 32); c.lineTo(10, 32); c.stroke();
+  c.beginPath(); c.moveTo(6, 32); c.lineTo(14, 27); c.lineTo(14, 37); c.closePath();
+  c.fillStyle = '#b8c0c8'; c.fill();
+  c.strokeStyle = '#c6533f'; c.lineWidth = 2.5;
+  c.beginPath(); c.moveTo(59, 32); c.lineTo(52, 26); c.moveTo(59, 32); c.lineTo(52, 38); c.stroke();
+  return cv.toDataURL();
+}
+ITEMS.bow.iconUrl = makeBowIconUrl();
+
+// Arrow icon: diagonal fletched shaft with a steel broadhead.
+function makeArrowIconUrl() {
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = 64;
+  const c = cv.getContext('2d');
+  c.lineCap = 'round';
+  c.lineJoin = 'round';
+  c.strokeStyle = '#c99959'; c.lineWidth = 4;
+  c.beginPath(); c.moveTo(12, 52); c.lineTo(48, 16); c.stroke();
+  c.strokeStyle = '#f0d29a'; c.lineWidth = 1.4;
+  c.beginPath(); c.moveTo(13, 50); c.lineTo(48, 16); c.stroke();
+  // Broadhead.
+  c.beginPath(); c.moveTo(54, 10); c.lineTo(38, 16); c.lineTo(48, 26); c.closePath();
+  c.fillStyle = '#b8c0c8'; c.fill();
+  c.strokeStyle = '#737d86'; c.lineWidth = 1.5; c.stroke();
+  // Red and cream fletching feathers.
+  c.fillStyle = '#c6533f';
+  c.beginPath(); c.moveTo(11, 42); c.lineTo(22, 41); c.lineTo(17, 53); c.lineTo(8, 54); c.closePath(); c.fill();
+  c.fillStyle = '#efe6cf';
+  c.beginPath(); c.moveTo(22, 52); c.lineTo(23, 41); c.lineTo(11, 54); c.lineTo(12, 60); c.closePath(); c.fill();
+  c.strokeStyle = '#552e20'; c.lineWidth = 3;
+  c.beginPath(); c.moveTo(11, 53); c.lineTo(13, 50); c.stroke();
+  return cv.toDataURL();
+}
+ITEMS.arrow.iconUrl = makeArrowIconUrl();
+
 // Building-plan icon: a clipboard with a little isometric house on it.
 function makeBuildPlanIconUrl() {
   const cv = document.createElement('canvas');
@@ -2758,6 +2951,8 @@ const HOTBAR_START = INV_COLS * HOTBAR_ROW; // 24
 const inv = new Array(INV_COLS * INV_ROWS).fill(null);
 inv[HOTBAR_START] = { id: 'axe', count: 1 }; // the axe starts in hotbar slot 1
 inv[HOTBAR_START + 1] = { id: 'build_plan', count: 1 }; // build mode, never consumed
+inv[HOTBAR_START + 2] = { id: 'bow', count: 1 }; // bow starts in the 3rd inventory/hotbar slot
+inv[HOTBAR_START + 3] = { id: 'arrow', count: 40 }; // starting ammunition for the bow
 let selected = 0; // selected hotbar index, 0..5
 let invOpen = false;
 
@@ -2899,7 +3094,12 @@ renderer.domElement.addEventListener('mousedown', (e) => {
   if (invOpen && e.button === 0) { toggleInventory(false); return; }
   // In build mode the build handler owns the left button (place a piece).
   if (BUILD.mode === 'build') return;
-  if (e.button === 0) startSwing(); // swing the held item (axe chops trees)
+  if (e.button === 0) {
+    if (vmId === 'bow') tryFireBow(); // only fires when RMB holds a fully drawn bow
+    else startSwing(); // swing the held item (axe chops trees)
+  } else if (e.button === 2) {
+    startBowDraw();
+  }
 });
 
 // ---- Viewmodel: the held item, rendered as a child of the camera ----
@@ -2911,6 +3111,7 @@ const VM_START = { p: [0.36, -0.95, -0.32], r: [-1.2, -1.53, 0.05] };
 let vmMesh = null;
 let vmId = null;
 let vmT = 1;
+let vmBowArrow = null; // nocked-arrow aiming overlay (direct camera child)
 // Locomotion sway (walk bob). It is a viewmodel-only additive offset on top
 // of the rest/swing pose, so the item stays attached to the camera and keeps
 // its normal resting pose whenever the player stands still.
@@ -2942,6 +3143,28 @@ const VM_LOOK = {
   yawVel: 0, pitchVel: 0, rawYawVel: 0, rawPitchVel: 0,
   targetX: 0, targetY: 0, x: 0, y: 0,
   prevYaw: null, prevPitch: null,
+};
+// Per-item viewmodel poses. The axe keeps its original constants above; the
+// bow rests low across the bottom-right like bow-resting.png, then raises and
+// cants diagonally into the drawn pose inspired by bow-aiming.png.
+const VM_BOW_REST = { p: [0.25, -0.215, -0.56], r: [0.16, -0.30, -1.12] };
+const VM_BOW_START = { p: [0.34, -0.78, -0.42], r: [0.05, -0.35, -1.08] };
+const VM_BOW_AIM = { p: [0.065, -0.235, -0.56], r: [0.10, -0.12, -0.52] };
+const BOW_AIM_TIP_Z = 1.0; // camera-local aim tip: straight through screen centre
+// Bow gameplay state. `chambered` is the imaginary size-one magazine; taking
+// an arrow out of the inventory happens when RMB starts a pull, and firing
+// empties the chamber. Releasing RMB early cancels the draw but keeps the
+// already-chambered arrow for the next pull instead of consuming another.
+const BOW = {
+  drawTime: 1.0,      // seconds from RMB down to fully drawn/ready
+  chambered: 0,       // 0 or 1: size-one bow magazine
+  drawing: false,     // RMB is held and the string is being pulled
+  drawT: 0,           // seconds accumulated in the current pull
+  ready: false,       // pull has reached full draw
+  rmbHeld: false,
+  shots: 0,
+  lastShotAge: 0,
+  magazineSize: 1,
 };
 // Temporary rotation used to keep the arm body-fixed while the head free-looks.
 const _vmAltAxis = new THREE.Vector3();
@@ -3022,20 +3245,52 @@ function updateViewmodelLookSway(dt) {
   }
 }
 
-function equipViewmodel(id) {
-  if (id === vmId) return;
-  vmId = id;
-  if (vmMesh) { vmGroup.remove(vmMesh); vmMesh = null; }
-  if (!id || id !== 'axe') { vmGroup.visible = false; return; }
-  vmMesh = buildAxeMesh(0.187);
-  vmMesh.traverse((o) => {
+function prepareViewmodelObj(obj, baseOrder) {
+  obj.traverse((o) => {
     if (o.isMesh) {
       o.material = o.material.clone();
       o.material.depthTest = false;
       o.material.depthWrite = false;
-      o.renderOrder = 10 + (o.userData.vmOrder || 0);
+      o.renderOrder = baseOrder + (o.userData.vmOrder || 0);
     }
   });
+}
+
+// Camera-local position of the string nock at the full-draw aim pose. The
+// nocked-arrow overlay is sized so its point lands exactly at screen centre
+// when the bow reaches this pose.
+function bowAimNockCameraLocal() {
+  const q = new THREE.Quaternion().setFromEuler(
+    new THREE.Euler(VM_BOW_AIM.r[0], VM_BOW_AIM.r[1], VM_BOW_AIM.r[2], 'XYZ'));
+  return new THREE.Vector3(0.040, 0, 0.325).applyQuaternion(q).add(new THREE.Vector3(VM_BOW_AIM.p[0], VM_BOW_AIM.p[1], VM_BOW_AIM.p[2]));
+}
+
+function equipViewmodel(id) {
+  if (id === vmId) return;
+  if (vmId === 'bow' && id !== 'bow') {
+    // Holstering the bow cancels the pull; a chambered arrow stays in the
+    // imaginary size-one magazine until it is actually fired.
+    BOW.drawing = false; BOW.drawT = 0; BOW.ready = false; BOW.rmbHeld = false;
+  }
+  vmId = id;
+  if (vmMesh) { vmGroup.remove(vmMesh); vmMesh = null; }
+  if (vmBowArrow) vmBowArrow.visible = false;
+  if (!id || (id !== 'axe' && id !== 'bow')) { vmGroup.visible = false; return; }
+  if (id === 'axe') {
+    vmMesh = buildAxeMesh(0.187);
+  } else {
+    vmMesh = buildBowMesh(1);
+    if (!vmBowArrow) {
+      vmBowArrow = buildArrowMesh(1);
+      prepareViewmodelObj(vmBowArrow, 30);
+      camera.add(vmBowArrow);
+    }
+    const n1 = bowAimNockCameraLocal();
+    const arrowLen = new THREE.Vector3(0, 0, -BOW_AIM_TIP_Z).sub(n1).length();
+    vmBowArrow.scale.setScalar(arrowLen / 1.1);
+    vmBowArrow.visible = false;
+  }
+  prepareViewmodelObj(vmMesh, 10);
   vmGroup.add(vmMesh);
   vmGroup.visible = true;
   vmT = 0; // play the raise-into-view animation
@@ -3047,22 +3302,59 @@ function updateViewmodel(dt) {
   updateViewmodelLookSway(dt);
   updateViewmodelSway(dt);
   if (!vmMesh) return;
+  const isBow = vmId === 'bow';
+  const rest = isBow ? VM_BOW_REST : VM_REST;
+  const start = isBow ? VM_BOW_START : VM_START;
   if (vmT < 1) {
     vmT = Math.min(1, vmT + dt / 0.22);
     const e = 1 - Math.pow(1 - vmT, 3); // ease-out
     vmGroup.position.set(
-      VM_START.p[0] + (VM_REST.p[0] - VM_START.p[0]) * e,
-      VM_START.p[1] + (VM_REST.p[1] - VM_START.p[1]) * e,
-      VM_START.p[2] + (VM_REST.p[2] - VM_START.p[2]) * e
+      start.p[0] + (rest.p[0] - start.p[0]) * e,
+      start.p[1] + (rest.p[1] - start.p[1]) * e,
+      start.p[2] + (rest.p[2] - start.p[2]) * e
     );
     vmGroup.rotation.set(
-      VM_START.r[0] + (VM_REST.r[0] - VM_START.r[0]) * e,
-      VM_START.r[1] + (VM_REST.r[1] - VM_START.r[1]) * e,
-      VM_START.r[2] + (VM_REST.r[2] - VM_START.r[2]) * e
+      start.r[0] + (rest.r[0] - start.r[0]) * e,
+      start.r[1] + (rest.r[1] - start.r[1]) * e,
+      start.r[2] + (rest.r[2] - start.r[2]) * e
     );
   } else {
-    vmGroup.position.set(VM_REST.p[0], VM_REST.p[1], VM_REST.p[2]);
-    vmGroup.rotation.set(VM_REST.r[0], VM_REST.r[1], VM_REST.r[2]);
+    vmGroup.position.set(rest.p[0], rest.p[1], rest.p[2]);
+    vmGroup.rotation.set(rest.r[0], rest.r[1], rest.r[2]);
+  }
+  if (isBow) {
+    const raw = BOW.drawing ? THREE.MathUtils.clamp(BOW.drawT / BOW.drawTime, 0, 1) : 0;
+    const ep = raw * raw * (3 - 2 * raw);
+    if (ep > 0) {
+      // Raise from the resting carry pose into the diagonal full-draw pose.
+      vmGroup.position.set(
+        THREE.MathUtils.lerp(rest.p[0], VM_BOW_AIM.p[0], ep),
+        THREE.MathUtils.lerp(rest.p[1], VM_BOW_AIM.p[1], ep),
+        THREE.MathUtils.lerp(rest.p[2], VM_BOW_AIM.p[2], ep));
+      vmGroup.rotation.set(
+        THREE.MathUtils.lerp(rest.r[0], VM_BOW_AIM.r[0], ep),
+        THREE.MathUtils.lerp(rest.r[1], VM_BOW_AIM.r[1], ep),
+        THREE.MathUtils.lerp(rest.r[2], VM_BOW_AIM.r[2], ep));
+    }
+    const bowData = vmMesh.userData.bow;
+    setBowString(vmMesh, ep);
+    if (vmBowArrow) {
+      const show = BOW.drawing && BOW.chambered > 0;
+      vmBowArrow.visible = show;
+      if (show) {
+        // Ideal (unswayed) camera-local nock of the string, then point the
+        // fixed-length arrow from it along the ray toward the screen-centre
+        // aim tip. At full draw that ray is exactly |arrow| long, so tip = T.
+        const nockCam = bowData.nockLocal.clone().applyQuaternion(vmGroup.quaternion).add(vmGroup.position);
+        const aimTip = new THREE.Vector3(0, 0, -BOW_AIM_TIP_Z);
+        const dir = aimTip.clone().sub(nockCam);
+        if (dir.lengthSq() < 1e-10) dir.set(0, 0, -1);
+        dir.normalize();
+        const arrowLen = vmBowArrow.scale.x * 1.1;
+        vmBowArrow.position.copy(nockCam).addScaledVector(dir, arrowLen * 0.5);
+        vmBowArrow.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), dir);
+      }
+    }
   }
   if (swingT >= 0) {
     // Chop overlay: windup, slash, recovery, with the grip dipping as the
@@ -3093,6 +3385,10 @@ function updateViewmodel(dt) {
     vmGroup.position.applyQuaternion(_vmAltQ);
     vmGroup.quaternion.premultiply(_vmAltQ);
   }
+  // The nocked-arrow overlay is a direct camera child so its tip can land on
+  // the exact centre pixel. During Alt's head-only look the arm leaves the
+  // view, so hide the aiming overlay rather than leaving it floating.
+  if (isBow && vmBowArrow && Math.abs(altOff) > 1e-5) vmBowArrow.visible = false;
 }
 
 function selectHotbar(i) {
@@ -5021,6 +5317,8 @@ const pickupTmp = new THREE.Vector3();
 // gets a small log-shaped stand-in.
 function buildItemMesh(id) {
   if (id === 'axe') return buildAxeMesh(1);
+  if (id === 'bow') return buildBowMesh(1);
+  if (id === 'arrow') return buildArrowMesh(1);
   const mat = new THREE.MeshStandardMaterial({ color: 0x8a6240, roughness: 1, metalness: 0 });
   capFog(mat);
   const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.16, 0.16), mat);
@@ -5154,8 +5452,237 @@ function tryPickup() {
   if (slot < 0) return; // inventory full: the item stays on the ground
   scene.remove(target.mesh);
   dropped.splice(dropped.indexOf(target), 1);
-  if (slot >= HOTBAR_START) selectHotbar(slot - HOTBAR_START);
+  // Ammo picked back up stays in its inventory stack; it should not yank the
+  // bow out of the player's hands just because the stack lives on the hotbar.
+  if (slot >= HOTBAR_START && target.id !== 'arrow') selectHotbar(slot - HOTBAR_START);
 }
+
+// ---------------- Bow & arrows ----------------
+// The bow occupies hotbar slot 3 and starts with a stack of 40 arrows in slot
+// 4. Holding RMB loads/chambers one arrow (magazine capacity 1) and pulls the
+// string over BOW.drawTime; clicking LMB while RMB is still held fires only
+// once that pull is complete. The released arrow is a real ballistic mesh
+// which flies until it enters terrain or a solid, then stays embedded and is
+// registered with the same `dropped` records used by E-pickup and drag-drop.
+const ARROW_SPEED = 46;        // m/s muzzle speed (real world-space projectile)
+const ARROW_GRAVITY = 9.8;     // m/s^2 drop along the flight
+const ARROW_RADIUS = 0.035;    // collision skin around the arrowhead
+const ARROW_EMBED = 0.075;     // metres the head goes into the struck surface
+const ARROW_LEN = 1.1;         // world arrow length (0.55 either side of origin)
+const ARROW_MAX_AGE = 30;      // safety cleanup for arrows lost off-world
+const flyingArrows = [];
+const _arrowDir = new THREE.Vector3();
+const _arrowZ = new THREE.Vector3(0, 0, 1);
+
+function countArrows() {
+  let n = 0;
+  for (const it of inv) if (it && it.id === 'arrow') n += it.count;
+  return n;
+}
+
+// Move one physical arrow from the inventory into the bow's size-one chamber.
+function consumeArrowFromInventory() {
+  for (let i = 0; i < inv.length; i++) {
+    const it = inv[i];
+    if (!it || it.id !== 'arrow' || it.count <= 0) continue;
+    it.count--;
+    if (it.count <= 0) inv[i] = null;
+    renderSlots();
+    return true;
+  }
+  return false;
+}
+
+function startBowDraw() {
+  if (!locked || invOpen || BUILD.mode === 'build' || vmId !== 'bow' || BOW.drawing) return false;
+  BOW.rmbHeld = true;
+  if (BOW.chambered <= 0) {
+    if (!consumeArrowFromInventory()) {
+      showToast('No arrows');
+      return false;
+    }
+    BOW.chambered = 1; // loading the imaginary magazine as the pull starts
+  }
+  BOW.drawing = true;
+  BOW.drawT = 0;
+  BOW.ready = false;
+  return true;
+}
+
+function releaseBowDraw() {
+  BOW.rmbHeld = false;
+  if (BOW.drawing) { BOW.drawing = false; BOW.drawT = 0; BOW.ready = false; }
+}
+
+function updateBow(dt) {
+  if (vmId !== 'bow' || !locked || invOpen || BUILD.mode === 'build') {
+    // Losing focus/opening inventory/equipping another item cancels the pull.
+    // The arrow stays chambered (already removed from the inventory).
+    if (BOW.drawing || BOW.rmbHeld) {
+      BOW.rmbHeld = false; BOW.drawing = false; BOW.drawT = 0; BOW.ready = false;
+    }
+    return;
+  }
+  if (BOW.lastShotAge < 1e3) BOW.lastShotAge += dt;
+  if (BOW.rmbHeld && BOW.drawing && BOW.chambered > 0) {
+    BOW.drawT = Math.min(BOW.drawTime, BOW.drawT + dt);
+    if (BOW.drawT >= BOW.drawTime) {
+      if (!BOW.ready) showToast('Bow drawn');
+      BOW.ready = true;
+    }
+  }
+}
+
+// Test whether a point is inside/at an arrow-stop obstacle. Uses the same
+// world colliders as player/item physics, with a thin arrowhead skin.
+function arrowPointHitsSolid(x, y, z) {
+  for (const c of nearbyColliders(x, z)) {
+    if (c.t === 0) {
+      if (c.r <= 0) continue; // felled tree's disabled trunk collider
+      if (c.topY !== undefined && y > c.topY) continue;
+      const dx = x - c.x, dz = z - c.z, rr = c.r + ARROW_RADIUS;
+      if (dx * dx + dz * dz <= rr * rr) return true;
+    } else if (c.t === 3) {
+      // Rock: topSurfaceAt uses the exact rendered triangles, so both the top
+      // and the sloped flanks of the visible boulder stop the arrow.
+      if (c.tris) {
+        const s = topSurfaceAt(c.tris, x, z);
+        if (s && y <= s.y + ARROW_RADIUS && y >= sampleTerrain(c.x, c.z) - 1.2) return true;
+      }
+    } else if (c.t === 2) {
+      if (c.alive === false) continue;
+      if (c.tris) {
+        const s = topSurfaceAt(c.tris, x, z);
+        if (!s) continue;
+        const girth = Math.max(c.r0, c.r1) * 2.6;
+        if (y <= s.y + ARROW_RADIUS && y >= s.y - girth) return true;
+      }
+    } else if (c.t === 4) {
+      if (c.y0 !== undefined && (y < c.y0 - ARROW_RADIUS || y > c.y1 + ARROW_RADIUS)) continue;
+      const dx = x - c.x, dz = z - c.z;
+      const lx = dx * c.cs - dz * c.sn, lz = dx * c.sn + dz * c.cs;
+      if (Math.abs(lx) <= c.hx + ARROW_RADIUS && Math.abs(lz) <= c.hz + ARROW_RADIUS) return true;
+    } else if (c.t === 5) {
+      if (c.y0 !== undefined && (y < c.y0 - ARROW_RADIUS || y > c.y1 + ARROW_RADIUS)) continue;
+      if (!pointInPoly([x, z], c.poly)) continue;
+      const [qx, qz] = closestOnPoly(c.poly, x, z);
+      if ((x - qx) * (x - qx) + (z - qz) * (z - qz) <= ARROW_RADIUS * ARROW_RADIUS || pointInPoly([x, z], c.poly)) return true;
+    }
+  }
+  return false;
+}
+
+// Highest terrain/floor surface below an arrow coming from `fromY`. Floors
+// above the current arrow height are ceilings/overhangs and are ignored, so a
+// low shot under a slab does not stick to the sky-facing top overhead.
+function groundBelowArrow(x, z, fromY) {
+  let h = sampleTerrain(x, z);
+  for (const f of floorRegions) {
+    if (f.top > fromY + ARROW_RADIUS || f.top <= h) continue;
+    if (floorRegionContains(f, x, z)) h = f.top;
+  }
+  return h;
+}
+
+function spawnPlayerArrow() {
+  camera.getWorldDirection(_arrowDir);
+  _arrowDir.normalize();
+  const tip = camera.position.clone().addScaledVector(_arrowDir, 0.62);
+  const mesh = buildArrowMesh(1);
+  mesh.userData.isArrowProjectile = true;
+  scene.add(mesh);
+  const a = {
+    tip, vel: _arrowDir.clone().multiplyScalar(ARROW_SPEED), mesh, age: 0,
+    dir: _arrowDir.clone(),
+  };
+  // Start with the mesh centred behind the tip along the launch direction.
+  mesh.position.copy(tip).addScaledVector(_arrowDir, -ARROW_LEN * 0.5);
+  mesh.quaternion.setFromUnitVectors(_arrowZ, _arrowDir);
+  flyingArrows.push(a);
+  return a;
+}
+
+function stickArrow(a, hitX, hitY, hitZ) {
+  const d = a.vel.clone().normalize();
+  if (!Number.isFinite(d.x) || d.lengthSq() < 0.5) d.copy(a.dir);
+  a.dir.copy(d);
+  // The tracked point is the arrow point. Embed it by ARROW_EMBED along the
+  // flight direction and put the shaft's centre back from it by half length.
+  const tipX = hitX + d.x * ARROW_EMBED, tipY = hitY + d.y * ARROW_EMBED, tipZ = hitZ + d.z * ARROW_EMBED;
+  a.mesh.position.set(tipX - d.x * ARROW_LEN * 0.5, tipY - d.y * ARROW_LEN * 0.5, tipZ - d.z * ARROW_LEN * 0.5);
+  a.mesh.quaternion.setFromUnitVectors(_arrowZ, d);
+  a.tip.set(tipX, tipY, tipZ);
+  a.vel.set(0, 0, 0);
+  // Landed arrows join the ordinary dropped-item list: E pickup adds one
+  // arrow back to the inventory, and sleeping records are skipped by throw
+  // physics while remaining valid pickup targets.
+  const rec = { id: 'arrow', count: 1, mesh: a.mesh, vel: new THREE.Vector3(), sleeping: true, stuck: true, arrow: true };
+  dropped.push(rec);
+  const i = flyingArrows.indexOf(a);
+  if (i >= 0) flyingArrows.splice(i, 1);
+  showToast('Arrow stuck');
+}
+
+function updateArrows(dt) {
+  for (let i = flyingArrows.length - 1; i >= 0; i--) {
+    const a = flyingArrows[i];
+    a.age += dt;
+    const speed = a.vel.length();
+    const steps = Math.max(1, Math.ceil((speed * dt) / 0.10));
+    const sdt = dt / steps;
+    let stuck = false;
+    for (let s = 0; s < steps; s++) {
+      const px = a.tip.x, py = a.tip.y, pz = a.tip.z;
+      a.vel.y -= ARROW_GRAVITY * sdt;
+      const nx = px + a.vel.x * sdt, ny = py + a.vel.y * sdt, nz = pz + a.vel.z * sdt;
+      if (arrowPointHitsSolid(nx, ny, nz)) {
+        stickArrow(a, nx, ny, nz);
+        stuck = true; break;
+      }
+      const gy = groundBelowArrow(nx, nz, py);
+      if (ny <= gy) {
+        stickArrow(a, nx, gy, nz);
+        stuck = true; break;
+      }
+      a.tip.set(nx, ny, nz);
+    }
+    if (stuck) continue;
+    if (a.age > ARROW_MAX_AGE || a.tip.y < -200) {
+      scene.remove(a.mesh);
+      flyingArrows.splice(i, 1);
+      continue;
+    }
+    const d = a.vel.clone().normalize();
+    a.dir.copy(d);
+    a.mesh.position.copy(a.tip).addScaledVector(d, -ARROW_LEN * 0.5);
+    a.mesh.quaternion.setFromUnitVectors(_arrowZ, d);
+  }
+}
+
+function tryFireBow() {
+  if (!locked || invOpen || BUILD.mode === 'build' || vmId !== 'bow') return false;
+  // Only a click made while RMB is still held and after the arrow is fully
+  // pulled back launches it. Early clicks are ignored (not queued).
+  if (!BOW.rmbHeld || !BOW.drawing || !BOW.ready || BOW.chambered < 1 || BOW.drawT < BOW.drawTime) return false;
+  BOW.chambered = 0; // firing empties the size-one magazine
+  BOW.drawing = false;
+  BOW.ready = false;
+  BOW.drawT = 0;
+  BOW.shots++;
+  BOW.lastShotAge = 0;
+  if (vmBowArrow) vmBowArrow.visible = false;
+  spawnPlayerArrow();
+  showToast('Arrow fired');
+  return true;
+}
+
+window.addEventListener('mouseup', (e) => {
+  if (e.button === 2) releaseBowDraw();
+});
+window.addEventListener('blur', () => {
+  BOW.rmbHeld = false;
+  if (BOW.drawing) { BOW.drawing = false; BOW.drawT = 0; BOW.ready = false; }
+});
 
 // ---------------- Chopping trees ----------------
 // Left-click swings the held axe. When the slash lands, a ray from the screen
@@ -5567,8 +6094,18 @@ function updateFallingLogs(dt) {
 // ---------------- Loop ----------------
 const clock = new THREE.Clock();
 
+function bowTipNdcNow() {
+  if (!vmBowArrow || !vmBowArrow.visible) return null;
+  const tip = vmBowArrow.getObjectByName('arrowTip');
+  if (!tip) return null;
+  const p = tip.getWorldPosition(new THREE.Vector3());
+  camera.updateMatrixWorld(true);
+  const ndc = p.clone().project(camera);
+  return { x: ndc.x, y: ndc.y, z: ndc.z };
+}
+
 // Debug hook for browser console inspection.
-window.__island = { scene, camera, renderer, terrain, water, sampleTerrain, groundAt, playerGroundAt, cabin, floorRegions, player: { pos, vel }, keys, get walkSpeed() { return WALK_SPEED; }, get runSpeed() { return RUN_SPEED; }, get airMove() { return AIR_MOVE; }, get airControl() { return AIR_CONTROL; }, setYaw: (v) => { yaw = v; headYaw = v; }, setPitch: (v) => { pitch = v; }, get yaw() { return yaw; }, get headYaw() { return headYaw; }, get altHeld() { return altHeld; }, warp: (x, z) => { pos.set(x, groundAt(x, z), z); vel.set(0, 0, 0); onGround = true; }, tick: updatePlayer, get onGround() { return onGround; }, get landPause() { return landPause; }, colliderCount: colliders.length, colliders, treeCount, trees, CHOP_HITS, swing: startSwing, get swinging() { return swingT >= 0; }, get vm() { return vmId; }, get vmGroup() { return vmGroup; }, get vmSway() { return { phase: VM_SWAY.phase, blend: VM_SWAY.blend, sprintMix: VM_SWAY.sprintMix, rate: VM_SWAY.rate, offset: { ...VM_SWAY.offset } }; }, get sprintingNow() { return playerSprinting; }, get vmLookSway() { return { yawVel: VM_LOOK.yawVel, pitchVel: VM_LOOK.pitchVel, rawYawVel: VM_LOOK.rawYawVel, rawPitchVel: VM_LOOK.rawPitchVel, targetX: VM_LOOK.targetX, targetY: VM_LOOK.targetY, x: VM_LOOK.x, y: VM_LOOK.y, maxX: VM_LOOK.maxX, maxY: VM_LOOK.maxY, ref: VM_LOOK.ref, velTau: VM_LOOK.velTau, offsetTau: VM_LOOK.offsetTau }; }, treeDebug, treePositions, treeBillboards, get treeSpCounts() { return SPECIES.map((s) => s.trees.length); }, species: SPECIES.map((s) => ({ id: s.id, trunkColor: s.trunkColor, canopyColor: s.canopyColor })), boulderCount, boulderPositions, logCount, branchCount, logPositions, branchPositions, woodDiag, setDayTime: (t) => { timeOfDay = ((t % 1) + 1) % 1; }, dayLength: DAY_LENGTH, get timeOfDay() { return timeOfDay; }, inventory: { slots: inv, dropped, get open() { return invOpen; }, get selected() { return selected; }, get target() { return target; }, toggle: toggleInventory, selectHotbar, throwItem, tryPickup, setLocked: (v) => { locked = v; syncOverlay(); } }, build: buildAPI };
+window.__island = { scene, camera, renderer, terrain, water, sampleTerrain, groundAt, playerGroundAt, cabin, floorRegions, player: { pos, vel }, keys, get walkSpeed() { return WALK_SPEED; }, get runSpeed() { return RUN_SPEED; }, get airMove() { return AIR_MOVE; }, get airControl() { return AIR_CONTROL; }, setYaw: (v) => { yaw = v; headYaw = v; }, setPitch: (v) => { pitch = v; }, get yaw() { return yaw; }, get headYaw() { return headYaw; }, get altHeld() { return altHeld; }, warp: (x, z) => { pos.set(x, groundAt(x, z), z); vel.set(0, 0, 0); onGround = true; }, tick: updatePlayer, get onGround() { return onGround; }, get landPause() { return landPause; }, colliderCount: colliders.length, colliders, treeCount, trees, CHOP_HITS, swing: startSwing, get swinging() { return swingT >= 0; }, get vm() { return vmId; }, get vmGroup() { return vmGroup; }, get vmSway() { return { phase: VM_SWAY.phase, blend: VM_SWAY.blend, sprintMix: VM_SWAY.sprintMix, rate: VM_SWAY.rate, offset: { ...VM_SWAY.offset } }; }, get sprintingNow() { return playerSprinting; }, get bow() { return { drawTime: BOW.drawTime, chambered: BOW.chambered, magazineSize: BOW.magazineSize, drawing: BOW.drawing, drawT: BOW.drawT, drawProgress: BOW.drawing ? BOW.drawT / BOW.drawTime : 0, ready: BOW.ready, rmbHeld: BOW.rmbHeld, shots: BOW.shots, ammo: countArrows() }; }, get bowArrowView() { return vmBowArrow; }, get bowTipNdc() { return bowTipNdcNow(); }, get arrowProjectiles() { return flyingArrows; }, bowStart: startBowDraw, bowRelease: releaseBowDraw, bowFire: tryFireBow, get vmLookSway() { return { yawVel: VM_LOOK.yawVel, pitchVel: VM_LOOK.pitchVel, rawYawVel: VM_LOOK.rawYawVel, rawPitchVel: VM_LOOK.rawPitchVel, targetX: VM_LOOK.targetX, targetY: VM_LOOK.targetY, x: VM_LOOK.x, y: VM_LOOK.y, maxX: VM_LOOK.maxX, maxY: VM_LOOK.maxY, ref: VM_LOOK.ref, velTau: VM_LOOK.velTau, offsetTau: VM_LOOK.offsetTau }; }, treeDebug, treePositions, treeBillboards, get treeSpCounts() { return SPECIES.map((s) => s.trees.length); }, species: SPECIES.map((s) => ({ id: s.id, trunkColor: s.trunkColor, canopyColor: s.canopyColor })), boulderCount, boulderPositions, logCount, branchCount, logPositions, branchPositions, woodDiag, setDayTime: (t) => { timeOfDay = ((t % 1) + 1) % 1; }, dayLength: DAY_LENGTH, get timeOfDay() { return timeOfDay; }, inventory: { slots: inv, dropped, get open() { return invOpen; }, get selected() { return selected; }, get target() { return target; }, toggle: toggleInventory, selectHotbar, throwItem, tryPickup, setLocked: (v) => { locked = v; syncOverlay(); } }, build: buildAPI };
 
 function animate() {
   requestAnimationFrame(animate);
@@ -5578,9 +6115,11 @@ function animate() {
     cabin.fireLight.intensity = 2.4 + Math.sin(t * 9.3) * 0.35 + Math.sin(t * 23.7) * 0.2;
   }
   updatePlayer(dt);
+  updateBow(dt);
   updateViewmodel(dt);
   updateSwing(dt);
   updateThrown(dt);
+  updateArrows(dt);
   updateFallingTrees(dt);
   updateFallingLogs(dt);
   updateSky(dt);
