@@ -160,20 +160,10 @@
     }
     #radial .wedge.hi .plate { display: block; }
     #radial .wedge.hi .ic svg { width: 80px; height: 80px; color: #fff; }
-    /* While right mouse holds the ring open, draw our own pointer so every
-       opening visibly starts at the exact hub centre, independent of where
-       the OS pointer was parked before the pointer lock was released. */
-    body.radial-open, body.radial-open #radial .wedge { cursor: none; }
-    #radial-cursor {
-      position: fixed; left: 50%; top: 50%; z-index: 30; display: none;
-      /* 28 px content + 4 px border each side = 36 px visible dot (2x the
-         original 18 px visible dot); offsets use the outer radius so the dot
-         stays exactly centred on the tracked pointer. */
-      width: 28px; height: 28px; margin: -18px 0 0 -18px; border-radius: 50%;
-      background: #fff; border: 4px solid #17202a;
-      box-shadow: 0 2px 10px rgba(0,0,0,.65);
-      pointer-events: none;
-    }
+    /* While right mouse holds the ring open, pointer lock is released and the
+       real system cursor is shown (never a drawn stand-in). It opens at the
+       hub centre and follows raw client coordinates over the wedges. */
+    body.radial-open, body.radial-open #radial .wedge { cursor: default; }
     #buildbar {
       position: fixed; left: 50%; transform: translateX(-50%); bottom: 168px;
       z-index: 20; display: none; pointer-events: none;
@@ -235,7 +225,6 @@
   <div id="drag-ghost"></div>
   <div id="radialfx"></div>
   <div id="radial"></div>
-  <div id="radial-cursor"></div>
   <div id="buildbar"></div>
   <script type="module" src="./main.js"></script>
 </body>
