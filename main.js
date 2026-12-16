@@ -3745,15 +3745,18 @@ function buildPieceInto(d, group, colliders, floors, ghost) {
         ? { cx: d.cx, cz: d.cz, cs: Math.cos(d.yaw), sn: Math.sin(d.yaw), ox: 0, oz: 0, hx: BUILD_CELL / 2, hz: BUILD_CELL / 2, top: d.top }
         : { tri: d.poly, top: d.top };
       addFloor(f); floors.push(f);
-      // The slab collides too: jumping up from below stops at the underside
-      // instead of passing through the tile. y1 sits just below the walking
-      // surface so standing on top is never blocked sideways.
+      // The slab collides too: its edges stop a body approaching from below
+      // or from the side. stepAllow marks the top lip as a walkable step: a
+      // player on the last stair treads (feet within STEP_OVER of the slab
+      // top) must be allowed to step up onto the connected floor instead of
+      // being pushed back by the slab's side collider.
       const y0 = d.top - FLOOR_T, y1 = d.top - 0.01;
+      const slabCol = { y0, y1, stepAllow: STEP_OVER };
       if (t === 'floor_sq') {
-        const c = { t: 4, x: d.cx, z: d.cz, cs: Math.cos(d.yaw), sn: Math.sin(d.yaw), hx: BUILD_CELL / 2, hz: BUILD_CELL / 2, y0, y1 };
+        const c = { t: 4, x: d.cx, z: d.cz, cs: Math.cos(d.yaw), sn: Math.sin(d.yaw), hx: BUILD_CELL / 2, hz: BUILD_CELL / 2, ...slabCol };
         addCollider(c); colliders.push(c);
       } else {
-        const c = { t: 5, poly: d.poly, y0, y1 };
+        const c = { t: 5, poly: d.poly, ...slabCol };
         addCollider(c); colliders.push(c);
       }
     }
