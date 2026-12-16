@@ -1925,6 +1925,253 @@ function nearbyColliders(x, z) {
   return out;
 }
 
+// ---------------- Harvestable rock nodes & tool sparks ----------------
+// Three ore kinds share one lovingly lumpy low-poly boulder geometry; only the
+// procedural canvas texture and material response differ. They are scattered
+// with a fixed seed (reproducible across runs) — a few in the open clearing
+// around spawn for discoverability, the rest across the island's land.
+const RESOURCE_NODE_HITS = 14;
+const RESOURCE_NODE_COUNT_PER_TYPE = 20;
+const RESOURCE_TYPES = {
+  stone: {
+    label: 'Stone Node', color: '#8c9297',
+    rewards: { stone: 1000 },
+  },
+  metal: {
+    label: 'Metal Node', color: '#4b535c',
+    rewards: { metal_ore: 600, high_quality_metal_ore: 2 },
+  },
+  sulfur: {
+    label: 'Sulfur Node', color: '#858a8f',
+    rewards: { sulfur_ore: 300 },
+  },
+};
+const resourceNodes = [];
+const resourceNodeGeo = (() => {
+  const g = new THREE.IcosahedronGeometry(0.82, 1);
+  const pos = g.attributes.position;
+  const vh = (x, y, z, s) => {
+    const h = Math.sin(x * 12.9898 + y * 78.233 + z * 37.719 + s * 61.7) * 43758.5453;
+    return h - Math.floor(h);
+  };
+  for (let v = 0; v < pos.count; v++) {
+    const x = Math.round(pos.getX(v) * 1000) / 1000;
+    const y = Math.round(pos.getY(v) * 1000) / 1000;
+    const z = Math.round(pos.getZ(v) * 1000) / 1000;
+    const kx = 1 + (vh(x, y, z, 31) - 0.5) * 0.32;
+    const ky = 1 + (vh(x + 0.5, y + 0.5, z + 0.5, 47) - 0.5) * 0.24;
+    const kz = 1 + (vh(x - 0.5, y - 0.5, z - 0.5, 59) - 0.5) * 0.32;
+    pos.setXYZ(v, pos.getX(v) * kx * 1.08, pos.getY(v) * ky * 0.94, pos.getZ(v) * kz * 0.96);
+  }
+  g.computeVertexNormals();
+  return g;
+})();
+
+function makeResourceTexture(kind) {
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = 256;
+  const c = cv.getContext('2d');
+  const rng = mulberry32(kind === 'stone' ? 901 : kind === 'metal' ? 902 : 903);
+  c.fillStyle = RESOURCE_TYPES[kind].color;
+  c.fillRect(0, 0, 256, 256);
+  // Mottled mineral base so no face reads as one flat colour.
+  for (let i = 0; i < 150; i++) {
+    const x = rng() * 256, y = rng() * 256, r = 3 + rng() * 13;
+    c.beginPath();
+    for (let k = 0; k < 6; k++) {
+      const a = (k / 6) * Math.PI * 2 + rng() * 0.5;
+      const rr = r * (0.55 + rng() * 0.6);
+      if (k === 0) c.moveTo(x + Math.cos(a) * rr, y + Math.sin(a) * rr);
+      else c.lineTo(x + Math.cos(a) * rr, y + Math.sin(a) * rr);
+    }
+    c.closePath();
+    if (kind === 'stone') c.fillStyle = rng() < 0.5 ? 'rgba(220,226,230,0.16)' : 'rgba(45,54,62,0.14)';
+    else if (kind === 'metal') c.fillStyle = rng() < 0.5 ? 'rgba(150,168,185,0.13)' : 'rgba(8,12,18,0.20)';
+    else c.fillStyle = rng() < 0.5 ? 'rgba(225,230,232,0.16)' : 'rgba(62,66,72,0.16)';
+    c.fill();
+  }
+  const streaks = (count, outer, inner, hi) => {
+    for (let s = 0; s < count; s++) {
+      const y0 = (s + 0.4 + rng() * 0.3) * (256 / count);
+      const pts = [];
+      for (let x = -16; x <= 272; x += 16) {
+        pts.push([x, y0 + Math.sin(x * 0.055 + s * 1.9) * (7 + rng() * 8) + (rng() - 0.5) * 8]);
+      }
+      const draw = (color, width, dy = 0) => {
+        c.strokeStyle = color; c.lineWidth = width; c.lineJoin = 'bevel'; c.lineCap = 'round';
+        c.beginPath();
+        pts.forEach(([x, y], k) => { if (k === 0) c.moveTo(x, y + dy); else c.lineTo(x, y + dy); });
+        c.stroke();
+      };
+      draw(outer, 10 + rng() * 9);
+      draw(inner, 4 + rng() * 4, -1.5);
+      draw(hi, 1.7 + rng() * 1.4, -4.5);
+    }
+  };
+  if (kind === 'metal') {
+    // Darker grey matrix, even darker shiny mineral streaks through it.
+    streaks(7, 'rgba(7,11,17,0.92)', 'rgba(24,32,44,0.95)', 'rgba(154,188,216,0.78)');
+    for (let i = 0; i < 24; i++) {
+      c.fillStyle = 'rgba(214,231,244,0.8)';
+      const x = rng() * 256, y = rng() * 256;
+      c.beginPath(); c.arc(x, y, 1 + rng() * 1.4, 0, Math.PI * 2); c.fill();
+    }
+  } else if (kind === 'sulfur') {
+    streaks(6, 'rgba(190,154,14,0.85)', 'rgba(246,217,47,0.98)', 'rgba(255,247,147,0.90)');
+    for (let i = 0; i < 18; i++) {
+      c.fillStyle = 'rgba(255,231,70,0.75)';
+      const x = rng() * 256, y = rng() * 256;
+      c.beginPath(); c.arc(x, y, 1.5 + rng() * 2.2, 0, Math.PI * 2); c.fill();
+    }
+  } else {
+    // Plain stone: fine pale/dark granite flecks, no coloured streaks.
+    for (let i = 0; i < 220; i++) {
+      c.fillStyle = rng() < 0.5 ? 'rgba(230,235,238,0.35)' : 'rgba(42,50,58,0.35)';
+      c.beginPath(); c.arc(rng() * 256, rng() * 256, 0.5 + rng() * 1.35, 0, Math.PI * 2); c.fill();
+    }
+  }
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+const resourceMats = {};
+for (const kind of Object.keys(RESOURCE_TYPES)) {
+  const metal = kind === 'metal';
+  const mat = new THREE.MeshStandardMaterial({
+    map: makeResourceTexture(kind), color: 0xffffff,
+    roughness: metal ? 0.28 : (kind === 'stone' ? 0.94 : 0.72),
+    metalness: metal ? 0.42 : 0.03,
+    flatShading: true,
+  });
+  capFog(mat);
+  resourceMats[kind] = mat;
+}
+
+function resourceSpotClear(x, z, r) {
+  for (const c of nearbyColliders(x, z)) {
+    const dx = x - c.x, dz = z - c.z;
+    if (c.t === 0) {
+      if (c.r > 0 && dx * dx + dz * dz < (c.r + r + 0.8) ** 2) return false;
+    } else if (c.t === 3) {
+      let br = 0;
+      for (const lv of c.levels) for (const [vx, vz] of lv.poly) br = Math.max(br, Math.hypot(vx - c.x, vz - c.z));
+      if (dx * dx + dz * dz < (br + r + 1.2) ** 2) return false;
+    } else if (c.t === 4) {
+      const lx = dx * c.cs - dz * c.sn, lz = dx * c.sn + dz * c.cs;
+      if (Math.abs(lx) < c.hx + r + 1.0 && Math.abs(lz) < c.hz + r + 1.0) return false;
+    } else if (c.t === 5) {
+      if (pointInPoly([x, z], c.poly)) return false;
+      const [qx, qz] = closestOnPoly(c.poly, x, z);
+      if ((x - qx) ** 2 + (z - qz) ** 2 < (r + 1.0) ** 2) return false;
+    } else if (c.t === 2) {
+      const br = c.hl + Math.max(c.r0, c.r1) + r + 1.0;
+      if (dx * dx + dz * dz < br * br) return false;
+    }
+  }
+  return true;
+}
+
+{
+  const rng = mulberry32(0x5eedd057 | 0);
+  const nearSpawn = 3; // first three of each kind in the open area around spawn
+  for (const kind of Object.keys(RESOURCE_TYPES)) {
+    let made = 0, attempts = 0;
+    while (made < RESOURCE_NODE_COUNT_PER_TYPE && attempts < 60000) {
+      attempts++;
+      let x, z;
+      if (made < nearSpawn) {
+        const a = rng() * Math.PI * 2, rr = 8 + rng() * 19;
+        x = SPAWN[0] + Math.cos(a) * rr; z = SPAWN[2] + Math.sin(a) * rr;
+      } else {
+        // Uniform over the island's land-bearing disk, biased away from edges.
+        const a = rng() * Math.PI * 2, rr = Math.sqrt(rng()) * (ISLAND_RADIUS * 0.74);
+        x = Math.cos(a) * rr; z = Math.sin(a) * rr;
+      }
+      const h = sampleTerrain(x, z);
+      if (h < SAND_TOP + 3 || h > SNOW_LINE - 20) continue;
+      const e = 2;
+      const gx = (sampleTerrain(x + e, z) - sampleTerrain(x - e, z)) / (2 * e);
+      const gz = (sampleTerrain(x, z + e) - sampleTerrain(x, z - e)) / (2 * e);
+      if (Math.hypot(gx, gz) > 0.82) continue;
+      if (Math.hypot(x - cabin.x, z - cabin.z) < 8.0) continue;
+      const sc = 0.92 + rng() * 0.26;
+      const r = 0.63 * sc;
+      if (!resourceSpotClear(x, z, r)) continue;
+      const y = h;
+      const mesh = new THREE.Mesh(resourceNodeGeo, resourceMats[kind]);
+      mesh.position.set(x, y + 0.47 * sc, z);
+      mesh.scale.setScalar(sc);
+      mesh.rotation.y = rng() * Math.PI * 2;
+      mesh.name = 'resource_' + kind + '_' + made;
+      mesh.updateMatrixWorld(true);
+      scene.add(mesh);
+      const col = { t: 0, x, z, r, topY: y + 1.29 * sc, resource: true };
+      addCollider(col);
+      const node = {
+        id: kind + '-' + made, type: kind, kind,
+        mesh, collider: col, x, y, z, scale: sc, radius: r, height: 1.29 * sc,
+        health: RESOURCE_NODE_HITS, maxHealth: RESOURCE_NODE_HITS,
+        alive: true, hitsTaken: 0, rewards: RESOURCE_TYPES[kind].rewards, collected: {},
+      };
+      mesh.userData.resourceNode = node;
+      resourceNodes.push(node);
+      made++;
+    }
+  }
+}
+
+// Sparks: small bright octahedra burst outward on a successful axe/pickaxe
+// contact, arc under gravity for a fraction of a second, then shrink away.
+const sparks = [];
+const SPARK_STATS = { totalSpawned: 0, events: 0, lastTool: null, lastTarget: null };
+const sparkGeo = new THREE.OctahedronGeometry(0.038, 0);
+const sparkMaterials = [
+  new THREE.MeshBasicMaterial({ color: 0xfff0a0, transparent: true, opacity: 0.98, depthWrite: false, blending: THREE.AdditiveBlending }),
+  new THREE.MeshBasicMaterial({ color: 0xffad32, transparent: true, opacity: 0.98, depthWrite: false, blending: THREE.AdditiveBlending }),
+  new THREE.MeshBasicMaterial({ color: 0xff6b1c, transparent: true, opacity: 0.96, depthWrite: false, blending: THREE.AdditiveBlending }),
+];
+
+function spawnToolSparks(point, normal, tool, targetKind, count = 14) {
+  SPARK_STATS.events++;
+  SPARK_STATS.lastTool = tool;
+  SPARK_STATS.lastTarget = targetKind;
+  const n = normal && normal.lengthSq() > 1e-8 ? normal.clone().normalize() : new THREE.Vector3(0, 1, 0);
+  for (let i = 0; i < count; i++) {
+    const mesh = new THREE.Mesh(sparkGeo, sparkMaterials[i % sparkMaterials.length]);
+    mesh.name = 'spark';
+    mesh.position.copy(point).addScaledVector(n, 0.07);
+    const baseScale = 0.65 + Math.random() * 0.9;
+    mesh.scale.setScalar(baseScale);
+    scene.add(mesh);
+    // Cone-shaped burst around the surface normal with a lively upward kick.
+    const rx = (Math.random() - 0.5) * 2.0, rz = (Math.random() - 0.5) * 2.0;
+    const vel = new THREE.Vector3(n.x + rx, n.y + Math.random() * 1.1 + 0.25, n.z + rz).normalize()
+      .multiplyScalar(1.5 + Math.random() * 4.2);
+    if (tool === 'pickaxe' && targetKind === 'metal') vel.multiplyScalar(1.2);
+    const maxLife = 0.24 + Math.random() * 0.30;
+    sparks.push({ mesh, vel, life: maxLife, maxLife, baseScale });
+    SPARK_STATS.totalSpawned++;
+  }
+}
+
+function updateSparks(dt) {
+  for (let i = sparks.length - 1; i >= 0; i--) {
+    const s = sparks[i];
+    s.life -= dt;
+    if (s.life <= 0) {
+      scene.remove(s.mesh);
+      sparks.splice(i, 1);
+      continue;
+    }
+    s.vel.y -= 11.5 * dt;
+    s.mesh.position.addScaledVector(s.vel, dt);
+    s.mesh.rotation.x += 9 * dt; s.mesh.rotation.z += 7 * dt;
+    s.mesh.scale.setScalar(s.baseScale * Math.max(0.02, s.life / s.maxLife));
+  }
+}
+
 // Push the player out of a convex footprint. The polygon is CCW in XZ, so
 // (ez, -ex) is its outward normal and an interior point has every edge at or
 // behind it. Resolve against whichever edge or vertex is closest.
@@ -2484,6 +2731,11 @@ const ITEMS = {
   build_plan: { name: 'Building Plan', stack: 1 },
   bow: { name: 'Bow', stack: 1 },
   arrow: { name: 'Arrow', stack: 99 },
+  pickaxe: { name: 'Pickaxe', stack: 1 },
+  stone: { name: 'Stone', stack: 99 },
+  metal_ore: { name: 'Metal Ore', stack: 99 },
+  high_quality_metal_ore: { name: 'High Quality Metal Ore', stack: 99 },
+  sulfur_ore: { name: 'Sulfur Ore', stack: 99 },
 };
 
 // The held axe, rebuilt from correct-axe.jpeg.  Proportions are in "head
@@ -2638,6 +2890,46 @@ function buildAxeMesh(scale = 1) {
   // paint over the camera-facing ones.
   add(new THREE.Mesh(hGeo, basic({ vertexColors: true })), -1); // drawn before the head
 
+  return g;
+}
+
+// ---- Pickaxe viewmodel / world model ------------------------------------
+// Warm wooden haft with a faceted dark-steel double-pointed pick head.
+// Authored in the same "head at origin, haft down" frame as the axe so the
+// existing viewmodel rest/raise/sway poses and swing arc apply unchanged.
+function buildPickaxeMesh(scale = 1) {
+  const g = new THREE.Group();
+  const S = scale;
+  const basic = (rgb) => new THREE.MeshBasicMaterial({ color: axeSrgb(...rgb) });
+  const add = (geo, rgb, order, x, y, z) => {
+    const m = new THREE.Mesh(geo, basic(rgb));
+    m.userData.vmOrder = order;
+    if (x !== undefined) m.position.set(x * S, y * S, z * S);
+    g.add(m); return m;
+  };
+  // Haft: octagonal warm wood, slightly thicker toward the grip.
+  add(new THREE.CylinderGeometry(0.105 * S, 0.13 * S, 2.45 * S, 8), [164, 105, 61], 0, 0, -0.88, 0);
+  // Dark leather grip wrap on the lower handle and light wood highlights.
+  add(new THREE.CylinderGeometry(0.142 * S, 0.148 * S, 0.50 * S, 8), [64, 43, 29], 1, 0, -1.68, 0);
+  add(new THREE.CylinderGeometry(0.145 * S, 0.145 * S, 0.055 * S, 8), [190, 132, 80], 2, 0, -1.42, 0);
+  add(new THREE.CylinderGeometry(0.118 * S, 0.118 * S, 0.055 * S, 8), [190, 132, 80], 2, 0, -1.94, 0);
+  // Socket/eye block around the top of the haft.
+  add(new THREE.BoxGeometry(0.42 * S, 0.34 * S, 0.235 * S), [58, 68, 78], 4, 0, 0.12, 0);
+  add(new THREE.BoxGeometry(0.24 * S, 0.38 * S, 0.26 * S), [104, 116, 126], 5, 0, 0.12, 0);
+  // Two four-sided tapered pick blades sweeping down and out from the eye.
+  for (const side of [-1, 1]) {
+    const blade = new THREE.Mesh(new THREE.ConeGeometry(0.215 * S, 1.12 * S, 4), basic([66, 79, 91]));
+    blade.userData.vmOrder = 3;
+    blade.position.set(side * 0.54 * S, 0.06 * S, 0);
+    blade.rotation.z = -side * 1.75;
+    g.add(blade);
+    // A paler sharpened facet along each point catches the eye at rest.
+    const edge = new THREE.Mesh(new THREE.ConeGeometry(0.125 * S, 0.62 * S, 4), basic([156, 171, 181]));
+    edge.userData.vmOrder = 4;
+    edge.position.set(side * 0.79 * S, 0.012 * S, 0.012 * S);
+    edge.rotation.z = -side * 1.75;
+    g.add(edge);
+  }
   return g;
 }
 
@@ -2913,6 +3205,66 @@ function makeArrowIconUrl() {
 }
 ITEMS.arrow.iconUrl = makeArrowIconUrl();
 
+// Pickaxe icon: warm wooden haft with a curved dark-steel double head.
+function makePickaxeIconUrl() {
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = 64;
+  const c = cv.getContext('2d');
+  c.lineCap = 'round'; c.lineJoin = 'round';
+  c.strokeStyle = '#8f5e36'; c.lineWidth = 6;
+  c.beginPath(); c.moveTo(22, 55); c.lineTo(39, 19); c.stroke();
+  c.strokeStyle = '#c08b56'; c.lineWidth = 2;
+  c.beginPath(); c.moveTo(20.5, 52); c.lineTo(37.5, 19); c.stroke();
+  c.strokeStyle = '#4d5863'; c.lineWidth = 8;
+  c.beginPath(); c.moveTo(12, 28); c.quadraticCurveTo(29, 4, 52, 19); c.stroke();
+  c.strokeStyle = '#aeb9c1'; c.lineWidth = 3;
+  c.beginPath(); c.moveTo(14, 23); c.quadraticCurveTo(29, 3, 50, 14); c.stroke();
+  c.fillStyle = '#34404a'; c.fillRect(34, 14, 8, 10);
+  return cv.toDataURL();
+}
+ITEMS.pickaxe.iconUrl = makePickaxeIconUrl();
+
+function makeResourceIconUrl(kind) {
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = 64;
+  const c = cv.getContext('2d');
+  c.lineJoin = 'round';
+  const rock = (fill, stroke) => {
+    c.beginPath();
+    c.moveTo(10, 38); c.lineTo(18, 20); c.lineTo(33, 11); c.lineTo(51, 21);
+    c.lineTo(55, 40); c.lineTo(42, 53); c.lineTo(21, 51); c.closePath();
+    c.fillStyle = fill; c.fill(); c.strokeStyle = stroke; c.lineWidth = 2; c.stroke();
+  };
+  if (kind === 'stone') {
+    rock('#9ba1a5', '#626a70');
+    c.strokeStyle = 'rgba(230,235,238,0.55)'; c.lineWidth = 2;
+    c.beginPath(); c.moveTo(18, 20); c.lineTo(33, 11); c.lineTo(51, 21); c.lineTo(40, 28); c.closePath(); c.stroke();
+  } else if (kind === 'metal_ore') {
+    rock('#545d66', '#252c35');
+    c.strokeStyle = '#10161d'; c.lineWidth = 4;
+    c.beginPath(); c.moveTo(15, 30); c.lineTo(28, 25); c.lineTo(38, 32); c.lineTo(53, 29); c.stroke();
+    c.strokeStyle = '#b9c6cf'; c.lineWidth = 1.4;
+    c.beginPath(); c.moveTo(23, 20); c.lineTo(30, 18); c.moveTo(42, 40); c.lineTo(49, 37); c.stroke();
+  } else if (kind === 'hq_metal_ore') {
+    rock('#46515d', '#18212a');
+    c.strokeStyle = '#d9ecf4'; c.lineWidth = 2.5;
+    c.beginPath(); c.moveTo(18, 32); c.lineTo(30, 23); c.lineTo(38, 34); c.lineTo(50, 24); c.stroke();
+    c.fillStyle = '#fff3a8';
+    for (const [x, y] of [[26, 18], [43, 37], [18, 42]]) { c.beginPath(); c.arc(x, y, 2, 0, Math.PI * 2); c.fill(); }
+  } else {
+    rock('#878d91', '#565d63');
+    c.strokeStyle = '#e8c62f'; c.lineWidth = 4;
+    c.beginPath(); c.moveTo(14, 34); c.lineTo(27, 28); c.lineTo(36, 36); c.lineTo(52, 31); c.stroke();
+    c.strokeStyle = '#fff17a'; c.lineWidth = 1.5;
+    c.beginPath(); c.moveTo(15, 36); c.lineTo(27, 31); c.lineTo(36, 39); c.lineTo(50, 34); c.stroke();
+  }
+  return cv.toDataURL();
+}
+ITEMS.stone.iconUrl = makeResourceIconUrl('stone');
+ITEMS.metal_ore.iconUrl = makeResourceIconUrl('metal_ore');
+ITEMS.high_quality_metal_ore.iconUrl = makeResourceIconUrl('hq_metal_ore');
+ITEMS.sulfur_ore.iconUrl = makeResourceIconUrl('sulfur_ore');
+
 // Building-plan icon: a clipboard with a little isometric house on it.
 function makeBuildPlanIconUrl() {
   const cv = document.createElement('canvas');
@@ -2958,6 +3310,7 @@ inv[HOTBAR_START] = { id: 'axe', count: 1 }; // the axe starts in hotbar slot 1
 inv[HOTBAR_START + 1] = { id: 'build_plan', count: 1 }; // build mode, never consumed
 inv[HOTBAR_START + 2] = { id: 'bow', count: 1 }; // bow starts in the 3rd inventory/hotbar slot
 inv[HOTBAR_START + 3] = { id: 'arrow', count: 40 }; // starting ammunition for the bow
+inv[HOTBAR_START + 4] = { id: 'pickaxe', count: 1 }; // pickaxe starts in hotbar slot 5
 let selected = 0; // selected hotbar index, 0..5
 let invOpen = false;
 
@@ -3148,7 +3501,10 @@ renderer.domElement.addEventListener('mousedown', (e) => {
   if (BUILD.mode === 'build') return;
   if (e.button === 0) {
     if (vmId === 'bow') tryFireBow(); // only fires when RMB holds a fully drawn bow
-    else startSwing(); // swing the held item (axe chops trees)
+    else if (SWING_CFG[vmId]) {
+      primaryHeld = true; // holding LMB keeps swinging axe/pickaxe at its cadence
+      startSwing();
+    }
   } else if (e.button === 2) {
     startBowDraw();
   }
@@ -3327,9 +3683,11 @@ function equipViewmodel(id) {
   vmId = id;
   if (vmMesh) { vmGroup.remove(vmMesh); vmMesh = null; }
   if (vmBowArrow) vmBowArrow.visible = false;
-  if (!id || (id !== 'axe' && id !== 'bow')) { vmGroup.visible = false; return; }
+  if (!id || (id !== 'axe' && id !== 'bow' && id !== 'pickaxe')) { vmGroup.visible = false; return; }
   if (id === 'axe') {
     vmMesh = buildAxeMesh(0.187);
+  } else if (id === 'pickaxe') {
+    vmMesh = buildPickaxeMesh(0.187);
   } else {
     vmMesh = buildBowMesh(1);
     if (!vmBowArrow) {
@@ -5385,6 +5743,7 @@ const pickupTmp = new THREE.Vector3();
 // gets a small log-shaped stand-in.
 function buildItemMesh(id) {
   if (id === 'axe') return buildAxeMesh(1);
+  if (id === 'pickaxe') return buildPickaxeMesh(1);
   if (id === 'bow') return buildBowMesh(1);
   if (id === 'arrow') return buildArrowMesh(1);
   const mat = new THREE.MeshStandardMaterial({ color: 0x8a6240, roughness: 1, metalness: 0 });
@@ -5746,9 +6105,11 @@ function tryFireBow() {
 
 window.addEventListener('mouseup', (e) => {
   if (e.button === 2) releaseBowDraw();
+  if (e.button === 0) primaryHeld = false;
 });
 window.addEventListener('blur', () => {
   BOW.rmbHeld = false;
+  primaryHeld = false;
   if (BOW.drawing) { BOW.drawing = false; BOW.drawT = 0; BOW.ready = false; }
 });
 
@@ -5760,9 +6121,16 @@ window.addEventListener('blur', () => {
 // shrinks out of existence. Fallen logs take the same swing: ten hits grind
 // them into the ground, decal and wood included, and the log shrinks away.
 
-const CHOP_REACH = 4.0;    // metres from the eye to the trunk face
-const SWING_DUR = 0.4;     // seconds for one full swing
-const CHOP_IMPACT = 0.5;   // swing progress at which the hit lands
+const CHOP_REACH = 4.0;    // metres from the eye to the struck surface
+// Tree total: 1000 wood, delivered as 50 per axe hit across the 20-hit chop.
+const TREE_WOOD_TOTAL = 1000;
+const TREE_WOOD_PER_HIT = TREE_WOOD_TOTAL / CHOP_HITS;
+// A tool can start one swing per interval. Holding LMB repeats at this rate;
+// the slash animation finishes earlier, leaving a short recovery beat.
+const SWING_CFG = {
+  axe: { interval: 1.0, duration: 0.40, impact: 0.50 },
+  pickaxe: { interval: 1.5, duration: 0.56, impact: 0.46 },
+};
 const TIP_DUR = 1.1;       // seconds for the trunk to tip over
 const LIE_DUR = 1.4;       // seconds it lies on the ground before vanishing
 const SHRINK_DUR = 0.9;    // seconds it shrinks out of existence
@@ -5770,6 +6138,9 @@ const LOG_DECAY_DUR = 0.7; // seconds a ground log shrinks away after the last h
 
 let swingT = -1; // < 0 = not swinging
 let swingHit = false;
+let swingTool = null;
+let swingCooldown = 0;
+let primaryHeld = false;
 const fallingTrees = [];
 const fallingLogs = [];
 
@@ -5780,9 +6151,15 @@ const _tq = new THREE.Quaternion();
 const _zeroM = new THREE.Matrix4().makeScale(0, 0, 0);
 
 function startSwing() {
-  if (!locked || invOpen || vmId !== 'axe' || swingT >= 0) return;
+  const tool = vmId;
+  if (!locked || invOpen || BUILD.mode === 'build' || !SWING_CFG[tool] || swingT >= 0 || swingCooldown > 0) return false;
   swingT = 0;
   swingHit = false;
+  swingTool = tool;
+  // Cooldown is measured from swing start so held-input hits land exactly once
+  // per interval (axe 1.0 s, pickaxe 1.5 s).
+  swingCooldown = SWING_CFG[tool].interval;
+  return true;
 }
 
 // Windup, fast slash down, eased recovery; continuous at both joins.
@@ -5793,13 +6170,24 @@ function swingAngle(u) {
 }
 
 function updateSwing(dt) {
-  if (swingT < 0) return;
-  swingT += dt / SWING_DUR;
-  if (swingT >= CHOP_IMPACT && !swingHit) {
-    swingHit = true;
-    chopHit();
+  if (swingCooldown > 0) swingCooldown = Math.max(0, swingCooldown - dt);
+  const tool = (vmId === 'axe' || vmId === 'pickaxe') ? vmId : null;
+  if (!tool || !locked || invOpen || BUILD.mode === 'build') {
+    primaryHeld = false;
+    swingT = -1; swingTool = null;
+    return;
   }
-  if (swingT >= 1) swingT = -1;
+  if (swingT >= 0) {
+    const cfg = SWING_CFG[swingTool];
+    swingT += dt / cfg.duration;
+    if (swingT >= cfg.impact && !swingHit) {
+      swingHit = true;
+      if (swingTool === 'pickaxe') pickaxeHit(); else chopHit();
+    }
+    if (swingT >= 1) { swingT = -1; swingTool = null; }
+  }
+  // Held LMB: as soon as the cadence cooldown expires, start the next swing.
+  if (primaryHeld && tool && swingT < 0 && swingCooldown <= 0) startSwing();
 }
 
 // The cut mark: an irregular gouge — dark shadowed rim around lighter fresh
@@ -6034,8 +6422,12 @@ function chopHit() {
   // Whichever valid target the swing is closest to takes the hit.
   if (tree && logC && logHit.distance >= hitObj.distance) { logC = null; logHit = null; }
   if (!tree && !logC) return; // swung at air, or out of reach
-  if (addItem('wood', 1) < 0) showToast('Inventory full!');
-  else showToast('Wood +1');
+  // Bright sparks fly from every successful axe contact (trunk or fallen log).
+  const hitPoint = tree ? hitObj.point : logHit.point;
+  spawnToolSparks(hitPoint, chopRay.ray.direction.clone().negate(), 'axe', tree ? 'tree' : 'log', 15);
+  const woodGain = tree ? TREE_WOOD_PER_HIT : 1;
+  if (addItem('wood', woodGain) < 0) showToast('Inventory full!');
+  else showToast('Wood +' + woodGain);
   if (tree) {
     tree.health--;
     addChopDecal(tree, hitObj);
@@ -6045,6 +6437,44 @@ function chopHit() {
   logC.health--;
   addLogDecal(logC, logHit);
   if (logC.health <= 0) startLogDecay(logC);
+}
+
+// Pickaxe contact: only the three harvestable rock kinds. Each of the 14 hits
+// immediately deposits that hit's share into the inventory. Rewards use floor
+// cumulative shares so integer counts add up exactly to the node's totals:
+// stone1000 → mostly71/72 per hit; metal600 →43/42 + rare high-quality at hits
+// 7 and14 (2 total); sulfur300 →22/21 per hit. The 14th hit breaks/removes it.
+function pickaxeHit() {
+  chopRay.setFromCamera(CENTER_NDC, camera);
+  const aliveMeshes = resourceNodes.filter((n) => n.alive).map((n) => n.mesh);
+  if (!aliveMeshes.length) return;
+  const hits = chopRay.intersectObjects(aliveMeshes, false);
+  let hit = null, node = null;
+  for (const h of hits) {
+    if (h.distance <= CHOP_REACH && h.object.userData.resourceNode) {
+      hit = h; node = h.object.userData.resourceNode; break;
+    }
+  }
+  if (!node || !node.alive) return;
+  node.health--;
+  node.hitsTaken++;
+  const hitNo = node.hitsTaken;
+  const gained = {};
+  for (const [item, total] of Object.entries(node.rewards)) {
+    const amount = Math.floor(total * hitNo / node.maxHealth) - Math.floor(total * (hitNo - 1) / node.maxHealth);
+    if (amount <= 0) continue;
+    gained[item] = amount;
+    node.collected[item] = (node.collected[item] || 0) + amount;
+    addItem(item, amount);
+  }
+  spawnToolSparks(hit.point, chopRay.ray.direction.clone().negate(), 'pickaxe', node.type, node.type === 'metal' ? 18 : 14);
+  const parts = Object.entries(gained).map(([item, amount]) => '+' + amount + ' ' + ITEMS[item].name);
+  showToast(parts.join('  ·  ') + (node.health <= 0 ? '  ·  ' + RESOURCE_TYPES[node.type].label + ' broken!' : ''));
+  if (node.health <= 0) {
+    node.alive = false;
+    scene.remove(node.mesh);
+    if (node.collider) removeCollider(node.collider);
+  }
 }
 
 function startFell(tree) {
@@ -6173,7 +6603,7 @@ function bowTipNdcNow() {
 }
 
 // Debug hook for browser console inspection.
-window.__island = { scene, camera, renderer, terrain, water, sampleTerrain, groundAt, playerGroundAt, cabin, floorRegions, player: { pos, vel }, keys, get walkSpeed() { return WALK_SPEED; }, get runSpeed() { return RUN_SPEED; }, get airMove() { return AIR_MOVE; }, get airControl() { return AIR_CONTROL; }, get jumpVelocity() { return JUMP_VELOCITY; }, get jumpHeight() { return JUMP_HEIGHT; }, get wallTopMargin() { return WALL_TOP_MARGIN; }, setYaw: (v) => { yaw = v; headYaw = v; }, setPitch: (v) => { pitch = v; }, get yaw() { return yaw; }, get headYaw() { return headYaw; }, get altHeld() { return altHeld; }, get optionsOpen() { return optionsOpen; }, warp: (x, z) => { pos.set(x, groundAt(x, z), z); vel.set(0, 0, 0); onGround = true; }, tick: updatePlayer, get onGround() { return onGround; }, get landPause() { return landPause; }, colliderCount: colliders.length, colliders, treeCount, trees, CHOP_HITS, swing: startSwing, get swinging() { return swingT >= 0; }, get vm() { return vmId; }, get vmGroup() { return vmGroup; }, get vmSway() { return { phase: VM_SWAY.phase, blend: VM_SWAY.blend, sprintMix: VM_SWAY.sprintMix, rate: VM_SWAY.rate, offset: { ...VM_SWAY.offset } }; }, get sprintingNow() { return playerSprinting; }, get bow() { return { drawTime: BOW.drawTime, chambered: BOW.chambered, magazineSize: BOW.magazineSize, drawing: BOW.drawing, drawT: BOW.drawT, drawProgress: BOW.drawing ? BOW.drawT / BOW.drawTime : 0, ready: BOW.ready, rmbHeld: BOW.rmbHeld, shots: BOW.shots, ammo: countArrows() }; }, get bowArrowView() { return vmBowArrow; }, get bowTipNdc() { return bowTipNdcNow(); }, get arrowProjectiles() { return flyingArrows; }, bowStart: startBowDraw, bowRelease: releaseBowDraw, bowFire: tryFireBow, get vmLookSway() { return { yawVel: VM_LOOK.yawVel, pitchVel: VM_LOOK.pitchVel, rawYawVel: VM_LOOK.rawYawVel, rawPitchVel: VM_LOOK.rawPitchVel, targetX: VM_LOOK.targetX, targetY: VM_LOOK.targetY, x: VM_LOOK.x, y: VM_LOOK.y, maxX: VM_LOOK.maxX, maxY: VM_LOOK.maxY, ref: VM_LOOK.ref, velTau: VM_LOOK.velTau, offsetTau: VM_LOOK.offsetTau }; }, treeDebug, treePositions, treeBillboards, get treeSpCounts() { return SPECIES.map((s) => s.trees.length); }, species: SPECIES.map((s) => ({ id: s.id, trunkColor: s.trunkColor, canopyColor: s.canopyColor })), boulderCount, boulderPositions, logCount, branchCount, logPositions, branchPositions, woodDiag, setDayTime: (t) => { timeOfDay = ((t % 1) + 1) % 1; }, dayLength: DAY_LENGTH, get timeOfDay() { return timeOfDay; }, inventory: { slots: inv, dropped, get open() { return invOpen; }, get selected() { return selected; }, get target() { return target; }, toggle: toggleInventory, selectHotbar, throwItem, tryPickup, setLocked: (v) => { locked = v; syncOverlay(); } }, build: buildAPI };
+window.__island = { scene, camera, renderer, terrain, water, sampleTerrain, groundAt, playerGroundAt, cabin, floorRegions, player: { pos, vel }, keys, get walkSpeed() { return WALK_SPEED; }, get runSpeed() { return RUN_SPEED; }, get airMove() { return AIR_MOVE; }, get airControl() { return AIR_CONTROL; }, get jumpVelocity() { return JUMP_VELOCITY; }, get jumpHeight() { return JUMP_HEIGHT; }, get wallTopMargin() { return WALL_TOP_MARGIN; }, setYaw: (v) => { yaw = v; headYaw = v; }, setPitch: (v) => { pitch = v; }, get yaw() { return yaw; }, get headYaw() { return headYaw; }, get altHeld() { return altHeld; }, get optionsOpen() { return optionsOpen; }, warp: (x, z) => { pos.set(x, groundAt(x, z), z); vel.set(0, 0, 0); onGround = true; }, tick: updatePlayer, get onGround() { return onGround; }, get landPause() { return landPause; }, colliderCount: colliders.length, colliders, treeCount, trees, CHOP_HITS, TREE_WOOD_PER_HIT, RESOURCE_NODE_HITS, resourceNodes, resourceTypes: RESOURCE_TYPES, get sparkStats() { return { ...SPARK_STATS, active: sparks.length }; }, get swingState() { return { t: swingT, tool: swingTool, cooldown: swingCooldown, primaryHeld }; }, swing: startSwing, pickaxeHit, chopHit, get swinging() { return swingT >= 0; }, get vm() { return vmId; }, get vmGroup() { return vmGroup; }, get vmSway() { return { phase: VM_SWAY.phase, blend: VM_SWAY.blend, sprintMix: VM_SWAY.sprintMix, rate: VM_SWAY.rate, offset: { ...VM_SWAY.offset } }; }, get sprintingNow() { return playerSprinting; }, get bow() { return { drawTime: BOW.drawTime, chambered: BOW.chambered, magazineSize: BOW.magazineSize, drawing: BOW.drawing, drawT: BOW.drawT, drawProgress: BOW.drawing ? BOW.drawT / BOW.drawTime : 0, ready: BOW.ready, rmbHeld: BOW.rmbHeld, shots: BOW.shots, ammo: countArrows() }; }, get bowArrowView() { return vmBowArrow; }, get bowTipNdc() { return bowTipNdcNow(); }, get arrowProjectiles() { return flyingArrows; }, bowStart: startBowDraw, bowRelease: releaseBowDraw, bowFire: tryFireBow, get vmLookSway() { return { yawVel: VM_LOOK.yawVel, pitchVel: VM_LOOK.pitchVel, rawYawVel: VM_LOOK.rawYawVel, rawPitchVel: VM_LOOK.rawPitchVel, targetX: VM_LOOK.targetX, targetY: VM_LOOK.targetY, x: VM_LOOK.x, y: VM_LOOK.y, maxX: VM_LOOK.maxX, maxY: VM_LOOK.maxY, ref: VM_LOOK.ref, velTau: VM_LOOK.velTau, offsetTau: VM_LOOK.offsetTau }; }, treeDebug, treePositions, treeBillboards, get treeSpCounts() { return SPECIES.map((s) => s.trees.length); }, species: SPECIES.map((s) => ({ id: s.id, trunkColor: s.trunkColor, canopyColor: s.canopyColor })), boulderCount, boulderPositions, logCount, branchCount, logPositions, branchPositions, woodDiag, setDayTime: (t) => { timeOfDay = ((t % 1) + 1) % 1; }, dayLength: DAY_LENGTH, get timeOfDay() { return timeOfDay; }, inventory: { slots: inv, dropped, get open() { return invOpen; }, get selected() { return selected; }, get target() { return target; }, toggle: toggleInventory, selectHotbar, throwItem, tryPickup, setLocked: (v) => { locked = v; syncOverlay(); } }, build: buildAPI };
 
 function animate() {
   requestAnimationFrame(animate);
@@ -6188,6 +6618,7 @@ function animate() {
   updateSwing(dt);
   updateThrown(dt);
   updateArrows(dt);
+  updateSparks(dt);
   updateFallingTrees(dt);
   updateFallingLogs(dt);
   updateSky(dt);
