@@ -3522,6 +3522,14 @@ document.addEventListener('keydown', (e) => {
 renderer.domElement.addEventListener('mousedown', (e) => {
   // Clicking the world with the inventory open closes it.
   if (invOpen && e.button === 0) { toggleInventory(false); return; }
+  // After the one-time start title is gone, losing the pointer lock (for
+  // example after alt-tabbing) must not strand the player without input.
+  // A normal click on the game view simply recaptures the mouse; it does not
+  // swing/place/fire on that click. The radial menu is its own unlocked mode.
+  if (!locked && !BUILD.radialOpen) {
+    if (e.button === 0) requestLock();
+    return;
+  }
   // In build mode the build handler owns the left button (place a piece).
   if (BUILD.mode === 'build') return;
   if (e.button === 0) {
