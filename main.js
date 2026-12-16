@@ -6,7 +6,7 @@ const SEGMENTS = 320;          // terrain grid resolution (same face density as 
 const ISLAND_RADIUS = 3400;    // dome radius of the island
 const EYE_HEIGHT = 1.7;
 const WALK_SPEED = 4.55 * 0.8; // 80% of the previous 4.55 m/s walking speed = 3.64 m/s
-const RUN_SPEED = WALK_SPEED * 1.3; // 30% faster than that resulting walk speed = 4.732 m/s
+const RUN_SPEED = WALK_SPEED * 1.6; // sprinting is 60% faster than walking = 5.824 m/s
 const JUMP_VELOCITY = 11.2; // tuned for task 11: clear a 3 m wall from a ~1.5 m stair ledge with margin
 const GRAVITY = 25;
 const PLAYER_RADIUS = 0.6;   // horizontal pushout radius for the walking body
