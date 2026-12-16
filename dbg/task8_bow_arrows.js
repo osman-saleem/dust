@@ -227,7 +227,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     if (!it) return null;
     const ys = [], pos = [];
     for (let i = 0; i < 32; i++) { await sleep(55); ys.push(+it.mesh.position.y.toFixed(4)); pos.push(it.mesh.position.toArray().map((v) => +v.toFixed(3))); }
-    return { sleeping: it.sleeping, count: it.count, ys: ys.filter((_, i) => i % 3 === 0 || i === ys.length - 1), start: ys[0], min: Math.min(...ys), end: ys[ys.length - 1], finalPos: pos[pos.length - 1], inScene: window.__island.scene.children.includes(it.mesh) };
+    return { sleeping: it.sleeping, count: it.count, ys: ys.filter((_, i) => i % 3 === 0 || i === ys.length - 1), start: ys[0], min: Math.min(...ys), max: Math.max(...ys), end: ys[ys.length - 1], finalPos: pos[pos.length - 1], inScene: window.__island.scene.children.includes(it.mesh) };
   });
 
   if (process.env.SHOT) {
@@ -281,7 +281,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     ['the wall shot sticks into the wall (not the ground in front): final shaft spans a real surface point near the wall, sleeps, shot count2, bag39', WS.bow.shots === 2 && WS.bow.ammo === 39 && WS.bow.chambered === 0 && WS.dropped.length === 1 && wDrop && wDrop.id === 'arrow' && wDrop.count === 1 && wDrop.sleeping && wDrop.stuck && wDrop.pos[2] > r.wallSetup.wallMid[1] + 0.10 && wDrop.pos[2] < r.wallSetup.wallMid[1] + 0.80 && Math.abs(wDrop.pos[0]) < 1.2 && wDrop.pos[1] > r.wallSetup.wallBase + 0.5 && wDrop.pos[1] < r.wallSetup.wallBase + 2.9],
     ['real inventory Tab opens over the doubled UI with arrows stack x39 in slot 4', r.invBeforeDrag.open && !r.invBeforeDrag.locked && r.invBeforeDrag.arrowBefore === 39 && r.invBeforeDrag.countText === 'x39' && r.invBeforeDrag.slot.w >= 100],
     ['dragging the arrow stack out of its slot throws a real arrow item and removes the stack from inventory', DS.invOpen && DS.arrowsInInventory === 0 && DS.arrowSlot === null && DS.selected === 3 && DS.fallingRecordFound && DS.dropped.some((x) => x.id === 'arrow' && x.count === 39 && !x.stuck && x.isGroup && x.inScene && !x.sleeping)],
-    ['the dropped arrow stack behaves like every other thrown item: it moves under gravity and comes to rest on terrain/objects', DF && DF.count === 39 && DF.inScene && Number.isFinite(DF.start) && DF.end < DF.start && DF.sleeping === true && DF.finalPos],
+    ['the dropped arrow stack behaves like every other thrown item: it arcs through the world under the shared throw physics and comes to rest on terrain/objects', DF && DF.count === 39 && DF.inScene && Number.isFinite(DF.start) && (DF.max - DF.min > 0.08 || Math.abs(DF.end - DF.start) > 0.08) && DF.sleeping === true && DF.finalPos],
     ['no page errors', errs.length === 0],
   ];
   let failures = 0;
