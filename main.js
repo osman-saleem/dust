@@ -2180,6 +2180,10 @@ const pos = new THREE.Vector3();
 const vel = new THREE.Vector3();
 let yaw = 0, pitch = 0, headYaw = 0;
 let onGround = false;
+// Set by updatePlayer every frame; the viewmodel uses this for its locomotion
+// sway so it always matches the movement rules actually in force (including
+// later speed changes) instead of re-deriving sprint state from raw keys.
+let playerSprinting = false;
 // Seconds of jump cooldown left after landing from a jump or a fall.
 let landPause = 0;
 // While Alt is held, the head (camera) looks around independently of the
@@ -2302,6 +2306,7 @@ function updatePlayer(dt) {
   // Sprinting only applies while moving straight forward; any strafe or
   // backward input drops to walk speed.
   const sprinting = (keys['ShiftLeft'] || keys['ShiftRight']) && fwd === 1 && strafe === 0;
+  playerSprinting = !!sprinting;
   const speed = sprinting ? RUN_SPEED : WALK_SPEED;
   const sin = Math.sin(yaw), cos = Math.cos(yaw);
   // forward = (-sin, 0, -cos), right = (cos, 0, -sin)
@@ -2906,6 +2911,53 @@ const VM_START = { p: [0.36, -0.95, -0.32], r: [-1.2, -1.53, 0.05] };
 let vmMesh = null;
 let vmId = null;
 let vmT = 1;
+// Locomotion sway (walk bob). It is a viewmodel-only additive offset on top
+// of the rest/swing pose, so the item stays attached to the camera and keeps
+// its normal resting pose whenever the player stands still.
+const VM_SWAY = {
+  walkRate: 8.4,        // rad/s: comfortable walking cadence (~1.34 Hz)
+  sprintRate: 13.6,     // rad/s: noticeably quicker sprint cadence (~2.16 Hz)
+  walkAmp: { x: 0.018, y: 0.014, z: 0.004, rx: 0.012, ry: 0.006, rz: 0.028 },
+  sprintAmp: { x: 0.030, y: 0.024, z: 0.007, rx: 0.020, ry: 0.010, rz: 0.046 },
+  phase: 0,             // advances only while moving / fading out
+  blend: 0,             // smoothed 0..1 locomotion amount
+  sprintMix: 0,         // smoothed 0..1 walk-to-sprint character blend
+  rate: 0,              // current angular rate, for diagnostics
+  offset: { x: 0, y: 0, z: 0, rx: 0, ry: 0, rz: 0 },
+};
+
+function updateViewmodelSway(dt) {
+  const hspeed = Math.hypot(vel.x, vel.z);
+  const moving = onGround && hspeed > 0.2;
+  // Reach full sway at normal walking pace; sprinting changes the cadence and
+  // the amplitude rather than merely stretching the same animation.
+  const targetBlend = moving ? THREE.MathUtils.clamp(hspeed / WALK_SPEED, 0, 1) : 0;
+  const targetSprint = moving && playerSprinting && hspeed > WALK_SPEED * 0.9 ? 1 : 0;
+  const ease = 1 - Math.exp(-dt * 9);
+  VM_SWAY.blend += (targetBlend - VM_SWAY.blend) * ease;
+  VM_SWAY.sprintMix += (targetSprint - VM_SWAY.sprintMix) * (1 - Math.exp(-dt * 6));
+  if (VM_SWAY.blend < 1e-4) VM_SWAY.blend = 0;
+  if (VM_SWAY.sprintMix < 1e-4) VM_SWAY.sprintMix = 0;
+  VM_SWAY.rate = THREE.MathUtils.lerp(VM_SWAY.walkRate, VM_SWAY.sprintRate, VM_SWAY.sprintMix);
+  if (moving || VM_SWAY.blend > 0) VM_SWAY.phase += dt * VM_SWAY.rate;
+
+  const m = VM_SWAY.sprintMix, a = VM_SWAY.blend, p = VM_SWAY.phase;
+  const x = THREE.MathUtils.lerp(VM_SWAY.walkAmp.x, VM_SWAY.sprintAmp.x, m);
+  const y = THREE.MathUtils.lerp(VM_SWAY.walkAmp.y, VM_SWAY.sprintAmp.y, m);
+  const z = THREE.MathUtils.lerp(VM_SWAY.walkAmp.z, VM_SWAY.sprintAmp.z, m);
+  const rx = THREE.MathUtils.lerp(VM_SWAY.walkAmp.rx, VM_SWAY.sprintAmp.rx, m);
+  const ry = THREE.MathUtils.lerp(VM_SWAY.walkAmp.ry, VM_SWAY.sprintAmp.ry, m);
+  const rz = THREE.MathUtils.lerp(VM_SWAY.walkAmp.rz, VM_SWAY.sprintAmp.rz, m);
+  // A figure-eight: one side-to-side cycle per stride, two vertical dips with
+  // matching roll/pitch so the axe rocks naturally with the shoulders.
+  const s1 = Math.sin(p), s2 = Math.sin(p * 2);
+  VM_SWAY.offset.x = s1 * x * a;
+  VM_SWAY.offset.y = s2 * y * a;
+  VM_SWAY.offset.z = s1 * z * a;
+  VM_SWAY.offset.rx = s2 * rx * a;
+  VM_SWAY.offset.ry = s1 * ry * a;
+  VM_SWAY.offset.rz = s1 * rz * a;
+}
 
 function equipViewmodel(id) {
   if (id === vmId) return;
@@ -2952,6 +3004,13 @@ function updateViewmodel(dt) {
     vmGroup.rotation.x += a;
     vmGroup.position.y -= 0.22 * Math.max(0, -a / 1.7);
   }
+  updateViewmodelSway(dt);
+  vmGroup.position.x += VM_SWAY.offset.x;
+  vmGroup.position.y += VM_SWAY.offset.y;
+  vmGroup.position.z += VM_SWAY.offset.z;
+  vmGroup.rotation.x += VM_SWAY.offset.rx;
+  vmGroup.rotation.y += VM_SWAY.offset.ry;
+  vmGroup.rotation.z += VM_SWAY.offset.rz;
 }
 
 function selectHotbar(i) {
@@ -5285,7 +5344,7 @@ function updateFallingLogs(dt) {
 const clock = new THREE.Clock();
 
 // Debug hook for browser console inspection.
-window.__island = { scene, camera, renderer, terrain, water, sampleTerrain, groundAt, playerGroundAt, cabin, floorRegions, player: { pos, vel }, keys, setYaw: (v) => { yaw = v; headYaw = v; }, setPitch: (v) => { pitch = v; }, get yaw() { return yaw; }, get headYaw() { return headYaw; }, get altHeld() { return altHeld; }, warp: (x, z) => { pos.set(x, groundAt(x, z), z); vel.set(0, 0, 0); onGround = true; }, tick: updatePlayer, get onGround() { return onGround; }, get landPause() { return landPause; }, colliderCount: colliders.length, colliders, treeCount, trees, CHOP_HITS, swing: startSwing, get swinging() { return swingT >= 0; }, get vm() { return vmId; }, treeDebug, treePositions, treeBillboards, get treeSpCounts() { return SPECIES.map((s) => s.trees.length); }, species: SPECIES.map((s) => ({ id: s.id, trunkColor: s.trunkColor, canopyColor: s.canopyColor })), boulderCount, boulderPositions, logCount, branchCount, logPositions, branchPositions, woodDiag, setDayTime: (t) => { timeOfDay = ((t % 1) + 1) % 1; }, dayLength: DAY_LENGTH, get timeOfDay() { return timeOfDay; }, inventory: { slots: inv, dropped, get open() { return invOpen; }, get selected() { return selected; }, get target() { return target; }, toggle: toggleInventory, selectHotbar, throwItem, tryPickup, setLocked: (v) => { locked = v; syncOverlay(); } }, build: buildAPI };
+window.__island = { scene, camera, renderer, terrain, water, sampleTerrain, groundAt, playerGroundAt, cabin, floorRegions, player: { pos, vel }, keys, setYaw: (v) => { yaw = v; headYaw = v; }, setPitch: (v) => { pitch = v; }, get yaw() { return yaw; }, get headYaw() { return headYaw; }, get altHeld() { return altHeld; }, warp: (x, z) => { pos.set(x, groundAt(x, z), z); vel.set(0, 0, 0); onGround = true; }, tick: updatePlayer, get onGround() { return onGround; }, get landPause() { return landPause; }, colliderCount: colliders.length, colliders, treeCount, trees, CHOP_HITS, swing: startSwing, get swinging() { return swingT >= 0; }, get vm() { return vmId; }, get vmGroup() { return vmGroup; }, get vmSway() { return { phase: VM_SWAY.phase, blend: VM_SWAY.blend, sprintMix: VM_SWAY.sprintMix, rate: VM_SWAY.rate, offset: { ...VM_SWAY.offset } }; }, get sprintingNow() { return playerSprinting; }, treeDebug, treePositions, treeBillboards, get treeSpCounts() { return SPECIES.map((s) => s.trees.length); }, species: SPECIES.map((s) => ({ id: s.id, trunkColor: s.trunkColor, canopyColor: s.canopyColor })), boulderCount, boulderPositions, logCount, branchCount, logPositions, branchPositions, woodDiag, setDayTime: (t) => { timeOfDay = ((t % 1) + 1) % 1; }, dayLength: DAY_LENGTH, get timeOfDay() { return timeOfDay; }, inventory: { slots: inv, dropped, get open() { return invOpen; }, get selected() { return selected; }, get target() { return target; }, toggle: toggleInventory, selectHotbar, throwItem, tryPickup, setLocked: (v) => { locked = v; syncOverlay(); } }, build: buildAPI };
 
 function animate() {
   requestAnimationFrame(animate);
