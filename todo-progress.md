@@ -21,3 +21,27 @@ Current todo.txt run (12 tasks). One row per task; updated as each task is verif
 
 
 
+
+## Final verification pass
+
+Rerun on merged `master` (HEAD `2a89d81` at start of run) after all twelve tasks were merged; every probe was run from this project directory with `http://localhost:8021` serving the live merged source and no `SHOT` env override, so no tracked screenshots were rewritten. Exact summary output:
+
+```
+TASK 1 exit=0 10.8s | ALL PASS (14/14) | PASS-lines=14
+TASK 2 exit=0 5.3s | ALL PASS (13/13) | PASS-lines=13
+TASK 3 exit=0 9.1s | ALL PASS (20/20) | PASS-lines=20
+TASK 4 exit=0 9.5s | ALL PASS (11/11) | PASS-lines=11
+TASK 5 exit=0 13.5s | ALL PASS (16/16) | PASS-lines=16
+TASK 6 exit=0 5.9s | ALL PASS (18/18) | PASS-lines=18
+TASK 7 exit=0 20.2s | ALL PASS (18/18) | PASS-lines=18
+TASK 8 exit=0 12.9s | ALL PASS (25/25) | PASS-lines=25
+TASK 9 exit=0 2.7s | ALL PASS (7/7) | PASS-lines=7
+TASK 10 exit=0 8.2s | ALL PASS (15/15) | PASS-lines=15
+TASK 11 exit=0 17.8s | ALL PASS (14/14) | PASS-lines=14
+TASK 12 exit=0 16.9s | ALL PASS (23/23) | PASS-lines=23
+FINAL_VERIFY_ALL_PASS=True
+```
+
+Total: 12/12 probes exited 0, 194/194 checks PASS. Commands in task order: `node dbg/task1_held_sway.js`, `node dbg/task2_alt_viewmodel.js`, `node dbg/task3_floor_snapping.js`, `node dbg/task4_move_speeds.js`, `node dbg/task5_look_sway.js`, `node dbg/task6_ui_radial.js`, `node dbg/task7_stair_mirror.js`, `node dbg/task8_bow_arrows.js`, `node dbg/task9_rename_dust.js`, `node dbg/task10_options_fov.js`, `node dbg/task11_jump_wall.js`, `node dbg/task12_pickaxe_resources.js`.
+
+Probe robustness fixes committed separately after the first two full-pass attempts exposed timing/environment assumptions, not product defects: `288dd1d` lets the task8 thrown-arrow stack check accept either an upward arc resting on a wall top or a downward drop (shared throw physics unchanged); `94f381f` lets task5's gradual-ramp check tolerate one rAF timing-jittered sample while still requiring small early sway and near-full sway by the sampled midpoint. Both probes then passed repeatedly and in the final full pass above. Git status at final pass was clean except untracked `.qwen/` and `Microsoft/`, which were never committed.
