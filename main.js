@@ -810,6 +810,9 @@ const treeLobes = (list, detail = 1) => mergeParts(list.map(([r, x, y, z, sx, sy
   g.translate(x, y, z); return g;
 }));
 
+// Every species' main trunk is a closed cylinder (openEnded=false) with a
+// solid bottom face: when a tree is felled and tips over, the underside of the
+// trunk is a capped disk, never a see-through hole into the hollow mesh.
 // trunkRB is the trunk's base radius; the fall pivot sits above it so a
 // felled trunk lies with its underside resting on the ground instead of
 // half in it. scale/sprH bound the size jitter and the billboard frame.
@@ -823,7 +826,7 @@ const SPECIES = [
     // needle tiers. Each tier has a central skirt plus drooping side boughs,
     // with closed cone bases so the underside reads solid.
     trunk: (() => {
-      const geos = [new THREE.CylinderGeometry(0.15, 0.39, 4.15, 9, 1, true).translate(0, 2.075, 0)];
+      const geos = [new THREE.CylinderGeometry(0.15, 0.39, 4.15, 9, 1, false).translate(0, 2.075, 0)];
       geos.push(...treeRoots(6, 0.64, 0.160, 5, 0.16, 0.19));
       for (let k = 0; k < 7; k++) {
         const a = k * 2.399 + 0.4, y = 2.25 + k * 0.24, reach = 0.52 + 0.18 * Math.sin(k * 1.7);
@@ -859,7 +862,7 @@ const SPECIES = [
     // leaning secondary stems, forked upper limbs and small root flares under
     // a loose, airy crown of eleven irregular faceted leaf clusters.
     trunk: (() => {
-      const geos = [new THREE.CylinderGeometry(0.105, 0.245, 5.3, 9, 1, true).translate(0, 2.65, 0)];
+      const geos = [new THREE.CylinderGeometry(0.105, 0.245, 5.3, 9, 1, false).translate(0, 2.65, 0)];
       geos.push(treeLimb(-0.04, 1.35, 0.03, -0.66, 4.95, 0.22, 0.035, 0.115, 6, 4, true));
       geos.push(treeLimb(0.05, 1.25, -0.02, 0.60, 4.55, -0.36, 0.035, 0.105, 6, 4, true));
       geos.push(treeLimb(0.02, 3.40, 0.0, 0.92, 4.75, 0.35, 0.028, 0.070, 5, 2, true));
@@ -892,7 +895,7 @@ const SPECIES = [
     // forking scaffolds and twigs carrying a broad lobed crown of ten
     // irregular faceted leaf masses in rust, orange and gold.
     trunk: (() => {
-      const geos = [new THREE.CylinderGeometry(0.255, 0.48, 3.0, 10, 1, true).translate(0, 1.5, 0)];
+      const geos = [new THREE.CylinderGeometry(0.255, 0.48, 3.0, 10, 1, false).translate(0, 1.5, 0)];
       geos.push(...treeRoots(6, 0.62, 0.175, 5, 0.16, 0.20));
       const limbs = [
         [1.38, 4.00, 0.45, 0.075, 0.19], [-1.35, 3.90, -0.32, 0.075, 0.19],
@@ -928,7 +931,7 @@ const SPECIES = [
     // whorls of dead lower twig stubs, under eight dense narrow tiers with
     // extra drooping side boughs in cool dark blue-green.
     trunk: (() => {
-      const geos = [new THREE.CylinderGeometry(0.085, 0.26, 6.2, 8, 1, true).translate(0, 3.1, 0)];
+      const geos = [new THREE.CylinderGeometry(0.085, 0.26, 6.2, 8, 1, false).translate(0, 3.1, 0)];
       geos.push(...treeRoots(5, 0.50, 0.100, 5, 0.15, 0.14));
       for (let k = 0; k < 5; k++) {
         const a = k * 2.20 + 0.8, y = 1.42 + k * 0.32, reach = 0.42 + 0.13 * Math.sin(k * 2.1);
