@@ -12,7 +12,8 @@ const GRAVITY = 25;
 const PLAYER_RADIUS = 0.6;   // horizontal pushout radius for the walking body
 const PLAYER_HEIGHT = 1.8;   // body height; boulders only collide in this band
 const JUMP_HEIGHT = (JUMP_VELOCITY * JUMP_VELOCITY) / (2 * GRAVITY); // 1.62 m
-const AIR_MOVE = 0.2; // mid-air movement input is a fifth of the grounded amount
+const AIR_MOVE = 0.2; // mid-air WASD steering only adds up to a fifth of grounded move speed
+const AIR_CONTROL = WALK_SPEED * AIR_MOVE * 10; // m/s² of gentle mid-air steering acceleration
 const STEP_OVER = 0.55;      // deadwood whose top stays under this is stepped over
 const MAX_CLIMB = 1.0;       // |grad h| within which slopes are walkable floor
                              // (45 degrees, the standard walkable-floor angle;
@@ -2148,14 +2149,31 @@ function updatePlayer(dt) {
   const speed = sprinting ? RUN_SPEED : WALK_SPEED;
   const sin = Math.sin(yaw), cos = Math.cos(yaw);
   // forward = (-sin, 0, -cos), right = (cos, 0, -sin)
-  // Mid-air steering stays available but only at a fifth of the amount.
-  const scale = onGround ? 1 : AIR_MOVE;
-  const tx = (-sin * fwd + cos * strafe) * speed * scale;
-  const tz = (-cos * fwd - sin * strafe) * speed * scale;
-
   const k = Math.min(1, dt * 10);
-  vel.x += (tx - vel.x) * k;
-  vel.z += (tz - vel.z) * k;
+  if (onGround) {
+    // Ground movement is unchanged: accelerate toward the input speed and
+    // settle there quickly (with the existing sprint/diagonal rules).
+    const tx = (-sin * fwd + cos * strafe) * speed;
+    const tz = (-cos * fwd - sin * strafe) * speed;
+    vel.x += (tx - vel.x) * k;
+    vel.z += (tz - vel.z) * k;
+  } else if (fwd !== 0 || strafe !== 0) {
+    // Air movement adds a small steering acceleration on top of the momentum
+    // carried out of the jump; it never drags that momentum toward a low
+    // airborne target speed. The steering contribution is capped at the old
+    // AIR_MOVE target along the pressed direction (0.91 m/s from a walk-speed
+    // input), so holding W through a sprint jump neither brakes nor speeds up.
+    const len = Math.hypot(fwd, strafe);
+    const dx = (-sin * fwd + cos * strafe) / len;
+    const dz = (-cos * fwd - sin * strafe) / len;
+    const along = vel.x * dx + vel.z * dz;
+    const wantAlong = speed * AIR_MOVE;
+    if (along < wantAlong) {
+      const add = Math.min(wantAlong - along, AIR_CONTROL * dt);
+      vel.x += dx * add;
+      vel.z += dz * add;
+    }
+  }
 
   // Slope rules, grounded only. Within MAX_CLIMB every direction is free and
   // the ground snap below carries the player up and down the surface. Beyond
