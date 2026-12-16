@@ -90,7 +90,18 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   r.overlayEvents = await page.evaluate(() => { window.__ovObs.disconnect(); return window.__ovEvents; });
   r.after = await ui();
 
-  console.log(JSON.stringify({ boot: r.boot, source: r.source, started: r.started, open1: r.open1, fov: r.fov, closed1: r.closed1, open2: r.open2, closed2: r.closed2, open3: r.open3, closed3: r.closed3, overlayEvents: r.overlayEvents }, null, 2));
+  // Focus/pointer-lock loss after starting: no controls screen returns, and a
+  // real click on the game view simply recaptures the mouse for gameplay.
+  r.swingBeforeLoss = await page.evaluate(() => window.__island.swingState);
+  await page.evaluate(() => { if (document.pointerLockElement && document.exitPointerLock) document.exitPointerLock(); });
+  await sleep(380);
+  r.lockLost = await ui();
+  await page.mouse.click(640, 360);
+  await sleep(520);
+  r.relocked = await ui();
+  r.swingAfterRelockClick = await page.evaluate(() => window.__island.swingState);
+
+  console.log(JSON.stringify({ boot: r.boot, source: r.source, started: r.started, open1: r.open1, fov: r.fov, closed1: r.closed1, open2: r.open2, closed2: r.closed2, open3: r.open3, closed3: r.closed3, overlayEvents: r.overlayEvents, lockLost: r.lockLost, relocked: r.relocked, swingBeforeLoss: r.swingBeforeLoss, swingAfterRelockClick: r.swingAfterRelockClick }, null, 2));
   if (errs.length) console.log('PAGE ERRORS:', errs.slice(0, 10).join('\n'));
 
   const B = r.boot, S = r.started, O = r.open1, C = r.closed1;
@@ -106,6 +117,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     ['closing options with Escape returns straight to locked gameplay and NEVER brings back a controls/title screen', backToPlay(C) && C.fov === 84 && r.overlayEvents.filter((e) => e.display !== 'none').length === 0],
     ['subsequent Escape taps repeat options-only → play cleanly, with overlay hidden throughout', checkOnlyOptions(r.open2) && backToPlay(r.closed2) && checkOnlyOptions(r.open3) && backToPlay(r.closed3) && r.open2.fov === 84 && r.open3.slider === '84' && r.after.started && r.after.locked],
     ['overlay was never displayed after first start: zero post-start overlay mutation samples had display other than none', r.overlayEvents.every((e) => e.display === 'none')],
+    ['losing pointer lock after starting leaves the title/controls hidden (no pause screen appears)', !r.lockLost.locked && r.lockLost.started && !r.lockLost.optionsOpen && r.lockLost.overlayDisplay === 'none' && !r.lockLost.overlayVisible && r.lockLost.optionsDisplay === 'none' && r.lockLost.keysEls === 0],
+    ['a real click on the title-less game view recaptures pointer lock without triggering a swing or showing any menu', r.relocked.locked && r.relocked.started && !r.relocked.optionsOpen && r.relocked.overlayDisplay === 'none' && r.relocked.optionsDisplay === 'none' && r.relocked.keysEls === 0 && r.swingBeforeLoss.t < 0 && r.swingAfterRelockClick.t < 0],
     ['no page errors', errs.length === 0],
   ];
   let failures = 0;
