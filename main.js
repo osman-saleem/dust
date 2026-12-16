@@ -2105,9 +2105,12 @@ document.addEventListener('mousemove', (e) => {
   if (!locked) return;
   if (altHeld) {
     // Head turns freely while the body keeps its facing direction.
-    headYaw -= e.movementX * 0.0022;
-    const off = THREE.MathUtils.euclideanModulo(headYaw - yaw + Math.PI, 2 * Math.PI) - Math.PI;
-    headYaw = yaw + THREE.MathUtils.clamp(off, -HEAD_TURN_LIMIT, HEAD_TURN_LIMIT);
+    // Clamp the offset after adding this event's delta, without reducing the
+    // result modulo 2π first: a fast flick past the boundary must saturate
+    // there, not wrap a full turn back to the inside of the allowed arc.
+    const turn = -e.movementX * 0.0022;
+    const off = wrapPi(headYaw - yaw);
+    headYaw = yaw + THREE.MathUtils.clamp(off + turn, -HEAD_TURN_LIMIT, HEAD_TURN_LIMIT);
   } else {
     yaw -= e.movementX * 0.0022;
     headYaw = yaw;
