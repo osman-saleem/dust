@@ -4719,7 +4719,6 @@ function updateGhost() {
 // ---- radial menu ----------------------------------------------------
 const radialEl = document.getElementById('radial');
 const radialFxEl = document.getElementById('radialfx');
-const radialCursorEl = document.getElementById('radial-cursor');
 const buildbarEl = document.getElementById('buildbar');
 
 function buildRadial() {
@@ -4785,9 +4784,10 @@ function openRadial() {
   radialEl.style.display = 'flex';
   if (radialFxEl) radialFxEl.style.display = 'block';
   document.body.classList.add('radial-open');
-  if (radialCursorEl) radialCursorEl.style.display = 'block';
   updateRadialHighlight();
-  document.exitPointerLock(); // free the pointer so its movement can pick a wedge
+  // Release pointer lock so the real OS cursor is visible over the ring and
+  // raw client coordinates can highlight/select the wedge beneath it.
+  document.exitPointerLock();
   syncOverlay(); // the menu shows with the lock released — don't let the start overlay cover it
 }
 
@@ -4801,7 +4801,6 @@ function closeRadial(apply = true) {
   if (radialFxEl) radialFxEl.style.display = 'none';
   for (const w of radialEl.children) w.classList.remove('hi');
   document.body.classList.remove('radial-open');
-  if (radialCursorEl) radialCursorEl.style.display = 'none';
   if (apply && BUILD.radialHi >= 0 && BUILD.radialHi < BUILD_PIECES.length) setPiece(BUILD_PIECES[BUILD.radialHi].id);
   updateHubUI();
   requestLock();
@@ -4810,10 +4809,6 @@ function closeRadial(apply = true) {
 function updateRadialHighlight() {
   if (!radialEl || !BUILD.radialOpen) return;
   BUILD.radialHi = radialWedge();
-  if (radialCursorEl) {
-    radialCursorEl.style.left = mouse.x + 'px';
-    radialCursorEl.style.top = mouse.y + 'px';
-  }
   const wedges = radialEl.children;
   for (let k = 0; k < wedges.length; k++) wedges[k].classList.toggle('hi', k === BUILD.radialHi);
   updateHubUI();
@@ -4836,7 +4831,6 @@ function exitBuildMode() {
   if (radialEl) radialEl.style.display = 'none';
   if (radialFxEl) radialFxEl.style.display = 'none';
   document.body.classList.remove('radial-open');
-  if (radialCursorEl) radialCursorEl.style.display = 'none';
   if (BUILD.ghost) { buildGroup.remove(BUILD.ghost); BUILD.ghost = null; }
   BUILD.ghostKey = '';
   if (buildbarEl) buildbarEl.style.display = 'none';
@@ -4960,6 +4954,7 @@ const buildAPI = {
   get ghost() { return BUILD.ghost; },
   get radialOpen() { return BUILD.radialOpen; },
   get radialHi() { return BUILD.radialHi; },
+  get pointer() { return { x: mouse.x, y: mouse.y }; },
   get stairRot() { return BUILD.stairRot; },
   set stairRot(v) { BUILD.stairRot = ((v % 4) + 4) % 4; },
   get candIndex() { return BUILD.candIndex; },
