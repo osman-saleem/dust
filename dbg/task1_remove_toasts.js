@@ -61,7 +61,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     return { index: isl.trees.indexOf(t), wood0, wood1: sumWood(), hp0, hp1: t.health, state: t.state };
   });
   r.afterWoodHit = await snap();
-  await page.screenshot({ path: path.join(__dirname, 'task1_no_event_text.png') });
+  if (process.env.SHOT) await page.screenshot({ path: path.join(__dirname, 'task1_no_event_text.png') });
 
   // Fell that tree with real axe contacts; "Tree felled!" must not appear.
   r.fell = await page.evaluate(async () => {
@@ -93,7 +93,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     return { hp0, oneHitHp, oneHitStone, hp: n.health, alive: n.alive, stone: sumStone(), guard, inScene: isl.scene.children.includes(n.mesh) };
   });
   r.afterNodeBreak = await snap();
-  await page.screenshot({ path: path.join(__dirname, 'task1_node_broken_no_text.png') });
+  if (process.env.SHOT) await page.screenshot({ path: path.join(__dirname, 'task1_node_broken_no_text.png') });
 
   // Source-level guarantee: the announcement plumbing no longer exists.
   r.source = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');

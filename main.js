@@ -2540,6 +2540,43 @@ window.addEventListener('resize', () => {
 
 // True while the feet rest on a ladder tread: the L/U ladders are steeper
 // than the walkable-slope limit, so climbing them is allowed by design.
+// ---- Deployed ladder movement zone ------------------------------------
+// Separate from onLadder() below, which only identifies stair-tread floors.
+// A deployed ladder creates a thin invisible box along its length, in front of
+// the wall: local u across its width, depth outward from its surface, along
+// vertical distance from its bottom. Only the player's foot point decides
+// membership, so looking freely never changes whether they are held.
+let ladderJumpLatch = false;
+
+function ladderZoneAt(x, y, z) {
+  for (const rec of DEPLOY.placed) {
+    if (rec.type !== 'ladder') continue;
+    const dx = x - rec.x, dz = z - rec.z;
+    const u = dx * rec.tangent.x + dz * rec.tangent.z;
+    const depth = dx * rec.normal.x + dz * rec.normal.z;
+    const along = y - rec.base;
+    if (Math.abs(u) <= LADDER_ZONE_HALF_WIDTH && depth >= 0 && depth <= LADDER_ZONE_DEPTH &&
+        along >= -LADDER_ZONE_BELOW && along <= LADDER_H) return { rec, u, depth, along };
+  }
+  return null;
+}
+
+// WASD inside the ladder zone moves along the actual 3D look direction
+// (including pitch) for W/S, with A/D along camera-right. The result is
+// normalized so diagonals and looking straight up share one slow speed.
+function ladderMoveDirection(fwd, strafe) {
+  if (fwd === 0 && strafe === 0) return null;
+  const cp = Math.cos(pitch), sp = Math.sin(pitch);
+  const sy = Math.sin(headYaw), cy = Math.cos(headYaw);
+  const fx = -sy * cp, fy = sp, fz = -cy * cp; // camera forward in world space
+  let dx = fx * fwd + cy * strafe;
+  let dy = fy * fwd;
+  let dz = fz * fwd - sy * strafe;
+  const len = Math.hypot(dx, dy, dz);
+  if (len < 1e-9) return null;
+  return { x: dx / len, y: dy / len, z: dz / len };
+}
+
 function onLadder() {
   for (const f of floorRegions) {
     if (!f.ladder) continue;
@@ -2557,6 +2594,72 @@ function updatePlayer(dt) {
     if (keys['KeyD']) strafe += 1;
     if (keys['KeyA']) strafe -= 1;
   }
+
+  // ---- Deployed-ladder zone: zero gravity, heavy drag, slow 3D WASD ------
+  // If the feet are in a ladder's invisible box, gravity is skipped entirely
+  // and sprint state is ignored. Input drives a slow target velocity along
+  // the full 3D look direction; exponential drag is the molasses. A fresh
+  // Space press adds a brief upward push plus the held movement direction.
+  // Leaving the box simply falls through to the normal movement code below
+  // on the next frame, carrying the exact `vel` reached at the boundary.
+  const ladderRig = ladderZoneAt(pos.x, pos.y, pos.z);
+  if (ladderRig) {
+    playerSprinting = false;
+    const dir = ladderMoveDirection(fwd, strafe);
+    const tx = dir ? dir.x * LADDER_MOVE_SPEED : 0;
+    const ty = dir ? dir.y * LADDER_MOVE_SPEED : 0;
+    const tz = dir ? dir.z * LADDER_MOVE_SPEED : 0;
+    const kv = 1 - Math.exp(-LADDER_VISCOSITY * dt);
+    vel.x += (tx - vel.x) * kv;
+    vel.y += (ty - vel.y) * kv;
+    vel.z += (tz - vel.z) * kv;
+    if (keys['Space'] && !ladderJumpLatch) {
+      // Brief impulse: upward push plus (when any movement key is held) the
+      // normalized look-relative input direction. Viscous drag above pulls
+      // this extra velocity back to zero (or to the slow climb target).
+      let jx = 0, jy = LADDER_JUMP_VELOCITY, jz = 0;
+      if (dir) {
+        jx += dir.x * LADDER_JUMP_INPUT;
+        jy += dir.y * LADDER_JUMP_INPUT;
+        jz += dir.z * LADDER_JUMP_INPUT;
+      }
+      vel.set(jx, jy, jz);
+    }
+    ladderJumpLatch = !!keys['Space'];
+    onGround = false; // zero gravity: ground contact is just a solid boundary below
+    const lim = WORLD_SIZE / 2 - 2;
+    pos.x += vel.x * dt;
+    pos.z += vel.z * dt;
+    pos.x = THREE.MathUtils.clamp(pos.x, -lim, lim);
+    pos.z = THREE.MathUtils.clamp(pos.z, -lim, lim);
+    resolveCollisions();
+    const oldFeetY = pos.y;
+    pos.y += vel.y * dt;
+    if (vel.y > 0) {
+      let ceilY = Infinity;
+      for (const c of nearbyColliders(pos.x, pos.z)) {
+        if ((c.t !== 4 && c.t !== 5) || c.y0 === undefined) continue;
+        if (oldFeetY + PLAYER_HEIGHT <= c.y0 + 1e-6 &&
+            pos.y + PLAYER_HEIGHT > c.y0 &&
+            footprintOverlap(c, pos.x, pos.z, PLAYER_RADIUS)) {
+          if (c.y0 < ceilY) ceilY = c.y0;
+        }
+      }
+      if (ceilY < Infinity) { pos.y = ceilY - PLAYER_HEIGHT; vel.y = 0; }
+    }
+    const ladderGround = playerGroundAt(pos.x, pos.z, pos.y);
+    if (pos.y <= ladderGround) { pos.y = ladderGround; if (vel.y < 0) vel.y = 0; }
+    if (altSnapT > 0 && !altHeld) {
+      altSnapT = Math.max(0, altSnapT - dt);
+      const p = 1 - altSnapT / ALT_SNAP_TIME;
+      const e2 = p * p * (3 - 2 * p);
+      headYaw = altSnapFrom + wrapPi(altSnapTo - altSnapFrom) * e2;
+    }
+    camera.position.set(pos.x, pos.y + EYE_HEIGHT, pos.z);
+    camera.rotation.set(pitch, headYaw, 0);
+    return;
+  }
+  ladderJumpLatch = !!keys['Space']; // entering with Space already held must not auto-push
 
   // Sprinting only applies while moving straight forward; any strafe or
   // backward input drops to walk speed.
@@ -2736,6 +2839,7 @@ const ITEMS = {
   arrow: { name: 'Arrow', stack: MAX_STACK },
   pickaxe: { name: 'Pickaxe', stack: 1 },
   door: { name: 'Door', stack: MAX_STACK, category: 'deployable' },
+  ladder: { name: 'Ladder', stack: MAX_STACK, category: 'deployable' },
   stone: { name: 'Stone', stack: MAX_STACK },
   metal_ore: { name: 'Metal Ore', stack: MAX_STACK },
   high_quality_metal_ore: { name: 'High Quality Metal Ore', stack: MAX_STACK },
@@ -3329,6 +3433,26 @@ function makeDoorIconUrl() {
 }
 ITEMS.door.iconUrl = makeDoorIconUrl();
 
+// Ladder icon: two warm wooden rails with pale rungs.
+function makeLadderIconUrl() {
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = 64;
+  const c = cv.getContext('2d');
+  c.lineCap = 'round'; c.lineJoin = 'round';
+  c.strokeStyle = '#5b351c'; c.lineWidth = 10;
+  c.beginPath(); c.moveTo(18, 56); c.lineTo(26, 8); c.moveTo(46, 56); c.lineTo(38, 8); c.stroke();
+  c.strokeStyle = '#bd8244'; c.lineWidth = 6;
+  c.beginPath(); c.moveTo(18, 56); c.lineTo(26, 8); c.moveTo(46, 56); c.lineTo(38, 8); c.stroke();
+  c.strokeStyle = '#e0b575'; c.lineWidth = 4;
+  for (const [y, l, r] of [[47, 19, 45], [37, 21, 43], [27, 23, 41], [17, 25, 39]]) {
+    c.beginPath(); c.moveTo(l, y); c.lineTo(r, y - 1); c.stroke();
+  }
+  c.fillStyle = '#3a3632';
+  c.beginPath(); c.arc(18, 56, 3, 0, Math.PI * 2); c.arc(46, 56, 3, 0, Math.PI * 2); c.fill();
+  return cv.toDataURL();
+}
+ITEMS.ladder.iconUrl = makeLadderIconUrl();
+
 // ---- Inventory state ----
 const INV_COLS = 6;
 const INV_ROWS = 5;
@@ -3341,6 +3465,7 @@ inv[HOTBAR_START + 2] = { id: 'bow', count: 1 }; // bow starts in the 3rd invent
 inv[HOTBAR_START + 3] = { id: 'arrow', count: 40 }; // starting ammunition for the bow
 inv[HOTBAR_START + 4] = { id: 'pickaxe', count: 1 }; // pickaxe starts in hotbar slot 5
 inv[HOTBAR_START + 5] = { id: 'door', count: 3 }; // deployable door starts in hotbar slot 6
+inv[0] = { id: 'ladder', count: 5 }; // deployable ladders start in the first upper-inventory slot (drag to a hotbar slot to equip)
 let selected = 0; // selected hotbar index, 0..5
 let invOpen = false;
 
@@ -5856,11 +5981,61 @@ function buildDoorModel(ghost) {
   return { root, pivot, meshes };
 }
 
+// ---- Ladder: a second deployable kind ------------------------------------
+// Mounted upright on the vertical face of a building mesh. Local +Y is world
+// up, local +Z points outward from the wall into the air, local X runs across
+// the wall. The same record drives both the visible rails/rungs and the
+// invisible movement zone along the ladder's length.
+const LADDER_W = 0.72;
+const LADDER_H = 3.05;       // pokes slightly above a 3 m wall top to ease dismount
+const LADDER_STANDOFF = 0.006;
+const LADDER_BOTTOM_GAP = 0.04;
+const LADDER_VOL_MIN_Z = 0.012, LADDER_VOL_MAX_Z = 0.132;
+const LADDER_ZONE_HALF_WIDTH = LADDER_W / 2 + PLAYER_RADIUS * 0.5; // 0.66 m each side of centre
+const LADDER_ZONE_DEPTH = PLAYER_RADIUS + 0.18;                   // 0.78 m out from the wall surface
+const LADDER_ZONE_BELOW = 0.10;                                   // include feet at floor/base level for boarding
+const LADDER_MOVE_SPEED = 1.1;    // m/s slow molasses-speed movement in the zone
+const LADDER_VISCOSITY = 14;      // 1/s response: heavy damping, brief jump push decays fast
+const LADDER_JUMP_VELOCITY = 3.2; // m/s upward push on its own
+const LADDER_JUMP_INPUT = 1.6;    // extra m/s along the held movement direction when jumping
+const ladderRailMat = new THREE.MeshStandardMaterial({ color: 0x8c5a2f, roughness: 0.9 });
+const ladderRungMat = new THREE.MeshStandardMaterial({ color: 0xc08f58, roughness: 0.88 });
+capFog(ladderRailMat); capFog(ladderRungMat);
+
+function buildLadderModel(ghost) {
+  const root = new THREE.Group();
+  root.name = ghost ? 'ladder-ghost' : 'ladder';
+  const meshes = [];
+  const mat = (m) => ghost ? buildGhostMat : m;
+  const addBox = (w, h, d, x, y, z, m) => {
+    const mesh = new THREE.Mesh(unitBox, mat(m));
+    mesh.scale.set(w, h, d);
+    mesh.position.set(x, y, z);
+    root.add(mesh);
+    meshes.push(mesh);
+    return mesh;
+  };
+  const railW = 0.075;
+  for (const side of [-1, 1]) {
+    addBox(railW, LADDER_H, 0.08, side * (LADDER_W / 2 - railW / 2), LADDER_H / 2, 0.055, ladderRailMat);
+  }
+  const rungs = 10;
+  for (let i = 0; i < rungs; i++) {
+    const y = 0.26 + i * ((LADDER_H - 0.52) / (rungs - 1));
+    addBox(LADDER_W - railW * 2 + 0.065, 0.06, 0.06, 0, y, 0.095, ladderRungMat);
+  }
+  // Two dark wall brackets/ties behind the rails, visible through the rungs.
+  for (const y of [0.2, LADDER_H - 0.17]) addBox(0.55, 0.055, 0.04, 0, y, 0.022, doorIronMat);
+  return { root, meshes };
+}
+
 function ensureDeployGhost(kind) {
   if (!DEPLOY.ghost || DEPLOY.ghostKind !== kind) {
     if (DEPLOY.ghost) scene.remove(DEPLOY.ghost);
     if (kind === 'door') {
       DEPLOY.ghost = buildDoorModel(true).root;
+    } else if (kind === 'ladder') {
+      DEPLOY.ghost = buildLadderModel(true).root;
     } else {
       DEPLOY.ghost = new THREE.Group();
       DEPLOY.ghostKind = '';
@@ -5919,8 +6094,125 @@ function doorCandidateForRay(ray) {
   };
 }
 
+// Oriented ladder footprint in XZ: local u runs across the wall, local d runs
+// outward along the face normal. Returns a convex world-space quad.
+function ladderFootprint(x, z, nx, nz, minD = LADDER_VOL_MIN_Z, maxD = LADDER_VOL_MAX_Z) {
+  const tx = nz, tz = -nx, h = LADDER_W / 2;
+  return [[-h, minD], [h, minD], [h, maxD], [-h, maxD]].map(([u, d]) =>
+    [x + tx * u + nx * d, z + tz * u + nz * d]);
+}
+function colliderFootprint(c) {
+  return [[-c.hx, -c.hz], [c.hx, -c.hz], [c.hx, c.hz], [-c.hx, c.hz]].map(([lx, lz]) =>
+    [c.x + lx * c.cs + lz * c.sn, c.z - lx * c.sn + lz * c.cs]);
+}
+
+// True obstruction reason for a proposed upright ladder at root (x,y,z) with
+// outward horizontal normal n. Tests its thin volume against terrain, every
+// nearby solid collider, and already-placed ladders. Its own supporting wall
+// lies behind the plane, outside the volume, so merely touching is allowed.
+function ladderClippingReason(x, y, z, nx, nz) {
+  const tx = nz, tz = -nx, top = y + LADDER_H;
+  const rect = ladderFootprint(x, z, nx, nz);
+  // Terrain poking into the rails/rungs at any depth across the ladder.
+  for (const u of [-LADDER_W / 2, 0, LADDER_W / 2]) {
+    for (const d of [0.02, 0.07, 0.125]) {
+      const sx = x + tx * u + nx * d, sz = z + tz * u + nz * d;
+      if (sampleTerrain(sx, sz) > y + 0.015) return 'blocked by terrain';
+    }
+  }
+  for (const c of nearbyColliders(x, z)) {
+    if (c.t === 4) {
+      const cy0 = c.y0 !== undefined ? c.y0 : -Infinity, cy1 = c.y1 !== undefined ? c.y1 : Infinity;
+      if (cy1 <= y + 0.01 || cy0 >= top - 0.01) continue;
+      if (polysOverlap(rect, colliderFootprint(c))) return 'blocked';
+    } else if (c.t === 5) {
+      if (c.y0 !== undefined && (c.y1 <= y + 0.01 || c.y0 >= top - 0.01)) continue;
+      if (polysOverlap(rect, c.poly)) return 'blocked';
+    } else if (c.t === 2) {
+      if (!c.alive || !c.poly) continue;
+      if (polysOverlap(rect, c.poly)) return 'blocked';
+    } else if (c.t === 3) {
+      if (!c.levels) continue;
+      for (const lv of c.levels) {
+        if (lv.y < y - 0.25 || lv.y > top + 0.25) continue;
+        if (polysOverlap(rect, lv.poly)) return 'blocked';
+      }
+    } else if (c.t === 0) {
+      if (c.r <= 0 || (c.topY !== undefined && c.topY <= y + 0.01)) continue;
+      const dx = c.x - x, dz = c.z - z;
+      const u = dx * tx + dz * tz, d = dx * nx + dz * nz;
+      const du = THREE.MathUtils.clamp(u, -LADDER_W / 2, LADDER_W / 2);
+      const dd = THREE.MathUtils.clamp(d, LADDER_VOL_MIN_Z, LADDER_VOL_MAX_Z);
+      if ((u - du) * (u - du) + (d - dd) * (d - dd) < c.r * c.r) return 'blocked';
+    }
+  }
+  // No stacking a second ladder through an existing one.
+  for (const rec of DEPLOY.placed) {
+    if (rec.type !== 'ladder') continue;
+    if (top <= rec.base + 0.01 || y >= rec.base + LADDER_H - 0.01) continue;
+    if (polysOverlap(rect, ladderFootprint(rec.x, rec.z, rec.normal.x, rec.normal.z))) return 'occupied';
+  }
+  return null;
+}
+
+// A ray hit on an upright rectangular building mesh can host a ladder on its
+// vertical face. The ladder follows the hit horizontally (clamped so the whole
+// width stays on that face), anchors at the face bottom, and uses the same yaw
+// as the hit surface's outward normal.
+function ladderCandidateForRay(ray) {
+  camera.updateMatrixWorld(true);
+  const groups = BUILD.pieces.map((p) => p.group);
+  if (!groups.length) return null;
+  const hits = _deployRay.intersectObjects(groups, true);
+  let hit = null, piece = null;
+  for (const h of hits) {
+    if (h.distance > 8.0 || !h.face || !h.object || !h.object.isMesh) continue;
+    if (h.object.material === buildMatGlass) continue; // glass cannot host a ladder; look through it
+    hit = h;
+    piece = BUILD.pieces.find((p) => { let o = h.object; while (o && o !== p.group) o = o.parent; return !!o; });
+    break;
+  }
+  if (!hit || !piece) return null;
+  const mesh = hit.object;
+  // Only upright boxes are usable faces (walls, rectangular foundations...).
+  if (mesh.geometry !== unitBox || Math.abs(mesh.rotation.x) > 1e-5 || Math.abs(mesh.rotation.z) > 1e-5) return null;
+  const ln = hit.face.normal;
+  if (Math.abs(ln.y) > 0.12) return null; // walking surface/top, not a vertical face
+  const normal = ln.clone().transformDirection(mesh.matrixWorld);
+  if (Math.abs(normal.y) > 0.06) return null;
+  normal.y = 0; normal.normalize();
+  const nx = normal.x, nz = normal.z;
+  const tangent = new THREE.Vector3(nz, 0, -nx);
+  const halfW = Math.abs(ln.x) > 0.9 ? Math.abs(mesh.scale.z) * 0.5 : Math.abs(mesh.scale.x) * 0.5;
+  const center = mesh.getWorldPosition(new THREE.Vector3());
+  const faceBottom = center.y - Math.abs(mesh.scale.y) * 0.5;
+  const faceTop = center.y + Math.abs(mesh.scale.y) * 0.5;
+  const hitOffset = (hit.point.x - center.x) * tangent.x + (hit.point.z - center.z) * tangent.z;
+  const maxOffset = Math.max(0, halfW - LADDER_W / 2);
+  const offset = THREE.MathUtils.clamp(hitOffset, -maxOffset, maxOffset);
+  // Move from hit point to snapped lateral position; include outward standoff.
+  const x = hit.point.x + tangent.x * (offset - hitOffset) + nx * LADDER_STANDOFF;
+  const z = hit.point.z + tangent.z * (offset - hitOffset) + nz * LADDER_STANDOFF;
+  const base = faceBottom + LADDER_BOTTOM_GAP;
+  const yaw = Math.atan2(nx, nz);
+  const widthOK = halfW * 2 >= LADDER_W - 1e-4;
+  // Most of the ladder must be backed by the wall face; its top may poke a
+  // little above the wall (up to 35 cm) so it can reach over a wall top.
+  const heightOK = faceTop - faceBottom >= LADDER_H - 0.35 + LADDER_BOTTOM_GAP + 0.005;
+  let valid = widthOK && heightOK;
+  let reason = !widthOK ? 'face too narrow' : !heightOK ? 'face too short' : null;
+  const clip = valid ? ladderClippingReason(x, base, z, nx, nz) : null;
+  if (clip) { valid = false; reason = clip; }
+  return {
+    type: 'ladder', hostId: piece.id, hostMesh: mesh.uuid, valid, reason,
+    x, z, base, yaw, width: LADDER_W, height: LADDER_H, normal: { x: nx, z: nz }, tangent: { x: tangent.x, z: tangent.z },
+    surface: { halfWidth: halfW, bottom: faceBottom, top: faceTop, hitOffset, offset },
+  };
+}
+
 function deployCandidateFor(kind, ray) {
   if (kind === 'door') return doorCandidateForRay(ray);
+  if (kind === 'ladder') return ladderCandidateForRay(ray);
   return null;
 }
 
@@ -5985,6 +6277,25 @@ function placeDoor(cand) {
   return door;
 }
 
+function placeLadder(cand) {
+  const host = BUILD.pieces.find((p) => p.id === cand.hostId);
+  if (!host) return null;
+  const model = buildLadderModel(false);
+  model.root.position.set(cand.x, cand.base, cand.z);
+  model.root.rotation.y = cand.yaw;
+  deployGroup.add(model.root);
+  const ladder = {
+    id: DEPLOY.nextId++, type: 'ladder', hostId: host.id,
+    group: model.root, meshes: model.meshes,
+    x: cand.x, z: cand.z, base: cand.base, yaw: cand.yaw,
+    normal: { x: cand.normal.x, z: cand.normal.z }, tangent: { x: cand.tangent.x, z: cand.tangent.z },
+    height: LADDER_H, width: LADDER_W,
+  };
+  model.root.userData.deploy = ladder;
+  DEPLOY.placed.push(ladder);
+  return ladder;
+}
+
 function removeDeployable(rec) {
   if (rec.type === 'door') removeDoorCollider(rec);
   deployGroup.remove(rec.group);
@@ -6039,6 +6350,7 @@ function tryPlaceDeployable() {
   if (!cand || cand.type !== id || !cand.valid) return false;
   let rec = null;
   if (id === 'door') rec = placeDoor(cand);
+  else if (id === 'ladder') rec = placeLadder(cand);
   if (!rec) return false;
   const slot = HOTBAR_START + selected;
   const it = inv[slot];
@@ -6089,6 +6401,15 @@ const deployAPI = {
   get doorDuration() { return DOOR_ANIM_TIME; },
   get doorOpenAngle() { return DOOR_OPEN_ANGLE; },
   get reach() { return DOOR_REACH; },
+  get ladderConfig() {
+    return { width: LADDER_W, height: LADDER_H, standoff: LADDER_STANDOFF, bottomGap: LADDER_BOTTOM_GAP,
+      zoneHalfWidth: LADDER_ZONE_HALF_WIDTH, zoneDepth: LADDER_ZONE_DEPTH, zoneBelow: LADDER_ZONE_BELOW,
+      moveSpeed: LADDER_MOVE_SPEED, viscosity: LADDER_VISCOSITY, jumpVelocity: LADDER_JUMP_VELOCITY, jumpInput: LADDER_JUMP_INPUT };
+  },
+  get ladderActive() {
+    const z = ladderZoneAt(pos.x, pos.y, pos.z);
+    return z ? { id: z.rec.id, u: z.u, depth: z.depth, along: z.along } : null;
+  },
   held: heldDeployableId,
   place: tryPlaceDeployable,
   interact: tryToggleDoor,

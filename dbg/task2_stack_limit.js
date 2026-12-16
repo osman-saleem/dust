@@ -52,6 +52,16 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     return out;
   });
 
+  // Later tasks fill upper slot0 with ladders and hotbar slot6 with doors. Free
+  // that hotbar slot (move the door to an unused upper slot) so this stack-limit
+  // check can still observe x1000 on both the hotbar and the upper inventory.
+  r.freedHotbar = await page.evaluate(() => {
+    const isl = window.__island, inv = isl.inventory.slots;
+    inv[23] = inv[29]; inv[29] = null;
+    isl.inventory.selectHotbar(5);
+    return { hotbar29: inv[29], upper23: inv[23] && { ...inv[23] } };
+  });
+
   // End-to-end: two real stone nodes now fit 1000 each in one stack per node.
   r.nodes = await page.evaluate(async () => {
     const isl = window.__island, sleep = (ms) => new Promise((res) => setTimeout(res, ms));
