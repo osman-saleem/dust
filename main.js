@@ -3355,23 +3355,64 @@ function computePlacement(slot) {
   const f = slot.fid != null ? foundationById(slot.fid) : null;
   if (slot.fid != null && !f) return null;
   if (f) d.fid = f.id;
-  if (!f && !IS_FLOOR(t)) return null;
 
-  if (IS_WALL(t) || t === 'stairs') {
-    const edges = polyEdges(foundationPoly(f.type, f.x, f.z, f.yaw));
-    const E = edges[slot.e | 0];
-    if (!E) return null;
-    if (IS_WALL(t)) {
+  // Walls snap to three kinds of support — the top of an existing wall (the
+  // next storey stacks straight up), an edge of a floor slab, or an edge of a
+  // foundation — and never land free: every wall placement must find one.
+  if (IS_WALL(t)) {
+    const sup = slot.sup != null ? pieceById(slot.sup) : null;
+    if (slot.sup != null && (!sup || !sup.d)) return null;
+    if (sup && IS_WALL(sup.type)) {
+      // Stack on the wall's own line: same midpoint and yaw, base at its top.
+      d.sup = sup.id;
+      d.mid = sup.d.mid;
+      d.cx = sup.d.cx; d.cz = sup.d.cz;
+      d.yaw = sup.d.yaw;
+      d.base = sup.maxY;
+      d.top = d.base + WALL_H;
+      d.poly = edgeRect(sup.d.mid[0], sup.d.mid[1], d.yaw);
+      d.minY = d.base; d.maxY = d.top;
+      return d;
+    }
+    if (sup && IS_FLOOR(sup.type)) {
+      // Floor edge: the same edge geometry a foundation edge gives, seated
+      // on the slab top.
+      const edges = polyEdges(sup.d.poly);
+      const E = edges[slot.e | 0];
+      if (!E) return null;
+      d.sup = sup.id;
       d.e = slot.e | 0;
       d.mid = E.mid;
       d.cx = E.mid[0]; d.cz = E.mid[1];
       d.yaw = E.wallYaw;
-      d.base = f.maxY;
+      d.base = sup.maxY;
       d.top = d.base + WALL_H;
       d.poly = edgeRect(E.mid[0], E.mid[1], d.yaw);
       d.minY = d.base; d.maxY = d.top;
       return d;
     }
+    if (sup) return null; // walls seat on walls, floors and foundations only
+    if (!f) return null;
+    const edges = polyEdges(foundationPoly(f.type, f.x, f.z, f.yaw));
+    const E = edges[slot.e | 0];
+    if (!E) return null;
+    d.e = slot.e | 0;
+    d.mid = E.mid;
+    d.cx = E.mid[0]; d.cz = E.mid[1];
+    d.yaw = E.wallYaw;
+    d.base = f.maxY;
+    d.top = d.base + WALL_H;
+    d.poly = edgeRect(E.mid[0], E.mid[1], d.yaw);
+    d.minY = d.base; d.maxY = d.top;
+    return d;
+  }
+
+  if (!f && !IS_FLOOR(t)) return null;
+
+  if (t === 'stairs') {
+    const edges = polyEdges(foundationPoly(f.type, f.x, f.z, f.yaw));
+    const E = edges[slot.e | 0];
+    if (!E) return null;
     if (wallOrStairOnEdge(f, slot.e)) return null; // the stairs take the open edge
     d.e = slot.e | 0;
     d.mid = E.mid;
@@ -3809,12 +3850,28 @@ function candidatesFor(type, aim) {
     const v = viewYaw();
     push({ type, x: aim.x, z: aim.z, yaw: type === 'foundation_tri' ? v - Math.PI / 2 : -v });
   } else if (IS_WALL(type)) {
+    // Foundation edges (the ground storey).
     for (const f of BUILD.pieces) {
       if (f.type !== 'foundation_sq' && f.type !== 'foundation_tri') continue;
       const edges = polyEdges(foundationPoly(f.type, f.x, f.z, f.yaw));
       for (let e = 0; e < edges.length; e++) {
         if (near(edges[e].mid[0], edges[e].mid[1])) push({ type, fid: f.id, e });
       }
+    }
+    // Floor edges (upper storeys): the same edge sockets a foundation gives,
+    // seated on the slab top — this is what lets a building grow past one
+    // storey instead of being stuck with walls only on foundations.
+    for (const p of BUILD.pieces) {
+      if (!IS_FLOOR(p.type) || !p.d) continue;
+      const edges = polyEdges(p.d.poly);
+      for (let e = 0; e < edges.length; e++) {
+        if (near(edges[e].mid[0], edges[e].mid[1])) push({ type, sup: p.id, e });
+      }
+    }
+    // Wall tops: the next storey stacks straight up on an existing wall.
+    for (const p of BUILD.pieces) {
+      if (!IS_WALL(p.type) || !p.d) continue;
+      if (near(p.d.mid[0], p.d.mid[1])) push({ type, sup: p.id });
     }
   } else if (IS_FLOOR(type)) {
     for (const f of BUILD.pieces) {
