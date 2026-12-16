@@ -2925,6 +2925,24 @@ const VM_SWAY = {
   rate: 0,              // current angular rate, for diagnostics
   offset: { x: 0, y: 0, z: 0, rx: 0, ry: 0, rz: 0 },
 };
+// Camera-look sway. Turning the view lags the held item behind the head:
+// looking right translates it left on screen, and looking left translates it
+// right. The steady offset is proportional to camera angular velocity, from
+// zero up to ±max at the 90°/s reference; faster turns clamp at the maximum.
+// Vertical pitch gets the matching opposite-direction Y response. Both the
+// measured angular velocity and the offset are low-pass filtered so a quick
+// turn ramps in smoothly and the item eases back to its default pose on stop.
+const VM_LOOK = {
+  ref: Math.PI / 2,      // 90 degrees per second = full reference sway
+  maxX: 0.075,           // camera-local metres at 90°/s (moving right => -X)
+  maxY: 0.045,           // camera-local metres for pitch at 90°/s
+  velTau: 0.035,         // seconds: angular-velocity smoothing
+  offsetTau: 0.05,       // seconds: viewmodel sway easing
+  maxMeasured: Math.PI * 4, // ignore absurd single-frame teleport spikes beyond 720°/s
+  yawVel: 0, pitchVel: 0, rawYawVel: 0, rawPitchVel: 0,
+  targetX: 0, targetY: 0, x: 0, y: 0,
+  prevYaw: null, prevPitch: null,
+};
 // Temporary rotation used to keep the arm body-fixed while the head free-looks.
 const _vmAltAxis = new THREE.Vector3();
 const _vmAltQ = new THREE.Quaternion();
@@ -2962,6 +2980,48 @@ function updateViewmodelSway(dt) {
   VM_SWAY.offset.rz = s1 * rz * a;
 }
 
+function updateViewmodelLookSway(dt) {
+  if (VM_LOOK.prevYaw === null) {
+    VM_LOOK.prevYaw = yaw;
+    VM_LOOK.prevPitch = pitch;
+  }
+  const dyaw = wrapPi(yaw - VM_LOOK.prevYaw);
+  const dpitch = pitch - VM_LOOK.prevPitch;
+  VM_LOOK.prevYaw = yaw;
+  VM_LOOK.prevPitch = pitch;
+  if (dt <= 0) return;
+
+  const lim = VM_LOOK.maxMeasured;
+  // `yaw` is the body facing; during Alt free-look only headYaw changes, so the
+  // arm correctly sees no turn and stays body-fixed (task 2).
+  const rawYawVel = THREE.MathUtils.clamp(dyaw / dt, -lim, lim);
+  // Pitch only drives the arm while head and body are aligned. During Alt's
+  // independent head look the extra motion belongs to the head, not the arm.
+  const aligned = Math.abs(wrapPi(headYaw - yaw)) < 1e-4;
+  const rawPitchVel = aligned ? THREE.MathUtils.clamp(dpitch / dt, -lim, lim) : 0;
+  VM_LOOK.rawYawVel = rawYawVel;
+  VM_LOOK.rawPitchVel = rawPitchVel;
+
+  const kv = 1 - Math.exp(-dt / VM_LOOK.velTau);
+  VM_LOOK.yawVel += (rawYawVel - VM_LOOK.yawVel) * kv;
+  VM_LOOK.pitchVel += (rawPitchVel - VM_LOOK.pitchVel) * kv;
+  // Negative yaw velocity is a turn to the right, which pushes the item left
+  // (negative camera-local X); a left turn is positive and pushes it right.
+  // Positive pitch velocity is looking up, so negate to push the item down.
+  VM_LOOK.targetX = VM_LOOK.maxX * THREE.MathUtils.clamp(VM_LOOK.yawVel / VM_LOOK.ref, -1, 1);
+  VM_LOOK.targetY = -VM_LOOK.maxY * THREE.MathUtils.clamp(VM_LOOK.pitchVel / VM_LOOK.ref, -1, 1);
+  const ko = 1 - Math.exp(-dt / VM_LOOK.offsetTau);
+  VM_LOOK.x += (VM_LOOK.targetX - VM_LOOK.x) * ko;
+  VM_LOOK.y += (VM_LOOK.targetY - VM_LOOK.y) * ko;
+  // Once the camera has been still long enough, settle to exact zero rather
+  // than leaving an imperceptible asymptotic residue.
+  if (Math.abs(VM_LOOK.yawVel) < 1e-4 && Math.abs(VM_LOOK.pitchVel) < 1e-4 &&
+      Math.abs(VM_LOOK.x) < 2e-4 && Math.abs(VM_LOOK.y) < 2e-4) {
+    VM_LOOK.yawVel = 0; VM_LOOK.pitchVel = 0; VM_LOOK.x = 0; VM_LOOK.y = 0;
+    VM_LOOK.targetX = 0; VM_LOOK.targetY = 0;
+  }
+}
+
 function equipViewmodel(id) {
   if (id === vmId) return;
   vmId = id;
@@ -2982,6 +3042,10 @@ function equipViewmodel(id) {
 }
 
 function updateViewmodel(dt) {
+  // Track/decay the sway state even while a non-model item (e.g. the building
+  // plan) is equipped, so switching back to the axe never resumes stale lag.
+  updateViewmodelLookSway(dt);
+  updateViewmodelSway(dt);
   if (!vmMesh) return;
   if (vmT < 1) {
     vmT = Math.min(1, vmT + dt / 0.22);
@@ -3007,9 +3071,8 @@ function updateViewmodel(dt) {
     vmGroup.rotation.x += a;
     vmGroup.position.y -= 0.22 * Math.max(0, -a / 1.7);
   }
-  updateViewmodelSway(dt);
-  vmGroup.position.x += VM_SWAY.offset.x;
-  vmGroup.position.y += VM_SWAY.offset.y;
+  vmGroup.position.x += VM_SWAY.offset.x + VM_LOOK.x;
+  vmGroup.position.y += VM_SWAY.offset.y + VM_LOOK.y;
   vmGroup.position.z += VM_SWAY.offset.z;
   vmGroup.rotation.x += VM_SWAY.offset.rx;
   vmGroup.rotation.y += VM_SWAY.offset.ry;
@@ -5482,7 +5545,7 @@ function updateFallingLogs(dt) {
 const clock = new THREE.Clock();
 
 // Debug hook for browser console inspection.
-window.__island = { scene, camera, renderer, terrain, water, sampleTerrain, groundAt, playerGroundAt, cabin, floorRegions, player: { pos, vel }, keys, get walkSpeed() { return WALK_SPEED; }, get runSpeed() { return RUN_SPEED; }, get airMove() { return AIR_MOVE; }, get airControl() { return AIR_CONTROL; }, setYaw: (v) => { yaw = v; headYaw = v; }, setPitch: (v) => { pitch = v; }, get yaw() { return yaw; }, get headYaw() { return headYaw; }, get altHeld() { return altHeld; }, warp: (x, z) => { pos.set(x, groundAt(x, z), z); vel.set(0, 0, 0); onGround = true; }, tick: updatePlayer, get onGround() { return onGround; }, get landPause() { return landPause; }, colliderCount: colliders.length, colliders, treeCount, trees, CHOP_HITS, swing: startSwing, get swinging() { return swingT >= 0; }, get vm() { return vmId; }, get vmGroup() { return vmGroup; }, get vmSway() { return { phase: VM_SWAY.phase, blend: VM_SWAY.blend, sprintMix: VM_SWAY.sprintMix, rate: VM_SWAY.rate, offset: { ...VM_SWAY.offset } }; }, get sprintingNow() { return playerSprinting; }, treeDebug, treePositions, treeBillboards, get treeSpCounts() { return SPECIES.map((s) => s.trees.length); }, species: SPECIES.map((s) => ({ id: s.id, trunkColor: s.trunkColor, canopyColor: s.canopyColor })), boulderCount, boulderPositions, logCount, branchCount, logPositions, branchPositions, woodDiag, setDayTime: (t) => { timeOfDay = ((t % 1) + 1) % 1; }, dayLength: DAY_LENGTH, get timeOfDay() { return timeOfDay; }, inventory: { slots: inv, dropped, get open() { return invOpen; }, get selected() { return selected; }, get target() { return target; }, toggle: toggleInventory, selectHotbar, throwItem, tryPickup, setLocked: (v) => { locked = v; syncOverlay(); } }, build: buildAPI };
+window.__island = { scene, camera, renderer, terrain, water, sampleTerrain, groundAt, playerGroundAt, cabin, floorRegions, player: { pos, vel }, keys, get walkSpeed() { return WALK_SPEED; }, get runSpeed() { return RUN_SPEED; }, get airMove() { return AIR_MOVE; }, get airControl() { return AIR_CONTROL; }, setYaw: (v) => { yaw = v; headYaw = v; }, setPitch: (v) => { pitch = v; }, get yaw() { return yaw; }, get headYaw() { return headYaw; }, get altHeld() { return altHeld; }, warp: (x, z) => { pos.set(x, groundAt(x, z), z); vel.set(0, 0, 0); onGround = true; }, tick: updatePlayer, get onGround() { return onGround; }, get landPause() { return landPause; }, colliderCount: colliders.length, colliders, treeCount, trees, CHOP_HITS, swing: startSwing, get swinging() { return swingT >= 0; }, get vm() { return vmId; }, get vmGroup() { return vmGroup; }, get vmSway() { return { phase: VM_SWAY.phase, blend: VM_SWAY.blend, sprintMix: VM_SWAY.sprintMix, rate: VM_SWAY.rate, offset: { ...VM_SWAY.offset } }; }, get sprintingNow() { return playerSprinting; }, get vmLookSway() { return { yawVel: VM_LOOK.yawVel, pitchVel: VM_LOOK.pitchVel, rawYawVel: VM_LOOK.rawYawVel, rawPitchVel: VM_LOOK.rawPitchVel, targetX: VM_LOOK.targetX, targetY: VM_LOOK.targetY, x: VM_LOOK.x, y: VM_LOOK.y, maxX: VM_LOOK.maxX, maxY: VM_LOOK.maxY, ref: VM_LOOK.ref, velTau: VM_LOOK.velTau, offsetTau: VM_LOOK.offsetTau }; }, treeDebug, treePositions, treeBillboards, get treeSpCounts() { return SPECIES.map((s) => s.trees.length); }, species: SPECIES.map((s) => ({ id: s.id, trunkColor: s.trunkColor, canopyColor: s.canopyColor })), boulderCount, boulderPositions, logCount, branchCount, logPositions, branchPositions, woodDiag, setDayTime: (t) => { timeOfDay = ((t % 1) + 1) % 1; }, dayLength: DAY_LENGTH, get timeOfDay() { return timeOfDay; }, inventory: { slots: inv, dropped, get open() { return invOpen; }, get selected() { return selected; }, get target() { return target; }, toggle: toggleInventory, selectHotbar, throwItem, tryPickup, setLocked: (v) => { locked = v; syncOverlay(); } }, build: buildAPI };
 
 function animate() {
   requestAnimationFrame(animate);
