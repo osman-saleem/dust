@@ -4459,6 +4459,7 @@ function updateGhost() {
 // ---- radial menu ----------------------------------------------------
 const radialEl = document.getElementById('radial');
 const radialFxEl = document.getElementById('radialfx');
+const radialCursorEl = document.getElementById('radial-cursor');
 const buildbarEl = document.getElementById('buildbar');
 
 function buildRadial() {
@@ -4481,12 +4482,6 @@ function buildRadial() {
       '<span class="ic" style="transform:rotate(' + (-ang) + 'deg)">' + pieceIcon(p.id) + '</span>' +
       '<span class="lbl">' + p.name + '</span>';
     w.style.transform = 'rotate(' + ang + 'deg) translateY(-140px)';
-    w.addEventListener('mousedown', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      BUILD.radialHi = k;
-      closeRadial(true);
-    });
     radialEl.appendChild(w);
   });
   updateHubUI();
@@ -4508,32 +4503,45 @@ function updateHubUI() {
 // is up the pointer lock is released, so raw client coordinates map straight
 // onto the ten 36 degree sectors around the screen centre.
 function radialWedge() {
-  const r = radialEl.getBoundingClientRect();
-  const dx = mouse.x - (r.left + r.width / 2);
-  const dy = mouse.y - (r.top + r.height / 2);
+  const cx = window.innerWidth / 2, cy = window.innerHeight / 2;
+  const dx = mouse.x - cx, dy = mouse.y - cy;
+  // The cursor always opens in the middle of the hub; the hub itself selects
+  // nothing. A wedge only becomes active once the cursor leaves the hub.
+  const hub = radialFxEl && radialFxEl.querySelector('.hub');
+  const hubR = hub ? hub.getBoundingClientRect().width / 2 : 100;
+  if (Math.hypot(dx, dy) < hubR) return -1;
   const k = Math.round((Math.atan2(dy, dx) * 180 / Math.PI + 90) / 36);
   return ((k % 10) + 10) % 10;
 }
 
 function openRadial() {
-  if (BUILD.mode !== 'build' || !radialEl) return;
+  if (BUILD.mode !== 'build' || !radialEl || BUILD.radialOpen) return;
   BUILD.radialOpen = true;
-  BUILD.radialHi = radialWedge();
+  // Every opening starts at the exact screen/radial centre, not wherever the
+  // OS pointer happened to be when the previous radial closed.
+  mouse.x = window.innerWidth / 2;
+  mouse.y = window.innerHeight / 2;
+  BUILD.radialHi = -1;
   radialEl.style.display = 'flex';
   if (radialFxEl) radialFxEl.style.display = 'block';
+  document.body.classList.add('radial-open');
+  if (radialCursorEl) radialCursorEl.style.display = 'block';
   updateRadialHighlight();
-  document.exitPointerLock(); // free the cursor so the mouse can pick a wedge
+  document.exitPointerLock(); // free the pointer so its movement can pick a wedge
   syncOverlay(); // the menu shows with the lock released — don't let the start overlay cover it
 }
 
-// apply=false cancels the menu without selecting (Esc); R release, a wedge
-// click or a canvas click select. The pointer is re-locked afterwards so build
-// mode resumes immediately.
+// Right-button release selects whatever wedge the cursor is on at that exact
+// moment. apply=false is only for cancelling with Esc. A left click is never
+// needed (and does not select) while the ring is held open.
 function closeRadial(apply = true) {
   if (!BUILD.radialOpen) return;
   BUILD.radialOpen = false;
   radialEl.style.display = 'none';
   if (radialFxEl) radialFxEl.style.display = 'none';
+  for (const w of radialEl.children) w.classList.remove('hi');
+  document.body.classList.remove('radial-open');
+  if (radialCursorEl) radialCursorEl.style.display = 'none';
   if (apply && BUILD.radialHi >= 0 && BUILD.radialHi < BUILD_PIECES.length) setPiece(BUILD_PIECES[BUILD.radialHi].id);
   updateHubUI();
   requestLock();
@@ -4542,6 +4550,10 @@ function closeRadial(apply = true) {
 function updateRadialHighlight() {
   if (!radialEl || !BUILD.radialOpen) return;
   BUILD.radialHi = radialWedge();
+  if (radialCursorEl) {
+    radialCursorEl.style.left = mouse.x + 'px';
+    radialCursorEl.style.top = mouse.y + 'px';
+  }
   const wedges = radialEl.children;
   for (let k = 0; k < wedges.length; k++) wedges[k].classList.toggle('hi', k === BUILD.radialHi);
   updateHubUI();
@@ -4554,7 +4566,7 @@ function enterBuildMode() {
   if (!BUILD.piece) BUILD.piece = 'foundation_sq';
   BUILD.ghostKey = '';
   if (buildbarEl) buildbarEl.style.display = 'block';
-  showToast('Build mode — R pieces (release to pick) · LMB place · X remove · Esc exit');
+  showToast('Build mode — hold RMB: pieces (release to pick) · R rotate stairs · LMB place · X remove · Esc exit');
 }
 
 function exitBuildMode() {
@@ -4563,6 +4575,8 @@ function exitBuildMode() {
   BUILD.radialOpen = false;
   if (radialEl) radialEl.style.display = 'none';
   if (radialFxEl) radialFxEl.style.display = 'none';
+  document.body.classList.remove('radial-open');
+  if (radialCursorEl) radialCursorEl.style.display = 'none';
   if (BUILD.ghost) { buildGroup.remove(BUILD.ghost); BUILD.ghost = null; }
   BUILD.ghostKey = '';
   if (buildbarEl) buildbarEl.style.display = 'none';
@@ -4607,7 +4621,7 @@ function updateBuildBar(cand) {
   buildbarEl.style.display = 'block';
   let html = '<b>' + pieceName(BUILD.piece) + '</b>';
   if (cand) html += cand.ok ? ' <span class="ok">✓ valid</span>' : ' <span class="no">✗ ' + cand.reason + '</span>';
-  html += ' <span class="hint">R pieces (release to pick) · LMB place · X remove · Esc exit</span>';
+  html += ' <span class="hint">hold RMB: pieces (release to pick) · R rotate stairs · LMB place · X remove · Esc exit</span>';
   buildbarEl.innerHTML = html;
 }
 
@@ -4615,17 +4629,14 @@ function updateBuildBar(cand) {
 document.addEventListener('keydown', (e) => {
   if (BUILD.mode !== 'build') return;
   if (e.code === 'KeyR' && !BUILD.radialOpen) {
-    // While an L/U staircase is the selected piece and the aim sits over a
-    // square support it can seat on, R cycles its orientation through the
-    // four quarter turns instead of opening the pieces wheel. Everywhere
-    // else R keeps opening the wheel.
-    if ((BUILD.piece === 'l_stairs' || BUILD.piece === 'u_stairs') &&
-        candidatesFor(BUILD.piece, buildAimPoint()).length > 0) {
+    // With the building plan in hand, R rotates the selected piece only when
+    // it is not rotationally symmetric. U/L stairs get a quarter turn; every
+    // other piece ignores R. The radial menu now lives on held right mouse.
+    if ((BUILD.piece === 'l_stairs' || BUILD.piece === 'u_stairs') && !e.repeat) {
       BUILD.stairRot = (BUILD.stairRot + 1) % 4;
-      e.preventDefault();
-      return;
     }
-    openRadial(); e.preventDefault(); return;
+    e.preventDefault();
+    return;
   }
   if (BUILD.radialOpen) {
     // Esc cancels the menu without picking; Q/X stay inert while it is up.
@@ -4636,21 +4647,32 @@ document.addEventListener('keydown', (e) => {
   else if (e.code === 'KeyX') { removeAimed(); e.preventDefault(); }
   else if (e.code === 'Escape') { exitBuildMode(); e.preventDefault(); }
 });
-document.addEventListener('keyup', (e) => {
-  if (e.code === 'KeyR' && BUILD.radialOpen) { closeRadial(); e.preventDefault(); }
-});
 
 renderer.domElement.addEventListener('mousedown', (e) => {
   if (BUILD.mode !== 'build') return;
   if (BUILD.radialOpen) {
-    // A click while the menu is up selects the highlighted wedge.
-    if (e.button === 0) closeRadial(true);
+    // While the ring is held open, clicks do not pick or close it: piece
+    // selection happens on the right-button release itself.
+    e.preventDefault();
+    return;
+  }
+  if (e.button === 2) {
+    // Hold RMB: opening always starts with the cursor at the hub centre.
+    openRadial();
     e.preventDefault();
     return;
   }
   if (e.button === 0) { placeFromAim(); e.preventDefault(); }
 });
-renderer.domElement.addEventListener('contextmenu', (e) => e.preventDefault());
+window.addEventListener('mouseup', (e) => {
+  if (e.button === 2 && BUILD.radialOpen) {
+    updateRadialHighlight(); // sample the wedge under the cursor at release
+    closeRadial(true);
+    e.preventDefault();
+  }
+});
+window.addEventListener('blur', () => { if (BUILD.radialOpen) closeRadial(false); });
+window.addEventListener('contextmenu', (e) => e.preventDefault());
 renderer.domElement.addEventListener('wheel', (e) => {
   if (BUILD.mode === 'build' && !BUILD.radialOpen) {
     e.preventDefault();
