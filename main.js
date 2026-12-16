@@ -6802,6 +6802,11 @@ function spawnPlayerArrow() {
 }
 
 function stickArrow(a, hitX, hitY, hitZ) {
+  // Every arrow landing (ground, tree, rock, building...) throws the same
+  // bright spark burst as a successful axe/pickaxe contact, from the exact
+  // impact point and back out along the incoming trajectory.
+  const incoming = a.vel.lengthSq() > 1e-9 ? a.vel.clone().normalize() : a.dir.clone().normalize();
+  spawnToolSparks(new THREE.Vector3(hitX, hitY, hitZ), incoming.negate(), 'arrow', 'arrow-landing', 15);
   const d = a.vel.clone().normalize();
   if (!Number.isFinite(d.x) || d.lengthSq() < 0.5) d.copy(a.dir);
   a.dir.copy(d);
