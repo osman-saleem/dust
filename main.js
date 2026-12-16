@@ -862,6 +862,52 @@ function groundAt(x, z) {
   return h;
 }
 
+// Highest solid point directly above (x,z) on a baked triangle set, together
+// with the height-field gradient of the surface that supplied it. Rocks and
+// fallen logs use the very triangles that are rendered, so their walkable
+// tops are faceted/sloped exactly like the visible mesh rather than a stack
+// of coarse horizontal slabs.
+function topSurfaceAt(tris, x, z) {
+  let bestY = -Infinity, bestGx = 0, bestGz = 0;
+  for (let i = 0; i < tris.length; i += 9) {
+    const x1 = tris[i], y1 = tris[i + 1], z1 = tris[i + 2];
+    const x2 = tris[i + 3], y2 = tris[i + 4], z2 = tris[i + 5];
+    const x3 = tris[i + 6], y3 = tris[i + 7], z3 = tris[i + 8];
+    const e1x = x2 - x1, e1z = z2 - z1, e2x = x3 - x1, e2z = z3 - z1;
+    const det = e1x * e2z - e2x * e1z;
+    if (Math.abs(det) < 1e-10) continue;
+    const px = x - x1, pz = z - z1;
+    const u = (px * e2z - e2x * pz) / det;
+    const v = (e1x * pz - px * e1z) / det;
+    if (u < -1e-6 || v < -1e-6 || u + v > 1 + 1e-6) continue;
+    const y = y1 + u * (y2 - y1) + v * (y3 - y1);
+    if (y <= bestY) continue;
+    bestY = y;
+    // Plane normal n = (v2-v1) x (v3-v1); height-field gradient is (-nx/ny, -nz/ny).
+    const e1y = y2 - y1, e2y = y3 - y1;
+    const nx = e1y * e2z - e1z * e2y;
+    const ny = e1z * e2x - e1x * e2z;
+    const nz = e1x * e2y - e1y * e2x;
+    bestGx = -nx / ny;
+    bestGz = -nz / ny;
+  }
+  return bestY > -Infinity ? { y: bestY, gx: bestGx, gz: bestGz } : null;
+}
+
+// Highest rock/log top the feet can currently stand on or step up to.
+function organicSurfaceAt(x, z, feetY) {
+  const lim = feetY + STEP_OVER + 1e-3;
+  let best = null;
+  for (const c of nearbyColliders(x, z)) {
+    if (!c.tris) continue;
+    if (c.t === 2 && (!c.alive || c.tag !== 'log')) continue;
+    if (c.t !== 2 && c.t !== 3) continue;
+    const s = topSurfaceAt(c.tris, x, z);
+    if (s && s.y <= lim && (!best || s.y > best.y)) best = s;
+  }
+  return best;
+}
+
 // Height-aware ground for the player. A plain groundAt() returns the highest
 // floor under a point, which would teleport a player standing under an upper
 // floor up onto it. playerGroundAt() only considers regions whose top is
@@ -874,6 +920,8 @@ function playerGroundAt(x, z, feetY) {
     if (f.top > lim) continue;
     if (floorRegionContains(f, x, z)) h = Math.max(h, f.top);
   }
+  const organic = organicSurfaceAt(x, z, feetY);
+  if (organic && organic.y > h) h = organic.y;
   return h;
 }
 const floorRegions = [];
@@ -1441,6 +1489,27 @@ function hullXZ(pts) {
   return hull;
 }
 
+// Flatten a geometry's world-space triangles for exact vertical surface
+// queries (walking on rocks and fallen trunks). Positions are baked through
+// the instance matrix, so each gameplay query is just a small triangle scan.
+function worldTriangles(geo, mtx) {
+  const pos = geo.attributes.position, index = geo.index, n = pos.count;
+  const count = index ? index.count / 3 : Math.floor(n / 3);
+  const out = new Float32Array(count * 9);
+  const e = mtx.elements;
+  let o = 0;
+  for (let t = 0; t < count; t++) {
+    for (let k = 0; k < 3; k++) {
+      const vi = index ? index.getX(t * 3 + k) : t * 3 + k;
+      const x = pos.getX(vi), y = pos.getY(vi), z = pos.getZ(vi);
+      out[o++] = e[0] * x + e[4] * y + e[8] * z + e[12];
+      out[o++] = e[1] * x + e[5] * y + e[9] * z + e[13];
+      out[o++] = e[2] * x + e[6] * y + e[10] * z + e[14];
+    }
+  }
+  return out;
+}
+
 // A boulder is not one footprint. Its silhouette shrinks and flares with
 // height, and on a slope the part the player's body meets sits at a different
 // world height on each side, so a single projection either blocks at the
@@ -1469,6 +1538,15 @@ function boulderLevels(geo, mtx, cx, cz) {
     const r = Math.hypot(X - cx, Z - cz);
     if (r > rMax) rMax = r;
   }
+  const triCount = index ? index.count / 3 : Math.floor(n / 3);
+  const tris = new Float32Array(triCount * 9);
+  for (let t = 0; t < triCount; t++) {
+    for (let k = 0; k < 3; k++) {
+      const vi = index ? index.getX(t * 3 + k) : t * 3 + k;
+      const o = (t * 3 + k) * 3;
+      tris[o] = wx[vi]; tris[o + 1] = wy[vi]; tris[o + 2] = wz[vi];
+    }
+  }
 
   // Terrain the player can occupy around the rock, plus the body height and
   // the jump apex; levels outside this band of world heights can never be hit.
@@ -1484,11 +1562,10 @@ function boulderLevels(geo, mtx, cx, cz) {
   }
   const yStart = Math.max(yMin, gLo - 0.6);
   const yStop = Math.min(yMax, gHi + PLAYER_HEIGHT + JUMP_HEIGHT + 0.5);
-  if (!(yStop - yStart > 0.1)) return [];
+  if (!(yStop - yStart > 0.1)) return { levels: [], tris };
   const nL = Math.floor((yStop - yStart) / ROCK_LEVEL) + 1;
   const buckets = Array.from({ length: nL }, () => []);
 
-  const triCount = index ? index.count / 3 : Math.floor(n / 3);
   const V = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
   for (let t = 0; t < triCount; t++) {
     let lo = Infinity, hi = -Infinity;
@@ -1518,7 +1595,7 @@ function boulderLevels(geo, mtx, cx, cz) {
     const hull = hullXZ(buckets[s]);
     if (hull.length >= 3) levels.push({ y: yStart + s * ROCK_LEVEL, poly: hull });
   }
-  return levels;
+  return { levels, tris };
 }
 
 // Footprint of a fallen log: the horizontal projection of a tilted cylinder.
@@ -1623,8 +1700,8 @@ function logFootprint(cx, cz, hx, hz, slope, hl, r0, r1) {
       boulderPositions.push({ x: px, y: sampleTerrain(px, pz), z: pz });
       // Only the part of the rock the player's body can actually meet
       // collides, so the footprint matches what they see at their own height.
-      const levels = boulderLevels(rockGeos[model], m4, px, pz);
-      if (levels.length) colliders.push({ t: 3, x: px, z: pz, levels });
+      const rock = boulderLevels(rockGeos[model], m4, px, pz);
+      if (rock.levels.length) colliders.push({ t: 3, x: px, z: pz, levels: rock.levels, tris: rock.tris });
     }
   }
   boulderCount = perModel[0].length + perModel[1].length + perModel[2].length;
@@ -1771,12 +1848,14 @@ const logColliders = []; // instanceId -> collider record, for chop targeting
           q.setFromUnitVectors(up, axis.normalize());
           m4.compose(place.set(px, seat, pz), q, scale.set(girth, len, girth));
           list.push(m4.clone());
+          const surfaceTris = tag === 'log' ? worldTriangles(geo, m4) : null;
           positions.push({ x: px, y: seat, z: pz, len, girth });
           const hl = len / 2;
           colliders.push({
             t: 2, x: px, z: pz, hx, hz, hl, hlx: hl / Math.sqrt(1 + slope * slope),
             r0, r1, slope, seat,
             poly: logFootprint(px, pz, hx, hz, slope, hl, r0, r1),
+            tris: surfaceTris,
             tag, idx: list.length - 1, alive: true,
             health: tag === 'log' ? LOG_HITS : 0, decals: [], m: m4.clone(),
           });
@@ -1973,16 +2052,30 @@ function resolveCollisions() {
   for (const c of nearbyColliders(pos.x, pos.z)) {
     if (c.t === 2) {
       if (!c.alive) continue; // ground away: deadwood no longer blocks
-      const u = THREE.MathUtils.clamp(
-        (pos.x - c.x) * c.hx + (pos.z - c.z) * c.hz, -c.hl, c.hl);
-      const rr = c.r0 + (c.r1 - c.r0) * ((u + c.hl) / (2 * c.hl));
-      const uh = THREE.MathUtils.clamp(u, -c.hlx, c.hlx);
-      const top = c.seat + c.slope * uh + rr * 1.15;
-      if (top - pos.y <= STEP_OVER) continue; // low deadwood: walk over it
+      if (c.tris) {
+        // Full trunks expose their rendered upper triangle as walkable ground.
+        // If the feet are on it (or within one step below it), this body is
+        // standing on the trunk, not walking into its side.
+        const surf = topSurfaceAt(c.tris, pos.x, pos.z);
+        if (surf && surf.y - pos.y <= STEP_OVER + 1e-3) continue;
+      } else {
+        const u = THREE.MathUtils.clamp(
+          (pos.x - c.x) * c.hx + (pos.z - c.z) * c.hz, -c.hl, c.hl);
+        const rr = c.r0 + (c.r1 - c.r0) * ((u + c.hl) / (2 * c.hl));
+        const uh = THREE.MathUtils.clamp(u, -c.hlx, c.hlx);
+        const top = c.seat + c.slope * uh + rr * 1.15;
+        if (top - pos.y <= STEP_OVER) continue; // thin twigs: walk over them
+      }
       resolvePolygon(c.poly, pr, pos, vel);
     } else if (c.t === 3) {
       // Resolve against only the rock cross-sections the body band covers, so
       // the block follows the rock's own silhouette at the player's elevation.
+      // If the baked rock surface is at/just below the feet, the player is
+      // standing on or stepping up onto the rock: do not shove them off it.
+      if (c.tris) {
+        const surf = topSurfaceAt(c.tris, pos.x, pos.z);
+        if (surf && surf.y - pos.y <= STEP_OVER + 1e-3) continue;
+      }
       const yLo = pos.y, yHi = pos.y + PLAYER_HEIGHT;
       for (const lv of c.levels) {
         if (lv.y >= yLo && lv.y <= yHi) resolvePolygon(lv.poly, pr, pos, vel);
@@ -2250,11 +2343,21 @@ function updatePlayer(dt) {
     // edge onto terrain metres below — a fabricated cliff whose "uphill"
     // component cancels legitimate walking whenever the surface underfoot
     // is a piece (foundations rise only FOUND_RISE, floors sit WALL_H up).
-    const onPiece = playerGroundAt(pos.x, pos.z, pos.y) > sampleTerrain(pos.x, pos.z) + 1e-3;
+    const groundHere = playerGroundAt(pos.x, pos.z, pos.y);
+    const organic = organicSurfaceAt(pos.x, pos.z, pos.y);
+    const onOrganic = organic !== null && Math.abs(groundHere - organic.y) < 1e-5;
+    const onPiece = !onOrganic && groundHere > sampleTerrain(pos.x, pos.z) + 1e-3;
     if (!onPiece) {
-      const e = 2;
-      const gx = (playerGroundAt(pos.x + e, pos.z, pos.y) - playerGroundAt(pos.x - e, pos.z, pos.y)) / (2 * e);
-      const gz = (playerGroundAt(pos.x, pos.z + e, pos.y) - playerGroundAt(pos.x, pos.z - e, pos.y)) / (2 * e);
+      let gx, gz;
+      if (onOrganic) {
+        // Exact gradient of the rendered rock/trunk facet under the feet:
+        // same walkable-slope rule as the terrain height field.
+        gx = organic.gx; gz = organic.gz;
+      } else {
+        const e = 2;
+        gx = (playerGroundAt(pos.x + e, pos.z, pos.y) - playerGroundAt(pos.x - e, pos.z, pos.y)) / (2 * e);
+        gz = (playerGroundAt(pos.x, pos.z + e, pos.y) - playerGroundAt(pos.x, pos.z - e, pos.y)) / (2 * e);
+      }
       const g2 = gx * gx + gz * gz;
       // The reference ladders are steeper than the 45-degree walkable-slope
       // limit, so while the feet rest on a ladder tread (the treads tile the
