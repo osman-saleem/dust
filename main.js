@@ -2925,6 +2925,9 @@ const VM_SWAY = {
   rate: 0,              // current angular rate, for diagnostics
   offset: { x: 0, y: 0, z: 0, rx: 0, ry: 0, rz: 0 },
 };
+// Temporary rotation used to keep the arm body-fixed while the head free-looks.
+const _vmAltAxis = new THREE.Vector3();
+const _vmAltQ = new THREE.Quaternion();
 
 function updateViewmodelSway(dt) {
   const hspeed = Math.hypot(vel.x, vel.z);
@@ -3011,6 +3014,22 @@ function updateViewmodel(dt) {
   vmGroup.rotation.x += VM_SWAY.offset.rx;
   vmGroup.rotation.y += VM_SWAY.offset.ry;
   vmGroup.rotation.z += VM_SWAY.offset.rz;
+  // Alt free-look turns only the head; the arm holding the item belongs to the
+  // body. vmGroup is parented to the camera for screen-space rendering, so
+  // when the head is turned away from the body counter-rotate the viewmodel
+  // about the world-up axis, expressed in camera-local coordinates. This is
+  // the exact rigid counter-rotation of the camera's extra head yaw (including
+  // during the release ease), keeping the item's world position and
+  // orientation fixed relative to the stationary torso. At full free-look the
+  // axe therefore swings out of view instead of remaining glued to the screen.
+  const altOff = wrapPi(headYaw - yaw);
+  if (Math.abs(altOff) > 1e-7) {
+    // Camera-local direction of world +Y for a YXZ camera pitched by `pitch`.
+    _vmAltAxis.set(0, Math.cos(pitch), -Math.sin(pitch));
+    _vmAltQ.setFromAxisAngle(_vmAltAxis, -altOff);
+    vmGroup.position.applyQuaternion(_vmAltQ);
+    vmGroup.quaternion.premultiply(_vmAltQ);
+  }
 }
 
 function selectHotbar(i) {
