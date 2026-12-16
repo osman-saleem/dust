@@ -160,6 +160,17 @@
     }
     #radial .wedge.hi .plate { display: block; }
     #radial .wedge.hi .ic svg { width: 40px; height: 40px; color: #fff; }
+    /* While right mouse holds the ring open, draw our own pointer so every
+       opening visibly starts at the exact hub centre, independent of where
+       the OS pointer was parked before the pointer lock was released. */
+    body.radial-open, body.radial-open #radial .wedge { cursor: none; }
+    #radial-cursor {
+      position: fixed; left: 50%; top: 50%; z-index: 30; display: none;
+      width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%;
+      background: #fff; border: 2px solid #17202a;
+      box-shadow: 0 1px 5px rgba(0,0,0,.65);
+      pointer-events: none;
+    }
     #buildbar {
       position: fixed; left: 50%; transform: translateX(-50%); bottom: 84px;
       z-index: 20; display: none; pointer-events: none;
@@ -207,7 +218,7 @@
       <span><kbd>E</kbd> pick up</span>
       <span><kbd>Left Click</kbd> swing axe</span>
       <span><kbd>2</kbd> building plan</span>
-      <span><kbd>R</kbd> hold: piece menu, cursor freed &mdash; move the mouse and release <kbd>R</kbd> to pick &middot; <kbd>LMB</kbd> place &middot; <kbd>RMB</kbd> rotate &middot; <kbd>Q</kbd>/<kbd>wheel</kbd> cycle &middot; <kbd>X</kbd> remove</span>
+      <span>building plan: hold <kbd>RMB</kbd> for the piece menu &mdash; the cursor starts centred; move onto a piece and release to pick &middot; <kbd>R</kbd> rotate U/L stairs &middot; <kbd>LMB</kbd> place &middot; <kbd>X</kbd> remove</span>
       <span><kbd>Esc</kbd> close menu / exit build</span>
     </div>
   </div>
@@ -220,6 +231,7 @@
   <div id="drag-ghost"></div>
   <div id="radialfx"></div>
   <div id="radial"></div>
+  <div id="radial-cursor"></div>
   <div id="buildbar"></div>
   <script type="module" src="./main.js"></script>
 </body>
