@@ -709,3 +709,25 @@ MERGED_BOW_CHECKS                           exit=0  202/202
 ```
 
 The same synced branch immediately before merge also passed `node dbg/task6_bow_rest_lower.js` 7/7, `node dbg/task21_arrow_hits.js` 26/26 and `node dbg/task22_arrow_attachment.js` 11/11. `48fd6e8` was pushed to `origin/master` (`a82d84f..48fd6e8 master -> master`, exit 0). Port 8021 was verified not listening and `git status --short` clean before this ledger-only follow-up. Scope/risk note: visual verification is through inspected headless Edge 1280x720 captures in the live game for rest, drawn bow, axe and pickaxe; long-session playing and other aspect ratios/FOVs were not separately re-captured for this visual change. The separate nocked-arrow aiming overlay remains intentionally on top while the bow itself is depth-tested, so its reticle tip stays visible.
+
+## Current backlog — soften dark grass-blade back sides (todo item 3)
+
+| # | Task | Commit | Check command | Result |
+|---|---|---|---|---|
+| 3 | Grass blade back sides too dark / too much contrast with the ground beneath; soften the shading | `a607f71` | `SHOT=1 node dbg/task34_grass_softness.js` | PASS (6/6), exit 0, zero page errors. Root cause: short-grass blades are double-sided Lambert ribbons with upward-biased vertex normals (Y 0.9742); Three's built-in double-sided lighting multiplies the normal by `faceDirection`, turning every camera-back-facing blade's normal downward into the dark ground hemisphere with little direct sun. Tall-grass 3D ribbons are double-sided MeshStandardMaterial with raw geometric ribbon normals and the same flip; their baked billboard copied that lighting. Before-fix pixel calibration (grass visible vs hidden on the identical frame): short blades `66,376` sampled pixels had luminance p05 `37.56`, p10 `40.48`, p50 `121.07`; grass/underlying-ground ratio p05 `0.266`, p10 `0.288`, p25 `0.346`; 25.0% of blade pixels were below luminance 48 and 32.2% had ratio below 0.42. Tall-grass detail `5,935` pixels had luminance p05 `43.86`, p10 `45.65`, p50 `93.73`, ratio p05 `0.299`, p10 `0.323`. Fix: `patchGrassSoftNormals` replaces the compiled `normal_fragment_begin` normal flip with the same sky-biased normal on both faces (marked `DUST_SOFT_GRASS_NORMALS` in GLSL and tagged `material.userData.softGrassNormals`). Short grass keeps its existing upward vertex normals and Lambert wind/fade shader; tall-grass blade vertices now carry soft normals `(0.22,0.95,0.10)` normalized (tilted along each blade's bend), and its detail materials + bake sprite material use the patch. After-fix: short blades `56,705` sampled pixels luminance p05 `120.94`, p10 `125.93`, p50 `152.15`; ratio p05 `0.845`, p10 `0.881`, p25 `0.948`, p50 `1.103`; 0% below luminance48, 0% ratio<0.42. Tall detail `6,045` pixels luminance p05 `82.02`, p10 `88.24`, p50 `110.88`, ratio p05 `0.549`, p10 `0.591`, p50 `0.781`, dark fraction0. All three tall-grass variants' materials report softGrassNormals; the compiled program marker was found in the live short-grass shader. Screenshots `dbg/task34_short_grass.png` (carpet over ground) and `dbg/task34_tall_grass.png` (real variant 2 near trees with surrounding short grass) were inspected: blades now read as soft lit yellow-green leaves with only natural root gradients; no black back-face spikes or harsh speckled contrast remain, and the tall clump is medium green rather than near-black. Existing `node dbg/task5_foliage.js` remains ALL PASS. The older `dbg/task9_short_grass.js` exits1 with exactly one failed check, its known stale exact-count snapshot (`resourceNodes:60`; live is63 since the high-quality-metal task); its geometry/material/count/wind/fade/performance checks otherwise pass unchanged. |
+
+### Feature-branch verification after syncing primary
+
+Commit `a607f71` on `fix/soften-grass-backface-shadows` contains Stage03/Stage04, `dbg/task34_grass_softness.js` and both inspected capture PNGs. Runtime files were changed after the initial green run only by a comment wording edit before this commit; pixel screenshot runs are from the final code. Fresh project `node server.js 8021` per probe, no SHOT override for final numeric runs, stopped after each; zero page errors:
+
+```
+node dbg/task1_hq_metal.js                  exit=0  ALL PASS 14/14
+node dbg/task2_item_models.js               exit=0  ALL PASS 37/37
+node dbg/task3_furnace.js                   exit=0  ALL PASS 66/66
+node dbg/task13_multiplayer.js              exit=0  ALL PASS 40/40
+REQUIRED_SUITE                              exit=0  157/157
+node dbg/task34_grass_softness.js           exit=0  ALL PASS 6/6
+node dbg/task5_foliage.js                   exit=0  ALL PASS
+```
+
+Port 8021 was verified closed afterwards.

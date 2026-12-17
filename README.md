@@ -232,6 +232,18 @@ consumes support and lowers the percentage. The resulting raw percentage is
   below remain visible. The separate nocked-arrow aiming overlay intentionally
   stays on top so its reticle tip is never hidden behind the bow limb.
 
+## Grass lighting
+
+Short-grass carpet blades and the 3D tall-grass variants are thin double-sided
+ribbons, not opaque two-faced solids. Both sides use a sky-biased upward normal
+and keep it through the lighting shader instead of flipping the back face
+downward into the dark hemisphere. This removes the near-black underside
+spikes and their harsh contrast with the lawn while retaining the day/night
+sun, ambient sky and per-blade colour variation. Short grass keeps its vertex
+colour gradient and wind shader; tall-grass blade geometry uses soft upward
+normals and its baked distance billboard uses the same soft-normal material so
+the LOD matches up close.
+
 ## Controls
 
 **WASD** move, **Shift** sprint, **Space** jump, **mouse** look, **LMB**
@@ -469,3 +481,11 @@ Additional gameplay regressions:
   writes depth. `SHOT=1` writes the inspected `dbg/task33_bow_rest.png`,
   `dbg/task33_bow_aim.png`, `dbg/task33_axe.png` and
   `dbg/task33_pickaxe.png`.
+- `SHOT=1 node dbg/task34_grass_softness.js` — grass back-face lighting
+  regression. Renders the same frozen frame with the short-grass carpet hidden
+  and visible to isolate real blade pixels against the terrain beneath them,
+  then verifies the dark-underside luminance ratios are lifted and very dark
+  blade pixels are gone. Checks the compiled soft-normal shader marker and
+  tests real tall-grass detail pixels the same way, including all three tall
+  variants' materials. `SHOT=1` writes the inspected
+  `dbg/task34_short_grass.png` and `dbg/task34_tall_grass.png`.
