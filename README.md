@@ -79,3 +79,8 @@ Additional gameplay regressions:
   repeated placements, and turning a furnace on/off. Furnace fire illumination
   comes from a permanent 10-light pool (the nearest burning furnaces), so
   placing or equipping a furnace never changes the point-light count.
+- `node dbg/task15_escape_lock.js` — checks one-press Escape options behavior:
+  normal Escape toggling, opening options when the browser consumes Escape to
+  exit pointer lock, and the hidden-cursor soft-lock fallback that keeps mouse
+  look live and silently reacquires real pointer lock on the next allowed
+  gesture. It also verifies the cursor returns for inventory and options.

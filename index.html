@@ -8,6 +8,10 @@
   <style>
     html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: #a9c9e4; }
     canvas { display: block; }
+    /* Camera-control grace after an Escape-closed dialog: the browser may
+       reject requestPointerLock from an Escape keydown, so keep the cursor
+       hidden and keep mouse-look active until the real lock is reacquired. */
+    body.soft-locked, body.soft-locked * { cursor: none !important; }
     #overlay {
       position: fixed; inset: 0; z-index: 10;
       display: flex; flex-direction: column; align-items: center; justify-content: center;

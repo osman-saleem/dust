@@ -2,6 +2,7 @@
    DONE 4921419 — furnace lights use a permanent pool and shaders are warmed at startup; `node dbg/task14_furnace_lag.js` 18/18.
 
 2: if need to press escape twice for the options menu to come up. this is not correct, it should be one press of escape brings it up, one press closes it, and when it closes my cursor should not be free, it should be hidden and used for moving the camera.
+   DONE 6ecbaf4 — first Escape opens options even when the browser consumes the pointer-lock exit; closing restores hidden-cursor camera control (real lock or soft-lock grace); `node dbg/task15_escape_lock.js` 17/17.
 
 3: if i open a furnace with e, i should close it with tab. right now i have to press escape, and then my mouse cursor is free, and i have to click near the middle of the screen to lock it back into the camera. this is incorrect behaviour. open with e, close with tab, and my mouse is controlling the camera, thats the correct behaviour
 
