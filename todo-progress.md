@@ -413,3 +413,31 @@ node dbg/task22_arrow_attachment.js      exit=0  ALL PASS 11/11
 ```
 
 Remaining scope/risk: world-contact arrows are still locally detected against collider proxies (deployable ladder has no collider so an arrow goes through to whatever is behind it rather than embedding in the ladder mesh); a host removed on the exact frame an arrow is created is caught on the following frame; if the owning shooter disconnects while an arrow is stuck to a still-existing host, observers keep rendering the shared embedded arrow until that host disappears or is picked up, then they detach it locally. Death-driven arrow release shares this mechanism and is also exercised once corpse/backpack behavior lands in item 4.
+
+## Current backlog — death limbs and lootable backpacks (todo item 4)
+
+| # | Task | Commit | Check command | Result |
+|---|---|---|---|---|
+| 4 | On death detach all limbs to fall with physics and disappear after 10 s; leave a shared storage backpack with all inventory that other players can loot, lasting 1 hour unless emptied | `33b7835` + `442b59c` | `SHOT=1 node dbg/task26_death_backpack.js` | PASS (17/17), exit 0, zero console/page errors on Alice (looter), Bob (dead owner) and Cara (observer). Dead remote avatars hide immediately (`alive:false`, `avatarVisible:false`); each client spawns seven clipped rigid pieces (head, arm-left/right, leg-left/right, torso, pelvis) at the actual death pose. Materials are cloned and hidden held-tool groups excluded. A compact physics sim gives each piece its own outward/upward velocity and tumbling angular velocity, gravity 25, oriented-box ground contact/bounce, unstable-rod tipping, and a settle phase that aligns the thinnest face to the ground by about 2.5 s. All seven moved/tumbled, came to rest (`sleeping:true`) grounded and below standing height, then holders were removed from the scene at the 10 s deadline (observed 10.228 s, duration constant 10). Inventory slots 0..29 are copied exactly into a room `backpacks` record at death position with `expiresAt-createdAt=3600000`. Every client renders the same nine-mesh canvas rucksack. Real aiming shows "Press E to loot Bob's Backpack"; real E opens the 30-slot storage grid beside inventory with a free cursor, all carried stacks painted, x-counts including x137 stone. Real mouse drag moved 137 stone to Alice's inventory slot 2 and removed it from bag/observer copies live; a second real drag moved Alice's 40 arrows (slot 27) into empty bag slot 2. Real click Take All transferred all remaining stacks; totals equal Alice's originals + Bob's entire carried inventory, server removed the empty bag/model on all clients immediately. Unit checks on the exported Room verify alive-player death reports are ignored, empty inventories create no bag, invalid/over-capacity stacks sanitize, duplicate death does not duplicate the bag, and tick removes an expired record. Screenshots `dbg/task26_corpse_and_backpack.png` (detached limbs piled around the loot prompt) and `dbg/task26_backpack_loot_open.png` (inventory grid, painted backpack slots, Take All) were inspected. |
+
+### Feature-branch verification after syncing primary
+
+Runtime/probe/screenshots commit `33b7835` on `feature/death-backpack-loot`, followed by test-only timing hardening `442b59c` (`partsSnap0` velocity threshold was too phase-sensitive; now every piece must have nonzero velocity/angular velocity, at least five visibly moving parts, and >=5 rotated pieces). `git fetch origin` / `git pull --ff-only origin master` reported primary still at `f6a263c`; merge was already up to date and `git merge-base --is-ancestor master HEAD` exited 0. With no SHOT overrides and a fresh project `node server.js 8021` per probe stopped afterwards, exit codes are as shown:
+
+```
+node dbg/task1_hq_metal.js               exit=0  ALL PASS 14/14
+node dbg/task2_item_models.js            exit=0  ALL PASS 37/37
+node dbg/task3_furnace.js                exit=0  ALL PASS 66/66
+node dbg/task13_multiplayer.js           exit=0  ALL PASS 40/40
+REQUIRED_SUITE                           exit=0  157/157
+node dbg/task26_death_backpack.js        exit=0  ALL PASS 17/17 (twice after the test-only tweak)
+node dbg/task19_vitals.js                exit=0  ALL PASS 28/28
+node dbg/task21_arrow_hits.js            exit=0  ALL PASS 26/26
+node dbg/task22_arrow_attachment.js      exit=0  ALL PASS 11/11
+node dbg/task24_server_arrow_authority.js exit=0 ALL PASS 6/6
+node dbg/task25_arrow_support_loss.js    exit=0  ALL PASS 17/17
+```
+
+One pre-tweak run of task26 reported 16/17 only because an observer snapshot happened after the head/pelvis bounce had slowed below an arbitrary 0.3 m/s threshold; all gameplay/rest/expiry checks passed. The hardened probe requires nonzero initial velocities/angular velocities, visible motion and rotation; two fresh runs passed 17/17. `SHOT=1 node dbg/task26_death_backpack.js` passed and its two screenshots were inspected: the first shows detached head/torso/limbs around the central "Press E to loot Bob's Backpack" prompt and canvas bag; the second shows the inventory alongside the Backpack grid with painted stacks/counts and Take All.
+
+Remaining scope/risk for item 4: ragdoll limbs are client-rendered clones of the existing blocky avatar pieces with lightweight rigid-body physics, not a per-bone skeletal simulation or server-synced debris; each observer simulates the same death pose independently, and a late joiner arriving after a death only receives the persistent backpack, not the short-lived limbs. Bags are server-owned but their contents are supplied/updated by clients (the same trust model as furnace containers) with sanitization and capacity limits; no proximity enforcement on `backpack:set` was added. The 1-hour expiry is verified deterministically at the Room tick level rather than by waiting an hour in a browser. Corpse pieces all rest grounded in local testing; steep-slope/edge falls were not soak-tested.

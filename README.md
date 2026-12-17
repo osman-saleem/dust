@@ -96,6 +96,26 @@ surface it reaches and becomes a shared stuck arrow there.
   joiners see the landed state. Terrain is permanent, so arrows in the ground
   stay stuck.
 
+## Death, detached limbs, and lootable backpacks
+
+- A lethal hit hides the standing player avatar immediately. The visible
+  explorer breaks into seven independent physical pieces — head, both arms,
+  both legs, upper torso and pelvis — spawned at their exact death pose. They
+  carry outward/tumbling velocities, bounce under gravity, settle on the
+  ground after about two seconds, and all disappear ten seconds after death.
+  Other players see the same dismemberment at the victim's position; the
+  victim's own view also spawns the same physical limbs behind the death
+  screen. Respawning restores a whole living avatar without waiting for the
+  old limbs' timer.
+- Every inventory slot (including hotbar tools, ammo and deployables) is copied
+  into a 30-slot **Backpack** at the death location. The room owns this
+  storage record and stamps it with a one-hour lifetime. Every client sees the
+  same canvas rucksack. Aim at it and press **E** to loot: the storage grid
+  opens beside the player's inventory. Drag stacks either way, or press
+  **Take All**; **Tab/E/Esc** closes. Changes replicate live to every player.
+  When the last stack is removed the bag and its world model disappear
+  immediately; otherwise the server expires it after 3,600,000 ms.
+
 ## Multiplayer model
 
 - `server.js` is a dependency-free Node HTTP + RFC 6455 WebSocket server. It
@@ -282,3 +302,14 @@ Additional gameplay regressions:
   up the furnace, felling the tree with an axe contact, and Bob leaving the
   room each release the stuck arrow to fall and sleep on the ground. Checks
   Alice, observer Bob and late-joiner Cara plus the permanent-terrain control.
+- `SHOT=1 node dbg/task26_death_backpack.js` — three-client death regression.
+  Bob dies carrying controlled stacks of stone/wood/metal ore plus defaults:
+  checks the hidden standing avatar, seven labeled physical limbs with real
+  velocities/tumbling, all settling on the ground by ~2.5 s and vanishing at
+  the ten-second limit. Checks the shared canvas bag, exact 30-slot contents,
+  one-hour server timestamp, centre-reticle prompt, real **E** opening the loot
+  grid, real mouse drags in both directions, live observer updates, **Take
+  All** emptying and removing the bag/model everywhere, plus deterministic
+  Room unit checks for dead-only creation, empty-input rejection, no duplicate
+  per death and expiry-on-tick. `SHOT=1` writes
+  `dbg/task26_corpse_and_backpack.png` and `dbg/task26_backpack_loot_open.png`.
