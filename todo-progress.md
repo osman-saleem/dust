@@ -776,3 +776,24 @@ node dbg/task23_radial_cursor_repeat.js     exit=0  ALL PASS 13/13
 ```
 
 All listed runs had zero page errors.
+
+### Final merged-primary verification (door code locks)
+
+The synced `feature/door-code-locks` branch was merged into refreshed `master` with `git merge --no-ff feature/door-code-locks -m "Merge branch 'feature/door-code-locks'"`, producing `1cb23d2` on primary. Immediately before merging, fetch/pull reported primary still at `bed1c49`; all branch work was committed (`1b4559b` implementation/tests/docs/ten PNGs, `22be3e9` ledger/todo). On merged primary `1cb23d2`, with no SHOT overrides and a fresh project `node server.js 8021` stopped after every probe, every run exited 0 with zero page errors:
+
+```
+node dbg/task1_hq_metal.js                  exit=0  ALL PASS 14/14
+node dbg/task2_item_models.js               exit=0  ALL PASS 37/37
+node dbg/task3_furnace.js                   exit=0  ALL PASS 66/66
+node dbg/task13_multiplayer.js              exit=0  ALL PASS 40/40
+REQUIRED_SUITE                              exit=0  157/157
+node dbg/task35_code_lock.js                exit=0  ALL DONE 40/40
+node dbg/task28_respawn_inventory.js        exit=0  ALL PASS 10/10
+MERGED_CODE_LOCK_CHECKS                     exit=0  207/207
+```
+
+`1cb23d2` was pushed to `origin/master` (`bed1c49..1cb23d2 master -> master`, exit 0). Port8021 was verified not listening and `git status --short` clean before this ledger-only follow-up. Scope/risk notes: the lock is a gameplay/UI access gate with room-authoritative damage and room-stored plain four-digit lock data (not encrypted credentials); authorization is by current connection/client id and resets on unlock as requested. Locked hardware radial controls are limited to authorized users, while the unlocked lock's setup/remove controls are available through its hardware radial. The automated coverage uses loopback three-client Edge at1280×720 plus inspected captures; WAN latency, hostile modified clients beyond the ignored/validated ops, and other aspect ratios were not separately exercised. The in-page helper captures are purposeful visual evidence and no scratch files remain.
+
+## Whole-request completion snapshot — every unfinished todo.txt item done
+
+All four owner items in the working snapshot were implemented on their own branches from synced primary, committed with tests/docs/evidence, verified on the synced branch, merged with `--no-ff` merge commits, retested on merged primary, and pushed to `origin/master`. Final merged-primary commits in order: item1 floor snapping `d35d8f2` (feature `b5629f6`), item2 bow/viewmodel `48fd6e8` (feature `fdfc11c`, probe stability `ac65cf8`), item3 grass shading `f292c25` (fix `a607f71`), item4 code lock `1cb23d2` (feature `1b4559b`). Each item also has its own docs/ledger merge on primary and was already recorded above; `todo.txt` carries a DONE note for each. Required suite totals remained157/157 on each merged primary, and per-item new/fixed regression totals were task32 6/6, task33 10/10, task34 6/6, task35 40/40. No Dust server remains running on port8021 (all managed/probe servers stopped; final port check closed) and the tracked worktree is clean. Remaining risks/not-verified limitations are listed in each item's final subsection above.
