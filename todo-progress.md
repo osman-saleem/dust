@@ -241,7 +241,7 @@ FINAL_MERGED_CHECKS                     exit=0  168/168
 
 All runs reported zero FAIL lines and zero page/console errors. After the last probe the project Dust server was stopped and verified absent: port 8021 was not listening, no `node ... server.js` process remained, and no `cmd ... start-server.bat` process remained. Known scope/risk for item 1: the arrow is anchored to the victim's feet/body-yaw frame rather than a separately animated limb bone, so it follows all player translation, vertical movement and body turning but does not add extra sway from arm/leg animation; body-shape deformation and corpse/backpack behavior are item 4's scope. Remaining untested conditions are high-latency packet loss and long-session soak. These are implementation scope notes, not failures of the requested follow-while-moving behavior.
 
-## Building radial cursor — visible on every reopening
+## Building radial cursor — first native-cursor attempt (soft-lock design; superseded by corrected implementation below)
 
 | # | Task | Commit | Check command | Result |
 |---|---|---|---|---|
@@ -291,3 +291,35 @@ FINAL_CHECKS                             exit=0  225/225
 ```
 
 This table was rerun on merged primary `4ad2954` and on the synced feature branch with identical pass counts, zero FAIL lines and zero page/console errors. Physical CUA headed-Edge verification was performed on the same `main.js` patch (`1ef70c2`) before merge; hardware cursor visibility cannot be asserted by the headless Node probe and is recorded above from Win32 `GetCursorInfo`. After the final probe the exact project server processes were stopped and verified absent: port 8021 not listening, no `node ... server.js` process, no `start-server.bat`. Remaining scope/risk: after radial closes, build mode intentionally stays in CSS/soft-lock hidden-cursor camera control (the same motion-delta mouse-look mechanism as the existing Escape fallback) until the player leaves build mode; this is what keeps the real cursor visible on every reopening. The OS restores its physical pointer to its previous screen coordinate, which a web page cannot warp, so reopening resets the logical selector to hub centre and ignores that parked move until real pointer motion; the visible system pointer itself may reappear at that previous position rather than exactly centre. No long high-DPI/multi-monitor or long-session soak was performed.
+
+## Building radial pointer — corrected continuous pointer-lock implementation
+
+The soft-lock design above was rejected by the owner after live play exposed two regressions: (1) keeping the game unlocked gave limited camera turn because the hidden OS pointer hit screen edges; (2) clicking to place a block from soft-lock requested native pointer lock while the button was down, so Edge hid the hardware cursor on the next radial opening. Those are real defects of the prior approach and supersede its 9/9 probe result, which only checked soft-lock DOM state and missed the user-visible aiming limitation.
+
+| # | Task | Commit | Check command | Result |
+|---|---|---|---|---|
+| R2 | Opening the building radial must not limit camera aim after closing, must show its pointer on every opening including the first after placing a block, and must always start at exact screen centre | `7afd7d2` | `node dbg/task23_radial_cursor_repeat.js` | PASS (13/13), exit 0, no console/page errors. New architecture: never release or re-request native pointer lock during build mode at all. The initial real click owns native relative mouse look continuously. While RMB is held the radial uses the locked mouse's relative `movementX/Y` to advance a virtual pointer from exact viewport centre, clamped only to the viewport. An ordinary white, black-outlined pointer arrow (`#radial-cursor`, inline SVG, 28x32, drop shadow) is drawn at that point and hidden on close. This is intentionally a drawn arrow, not the Windows hardware cursor: the web page cannot reliably show/warp the native cursor through Edge's locked/unlocked transitions. Native mouselook resumes immediately on RMB release with relative motion and no edge limit. No `requestLock()` is issued on radial close when already native-locked. |
+
+Physical headed Edge (`Edg/159.0.4402.55`) verification on the final patch using CUA system mouse input and the actual game: after physical click start and Digit2, native pointer lock is active. First physical RMB hold kept `document.pointerLockElement === canvas`, `locked:true, soft:false`, overlay `display:block` at `left:691px, top:430.5px` (arrow hotspot at exact centre `[693,431.5]` on the 1386x863 CSS viewport), no wedge highlighted; screenshots inspected show the white arrow with dark outline clearly at hub centre. Physical rightward movement under lock generated `movementX:+251, movementY:-59`; virtual pointer moved to `[944,372.5]`, arrow followed, only wedge2 highlighted and hub showed Wall. Physical RMB release selected `wall`, still `locked:true`, zero pointer-lock change events. Moving the physical mouse left gave `movementX:-693`, changing yaw from `-1.5708` to `-0.0462` rad with native lock still active (no edge-limited aiming). Second physical opening after that camera turn again rendered the arrow at `[693,431.5]`/hub centre with no highlight; moving upward `movementY:-288` moved the arrow to `[693,142.5]` and highlighted wedge0, release selected `foundation_sq`. After resetting the camera to a known valid aim, a real physical left click placed a foundation (`build.pieces` 0→1) while still native locked. The very next physical RMB opening (immediately after placement) showed overlay `display:block`, `left:691px, top:430.5px`, pointer `[693,431.5]`, `hi:-1`, `locked:true, soft:false`, with zero pointerlockchange events throughout. Screenshot at that moment was also inspected and shows the pointer at centre over the ring. Headless equivalent captures `dbg/task23_radial_cursor_center.png` and `dbg/task23_radial_cursor_after_place.png` are committed and were inspected.
+
+Automated headless regression rewritten to assert the owner's three symptoms: real start click and Digit2 acquire lock once (`pointerlockchange` count 1); opening1 shows visible opaque arrow at `[638,359]` box (hotspot at `[640,360]`), relative motion to wedge2 highlights Wall and release selects it with `locked:true, plc:1`; opening2 again centred selects Square Foundation; a real left-button press places it (`pieces` 0→1) still locked; the very first opening immediately after placement is visible at exact centre with `hi:-1` and releases in hub keeping foundation; after closing, five +500px relative moves rotate yaw from `-1.5708` through `-2.6708,-3.7708,-4.8708,-5.9708,-7.0708` = `+5.5 rad` without pointer lock release; a -1500px reverse sweep turns `+3.3 rad` back; a later opening after placement+turn is again centred, highlights L Stairs on wedge8 with relative motion and selects `l_stairs`; final lock state `locked:true, soft:false`, only one pointerlockchange total, overlay hidden `display:none` after close, zero errors. `SHOT=1` run also passed 13/13 and wrote both PNGs.
+
+### Feature-branch verification
+
+On `fix/radial-native-aim` at `7afd7d2`, each probe below got a fresh project `node server.js 8021` and no SHOT override (the standalone headed test windows and servers were closed); all exited 0:
+
+```
+node dbg/task1_hq_metal.js               exit=0  ALL PASS 14/14
+node dbg/task2_item_models.js            exit=0  ALL PASS 37/37
+node dbg/task3_furnace.js                exit=0  ALL PASS 66/66
+node dbg/task13_multiplayer.js           exit=0  ALL PASS 40/40
+REQUIRED_SUITE                           exit=0  157/157
+node dbg/task23_radial_cursor_repeat.js  exit=0  ALL PASS 13/13
+node dbg/task15_escape_lock.js           exit=0  ALL PASS 17/17
+node dbg/task16_furnace_tab.js           exit=0  ALL PASS 14/14
+node dbg/task18_text_chat.js             exit=0  ALL PASS 28/28
+AFFECTED_ADDITIONAL                      exit=0  72/72
+FEATURE_CHECKS                           exit=0  229/229
+```
+
+Legacy historical probes `dbg/task6_ui_radial.js` and `dbg/task8_radial_hold.js` are not in README's required/affected list and remain incompatible with the current design: they were written for an unlocked real OS cursor or the older fake dot respectively. No test was deleted or weakened to hide a code regression; new task23 replaces the superseded soft-lock assertions with direct checks for the latest reported aiming/visibility/centring defects.
