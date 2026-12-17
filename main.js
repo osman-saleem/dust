@@ -3719,7 +3719,7 @@ const BUILD = {
 
 const isAlt = (code) => code === 'AltLeft' || code === 'AltRight';
 document.addEventListener('keydown', (e) => {
-  if (playerDead || optionsOpen || furnaceOpen || furnaceRadialOpen || chatOpen) return; // dialogs/death own the keyboard
+  if (playerDead || optionsOpen || furnaceOpen || furnaceRadialOpen || backpackOpen || chatOpen) return; // dialogs/death own the keyboard
   keys[e.code] = true;
   if (e.code === 'Space') e.preventDefault();
   if (isAlt(e.code)) { e.preventDefault(); if (!altHeld) { altHeld = true; altSnapT = 0; } }
@@ -3774,7 +3774,7 @@ document.addEventListener('pointerlockchange', () => {
   // their own dialog flag set before exitPointerLock(), so they are ignored
   // here. A blur (Alt-Tab) also releases the lock but is not an Escape press.
   if (!playerDead && !locked && wasLocked && started && document.hasFocus() &&
-      !optionsOpen && !invOpen && !furnaceOpen && !furnaceRadialOpen && !BUILD.radialOpen && !chatOpen) {
+      !optionsOpen && !invOpen && !furnaceOpen && !furnaceRadialOpen && !backpackOpen && !BUILD.radialOpen && !chatOpen) {
     if (BUILD.mode === 'build') exitBuildMode(); // a browser-consumed Esc leaves build mode too
     openOptions();
   }
@@ -3892,7 +3892,7 @@ function updatePlayer(dt) {
   }
   if (landPause > 0) landPause = Math.max(0, landPause - dt);
   let fwd = 0, strafe = 0;
-  if (!invOpen && !furnaceOpen && !furnaceRadialOpen && !chatOpen) {
+  if (!invOpen && !furnaceOpen && !furnaceRadialOpen && !backpackOpen && !chatOpen) {
     if (keys['KeyW']) fwd += 1;
     if (keys['KeyS']) fwd -= 1;
     if (keys['KeyD']) strafe += 1;
@@ -4874,6 +4874,8 @@ let furnaceRadialOpen = false; // hold-E two-choice radial on a furnace
 let furnaceRadialHi = -1;
 let furnaceRadialRec = null;
 let furnaceHold = null; // { rec, t, active, down } while E is held on a furnace
+let backpackOpen = false; // dead player's lootable storage dialog is open
+let backpackOpenRec = null;
 
 const upperEl = document.getElementById('inv-upper');
 const hotbarEl = document.getElementById('hotbar');
@@ -4902,7 +4904,7 @@ function buildSlots() {
       if (e.button !== 0) return;
       e.preventDefault();
       if (i >= HOTBAR_START) selectHotbar(i - HOTBAR_START);
-      if ((invOpen || furnaceOpen) && inv[i]) startDrag(i);
+      if ((invOpen || furnaceOpen || backpackOpen) && inv[i]) startDrag(i);
     });
     (i < HOTBAR_START ? upperEl : hotbarEl).appendChild(el);
     slotEls.push(el);
@@ -5011,7 +5013,7 @@ function resetChatHistory(history) {
 }
 
 function openChat() {
-  if (playerDead || chatOpen || optionsOpen || invOpen || furnaceOpen || furnaceRadialOpen || BUILD.radialOpen || !hasPointerControl()) return false;
+  if (playerDead || chatOpen || optionsOpen || invOpen || furnaceOpen || furnaceRadialOpen || backpackOpen || BUILD.radialOpen || !hasPointerControl()) return false;
   chatOpen = true;
   for (const k in keys) keys[k] = false; // no movement key stays latched while typing
   setSoftLock(false);
@@ -5055,8 +5057,8 @@ function syncOverlay() {
   // The start title/prompt exists only until the first successful lock. After
   // that Escape/options (or any other pointer-lock release) only ever shows the
   // relevant game UI: there is no controls/pause screen to pop back up.
-  overlay.style.display = (!started && !playerDead && !invOpen && !BUILD.radialOpen && !optionsOpen && !furnaceOpen && !furnaceRadialOpen && !chatOpen) ? 'flex' : 'none';
-  crosshair.style.display = ((locked || softLocked) && !playerDead && !optionsOpen && !furnaceOpen && !furnaceRadialOpen && !chatOpen) ? 'block' : 'none';
+  overlay.style.display = (!started && !playerDead && !invOpen && !BUILD.radialOpen && !optionsOpen && !furnaceOpen && !furnaceRadialOpen && !backpackOpen && !chatOpen) ? 'flex' : 'none';
+  crosshair.style.display = ((locked || softLocked) && !playerDead && !optionsOpen && !furnaceOpen && !furnaceRadialOpen && !backpackOpen && !chatOpen) ? 'block' : 'none';
 }
 
 function requestLock() {
@@ -5162,6 +5164,7 @@ function enterDeath(cause) {
   if (BUILD.mode === 'build') exitBuildMode();
   if (furnaceRadialOpen) closeFurnaceRadial(false);
   if (furnaceOpen) closeFurnace(false);
+  if (backpackOpen) closeBackpack(false);
   if (invOpen) toggleInventory(false, false);
   if (chatOpen) closeChat(false);
   if (optionsOpen) closeOptions(false);
@@ -5174,7 +5177,20 @@ function enterDeath(cause) {
   renderVitals();
   syncOverlay();
   try { if (respawnBtn) respawnBtn.focus({ preventScroll: true }); } catch (e) { /* older browsers */ }
-  if (MP && !applyingRemote) MP.syncNow();
+  // Leave the fallen body as individual physical limbs and turn every item
+  // stack in the inventory (including the hotbar) into a lootable backpack.
+  spawnOwnCorpse();
+  const carried = inv.map((s) => s ? { id: s.id, count: s.count } : null);
+  if (MP && !applyingRemote) {
+    MP.syncNow(); // server must see health 0 before accepting the death record
+    if (MP.online) {
+      MP.publishDeath(carried);
+    } else if (carried.some(Boolean)) {
+      const now = Date.now();
+      upsertBackpack({ uid: 'local:bp' + now, owner: 'local', ownerName: MP.name || 'Wanderer',
+        x: pos.x, y: pos.y, z: pos.z, yaw, items: carried, createdAt: now, expiresAt: now + BACKPACK_LIFETIME_MS });
+    }
+  }
 }
 
 // Respawn is a fresh start at the island spawn: full health/hunger/water,
@@ -5225,17 +5241,17 @@ renderVitals();
 // keyup is a harmless extra chance to acquire the lock.
 window.addEventListener('keydown', (e) => {
   if (!softLocked || locked || e.code === 'Escape') return;
-  if (optionsOpen || invOpen || furnaceOpen || furnaceRadialOpen || BUILD.radialOpen) return;
+  if (optionsOpen || invOpen || furnaceOpen || furnaceRadialOpen || backpackOpen || BUILD.radialOpen) return;
   requestLock();
 }, true);
 window.addEventListener('keyup', (e) => {
   if (e.code !== 'Escape' || !softLocked || locked) return;
-  if (optionsOpen || invOpen || furnaceOpen || furnaceRadialOpen || BUILD.radialOpen) return;
+  if (optionsOpen || invOpen || furnaceOpen || furnaceRadialOpen || backpackOpen || BUILD.radialOpen) return;
   requestLock();
 }, true);
 window.addEventListener('pointerdown', (e) => {
   if (!softLocked || locked) return;
-  if (optionsOpen || invOpen || furnaceOpen || furnaceRadialOpen || BUILD.radialOpen) return;
+  if (optionsOpen || invOpen || furnaceOpen || furnaceRadialOpen || backpackOpen || BUILD.radialOpen) return;
   requestLock();
 }, true);
 
@@ -5252,7 +5268,7 @@ function applyFov(value) {
 }
 
 function openOptions() {
-  if (playerDead || optionsOpen || invOpen || BUILD.mode === 'build' || chatOpen) return;
+  if (playerDead || optionsOpen || invOpen || backpackOpen || BUILD.mode === 'build' || chatOpen) return;
   setSoftLock(false);
   optionsOpen = true;
   optionsEl.classList.add('open');
@@ -5271,7 +5287,7 @@ function closeOptions(relock = true) {
   optionsOpen = false;
   optionsEl.classList.remove('open');
   try { fovSliderEl.blur(); } catch (e) { /* ignore */ }
-  if (relock && !invOpen && !BUILD.radialOpen) requestLock();
+  if (relock && !invOpen && !backpackOpen && !BUILD.radialOpen) requestLock();
   syncOverlay();
 }
 
@@ -5326,6 +5342,13 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault();
     return;
   }
+  if (backpackOpen) {
+    // A looted backpack uses the same close conventions as the workbench:
+    // Tab/E/Escape discard any drag and return straight to camera control.
+    if ((e.code === 'Tab' || e.code === 'Escape' || e.code === 'KeyE') && !e.repeat) closeBackpack();
+    e.preventDefault();
+    return;
+  }
   if (furnaceRadialOpen) {
     if (e.code === 'Escape') { closeFurnaceRadial(); furnaceHold = null; }
     e.preventDefault(); return;
@@ -5352,6 +5375,8 @@ document.addEventListener('keydown', (e) => {
     // clay furnace (tap = GUI, hold = two-option radial).
     if (!invOpen && (locked || softLocked)) {
       if (!tryPickup() && !tryToggleDoor()) {
+        const backpack = !e.repeat ? backpackUnderCrosshair() : null;
+        if (backpack) { openBackpack(backpack); return; }
         const furn = !e.repeat ? furnaceUnderCrosshair() : null;
         if (furn && !furnaceHold) furnaceHold = { rec: furn, t: 0, active: false, down: true };
       }
@@ -5363,7 +5388,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 renderer.domElement.addEventListener('mousedown', (e) => {
-  if (playerDead || furnaceOpen || furnaceRadialOpen || chatOpen) return; // death/dialogs own the pointer
+  if (playerDead || furnaceOpen || furnaceRadialOpen || backpackOpen || chatOpen) return; // death/dialogs own the pointer
   // Clicking the world with the inventory open closes it.
   if (invOpen && e.button === 0) { toggleInventory(false); return; }
   // After the one-time start title is gone, losing the pointer lock (for
@@ -5739,6 +5764,7 @@ function startDrag(slot) {
 function endDragVisuals() {
   for (const el of slotEls) el.classList.remove('drag-src', 'drag-over');
   for (const el of document.querySelectorAll('.furnace-slot')) el.classList.remove('drag-src', 'drag-over', 'accepts', 'reject');
+  for (const el of document.querySelectorAll('.backpack-slot')) el.classList.remove('drag-src', 'drag-over');
   ghostEl.style.display = 'none';
   dragOverEl = null;
 }
@@ -5749,7 +5775,8 @@ document.addEventListener('mousemove', (e) => {
   ghostEl.style.top = e.clientY + 'px';
   const under = document.elementFromPoint(e.clientX, e.clientY);
   const fEl = under && under.closest ? under.closest('[data-furnace-slot]') : null;
-  const el = fEl || (under && under.closest ? under.closest('[data-slot]') : null);
+  const bEl = under && under.closest ? under.closest('[data-backpack-slot]') : null;
+  const el = fEl || bEl || (under && under.closest ? under.closest('[data-slot]') : null);
   if (el !== dragOverEl) {
     if (dragOverEl) dragOverEl.classList.remove('drag-over');
     dragOverEl = el;
@@ -5773,6 +5800,7 @@ document.addEventListener('mouseup', (e) => {
   const src = drag;
   const under = document.elementFromPoint(e.clientX, e.clientY);
   const fEl = under && under.closest ? under.closest('[data-furnace-slot]') : null;
+  const bEl = under && under.closest ? under.closest('[data-backpack-slot]') : null;
   const el = under && under.closest ? under.closest('[data-slot]') : null;
   endDragVisuals();
   drag = null;
@@ -5783,9 +5811,17 @@ document.addEventListener('mouseup', (e) => {
     if (el) withdrawFurnaceStack(src, Number(el.dataset.slot));
     return;
   }
+  if (src.backpack) {
+    if (el) withdrawBackpackToInventory(src.backpack, src.slot, Number(el.dataset.slot));
+    return;
+  }
   const srcSlot = src.slot;
   if (fEl) {
     depositInventorySlotToFurnace(srcSlot, fEl);
+    return;
+  }
+  if (bEl && backpackOpen && backpackOpenRec) {
+    depositInventorySlotToBackpack(srcSlot, backpackOpenRec, Number(bEl.dataset.backpackSlot));
     return;
   }
   if (el) {
@@ -8943,7 +8979,7 @@ function furnaceUnderCrosshair(maxDist = 5.5) {
 
 function openFurnace(rec) {
   if (!rec || rec.type !== 'furnace') return false;
-  if (furnaceOpen || optionsOpen || invOpen || BUILD.mode === 'build' || BUILD.radialOpen) return false;
+  if (furnaceOpen || backpackOpen || optionsOpen || invOpen || BUILD.mode === 'build' || BUILD.radialOpen) return false;
   setSoftLock(false);
   furnaceOpen = true; furnaceOpenRec = rec;
   document.body.classList.add('furnace-open');
@@ -9133,6 +9169,475 @@ window.addEventListener('blur', () => {
   if (furnaceRadialOpen) closeFurnaceRadial(false);
   furnaceHold = null;
 });
+
+// ---------------- Death: detached ragdoll limbs + lootable backpacks --------
+// A dead explorer never keeps standing in the world. On the lethal frame each
+// rendered limb (head, both arms, both legs, upper torso and pelvis) becomes
+// an independent rigid-looking physics piece at its exact current pose. Pieces
+// tumble/bounce under gravity, settle, and are removed ten seconds after death.
+const CORPSE_DURATION = 10; // seconds every detached limb remains visible
+const CORPSE_GRAVITY = 25;
+const CORPSE_BOUNCE = 0.28;
+const CORPSE_TOPPLE = 20; // gravity makes an upright long limb unstable and tip over
+const corpseLimbs = [];
+const CORPSE_STATS = { events: 0, spawned: 0, removed: 0, lastOwner: null, lastParts: [] };
+const _corpseSpin = new THREE.Quaternion();
+const _corpseAxis = new THREE.Vector3();
+const _corpseMatrix = new THREE.Matrix4();
+const _corpseThin = new THREE.Vector3();
+const _corpseTargetDir = new THREE.Vector3();
+const _corpseCorrection = new THREE.Quaternion();
+const _corpseTargetQ = new THREE.Quaternion();
+
+function makeCorpsePiece(avatar, source, ownerId, label, removeNames) {
+  if (!source) return null;
+  avatar.root.updateMatrixWorld(true);
+  const clone = source.clone(true);
+  if (removeNames) for (const name of removeNames) {
+    const nested = clone.getObjectByName(name);
+    if (nested) nested.removeFromParent();
+  }
+  // Exclude hidden held-tool/bow groups from the clone's measured volume;
+  // they are not visible limbs and must not act as invisible long stilts.
+  const hiddenNested = [];
+  clone.traverse((o) => { if (o !== clone && !o.visible) hiddenNested.push(o); });
+  for (const o of hiddenNested) o.removeFromParent();
+  // Own the materials so a victim disconnecting (avatar.dispose) cannot
+  // invalidate the detached limbs still tumbling on other players' screens.
+  clone.traverse((o) => { if (o.isMesh && o.material && o.material.clone) o.material = o.material.clone(); });
+  // Measure this rigid piece in its own local frame (the limb's joint frame).
+  clone.position.set(0, 0, 0); clone.quaternion.identity(); clone.scale.set(1, 1, 1);
+  clone.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(clone);
+  if (box.isEmpty()) return null;
+  const centerLocal = box.getCenter(new THREE.Vector3());
+  const size = box.getSize(new THREE.Vector3());
+  const half = [Math.max(0.03, size.x / 2), Math.max(0.03, size.y / 2), Math.max(0.03, size.z / 2)];
+  const worldPos = new THREE.Vector3(), worldQuat = new THREE.Quaternion(), worldScale = new THREE.Vector3();
+  source.matrixWorld.decompose(worldPos, worldQuat, worldScale);
+  const centerWorld = centerLocal.clone().multiply(worldScale).applyQuaternion(worldQuat).add(worldPos);
+  clone.position.copy(centerLocal).negate(); // holder origin is the piece's centre of mass
+  const holder = new THREE.Group();
+  holder.name = 'corpse-part-' + ownerId + '-' + label;
+  holder.position.copy(centerWorld);
+  holder.quaternion.copy(worldQuat);
+  holder.scale.copy(worldScale);
+  holder.add(clone);
+  holder.userData.corpse = { ownerId, part: label };
+  scene.add(holder);
+  // A small outward kick away from the old joint makes the limbs visibly come
+  // apart; gravity and tumbling do the rest of the physics.
+  const outward = label === 'arm-left' ? -1.55 : label === 'arm-right' ? 1.55 :
+    label === 'leg-left' ? -0.8 : label === 'leg-right' ? 0.8 : label === 'head' ? 0.1 : 0.25;
+  const sideways = new THREE.Vector3(outward, 0, (Math.random() - 0.5) * 0.8).applyAxisAngle(new THREE.Vector3(0, 1, 0), avatar.root.rotation.y);
+  const vel = new THREE.Vector3(sideways.x + (Math.random() - 0.5) * 0.35, 1.8 + Math.random() * 1.3, sideways.z);
+  const angVel = new THREE.Vector3((Math.random() - 0.5) * 5.2, (Math.random() - 0.5) * 4.2, (Math.random() - 0.5) * 5.2);
+  // Long upright limbs get a definite sideways tipping spin in addition to
+  // the random tumble, so a near-vertical leg can never balance on its end.
+  if (half[1] > half[0] * 1.12 && half[1] > half[2] * 1.12) {
+    const side = label === 'arm-left' || label === 'leg-left' ? -1 : 1;
+    angVel.x += side * 1.7;
+    angVel.z += (label === 'head' ? -1.3 : 1.9);
+  } else {
+    // Torso/pelvis are wider than tall; spin them off their original upright
+    // axis as well so every piece visibly drops rather than staying balanced.
+    angVel.x += 0.9;
+    angVel.z += 2.2;
+  }
+  const rec = {
+    ownerId, part: label, holder, vel, angVel, half, thinAxis: half[0] <= half[1] && half[0] <= half[2] ? 0 : (half[1] <= half[2] ? 1 : 2),
+    age: 0, ttl: CORPSE_DURATION,
+    sleeping: false, inScene: true,
+  };
+  corpseLimbs.push(rec);
+  CORPSE_STATS.spawned++;
+  CORPSE_STATS.lastOwner = ownerId;
+  CORPSE_STATS.lastParts.push(label);
+  return rec;
+}
+
+function spawnCorpseFromAvatar(avatar, ownerId, ownerName) {
+  if (!avatar || !avatar.root) return [];
+  const before = CORPSE_STATS.spawned;
+  const first = corpseLimbs.length;
+  avatar.root.updateMatrixWorld(true);
+  // The upper-body clone keeps its torso, clothing and the little worn pack;
+  // its head and both arms are removed because those are separate pieces.
+  const torsoSource = avatar.upper;
+  const pieces = [
+    ['head', avatar.head, null],
+    ['arm-left', avatar.armL, null],
+    ['arm-right', avatar.armR, null],
+    ['leg-left', avatar.legL, null],
+    ['leg-right', avatar.legR, null],
+    ['torso', torsoSource, ['head', 'arm-left', 'arm-right']],
+  ];
+  for (const [label, source, remove] of pieces) makeCorpsePiece(avatar, source, ownerId, label, remove);
+  // Hips, belt and buckle are direct meshes on the visual root; bundle them
+  // into one rigid pelvis piece so no lonely buckle is left standing.
+  const pelvis = new THREE.Group();
+  for (const c of avatar.visual.children) if (c.isMesh) pelvis.add(c.clone(true));
+  pelvis.matrix.copy(avatar.visual.matrixWorld);
+  pelvis.matrix.decompose(pelvis.position, pelvis.quaternion, pelvis.scale);
+  pelvis.updateMatrixWorld(true);
+  if (pelvis.children.length) makeCorpsePiece(avatar, pelvis, ownerId, 'pelvis', null);
+  CORPSE_STATS.events++;
+  CORPSE_STATS.lastParts = corpseLimbs.slice(first).map((r) => r.part);
+  return corpseLimbs.slice(first);
+}
+
+function spawnOwnCorpse() {
+  try {
+    const a = new BlockyPlayer({
+      id: (MP && MP.id) || 'local', name: (MP && MP.name) || 'Wanderer',
+      color: (MP && MP.color) || '#4f8fc0', seed: 7,
+    });
+    a.root.visible = true;
+    a.update(0, { x: pos.x, y: pos.y, z: pos.z, yaw, headYaw, pitch, moving: false, sprinting: false, onGround: true, speed: 0, tool: vmId || '', bow: null });
+    a.root.updateMatrixWorld(true);
+    return spawnCorpseFromAvatar(a, (MP && MP.id) || 'local', (MP && MP.name) || 'Wanderer');
+  } catch (e) { return []; }
+}
+
+function clearCorpses() {
+  while (corpseLimbs.length) {
+    const r = corpseLimbs.pop();
+    if (r.holder && r.holder.parent) r.holder.parent.remove(r.holder);
+  }
+}
+
+function updateCorpses(dt) {
+  for (let i = corpseLimbs.length - 1; i >= 0; i--) {
+    const r = corpseLimbs[i];
+    r.age += dt;
+    if (r.age >= r.ttl) {
+      if (r.holder.parent) r.holder.parent.remove(r.holder);
+      r.inScene = false; r.sleeping = true; r.removed = true;
+      corpseLimbs.splice(i, 1);
+      CORPSE_STATS.removed++;
+      continue;
+    }
+    if (r.sleeping) continue;
+    r.vel.y -= CORPSE_GRAVITY * dt;
+    r.holder.position.addScaledVector(r.vel, dt);
+    // A rigid rod balanced on its end is unstable under gravity. Torque =
+    // (local long axis) x gravity grows the existing tilt so arms/legs do not
+    // settle standing upright at their old joint height.
+    const longY = r.half[1] > r.half[0] * 1.12 && r.half[1] > r.half[2] * 1.12;
+    if (longY && r.age < 2.0) {
+      _corpseAxis.set(0, 1, 0).applyQuaternion(r.holder.quaternion);
+      r.angVel.x += _corpseAxis.z * CORPSE_TOPPLE * dt;
+      r.angVel.z -= _corpseAxis.x * CORPSE_TOPPLE * dt;
+      if (r.angVel.lengthSq() > 100) r.angVel.setLength(10);
+    }
+    const spin = r.angVel.length();
+    if (spin > 1e-6) {
+      _corpseAxis.copy(r.angVel).multiplyScalar(1 / spin);
+      _corpseSpin.setFromAxisAngle(_corpseAxis, spin * dt);
+      r.holder.quaternion.premultiply(_corpseSpin).normalize();
+    }
+    const p = r.holder.position;
+    // Vertical support extent of the oriented box: project its three local
+    // half-extents onto world up. This makes a long limb bounce on its actual
+    // tip/side and lie flat at rest instead of hovering by a bounding sphere.
+    _corpseMatrix.makeRotationFromQuaternion(r.holder.quaternion);
+    const m = _corpseMatrix.elements;
+    const hs = r.holder.scale;
+    const extentY = Math.abs(m[1]) * r.half[0] * hs.x + Math.abs(m[5]) * r.half[1] * hs.y + Math.abs(m[9]) * r.half[2] * hs.z;
+    const ground = groundAt(p.x, p.z);
+    if (r.vel.y <= 0 && p.y - extentY <= ground) {
+      p.y = ground + extentY;
+      // After two seconds of free tumbling, settle onto the piece's thinnest
+      // face. The shortest-arc correction turns the thin local axis upright,
+      // so no body part can balance on a corner or stand where it died.
+      if (r.age >= 2.0) {
+        r.vel.set(0, 0, 0); r.angVel.set(0, 0, 0);
+        if (r.thinAxis === 0) _corpseThin.set(1, 0, 0); else if (r.thinAxis === 1) _corpseThin.set(0, 1, 0); else _corpseThin.set(0, 0, 1);
+        _corpseThin.applyQuaternion(r.holder.quaternion).normalize();
+        _corpseTargetDir.set(0, _corpseThin.y >= 0 ? 1 : -1, 0);
+        _corpseCorrection.setFromUnitVectors(_corpseThin, _corpseTargetDir);
+        _corpseTargetQ.copy(_corpseCorrection).multiply(r.holder.quaternion);
+        const blend = Math.min(1, dt * 9);
+        r.holder.quaternion.slerp(_corpseTargetQ, blend).normalize();
+        _corpseMatrix.makeRotationFromQuaternion(r.holder.quaternion);
+        const mm = _corpseMatrix.elements;
+        const ex = Math.abs(mm[1]) * r.half[0] * hs.x + Math.abs(mm[5]) * r.half[1] * hs.y + Math.abs(mm[9]) * r.half[2] * hs.z;
+        p.y = ground + ex;
+        if (r.holder.quaternion.angleTo(_corpseTargetQ) < 0.025 || r.age > 3.3) {
+          r.holder.quaternion.copy(_corpseTargetQ).normalize();
+          _corpseMatrix.makeRotationFromQuaternion(r.holder.quaternion);
+          const fm = _corpseMatrix.elements;
+          p.y = ground + Math.abs(fm[1]) * r.half[0] * hs.x + Math.abs(fm[5]) * r.half[1] * hs.y + Math.abs(fm[9]) * r.half[2] * hs.z;
+          r.sleeping = true;
+        }
+        continue;
+      }
+      if (r.vel.y < 0) r.vel.y = -r.vel.y * CORPSE_BOUNCE;
+      r.vel.x *= 0.62; r.vel.z *= 0.62; r.angVel.multiplyScalar(0.58);
+    }
+    // Keep detached pieces from sliding forever across the island boundary.
+    const lim = WORLD_SIZE / 2 - 2;
+    if (Math.abs(p.x) > lim || Math.abs(p.z) > lim) {
+      p.x = THREE.MathUtils.clamp(p.x, -lim, lim); p.z = THREE.MathUtils.clamp(p.z, -lim, lim);
+      r.vel.x = 0; r.vel.z = 0;
+    }
+  }
+}
+
+// ---- Lootable death backpack ------------------------------------------------
+// All 30 inventory slots are copied into a room-owned storage record on the
+// death frame. The server keeps it for one hour and removes it immediately
+// once the last stack is looted. Every client renders the same canvas bag.
+const BACKPACK_SLOTS = 30;
+const BACKPACK_LIFETIME_MS = 60 * 60 * 1000;
+const BACKPACK_REACH = 3.4;
+const backpacks = []; // { uid, ownerId, ownerName, x, y, z, yaw, items, createdAt, expiresAt, model }
+const backpackEl = document.getElementById('backpack-ui');
+const backpackGridEl = document.getElementById('backpack-grid');
+const backpackOwnerEl = document.getElementById('backpack-owner');
+const backpackTakeAllBtn = document.getElementById('backpack-take-all');
+const backpackSlotEls = [];
+let targetBackpack = null;
+const _bpCanvas = new THREE.MeshStandardMaterial({ color: 0x735234, roughness: 0.94, metalness: 0.02 });
+const _bpCanvasDark = new THREE.MeshStandardMaterial({ color: 0x4d3724, roughness: 0.96, metalness: 0.01 });
+const _bpLeather = new THREE.MeshStandardMaterial({ color: 0x2f261c, roughness: 0.82, metalness: 0.03 });
+const _bpBrass = new THREE.MeshStandardMaterial({ color: 0xc29a58, roughness: 0.38, metalness: 0.72 });
+for (const m of [_bpCanvas, _bpCanvasDark, _bpLeather, _bpBrass]) capFog(m);
+const _bpBodyGeo = new THREE.SphereGeometry(0.34, 16, 10);
+const _bpFlapGeo = new THREE.BoxGeometry(0.55, 0.105, 0.44);
+const _bpPocketGeo = new THREE.BoxGeometry(0.34, 0.21, 0.11);
+const _bpStrapGeo = new THREE.BoxGeometry(0.065, 0.48, 0.032);
+const _bpRollGeo = new THREE.CylinderGeometry(0.105, 0.105, 0.57, 12);
+const _bpHandleGeo = new THREE.TorusGeometry(0.115, 0.027, 8, 16);
+const _bpBuckleGeo = new THREE.BoxGeometry(0.075, 0.06, 0.035);
+
+function makeBackpackMesh() {
+  const g = new THREE.Group();
+  g.name = 'death-backpack';
+  const add = (geo, mat, x, y, z, sx = 1, sy = 1, sz = 1, rx = 0, ry = 0, rz = 0) => {
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.set(x, y, z); mesh.scale.set(sx, sy, sz); mesh.rotation.set(rx, ry, rz);
+    g.add(mesh); return mesh;
+  };
+  add(_bpBodyGeo, _bpCanvas, 0, 0.285, 0, 1.05, 0.86, 0.72); // main sack, bottom on ground
+  add(_bpRollGeo, _bpCanvasDark, 0, 0.555, 0.02, 1, 1, 1, 0, 0, Math.PI / 2); // top bedroll
+  add(_bpFlapGeo, _bpCanvasDark, 0, 0.44, 0.145, 1, 1, 1, -0.16, 0, 0);
+  add(_bpPocketGeo, _bpCanvasDark, 0, 0.245, 0.235);
+  add(_bpStrapGeo, _bpLeather, -0.145, 0.315, 0.263, 1, 1, 1, -0.04, 0, 0.04);
+  add(_bpStrapGeo, _bpLeather, 0.145, 0.315, 0.263, 1, 1, 1, -0.04, 0, -0.04);
+  add(_bpBuckleGeo, _bpBrass, -0.145, 0.405, 0.31);
+  add(_bpBuckleGeo, _bpBrass, 0.145, 0.405, 0.31);
+  add(_bpHandleGeo, _bpLeather, 0, 0.67, -0.02, 1, 1, 1, Math.PI / 2, 0, 0);
+  g.userData.isDeathBackpack = true;
+  return g;
+}
+
+function normalizeBackpackItems(raw) {
+  const out = new Array(BACKPACK_SLOTS).fill(null);
+  if (!Array.isArray(raw)) return out;
+  for (let i = 0; i < Math.min(raw.length, BACKPACK_SLOTS); i++) {
+    const s = raw[i];
+    if (!s || typeof s.id !== 'string' || !ITEMS[s.id]) continue;
+    const count = Math.floor(Number(s.count) || 0);
+    if (count > 0) out[i] = { id: s.id, count: Math.min(ITEMS[s.id].stack || 1, count) };
+  }
+  return out;
+}
+
+function backpackStackCount(rec) { return rec && Array.isArray(rec.items) ? rec.items.filter(Boolean).length : 0; }
+
+function upsertBackpack(raw) {
+  if (!raw || !raw.uid) return null;
+  let rec = backpacks.find((b) => b.uid === raw.uid);
+  const items = normalizeBackpackItems(raw.items);
+  if (!rec) {
+    rec = {
+      uid: String(raw.uid), ownerId: String(raw.owner || raw.ownerId || ''), ownerName: String(raw.ownerName || 'Wanderer'),
+      x: Number(raw.x) || 0, y: Number(raw.y) || 0, z: Number(raw.z) || 0, yaw: Number(raw.yaw) || 0,
+      items, createdAt: Number(raw.createdAt) || Date.now(), expiresAt: Number(raw.expiresAt) || (Date.now() + BACKPACK_LIFETIME_MS),
+    };
+    rec.model = makeBackpackMesh();
+    rec.model.userData.backpack = rec;
+    rec.model.position.set(rec.x, Math.max(rec.y, groundAt(rec.x, rec.z)), rec.z);
+    rec.model.rotation.y = rec.yaw;
+    scene.add(rec.model);
+    backpacks.push(rec);
+  } else {
+    rec.ownerName = String(raw.ownerName || rec.ownerName); rec.items = items;
+    rec.x = Number(raw.x) || rec.x; rec.y = Number(raw.y) || rec.y; rec.z = Number(raw.z) || rec.z;
+    rec.yaw = Number(raw.yaw) || rec.yaw;
+    rec.expiresAt = Number(raw.expiresAt) || rec.expiresAt;
+    rec.model.position.set(rec.x, Math.max(rec.y, groundAt(rec.x, rec.z)), rec.z);
+    rec.model.rotation.y = rec.yaw;
+  }
+  if (backpackOpenRec === rec) renderBackpackUI();
+  return rec;
+}
+
+function removeBackpack(uid) {
+  const i = backpacks.findIndex((b) => b.uid === uid);
+  if (i < 0) return false;
+  const rec = backpacks[i];
+  if (backpackOpenRec === rec) closeBackpack(true);
+  if (rec.model && rec.model.parent) rec.model.parent.remove(rec.model);
+  if (targetBackpack === rec) targetBackpack = null;
+  backpacks.splice(i, 1);
+  return true;
+}
+
+function clearBackpacks() {
+  if (backpackOpen) closeBackpack(false);
+  for (const rec of backpacks) if (rec.model && rec.model.parent) rec.model.parent.remove(rec.model);
+  backpacks.length = 0; targetBackpack = null;
+}
+
+function buildBackpackSlots() {
+  if (!backpackGridEl) return;
+  for (let i = 0; i < BACKPACK_SLOTS; i++) {
+    const el = document.createElement('div');
+    el.className = 'backpack-slot'; el.dataset.backpackSlot = String(i);
+    el.setAttribute('aria-label', 'Backpack slot ' + (i + 1));
+    const count = document.createElement('span'); count.className = 'bp-count'; el.appendChild(count);
+    el.addEventListener('mousedown', (e) => {
+      if (e.button !== 0 || !backpackOpen || !backpackOpenRec) return;
+      e.preventDefault();
+      const stack = backpackOpenRec.items[i];
+      if (!stack || stack.count <= 0) return;
+      drag = { backpack: backpackOpenRec, slot: i };
+      el.classList.add('drag-src');
+      ghostEl.style.backgroundImage = 'url("' + ITEMS[stack.id].iconUrl + '")';
+      ghostEl.style.display = 'block';
+    });
+    backpackGridEl.appendChild(el); backpackSlotEls.push(el);
+  }
+}
+buildBackpackSlots();
+
+function renderBackpackUI() {
+  if (!backpackOpen || !backpackOpenRec) return;
+  const rec = backpackOpenRec;
+  if (!backpacks.includes(rec)) { closeBackpack(false); return; }
+  const stacks = backpackStackCount(rec);
+  if (backpackOwnerEl) backpackOwnerEl.textContent = (rec.ownerName || 'Wanderer') + ' · ' + stacks + ' stack' + (stacks === 1 ? '' : 's');
+  if (backpackTakeAllBtn) backpackTakeAllBtn.disabled = stacks === 0;
+  for (let i = 0; i < backpackSlotEls.length; i++) {
+    const el = backpackSlotEls[i], item = rec.items[i];
+    el.style.backgroundImage = item ? 'url("' + ITEMS[item.id].iconUrl + '")' : '';
+    const cnt = el.querySelector('.bp-count'); if (cnt) cnt.textContent = item && item.count > 1 ? 'x' + item.count : '';
+    el.title = item ? ITEMS[item.id].name + ' ×' + item.count : '';
+  }
+  if (backpackOpenRec === rec) renderSlots();
+}
+
+function publishBackpackItems(rec) {
+  if (!rec) return;
+  if (MP && MP.online) MP.publishBackpackSet(rec.uid, rec.items);
+  else if (!rec.items.some(Boolean)) removeBackpack(rec.uid);
+}
+
+function backpackUnderCrosshair(maxDist = BACKPACK_REACH) {
+  if (!backpacks.length) return null;
+  camera.updateMatrixWorld(true);
+  _deployRay.setFromCamera(_deployCenter, camera);
+  let best = null, bestDist = maxDist;
+  for (const rec of backpacks) {
+    rec.model.updateMatrixWorld(true);
+    const hits = _deployRay.intersectObject(rec.model, true);
+    for (const h of hits) if (h.distance < bestDist) { bestDist = h.distance; best = rec; }
+  }
+  return best;
+}
+
+function openBackpack(rec) {
+  if (!rec || !backpacks.includes(rec) || backpackOpen) return false;
+  if (playerDead || furnaceOpen || optionsOpen || invOpen || BUILD.mode === 'build' || BUILD.radialOpen) return false;
+  setSoftLock(false);
+  backpackOpen = true; backpackOpenRec = rec;
+  document.body.classList.add('backpack-open');
+  backpackEl.classList.add('open'); backpackEl.setAttribute('aria-hidden', 'false');
+  upperEl.classList.add('open'); titleEl.classList.add('open');
+  for (const k of ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ShiftLeft', 'ShiftRight', 'Space']) keys[k] = false;
+  primaryHeld = false;
+  if (document.pointerLockElement && document.exitPointerLock) document.exitPointerLock();
+  locked = false;
+  syncOverlay(); renderBackpackUI();
+  return true;
+}
+
+function closeBackpack(relock = true) {
+  if (!backpackOpen) return;
+  backpackOpen = false; backpackOpenRec = null;
+  document.body.classList.remove('backpack-open');
+  backpackEl.classList.remove('open'); backpackEl.setAttribute('aria-hidden', 'true');
+  if (!invOpen) { upperEl.classList.remove('open'); titleEl.classList.remove('open'); }
+  if (drag) { endDragVisuals(); drag = null; }
+  if (relock) requestLock();
+  syncOverlay();
+}
+
+function withdrawBackpackToInventory(rec, bpIndex, invIndex) {
+  if (!rec || !backpacks.includes(rec) || !Number.isInteger(bpIndex) || bpIndex < 0 || bpIndex >= BACKPACK_SLOTS) return false;
+  if (!Number.isInteger(invIndex) || invIndex < 0 || invIndex >= inv.length) return false;
+  const stack = rec.items[bpIndex]; if (!stack || stack.count <= 0) return false;
+  const dst = inv[invIndex], max = ITEMS[stack.id].stack || 1;
+  if (dst && dst.id !== stack.id) return false;
+  const room = dst ? Math.max(0, max - dst.count) : max;
+  const take = Math.min(stack.count, room);
+  if (take <= 0) return false;
+  if (dst) dst.count += take; else inv[invIndex] = { id: stack.id, count: take };
+  stack.count -= take;
+  if (stack.count <= 0) rec.items[bpIndex] = null;
+  renderSlots(); renderBackpackUI();
+  publishBackpackItems(rec);
+  return true;
+}
+
+function depositInventorySlotToBackpack(srcSlot, rec, bpIndex) {
+  if (!rec || !backpacks.includes(rec) || !Number.isInteger(bpIndex) || bpIndex < 0 || bpIndex >= BACKPACK_SLOTS) return false;
+  const item = inv[srcSlot]; if (!item || item.count <= 0) return false;
+  const dst = rec.items[bpIndex], max = ITEMS[item.id].stack || 1;
+  if (dst && dst.id !== item.id) return false;
+  const room = dst ? Math.max(0, max - dst.count) : max;
+  const move = Math.min(item.count, room);
+  if (move <= 0) return false;
+  if (dst) dst.count += move; else rec.items[bpIndex] = { id: item.id, count: move };
+  item.count -= move; if (item.count <= 0) inv[srcSlot] = null;
+  renderSlots(); renderBackpackUI();
+  publishBackpackItems(rec);
+  return true;
+}
+
+function takeAllBackpackItems(rec = backpackOpenRec) {
+  if (!rec || !backpacks.includes(rec)) return 0;
+  let total = 0;
+  for (let i = 0; i < rec.items.length; i++) {
+    const stack = rec.items[i]; if (!stack || stack.count <= 0) continue;
+    let room = inventoryFreeFor(stack.id);
+    const take = Math.min(stack.count, room);
+    if (take <= 0) continue;
+    addItem(stack.id, take);
+    stack.count -= take; total += take;
+    if (stack.count <= 0) rec.items[i] = null;
+  }
+  if (total > 0) { renderSlots(); renderBackpackUI(); publishBackpackItems(rec); }
+  return total;
+}
+
+if (backpackTakeAllBtn) backpackTakeAllBtn.addEventListener('click', () => takeAllBackpackItems());
+
+const backpackAPI = {
+  get all() { return backpacks; },
+  get open() { return backpackOpen; },
+  get openId() { return backpackOpenRec ? backpackOpenRec.uid : null; },
+  get config() { return { slots: BACKPACK_SLOTS, lifetimeMs: BACKPACK_LIFETIME_MS, reach: BACKPACK_REACH }; },
+  openBag: openBackpack, close: closeBackpack, underCrosshair: backpackUnderCrosshair,
+  takeAll: takeAllBackpackItems, withdraw: withdrawBackpackToInventory, deposit: depositInventorySlotToBackpack,
+};
+const corpseAPI = {
+  get active() { return corpseLimbs; },
+  get stats() { return { ...CORPSE_STATS, active: corpseLimbs.length, lastParts: CORPSE_STATS.lastParts.slice() }; },
+  get duration() { return CORPSE_DURATION; },
+};
 
 function tryPlaceDeployable() {
   const id = heldDeployableId();
@@ -9396,8 +9901,9 @@ function updateThrown(dt) {
 }
 
 function updatePickupUI() {
-  if (invOpen || !hasPointerControl() || dropped.length === 0) {
+  if (invOpen || !hasPointerControl() || (dropped.length === 0 && backpacks.length === 0)) {
     target = null;
+    targetBackpack = null;
     pickupEl.style.display = 'none';
     return;
   }
@@ -9421,12 +9927,17 @@ function updatePickupUI() {
     if (dist < bestD) { bestD = dist; best = it; }
   }
   target = best;
+  targetBackpack = null;
   if (target) {
     const n = target.count > 1 ? ' Ã—' + target.count : '';
     pickupEl.innerHTML = 'Press <b>E</b> to pick up ' + ITEMS[target.id].name + n;
     pickupEl.style.display = 'block';
   } else {
-    pickupEl.style.display = 'none';
+    targetBackpack = backpackUnderCrosshair();
+    if (targetBackpack) {
+      pickupEl.innerHTML = 'Press <b>E</b> to loot ' + (targetBackpack.ownerName || 'Wanderer') + "'s Backpack";
+      pickupEl.style.display = 'block';
+    } else pickupEl.style.display = 'none';
   }
 }
 
@@ -10454,7 +10965,8 @@ function createGameMultiplayer() {
       scene.add(avatar.root);
       const h = netVital(p.health, 100);
       r = { id: p.id, name: p.name || 'Wanderer', color, avatar, target: null, display: null, hasState: false, lastStateAt: 0,
-        health: h, hunger: 100, water: 100, alive: p.alive !== false && h > 0 };
+        health: h, hunger: 100, water: 100, alive: p.alive !== false && h > 0,
+        diedAt: Number.isFinite(Number(p.diedAt)) ? Number(p.diedAt) : null, corpseSpawned: false };
       S.players.set(p.id, r);
     } else {
       if (p.name && p.name !== r.name) { r.name = p.name; r.avatar.setName(p.name); }
@@ -10481,6 +10993,7 @@ function createGameMultiplayer() {
       tool: s.tool || '', swing: s.swing ? { tool: s.swing.tool, t: s.swing.t } : null,
       bow: s.bow ? { drawing: !!s.bow.drawing, ready: !!s.bow.ready, drawT: Number(s.bow.drawT) || 0 } : null,
       health: s.health, hunger: 100, water: 100, alive: s.alive !== false,
+      diedAt: Number.isFinite(Number(s.diedAt)) ? Number(s.diedAt) : null,
     };
   }
 
@@ -10493,8 +11006,10 @@ function createGameMultiplayer() {
     if (s.color && s.color !== r.color) { r.color = s.color; r.avatar.root.userData.playerColor = s.color; }
     if (!s.ready) return;
     const t = cloneViewState(s);
+    const wasAlive = r.alive;
     r.health = netVital(t.health, r.health);
     r.hunger = 100; r.water = 100; r.alive = t.alive !== false && r.health > 0;
+    r.diedAt = t.diedAt;
     if (!r.hasState || !r.display) {
       r.display = cloneViewState(s); r.hasState = true; r.avatar.root.visible = true;
     } else if (Math.hypot(t.x - r.display.x, t.z - r.display.z) > 30 || Math.abs(t.y - r.display.y) > 20) {
@@ -10503,7 +11018,20 @@ function createGameMultiplayer() {
     }
     r.target = t;
     r.lastStateAt = performance.now();
-    r.avatar.root.visible = true;
+    if (r.alive) {
+      r.corpseSpawned = false;
+      r.avatar.root.visible = true;
+    } else {
+      // The first dead update hides the standing avatar and freezes its last
+      // animated pose into individual ragdoll pieces. Later dead state packets
+      // and respawn both leave those already-flying pieces alone.
+      if (!r.corpseSpawned) {
+        r.avatar.update(0, r.display || r.target || {});
+        spawnCorpseFromAvatar(r.avatar, r.id, r.name);
+        r.corpseSpawned = true;
+      }
+      r.avatar.root.visible = false;
+    }
   }
 
   function updateRemotePlayers(dt) {
@@ -10654,6 +11182,8 @@ function createGameMultiplayer() {
       while (BUILD.pieces.length) removePiece(BUILD.pieces[BUILD.pieces.length - 1]);
       while (DEPLOY.placed.length) removeDeployable(DEPLOY.placed[DEPLOY.placed.length - 1]);
       resetDroppedAndArrows();
+      clearBackpacks();
+      clearCorpses();
       resetTreesBaseline();
       resetLogsBaseline();
       resetResourcesBaseline();
@@ -11053,6 +11583,7 @@ function createGameMultiplayer() {
       for (const d of snap.deployables || []) applyRemoteDeployAdd(d, true);
       for (const d of snap.drops || []) addRemoteDrop(d);
       for (const a of snap.arrows || []) addRemoteArrow(a);
+      for (const b of snap.backpacks || []) upsertBackpack(b);
     });
     S.stateTimer = 0; S.hudTimer = 0;
     renderHud();
@@ -11080,7 +11611,19 @@ function createGameMultiplayer() {
       return;
     }
     const r = S.players.get(targetId);
-    if (r) { r.health = newHealth; r.alive = msg.alive !== false && newHealth > 0; }
+    if (r) {
+      const wasAlive = r.alive;
+      r.health = newHealth; r.alive = msg.alive !== false && newHealth > 0;
+      if (!r.alive) r.diedAt = Number(msg.diedAt) || Date.now();
+      if (wasAlive && !r.alive && !r.corpseSpawned) {
+        // Arrow death is known immediately from the authoritative hit packet;
+        // hide the avatar now rather than waiting for the next state echo.
+        r.avatar.update(0, r.display || r.target || {});
+        spawnCorpseFromAvatar(r.avatar, r.id, r.name);
+        r.corpseSpawned = true;
+        r.avatar.root.visible = false;
+      }
+    }
     if (msg.attacker === S.id) {
       ARROW_HIT_STATS.hits++;
       if (zone === 'headshot') ARROW_HIT_STATS.headshotHits++; else ARROW_HIT_STATS.bodyHits++;
@@ -11154,6 +11697,13 @@ function createGameMultiplayer() {
       case 'arrow:update': updateRemoteArrowsNetwork(msg); break;
       case 'arrow:stick': removeRemoteArrow(msg.uid); addRemoteDrop(msg.rec); break;
       case 'arrow:cancel': removeRemoteArrow(msg.uid); break;
+      case 'backpack:add': upsertBackpack(msg.rec); break;
+      case 'backpack:set': {
+        const bp = backpacks.find((b) => b.uid === msg.uid);
+        if (bp) { bp.items = normalizeBackpackItems(msg.items); if (backpackOpenRec === bp) renderBackpackUI(); }
+        break;
+      }
+      case 'backpack:remove': removeBackpack(msg.uid); break;
       default: break;
     }
   }
@@ -11261,6 +11811,16 @@ function createGameMultiplayer() {
     if (!client.online) return false;
     return client.op('player:respawn', {});
   }
+  function publishDeath(items) {
+    if (!client.online) return false;
+    const packed = Array.isArray(items) ? items.map((s) => s && s.id && s.count > 0 ? { id: s.id, count: s.count } : null) : [];
+    return client.op('player:death', { items: packed });
+  }
+  function publishBackpackSet(uid, items) {
+    if (!client.online || !uid) return false;
+    const packed = Array.isArray(items) ? items.map((s) => s && s.id && s.count > 0 ? { id: s.id, count: s.count } : null) : [];
+    return client.op('backpack:set', { uid: String(uid), items: packed });
+  }
   function playerCanCarryArrow(playerId) {
     if (playerId === S.id) return !playerDead && health > 0;
     const r = S.players.get(playerId);
@@ -11357,6 +11917,7 @@ function createGameMultiplayer() {
         x: r.display ? r.display.x : 0, y: r.display ? r.display.y : 0, z: r.display ? r.display.z : 0,
         yaw: r.display ? r.display.yaw : 0, model: r.avatar.root, animation: r.avatar.root.userData.animation,
         target: r.target, health: r.health, hunger: r.hunger, water: r.water, alive: r.alive,
+        diedAt: r.diedAt, corpseSpawned: r.corpseSpawned, avatarVisible: r.avatar.root.visible,
       }));
     },
     get remoteArrows() { return [...S.remoteArrows.values()]; },
@@ -11365,7 +11926,8 @@ function createGameMultiplayer() {
     client,
     update,
     syncNow: sendPlayerStateNow,
-    publishPlayerHit, notifyRespawn, playerCanCarryArrow, isPlayerPresent, capturePlayerEmbed,
+    publishPlayerHit, notifyRespawn, publishDeath, publishBackpackSet,
+    playerCanCarryArrow, isPlayerPresent, capturePlayerEmbed,
     publishBuildAdd, publishBuildRemove, publishDeployAdd, publishDeployRemove, publishDoor, publishFurnace,
     publishDropAdd, publishDropUpdate, publishDropRemove,
     publishArrowLaunch, publishArrowStick, publishArrowCancel,
@@ -11379,7 +11941,7 @@ MP = createGameMultiplayer();
 MP.start();
 
 // Debug hook for browser console inspection.
-window.__island = { scene, camera, renderer, terrain, water, sampleTerrain, groundAt, playerGroundAt, cabin, floorRegions, addItem, items: ITEMS, itemModels: ITEM_MODELS, player: { pos, vel }, keys, get walkSpeed() { return WALK_SPEED; }, get runSpeed() { return RUN_SPEED; }, get airMove() { return AIR_MOVE; }, get airControl() { return AIR_CONTROL; }, get jumpVelocity() { return JUMP_VELOCITY; }, get jumpHeight() { return JUMP_HEIGHT; }, get wallTopMargin() { return WALL_TOP_MARGIN; }, setYaw: (v) => { yaw = v; headYaw = v; }, setPitch: (v) => { pitch = v; }, get yaw() { return yaw; }, get headYaw() { return headYaw; }, get altHeld() { return altHeld; }, get optionsOpen() { return optionsOpen; }, get started() { return started; }, warp: (x, z) => { pos.set(x, groundAt(x, z), z); vel.set(0, 0, 0); onGround = true; }, tick: updatePlayer, get onGround() { return onGround; }, get landPause() { return landPause; }, colliderCount: colliders.length, colliders, treeCount, trees, CHOP_HITS, TREE_WOOD_PER_HIT, RESOURCE_NODE_HITS, resourceNodes, resourceTypes: RESOURCE_TYPES, get sparkStats() { return { ...SPARK_STATS, active: sparks.length }; }, get swingState() { const pose = swingT >= 0 && swingTool && SWING_ANIM[swingTool] ? swingPose(swingTool, THREE.MathUtils.clamp(swingT, 0, 1)) : null; return { t: swingT, tool: swingTool, cooldown: swingCooldown, primaryHeld, pose }; }, swing: startSwing, pickaxeHit, chopHit, get swingCfg() { return { axe: { ...SWING_CFG.axe }, pickaxe: { ...SWING_CFG.pickaxe } }; }, swingPoseAt: (tool, u) => swingPose(tool, u), get swingAnimKeys() { return SWING_ANIM; }, get swinging() { return swingT >= 0; }, get vm() { return vmId; }, get vmGroup() { return vmGroup; }, get vmBowRest() { return { p: VM_BOW_REST.p.slice(), r: VM_BOW_REST.r.slice() }; }, get vmBowAim() { return { p: VM_BOW_AIM.p.slice(), r: VM_BOW_AIM.r.slice() }; }, get vmSway() { return { phase: VM_SWAY.phase, blend: VM_SWAY.blend, sprintMix: VM_SWAY.sprintMix, rate: VM_SWAY.rate, offset: { ...VM_SWAY.offset } }; }, get sprintingNow() { return playerSprinting; }, get bow() { return { drawTime: BOW.drawTime, chambered: BOW.chambered, magazineSize: BOW.magazineSize, drawing: BOW.drawing, drawT: BOW.drawT, drawProgress: BOW.drawing ? BOW.drawT / BOW.drawTime : 0, ready: BOW.ready, rmbHeld: BOW.rmbHeld, shots: BOW.shots, ammo: countArrows(), returnT: BOW.returnT, returnTime: BOW.returnTime }; }, get bowArrowView() { return vmBowArrow; }, get bowTipNdc() { return bowTipNdcNow(); }, get arrowProjectiles() { return flyingArrows; }, get arrowSpeed() { return ARROW_SPEED; }, bowStart: startBowDraw, bowRelease: releaseBowDraw, bowFire: tryFireBow, get vmLookSway() { return { yawVel: VM_LOOK.yawVel, pitchVel: VM_LOOK.pitchVel, rawYawVel: VM_LOOK.rawYawVel, rawPitchVel: VM_LOOK.rawPitchVel, targetX: VM_LOOK.targetX, targetY: VM_LOOK.targetY, x: VM_LOOK.x, y: VM_LOOK.y, maxX: VM_LOOK.maxX, maxY: VM_LOOK.maxY, ref: VM_LOOK.ref, velTau: VM_LOOK.velTau, offsetTau: VM_LOOK.offsetTau }; }, treeDebug, treePositions, treeBillboards, get treeSpCounts() { return SPECIES.map((s) => s.trees.length); }, species: SPECIES.map((s) => ({ id: s.id, trunkColor: s.trunkColor, canopyColor: s.canopyColor })), boulderCount, boulderPositions, logCount, branchCount, logPositions, branchPositions, woodDiag, setDayTime: (t) => { timeOfDay = ((t % 1) + 1) % 1; if (MP && MP.online) MP.setClock(timeOfDay); }, dayLength: DAY_LENGTH, get timeOfDay() { return timeOfDay; }, chat: { get open() { return chatOpen; }, get messages() { return chatMessages; }, get input() { return chatInputEl.value; }, openChat, closeChat, sendChatMessage }, inventory: { slots: inv, dropped, get open() { return invOpen; }, get selected() { return selected; }, get target() { return target; }, toggle: toggleInventory, selectHotbar, throwItem, tryPickup, setLocked: (v) => { locked = v; syncOverlay(); } }, build: buildAPI, deploy: deployAPI, furnace: deployAPI, foliage: foliageAPI, treeModels: treeModelAPI, buildModels: buildModelsAPI, shortGrass: shortGrassAPI, grass: shortGrassAPI, multiplayer: MP, damagePlayer, respawnPlayer, get vitals() { return vitalsSnapshot(); }, get bloodStats() { return { ...BLOOD_STATS, active: bloodDrops.length, config: BLOOD_CONFIG }; }, get arrowHitStats() { return { ...ARROW_HIT_STATS }; }, spawnBloodSplatter, get billboardDist() { return BILLBOARD_DIST; } };
+window.__island = { scene, camera, renderer, terrain, water, sampleTerrain, groundAt, playerGroundAt, cabin, floorRegions, addItem, items: ITEMS, itemModels: ITEM_MODELS, player: { pos, vel }, keys, get walkSpeed() { return WALK_SPEED; }, get runSpeed() { return RUN_SPEED; }, get airMove() { return AIR_MOVE; }, get airControl() { return AIR_CONTROL; }, get jumpVelocity() { return JUMP_VELOCITY; }, get jumpHeight() { return JUMP_HEIGHT; }, get wallTopMargin() { return WALL_TOP_MARGIN; }, setYaw: (v) => { yaw = v; headYaw = v; }, setPitch: (v) => { pitch = v; }, get yaw() { return yaw; }, get headYaw() { return headYaw; }, get altHeld() { return altHeld; }, get optionsOpen() { return optionsOpen; }, get started() { return started; }, warp: (x, z) => { pos.set(x, groundAt(x, z), z); vel.set(0, 0, 0); onGround = true; }, tick: updatePlayer, get onGround() { return onGround; }, get landPause() { return landPause; }, colliderCount: colliders.length, colliders, treeCount, trees, CHOP_HITS, TREE_WOOD_PER_HIT, RESOURCE_NODE_HITS, resourceNodes, resourceTypes: RESOURCE_TYPES, get sparkStats() { return { ...SPARK_STATS, active: sparks.length }; }, get swingState() { const pose = swingT >= 0 && swingTool && SWING_ANIM[swingTool] ? swingPose(swingTool, THREE.MathUtils.clamp(swingT, 0, 1)) : null; return { t: swingT, tool: swingTool, cooldown: swingCooldown, primaryHeld, pose }; }, swing: startSwing, pickaxeHit, chopHit, get swingCfg() { return { axe: { ...SWING_CFG.axe }, pickaxe: { ...SWING_CFG.pickaxe } }; }, swingPoseAt: (tool, u) => swingPose(tool, u), get swingAnimKeys() { return SWING_ANIM; }, get swinging() { return swingT >= 0; }, get vm() { return vmId; }, get vmGroup() { return vmGroup; }, get vmBowRest() { return { p: VM_BOW_REST.p.slice(), r: VM_BOW_REST.r.slice() }; }, get vmBowAim() { return { p: VM_BOW_AIM.p.slice(), r: VM_BOW_AIM.r.slice() }; }, get vmSway() { return { phase: VM_SWAY.phase, blend: VM_SWAY.blend, sprintMix: VM_SWAY.sprintMix, rate: VM_SWAY.rate, offset: { ...VM_SWAY.offset } }; }, get sprintingNow() { return playerSprinting; }, get bow() { return { drawTime: BOW.drawTime, chambered: BOW.chambered, magazineSize: BOW.magazineSize, drawing: BOW.drawing, drawT: BOW.drawT, drawProgress: BOW.drawing ? BOW.drawT / BOW.drawTime : 0, ready: BOW.ready, rmbHeld: BOW.rmbHeld, shots: BOW.shots, ammo: countArrows(), returnT: BOW.returnT, returnTime: BOW.returnTime }; }, get bowArrowView() { return vmBowArrow; }, get bowTipNdc() { return bowTipNdcNow(); }, get arrowProjectiles() { return flyingArrows; }, get arrowSpeed() { return ARROW_SPEED; }, bowStart: startBowDraw, bowRelease: releaseBowDraw, bowFire: tryFireBow, get vmLookSway() { return { yawVel: VM_LOOK.yawVel, pitchVel: VM_LOOK.pitchVel, rawYawVel: VM_LOOK.rawYawVel, rawPitchVel: VM_LOOK.rawPitchVel, targetX: VM_LOOK.targetX, targetY: VM_LOOK.targetY, x: VM_LOOK.x, y: VM_LOOK.y, maxX: VM_LOOK.maxX, maxY: VM_LOOK.maxY, ref: VM_LOOK.ref, velTau: VM_LOOK.velTau, offsetTau: VM_LOOK.offsetTau }; }, treeDebug, treePositions, treeBillboards, get treeSpCounts() { return SPECIES.map((s) => s.trees.length); }, species: SPECIES.map((s) => ({ id: s.id, trunkColor: s.trunkColor, canopyColor: s.canopyColor })), boulderCount, boulderPositions, logCount, branchCount, logPositions, branchPositions, woodDiag, setDayTime: (t) => { timeOfDay = ((t % 1) + 1) % 1; if (MP && MP.online) MP.setClock(timeOfDay); }, dayLength: DAY_LENGTH, get timeOfDay() { return timeOfDay; }, chat: { get open() { return chatOpen; }, get messages() { return chatMessages; }, get input() { return chatInputEl.value; }, openChat, closeChat, sendChatMessage }, inventory: { slots: inv, dropped, get open() { return invOpen; }, get selected() { return selected; }, get target() { return target; }, toggle: toggleInventory, selectHotbar, throwItem, tryPickup, setLocked: (v) => { locked = v; syncOverlay(); } }, build: buildAPI, deploy: deployAPI, furnace: deployAPI, foliage: foliageAPI, treeModels: treeModelAPI, buildModels: buildModelsAPI, shortGrass: shortGrassAPI, grass: shortGrassAPI, multiplayer: MP, damagePlayer, respawnPlayer, get vitals() { return vitalsSnapshot(); }, get bloodStats() { return { ...BLOOD_STATS, active: bloodDrops.length, config: BLOOD_CONFIG }; }, get arrowHitStats() { return { ...ARROW_HIT_STATS }; }, spawnBloodSplatter, get billboardDist() { return BILLBOARD_DIST; }, backpacks: backpackAPI, corpses: corpseAPI };
 
 function animate() {
   requestAnimationFrame(animate);
@@ -11395,6 +11957,7 @@ function animate() {
   updateViewmodel(dt);
   updateSwing(dt);
   updateArrowSupports();
+  updateCorpses(dt);
   updateThrown(dt);
   updateArrows(dt);
   updateSparks(dt);
