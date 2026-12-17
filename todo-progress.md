@@ -269,3 +269,25 @@ AFFECTED_ADDITIONAL                     exit=0  68/68
 ```
 
 An earlier attempt during this run lost its background test server mid-suite (task2 showed WebSocket connection refused, task3/task13/task23 could not navigate); the server was re-established and the complete suite above passed. Legacy historical probes outside README's required/affected set are stale for the intentional lock-model change: `task6_ui_radial.js` expects native re-lock/visible cursor after radial release, and `task8_radial_hold.js` still queries the removed `#radial-cursor` fake element. Neither is used as required verification here.
+
+### Synced feature-branch and final merged-primary verification
+
+After committing `1ef70c2` and the feature ledger `4a77eb8`, `git fetch origin` / `git pull --ff-only origin master` reported primary still at `5472bd0`; `git merge master` on `fix/radial-cursor-repeat` was already up to date and `git merge-base --is-ancestor master HEAD` exited 0. The synced branch was merged into refreshed `master` with `git merge --no-ff fix/radial-cursor-repeat -m "Merge branch 'fix/radial-cursor-repeat'"`, producing `4ad2954`.
+
+The final synced-branch and merged-primary checks below each started a fresh project `node server.js 8021` for every probe (the first post-sync attempt reused a room whose earlier probe state was still live: task1 found its target already mined and task3 already had furnace placements; a fresh server per probe passed every check, so that was stale shared room state, not a code or test failure). No SHOT overrides were set. Every command exited 0:
+
+```
+node dbg/task1_hq_metal.js               exit=0  ALL PASS 14/14
+node dbg/task2_item_models.js            exit=0  ALL PASS 37/37
+node dbg/task3_furnace.js                exit=0  ALL PASS 66/66
+node dbg/task13_multiplayer.js           exit=0  ALL PASS 40/40
+REQUIRED_SUITE                           exit=0  157/157
+node dbg/task23_radial_cursor_repeat.js  exit=0  ALL PASS 9/9
+node dbg/task16_furnace_tab.js           exit=0  ALL PASS 14/14
+node dbg/task15_escape_lock.js           exit=0  ALL PASS 17/17
+node dbg/task18_text_chat.js             exit=0  ALL PASS 28/28
+AFFECTED_ADDITIONAL                      exit=0  68/68
+FINAL_CHECKS                             exit=0  225/225
+```
+
+This table was rerun on merged primary `4ad2954` and on the synced feature branch with identical pass counts, zero FAIL lines and zero page/console errors. Physical CUA headed-Edge verification was performed on the same `main.js` patch (`1ef70c2`) before merge; hardware cursor visibility cannot be asserted by the headless Node probe and is recorded above from Win32 `GetCursorInfo`. After the final probe the exact project server processes were stopped and verified absent: port 8021 not listening, no `node ... server.js` process, no `start-server.bat`. Remaining scope/risk: after radial closes, build mode intentionally stays in CSS/soft-lock hidden-cursor camera control (the same motion-delta mouse-look mechanism as the existing Escape fallback) until the player leaves build mode; this is what keeps the real cursor visible on every reopening. The OS restores its physical pointer to its previous screen coordinate, which a web page cannot warp, so reopening resets the logical selector to hub centre and ignores that parked move until real pointer motion; the visible system pointer itself may reappear at that previous position rather than exactly centre. No long high-DPI/multi-monitor or long-session soak was performed.
