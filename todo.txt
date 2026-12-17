@@ -15,3 +15,5 @@
 
 6: add a text chat that everyone on the server can chat with. t to open it, enter to send message, tab to close it, and whenever the text chat closes, from either a message getting sent or you exiting with tab, the cursor should go back to controlling the camera again. really i dont see a scenario that the cursor should be free to move unless im in some kind of gui.
    DONE 4e6d161 — room-wide server chat: T opens focused composer, Enter sends+closes, Tab cancels+closes, both restore hidden-cursor camera control (native lock or soft-lock fallback); `SHOT=1 node dbg/task18_text_chat.js` 28/28.
+
+Follow-up regression reported after the six items: walking downhill from spawn floated on an invisible plane at resource-node top heights. FIXED 81d575d — foot-overhang support was sampling the node centre from anywhere nearby; it now samples only the closest point of the local foot disc. `node dbg/task17_prop_tops.js` 11/11 (spawn exactly on terrain, 21.54 m downhill walk with max gap 0 m, real furnace and node jumps still pass).
