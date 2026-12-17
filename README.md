@@ -54,8 +54,29 @@ overlap.
   drinking, or other mechanic controls either one yet. Their bars stay full
   while running, taking damage, dying, and respawning.
 
-This HUD item provides the live damage/death/respawn path itself; fall damage
-and arrows that hurt players are separate backlog items.
+The HUD provides the live damage/death/respawn path. Arrow hits use it too
+(see below); fall damage remains a separate backlog item.
+
+## Arrow combat
+
+Arrows fired from the bow hit other players in the shared room. While flying,
+each arrow sweeps through the actual animated body boxes of living remote
+avatars, excluding held tools/bows and name tags; it stops at the first player
+surface it reaches and becomes a shared stuck arrow there.
+
+- A **body hit** deals **40 damage**. A **headshot** (a hit on any head-group
+  mesh other than the neck) deals **80 damage**.
+- Damage is confirmed by the server: each arrow can hurt at most one living
+  player, only its owner can report it, and health is clamped at 0. The hit
+  syncs immediately to the victim's health bar, death screen, the shooter's
+  roster and late joiners. Dying from an arrow shows the normal **YOU DIED** /
+  **RESPAWN** flow; respawning restores full health across the room.
+- A body hit throws a compact burst of **24** red blood droplets at the exact
+  impact point, using the same flying-particle idea as tool sparks but with
+  normal-blended crimson drops that arc under gravity. A headshot is visibly
+  more intense: **56** larger, faster and longer-lived droplets with a wider
+  spray. The shooter, victim's damage HUD and observers all receive the hit;
+  the victim's first-person view has no self-splatter, so it stays readable.
 
 ## Multiplayer model
 
@@ -183,3 +204,14 @@ Additional gameplay regressions:
   the blueprint stays clear of the bottom-right vitals HUD. Also covers
   switching back to the axe and re-equipping the plan. `SHOT=1` writes
   `dbg/task20_plan_build_1280.png` and `dbg/task20_plan_build_2560.png`.
+- `SHOT=1 node dbg/task21_arrow_hits.js` — three-client real-input arrow
+  combat regression. Alice clicks to start, presses **3**, draws with real RMB
+  and releases with real LMB at Bob's rendered body and head on a verified
+  clear lane. Verifies real arrows collide instead of passing through, 40
+  damage body hits (100→60→20→dead), real RESPAWN click back to 100, an 80
+  damage full-health headshot (100→20), lethal body hit at 20 health, blood
+  splashes for shooter/observer with the stronger 56-droplet headshot burst,
+  no arrow-landing sparks on player hits, server confirmation/replay and spoof
+  rejection, and health sync for a late joiner. `SHOT=1` writes
+  `dbg/task21_arrow_body_hit.png`, `dbg/task21_arrow_headshot.png`, and
+  `dbg/task21_arrow_victim_health20.png`.

@@ -3,6 +3,7 @@
 2: add fall damage, which happens after 1.5 wall heights of fall, and kills you after 6 wall heights fall. 
 
 3: make arrows able to hurt players. arrows do 40 damage when they hit a player. a headshot does 80 damage. an arrow that hits the body has a blood splatter effect, similar to the sparks flying effect that already exists, and a headshot has a more intense version of that animation.
+   DONE a03ea94 — real arrows collide with living remote-player avatars and stop: body 40 / headshot 80 server-confirmed damage, death and respawn sync; 24-drop red body splatter and more intense 56-drop headshot splatter for shooter/observers; `SHOT=1 node dbg/task21_arrow_hits.js` 26/26 with real RMB/LMB firing across three real clients.
 
 4: bug i found when climbing ladder. if i am on a ladder and i jump, the first jump works exactly as i expect. the second jump though, it isnt a velocity burst like it normally is, but rather i keep the upwards velocity until i reach the top of the ladder. fix that.
 
