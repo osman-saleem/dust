@@ -432,3 +432,11 @@ Additional gameplay regressions:
   without collateral loss of stable existing pieces, cascading removal of a
   snapped-floor subtree plus walls into 5 shards each, and complete collapse
   of an attached stack when its foundation is removed.
+- `SHOT=1 node dbg/task32_floor_snap_elevated.js` — elevated-floor reticle
+  regression. From below a wall-top-height two-tile platform, aims upward at
+  the north-west edge tile. The real 3D view ray enters that slab volume, so it
+  must beat the other valid edge tile that the legacy ground-projected aim
+  distance preferred. Verifies both edge candidates are valid, the selected
+  ghost is the looked-at tile (-3,-3) rather than the ground-favoured (-3,0),
+  placing from the live aim commits that flush elevated slab, and zero page
+  errors. `SHOT=1` writes the inspected `dbg/task32_floor_snap_elevated.png`.
