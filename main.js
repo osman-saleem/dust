@@ -3577,6 +3577,20 @@ let onGround = false;
 let playerSprinting = false;
 // Seconds of jump cooldown left after landing from a jump or a fall.
 let landPause = 0;
+// ---- Player vitals ----
+// Health is live gameplay state: damagePlayer() lowers it, the HUD reflects the
+// change immediately, and reaching zero enters the death/respawn flow. Hunger
+// and water are deliberately fixed at 100 for now (no decay or consumable
+// mechanic controls either one yet).
+const MAX_HEALTH = 100;
+const MAX_HUNGER = 100;
+const MAX_WATER = 100;
+let health = MAX_HEALTH;
+let hunger = MAX_HUNGER;
+let waterLevel = MAX_WATER;
+let playerDead = false;
+let lastDamage = null;
+let deathCause = '';
 // While Alt is held, the head (camera) looks around independently of the
 // body's facing direction, up to Â±150Â° in yaw.
 let altHeld = false;
@@ -3619,7 +3633,7 @@ const BUILD = {
 
 const isAlt = (code) => code === 'AltLeft' || code === 'AltRight';
 document.addEventListener('keydown', (e) => {
-  if (optionsOpen || furnaceOpen || furnaceRadialOpen || chatOpen) return; // dialogs own the keyboard
+  if (playerDead || optionsOpen || furnaceOpen || furnaceRadialOpen || chatOpen) return; // dialogs/death own the keyboard
   keys[e.code] = true;
   if (e.code === 'Space') e.preventDefault();
   if (isAlt(e.code)) { e.preventDefault(); if (!altHeld) { altHeld = true; altSnapT = 0; } }
@@ -3673,7 +3687,7 @@ document.addEventListener('pointerlockchange', () => {
   // Programmatic releases for the inventory/furnace/build radial already have
   // their own dialog flag set before exitPointerLock(), so they are ignored
   // here. A blur (Alt-Tab) also releases the lock but is not an Escape press.
-  if (!locked && wasLocked && started && document.hasFocus() &&
+  if (!playerDead && !locked && wasLocked && started && document.hasFocus() &&
       !optionsOpen && !invOpen && !furnaceOpen && !furnaceRadialOpen && !BUILD.radialOpen && !chatOpen) {
     if (BUILD.mode === 'build') exitBuildMode(); // a browser-consumed Esc leaves build mode too
     openOptions();
@@ -3767,6 +3781,16 @@ function onLadder() {
 }
 
 function updatePlayer(dt) {
+  // A dead player stays where they fell: no input, gravity or ladder motion
+  // until respawnPlayer() restores them at the island spawn point.
+  if (playerDead) {
+    vel.set(0, 0, 0);
+    playerSprinting = false;
+    if (onGround) landPause = 0;
+    camera.position.set(pos.x, pos.y + EYE_HEIGHT, pos.z);
+    camera.rotation.set(pitch, headYaw, 0);
+    return;
+  }
   if (landPause > 0) landPause = Math.max(0, landPause - dt);
   let fwd = 0, strafe = 0;
   if (!invOpen && !furnaceOpen && !furnaceRadialOpen && !chatOpen) {
@@ -4888,7 +4912,7 @@ function resetChatHistory(history) {
 }
 
 function openChat() {
-  if (chatOpen || optionsOpen || invOpen || furnaceOpen || furnaceRadialOpen || BUILD.radialOpen || !hasPointerControl()) return false;
+  if (playerDead || chatOpen || optionsOpen || invOpen || furnaceOpen || furnaceRadialOpen || BUILD.radialOpen || !hasPointerControl()) return false;
   chatOpen = true;
   for (const k in keys) keys[k] = false; // no movement key stays latched while typing
   setSoftLock(false);
@@ -4932,11 +4956,12 @@ function syncOverlay() {
   // The start title/prompt exists only until the first successful lock. After
   // that Escape/options (or any other pointer-lock release) only ever shows the
   // relevant game UI: there is no controls/pause screen to pop back up.
-  overlay.style.display = (!started && !invOpen && !BUILD.radialOpen && !optionsOpen && !furnaceOpen && !furnaceRadialOpen && !chatOpen) ? 'flex' : 'none';
-  crosshair.style.display = ((locked || softLocked) && !optionsOpen && !furnaceOpen && !furnaceRadialOpen && !chatOpen) ? 'block' : 'none';
+  overlay.style.display = (!started && !playerDead && !invOpen && !BUILD.radialOpen && !optionsOpen && !furnaceOpen && !furnaceRadialOpen && !chatOpen) ? 'flex' : 'none';
+  crosshair.style.display = ((locked || softLocked) && !playerDead && !optionsOpen && !furnaceOpen && !furnaceRadialOpen && !chatOpen) ? 'block' : 'none';
 }
 
 function requestLock() {
+  if (playerDead) return;
   // Hide the cursor and keep camera look alive straight away; a successful
   // pointerlockchange clears the grace state in favour of the native lock.
   setSoftLock(true);
@@ -4945,6 +4970,147 @@ function requestLock() {
     if (p && p.catch) p.catch(() => {});
   } catch (e) { /* older browsers: ignore */ }
 }
+
+// ---- Vitals HUD + damage / death / respawn ------------------------------
+// The DOM bars are the single visual source for health, water and hunger.
+// renderVitals() is cheap and only runs on an actual vital change (or once at
+// startup), so there is no per-frame layout work for the HUD.
+const vitalEls = {};
+for (const key of ['health', 'water', 'hunger']) {
+  const root = document.getElementById('vital-' + key);
+  vitalEls[key] = root ? { root, fill: root.querySelector('.vital-fill') } : null;
+}
+const deathEl = document.getElementById('death-screen');
+const deathMessageEl = document.getElementById('death-message');
+const respawnBtn = document.getElementById('respawn-btn');
+
+function renderVitals(flashDamage = false) {
+  const rows = [
+    ['health', health, MAX_HEALTH], ['water', waterLevel, MAX_WATER], ['hunger', hunger, MAX_HUNGER],
+  ];
+  for (const [key, value, max] of rows) {
+    const ui = vitalEls[key];
+    if (!ui) continue;
+    const clamped = Math.max(0, Math.min(max, value));
+    const shown = Math.round(clamped * 10) / 10;
+    ui.fill.style.width = (clamped / max * 100).toFixed(3) + '%';
+    ui.root.dataset.value = String(shown);
+    ui.root.setAttribute('aria-valuenow', String(shown));
+    ui.root.setAttribute('aria-valuetext', Math.round(clamped) + ' out of ' + max);
+    if (key === 'health') ui.root.classList.toggle('critical', !playerDead && health > 0 && health <= 25);
+  }
+  if (flashDamage && vitalEls.health) {
+    const root = vitalEls.health.root;
+    root.classList.remove('hit');
+    void root.offsetWidth; // restart the flash even on a rapid second hit
+    root.classList.add('hit');
+  }
+}
+
+function vitalsSnapshot() {
+  return {
+    health, hunger, water: waterLevel, alive: !playerDead, dead: playerDead,
+    maxHealth: MAX_HEALTH, maxHunger: MAX_HUNGER, maxWater: MAX_WATER,
+    healthPercent: health / MAX_HEALTH * 100, hungerPercent: hunger / MAX_HUNGER * 100,
+    waterPercent: waterLevel / MAX_WATER * 100,
+    lastDamage: lastDamage ? { ...lastDamage } : null, deathCause: deathCause || null,
+  };
+}
+
+function deathMessageFor(cause) {
+  switch (String(cause || '').toLowerCase()) {
+    case 'fall': case 'fall_damage': return 'The fall was too much.';
+    case 'arrow': return 'An arrow found its mark.';
+    case 'headshot': return 'A shot found its mark.';
+    default: return 'The island claimed you.';
+  }
+}
+
+// The one damage entry point gameplay systems use. It ignores non-positive or
+// non-finite amounts and anything arriving after death, clamps health at zero,
+// flashes/updates the HUD, and streams the new vitals to the shared room. It
+// returns the amount actually applied so damage callers can log/reproduce it.
+function damagePlayer(amount, cause = 'damage') {
+  const n = Number(amount);
+  if (playerDead) return { ok: false, applied: 0, health, dead: true, reason: 'dead' };
+  if (!Number.isFinite(n) || n <= 0) return { ok: false, applied: 0, health, dead: false, reason: 'invalid' };
+  const applied = Math.min(health, n);
+  health = Math.max(0, health - applied);
+  const label = typeof cause === 'string' && cause.trim() ? cause.trim().slice(0, 64) : 'damage';
+  lastDamage = { amount: applied, cause: label, at: Date.now() };
+  renderVitals(true);
+  if (health <= 0) enterDeath(label);
+  else if (MP && !applyingRemote) MP.syncNow();
+  return { ok: true, applied, health, dead: playerDead };
+}
+
+// Enter the death state: freeze/fade into the death screen, drop any open
+// gameplay dialog or build preview without trying to re-lock the pointer, and
+// tell the room. The client-owned health is zero from here until respawn.
+function enterDeath(cause) {
+  if (playerDead) return;
+  playerDead = true;
+  health = 0;
+  deathCause = typeof cause === 'string' && cause.trim() ? cause.trim().slice(0, 64) : 'damage';
+  for (const k in keys) keys[k] = false;
+  altHeld = false; altSnapT = 0; playerSprinting = false;
+  ladderLaunch = false; ladderJumpLatch = false;
+  primaryHeld = false;
+  if (BOW.drawing || BOW.rmbHeld) releaseBowDraw();
+  furnaceHold = null;
+  if (drag) { endDragVisuals(); drag = null; }
+  if (BUILD.radialOpen) closeRadial(false, false);
+  if (BUILD.mode === 'build') exitBuildMode();
+  if (furnaceRadialOpen) closeFurnaceRadial(false);
+  if (furnaceOpen) closeFurnace(false);
+  if (invOpen) toggleInventory(false, false);
+  if (chatOpen) closeChat(false);
+  if (optionsOpen) closeOptions(false);
+  setSoftLock(false);
+  if (document.pointerLockElement && document.exitPointerLock) document.exitPointerLock();
+  locked = false;
+  if (deathMessageEl) deathMessageEl.textContent = deathMessageFor(deathCause);
+  document.body.classList.add('player-dead');
+  if (deathEl) { deathEl.classList.add('open'); deathEl.setAttribute('aria-hidden', 'false'); }
+  renderVitals();
+  syncOverlay();
+  try { if (respawnBtn) respawnBtn.focus({ preventScroll: true }); } catch (e) { /* older browsers */ }
+  if (MP && !applyingRemote) MP.syncNow();
+}
+
+// Respawn is a fresh start at the island spawn: full health/hunger/water,
+// zeroed velocity and the original facing direction. The death screen's button
+// click is a user gesture, so requestLock() can immediately hide the cursor
+// and return straight to camera control.
+function respawnPlayer() {
+  if (!playerDead) return false;
+  playerDead = false;
+  health = MAX_HEALTH; hunger = MAX_HUNGER; waterLevel = MAX_WATER;
+  lastDamage = null; deathCause = '';
+  document.body.classList.remove('player-dead');
+  if (deathEl) { deathEl.classList.remove('open'); deathEl.setAttribute('aria-hidden', 'true'); }
+  try { if (respawnBtn) respawnBtn.blur(); } catch (e) { /* ignore */ }
+  if (vitalEls.health) vitalEls.health.root.classList.remove('hit');
+  for (const k in keys) keys[k] = false;
+  altHeld = false; altSnapT = 0; playerSprinting = false;
+  ladderLaunch = false; ladderJumpLatch = false; primaryHeld = false; furnaceHold = null;
+  const [sx, , sz] = SPAWN;
+  pos.set(sx, sampleTerrain(sx, sz), sz); vel.set(0, 0, 0);
+  onGround = true; landPause = 0;
+  yaw = Math.atan2(sx - cabin.x, sz - cabin.z); headYaw = yaw; pitch = 0;
+  renderVitals();
+  if (MP && !applyingRemote) MP.syncNow();
+  if (started) requestLock();
+  syncOverlay();
+  return true;
+}
+
+if (respawnBtn) respawnBtn.addEventListener('click', (e) => {
+  e.preventDefault();
+  e.stopPropagation();
+  respawnPlayer();
+});
+renderVitals();
 
 // Browsers reject pointer-lock requests made from an Escape keydown, which is
 // why closing the options menu with Escape used to leave a free cursor. The
@@ -4981,7 +5147,7 @@ function applyFov(value) {
 }
 
 function openOptions() {
-  if (optionsOpen || invOpen || BUILD.mode === 'build' || chatOpen) return;
+  if (playerDead || optionsOpen || invOpen || BUILD.mode === 'build' || chatOpen) return;
   setSoftLock(false);
   optionsOpen = true;
   optionsEl.classList.add('open');
@@ -4995,12 +5161,12 @@ function openOptions() {
   try { fovSliderEl.focus({ preventScroll: true }); } catch (e) { /* older browsers */ }
 }
 
-function closeOptions() {
+function closeOptions(relock = true) {
   if (!optionsOpen) return;
   optionsOpen = false;
   optionsEl.classList.remove('open');
   try { fovSliderEl.blur(); } catch (e) { /* ignore */ }
-  if (!invOpen && !BUILD.radialOpen) requestLock();
+  if (relock && !invOpen && !BUILD.radialOpen) requestLock();
   syncOverlay();
 }
 
@@ -5008,7 +5174,7 @@ fovSliderEl.addEventListener('input', () => applyFov(fovSliderEl.value));
 fovSliderEl.addEventListener('change', () => applyFov(fovSliderEl.value));
 applyFov(camera.fov);
 
-function toggleInventory(open) {
+function toggleInventory(open, relock = true) {
   const want = open !== undefined ? open : !invOpen;
   if (want === invOpen) return;
   invOpen = want;
@@ -5018,7 +5184,7 @@ function toggleInventory(open) {
     setSoftLock(false);
     if (document.exitPointerLock) document.exitPointerLock();
   } else {
-    requestLock();
+    if (relock) requestLock();
     target = null;
     pickupEl.style.display = 'none';
   }
@@ -5026,6 +5192,7 @@ function toggleInventory(open) {
 }
 
 document.addEventListener('keydown', (e) => {
+  if (playerDead) return; // death screen owns input; its focused RESPAWN button handles Enter/Space
   if (optionsOpen) {
     if (e.code === 'Escape') { e.preventDefault(); closeOptions(); }
     else if (e.code === 'Tab' || e.code === 'Space') e.preventDefault();
@@ -5091,7 +5258,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 renderer.domElement.addEventListener('mousedown', (e) => {
-  if (furnaceOpen || furnaceRadialOpen || chatOpen) return; // dialogs own the pointer
+  if (playerDead || furnaceOpen || furnaceRadialOpen || chatOpen) return; // death/dialogs own the pointer
   // Clicking the world with the inventory open closes it.
   if (invOpen && e.button === 0) { toggleInventory(false); return; }
   // After the one-time start title is gone, losing the pointer lock (for
@@ -7503,7 +7670,7 @@ function openRadial() {
 // Right-button release selects whatever wedge the cursor is on at that exact
 // moment. apply=false is only for cancelling with Esc. A left click is never
 // needed (and does not select) while the ring is held open.
-function closeRadial(apply = true) {
+function closeRadial(apply = true, relock = true) {
   if (!BUILD.radialOpen) return;
   BUILD.radialOpen = false;
   radialEl.style.display = 'none';
@@ -7512,7 +7679,7 @@ function closeRadial(apply = true) {
   document.body.classList.remove('radial-open');
   if (apply && BUILD.radialHi >= 0 && BUILD.radialHi < BUILD_PIECES.length) setPiece(BUILD_PIECES[BUILD.radialHi].id);
   updateHubUI();
-  requestLock();
+  if (relock) requestLock();
 }
 
 function updateRadialHighlight() {
@@ -8674,14 +8841,15 @@ function openFurnace(rec) {
   return true;
 }
 
-function closeFurnace() {
+function closeFurnace(relock = true) {
   if (!furnaceOpen) return;
   furnaceOpen = false; furnaceOpenRec = null;
   document.body.classList.remove('furnace-open');
   furnaceEl.classList.remove('open'); furnaceEl.setAttribute('aria-hidden', 'true');
   if (!invOpen) { upperEl.classList.remove('open'); titleEl.classList.remove('open'); }
   if (drag) { endDragVisuals(); drag = null; }
-  requestLock(); syncOverlay();
+  if (relock) requestLock();
+  syncOverlay();
 }
 
 function tryOpenFurnace() {
@@ -10041,6 +10209,11 @@ function createGameMultiplayer() {
     S.hudDirty = true;
   }
 
+  function netVital(value, fallback) {
+    const n = Number(value);
+    return Number.isFinite(n) ? Math.max(0, Math.min(100, n)) : fallback;
+  }
+
   function hashStr(s) {
     let h = 2166136261;
     for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
@@ -10055,7 +10228,9 @@ function createGameMultiplayer() {
       const avatar = new BlockyPlayer({ id: p.id, name: p.name || 'Wanderer', color, seed: hashStr(p.id) });
       avatar.root.visible = false;
       scene.add(avatar.root);
-      r = { id: p.id, name: p.name || 'Wanderer', color, avatar, target: null, display: null, hasState: false, lastStateAt: 0 };
+      const h = netVital(p.health, 100);
+      r = { id: p.id, name: p.name || 'Wanderer', color, avatar, target: null, display: null, hasState: false, lastStateAt: 0,
+        health: h, hunger: 100, water: 100, alive: p.alive !== false && h > 0 };
       S.players.set(p.id, r);
     } else {
       if (p.name && p.name !== r.name) { r.name = p.name; r.avatar.setName(p.name); }
@@ -10081,6 +10256,7 @@ function createGameMultiplayer() {
       moving: !!s.moving, sprinting: !!s.sprinting, onGround: s.onGround !== false, speed: Number(s.speed) || 0,
       tool: s.tool || '', swing: s.swing ? { tool: s.swing.tool, t: s.swing.t } : null,
       bow: s.bow ? { drawing: !!s.bow.drawing, ready: !!s.bow.ready, drawT: Number(s.bow.drawT) || 0 } : null,
+      health: s.health, hunger: 100, water: 100, alive: s.alive !== false,
     };
   }
 
@@ -10093,6 +10269,8 @@ function createGameMultiplayer() {
     if (s.color && s.color !== r.color) { r.color = s.color; r.avatar.root.userData.playerColor = s.color; }
     if (!s.ready) return;
     const t = cloneViewState(s);
+    r.health = netVital(t.health, r.health);
+    r.hunger = 100; r.water = 100; r.alive = t.alive !== false && r.health > 0;
     if (!r.hasState || !r.display) {
       r.display = cloneViewState(s); r.hasState = true; r.avatar.root.visible = true;
     } else if (Math.hypot(t.x - r.display.x, t.z - r.display.z) > 30 || Math.abs(t.y - r.display.y) > 20) {
@@ -10745,6 +10923,8 @@ function createGameMultiplayer() {
       moving: speed > 0.15, sprinting: !!playerSprinting, onGround, speed: +speed.toFixed(3),
       tool: vmId || '', swing: swingT >= 0 && swingTool ? { tool: swingTool, t: +THREE.MathUtils.clamp(swingT, 0, 1).toFixed(3) } : null,
       bow: vmId === 'bow' ? { drawing: !!BOW.drawing, ready: !!BOW.ready, drawT: +BOW.drawT.toFixed(3) } : null,
+      health: Math.round(health * 10) / 10, hunger: Math.round(hunger * 10) / 10, water: Math.round(waterLevel * 10) / 10,
+      alive: !playerDead,
     } });
     S.lastSendAt = performance.now();
   }
@@ -10788,7 +10968,7 @@ function createGameMultiplayer() {
         id: r.id, name: r.name, color: r.color, ready: r.hasState,
         x: r.display ? r.display.x : 0, y: r.display ? r.display.y : 0, z: r.display ? r.display.z : 0,
         yaw: r.display ? r.display.yaw : 0, model: r.avatar.root, animation: r.avatar.root.userData.animation,
-        target: r.target,
+        target: r.target, health: r.health, hunger: r.hunger, water: r.water, alive: r.alive,
       }));
     },
     get remoteArrows() { return [...S.remoteArrows.values()]; },
@@ -10810,7 +10990,7 @@ MP = createGameMultiplayer();
 MP.start();
 
 // Debug hook for browser console inspection.
-window.__island = { scene, camera, renderer, terrain, water, sampleTerrain, groundAt, playerGroundAt, cabin, floorRegions, addItem, items: ITEMS, itemModels: ITEM_MODELS, player: { pos, vel }, keys, get walkSpeed() { return WALK_SPEED; }, get runSpeed() { return RUN_SPEED; }, get airMove() { return AIR_MOVE; }, get airControl() { return AIR_CONTROL; }, get jumpVelocity() { return JUMP_VELOCITY; }, get jumpHeight() { return JUMP_HEIGHT; }, get wallTopMargin() { return WALL_TOP_MARGIN; }, setYaw: (v) => { yaw = v; headYaw = v; }, setPitch: (v) => { pitch = v; }, get yaw() { return yaw; }, get headYaw() { return headYaw; }, get altHeld() { return altHeld; }, get optionsOpen() { return optionsOpen; }, get started() { return started; }, warp: (x, z) => { pos.set(x, groundAt(x, z), z); vel.set(0, 0, 0); onGround = true; }, tick: updatePlayer, get onGround() { return onGround; }, get landPause() { return landPause; }, colliderCount: colliders.length, colliders, treeCount, trees, CHOP_HITS, TREE_WOOD_PER_HIT, RESOURCE_NODE_HITS, resourceNodes, resourceTypes: RESOURCE_TYPES, get sparkStats() { return { ...SPARK_STATS, active: sparks.length }; }, get swingState() { const pose = swingT >= 0 && swingTool && SWING_ANIM[swingTool] ? swingPose(swingTool, THREE.MathUtils.clamp(swingT, 0, 1)) : null; return { t: swingT, tool: swingTool, cooldown: swingCooldown, primaryHeld, pose }; }, swing: startSwing, pickaxeHit, chopHit, get swingCfg() { return { axe: { ...SWING_CFG.axe }, pickaxe: { ...SWING_CFG.pickaxe } }; }, swingPoseAt: (tool, u) => swingPose(tool, u), get swingAnimKeys() { return SWING_ANIM; }, get swinging() { return swingT >= 0; }, get vm() { return vmId; }, get vmGroup() { return vmGroup; }, get vmBowRest() { return { p: VM_BOW_REST.p.slice(), r: VM_BOW_REST.r.slice() }; }, get vmBowAim() { return { p: VM_BOW_AIM.p.slice(), r: VM_BOW_AIM.r.slice() }; }, get vmSway() { return { phase: VM_SWAY.phase, blend: VM_SWAY.blend, sprintMix: VM_SWAY.sprintMix, rate: VM_SWAY.rate, offset: { ...VM_SWAY.offset } }; }, get sprintingNow() { return playerSprinting; }, get bow() { return { drawTime: BOW.drawTime, chambered: BOW.chambered, magazineSize: BOW.magazineSize, drawing: BOW.drawing, drawT: BOW.drawT, drawProgress: BOW.drawing ? BOW.drawT / BOW.drawTime : 0, ready: BOW.ready, rmbHeld: BOW.rmbHeld, shots: BOW.shots, ammo: countArrows(), returnT: BOW.returnT, returnTime: BOW.returnTime }; }, get bowArrowView() { return vmBowArrow; }, get bowTipNdc() { return bowTipNdcNow(); }, get arrowProjectiles() { return flyingArrows; }, get arrowSpeed() { return ARROW_SPEED; }, bowStart: startBowDraw, bowRelease: releaseBowDraw, bowFire: tryFireBow, get vmLookSway() { return { yawVel: VM_LOOK.yawVel, pitchVel: VM_LOOK.pitchVel, rawYawVel: VM_LOOK.rawYawVel, rawPitchVel: VM_LOOK.rawPitchVel, targetX: VM_LOOK.targetX, targetY: VM_LOOK.targetY, x: VM_LOOK.x, y: VM_LOOK.y, maxX: VM_LOOK.maxX, maxY: VM_LOOK.maxY, ref: VM_LOOK.ref, velTau: VM_LOOK.velTau, offsetTau: VM_LOOK.offsetTau }; }, treeDebug, treePositions, treeBillboards, get treeSpCounts() { return SPECIES.map((s) => s.trees.length); }, species: SPECIES.map((s) => ({ id: s.id, trunkColor: s.trunkColor, canopyColor: s.canopyColor })), boulderCount, boulderPositions, logCount, branchCount, logPositions, branchPositions, woodDiag, setDayTime: (t) => { timeOfDay = ((t % 1) + 1) % 1; if (MP && MP.online) MP.setClock(timeOfDay); }, dayLength: DAY_LENGTH, get timeOfDay() { return timeOfDay; }, chat: { get open() { return chatOpen; }, get messages() { return chatMessages; }, get input() { return chatInputEl.value; }, openChat, closeChat, sendChatMessage }, inventory: { slots: inv, dropped, get open() { return invOpen; }, get selected() { return selected; }, get target() { return target; }, toggle: toggleInventory, selectHotbar, throwItem, tryPickup, setLocked: (v) => { locked = v; syncOverlay(); } }, build: buildAPI, deploy: deployAPI, furnace: deployAPI, foliage: foliageAPI, treeModels: treeModelAPI, buildModels: buildModelsAPI, shortGrass: shortGrassAPI, grass: shortGrassAPI, multiplayer: MP, get billboardDist() { return BILLBOARD_DIST; } };
+window.__island = { scene, camera, renderer, terrain, water, sampleTerrain, groundAt, playerGroundAt, cabin, floorRegions, addItem, items: ITEMS, itemModels: ITEM_MODELS, player: { pos, vel }, keys, get walkSpeed() { return WALK_SPEED; }, get runSpeed() { return RUN_SPEED; }, get airMove() { return AIR_MOVE; }, get airControl() { return AIR_CONTROL; }, get jumpVelocity() { return JUMP_VELOCITY; }, get jumpHeight() { return JUMP_HEIGHT; }, get wallTopMargin() { return WALL_TOP_MARGIN; }, setYaw: (v) => { yaw = v; headYaw = v; }, setPitch: (v) => { pitch = v; }, get yaw() { return yaw; }, get headYaw() { return headYaw; }, get altHeld() { return altHeld; }, get optionsOpen() { return optionsOpen; }, get started() { return started; }, warp: (x, z) => { pos.set(x, groundAt(x, z), z); vel.set(0, 0, 0); onGround = true; }, tick: updatePlayer, get onGround() { return onGround; }, get landPause() { return landPause; }, colliderCount: colliders.length, colliders, treeCount, trees, CHOP_HITS, TREE_WOOD_PER_HIT, RESOURCE_NODE_HITS, resourceNodes, resourceTypes: RESOURCE_TYPES, get sparkStats() { return { ...SPARK_STATS, active: sparks.length }; }, get swingState() { const pose = swingT >= 0 && swingTool && SWING_ANIM[swingTool] ? swingPose(swingTool, THREE.MathUtils.clamp(swingT, 0, 1)) : null; return { t: swingT, tool: swingTool, cooldown: swingCooldown, primaryHeld, pose }; }, swing: startSwing, pickaxeHit, chopHit, get swingCfg() { return { axe: { ...SWING_CFG.axe }, pickaxe: { ...SWING_CFG.pickaxe } }; }, swingPoseAt: (tool, u) => swingPose(tool, u), get swingAnimKeys() { return SWING_ANIM; }, get swinging() { return swingT >= 0; }, get vm() { return vmId; }, get vmGroup() { return vmGroup; }, get vmBowRest() { return { p: VM_BOW_REST.p.slice(), r: VM_BOW_REST.r.slice() }; }, get vmBowAim() { return { p: VM_BOW_AIM.p.slice(), r: VM_BOW_AIM.r.slice() }; }, get vmSway() { return { phase: VM_SWAY.phase, blend: VM_SWAY.blend, sprintMix: VM_SWAY.sprintMix, rate: VM_SWAY.rate, offset: { ...VM_SWAY.offset } }; }, get sprintingNow() { return playerSprinting; }, get bow() { return { drawTime: BOW.drawTime, chambered: BOW.chambered, magazineSize: BOW.magazineSize, drawing: BOW.drawing, drawT: BOW.drawT, drawProgress: BOW.drawing ? BOW.drawT / BOW.drawTime : 0, ready: BOW.ready, rmbHeld: BOW.rmbHeld, shots: BOW.shots, ammo: countArrows(), returnT: BOW.returnT, returnTime: BOW.returnTime }; }, get bowArrowView() { return vmBowArrow; }, get bowTipNdc() { return bowTipNdcNow(); }, get arrowProjectiles() { return flyingArrows; }, get arrowSpeed() { return ARROW_SPEED; }, bowStart: startBowDraw, bowRelease: releaseBowDraw, bowFire: tryFireBow, get vmLookSway() { return { yawVel: VM_LOOK.yawVel, pitchVel: VM_LOOK.pitchVel, rawYawVel: VM_LOOK.rawYawVel, rawPitchVel: VM_LOOK.rawPitchVel, targetX: VM_LOOK.targetX, targetY: VM_LOOK.targetY, x: VM_LOOK.x, y: VM_LOOK.y, maxX: VM_LOOK.maxX, maxY: VM_LOOK.maxY, ref: VM_LOOK.ref, velTau: VM_LOOK.velTau, offsetTau: VM_LOOK.offsetTau }; }, treeDebug, treePositions, treeBillboards, get treeSpCounts() { return SPECIES.map((s) => s.trees.length); }, species: SPECIES.map((s) => ({ id: s.id, trunkColor: s.trunkColor, canopyColor: s.canopyColor })), boulderCount, boulderPositions, logCount, branchCount, logPositions, branchPositions, woodDiag, setDayTime: (t) => { timeOfDay = ((t % 1) + 1) % 1; if (MP && MP.online) MP.setClock(timeOfDay); }, dayLength: DAY_LENGTH, get timeOfDay() { return timeOfDay; }, chat: { get open() { return chatOpen; }, get messages() { return chatMessages; }, get input() { return chatInputEl.value; }, openChat, closeChat, sendChatMessage }, inventory: { slots: inv, dropped, get open() { return invOpen; }, get selected() { return selected; }, get target() { return target; }, toggle: toggleInventory, selectHotbar, throwItem, tryPickup, setLocked: (v) => { locked = v; syncOverlay(); } }, build: buildAPI, deploy: deployAPI, furnace: deployAPI, foliage: foliageAPI, treeModels: treeModelAPI, buildModels: buildModelsAPI, shortGrass: shortGrassAPI, grass: shortGrassAPI, multiplayer: MP, damagePlayer, respawnPlayer, get vitals() { return vitalsSnapshot(); }, get billboardDist() { return BILLBOARD_DIST; } };
 
 function animate() {
   requestAnimationFrame(animate);

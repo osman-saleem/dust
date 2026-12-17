@@ -30,6 +30,33 @@ Multiplayer is automatic when the page is served by `server.js`. If the
 WebSocket cannot be reached (for example, a plain static file server), the HUD
 shows **Offline · solo** and the single-player game remains playable.
 
+## Health, water, and hunger
+
+The bottom-right HUD shows three stacked, translucent colour bars styled after
+`health bar.png`: lime **Health** with a cross icon, blue **Water** with a
+droplet, and orange **Hunger** with cutlery. On wide windows they sit level
+with the hotbar; on narrower windows they lift above it so the two never
+overlap.
+
+- **Health** is live gameplay state from 0 to 100. Gameplay damage is applied
+  through `damagePlayer(amount, cause)` (exposed as
+  `window.__island.damagePlayer(...)` for the browser console and tests). It
+  immediately shrinks the health fill and its accessible value, flashes the
+  bar, and pulses it at 25 health or below. The reduced health travels with
+  the player's shared state, so other players and late joiners see it too.
+  A lethal hit applies only the remaining health, clamps it at 0, freezes the
+  player, releases the cursor, and opens the **YOU DIED** / **RESPAWN**
+  screen. Clicking **RESPAWN** returns to the island spawn with all three
+  vitals at 100 and restores hidden-cursor camera control.
+  `window.__island.respawnPlayer()` exposes the same reset for tests, and
+  `window.__island.vitals` reports the current values and last damage.
+- **Water** and **Hunger** are fixed at 100 for now: no decay, eating,
+  drinking, or other mechanic controls either one yet. Their bars stay full
+  while running, taking damage, dying, and respawning.
+
+This HUD item provides the live damage/death/respawn path itself; fall damage
+and arrows that hurt players are separate backlog items.
+
 ## Multiplayer model
 
 - `server.js` is a dependency-free Node HTTP + RFC 6455 WebSocket server. It
@@ -132,3 +159,13 @@ Additional gameplay regressions:
   late-join history, and the hidden-cursor camera fallback on rejected
   pointer lock. `SHOT=1` writes `dbg/task18_chat_open.png` and
   `dbg/task18_chat_messages.png`.
+- `SHOT=1 node dbg/task19_vitals.js` — bottom-right vitals HUD regression:
+  reference-style translucent lime/blue/orange bars and icons, accessibility
+  labels/values, placement clear of the hotbar, full 100 startup,
+  hunger/water staying at 100 through sprinting, damage, death and respawn,
+  live health damage (`damagePlayer(40)` leaves a 60% bar; invalid and
+  post-death hits are ignored), the death dialog with frozen input and a free
+  cursor, the real **RESPAWN** click restoring spawn/camera control, low-health
+  state, and health sync for a second player and a late joiner. `SHOT=1`
+  writes `dbg/task19_vitals_full.png`, `dbg/task19_vitals_damaged.png`, and
+  `dbg/task19_vitals_dead.png`.

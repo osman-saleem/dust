@@ -215,7 +215,8 @@ class Client {
     this.socket = socket; this.id = id; this.name = name; this.color = color;
     this.room = null; this.closed = false; this.buffer = Buffer.alloc(0);
     this.fragments = []; this.fragmentOpcode = 0; this.fragmentBytes = 0;
-    this.player = { id, name, color, x: 0, y: 0, z: 0, yaw: 0, headYaw: 0, pitch: 0, ready: false };
+    this.player = { id, name, color, x: 0, y: 0, z: 0, yaw: 0, headYaw: 0, pitch: 0, ready: false,
+      health: 100, hunger: 100, water: 100, alive: true };
     socket.on('data', (chunk) => this.onData(chunk));
     socket.on('close', () => this.onClose());
     socket.on('error', () => this.onClose());
@@ -387,6 +388,13 @@ class Room {
       ? { tool: cleanText(s.swing.tool, 24, ''), t: clampNum(s.swing.t, 0, 1, 0) } : null;
     p.bow = s.bow && typeof s.bow === 'object'
       ? { drawing: !!s.bow.drawing, ready: !!s.bow.ready, drawT: clampNum(s.bow.drawT, 0, 2, 0) } : null;
+    // Vitals are per-player and travel with the existing 20 Hz owner state.
+    // Health is clamped to the real 0..100 range; hunger and water have no
+    // mechanics yet, so the server deliberately keeps both fixed at 100.
+    p.health = clampNum(s.health, 0, 100, p.health);
+    p.hunger = 100;
+    p.water = 100;
+    p.alive = p.health > 0;
     p.ready = true;
     this.broadcast({ t: 'player:state', state: { ...p } }, client.id);
   }
