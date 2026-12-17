@@ -496,6 +496,106 @@
     #respawn-btn:hover { filter: brightness(1.08); }
     #respawn-btn:focus-visible { outline: 3px solid #ffe4a9; outline-offset: 4px; }
     #respawn-btn:active { transform: translateY(1px); }
+    /* ---- Code lock: full-screen blurred keypad modal (numberpad only) ---- */
+    #code-pad {
+      position: fixed; inset: 0; z-index: 80; display: none;
+      align-items: center; justify-content: center; box-sizing: border-box;
+      background: rgba(4, 10, 15, 0.56);
+      -webkit-backdrop-filter: blur(10px) saturate(.72);
+      backdrop-filter: blur(10px) saturate(.72);
+      color: #eef5f3; cursor: default; user-select: none;
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    }
+    #code-pad.open { display: flex; }
+    .codepad-panel {
+      position: relative; width: min(374px, calc(100vw - 32px)); box-sizing: border-box;
+      padding: 22px 28px 20px; border-radius: 26px; text-align: center;
+      background: radial-gradient(ellipse at 50% 0%, rgba(58, 92, 99, .45) 0%, rgba(18, 28, 34, .99) 58%),
+                  linear-gradient(155deg, #1d2b32 0%, #0e171c 100%);
+      border: 2px solid #658693;
+      box-shadow: 0 32px 96px rgba(0, 0, 0, .72), inset 0 1px 0 rgba(220, 248, 255, .16), 0 0 48px rgba(52, 160, 186, .16);
+    }
+    #code-pad.locked .codepad-panel { border-color: #a86461; box-shadow: 0 32px 96px rgba(0,0,0,.72), inset 0 1px 0 rgba(255,225,220,.14), 0 0 48px rgba(204,72,64,.15); }
+    .codepad-kicker { font: 800 11px/1 ui-monospace, Consolas, monospace; letter-spacing: 3.2px; color: #83aab5; }
+    .codepad-panel h2 { margin: 9px 0 4px; font: 800 26px/1.1 "Segoe UI", system-ui, sans-serif; letter-spacing: 2px; color: #dff6f3; }
+    #codepad-prompt { min-height: 18px; font: 600 13px/1.3 "Segoe UI", system-ui, sans-serif; color: #9fb9bd; }
+    .codepad-display { display: flex; justify-content: center; gap: 10px; margin: 16px 0 4px; }
+    .codepad-digit {
+      width: 54px; height: 66px; box-sizing: border-box; border-radius: 11px;
+      display: flex; align-items: center; justify-content: center;
+      background: radial-gradient(circle at 50% 32%, #26363d 0%, #101a1f 74%);
+      border: 2px solid #3f5a64; box-shadow: inset 0 4px 10px rgba(0,0,0,.66), 0 2px 4px rgba(0,0,0,.35);
+      font: 800 40px/1 ui-monospace, Consolas, monospace; color: #e7fff5; font-variant-numeric: tabular-nums;
+    }
+    .codepad-digit.filled { border-color: #67d8b0; color: #c6ffe5; text-shadow: 0 0 16px rgba(94, 255, 188, .55); }
+    .codepad-digit.current { border-color: #8bbdca; box-shadow: inset 0 4px 10px rgba(0,0,0,.6), 0 0 16px rgba(97,193,217,.28); }
+    #codepad-notice { height: 18px; margin: 9px 0 2px; font: 800 12px/1.4 ui-monospace, Consolas, monospace; letter-spacing: .4px; color: #84b8c4; }
+    #code-pad.error #codepad-notice { color: #ff8d83; }
+    #code-pad.error .codepad-display { animation: codepad-shake 260ms ease-out; }
+    @keyframes codepad-shake { 0%,100% { transform: translateX(0); } 25% { transform: translateX(-7px); } 55% { transform: translateX(6px); } 80% { transform: translateX(-3px); } }
+    .codepad-keys { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; width: 244px; margin: 10px auto 0; }
+    .codepad-key, #codepad-submit {
+      height: 50px; border-radius: 11px; box-sizing: border-box; cursor: pointer;
+      font: 800 23px/1 ui-monospace, Consolas, monospace; color: #e8f6f6;
+      background: linear-gradient(180deg, #334853, #1c2a32); border: 1px solid #5d7c88;
+      box-shadow: 0 4px 10px rgba(0,0,0,.42), inset 0 1px 0 rgba(232,252,255,.16);
+      transition: transform .06s, filter .06s, background .06s;
+    }
+    .codepad-key:hover, #codepad-submit:hover { filter: brightness(1.16); }
+    .codepad-key:active, #codepad-submit:active { transform: translateY(2px); filter: brightness(.96); }
+    .codepad-key.util { font-size: 16px; color: #a9c3c9; background: linear-gradient(180deg,#273840,#172329); }
+    #codepad-submit {
+      display: block; width: 244px; margin: 11px auto 0; height: 48px; font: 800 16px/1 "Segoe UI", system-ui, sans-serif;
+      letter-spacing: 2.2px; color: #0c231c; border-color: #c1ffe4; background: linear-gradient(180deg, #9bf5cc, #42c797);
+      box-shadow: 0 6px 18px rgba(0,0,0,.4), 0 0 22px rgba(79,224,171,.18), inset 0 1px 0 rgba(255,255,255,.55);
+    }
+    #code-pad.locked #codepad-submit { color: #2a110e; border-color: #ffd1c8; background: linear-gradient(180deg, #ffb29e, #e56358); box-shadow: 0 6px 18px rgba(0,0,0,.4), 0 0 22px rgba(232,91,80,.18), inset 0 1px 0 rgba(255,255,255,.5); }
+    .codepad-hint { margin-top: 13px; font: 600 10px/1.35 ui-monospace, Consolas, monospace; color: #829da4; letter-spacing: .2px; }
+    body.codepad-open #chat, body.codepad-open #pickup { display: none !important; }
+    /* ---- Hold-E radial on a mounted code lock: 3 locked / 4 unlocked choices ---- */
+    #lock-radial {
+      display: none; position: fixed; inset: 0; z-index: 56; pointer-events: none;
+      font-family: "Segoe UI", system-ui, sans-serif; user-select: none;
+    }
+    #lock-radial.open { display: block; }
+    #lock-radial .lr-shade { position: absolute; inset: 0; background: radial-gradient(circle at 50% 50%, rgba(8,18,24,.06) 0%, rgba(4,10,14,.4) 56%, rgba(2,6,9,.64) 100%); }
+    #lock-radial .lr-ring {
+      position: absolute; left: 50%; top: 50%; width: 560px; height: 560px; transform: translate(-50%,-50%); border-radius: 50%;
+      background: radial-gradient(circle at 50% 35%, rgba(43,63,71,.985) 0%, rgba(22,34,41,.99) 60%, rgba(10,17,22,.995) 100%);
+      border: 3px solid #668a96;
+      box-shadow: 0 30px 92px rgba(0,0,0,.68), inset 0 0 0 1px rgba(215,246,255,.12), inset 0 0 64px rgba(71,182,207,.08), 0 0 56px rgba(63,168,193,.13);
+    }
+    #lock-radial.locked .lr-ring { border-color: #9f6864; box-shadow: 0 30px 92px rgba(0,0,0,.68), inset 0 0 0 1px rgba(255,222,218,.11), inset 0 0 64px rgba(206,74,68,.09), 0 0 56px rgba(206,74,68,.12); }
+    #lock-radial .lr-ring::before { content: ""; position: absolute; inset: 20px; border-radius: 50%; border: 1px dashed rgba(187,225,234,.22); }
+    #lock-radial .lr-hub {
+      position: absolute; left: 50%; top: 50%; width: 178px; height: 178px; transform: translate(-50%,-50%); border-radius: 50%;
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; text-align: center;
+      background: radial-gradient(circle at 50% 35%, #80e7b0 0%, #2b9c6d 48%, #12523d 100%);
+      color: #09241a; box-shadow: 0 8px 30px rgba(0,0,0,.5), inset 0 2px 0 rgba(222,255,240,.6), 0 0 34px rgba(71,224,153,.32);
+    }
+    #lock-radial.locked .lr-hub { background: radial-gradient(circle at 50% 35%, #ff9c8d 0%, #d65347 48%, #7b221d 100%); color: #2b0c09; box-shadow: 0 8px 30px rgba(0,0,0,.5), inset 0 2px 0 rgba(255,228,222,.6), 0 0 34px rgba(238,86,74,.32); }
+    #lock-radial .lr-hub svg { width: 46px; height: 46px; }
+    #lock-radial .lr-kicker { font: 800 10px/1 ui-monospace, Consolas, monospace; letter-spacing: 1.6px; opacity: .72; }
+    #lock-radial .lr-sub { font: 800 13px/1.2 ui-monospace, Consolas, monospace; letter-spacing: .4px; }
+    #lock-radial .lr-option {
+      --dx: 0px; --dy: 0px;
+      position: absolute; left: 50%; top: 50%; width: 168px; height: 106px; box-sizing: border-box; display: none;
+      flex-direction: column; align-items: center; justify-content: center; gap: 7px;
+      transform: translate(calc(-50% + var(--dx)), calc(-50% + var(--dy)));
+      border-radius: 53px; pointer-events: auto; cursor: pointer; color: #e7f4f3;
+      background: linear-gradient(180deg, #30454e, #19272e); border: 2px solid #638793;
+      box-shadow: 0 12px 28px rgba(0,0,0,.4), inset 0 1px 0 rgba(223,247,255,.14); transition: transform .08s, background .08s, border-color .08s, color .08s;
+    }
+    #lock-radial .lr-option .lr-ic { display: flex; width: 34px; height: 34px; align-items: center; justify-content: center; }
+    #lock-radial .lr-option .lr-ic svg { width: 34px; height: 34px; stroke: currentColor; fill: none; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+    #lock-radial .lr-option .lr-label { font: 800 16px/1 "Segoe UI", system-ui, sans-serif; letter-spacing: .35px; }
+    #lock-radial .lr-option.hi { color: #0d2029; background: linear-gradient(180deg, #e6f9ff, #88cfe6); border-color: #fff; box-shadow: 0 0 34px rgba(103,204,233,.55), 0 12px 28px rgba(0,0,0,.4); transform: translate(calc(-50% + var(--dx)), calc(-50% + var(--dy))) scale(1.055); }
+    #lock-radial.locked .lr-option.hi { color: #2b100c; background: linear-gradient(180deg, #ffd9c9, #ef8e7d); box-shadow: 0 0 34px rgba(237,111,95,.52), 0 12px 28px rgba(0,0,0,.4); }
+    #lock-radial .lr-option[data-lock-action="remove"].hi { color: #2b1a08; background: linear-gradient(180deg, #ffe1a9, #eeb164); border-color: #fff1d2; box-shadow: 0 0 34px rgba(243,169,86,.50), 0 12px 28px rgba(0,0,0,.4); }
+    #lock-radial .lr-hint { position: absolute; left: 50%; bottom: 28px; transform: translateX(-50%); padding: 10px 20px; border-radius: 999px;
+      background: rgba(11,20,25,.84); border: 1px solid rgba(185,225,235,.22); color: #d3e6e9;
+      font: 600 14px/1 ui-monospace, Consolas, monospace; letter-spacing: .2px; white-space: nowrap; }
+    @media (max-width: 1120px) { #code-pad { padding: 12px; } }
   </style>
   <script type="importmap">
     { "imports": { "three": "./three.module.js" } }
@@ -649,6 +749,66 @@
       <span class="fr-label">Pick Up</span>
     </div>
     <div class="fr-hint">Hold E · move the cursor to a choice · release to select</div>
+  </div>
+  <div id="lock-radial" role="menu" aria-label="Code lock actions" aria-hidden="true">
+    <div class="lr-shade"></div>
+    <div class="lr-ring"></div>
+    <div class="lr-hub">
+      <svg viewBox="0 0 48 48" aria-hidden="true"><rect x="11" y="21" width="26" height="20" rx="5" fill="currentColor" opacity=".92"/><path d="M16 21v-5a8 8 0 0 1 16 0v5" fill="none" stroke="currentColor" stroke-width="4.5" stroke-linecap="round"/><circle cx="24" cy="30" r="3" fill="#fff" opacity=".72"/><path d="M24 31v5" stroke="#fff" stroke-width="3" stroke-linecap="round" opacity=".72"/></svg>
+      <div class="lr-kicker">CODE LOCK</div>
+      <div class="lr-sub" id="lock-radial-sub">UNLOCKED</div>
+    </div>
+    <div class="lr-option" data-lock-action="lock" role="menuitem" aria-label="Lock">
+      <span class="lr-ic"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="6" y="14" width="20" height="14" rx="3"/><path d="M10 14v-4a6 6 0 0 1 12 0v4"/><path d="M16 19v4"/></svg></span>
+      <span class="lr-label">Lock</span>
+    </div>
+    <div class="lr-option" data-lock-action="unlock" role="menuitem" aria-label="Unlock">
+      <span class="lr-ic"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="6" y="14" width="20" height="14" rx="3"/><path d="M10 14v-4a6 6 0 0 1 11.4-2.6"/><path d="M16 19v4"/></svg></span>
+      <span class="lr-label">Unlock</span>
+    </div>
+    <div class="lr-option" data-lock-action="remove" role="menuitem" aria-label="Remove lock">
+      <span class="lr-ic"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="6" y="15" width="20" height="13" rx="3"/><path d="M10 15v-4a6 6 0 0 1 12 0v4"/><path d="M16 24v-6"/><path d="M13 21l3-3 3 3"/></svg></span>
+      <span class="lr-label">Remove Lock</span>
+    </div>
+    <div class="lr-option" data-lock-action="knock" role="menuitem" aria-label="Knock">
+      <span class="lr-ic"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="6" y="4" width="12" height="24" rx="2"/><path d="M22 10a8 8 0 0 1 0 12"/><path d="M25 6a13 13 0 0 1 0 20"/></svg></span>
+      <span class="lr-label">Knock</span>
+    </div>
+    <div class="lr-option" data-lock-action="toggle" role="menuitem" aria-label="Open door">
+      <span class="lr-ic"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M5 27V5h12v22z"/><path d="M14 16h14"/><path d="M23 11l5 5-5 5"/></svg></span>
+      <span class="lr-label" id="lock-radial-toggle-label">Open Door</span>
+    </div>
+    <div class="lr-hint">Hold E · move to a choice · release to select</div>
+  </div>
+  <div id="code-pad" role="dialog" aria-modal="true" aria-labelledby="codepad-title" aria-describedby="codepad-prompt" aria-hidden="true">
+    <div class="codepad-panel">
+      <div class="codepad-kicker">CODE LOCK</div>
+      <h2 id="codepad-title">ENTER CODE</h2>
+      <div id="codepad-prompt">Enter the 4-digit door code</div>
+      <div class="codepad-display" aria-label="Code entry">
+        <div class="codepad-digit" id="codepad-digit-0"></div>
+        <div class="codepad-digit" id="codepad-digit-1"></div>
+        <div class="codepad-digit" id="codepad-digit-2"></div>
+        <div class="codepad-digit" id="codepad-digit-3"></div>
+      </div>
+      <div id="codepad-notice" aria-live="polite"></div>
+      <div class="codepad-keys" aria-label="Number pad">
+        <button class="codepad-key" type="button" data-codepad-digit="1">1</button>
+        <button class="codepad-key" type="button" data-codepad-digit="2">2</button>
+        <button class="codepad-key" type="button" data-codepad-digit="3">3</button>
+        <button class="codepad-key" type="button" data-codepad-digit="4">4</button>
+        <button class="codepad-key" type="button" data-codepad-digit="5">5</button>
+        <button class="codepad-key" type="button" data-codepad-digit="6">6</button>
+        <button class="codepad-key" type="button" data-codepad-digit="7">7</button>
+        <button class="codepad-key" type="button" data-codepad-digit="8">8</button>
+        <button class="codepad-key" type="button" data-codepad-digit="9">9</button>
+        <button class="codepad-key util" type="button" id="codepad-clear">CLEAR</button>
+        <button class="codepad-key" type="button" data-codepad-digit="0">0</button>
+        <button class="codepad-key util" type="button" id="codepad-back">BACK</button>
+      </div>
+      <button id="codepad-submit" type="button">ENTER</button>
+      <div class="codepad-hint">Type 4 digits · Enter confirms · Esc cancels</div>
+    </div>
   </div>
   <div id="chat" aria-label="Shared text chat" aria-hidden="true">
     <div id="chat-log" role="log" aria-live="polite" aria-relevant="additions"></div>

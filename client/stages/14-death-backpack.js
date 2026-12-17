@@ -481,6 +481,7 @@ function tryPlaceDeployable() {
   if (id === 'door') rec = placeDoor(cand);
   else if (id === 'ladder') rec = placeLadder(cand);
   else if (id === 'furnace') rec = placeFurnace(cand);
+  else if (id === 'code_lock') rec = placeCodeLock(cand);
   if (!rec) return false;
   const slot = HOTBAR_START + selected;
   const it = inv[slot];
@@ -518,9 +519,24 @@ function updateDeploy(dt) {
   }
   const ghost = ensureDeployGhost(cand.type);
   ghost.visible = true;
-  ghost.position.set(cand.x, cand.base, cand.z);
-  ghost.rotation.set(0, cand.yaw, 0);
-  if (ghost.userData.hinge) ghost.userData.hinge.rotation.y = 0;
+  if (cand.type === 'code_lock') {
+    // Ghost hardware sits on the aimed door's hinge pivot, on whichever face
+    // the placement ray actually hit.
+    const door = DEPLOY.placed.find((q) => q.type === 'door' && q.id === cand.doorId);
+    if (door) {
+      door.group.updateMatrixWorld(true); door.pivot.updateMatrixWorld(true);
+      const side = cand.side === -1 ? -1 : 1;
+      const wp = new THREE.Vector3(CODE_LOCK_MOUNT_X, CODE_LOCK_MOUNT_Y, side * (DOOR_PANEL_T / 2 + CODE_LOCK_T / 2 + 0.003));
+      wp.applyMatrix4(door.pivot.matrixWorld);
+      const wq = door.pivot.getWorldQuaternion(new THREE.Quaternion());
+      wq.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), side === -1 ? Math.PI : 0));
+      ghost.position.copy(wp); ghost.quaternion.copy(wq);
+    } else ghost.visible = false;
+  } else {
+    ghost.position.set(cand.x, cand.base, cand.z);
+    ghost.rotation.set(0, cand.yaw, 0);
+    if (ghost.userData.hinge) ghost.userData.hinge.rotation.y = 0;
+  }
   // Identical colors to the building pieces' ghost: green valid, red blocked.
   buildGhostMat.color.setHex(cand.valid ? 0x3dff88 : 0xff4455);
 }
@@ -594,8 +610,8 @@ const deployAPI = {
   },
   withdraw: (kind, index, invIndex) => withdrawFurnaceStack({ furnace: furnaceOpenRec, kind, index }, invIndex),
   furnaceUnderCrosshair,
+  codeLock: codeLockAPI,
   update: (dt = 0) => updateDeploy(dt),
 };
 
 // == BUILD SYSTEM END ==
-

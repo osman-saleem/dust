@@ -19,6 +19,7 @@ function makeDefaultInventory() {
   fresh[HOTBAR_START + 5] = { id: 'door', count: 3 }; // hotbar 6
   fresh[0] = { id: 'ladder', count: 5 }; // first upper slot
   fresh[1] = { id: 'furnace', count: 6 }; // second upper slot
+  fresh[2] = { id: 'code_lock', count: 3 }; // third upper slot: door code locks
   return fresh;
 }
 const inv = makeDefaultInventory();
@@ -30,6 +31,16 @@ let furnaceRadialOpen = false; // hold-E two-choice radial on a furnace
 let furnaceRadialHi = -1;
 let furnaceRadialRec = null;
 let furnaceHold = null; // { rec, t, active, down } while E is held on a furnace
+let codePadOpen = false;         // full-screen blurred numpad modal for a code lock
+let codePadDoorRec = null;       // door whose attached lock owns the open numpad
+let codePadMode = 'authorize';   // 'set' (green unlocked door) or 'authorize' (locked door)
+let codePadEntry = '';           // digits typed so far (0..4)
+let codePadNoticeText = '';
+let codeLockRadialOpen = false;  // hold-E radial on a door-mounted code lock
+let codeLockRadialHi = -1;
+let codeLockRadialDoor = null;
+let codeLockRadialLayout = [];   // active { action, angle, el } choices for this state
+let codeLockHold = null;         // { door, t, active, down } while E is held on a lock
 let backpackOpen = false; // dead player's lootable storage dialog is open
 let backpackOpenRec = null;
 
@@ -169,7 +180,7 @@ function resetChatHistory(history) {
 }
 
 function openChat() {
-  if (playerDead || chatOpen || optionsOpen || invOpen || furnaceOpen || furnaceRadialOpen || backpackOpen || BUILD.radialOpen || !hasPointerControl()) return false;
+  if (playerDead || chatOpen || optionsOpen || invOpen || furnaceOpen || furnaceRadialOpen || backpackOpen || BUILD.radialOpen || codePadOpen || codeLockRadialOpen || !hasPointerControl()) return false;
   chatOpen = true;
   for (const k in keys) keys[k] = false; // no movement key stays latched while typing
   setSoftLock(false);
@@ -213,8 +224,8 @@ function syncOverlay() {
   // The start title/prompt exists only until the first successful lock. After
   // that Escape/options (or any other pointer-lock release) only ever shows the
   // relevant game UI: there is no controls/pause screen to pop back up.
-  overlay.style.display = (!started && !playerDead && !invOpen && !BUILD.radialOpen && !optionsOpen && !furnaceOpen && !furnaceRadialOpen && !backpackOpen && !chatOpen) ? 'flex' : 'none';
-  crosshair.style.display = ((locked || softLocked) && !playerDead && !optionsOpen && !furnaceOpen && !furnaceRadialOpen && !backpackOpen && !chatOpen) ? 'block' : 'none';
+  overlay.style.display = (!started && !playerDead && !invOpen && !BUILD.radialOpen && !optionsOpen && !furnaceOpen && !furnaceRadialOpen && !backpackOpen && !chatOpen && !codePadOpen && !codeLockRadialOpen) ? 'flex' : 'none';
+  crosshair.style.display = ((locked || softLocked) && !playerDead && !optionsOpen && !furnaceOpen && !furnaceRadialOpen && !backpackOpen && !chatOpen && !codePadOpen && !codeLockRadialOpen) ? 'block' : 'none';
 }
 
 function requestLock() {
@@ -279,6 +290,7 @@ function deathMessageFor(cause) {
     case 'fall': case 'fall_damage': return 'The fall was too much.';
     case 'arrow': return 'An arrow found its mark.';
     case 'headshot': return 'A shot found its mark.';
+    case 'code_lock': case 'code lock': return 'The lock bit back.';
     default: return 'The island claimed you.';
   }
 }
@@ -315,10 +327,13 @@ function enterDeath(cause) {
   primaryHeld = false;
   if (BOW.drawing || BOW.rmbHeld) releaseBowDraw();
   furnaceHold = null;
+  codeLockHold = null;
   if (drag) { endDragVisuals(); drag = null; }
   if (BUILD.radialOpen) closeRadial(false, false);
   if (BUILD.mode === 'build') exitBuildMode();
   if (furnaceRadialOpen) closeFurnaceRadial(false);
+  if (codeLockRadialOpen) closeCodeLockRadial(false);
+  if (codePadOpen) closeCodePad(false);
   if (furnaceOpen) closeFurnace(false);
   if (backpackOpen) closeBackpack(false);
   if (invOpen) toggleInventory(false, false);
@@ -364,7 +379,7 @@ function respawnPlayer() {
   if (vitalEls.health) vitalEls.health.root.classList.remove('hit');
   for (const k in keys) keys[k] = false;
   altHeld = false; altSnapT = 0; playerSprinting = false;
-  ladderLaunch = false; ladderJumpLatch = false; ladderJumpTicks = 0; primaryHeld = false; furnaceHold = null;
+  ladderLaunch = false; ladderJumpLatch = false; ladderJumpTicks = 0; primaryHeld = false; furnaceHold = null; codeLockHold = null;
   const [sx, , sz] = SPAWN;
   pos.set(sx, sampleTerrain(sx, sz), sz); vel.set(0, 0, 0);
   onGround = true; landPause = 0;
@@ -408,17 +423,17 @@ renderVitals();
 // keyup is a harmless extra chance to acquire the lock.
 window.addEventListener('keydown', (e) => {
   if (!softLocked || locked || e.code === 'Escape') return;
-  if (optionsOpen || invOpen || furnaceOpen || furnaceRadialOpen || backpackOpen || BUILD.radialOpen) return;
+  if (optionsOpen || invOpen || furnaceOpen || furnaceRadialOpen || backpackOpen || BUILD.radialOpen || codePadOpen || codeLockRadialOpen) return;
   requestLock();
 }, true);
 window.addEventListener('keyup', (e) => {
   if (e.code !== 'Escape' || !softLocked || locked) return;
-  if (optionsOpen || invOpen || furnaceOpen || furnaceRadialOpen || backpackOpen || BUILD.radialOpen) return;
+  if (optionsOpen || invOpen || furnaceOpen || furnaceRadialOpen || backpackOpen || BUILD.radialOpen || codePadOpen || codeLockRadialOpen) return;
   requestLock();
 }, true);
 window.addEventListener('pointerdown', (e) => {
   if (!softLocked || locked) return;
-  if (optionsOpen || invOpen || furnaceOpen || furnaceRadialOpen || backpackOpen || BUILD.radialOpen) return;
+  if (optionsOpen || invOpen || furnaceOpen || furnaceRadialOpen || backpackOpen || BUILD.radialOpen || codePadOpen || codeLockRadialOpen) return;
   requestLock();
 }, true);
 
@@ -435,7 +450,7 @@ function applyFov(value) {
 }
 
 function openOptions() {
-  if (playerDead || optionsOpen || invOpen || backpackOpen || BUILD.mode === 'build' || chatOpen) return;
+  if (playerDead || optionsOpen || invOpen || backpackOpen || BUILD.mode === 'build' || chatOpen || codePadOpen || codeLockRadialOpen) return;
   setSoftLock(false);
   optionsOpen = true;
   optionsEl.classList.add('open');
@@ -454,7 +469,7 @@ function closeOptions(relock = true) {
   optionsOpen = false;
   optionsEl.classList.remove('open');
   try { fovSliderEl.blur(); } catch (e) { /* ignore */ }
-  if (relock && !invOpen && !backpackOpen && !BUILD.radialOpen) requestLock();
+  if (relock && !invOpen && !backpackOpen && !BUILD.radialOpen && !codePadOpen && !codeLockRadialOpen) requestLock();
   syncOverlay();
 }
 
@@ -481,6 +496,7 @@ function toggleInventory(open, relock = true) {
 
 document.addEventListener('keydown', (e) => {
   if (playerDead) return; // death screen owns input; its focused RESPAWN button handles Enter/Space
+  if (codePadOpen) { handleCodePadKeyDown(e); return; }
   if (optionsOpen) {
     if (e.code === 'Escape') { e.preventDefault(); closeOptions(); }
     else if (e.code === 'Tab' || e.code === 'Space') e.preventDefault();
@@ -520,6 +536,10 @@ document.addEventListener('keydown', (e) => {
     if (e.code === 'Escape') { closeFurnaceRadial(); furnaceHold = null; }
     e.preventDefault(); return;
   }
+  if (codeLockRadialOpen) {
+    if (e.code === 'Escape') { closeCodeLockRadial(); codeLockHold = null; }
+    e.preventDefault(); return;
+  }
   if (e.code === 'Tab') {
     e.preventDefault();
     if (!e.repeat && (locked || softLocked || invOpen)) toggleInventory();
@@ -538,10 +558,17 @@ document.addEventListener('keydown', (e) => {
   }
   if (e.code === 'KeyE') {
     // Existing dropped-item pickup keeps priority; otherwise E operates a
-    // door the player is looking at, or begins the tap/hold gesture on a
-    // clay furnace (tap = GUI, hold = two-option radial).
+    // door/lock the player is looking at, or begins the tap/hold gesture on a
+    // clay furnace or a mounted code lock (tap acts, hold opens its radial).
     if (!invOpen && (locked || softLocked)) {
-      if (!tryPickup() && !tryToggleDoor()) {
+      if (tryPickup()) return;
+      if (e.repeat) return;
+      const lockHit = codeLockUnderCrosshair();
+      if (lockHit && !codeLockHold) {
+        codeLockHold = { door: lockHit.door, t: 0, active: false, down: true };
+        return;
+      }
+      if (!tryToggleDoor()) {
         const backpack = !e.repeat ? backpackUnderCrosshair() : null;
         if (backpack) { openBackpack(backpack); return; }
         const furn = !e.repeat ? furnaceUnderCrosshair() : null;
@@ -555,7 +582,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 renderer.domElement.addEventListener('mousedown', (e) => {
-  if (playerDead || furnaceOpen || furnaceRadialOpen || backpackOpen || chatOpen) return; // death/dialogs own the pointer
+  if (playerDead || furnaceOpen || furnaceRadialOpen || backpackOpen || chatOpen || codePadOpen || codeLockRadialOpen) return; // death/dialogs own the pointer
   // Clicking the world with the inventory open closes it.
   if (invOpen && e.button === 0) { toggleInventory(false); return; }
   // After the one-time start title is gone, losing the pointer lock (for
@@ -579,4 +606,3 @@ renderer.domElement.addEventListener('mousedown', (e) => {
     startBowDraw();
   }
 });
-

@@ -69,7 +69,7 @@ const BUILD = {
 
 const isAlt = (code) => code === 'AltLeft' || code === 'AltRight';
 document.addEventListener('keydown', (e) => {
-  if (playerDead || optionsOpen || furnaceOpen || furnaceRadialOpen || backpackOpen || chatOpen) return; // dialogs/death own the keyboard
+  if (playerDead || optionsOpen || furnaceOpen || furnaceRadialOpen || backpackOpen || chatOpen || codePadOpen || codeLockRadialOpen) return; // dialogs/death own the keyboard
   keys[e.code] = true;
   if (e.code === 'Space') e.preventDefault();
   if (isAlt(e.code)) { e.preventDefault(); if (!altHeld) { altHeld = true; altSnapT = 0; } }
@@ -124,7 +124,7 @@ document.addEventListener('pointerlockchange', () => {
   // their own dialog flag set before exitPointerLock(), so they are ignored
   // here. A blur (Alt-Tab) also releases the lock but is not an Escape press.
   if (!playerDead && !locked && wasLocked && started && document.hasFocus() &&
-      !optionsOpen && !invOpen && !furnaceOpen && !furnaceRadialOpen && !backpackOpen && !BUILD.radialOpen && !chatOpen) {
+      !optionsOpen && !invOpen && !furnaceOpen && !furnaceRadialOpen && !backpackOpen && !BUILD.radialOpen && !chatOpen && !codePadOpen && !codeLockRadialOpen) {
     if (BUILD.mode === 'build') exitBuildMode(); // a browser-consumed Esc leaves build mode too
     openOptions();
   }
@@ -252,7 +252,7 @@ function updatePlayer(dt) {
   }
   if (landPause > 0) landPause = Math.max(0, landPause - dt);
   let fwd = 0, strafe = 0;
-  if (!invOpen && !furnaceOpen && !furnaceRadialOpen && !backpackOpen && !chatOpen) {
+  if (!invOpen && !furnaceOpen && !furnaceRadialOpen && !backpackOpen && !chatOpen && !codePadOpen && !codeLockRadialOpen) {
     if (keys['KeyW']) fwd += 1;
     if (keys['KeyS']) fwd -= 1;
     if (keys['KeyD']) strafe += 1;
@@ -496,4 +496,3 @@ function updatePlayer(dt) {
   camera.position.set(pos.x, pos.y + EYE_HEIGHT, pos.z);
   camera.rotation.set(pitch, headYaw, 0);
 }
-

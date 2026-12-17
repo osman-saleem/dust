@@ -19,6 +19,7 @@ const ITEMS = {
   door: { name: 'Door', stack: MAX_STACK, category: 'deployable' },
   ladder: { name: 'Ladder', stack: MAX_STACK, category: 'deployable' },
   furnace: { name: 'Furnace', stack: MAX_STACK, category: 'deployable' },
+  code_lock: { name: 'Code Lock', stack: MAX_STACK, category: 'deployable' },
   stone: { name: 'Stone', stack: MAX_STACK },
   metal_ore: { name: 'Metal Ore', stack: MAX_STACK },
   high_quality_metal_ore: { name: 'High Quality Metal Ore', stack: MAX_STACK },
@@ -698,6 +699,40 @@ function makeFurnaceIconUrl() {
   return cv.toDataURL();
 }
 ITEMS.furnace.iconUrl = makeFurnaceIconUrl();
+
+// Code lock icon: dark wall keypad board with a big green lamp on the left,
+// red lamp on the right and a 3x4 numeric keypad underneath.
+function makeCodeLockIconUrl() {
+  const cv = document.createElement('canvas'); cv.width = cv.height = 64;
+  const c = cv.getContext('2d');
+  c.lineJoin = 'round'; c.lineCap = 'round';
+  const board = c.createLinearGradient(8, 4, 56, 60);
+  board.addColorStop(0, '#354d59'); board.addColorStop(.5, '#1e3039'); board.addColorStop(1, '#0d171d');
+  c.fillStyle = '#071015'; c.beginPath(); c.roundRect(8, 4, 48, 56, 6); c.fill();
+  c.strokeStyle = '#6f96a3'; c.lineWidth = 2; c.stroke();
+  c.fillStyle = board; c.beginPath(); c.roundRect(11, 7, 42, 50, 4); c.fill();
+  // Green (left) and red (right) circular lamps; green is lit initially.
+  const lamp = (x, rgb) => {
+    const g = c.createRadialGradient(x - 1.5, 13, 0.5, x, 14, 7);
+    g.addColorStop(0, 'rgb(' + rgb.map((v) => Math.min(255, v + 80)).join(',') + ')');
+    g.addColorStop(.45, 'rgb(' + rgb.join(',') + ')'); g.addColorStop(1, 'rgba(0,0,0,.45)');
+    c.fillStyle = g; c.beginPath(); c.arc(x, 14, 6.4, 0, Math.PI * 2); c.fill();
+    c.strokeStyle = 'rgba(5,12,16,.9)'; c.lineWidth = 1.3; c.stroke();
+  };
+  lamp(23, [67, 255, 134]);
+  lamp(41, [255, 70, 65]);
+  // Little keypad: 3 columns x 4 rows of raised grey keys with pale legends.
+  c.fillStyle = '#0b1318'; c.beginPath(); c.roundRect(16, 22, 32, 30, 3); c.fill();
+  const digits = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '*', '0', '#'];
+  c.font = '700 7px ui-monospace, Consolas, monospace'; c.textAlign = 'center'; c.textBaseline = 'middle';
+  for (let i = 0; i < 12; i++) {
+    const col = i % 3, row = Math.floor(i / 3), x = 21 + col * 9.2, y = 26 + row * 7;
+    c.fillStyle = '#526875'; c.beginPath(); c.roundRect(x - 3.8, y - 2.6, 7.6, 5.2, 1.4); c.fill();
+    c.fillStyle = '#d9eff2'; c.fillText(digits[i], x, y + 0.4);
+  }
+  return cv.toDataURL();
+}
+ITEMS.code_lock.iconUrl = makeCodeLockIconUrl();
 
 function makeRefinedIconUrl(kind) {
   const cv = document.createElement('canvas'); cv.width = cv.height = 64;

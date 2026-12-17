@@ -9,6 +9,11 @@ const { clampNum, vec3, vec4, cleanText, sanitizeHit, sanitizeRoom, normalizeSta
 const { normalizeFurnaceState, cloneFurnaceState, furnaceOreCount, furnaceOutputFree, furnaceOutputCanAccept, addFurnaceOutput, takeFurnaceOre, furnaceSecondsOfFuel, simulateFurnace } = furnace;
 const { unitVec3, quatFromZTo, rotateY, quatMul, arrowPlayerZone, sweepArrowAgainstPlayers, simulateArrowOnServer } = combat;
 
+function cloneLock(lock) {
+  if (!lock) return null;
+  return { locked: !!lock.locked, code: lock.locked ? String(lock.code) : null, authorized: Array.isArray(lock.authorized) ? lock.authorized.slice() : [], side: lock.side === -1 ? -1 : 1 };
+}
+
 class Room {
   constructor(name) {
     this.name = name;
@@ -271,7 +276,7 @@ class Room {
         const uid = `${c.id}:e${nid}`;
         if (w.deployables.has(uid) || w.deployables.size >= 2000) return;
         const data = msg.data && typeof msg.data === 'object' ? msg.data : {};
-        if (type === 'door') data.open = !!data.open;
+        if (type === 'door') { data.open = !!data.open; delete data.lock; }
         const rec = { uid, owner: c.id, nid, type, data };
         if (type === 'furnace') {
           rec.state = normalizeFurnaceState(msg.state); rec.lastTick = Date.now();
@@ -294,6 +299,67 @@ class Room {
         if (!rec || rec.type !== 'door') return;
         rec.data.open = !!msg.open;
         this.broadcast({ t: 'door:set', uid: rec.uid, open: rec.data.open, by: c.id });
+        return;
+      }
+      case 'lock:place': {
+        const rec = w.deployables.get(cleanText(msg.uid, 96, ''));
+        if (!rec || rec.type !== 'door' || rec.data.lock) return;
+        rec.data.lock = { locked: false, code: null, authorized: [], side: msg.side === -1 ? -1 : 1 };
+        this.broadcast({ t: 'lock:set', uid: rec.uid, lock: cloneLock(rec.data.lock), by: c.id });
+        return;
+      }
+      case 'lock:code': {
+        const rec = w.deployables.get(cleanText(msg.uid, 96, ''));
+        const lock = rec && rec.type === 'door' ? rec.data.lock : null;
+        if (!lock || lock.locked) return;
+        const code = typeof msg.code === 'string' ? msg.code : String(msg.code == null ? '' : msg.code);
+        if (!/^\d{4}$/.test(code)) return;
+        lock.locked = true; lock.code = code; lock.authorized = [c.id];
+        this.broadcast({ t: 'lock:set', uid: rec.uid, lock: cloneLock(lock), by: c.id });
+        return;
+      }
+      case 'lock:authorize': {
+        const rec = w.deployables.get(cleanText(msg.uid, 96, ''));
+        const lock = rec && rec.type === 'door' ? rec.data.lock : null;
+        if (!lock || !lock.locked) return;
+        const code = typeof msg.code === 'string' ? msg.code : String(msg.code == null ? '' : msg.code);
+        if (code === lock.code) {
+          if (!lock.authorized.includes(c.id)) lock.authorized.push(c.id);
+          this.broadcast({ t: 'lock:set', uid: rec.uid, lock: cloneLock(lock), by: c.id, authorizedBy: c.id });
+          return;
+        }
+        // Wrong code: the room applies the 10 damage once; the client updates
+        // its HUD/death state from this authoritative event and everyone sees
+        // the lock's brief electrical zap animation.
+        const p = c.player;
+        if (!(p.health > 0)) return;
+        const applied = Math.min(p.health, 10);
+        p.health = Math.max(0, p.health - 10);
+        if (p.health <= 0) { p.health = 0; p.alive = false; p.diedAt = Date.now(); }
+        this.broadcast({ t: 'lock:zap', uid: rec.uid, by: c.id, target: c.id, damage: applied,
+          health: p.health, alive: p.alive, diedAt: p.diedAt || null });
+        this.broadcast({ t: 'player:state', state: { ...p } });
+        return;
+      }
+      case 'lock:unlock': {
+        const rec = w.deployables.get(cleanText(msg.uid, 96, ''));
+        const lock = rec && rec.type === 'door' ? rec.data.lock : null;
+        if (!lock) return;
+        lock.locked = false; lock.code = null; lock.authorized = [];
+        this.broadcast({ t: 'lock:set', uid: rec.uid, lock: cloneLock(lock), by: c.id });
+        return;
+      }
+      case 'lock:remove': {
+        const rec = w.deployables.get(cleanText(msg.uid, 96, ''));
+        if (!rec || rec.type !== 'door' || !rec.data.lock) return;
+        delete rec.data.lock;
+        this.broadcast({ t: 'lock:set', uid: rec.uid, lock: null, by: c.id });
+        return;
+      }
+      case 'lock:knock': {
+        const rec = w.deployables.get(cleanText(msg.uid, 96, ''));
+        if (!rec || rec.type !== 'door' || !rec.data.lock) return;
+        this.broadcast({ t: 'lock:knock', uid: rec.uid, by: c.id }, c.id);
         return;
       }
       case 'furnace:set': {

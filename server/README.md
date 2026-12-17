@@ -33,7 +33,7 @@ There are no circular dependencies. `config.js` and `util.js` are leaves.
 | `server/combat.js` | Server-authoritative projectile hit registration: standing player body/neck/head volumes, swept segment sampling, ballistic arrow advance, quaternion helpers for embedded arrows. No client hit report is trusted. | `simulateArrowOnServer`, `arrowPlayerZone`, `sweepArrowAgainstPlayers`, `unitVec3`, quaternion helpers |
 | `server/furnace.js` | Normalizes/clones furnace state and deterministically advances fuel, charcoal, ore smelting, outputs, blocked states. Shared by Room ticks and exported for tests. | `simulateFurnace`, `normalizeFurnaceState`, `cloneFurnaceState`, furnace transfer helpers |
 | `server/transport.js` | Minimal RFC6455 frame parser (masked client frames, text/ping/pong/close/fragmentation; uncompressed), `sendFrame`, per-socket Client lifecycle, HTTP upgrade validation and room join. Maintains guest counter; rooms Map is injected by `app.js`. | `sendFrame`, `Client`, `attachWebSocket` |
-| `server/room.js` | One room: clients/chat history/world maps; join/leave/broadcast/snapshot; owner state + authoritative vitals/hits; mutation ops for trees/logs/resources/builds/deployables/furnace/drops/arrows/backpacks; 20 Hz tick for furnaces, projectile flight/hits, arrow cleanup, backpack expiry and clock. | `class Room` |
+| `server/room.js` | One room: clients/chat history/world maps; join/leave/broadcast/snapshot; owner state + authoritative vitals/hits; mutation ops for trees/logs/resources/builds/deployables/furnace/door code locks (place/setCode/authorize/unlock/remove/knock)/drops/arrows/backpacks; 20 Hz tick for furnaces, projectile flight/hits, arrow cleanup, backpack expiry and clock. | `class Room` |
 | `server/app.js` | Static file GET/HEAD handler (blocks dotfiles/dbg/node_modules/Microsoft), owns rooms Map, creates HTTP server and upgrades to `transport.attachWebSocket`. | `createDustServer`, `rooms` |
 
 ## Adding protocol behavior
@@ -57,6 +57,11 @@ There are no circular dependencies. `config.js` and `util.js` are leaves.
   the next tick and cannot cancel a player hit.
 - Trap-door/owner state: health can only be lowered by owner state, never healed
   except explicit `player:respawn`; hunger/water fixed100.
+- Door code locks live in the door deployable's replicated `data.lock` (`locked`,
+  four-digit `code`, unique authorized client-id list, mount `side`). The room
+  validates `lock:code`/`lock:authorize`, unions successful authorizations,
+  clears code+authorizations on unlock, and alone applies the 10 damage for a
+  wrong code (`lock:zap`) with an authoritative `player:state` broadcast.
 - Backpacks: dead-only creation, fresh uid per death, max30 sanitized stacks,
   removed on empty `backpack:set` or `expiresAt` in tick (3,600,000 ms).
 - `transport.Client` calls `room.leave` on close; when the last client leaves,

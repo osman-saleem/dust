@@ -351,6 +351,8 @@ function ensureDeployGhost(kind) {
       DEPLOY.ghost = buildLadderModel(true).root;
     } else if (kind === 'furnace') {
       DEPLOY.ghost = buildFurnaceModel({ ghost: true, ghostMat: buildGhostMat }).root;
+    } else if (kind === 'code_lock') {
+      DEPLOY.ghost = buildCodeLockModel({ ghost: true }).root;
     } else {
       DEPLOY.ghost = new THREE.Group();
       DEPLOY.ghostKind = '';
@@ -601,6 +603,9 @@ function deployCandidateFor(kind, ray) {
   if (kind === 'door') return doorCandidateForRay(ray);
   if (kind === 'ladder') return ladderCandidateForRay(ray);
   if (kind === 'furnace') return furnaceCandidateForRay(ray);
+  // The lock query sweeps a Raycaster against door meshes (the other
+  // candidate solvers only need the underlying Ray).
+  if (kind === 'code_lock') return codeLockCandidateForRay(_deployRay);
   return null;
 }
 
@@ -638,12 +643,24 @@ function toggleDoor(door) {
 
 function updateDoor(door, dt) {
   const target = door.open ? 1 : 0;
-  if (door.openT === target) return;
-  const step = dt / DOOR_ANIM_TIME;
-  door.openT = door.open ? Math.min(1, door.openT + step) : Math.max(0, door.openT - step);
-  door.angle = -DOOR_OPEN_ANGLE * door.openT;
-  door.pivot.rotation.y = door.angle;
-  if (!door.open && door.openT === 0) addDoorCollider(door);
+  if (door.openT !== target) {
+    const step = dt / DOOR_ANIM_TIME;
+    door.openT = door.open ? Math.min(1, door.openT + step) : Math.max(0, door.openT - step);
+    door.angle = -DOOR_OPEN_ANGLE * door.openT;
+    door.pivot.rotation.y = door.angle;
+    if (!door.open && door.openT === 0) addDoorCollider(door);
+  }
+  // A knock rattles the leaf briefly about its hinge without changing the
+  // actual open/closed state or collider.
+  if (door.knockT > 0) {
+    const k = Math.max(0, door.knockT - dt);
+    const phase = 1 - k / DOOR_KNOCK_TIME;
+    const wobble = Math.sin(phase * Math.PI * 6) * DOOR_KNOCK_ANGLE * (1 - phase);
+    if (!door.open || door.openT !== 1) door.pivot.rotation.y = door.angle + wobble;
+    door.knockT = k;
+    if (k <= 0) { door.knockT = 0; door.pivot.rotation.y = door.angle; }
+  }
+  if (door.lockModel) updateCodeLockEffects(door, dt);
 }
 
 function placeDoor(cand) {
@@ -658,6 +675,7 @@ function placeDoor(cand) {
     group: model.root, pivot: model.pivot, meshes: model.meshes,
     x: cand.x, z: cand.z, base: cand.base, yaw: cand.yaw,
     open: false, openT: 0, angle: 0, animDuration: DOOR_ANIM_TIME,
+    lock: null, lockModel: null, knockT: 0, knockCount: 0,
     colliderActive: false,
     collider: { t: 4, x: cand.x, z: cand.z, cs: Math.cos(cand.yaw), sn: Math.sin(cand.yaw),
       hx: DOOR_PANEL_W / 2, hz: DOOR_PANEL_T / 2, y0: cand.base + 0.03, y1: cand.base + DOOR_PANEL_H + 0.03, door: true },
@@ -743,7 +761,12 @@ function placeFurnace(cand) {
 }
 
 function removeDeployable(rec) {
-  if (rec.type === 'door') removeDoorCollider(rec);
+  if (rec.type === 'door') {
+    removeDoorCollider(rec);
+    if (codePadOpen && codePadDoorRec === rec) closeCodePad(false);
+    if (codeLockRadialOpen && codeLockRadialDoor === rec) closeCodeLockRadial(false);
+    if (codeLockHold && codeLockHold.door === rec) codeLockHold = null;
+  }
   if (rec.type === 'furnace') {
     if (rec.colliderActive) { removeCollider(rec.collider); rec.colliderActive = false; }
     const fi = FURNACES.indexOf(rec); if (fi >= 0) FURNACES.splice(fi, 1);
@@ -791,8 +814,7 @@ function tryToggleDoor() {
     if (dist <= bestDist) { bestDist = dist; best = rec; }
   }
   if (!best) return false;
-  toggleDoor(best);
-  return true;
+  return interactDoor(best);
 }
 
 // ---- Furnace GUI, inventory transfers, and hold-E radial ------------------
@@ -972,7 +994,7 @@ function furnaceUnderCrosshair(maxDist = 5.5) {
 
 function openFurnace(rec) {
   if (!rec || rec.type !== 'furnace') return false;
-  if (furnaceOpen || backpackOpen || optionsOpen || invOpen || BUILD.mode === 'build' || BUILD.radialOpen) return false;
+  if (furnaceOpen || backpackOpen || optionsOpen || invOpen || BUILD.mode === 'build' || BUILD.radialOpen || codePadOpen || codeLockRadialOpen) return false;
   setSoftLock(false);
   furnaceOpen = true; furnaceOpenRec = rec;
   document.body.classList.add('furnace-open');
@@ -1090,7 +1112,7 @@ function updateFurnaceRadialHighlight() {
 }
 
 function openFurnaceRadial(rec) {
-  if (!rec || rec.type !== 'furnace' || !DEPLOY.placed.includes(rec) || furnaceRadialOpen) return false;
+  if (!rec || rec.type !== 'furnace' || !DEPLOY.placed.includes(rec) || furnaceRadialOpen || codePadOpen || codeLockRadialOpen) return false;
   setSoftLock(false);
   furnaceRadialRec = rec; furnaceRadialOpen = true; furnaceRadialHi = -1;
   mouse.x = window.innerWidth / 2; mouse.y = window.innerHeight / 2;
@@ -1163,3 +1185,625 @@ window.addEventListener('blur', () => {
   furnaceHold = null;
 });
 
+// ============================================================================
+// Code lock hardware: a physical keypad board mounted on a door leaf
+// ============================================================================
+// State is stored on the door record (`door.lock`) and replicated through the
+// room; the model is parented to the door's hinge pivot, so opening/closing
+// carries the lock, board, lights and keypad texture with the leaf.
+const DOOR_KNOCK_TIME = 0.42;
+const DOOR_KNOCK_ANGLE = 0.095;
+const CODE_LOCK_REACH = 4.2;
+const CODE_LOCK_HOLD_TIME = 0.34;
+const CODE_LOCK_ZAP_TIME = 0.58;
+const CODE_LOCK_W = 0.27;
+const CODE_LOCK_H = 0.46;
+const CODE_LOCK_T = 0.058;
+const CODE_LOCK_MOUNT_X = 0.88;
+const CODE_LOCK_MOUNT_Y = 1.45;
+const CODE_LOCK_FACE_Y = -0.066;
+const CODE_LOCK_BULB_R = 0.038;
+const codeLockBoardMat = new THREE.MeshStandardMaterial({ color: 0x20333d, roughness: 0.58, metalness: 0.32 });
+const codeLockEdgeMat = new THREE.MeshStandardMaterial({ color: 0x0b141a, roughness: 0.7, metalness: 0.25 });
+const codeLockScrewMat = new THREE.MeshStandardMaterial({ color: 0x7d9299, roughness: 0.45, metalness: 0.68 });
+capFog(codeLockBoardMat); capFog(codeLockEdgeMat); capFog(codeLockScrewMat);
+const codeLockBulbGeo = new THREE.SphereGeometry(CODE_LOCK_BULB_R, 16, 10);
+const codeLockScrewGeo = new THREE.SphereGeometry(0.010, 8, 6);
+const CODE_LOCK_GREEN_ON = 0x54ff92, CODE_LOCK_GREEN_OFF = 0x163b2a;
+const CODE_LOCK_RED_ON = 0xff514b, CODE_LOCK_RED_OFF = 0x3d181a;
+
+function makeCodeLockKeypadTexture() {
+  const cv = document.createElement('canvas'); cv.width = 256; cv.height = 334;
+  const c = cv.getContext('2d');
+  c.fillStyle = '#091318'; c.beginPath(); c.roundRect(0, 0, 256, 334, 20); c.fill();
+  c.strokeStyle = '#39515e'; c.lineWidth = 4; c.stroke();
+  const digits = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '*', '0', '#'];
+  c.textAlign = 'center'; c.textBaseline = 'middle';
+  for (let i = 0; i < 12; i++) {
+    const col = i % 3, row = Math.floor(i / 3);
+    const x = 16 + col * 78, y = 15 + row * 78;
+    const g = c.createLinearGradient(x, y, x, y + 62);
+    g.addColorStop(0, '#536b78'); g.addColorStop(.12, '#3b515e'); g.addColorStop(1, '#253641');
+    c.fillStyle = '#071116'; c.beginPath(); c.roundRect(x + 2, y + 3, 66, 61, 12); c.fill();
+    c.fillStyle = g; c.beginPath(); c.roundRect(x, y, 66, 60, 12); c.fill();
+    c.strokeStyle = '#708b98'; c.lineWidth = 2; c.stroke();
+    c.fillStyle = '#e3f5f2'; c.font = '800 39px ui-monospace, Consolas, monospace';
+    c.fillText(digits[i], x + 33, y + 32);
+    c.fillStyle = 'rgba(255,255,255,.11)'; c.beginPath(); c.roundRect(x + 9, y + 5, 48, 4, 2); c.fill();
+  }
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function makeCodeLockZapTexture() {
+  const cv = document.createElement('canvas'); cv.width = 256; cv.height = 384;
+  const c = cv.getContext('2d');
+  c.clearRect(0, 0, 256, 384);
+  c.lineCap = 'round'; c.lineJoin = 'round';
+  const rng = mulberry32(0xc0de1a7);
+  const glow = c.createRadialGradient(128, 192, 10, 128, 192, 150);
+  glow.addColorStop(0, 'rgba(117,231,255,.22)'); glow.addColorStop(.65, 'rgba(61,154,255,.08)'); glow.addColorStop(1, 'rgba(0,0,0,0)');
+  c.fillStyle = glow; c.fillRect(0, 0, 256, 384);
+  const bolt = (x0, y0, x1, y1, segs, jitter) => {
+    c.beginPath(); c.moveTo(x0, y0);
+    for (let i = 1; i < segs; i++) {
+      const t = i / segs;
+      c.lineTo(x0 + (x1 - x0) * t + (rng() - .5) * jitter, y0 + (y1 - y0) * t + (rng() - .5) * jitter);
+    }
+    c.lineTo(x1, y1); c.stroke();
+  };
+  // Bright white-blue core and a wider cyan halo around the board.
+  for (const [width, color] of [[10, 'rgba(68,177,255,.24)'], [4.5, 'rgba(104,224,255,.75)'], [1.6, 'rgba(255,255,255,.98)']]) {
+    c.lineWidth = width; c.strokeStyle = color;
+    bolt(39, 58, 26, 141, 9, 23); bolt(139, 48, 235, 94, 8, 25); bolt(220, 206, 150, 338, 10, 24);
+    bolt(72, 329, 42, 253, 7, 22); bolt(210, 132, 170, 42, 7, 20); bolt(82, 196, 30, 266, 6, 16);
+  }
+  for (let i = 0; i < 18; i++) {
+    const x = 20 + rng() * 216, y = 18 + rng() * 348, r = 1.5 + rng() * 3.2;
+    c.fillStyle = i % 3 ? 'rgba(206,246,255,.9)' : 'rgba(255,245,156,.95)';
+    c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2); c.fill();
+  }
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+const codeLockKeypadMat = new THREE.MeshBasicMaterial({ map: makeCodeLockKeypadTexture() });
+const codeLockZapMat = new THREE.MeshBasicMaterial({
+  map: makeCodeLockZapTexture(), transparent: true, opacity: 0.9, depthWrite: false,
+  blending: THREE.AdditiveBlending, side: THREE.DoubleSide, toneMapped: false,
+});
+
+// Builds the board and number pad. Local +Z is the front face: looking at that
+// face, GREEN is the left big lamp and RED the right one, with the keypad below.
+function buildCodeLockModel(opts = {}) {
+  const ghost = !!opts.ghost;
+  const root = new THREE.Group();
+  root.name = ghost ? 'code-lock-ghost' : 'code-lock';
+  const mat = (m) => ghost ? buildGhostMat : m;
+  const addBox = (geo, material, x, y, z, name) => {
+    const mesh = new THREE.Mesh(geo, mat(material));
+    mesh.position.set(x, y, z); if (name) mesh.name = name;
+    root.add(mesh); return mesh;
+  };
+  addBox(new THREE.BoxGeometry(CODE_LOCK_W, CODE_LOCK_H, CODE_LOCK_T), codeLockBoardMat, 0, 0, 0, 'code-lock-board');
+  // Dark outer rim/bezel gives the little board a chunky, readable hardware silhouette.
+  addBox(new THREE.BoxGeometry(CODE_LOCK_W + 0.014, 0.014, CODE_LOCK_T + 0.012), codeLockEdgeMat, 0, CODE_LOCK_H / 2 - 0.007, 0, 'code-lock-top-trim');
+  addBox(new THREE.BoxGeometry(CODE_LOCK_W + 0.014, 0.014, CODE_LOCK_T + 0.012), codeLockEdgeMat, 0, -CODE_LOCK_H / 2 + 0.007, 0, 'code-lock-bottom-trim');
+  for (const [x, y] of [[-0.112, 0.198], [0.112, 0.198], [-0.112, -0.198], [0.112, -0.198]]) {
+    const screw = new THREE.Mesh(codeLockScrewGeo, mat(codeLockScrewMat));
+    screw.position.set(x, y, CODE_LOCK_T / 2 + 0.003); root.add(screw);
+  }
+  let greenMat = null, redMat = null;
+  if (ghost) {
+    addBox(new THREE.BoxGeometry(0.205, 0.272, 0.008), buildGhostMat, 0, CODE_LOCK_FACE_Y, CODE_LOCK_T / 2 + 0.004, 'code-lock-keypad');
+  } else {
+    const face = new THREE.Mesh(new THREE.PlaneGeometry(0.205, 0.272), codeLockKeypadMat);
+    face.name = 'code-lock-keypad'; face.position.set(0, CODE_LOCK_FACE_Y, CODE_LOCK_T / 2 + 0.004); root.add(face);
+    greenMat = new THREE.MeshStandardMaterial({ color: CODE_LOCK_GREEN_OFF, emissive: 0x000000, emissiveIntensity: 0, roughness: 0.28, metalness: 0.10 });
+    redMat = new THREE.MeshStandardMaterial({ color: CODE_LOCK_RED_OFF, emissive: 0x000000, emissiveIntensity: 0, roughness: 0.28, metalness: 0.10 });
+    capFog(greenMat); capFog(redMat);
+  }
+  const greenMesh = new THREE.Mesh(codeLockBulbGeo, ghost ? buildGhostMat : greenMat);
+  greenMesh.name = 'code-lock-green-light'; greenMesh.position.set(-0.066, 0.136, CODE_LOCK_T / 2 + 0.006);
+  if (!ghost) greenMesh.scale.set(1, 1, 0.58);
+  root.add(greenMesh);
+  const redMesh = new THREE.Mesh(codeLockBulbGeo, ghost ? buildGhostMat : redMat);
+  redMesh.name = 'code-lock-red-light'; redMesh.position.set(0.066, 0.136, CODE_LOCK_T / 2 + 0.006);
+  if (!ghost) redMesh.scale.set(1, 1, 0.58);
+  root.add(redMesh);
+  let zapPlane = null;
+  if (!ghost) {
+    zapPlane = new THREE.Mesh(new THREE.PlaneGeometry(0.42, 0.62), codeLockZapMat.clone());
+    zapPlane.name = 'code-lock-zap'; zapPlane.position.set(0, 0, CODE_LOCK_T / 2 + 0.025);
+    zapPlane.visible = false; zapPlane.renderOrder = 50; root.add(zapPlane);
+  }
+  return { root, greenMat, redMat, greenMesh, redMesh, zapPlane, zapMesh: zapPlane, zapMat: zapPlane ? zapPlane.material : null };
+}
+
+function normalizeCodeLockState(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const side = raw.side === -1 ? -1 : 1;
+  const code = raw.code == null ? '' : String(raw.code);
+  const locked = !!raw.locked && /^\d{4}$/.test(code);
+  if (!locked) return { locked: false, code: null, authorized: [], side };
+  const authorized = [];
+  for (const id of Array.isArray(raw.authorized) ? raw.authorized : []) {
+    const s = String(id == null ? '' : id).slice(0, 96);
+    if (s && !authorized.includes(s)) authorized.push(s);
+    if (authorized.length >= 4096) break;
+  }
+  return { locked: true, code, authorized, side };
+}
+
+function codeLockSyncState(lock) {
+  const n = normalizeCodeLockState(lock);
+  return n ? { locked: n.locked, code: n.locked ? n.code : null, authorized: n.authorized.slice(), side: n.side } : null;
+}
+
+function currentPlayerIdentity() { return (MP && MP.id) ? MP.id : 'local'; }
+function isDoorLockAuthorized(door) {
+  const lock = door && door.lock;
+  return !!(lock && lock.locked && Array.isArray(lock.authorized) && lock.authorized.includes(currentPlayerIdentity()));
+}
+
+function setCodeLockLamp(material, on, onColor, offColor, intensity = 2.2) {
+  if (!material) return;
+  material.color.setHex(on ? onColor : offColor);
+  material.emissive.setHex(on ? onColor : 0x000000);
+  material.emissiveIntensity = on ? intensity : 0;
+}
+
+function updateCodeLockLights(door) {
+  const m = door && door.lockModel;
+  if (!m || !door.lock) return;
+  const locked = !!door.lock.locked;
+  setCodeLockLamp(m.greenMat, !locked, CODE_LOCK_GREEN_ON, CODE_LOCK_GREEN_OFF);
+  setCodeLockLamp(m.redMat, locked, CODE_LOCK_RED_ON, CODE_LOCK_RED_OFF);
+}
+
+function attachCodeLockModel(door, side) {
+  if (!door.lockModel || door.lockModel.side !== side) {
+    if (door.lockModel) door.pivot.remove(door.lockModel.root);
+    const model = buildCodeLockModel({ ghost: false });
+    door.pivot.add(model.root);
+    const baseZ = side * (DOOR_PANEL_T / 2 + CODE_LOCK_T / 2 + 0.003);
+    const baseYaw = side === -1 ? Math.PI : 0;
+    model.root.position.set(CODE_LOCK_MOUNT_X, CODE_LOCK_MOUNT_Y, baseZ);
+    model.root.rotation.set(0, baseYaw, 0);
+    door.lockModel = { ...model, side, baseZ, baseYaw, zapT: 0 };
+  }
+  return door.lockModel;
+}
+
+// Apply the full replicated state to a door. Passing null removes the lock.
+function applyCodeLockState(door, raw) {
+  if (!door || door.type !== 'door') return null;
+  const state = normalizeCodeLockState(raw);
+  if (!state) {
+    if (door.lockModel) { door.pivot.remove(door.lockModel.root); door.lockModel = null; }
+    door.lock = null;
+    if (codeLockRadialDoor === door && codeLockRadialOpen) closeCodeLockRadial(false);
+    if (codePadDoorRec === door && codePadOpen) closeCodePad(false);
+    return null;
+  }
+  attachCodeLockModel(door, state.side);
+  door.lock = state;
+  updateCodeLockLights(door);
+  if (codeLockRadialDoor === door && codeLockRadialOpen) { updateCodeLockRadialUI(); updateCodeLockRadialHighlight(); }
+  return door.lock;
+}
+
+function updateCodeLockEffects(door, dt) {
+  const m = door.lockModel;
+  if (!m || !door.lock) return;
+  if (m.zapT > 0) m.zapT = Math.max(0, m.zapT - dt);
+  const active = m.zapT > 0;
+  const phase = active ? 1 - m.zapT / CODE_LOCK_ZAP_TIME : 0;
+  const jitter = active ? Math.sin(phase * Math.PI * 18) : 0;
+  m.root.position.set(CODE_LOCK_MOUNT_X + (active ? jitter * 0.011 : 0), CODE_LOCK_MOUNT_Y + (active ? Math.cos(phase * Math.PI * 17) * 0.006 : 0), m.baseZ);
+  m.root.rotation.set(0, m.baseYaw, active ? jitter * 0.14 : 0);
+  if (m.zapMat && m.zapMesh) {
+    m.zapMesh.visible = active;
+    m.zapMat.opacity = active ? 0.43 + 0.52 * Math.abs(Math.sin(phase * Math.PI * 15)) : 0;
+    m.zapMesh.rotation.z = phase * 1.9;
+    m.zapMesh.scale.setScalar(active ? 0.94 + 0.10 * Math.abs(jitter) : 1);
+  }
+  if (m.greenMat && m.redMat) {
+    const locked = !!door.lock.locked;
+    const pulse = active ? (Math.sin(phase * Math.PI * 23) > 0 ? 1 : 0.12) : 1;
+    m.greenMat.emissiveIntensity = locked ? (active ? 0.20 * pulse : 0) : (1.85 + (active ? 0.8 * pulse : 0));
+    m.redMat.emissiveIntensity = locked ? (2.25 + (active ? 0.65 * pulse : 0)) : (active ? 0.85 * pulse : 0);
+  }
+}
+
+function triggerCodeLockZap(door) {
+  if (!door || door.type !== 'door' || !door.lockModel) return false;
+  const m = door.lockModel;
+  m.zapT = CODE_LOCK_ZAP_TIME;
+  // Each lock owns a cloned animated material, so flashing stays local.
+  if (m.zapMesh) { m.zapMesh.visible = true; m.zapMat.opacity = 0.95; }
+  return true;
+}
+
+function codeLockCandidateForRay(ray) {
+  let best = null, bestDist = CODE_LOCK_REACH;
+  for (const rec of DEPLOY.placed) {
+    if (rec.type !== 'door') continue;
+    rec.group.updateMatrixWorld(true);
+    const hits = ray.intersectObject(rec.group, true);
+    for (const h of hits) {
+      if (!h.object || !h.object.isMesh) continue;
+      if (h.distance >= bestDist) continue;
+      bestDist = h.distance;
+      const local = rec.pivot.worldToLocal(h.point.clone());
+      best = { type: 'code_lock', doorId: rec.id, side: local.z >= 0 ? 1 : -1,
+        valid: !rec.lock, reason: rec.lock ? 'occupied' : null, distance: h.distance };
+    }
+  }
+  return best;
+}
+
+function placeCodeLock(cand) {
+  if (!cand || cand.type !== 'code_lock') return null;
+  const door = DEPLOY.placed.find((q) => q.type === 'door' && q.id === cand.doorId);
+  if (!door || door.lock) return null;
+  const state = normalizeCodeLockState({ locked: false, code: null, authorized: [], side: cand.side });
+  applyCodeLockState(door, state);
+  if (MP && !applyingRemote) MP.publishLockPlace(door, state.side);
+  return door;
+}
+
+// E (tap) on a door: plain doors toggle; a lock-less code lock opens its set
+// modal; a locked/allowed lock toggles; a locked/unauthorized lock asks for
+// the code. The unlocked state never toggles through this tap path.
+function interactDoor(door) {
+  if (!door || door.type !== 'door') return false;
+  if (!door.lock) { toggleDoor(door); return true; }
+  if (!door.lock.locked) { openCodePad(door, 'set'); return true; }
+  if (isDoorLockAuthorized(door)) { toggleDoor(door); return true; }
+  openCodePad(door, 'authorize'); return true;
+}
+
+function doorByLocalId(id) { return DEPLOY.placed.find((q) => q.type === 'door' && q.id === id) || null; }
+
+// ---- Blurred full-screen keypad modal --------------------------------------
+const codePadEl = document.getElementById('code-pad');
+const codePadTitleEl = document.getElementById('codepad-title');
+const codePadPromptEl = document.getElementById('codepad-prompt');
+const codePadNoticeEl = document.getElementById('codepad-notice');
+const codePadDigitEls = [0, 1, 2, 3].map((i) => document.getElementById('codepad-digit-' + i));
+
+function updateCodePadUI() {
+  const lockedMode = codePadMode === 'authorize';
+  if (codePadTitleEl) codePadTitleEl.textContent = lockedMode ? 'ENTER CODE' : 'SET CODE';
+  if (codePadPromptEl) codePadPromptEl.textContent = lockedMode ? 'Enter the 4-digit code to authorize on this door' : 'Choose a 4-digit code to lock this door';
+  if (codePadNoticeEl) codePadNoticeEl.textContent = codePadNoticeText;
+  if (codePadEl) codePadEl.classList.toggle('locked', lockedMode);
+  for (let i = 0; i < codePadDigitEls.length; i++) {
+    const el = codePadDigitEls[i]; if (!el) continue;
+    el.textContent = codePadEntry[i] || '';
+    el.classList.toggle('filled', i < codePadEntry.length);
+    el.classList.toggle('current', i === codePadEntry.length && codePadEntry.length < 4);
+  }
+}
+
+function openCodePad(door, mode) {
+  if (playerDead || codePadOpen || codeLockRadialOpen || !door || door.type !== 'door' || !door.lock) return false;
+  codePadMode = mode === 'set' ? 'set' : 'authorize';
+  if (codePadMode === 'set' && door.lock.locked) codePadMode = 'authorize';
+  if (codePadMode === 'authorize' && !door.lock.locked) codePadMode = 'set';
+  codePadOpen = true; codePadDoorRec = door; codePadEntry = ''; codePadNoticeText = '';
+  for (const k of ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ShiftLeft', 'ShiftRight', 'Space']) keys[k] = false;
+  primaryHeld = false;
+  document.body.classList.add('codepad-open');
+  if (codePadEl) { codePadEl.classList.remove('error'); codePadEl.classList.add('open'); codePadEl.setAttribute('aria-hidden', 'false'); }
+  setSoftLock(false);
+  if (document.pointerLockElement && document.exitPointerLock) document.exitPointerLock();
+  locked = false;
+  syncOverlay(); updateCodePadUI();
+  return true;
+}
+
+function closeCodePad(relock = true) {
+  if (!codePadOpen) return;
+  codePadOpen = false; codePadDoorRec = null; codePadEntry = ''; codePadNoticeText = '';
+  document.body.classList.remove('codepad-open');
+  if (codePadEl) { codePadEl.classList.remove('open'); codePadEl.classList.remove('error'); codePadEl.setAttribute('aria-hidden', 'true'); }
+  if (relock && !playerDead) requestLock();
+  syncOverlay();
+}
+
+function codePadAppendDigit(d) {
+  if (!codePadOpen || codePadEntry.length >= 4) return;
+  codePadEntry += String(d); codePadNoticeText = '';
+  if (codePadEl) codePadEl.classList.remove('error');
+  updateCodePadUI();
+}
+function codePadBackspace() { if (!codePadOpen || !codePadEntry.length) return; codePadEntry = codePadEntry.slice(0, -1); codePadNoticeText = ''; if (codePadEl) codePadEl.classList.remove('error'); updateCodePadUI(); }
+function codePadClear() { if (!codePadOpen) return; codePadEntry = ''; codePadNoticeText = ''; if (codePadEl) codePadEl.classList.remove('error'); updateCodePadUI(); }
+function codePadFlashError() {
+  if (!codePadEl) return;
+  codePadEl.classList.remove('error'); void codePadEl.offsetWidth; codePadEl.classList.add('error');
+}
+
+function submitCodePad() {
+  if (!codePadOpen) return false;
+  const door = codePadDoorRec;
+  if (!door || !door.lock || !DEPLOY.placed.includes(door)) { codePadNoticeText = 'LOCK UNAVAILABLE'; updateCodePadUI(); return false; }
+  if (codePadEntry.length !== 4) { codePadNoticeText = 'ENTER ALL 4 DIGITS'; updateCodePadUI(); codePadFlashError(); return false; }
+  const code = codePadEntry;
+  if (!door.lock.locked) {
+    // Fresh/unlocked lock: the entered code becomes the lock code and the
+    // entering player is its first authorized user.
+    const state = normalizeCodeLockState({ locked: true, code, authorized: [currentPlayerIdentity()], side: door.lock.side });
+    applyCodeLockState(door, state);
+    if (MP && MP.online && !applyingRemote) MP.publishLockSetCode(door, code);
+    codePadNoticeText = '';
+    closeCodePad(true);
+    return true;
+  }
+  if (code === door.lock.code) {
+    const me = currentPlayerIdentity();
+    if (!door.lock.authorized.includes(me)) door.lock.authorized.push(me);
+    if (MP && MP.online && !applyingRemote) MP.publishLockAuthorize(door, code);
+    codePadNoticeText = '';
+    closeCodePad(true);
+    return true;
+  }
+  // Wrong code: clear the entry, keep the keypad up for another try. Online,
+  // the room applies the 10 damage and broadcasts the zap; offline do both
+  // locally with the same authoritative values.
+  codePadEntry = ''; codePadNoticeText = 'WRONG CODE · -10 HEALTH'; updateCodePadUI(); codePadFlashError();
+  if (MP && MP.online && !applyingRemote) MP.publishLockAuthorize(door, code);
+  else { triggerCodeLockZap(door); damagePlayer(10, 'code_lock'); }
+  return false;
+}
+
+function handleCodePadKeyDown(e) {
+  if (!codePadOpen) return;
+  let digit = null;
+  if (/^Digit\d$/.test(e.code)) digit = e.code.slice(-1);
+  else if (/^Numpad\d$/.test(e.code)) digit = e.code.slice(-1);
+  if (digit !== null) { e.preventDefault(); if (!e.repeat) codePadAppendDigit(digit); return; }
+  if (e.code === 'Backspace') { e.preventDefault(); if (!e.repeat) codePadBackspace(); return; }
+  if (e.code === 'Delete') { e.preventDefault(); if (!e.repeat) codePadClear(); return; }
+  if (e.code === 'Escape') { e.preventDefault(); if (!e.repeat) closeCodePad(true); return; }
+  if (e.code === 'Enter' || e.code === 'NumpadEnter') { e.preventDefault(); if (!e.repeat) submitCodePad(); return; }
+  if (e.code === 'Tab') e.preventDefault();
+}
+
+if (codePadEl) {
+  for (const b of codePadEl.querySelectorAll('[data-codepad-digit]')) {
+    b.addEventListener('click', (e) => { e.preventDefault(); codePadAppendDigit(b.dataset.codepadDigit); });
+  }
+  const clearBtn = document.getElementById('codepad-clear'), backBtn = document.getElementById('codepad-back'), submitBtn = document.getElementById('codepad-submit');
+  if (clearBtn) clearBtn.addEventListener('click', (e) => { e.preventDefault(); codePadClear(); });
+  if (backBtn) backBtn.addEventListener('click', (e) => { e.preventDefault(); codePadBackspace(); });
+  if (submitBtn) submitBtn.addEventListener('click', (e) => { e.preventDefault(); submitCodePad(); });
+}
+
+// ---- Hold-E radial on a code lock ------------------------------------------
+const lockRadialEl = document.getElementById('lock-radial');
+const lockRadialSub = document.getElementById('lock-radial-sub');
+const lockRadialToggleLabel = document.getElementById('lock-radial-toggle-label');
+const lockRadialOptionEls = Array.from(document.querySelectorAll('#lock-radial .lr-option'));
+
+function codeLockRadialChoices(door) {
+  if (!door || !door.lock) return [];
+  const toggleLabel = door.open ? 'Close Door' : 'Open Door';
+  if (door.lock.locked) return [
+    { action: 'unlock', label: 'Unlock', angle: -90 },
+    { action: 'toggle', label: toggleLabel, angle: 0 },
+    { action: 'knock', label: 'Knock', angle: 90 },
+  ];
+  return [
+    { action: 'lock', label: 'Lock', angle: -90 },
+    { action: 'remove', label: 'Remove Lock', angle: 0 },
+    { action: 'knock', label: 'Knock', angle: 90 },
+    { action: 'toggle', label: toggleLabel, angle: 180 },
+  ];
+}
+
+function updateCodeLockRadialUI() {
+  const door = codeLockRadialDoor;
+  if (!door || !door.lock || !codeLockRadialOpen) return;
+  const locked = !!door.lock.locked;
+  lockRadialEl.classList.toggle('locked', locked); lockRadialEl.classList.toggle('unlocked', !locked);
+  lockRadialSub.textContent = locked ? 'LOCKED · RED' : 'UNLOCKED · GREEN';
+  const choices = codeLockRadialChoices(door);
+  const R = 224;
+  for (const el of lockRadialOptionEls) el.style.display = 'none';
+  codeLockRadialLayout = choices.map((ch, i) => {
+    const el = lockRadialOptionEls.find((x) => x.dataset.lockAction === ch.action);
+    if (!el) return null;
+    const rad = ch.angle * Math.PI / 180;
+    el.style.display = 'flex';
+    el.style.setProperty('--dx', (Math.cos(rad) * R).toFixed(1) + 'px');
+    el.style.setProperty('--dy', (Math.sin(rad) * R).toFixed(1) + 'px');
+    const lbl = el.querySelector('.lr-label'); if (lbl) lbl.textContent = ch.label;
+    el.setAttribute('aria-label', ch.label);
+    return { action: ch.action, angle: ch.angle, el };
+  }).filter(Boolean);
+}
+
+function updateCodeLockRadialHighlight() {
+  if (!codeLockRadialOpen) return;
+  const dx = mouse.x - window.innerWidth / 2, dy = mouse.y - window.innerHeight / 2;
+  let hi = -1;
+  if (Math.hypot(dx, dy) > 68 && codeLockRadialLayout.length) {
+    const ang = Math.atan2(dy, dx) * 180 / Math.PI;
+    let best = Infinity;
+    for (let i = 0; i < codeLockRadialLayout.length; i++) {
+      let d = Math.abs(((ang - codeLockRadialLayout[i].angle + 540) % 360) - 180);
+      if (d < best) { best = d; hi = i; }
+    }
+  }
+  codeLockRadialHi = hi;
+  for (let i = 0; i < codeLockRadialLayout.length; i++) codeLockRadialLayout[i].el.classList.toggle('hi', i === hi);
+}
+
+function openCodeLockRadial(door) {
+  if (playerDead || codeLockRadialOpen || codePadOpen || !door || door.type !== 'door' || !door.lock || !DEPLOY.placed.includes(door)) return false;
+  // A locked lock's hardware radial (Unlock / Open-Close / Knock) is for
+  // players who have already entered its code. A locked-out player holding E
+  // gets the normal code prompt on release instead.
+  if (door.lock.locked && !isDoorLockAuthorized(door)) return false;
+  setSoftLock(false);
+  codeLockRadialDoor = door; codeLockRadialOpen = true; codeLockRadialHi = -1;
+  mouse.x = window.innerWidth / 2; mouse.y = window.innerHeight / 2;
+  lockRadialEl.classList.add('open'); lockRadialEl.setAttribute('aria-hidden', 'false');
+  updateCodeLockRadialUI(); updateCodeLockRadialHighlight();
+  for (const k of ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ShiftLeft', 'ShiftRight', 'Space']) keys[k] = false;
+  if (document.pointerLockElement && document.exitPointerLock) document.exitPointerLock();
+  locked = false; syncOverlay();
+  return true;
+}
+
+function closeCodeLockRadial(relock = true) {
+  if (!codeLockRadialOpen) return;
+  codeLockRadialOpen = false; codeLockRadialDoor = null; codeLockRadialHi = -1;
+  lockRadialEl.classList.remove('open', 'locked', 'unlocked'); lockRadialEl.setAttribute('aria-hidden', 'true');
+  for (const el of lockRadialOptionEls) { el.classList.remove('hi'); el.style.display = 'none'; }
+  codeLockRadialLayout = [];
+  if (relock && !playerDead) { requestLock(); syncOverlay(); }
+}
+
+let knockAudioCtx = null;
+function playKnockSound() {
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
+    if (!knockAudioCtx) knockAudioCtx = new AC();
+    const ctx = knockAudioCtx; if (ctx.state === 'suspended') { const p = ctx.resume(); if (p && p.catch) p.catch(() => {}); }
+    const now = ctx.currentTime;
+    for (const [at, freq, gain] of [[0, 155, 0.16], [0.13, 122, 0.13]]) {
+      const osc = ctx.createOscillator(), amp = ctx.createGain();
+      osc.type = 'triangle'; osc.frequency.setValueAtTime(freq, now + at);
+      amp.gain.setValueAtTime(0.0001, now + at); amp.gain.linearRampToValueAtTime(gain, now + at + 0.009);
+      amp.gain.exponentialRampToValueAtTime(0.0001, now + at + 0.16);
+      osc.connect(amp); amp.connect(ctx.destination); osc.start(now + at); osc.stop(now + at + 0.17);
+    }
+  } catch (e) { /* audio is optional */ }
+}
+
+function knockDoor(door, remote = false) {
+  if (!door || door.type !== 'door' || !DEPLOY.placed.includes(door)) return false;
+  door.knockT = DOOR_KNOCK_TIME; door.knockCount = (door.knockCount || 0) + 1;
+  if (!remote) {
+    playKnockSound();
+    if (MP && MP.online && !applyingRemote) MP.publishLockKnock(door);
+  }
+  return true;
+}
+
+function removeCodeLockToInventory(door) {
+  if (!door || door.type !== 'door' || !door.lock) return false;
+  const x = door.x, z = door.z, base = door.base, yaw = door.yaw;
+  applyCodeLockState(door, null);
+  if (MP && MP.online && !applyingRemote) MP.publishLockRemove(door);
+  if (inventoryFreeFor('code_lock') >= 1) addItem('code_lock', 1);
+  else spawnDroppedStack('code_lock', 1, x, z, base, yaw);
+  renderSlots();
+  return true;
+}
+
+function applyCodeLockRadialAction(door, action) {
+  if (!door || door.type !== 'door' || !door.lock || !DEPLOY.placed.includes(door)) return false;
+  if (action === 'lock') return openCodePad(door, 'set');
+  if (action === 'unlock') {
+    const state = normalizeCodeLockState({ locked: false, code: null, authorized: [], side: door.lock.side });
+    applyCodeLockState(door, state);
+    if (MP && MP.online && !applyingRemote) MP.publishLockUnlock(door);
+    return true;
+  }
+  if (action === 'remove') return removeCodeLockToInventory(door);
+  if (action === 'knock') return knockDoor(door);
+  if (action === 'toggle') { toggleDoor(door); return true; }
+  return false;
+}
+
+function updateCodeLockHold(dt) {
+  if (!codeLockHold) return;
+  if (!codeLockHold.down) { codeLockHold = null; return; }
+  const door = codeLockHold.door;
+  if (!DEPLOY.placed.includes(door) || !door.lock) { if (codeLockRadialOpen) closeCodeLockRadial(false); codeLockHold = null; return; }
+  if (!codeLockHold.active && !codeLockRadialOpen && !codePadOpen) {
+    codeLockHold.t += dt;
+    if (codeLockHold.t >= CODE_LOCK_HOLD_TIME) { codeLockHold.active = true; openCodeLockRadial(door); }
+  }
+  if (codeLockRadialOpen) { updateCodeLockRadialHighlight(); updateCodeLockRadialUI(); }
+}
+
+function codeLockUnderCrosshair(maxDist = CODE_LOCK_REACH) {
+  camera.updateMatrixWorld(true);
+  _deployRay.setFromCamera(_deployCenter, camera);
+  let best = null, bestDist = maxDist;
+  for (const door of DEPLOY.placed) {
+    if (door.type !== 'door' || !door.lockModel) continue;
+    door.lockModel.root.updateMatrixWorld(true);
+    const hits = _deployRay.intersectObject(door.lockModel.root, true);
+    for (const h of hits) if (h.object && h.object.isMesh && h.distance < bestDist) { bestDist = h.distance; best = { door, distance: h.distance }; }
+  }
+  return best;
+}
+
+document.addEventListener('keyup', (e) => {
+  if (e.code !== 'KeyE' || !codeLockHold) return;
+  const h = codeLockHold, door = h.door;
+  if (h.active && codeLockRadialOpen) {
+    updateCodeLockRadialHighlight();
+    const choice = codeLockRadialLayout[codeLockRadialHi];
+    codeLockHold = null;
+    closeCodeLockRadial(false);
+    if (choice) applyCodeLockRadialAction(door, choice.action);
+    if (!codePadOpen && !playerDead) { requestLock(); syncOverlay(); }
+  } else {
+    codeLockHold = null;
+    if (door && DEPLOY.placed.includes(door) && door.lock) interactDoor(door);
+  }
+});
+
+for (const el of lockRadialOptionEls) {
+  el.addEventListener('click', (e) => {
+    if (!codeLockRadialOpen) return;
+    e.preventDefault(); e.stopPropagation();
+    const door = codeLockRadialDoor, action = el.dataset.lockAction;
+    codeLockHold = null;
+    closeCodeLockRadial(false);
+    applyCodeLockRadialAction(door, action);
+    if (!codePadOpen && !playerDead) { requestLock(); syncOverlay(); }
+  });
+}
+window.addEventListener('blur', () => {
+  if (codeLockRadialOpen) closeCodeLockRadial(false);
+  codeLockHold = null;
+});
+const codeLockAPI = {
+  get config() { return { width: CODE_LOCK_W, height: CODE_LOCK_H, depth: CODE_LOCK_T, mountX: CODE_LOCK_MOUNT_X, mountY: CODE_LOCK_MOUNT_Y,
+    reach: CODE_LOCK_REACH, holdTime: CODE_LOCK_HOLD_TIME, zapTime: CODE_LOCK_ZAP_TIME, defaultCount: 3,
+    greenOn: CODE_LOCK_GREEN_ON, greenOff: CODE_LOCK_GREEN_OFF, redOn: CODE_LOCK_RED_ON, redOff: CODE_LOCK_RED_OFF }; },
+  get lockedDoors() { return DEPLOY.placed.filter((q) => q.type === 'door' && q.lock).map((q) => ({ id: q.id, lock: codeLockSyncState(q.lock) })); },
+  get padOpen() { return codePadOpen; },
+  get padMode() { return codePadMode; },
+  get entry() { return codePadEntry; },
+  get notice() { return codePadNoticeText; },
+  get padDoorId() { return codePadDoorRec ? codePadDoorRec.id : null; },
+  get radialOpen() { return codeLockRadialOpen; },
+  get radialHi() { return codeLockRadialHi; },
+  get radialActions() { return codeLockRadialLayout.map((x) => x.action); },
+  get radialLabels() { return codeLockRadialLayout.map((x) => x.el.querySelector('.lr-label').textContent); },
+  get heldGesture() { return codeLockHold ? { doorId: codeLockHold.door.id, t: codeLockHold.t, active: codeLockHold.active } : null; },
+  get element() { return codePadEl; },
+  doorLock: (id) => { const d = doorByLocalId(id); return d && d.lock ? codeLockSyncState(d.lock) : null; },
+  door: doorByLocalId,
+  openPad: openCodePad, closePad: closeCodePad, appendDigit: codePadAppendDigit, backspace: codePadBackspace,
+  clearEntry: codePadClear, submit: submitCodePad,
+  openRadial: openCodeLockRadial, closeRadial: closeCodeLockRadial, choose: (action) => applyCodeLockRadialAction(codeLockRadialDoor, action),
+  interact: interactDoor, isAuthorized: isDoorLockAuthorized, setState: applyCodeLockState,
+  removeToInventory: removeCodeLockToInventory, knock: knockDoor, zap: triggerCodeLockZap,
+  underCrosshair: () => { const h = codeLockUnderCrosshair(); return h ? { doorId: h.door.id, distance: h.distance } : null; },
+};

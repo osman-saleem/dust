@@ -244,6 +244,58 @@ colour gradient and wind shader; tall-grass blade geometry uses soft upward
 normals and its baked distance billboard uses the same soft-normal material so
 the LOD matches up close.
 
+## Door code locks
+
+- **Code Lock** is a stackable deployable item with its own PNG icon. New
+  players receive exactly **3** in upper inventory slot 3; the six-slot hotbar
+  is unchanged (drag the stack to a hotbar slot to equip it). While held, its
+  hardware ghost snaps only to existing door deployables, on whichever face the
+  aim ray hits, and shows green where a lock fits. One lock fits per door; a
+  real LMB placement consumes one lock from the stack.
+- The lock is a dark keypad board with a drawn 3×4 number pad, a big **green
+  lamp on the left** and a big **red lamp on the right**. It is parented to the
+  door's hinge pivot, so it swings, turns and moves with the door leaf. Freshly
+  placed it is **unlocked**: green on, red off. At this state a plain **E** on
+  the door never opens it; it opens only the full-screen keypad modal, which
+  blurs the gameplay background and contains just the number pad (no inventory
+  or furnace panel). Type four digits (top-row or numpad keys) and press
+  **Enter**, or click the on-screen keys and **ENTER**. An incomplete entry is
+  refused. The first valid 4-digit code locks the door: the green lamp turns
+  off, the red lamp turns on, and the player who entered the code becomes its
+  first authorized user.
+- When a lock is **locked**, authorized players can open and close the door
+  freely with plain **E** and never need to retype the code. An unauthorized
+  player pressing **E** on the door or lock gets the blurred keypad in
+  authorize mode and the door stays closed. Entering the correct code adds
+  that player's id to the shared authorized list (any number of players may
+  be authorized); tapping **Esc** cancels without changing the lock.
+  Authorization is remembered until the lock is unlocked. Entering a wrong
+  code clears the entry and deals **10 damage** to that player through the
+  authoritative room damage path, while a bright cyan-white electrical zap
+  briefly flickers and shakes the lock hardware for every player. The keypad
+  stays open for another try unless the damage was lethal.
+- **Hold E while aiming at the mounted code lock itself** to open its hardware
+  radial menu. Icon choices are:
+  - **Locked:** **Unlock**, **Open Door / Close Door** (label and state follow
+    the door), and **Knock**. The locked radial is only shown to already
+    authorized players; a locked-out player holding E gets no bypass menu and
+    receives the code prompt on release.
+  - **Unlocked:** **Lock**, **Remove Lock**, **Knock**, and **Open Door /
+    Close Door**. **Lock** opens the SET CODE numpad (still unlocked until a
+    4-digit code is confirmed). **Remove Lock** is available only in this
+    unlocked state: it detaches the hardware and returns one Code Lock to the
+    inventory (or drops it if the inventory is full). **Knock** gives a brief
+    physical rattle of the door leaf plus a two-tap audio cue and replicates
+    to observers.
+  - **Unlock** returns the lock to its fresh green state, deletes the code and
+    clears all authorizations, so the next person must set a new code and old
+    users must authorize again. Removing the lock leaves an ordinary door.
+- Lock state (locked flag, code, authorized id list and mount side) is stored
+  in the door's replicated deployable data and included in late-join snapshots.
+  Code changes, authorization, unlock, removal, knock and lamp/zap feedback
+  replicate to every client. The room unions successful authorizations rather
+  than replacing them and is authoritative for wrong-code damage/death state.
+
 ## Controls
 
 **WASD** move, **Shift** sprint, **Space** jump, **mouse** look, **LMB**
@@ -489,3 +541,16 @@ Additional gameplay regressions:
   tests real tall-grass detail pixels the same way, including all three tall
   variants' materials. `SHOT=1` writes the inspected
   `dbg/task34_short_grass.png` and `dbg/task34_tall_grass.png`.
+- `SHOT=1 node dbg/task35_code_lock.js` — three-client real-input door code-lock
+  regression. Verifies the default three locks/icon/hotbar, real hotbar ghost
+  snapping and LMB placement on a real door, hinge parenting and moving with
+  the opened door, green/red lamp states, full-screen blurred keypad only,
+  real keyboard and on-screen-click code entry, creator authorization, door
+  open/close without re-entry, wrong-code server damage 100→90 plus flashing
+  zap visible to all clients, multiple-player authorization, unauthorized
+  radial denial, locked/unlocked Hold-E radials with all icons, dynamic
+  Open/Close labels, knock replication, unlock clearing code/auth, Lock opening
+  the SET CODE modal, re-keying, Remove Lock pickup/removal and ordinary door
+  behavior afterwards. `SHOT=1` writes the inspected `dbg/task35_*.png`
+  captures: ghost, clean unlocked/locked hardware, set/authorize/wrong-code
+  numpads, electrical zap, open authorized door, and both radial menus.
