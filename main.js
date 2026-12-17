@@ -4801,7 +4801,12 @@ document.addEventListener('keydown', (e) => {
     return; // dialog owns keyboard input; gameplay hotkeys are inactive
   }
   if (furnaceOpen) {
-    if ((e.code === 'Escape' || e.code === 'KeyE') && !e.repeat) closeFurnace();
+    // Tab is the furnace workbench's close/cancel key and must win over the
+    // normal hotbar inventory toggle below. E/Esc remain accepted recovery
+    // keys for existing habits. closeFurnace() requests pointer lock again,
+    // so closing with Tab returns straight to hidden-cursor camera control
+    // instead of leaving a free cursor that needs a click to recapture.
+    if ((e.code === 'Tab' || e.code === 'Escape' || e.code === 'KeyE') && !e.repeat) closeFurnace();
     e.preventDefault();
     return;
   }

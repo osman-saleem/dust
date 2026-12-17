@@ -5,6 +5,7 @@
    DONE 6ecbaf4 — first Escape opens options even when the browser consumes the pointer-lock exit; closing restores hidden-cursor camera control (real lock or soft-lock grace); `node dbg/task15_escape_lock.js` 17/17.
 
 3: if i open a furnace with e, i should close it with tab. right now i have to press escape, and then my mouse cursor is free, and i have to click near the middle of the screen to lock it back into the camera. this is incorrect behaviour. open with e, close with tab, and my mouse is controlling the camera, thats the correct behaviour
+   DONE d1c25d1 — Tab closes the furnace workbench instead of opening inventory, returns to hidden-cursor camera control; `node dbg/task16_furnace_tab.js` 14/14 (screenshot `dbg/task16_furnace_tab.png`).
 
 4: i cant jump on top of furnaces or nodes, their hitboxes are not properly shaped
 
