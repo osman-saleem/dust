@@ -9330,7 +9330,7 @@ function restItem(it) {
   } else {
     it.mesh.rotation.set(Math.PI / 2, Math.random() * Math.PI * 2, 0); // lie flat
   }
-  if (MP && !applyingRemote && it.netUid) MP.publishDropUpdate(it, true);
+  if (MP && !applyingRemote && !it.remote && it.netUid) MP.publishDropUpdate(it, true);
 }
 
 function itemRestLift(mesh) {
@@ -9375,7 +9375,11 @@ function resolveItemColliders(it) {
 
 function updateThrown(dt) {
   for (const it of dropped) {
-    if (it.sleeping || it.remote) continue;
+    if (it.sleeping) continue;
+    // Remote detached arrows normally follow their owner's throttled
+    // drop:update stream (see updateRemoteDrops). Only fall back to local
+    // simulation if that owner has actually left the room.
+    if (it.remote && !(it.detached && MP && !MP.isPlayerPresent(it.netOwner))) continue;
     it.vel.y -= ITEM_GRAV * dt;
     it.mesh.position.addScaledVector(it.vel, dt);
     it.mesh.rotation.x += 7 * dt; // tumble while airborne
@@ -9524,21 +9528,22 @@ function updateBow(dt) {
   }
 }
 
-// Test whether a point is inside/at an arrow-stop obstacle. Uses the same
-// world colliders as player/item physics, with a thin arrowhead skin.
+// Return the collider containing an arrow-stop point, or null. Uses the same
+// world colliders as player/item physics, with a thin arrowhead skin. The
+// returned record lets a stuck arrow keep watching the host it bit into.
 function arrowPointHitsSolid(x, y, z) {
   for (const c of nearbyColliders(x, z)) {
     if (c.t === 0) {
       if (c.r <= 0) continue; // felled tree's disabled trunk collider
       if (c.topY !== undefined && y > c.topY) continue;
       const dx = x - c.x, dz = z - c.z, rr = c.r + ARROW_RADIUS;
-      if (dx * dx + dz * dz <= rr * rr) return true;
+      if (dx * dx + dz * dz <= rr * rr) return c;
     } else if (c.t === 3) {
       // Rock: topSurfaceAt uses the exact rendered triangles, so both the top
       // and the sloped flanks of the visible boulder stop the arrow.
       if (c.tris) {
         const s = topSurfaceAt(c.tris, x, z);
-        if (s && y <= s.y + ARROW_RADIUS && y >= sampleTerrain(c.x, c.z) - 1.2) return true;
+        if (s && y <= s.y + ARROW_RADIUS && y >= sampleTerrain(c.x, c.z) - 1.2) return c;
       }
     } else if (c.t === 2) {
       if (c.alive === false) continue;
@@ -9546,21 +9551,21 @@ function arrowPointHitsSolid(x, y, z) {
         const s = topSurfaceAt(c.tris, x, z);
         if (!s) continue;
         const girth = Math.max(c.r0, c.r1) * 2.6;
-        if (y <= s.y + ARROW_RADIUS && y >= s.y - girth) return true;
+        if (y <= s.y + ARROW_RADIUS && y >= s.y - girth) return c;
       }
     } else if (c.t === 4) {
       if (c.y0 !== undefined && (y < c.y0 - ARROW_RADIUS || y > c.y1 + ARROW_RADIUS)) continue;
       const dx = x - c.x, dz = z - c.z;
       const lx = dx * c.cs - dz * c.sn, lz = dx * c.sn + dz * c.cs;
-      if (Math.abs(lx) <= c.hx + ARROW_RADIUS && Math.abs(lz) <= c.hz + ARROW_RADIUS) return true;
+      if (Math.abs(lx) <= c.hx + ARROW_RADIUS && Math.abs(lz) <= c.hz + ARROW_RADIUS) return c;
     } else if (c.t === 5) {
       if (c.y0 !== undefined && (y < c.y0 - ARROW_RADIUS || y > c.y1 + ARROW_RADIUS)) continue;
       if (!pointInPoly([x, z], c.poly)) continue;
       const [qx, qz] = closestOnPoly(c.poly, x, z);
-      if ((x - qx) * (x - qx) + (z - qz) * (z - qz) <= ARROW_RADIUS * ARROW_RADIUS || pointInPoly([x, z], c.poly)) return true;
+      if ((x - qx) * (x - qx) + (z - qz) * (z - qz) <= ARROW_RADIUS * ARROW_RADIUS || pointInPoly([x, z], c.poly)) return c;
     }
   }
-  return false;
+  return null;
 }
 
 // Highest terrain/floor surface below an arrow coming from `fromY`. Floors
@@ -9573,6 +9578,43 @@ function groundBelowArrow(x, z, fromY) {
     if (floorRegionContains(f, x, z)) h = f.top;
   }
   return h;
+}
+
+// Like groundBelowArrow, but remembers which building floor supplied the
+// height; terrain itself is permanent and has no removable host.
+function groundSupportBelowArrow(x, z, fromY) {
+  let h = sampleTerrain(x, z), host = null;
+  for (const f of floorRegions) {
+    if (f.top > fromY + ARROW_RADIUS || f.top <= h) continue;
+    if (floorRegionContains(f, x, z)) { h = f.top; host = f; }
+  }
+  return { y: h, host };
+}
+
+// Find the collider or floor at a recorded arrow impact point. Used both at
+// impact and when a remote/snapshot arrow needs to rebuild its local host
+// reference from serialized metadata.
+function classifyArrowSupport(x, y, z) {
+  const c = arrowPointHitsSolid(x, y, z);
+  if (c) return { kind: 'collider', ref: c };
+  for (const f of floorRegions) {
+    if (Math.abs(y - f.top) <= 0.09 && floorRegionContains(f, x, z)) return { kind: 'floor', ref: f };
+  }
+  return null;
+}
+
+function arrowSupportIsAlive(rec) {
+  if (!rec.supportKind || rec.supportKind === 'terrain') return true;
+  const ref = rec.supportRef;
+  if (!ref) return false;
+  if (rec.supportKind === 'floor') return floorRegions.includes(ref);
+  if (rec.supportKind === 'collider') {
+    if (!colliders.includes(ref)) return false;
+    if (ref.t === 2 && ref.alive === false) return false;
+    if (ref.t === 0 && ref.r <= 0) return false;
+    return true;
+  }
+  return true;
 }
 
 function spawnPlayerArrow() {
@@ -9617,6 +9659,15 @@ function stickArrow(a, hitX, hitY, hitZ, options = {}) {
   // physics while remaining valid pickup targets.
   const rec = { id: 'arrow', count: 1, mesh: a.mesh, vel: new THREE.Vector3(), sleeping: true, stuck: true, arrow: true };
   if (options.impactPlayer) rec.playerHit = true;
+  if (!options.impactPlayer) {
+    // Remember exactly what stopped this arrow and where it bit. If that host
+    // is removed, felled, opened, broken, mined or otherwise lost, the arrow
+    // is released from this point and falls as an ordinary physics drop.
+    rec.supportPoint = [hitX, hitY, hitZ];
+    const host = options.support || classifyArrowSupport(hitX, hitY, hitZ);
+    rec.supportKind = host ? host.kind : 'terrain';
+    if (host) rec.supportRef = host.ref;
+  }
   if (options.attachedTo && MP) {
     // Remember where the arrow entered this player in the player's own frame,
     // not in world space. Every client can then move/rotate the arrow with the
@@ -9648,13 +9699,14 @@ function updateArrows(dt) {
       // player volumes; a `player:hit` reply stops/adopts the arrow on every
       // client. This local loop only settles misses against static world
       // geometry and reports that world contact as a non-player arrow:stick.
-      if (arrowPointHitsSolid(nx, ny, nz)) {
-        stickArrow(a, nx, ny, nz);
+      const solid = arrowPointHitsSolid(nx, ny, nz);
+      if (solid) {
+        stickArrow(a, nx, ny, nz, { support: { kind: 'collider', ref: solid } });
         stuck = true; break;
       }
-      const gy = groundBelowArrow(nx, nz, py);
-      if (ny <= gy) {
-        stickArrow(a, nx, gy, nz);
+      const ground = groundSupportBelowArrow(nx, nz, py);
+      if (ny <= ground.y) {
+        stickArrow(a, nx, ground.y, nz, { support: ground.host ? { kind: 'floor', ref: ground.host } : null });
         stuck = true; break;
       }
       a.tip.set(nx, ny, nz);
@@ -9670,6 +9722,39 @@ function updateArrows(dt) {
     a.dir.copy(d);
     a.mesh.position.copy(a.tip).addScaledVector(d, -ARROW_LEN * 0.5);
     a.mesh.quaternion.setFromUnitVectors(_arrowZ, d);
+  }
+}
+
+// Release an arrow from a host that no longer exists. The arrow keeps its
+// last world transform and becomes an ordinary gravity-driven dropped item;
+// every client runs the same local physics from the shared rest position.
+function detachArrow(rec, reason = 'support-gone') {
+  if (!rec || !rec.arrow || rec.detached) return false;
+  rec.detached = true;
+  rec.detachReason = reason;
+  rec.stuck = false;
+  rec.sleeping = false;
+  delete rec.stuckTo; delete rec.embedPos; delete rec.embedQuat;
+  if (!rec.vel) rec.vel = new THREE.Vector3();
+  rec.vel.set(0, 0, 0); // gravity alone takes it straight down from the host
+  if (MP && !applyingRemote && rec.netUid) MP.publishDropUpdate(rec, true);
+  return true;
+}
+
+// Watch every still-attached world/embedded arrow for a vanished host. This
+// covers shooter-owned arrows on the local client and remote/snapshot copies
+// alike, so no viewer is left with an arrow floating where a wall, furnace,
+// ladder host, tree, node, log, crate-like prop or player used to be.
+function updateArrowSupports() {
+  for (const rec of dropped.slice()) {
+    if (!rec.arrow || rec.detached) continue;
+    if (rec.stuckTo) {
+      if (!MP || !MP.playerCanCarryArrow(rec.stuckTo)) detachArrow(rec, 'player-gone');
+      continue;
+    }
+    if (rec.supportKind && rec.supportKind !== 'terrain' && !arrowSupportIsAlive(rec)) {
+      detachArrow(rec, 'host-gone');
+    }
   }
 }
 
@@ -10450,6 +10535,8 @@ function createGameMultiplayer() {
       pos: rec.mesh.position.toArray(), quat: rec.mesh.quaternion.toArray(),
       sleeping: !!rec.sleeping, stuck: !!rec.stuck, arrow: !!rec.arrow,
       ...(rec.stuckTo ? { stuckTo: rec.stuckTo, embedPos: rec.embedPos, embedQuat: rec.embedQuat } : {}),
+      ...(rec.supportPoint ? { supportPoint: rec.supportPoint, supportKind: rec.supportKind } : {}),
+      ...(rec.detached ? { detached: true } : {}),
     };
   }
 
@@ -10764,6 +10851,15 @@ function createGameMultiplayer() {
       rec.embedPos = recMsg.embedPos.map(Number);
       rec.embedQuat = recMsg.embedQuat.map(Number);
     }
+    if (rec.arrow && Array.isArray(recMsg.supportPoint) && recMsg.supportPoint.length === 3) {
+      rec.supportPoint = recMsg.supportPoint.map(Number);
+      rec.supportKind = recMsg.supportKind || 'terrain';
+      const host = rec.supportKind === 'terrain' ? null : classifyArrowSupport(rec.supportPoint[0], rec.supportPoint[1], rec.supportPoint[2]);
+      if (host) rec.supportRef = host.ref;
+    }
+    if (rec.arrow && recMsg.detached) {
+      rec.detached = true; rec.stuck = false; rec.sleeping = !!recMsg.sleeping;
+    }
     dropped.push(rec);
     return rec;
   }
@@ -10772,6 +10868,7 @@ function createGameMultiplayer() {
     if (!msg || msg.by === S.id) return;
     const rec = dropped.find((d) => d.netUid === msg.uid);
     if (!rec || !rec.remote) return;
+    if (msg.detached && rec.arrow && !rec.detached) detachArrow(rec, 'owner-detached');
     rec.netPos.fromArray(msg.pos); rec.netQuat.fromArray(msg.quat); rec.sleeping = !!msg.sleeping;
   }
 
@@ -10791,6 +10888,7 @@ function createGameMultiplayer() {
     for (const rec of dropped) {
       if (!rec.remote) continue;
       if (rec.stuckTo) continue; // driven by the victim's frame in updateEmbeddedDrops
+      if (rec.detached && !isPlayerPresent(rec.netOwner)) continue; // ownerless fallback: local gravity simulation
       rec.mesh.position.lerp(rec.netPos, ease);
       rec.mesh.quaternion.slerp(rec.netQuat, ease);
       if (rec.sleeping && rec.mesh.position.distanceToSquared(rec.netPos) < 1e-6) {
@@ -11121,7 +11219,7 @@ function createGameMultiplayer() {
   function publishDropUpdate(rec, force) {
     if (!client.online || !rec || rec.remote || !rec.netUid) return;
     client.op('drop:update', { uid: rec.netUid, pos: rec.mesh.position.toArray(),
-      quat: rec.mesh.quaternion.toArray(), sleeping: !!rec.sleeping });
+      quat: rec.mesh.quaternion.toArray(), sleeping: !!rec.sleeping, detached: !!rec.detached });
     rec.lastNetSend = performance.now(); S.localDropUpdates++;
   }
   function publishDropRemove(rec) {
@@ -11162,6 +11260,15 @@ function createGameMultiplayer() {
   function notifyRespawn() {
     if (!client.online) return false;
     return client.op('player:respawn', {});
+  }
+  function playerCanCarryArrow(playerId) {
+    if (playerId === S.id) return !playerDead && health > 0;
+    const r = S.players.get(playerId);
+    return !!(r && r.hasState && r.alive && r.health > 0);
+  }
+  function isPlayerPresent(playerId) {
+    if (playerId === S.id) return true;
+    return !!(client.online && S.players.has(playerId));
   }
   function hitPointPayload(point, normal, ray) {
     return {
@@ -11258,7 +11365,7 @@ function createGameMultiplayer() {
     client,
     update,
     syncNow: sendPlayerStateNow,
-    publishPlayerHit, notifyRespawn, capturePlayerEmbed,
+    publishPlayerHit, notifyRespawn, playerCanCarryArrow, isPlayerPresent, capturePlayerEmbed,
     publishBuildAdd, publishBuildRemove, publishDeployAdd, publishDeployRemove, publishDoor, publishFurnace,
     publishDropAdd, publishDropUpdate, publishDropRemove,
     publishArrowLaunch, publishArrowStick, publishArrowCancel,
@@ -11287,6 +11394,7 @@ function animate() {
   updateBow(dt);
   updateViewmodel(dt);
   updateSwing(dt);
+  updateArrowSupports();
   updateThrown(dt);
   updateArrows(dt);
   updateSparks(dt);

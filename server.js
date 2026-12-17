@@ -671,7 +671,15 @@ class Room {
         if (!rec || rec.owner !== c.id) return;
         rec.pos = vec3(msg.pos, rec.pos); rec.quat = vec4(msg.quat, rec.quat);
         rec.sleeping = !!msg.sleeping;
-        this.broadcast({ t: 'drop:update', uid, pos: rec.pos, quat: rec.quat, sleeping: rec.sleeping, by: c.id });
+        // The owner reports when an arrow loses its host. It is now an
+        // ordinary projectile/drop, so snapshots must no longer restore the
+        // old embedded/stuck state after it lands.
+        if (msg.detached && rec.arrow) {
+          rec.stuck = false; rec.sleeping = !!msg.sleeping; rec.detached = true;
+          delete rec.stuckTo; delete rec.embedPos; delete rec.embedQuat; delete rec.playerHit;
+        }
+        this.broadcast({ t: 'drop:update', uid, pos: rec.pos, quat: rec.quat, sleeping: rec.sleeping,
+          ...(rec.detached ? { detached: true } : {}), by: c.id });
         return;
       }
       case 'drop:remove': {
@@ -732,10 +740,22 @@ class Room {
     const id = cleanText(msg.id, 40, '');
     if (!id || !/^[a-z_]+$/.test(id)) return null;
     const count = Math.floor(clampNum(msg.count, 1, 1e6, 1));
-    return {
+    const rec = {
       uid, owner, id, count, pos: vec3(msg.pos), quat: vec4(msg.quat),
       sleeping: !!msg.sleeping, stuck: !!msg.stuck, arrow: !!msg.arrow,
     };
+    // An arrow records where it bit into world geometry and what kind of host
+    // that was, so every client can notice when the host disappears and drop
+    // the arrow under gravity. These are inert metadata, never authority.
+    if (rec.arrow) {
+      if (Array.isArray(msg.supportPoint) && msg.supportPoint.length === 3 && msg.supportPoint.every((n) => Number.isFinite(Number(n)))) {
+        rec.supportPoint = vec3(msg.supportPoint);
+      }
+      if (msg.supportKind === 'collider' || msg.supportKind === 'floor' || msg.supportKind === 'terrain') {
+        rec.supportKind = msg.supportKind;
+      }
+    }
+    return rec;
   }
 
   // Turn a server-detected arrow/player contact into the one authoritative
