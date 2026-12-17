@@ -3614,7 +3614,7 @@ const BUILD = {
 
 const isAlt = (code) => code === 'AltLeft' || code === 'AltRight';
 document.addEventListener('keydown', (e) => {
-  if (optionsOpen || furnaceOpen || furnaceRadialOpen) return; // dialogs own the keyboard
+  if (optionsOpen || furnaceOpen || furnaceRadialOpen || chatOpen) return; // dialogs own the keyboard
   keys[e.code] = true;
   if (e.code === 'Space') e.preventDefault();
   if (isAlt(e.code)) { e.preventDefault(); if (!altHeld) { altHeld = true; altSnapT = 0; } }
@@ -3660,6 +3660,7 @@ document.addEventListener('pointerlockchange', () => {
   locked = document.pointerLockElement === renderer.domElement;
   if (locked) { started = true; setSoftLock(false); }
   syncOverlay();
+  updateChatVisibility();
   // Browsers consume the physical Escape that leaves pointer lock themselves;
   // the page never gets that first keydown. Treat an unexpected loss of lock
   // during gameplay as that Escape press and open the options menu right away,
@@ -3668,7 +3669,7 @@ document.addEventListener('pointerlockchange', () => {
   // their own dialog flag set before exitPointerLock(), so they are ignored
   // here. A blur (Alt-Tab) also releases the lock but is not an Escape press.
   if (!locked && wasLocked && started && document.hasFocus() &&
-      !optionsOpen && !invOpen && !furnaceOpen && !furnaceRadialOpen && !BUILD.radialOpen) {
+      !optionsOpen && !invOpen && !furnaceOpen && !furnaceRadialOpen && !BUILD.radialOpen && !chatOpen) {
     if (BUILD.mode === 'build') exitBuildMode(); // a browser-consumed Esc leaves build mode too
     openOptions();
   }
@@ -3763,7 +3764,7 @@ function onLadder() {
 function updatePlayer(dt) {
   if (landPause > 0) landPause = Math.max(0, landPause - dt);
   let fwd = 0, strafe = 0;
-  if (!invOpen && !furnaceOpen && !furnaceRadialOpen) {
+  if (!invOpen && !furnaceOpen && !furnaceRadialOpen && !chatOpen) {
     if (keys['KeyW']) fwd += 1;
     if (keys['KeyS']) fwd -= 1;
     if (keys['KeyD']) strafe += 1;
@@ -4821,12 +4822,113 @@ function addItem(id, count) {
   return -1; // unreachable: every unit placed above
 }
 
+// ---- Shared text chat ---------------------------------------------------
+// T opens a one-line chat input (releasing pointer lock to type). Enter sends
+// the message and closes the chat; Tab closes/discards it. Both close paths
+// call requestLock(), so the hidden cursor immediately belongs to camera look
+// again (or enters the soft-lock grace if the browser momentarily refuses the
+// native lock). Every message is rendered with textContent, never innerHTML.
+let chatOpen = false;
+let chatLocalSeq = 0;
+const chatMessages = [];
+const chatEl = document.getElementById('chat');
+const chatLogEl = document.getElementById('chat-log');
+const chatInputEl = document.getElementById('chat-input');
+const CHAT_CLIENT_MAX = 300;
+const CHAT_CLIENT_HISTORY = 100;
+
+function updateChatVisibility() {
+  const visible = started || chatOpen || chatMessages.length > 0;
+  chatEl.classList.toggle('visible', visible);
+  if (visible) chatEl.setAttribute('aria-hidden', 'false');
+  else chatEl.setAttribute('aria-hidden', 'true');
+}
+
+function addChatMessage(raw) {
+  if (!raw || typeof raw.text !== 'string') return null;
+  const text = raw.text.trim().slice(0, CHAT_CLIENT_MAX);
+  if (!text) return null;
+  const id = raw.id !== undefined && raw.id !== null ? raw.id : 'local-' + (++chatLocalSeq);
+  if (chatMessages.some((m) => m.id === id)) return null;
+  const rec = {
+    id, from: typeof raw.from === 'string' ? raw.from : (MP && MP.id) || 'local',
+    name: typeof raw.name === 'string' && raw.name ? raw.name : 'Wanderer',
+    color: typeof raw.color === 'string' ? raw.color : '#9dd8ff',
+    text, at: Number(raw.at) || Date.now(),
+  };
+  chatMessages.push(rec);
+  while (chatMessages.length > CHAT_CLIENT_HISTORY) chatMessages.shift();
+  const line = document.createElement('div');
+  line.className = 'chat-line' + (MP && rec.from === MP.id ? ' own' : '');
+  const name = document.createElement('span');
+  name.className = 'chat-name';
+  name.textContent = rec.name;
+  name.style.color = /^#[0-9a-fA-F]{3,8}$/.test(rec.color) ? rec.color : '#9dd8ff';
+  const body = document.createElement('span');
+  body.className = 'chat-text';
+  body.textContent = rec.text;
+  line.appendChild(name); line.appendChild(body);
+  chatLogEl.appendChild(line);
+  while (chatLogEl.children.length > CHAT_CLIENT_HISTORY) chatLogEl.removeChild(chatLogEl.firstChild);
+  chatLogEl.scrollTop = chatLogEl.scrollHeight;
+  updateChatVisibility();
+  return rec;
+}
+
+function resetChatHistory(history) {
+  chatMessages.length = 0;
+  chatLogEl.replaceChildren();
+  for (const m of Array.isArray(history) ? history.slice(-CHAT_CLIENT_HISTORY) : []) addChatMessage(m);
+  updateChatVisibility();
+}
+
+function openChat() {
+  if (chatOpen || optionsOpen || invOpen || furnaceOpen || furnaceRadialOpen || BUILD.radialOpen || !hasPointerControl()) return false;
+  chatOpen = true;
+  for (const k in keys) keys[k] = false; // no movement key stays latched while typing
+  setSoftLock(false);
+  chatInputEl.value = '';
+  chatEl.classList.add('open');
+  updateChatVisibility();
+  if (document.pointerLockElement && document.exitPointerLock) document.exitPointerLock();
+  locked = false;
+  syncOverlay();
+  try { chatInputEl.focus({ preventScroll: true }); } catch (e) { try { chatInputEl.focus(); } catch (e2) { /* ignore */ } }
+  return true;
+}
+
+function closeChat(relock = true) {
+  if (!chatOpen) return;
+  chatOpen = false;
+  chatEl.classList.remove('open');
+  try { chatInputEl.blur(); } catch (e) { /* ignore */ }
+  chatInputEl.value = '';
+  if (relock) requestLock();
+  syncOverlay();
+  updateChatVisibility();
+}
+
+function sendChatMessage() {
+  if (!chatOpen) return false;
+  const text = chatInputEl.value.trim();
+  if (!text) return false; // keep the composer open until there is something to send
+  let sent = false;
+  if (MP && MP.online) sent = MP.sendChat(text);
+  if (!sent) {
+    // Offline solo fallback: the local chat still works even without a room.
+    addChatMessage({ from: (MP && MP.id) || 'local', name: (MP && MP.name) || 'You',
+      color: (MP && MP.color) || '#ffd27f', text, at: Date.now() });
+  }
+  closeChat(true); // sending always hands the hidden cursor straight back to camera control
+  return true;
+}
+
 function syncOverlay() {
   // The start title/prompt exists only until the first successful lock. After
   // that Escape/options (or any other pointer-lock release) only ever shows the
   // relevant game UI: there is no controls/pause screen to pop back up.
-  overlay.style.display = (!started && !invOpen && !BUILD.radialOpen && !optionsOpen && !furnaceOpen && !furnaceRadialOpen) ? 'flex' : 'none';
-  crosshair.style.display = ((locked || softLocked) && !optionsOpen && !furnaceOpen && !furnaceRadialOpen) ? 'block' : 'none';
+  overlay.style.display = (!started && !invOpen && !BUILD.radialOpen && !optionsOpen && !furnaceOpen && !furnaceRadialOpen && !chatOpen) ? 'flex' : 'none';
+  crosshair.style.display = ((locked || softLocked) && !optionsOpen && !furnaceOpen && !furnaceRadialOpen && !chatOpen) ? 'block' : 'none';
 }
 
 function requestLock() {
@@ -4874,7 +4976,7 @@ function applyFov(value) {
 }
 
 function openOptions() {
-  if (optionsOpen || invOpen || BUILD.mode === 'build') return;
+  if (optionsOpen || invOpen || BUILD.mode === 'build' || chatOpen) return;
   setSoftLock(false);
   optionsOpen = true;
   optionsEl.classList.add('open');
@@ -4924,6 +5026,19 @@ document.addEventListener('keydown', (e) => {
     else if (e.code === 'Tab' || e.code === 'Space') e.preventDefault();
     return; // dialog owns keyboard input; gameplay hotkeys are inactive
   }
+  if (chatOpen) {
+    // The focused #chat-input receives ordinary typed characters. Only the
+    // chat controls are handled here; the game hotbar/movement stay inert.
+    if (e.isComposing || e.keyCode === 229) return; // IME composition owns Enter
+    if (e.code === 'Enter' || e.code === 'NumpadEnter') {
+      e.preventDefault();
+      if (!e.repeat) sendChatMessage();
+    } else if (e.code === 'Tab' || e.code === 'Escape') {
+      e.preventDefault();
+      if (!e.repeat) closeChat();
+    }
+    return;
+  }
   if (furnaceOpen) {
     // Tab is the furnace workbench's close/cancel key and must win over the
     // normal hotbar inventory toggle below. E/Esc remain accepted recovery
@@ -4940,7 +5055,11 @@ document.addEventListener('keydown', (e) => {
   }
   if (e.code === 'Tab') {
     e.preventDefault();
-    if (locked || softLocked || invOpen) toggleInventory();
+    if (!e.repeat && (locked || softLocked || invOpen)) toggleInventory();
+    return;
+  }
+  if (e.code === 'KeyT' && !e.repeat) {
+    if (!invOpen && hasPointerControl()) { e.preventDefault(); openChat(); }
     return;
   }
   if (e.code === 'Escape') {
@@ -4967,7 +5086,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 renderer.domElement.addEventListener('mousedown', (e) => {
-  if (furnaceOpen || furnaceRadialOpen) return; // dialogs own the pointer
+  if (furnaceOpen || furnaceRadialOpen || chatOpen) return; // dialogs own the pointer
   // Clicking the world with the inventory open closes it.
   if (invOpen && e.button === 0) { toggleInventory(false); return; }
   // After the one-time start title is gone, losing the pointer lock (for
@@ -7465,7 +7584,7 @@ function updateBuildBar(cand) {
 
 // ---- input listeners ------------------------------------------------
 document.addEventListener('keydown', (e) => {
-  if (BUILD.mode !== 'build') return;
+  if (BUILD.mode !== 'build' || chatOpen) return;
   if (e.code === 'KeyR' && !BUILD.radialOpen) {
     // With the building plan in hand, R rotates the selected piece only when
     // it is not rotationally symmetric. U/L stairs get a quarter turn; every
@@ -7487,7 +7606,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 renderer.domElement.addEventListener('mousedown', (e) => {
-  if (BUILD.mode !== 'build') return;
+  if (BUILD.mode !== 'build' || chatOpen) return;
   if (BUILD.radialOpen) {
     // While the ring is held open, clicks do not pick or close it: piece
     // selection happens on the right-button release itself.
@@ -10395,6 +10514,7 @@ function createGameMultiplayer() {
   function applyWelcome(msg) {
     S.id = msg.id; S.name = msg.name; S.color = msg.color; S.room = msg.room;
     S.online = true; S.everWelcomed = true; S.hudDirty = true;
+    resetChatHistory(msg.chat || []);
     S.localSeq = 1; S.peerBuilds.clear(); S.peerDeploys.clear(); clearRemotePlayers();
     resetDynamicWorld();
     timeOfDay = ((Number(msg.clock && msg.clock.timeOfDay) || 0) % 1 + 1) % 1;
@@ -10445,6 +10565,7 @@ function createGameMultiplayer() {
       case 'clock':
         if (Number.isFinite(msg.timeOfDay)) timeOfDay = ((msg.timeOfDay % 1) + 1) % 1;
         break;
+      case 'chat': addChatMessage(msg); break;
       case 'tree:hit': applyTreeHit(msg); break;
       case 'tree:gone': finishTreeGone(trees[msg.i]); break;
       case 'log:hit': applyLogHit(msg); break;
@@ -10606,6 +10727,10 @@ function createGameMultiplayer() {
     client.op('log:gone', { i: c.netIndex });
   }
   function setClock(t) { if (client.online) client.op('clock:set', { timeOfDay: t }); }
+  function sendChat(text) {
+    if (!client.online) return false;
+    return client.op('chat:send', { text: String(text == null ? '' : text).slice(0, CHAT_CLIENT_MAX) });
+  }
 
   function sendPlayerStateNow() {
     if (!client.online) return;
@@ -10663,6 +10788,7 @@ function createGameMultiplayer() {
     },
     get remoteArrows() { return [...S.remoteArrows.values()]; },
     get stats() { return { localDropUpdates: S.localDropUpdates, lastSendAt: S.lastSendAt, status: client.status }; },
+    get chat() { return { open: chatOpen, messages: chatMessages.map((m) => ({ ...m })), input: chatInputEl ? chatInputEl.value : '' }; },
     client,
     update,
     syncNow: sendPlayerStateNow,
@@ -10671,6 +10797,7 @@ function createGameMultiplayer() {
     publishArrowLaunch, publishArrowStick, publishArrowCancel,
     hitTree: publishTreeHit, hitLog: publishLogHit, hitResource: publishResourceHit, setClock,
     treeGone: publishTreeGone, logGone: publishLogGone,
+    sendChat, openChat, closeChat, sendChatMessage,
   };
 }
 
@@ -10678,7 +10805,7 @@ MP = createGameMultiplayer();
 MP.start();
 
 // Debug hook for browser console inspection.
-window.__island = { scene, camera, renderer, terrain, water, sampleTerrain, groundAt, playerGroundAt, cabin, floorRegions, addItem, items: ITEMS, itemModels: ITEM_MODELS, player: { pos, vel }, keys, get walkSpeed() { return WALK_SPEED; }, get runSpeed() { return RUN_SPEED; }, get airMove() { return AIR_MOVE; }, get airControl() { return AIR_CONTROL; }, get jumpVelocity() { return JUMP_VELOCITY; }, get jumpHeight() { return JUMP_HEIGHT; }, get wallTopMargin() { return WALL_TOP_MARGIN; }, setYaw: (v) => { yaw = v; headYaw = v; }, setPitch: (v) => { pitch = v; }, get yaw() { return yaw; }, get headYaw() { return headYaw; }, get altHeld() { return altHeld; }, get optionsOpen() { return optionsOpen; }, get started() { return started; }, warp: (x, z) => { pos.set(x, groundAt(x, z), z); vel.set(0, 0, 0); onGround = true; }, tick: updatePlayer, get onGround() { return onGround; }, get landPause() { return landPause; }, colliderCount: colliders.length, colliders, treeCount, trees, CHOP_HITS, TREE_WOOD_PER_HIT, RESOURCE_NODE_HITS, resourceNodes, resourceTypes: RESOURCE_TYPES, get sparkStats() { return { ...SPARK_STATS, active: sparks.length }; }, get swingState() { const pose = swingT >= 0 && swingTool && SWING_ANIM[swingTool] ? swingPose(swingTool, THREE.MathUtils.clamp(swingT, 0, 1)) : null; return { t: swingT, tool: swingTool, cooldown: swingCooldown, primaryHeld, pose }; }, swing: startSwing, pickaxeHit, chopHit, get swingCfg() { return { axe: { ...SWING_CFG.axe }, pickaxe: { ...SWING_CFG.pickaxe } }; }, swingPoseAt: (tool, u) => swingPose(tool, u), get swingAnimKeys() { return SWING_ANIM; }, get swinging() { return swingT >= 0; }, get vm() { return vmId; }, get vmGroup() { return vmGroup; }, get vmBowRest() { return { p: VM_BOW_REST.p.slice(), r: VM_BOW_REST.r.slice() }; }, get vmBowAim() { return { p: VM_BOW_AIM.p.slice(), r: VM_BOW_AIM.r.slice() }; }, get vmSway() { return { phase: VM_SWAY.phase, blend: VM_SWAY.blend, sprintMix: VM_SWAY.sprintMix, rate: VM_SWAY.rate, offset: { ...VM_SWAY.offset } }; }, get sprintingNow() { return playerSprinting; }, get bow() { return { drawTime: BOW.drawTime, chambered: BOW.chambered, magazineSize: BOW.magazineSize, drawing: BOW.drawing, drawT: BOW.drawT, drawProgress: BOW.drawing ? BOW.drawT / BOW.drawTime : 0, ready: BOW.ready, rmbHeld: BOW.rmbHeld, shots: BOW.shots, ammo: countArrows(), returnT: BOW.returnT, returnTime: BOW.returnTime }; }, get bowArrowView() { return vmBowArrow; }, get bowTipNdc() { return bowTipNdcNow(); }, get arrowProjectiles() { return flyingArrows; }, get arrowSpeed() { return ARROW_SPEED; }, bowStart: startBowDraw, bowRelease: releaseBowDraw, bowFire: tryFireBow, get vmLookSway() { return { yawVel: VM_LOOK.yawVel, pitchVel: VM_LOOK.pitchVel, rawYawVel: VM_LOOK.rawYawVel, rawPitchVel: VM_LOOK.rawPitchVel, targetX: VM_LOOK.targetX, targetY: VM_LOOK.targetY, x: VM_LOOK.x, y: VM_LOOK.y, maxX: VM_LOOK.maxX, maxY: VM_LOOK.maxY, ref: VM_LOOK.ref, velTau: VM_LOOK.velTau, offsetTau: VM_LOOK.offsetTau }; }, treeDebug, treePositions, treeBillboards, get treeSpCounts() { return SPECIES.map((s) => s.trees.length); }, species: SPECIES.map((s) => ({ id: s.id, trunkColor: s.trunkColor, canopyColor: s.canopyColor })), boulderCount, boulderPositions, logCount, branchCount, logPositions, branchPositions, woodDiag, setDayTime: (t) => { timeOfDay = ((t % 1) + 1) % 1; if (MP && MP.online) MP.setClock(timeOfDay); }, dayLength: DAY_LENGTH, get timeOfDay() { return timeOfDay; }, inventory: { slots: inv, dropped, get open() { return invOpen; }, get selected() { return selected; }, get target() { return target; }, toggle: toggleInventory, selectHotbar, throwItem, tryPickup, setLocked: (v) => { locked = v; syncOverlay(); } }, build: buildAPI, deploy: deployAPI, furnace: deployAPI, foliage: foliageAPI, treeModels: treeModelAPI, buildModels: buildModelsAPI, shortGrass: shortGrassAPI, grass: shortGrassAPI, multiplayer: MP, get billboardDist() { return BILLBOARD_DIST; } };
+window.__island = { scene, camera, renderer, terrain, water, sampleTerrain, groundAt, playerGroundAt, cabin, floorRegions, addItem, items: ITEMS, itemModels: ITEM_MODELS, player: { pos, vel }, keys, get walkSpeed() { return WALK_SPEED; }, get runSpeed() { return RUN_SPEED; }, get airMove() { return AIR_MOVE; }, get airControl() { return AIR_CONTROL; }, get jumpVelocity() { return JUMP_VELOCITY; }, get jumpHeight() { return JUMP_HEIGHT; }, get wallTopMargin() { return WALL_TOP_MARGIN; }, setYaw: (v) => { yaw = v; headYaw = v; }, setPitch: (v) => { pitch = v; }, get yaw() { return yaw; }, get headYaw() { return headYaw; }, get altHeld() { return altHeld; }, get optionsOpen() { return optionsOpen; }, get started() { return started; }, warp: (x, z) => { pos.set(x, groundAt(x, z), z); vel.set(0, 0, 0); onGround = true; }, tick: updatePlayer, get onGround() { return onGround; }, get landPause() { return landPause; }, colliderCount: colliders.length, colliders, treeCount, trees, CHOP_HITS, TREE_WOOD_PER_HIT, RESOURCE_NODE_HITS, resourceNodes, resourceTypes: RESOURCE_TYPES, get sparkStats() { return { ...SPARK_STATS, active: sparks.length }; }, get swingState() { const pose = swingT >= 0 && swingTool && SWING_ANIM[swingTool] ? swingPose(swingTool, THREE.MathUtils.clamp(swingT, 0, 1)) : null; return { t: swingT, tool: swingTool, cooldown: swingCooldown, primaryHeld, pose }; }, swing: startSwing, pickaxeHit, chopHit, get swingCfg() { return { axe: { ...SWING_CFG.axe }, pickaxe: { ...SWING_CFG.pickaxe } }; }, swingPoseAt: (tool, u) => swingPose(tool, u), get swingAnimKeys() { return SWING_ANIM; }, get swinging() { return swingT >= 0; }, get vm() { return vmId; }, get vmGroup() { return vmGroup; }, get vmBowRest() { return { p: VM_BOW_REST.p.slice(), r: VM_BOW_REST.r.slice() }; }, get vmBowAim() { return { p: VM_BOW_AIM.p.slice(), r: VM_BOW_AIM.r.slice() }; }, get vmSway() { return { phase: VM_SWAY.phase, blend: VM_SWAY.blend, sprintMix: VM_SWAY.sprintMix, rate: VM_SWAY.rate, offset: { ...VM_SWAY.offset } }; }, get sprintingNow() { return playerSprinting; }, get bow() { return { drawTime: BOW.drawTime, chambered: BOW.chambered, magazineSize: BOW.magazineSize, drawing: BOW.drawing, drawT: BOW.drawT, drawProgress: BOW.drawing ? BOW.drawT / BOW.drawTime : 0, ready: BOW.ready, rmbHeld: BOW.rmbHeld, shots: BOW.shots, ammo: countArrows(), returnT: BOW.returnT, returnTime: BOW.returnTime }; }, get bowArrowView() { return vmBowArrow; }, get bowTipNdc() { return bowTipNdcNow(); }, get arrowProjectiles() { return flyingArrows; }, get arrowSpeed() { return ARROW_SPEED; }, bowStart: startBowDraw, bowRelease: releaseBowDraw, bowFire: tryFireBow, get vmLookSway() { return { yawVel: VM_LOOK.yawVel, pitchVel: VM_LOOK.pitchVel, rawYawVel: VM_LOOK.rawYawVel, rawPitchVel: VM_LOOK.rawPitchVel, targetX: VM_LOOK.targetX, targetY: VM_LOOK.targetY, x: VM_LOOK.x, y: VM_LOOK.y, maxX: VM_LOOK.maxX, maxY: VM_LOOK.maxY, ref: VM_LOOK.ref, velTau: VM_LOOK.velTau, offsetTau: VM_LOOK.offsetTau }; }, treeDebug, treePositions, treeBillboards, get treeSpCounts() { return SPECIES.map((s) => s.trees.length); }, species: SPECIES.map((s) => ({ id: s.id, trunkColor: s.trunkColor, canopyColor: s.canopyColor })), boulderCount, boulderPositions, logCount, branchCount, logPositions, branchPositions, woodDiag, setDayTime: (t) => { timeOfDay = ((t % 1) + 1) % 1; if (MP && MP.online) MP.setClock(timeOfDay); }, dayLength: DAY_LENGTH, get timeOfDay() { return timeOfDay; }, chat: { get open() { return chatOpen; }, get messages() { return chatMessages; }, get input() { return chatInputEl.value; }, openChat, closeChat, sendChatMessage }, inventory: { slots: inv, dropped, get open() { return invOpen; }, get selected() { return selected; }, get target() { return target; }, toggle: toggleInventory, selectHotbar, throwItem, tryPickup, setLocked: (v) => { locked = v; syncOverlay(); } }, build: buildAPI, deploy: deployAPI, furnace: deployAPI, foliage: foliageAPI, treeModels: treeModelAPI, buildModels: buildModelsAPI, shortGrass: shortGrassAPI, grass: shortGrassAPI, multiplayer: MP, get billboardDist() { return BILLBOARD_DIST; } };
 
 function animate() {
   requestAnimationFrame(animate);

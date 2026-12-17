@@ -17,6 +17,8 @@ const CHOP_HITS = 20;
 const LOG_HITS = 10;
 const RESOURCE_HITS = 14;
 const MAX_STACK = 1000;
+const CHAT_MAX_LENGTH = 300;
+const CHAT_HISTORY_LIMIT = 100;
 const FURNACE_WOOD_CAPACITY = 1000;
 const FURNACE_WOOD_PER_SECOND = FURNACE_WOOD_CAPACITY / (30 * 60);
 const FURNACE_CHARCOAL_PER_WOOD = 0.8;
@@ -310,6 +312,8 @@ class Room {
     this.name = name;
     this.clients = new Map();
     this.nextSpawn = 0;
+    this.chatLog = [];
+    this.chatSeq = 0;
     this.world = {
       timeOfDay: 0.30, trees: new Map(), logs: new Map(), resources: new Map(),
       builds: new Map(), deployables: new Map(), drops: new Map(), arrows: new Map(),
@@ -346,6 +350,7 @@ class Room {
     client.send({
       t: 'welcome', id: client.id, name: client.name, color: client.color, room: this.name,
       clock: { timeOfDay: this.world.timeOfDay },
+      chat: this.chatLog.map((m) => ({ ...m })),
       players: [...this.world.players.values()].map((p) => ({ ...p })),
       snapshot: this.snapshot(),
     });
@@ -401,6 +406,17 @@ class Room {
         if (!Number.isFinite(t)) return;
         w.timeOfDay = ((t % 1) + 1) % 1;
         this.broadcast({ t: 'clock', timeOfDay: w.timeOfDay });
+        return;
+      }
+      case 'chat:send': {
+        // Room-wide plain text. cleanText removes control/HTML angle brackets
+        // and trims to the length limit; clients render it with textContent.
+        const text = cleanText(msg.text, CHAT_MAX_LENGTH, '');
+        if (!text) return;
+        const rec = { id: ++this.chatSeq, from: c.id, name: c.name, color: c.color, text, at: Date.now() };
+        this.chatLog.push(rec);
+        if (this.chatLog.length > CHAT_HISTORY_LIMIT) this.chatLog.splice(0, this.chatLog.length - CHAT_HISTORY_LIMIT);
+        this.broadcast({ t: 'chat', ...rec });
         return;
       }
       case 'tree:hit': {
