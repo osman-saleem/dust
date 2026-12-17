@@ -464,3 +464,26 @@ node dbg/task1_ladder_stacking.js    exit=0 ALL PASS
 ```
 
 Owner changed the expected ladder-jump behavior from the earlier sustained 7.5 m/s ballistic launch, so `task8_ladder.js` assertions were updated to the new brief-jolt model rather than weakened: WASD-only climb/speed/direction, top-exit/gravity carry and geometry/placement checks stay; pure-up/directed expectations now require rapid exponential decay inside the zone and only carry the damped exit vector outside. Earlier ordinary climb on the old code did not reproduce a pause in this clean synthetic setup, but upper-owned seam selection removes the stale lower-ladder pin and the new fine-grained stack/jolt tests cover both directions through the overlap. Remaining risk: very low frame rates make viscous decay step-size dependent (the same physical exponential per second still applies, but a single large dt moves farther on the initial 7.5 m/s tick); tests used fixed60Hz ticks. Different lateral offsets within a stack align automatically only within the existing placement stack tolerance; no new slanted/rotated ladder physics was added.
+
+## Current backlog — default inventory after death respawn (todo item 7)
+
+| # | Task | Commit | Check command | Result |
+|---|---|---|---|---|
+| 7 | Respawning after any death must restore the default set of items instead of keeping the pre-death inventory | `98e56b9` | `node dbg/task28_respawn_inventory.js` | PASS (10/10), exit 0, zero console/page errors. Replaced the one-time hard-coded slot assignments with `makeDefaultInventory()` returning fresh stack objects in all 30 slots (axe/plan/bow/40 arrows/pickaxe/3 doors hotbar; 5 ladders/6 furnaces upper). Join uses it; `respawnPlayer()` now copies a new default array into every live slot, clears bow chamber/drawing/rmbHeld/drawT/returnT and aiming overlay, resets selected hotbar index0, repaints slots and calls `selectHotbar(0)` to re-equip axe. Armed with a customized depleted loadout (removed axe/plan/pickaxe/doors/ladders; stone999 in hotbar2, bow chamber consumed one of7 arrows leaving6, wood stacks, metal ore, furnace2; bow selected/drawn), real damage death creates the independent backpack with that exact custom content. Real `#respawn-btn` click restored all 30 slots byte-for-byte equal to fresh defaults, health100/alive, UI icons/counts/sel for axe and x40 arrows/x3 doors/x5 ladders/x6 furnaces, bow ammo40/chamber0/not drawing. Old backpack remains untouched loot. Unit-ish browser check mutates a returned defaults copy to counts777/1 and deletes a slot, then confirms the next defaults still axe1/arrows40/furnace present and live inventory unaffected. Second cycle removes/consumes defaults and adds stone444, then another real death+RESPAWN again returns the complete canonical loadout. Death backpack remains a duplication path on repeated deaths, explicitly accepted by the owner for now. |
+
+### Feature-branch verification after syncing primary
+
+Commit `98e56b9` on `fix/default-inventory-on-respawn`; `git fetch origin` / `git pull --ff-only origin master` reported primary still `fc713e9`, merge already up to date, `git merge-base --is-ancestor master HEAD` exit0. No SHOT overrides; fresh project `node server.js 8021` per probe stopped after each, all exit0 with zero page errors:
+
+```
+node dbg/task1_hq_metal.js             exit=0  ALL PASS 14/14
+node dbg/task2_item_models.js          exit=0  ALL PASS 37/37
+node dbg/task3_furnace.js              exit=0  ALL PASS 66/66
+node dbg/task13_multiplayer.js         exit=0  ALL PASS 40/40
+REQUIRED_SUITE                         exit=0  157/157
+node dbg/task28_respawn_inventory.js   exit=0  ALL PASS 10/10
+node dbg/task19_vitals.js              exit=0  ALL PASS 28/28
+node dbg/task26_death_backpack.js      exit=0  ALL PASS 17/17
+```
+
+Remaining scope/risk for item 7: reset is local to the respawning player's inventory; the server does not validate or replicate inventory contents (existing client-owned inventory model). Consumable/chamber state is reset, but lifetime shot counters used by diagnostics are not reset. Intentional death-backpack duplication remains as the owner said it may be solved later.

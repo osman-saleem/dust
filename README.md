@@ -115,6 +115,12 @@ surface it reaches and becomes a shared stuck arrow there.
   **Take All**; **Tab/E/Esc** closes. Changes replicate live to every player.
   When the last stack is removed the bag and its world model disappear
   immediately; otherwise the server expires it after 3,600,000 ms.
+- Respawning is a genuinely fresh character loadout, not a continuation of
+  whatever survived or was collected before death: all 30 slots are replaced
+  with new copies of the spawn defaults (axe, building plan, bow, 40 arrows,
+  pickaxe, 3 doors, 5 ladders, 6 furnaces), the bow chamber/draw is cleared,
+  the axe is selected again and the hotbar/inventory UI is repainted. The
+  old backpack remains an independent loot container.
 
 ## Multiplayer model
 
@@ -325,3 +331,9 @@ Additional gameplay regressions:
   Room unit checks for dead-only creation, empty-input rejection, no duplicate
   per death and expiry-on-tick. `SHOT=1` writes
   `dbg/task26_corpse_and_backpack.png` and `dbg/task26_backpack_loot_open.png`.
+- `node dbg/task28_respawn_inventory.js` — real death screen → RESPAWN click
+  inventory reset: starts from the canonical defaults, customizes/depletes
+  every carried category and chambers a bow arrow, dies, clicks RESPAWN and
+  verifies all 30 slots exactly match fresh defaults, equipment/UI reset, the
+  old backpack remains independent, template copies are independent, and a
+  second customized death cycle resets completely again.
