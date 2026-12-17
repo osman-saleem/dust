@@ -7436,6 +7436,44 @@ const FURNACE_SMELT_TIME = Object.fromEntries(Object.entries(FURNACE_RECIPES).ma
 const FURNACE_SIM_STEP = 0.25; // seconds; deterministic small integration slices
 const FURNACES = []; // convenient direct references to every placed furnace record
 
+// A fixed-size pool of real point lights handles the warm glow of burning
+// furnaces. It is created once at startup and its lights stay in the scene
+// forever (intensity 0 while idle), so the renderer's point-light count never
+// changes when furnaces are placed, picked up, equipped or toggled. Before
+// this pool, adding one furnace light changed the light count and forced
+// Three.js to recompile every lit material in the scene, freezing the frame
+// for 0.6-1.2 s on each placement/equip. Each burning furnace's logical
+// `model.parts.light` still carries its animated intensity; tickFurnaces
+// copies the nearest active ones onto these real lights. The ten nearest
+// burning furnaces get dynamic light; any beyond that still show animated
+// flames, embers and sprites.
+const FURNACE_LIGHT_POOL_SIZE = 10;
+const furnaceLightPool = [];
+for (let i = 0; i < FURNACE_LIGHT_POOL_SIZE; i++) {
+  const light = new THREE.PointLight(0xff9145, 0, 5.4, 1.75);
+  light.name = 'furnace-fire-light-pool-' + i;
+  light.position.set(0, -1000, 0);
+  scene.add(light);
+  furnaceLightPool.push(light);
+}
+
+// Compile the clay furnace's material variants once during startup, against
+// the final fixed light setup, instead of on the first equip or placement.
+// Without this warm-up the first furnace viewmodel/world copy still compiles
+// its own shaders in the first rendered frame, which is the other half of the
+// old equip/place hitch. A throwaway warm-up scene uses the very same
+// material factory as live models; renderer.compile() gathers lights from the
+// live scene and compiles every material variant here. The scene is dropped
+// immediately afterwards, so none of these objects enter gameplay.
+{
+  const warmScene = new THREE.Scene();
+  warmScene.add(buildFurnaceModel({ scale: 1 }).root);
+  const warmViewmodel = buildFurnaceModel({ scale: ITEM_VIEWMODEL_BUILDERS.furnace.scale, withLight: false });
+  prepareViewmodelObj(warmViewmodel.root, 10);
+  warmScene.add(warmViewmodel.root);
+  renderer.compile(warmScene, camera, scene);
+}
+
 function isFurnaceOre(id) { return FURNACE_ORE_KINDS.includes(id); }
 function furnaceSlotAccepts(kind, id) {
   if (kind === 'fuel') return id === 'wood';
@@ -7543,6 +7581,7 @@ function simulateFurnace(f, seconds) {
 }
 
 function tickFurnaces(dt) {
+  const burningFurnaces = [];
   for (const f of FURNACES) {
     if (f.on && f.fuel.count <= 0) f.on = false;
     // While connected, the server owns furnace time and sends authoritative
@@ -7550,6 +7589,22 @@ function tickFurnaces(dt) {
     if (dt > 0 && f.on && !(MP && MP.online)) simulateFurnace(f, dt);
     const burning = f.on && f.fuel.count > 0;
     updateFurnaceFire(f.model.parts, burning, dt);
+    if (burning) burningFurnaces.push(f);
+  }
+  // Feed the nearest burning furnaces into the permanent light pool. The pool
+  // always has the same lights in the scene; only their position/intensity
+  // changes, which never invalidates a shader program.
+  if (burningFurnaces.length > 1) {
+    burningFurnaces.sort((a, b) =>
+      ((a.x - pos.x) ** 2 + (a.z - pos.z) ** 2) - ((b.x - pos.x) ** 2 + (b.z - pos.z) ** 2));
+  }
+  for (let i = 0; i < furnaceLightPool.length; i++) {
+    const light = furnaceLightPool[i], f = burningFurnaces[i];
+    if (!f) { light.intensity = 0; light.position.set(0, -1000, 0); continue; }
+    const off = f.model.parts.light;
+    const sy = Math.sin(f.yaw || 0), cy = Math.cos(f.yaw || 0);
+    light.position.set(f.x + sy * 0.57, f.base + 0.43, f.z + cy * 0.57);
+    light.intensity = off ? off.intensity : 0;
   }
   if (furnaceOpen) renderFurnaceUI();
 }

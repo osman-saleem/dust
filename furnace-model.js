@@ -178,8 +178,17 @@ export function buildFurnaceModel({ ghost = false, ghostMat = null, scale = 1, w
     glowMat = new THREE.SpriteMaterial({ map: getGlowTexture(), color: 0xff8a36, transparent: true, opacity: 0.50, depthWrite: false, blending: THREE.AdditiveBlending });
     const glow = new THREE.Sprite(glowMat); glow.name = 'furnace-warm-glow'; glow.scale.set(0.90, 0.82, 1); glow.position.set(0, 0.39, 0.508); flameGroup.add(glow);
     if (withLight) {
+      // Logical per-furnace glow record. It stays out of the renderer's light
+      // list (visible=false) so placing/removing/equipping a furnace never
+      // changes the scene's point-light count and forces every material's
+      // shader to recompile. main.js mirrors the active intensities onto a
+      // fixed pool of real point lights, which keeps the warm illumination
+      // without the frame-long hitch. Tests and tools still read intensity and
+      // parent from this object exactly as before.
       light = new THREE.PointLight(0xff9145, 0, 5.4, 1.75);
-      light.name = 'furnace-fire-light'; light.position.set(0, 0.43, 0.57); root.add(light);
+      light.name = 'furnace-fire-light'; light.position.set(0, 0.43, 0.57);
+      light.visible = false;
+      root.add(light);
     }
   }
   root.scale.setScalar(scale);

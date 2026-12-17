@@ -70,3 +70,12 @@ fired arrows, late-join snapshots and disconnect cleanup.
 The earlier single-player regression probes remain under `dbg/`:
 `node dbg/task1_hq_metal.js`, `node dbg/task2_item_models.js`,
 `node dbg/task3_furnace.js`.
+
+Additional gameplay regressions:
+
+- `node dbg/task14_furnace_lag.js` — checks that equipping or placing a clay
+  furnace does not stall the frame. It samples real animation-frame gaps and
+  the renderer's shader-program/rendered-light counts around the first equip,
+  repeated placements, and turning a furnace on/off. Furnace fire illumination
+  comes from a permanent 10-light pool (the nearest burning furnaces), so
+  placing or equipping a furnace never changes the point-light count.
