@@ -510,3 +510,36 @@ node dbg/task6_look_placement.js    exit=0  ALL PASS
 ```
 
 Remaining scope/risk: targeting ray-plane scoring is applied to floor-family edge joins (square/triangle floors), which is the reported snapping issue; walls/stairs/foundations retain their existing aimed socket logic. Other historical probes such as `task4_snap.js` run exit0 but do not print a summary. Direct screenshot recreation of the owner's exact 2560x1217 custom building was not possible from the image alone; deterministic off-centre diagonal and cross-anchor regressions cover the same preference/stale-ghost mechanisms.
+
+## Current backlog — modularize giant client/server files (todo item 8)
+
+| # | Task | Commit | Check command | Result |
+|---|---|---|---|---|
+| 8 | Refactor the entire client and server out of giant `main.js`/`server.js` files into well-structured, documented, AI-friendly modules | `4b91f1d` + `adff641` | required + all affected browser probes (below) | PASS. Client: root `main.js` reduced from ~12,037 lines/576 KB to a 4-line ES entry importing `client/boot.js`. Boot imports the existing reusable libraries (`three`, item/furnace/player models, multiplayer transport), exposes them to stage scripts, and awaits an explicit `CLIENT_STAGE_FILES` manifest of 17 `'use strict'` classic stages under `client/stages/`, each with a responsibility header (184 to 1,126 lines; no giant monolith). Stages separate: 01 config/noise/height, 02 scene/sky/terrain/tree visuals, 03 cabin/ground/props/foliage, 04 short-grass/collision shapes/grid/collider registration, 05 resources/sparks/blood/ocean, 06 player state/input/ladder+movement physics, 07 item catalog/visual builders/icons, 08 inventory defaults/chat/vitals/death+respawn dialogs/options, 09 viewmodel/hotbar/drag-drop/screen-ground, 10 building catalog/polygon+placement rules, 11 build meshes/details/commit/remove, 12 candidate ranking/aim/ghost/radial/input/debug API, 13 doors/ladders/furnaces/furnace GUI/smelting/deploy removal, 14 ragdoll limbs/backpacks/storage UI, 15 drops/thrown items/bow/arrows, 16 swing/tool hits/decals/felling/log decay, 17 deferred init/WebSocket reconciliation/window facade/animation loop. Two cross-stage initialization hazards were resolved explicitly: collider/floor registration moved to collision stage04 (resources register during init), and initial `selectHotbar(0)` deferred to final stage17 after build-mode helpers exist. First animation frame runs before facade exposure. `client/README.md` documents load contract, per-stage responsibilities/exports and “where to edit what”. Server: root `server.js` reduced from ~995 lines/45 KB to a ~26-line CLI/public-export entry; implementation split under `server/`: `config.js` constants/MIME/root, `util.js` pure sanitizers/validators, `combat.js` authoritative arrows, `furnace.js` state+smelting, `room.js` shared room protocol/state/tick (510 lines), `transport.js` RFC6455 frames/Client/upgrade, `app.js` static HTTP/rooms/upgrade wiring. No circular dependencies; room empty cleanup uses injected `onEmpty` callback so Room stays independent of transport's rooms Map. `server/README.md` contains module map, dependency graph, extension steps/invariants. Root README has Source layout section. No runtime dependencies/build step added; static server serves new client paths. |
+
+### Feature-branch verification after syncing primary
+
+Commit `4b91f1d` on `refactor/split-client-server-modules`; `git fetch origin` / `git pull --ff-only origin master` reported primary still `fea2dfb`, merge already up to date, `git merge-base --is-ancestor master HEAD` exit0. The complete sweep below was run after the refactor with fresh project `node server.js 8021` per probe and no SHOT overrides; each stopped afterwards, all exited0 with zero page errors except a test readiness race in historical task6 (below):
+
+```
+node dbg/task1_hq_metal.js                 exit=0  ALL PASS 14/14
+node dbg/task2_item_models.js              exit=0  ALL PASS 37/37
+node dbg/task3_furnace.js                  exit=0  ALL PASS 66/66
+node dbg/task13_multiplayer.js             exit=0  ALL PASS 40/40
+REQUIRED_SUITE                             exit=0  157/157
+node dbg/task19_vitals.js                  exit=0  ALL PASS 28/28
+node dbg/task21_arrow_hits.js              exit=0  ALL PASS 26/26
+node dbg/task22_arrow_attachment.js        exit=0  ALL PASS 11/11
+node dbg/task24_server_arrow_authority.js  exit=0  ALL PASS 6/6
+node dbg/task25_arrow_support_loss.js      exit=0  ALL PASS 17/17
+node dbg/task26_death_backpack.js          exit=0  ALL PASS 17/17
+node dbg/task27_ladder_stack_jolt.js       exit=0  ALL PASS 9/9
+node dbg/task28_respawn_inventory.js       exit=0  ALL PASS 10/10
+node dbg/task29_floor_snap_aim.js          exit=0  ALL PASS 8/8
+node dbg/task8_ladder.js                   exit=0  ALL PASS 23/23
+node dbg/task3_floor_snapping.js           exit=0  ALL PASS 20/20
+node dbg/task6_look_placement.js           exit=0  ALL PASS (three fresh-server reruns after adff641)
+node dbg/task1_ladder_stacking.js          exit=0  ALL PASS
+```
+
+The initial modular task6 run intermittently failed only its first wall-top section: its evaluate began building before the asynchronous initial multiplayer `welcome` arrived, and `resetDynamicWorld()` legitimately cleared the newly built fixture. `adff641` makes only that historical probe wait for `multiplayer.online === true` before setup and waits for the aim-driven ghost refresh rather than fixed frame timings (no assertion weakened). Three fresh-server runs after the tweak passed; other probes that exercise multiplayer already waited for welcome. Remaining scope/risk for the refactor: client stages intentionally share global lexical bindings and load order (documented in `client/README.md`) rather than being independently importable ES modules; this is the chosen zero-build seam to move the live monolith safely. Future independent systems should be standalone ES/CommonJS modules; new dependent client logic belongs to the mapped stage. Browser compatibility relies on top-level module await for sequential stage loading (Edge/Chromium tested). No gameplay logic was intentionally changed in this refactor beyond the existing latest bugfixes already merged before branching.

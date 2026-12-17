@@ -30,6 +30,24 @@ Multiplayer is automatic when the page is served by `server.js`. If the
 WebSocket cannot be reached (for example, a plain static file server), the HUD
 shows **Offline · solo** and the single-player game remains playable.
 
+## Source layout
+
+- `main.js` is now only the browser entry module importing `client/boot.js`.
+  The client implementation is split into 17 documented stages under
+  `client/stages/` (foundation/config, world scene, terrain/foliage, collision,
+  resources/particles/ocean, player physics, item visuals/icons, inventory/UI,
+  viewmodel/drag-drop, building placement, building visuals, building aim/UI,
+  deployables, death/backpacks, drops/thrown/arrows, tools/chopping, and
+  loop/multiplayer). Start at [`client/README.md`](client/README.md) for the
+  load-order contract, per-stage map and “where to edit what” guide.
+- `server.js` is the small CLI/entry point. Its dependency-free HTTP/WebSocket
+  implementation lives in `server/`: `config`, `util`, `combat`, `furnace`,
+  `room`, `transport`, and `app`. See [`server/README.md`](server/README.md)
+  for the dependency graph, protocol responsibilities and extension guide.
+- Both guides explain the key initialization invariant: client stages load in
+  order as strict classic scripts sharing global lexical bindings, while the
+  server uses ordinary CommonJS modules and has no circular dependencies.
+
 ## Health, water, and hunger
 
 The bottom-right HUD shows three stacked, translucent colour bars styled after
