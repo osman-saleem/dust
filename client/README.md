@@ -1,0 +1,83 @@
+# Dust browser client architecture
+
+`main.js` at the project root is only the ES-module entry point (a single
+`import './client/boot.js'`). The former ~12,000-line monolith now lives in
+small, cohesive stages under `client/stages/`.
+
+## Startup and contract
+
+1. The browser loads `main.js` as a module.
+2. `client/boot.js` imports the reusable ES libraries (`three.module.js`,
+   `item-models.js`, `furnace-model.js`, `player-models.js`, `multiplayer.js`)
+   and exposes their exports as globals: `THREE`, `createItemModels`,
+   `buildFurnaceModel`, `updateFurnaceFire`, `FURNACE_BODY_PROFILE`,
+   `BlockyPlayer`, `MultiplayerClient`.
+3. Boot appends the stage files in `CLIENT_STAGE_FILES` order as strict classic
+   scripts, awaiting each `load` event. Classic scripts share the browser's
+   global lexical environment, so one stage's top-level `const`/`let`/function
+   declarations are directly visible to every later stage. This is intentional:
+   it gives one live game instance without importing every helper through a
+   huge import map. **All new client code must go into the appropriate stage
+   (or a new reusable ES module explicitly imported by the stage), never back
+   into `main.js`.**
+4. Stage 17 finishes by calling the deferred `selectHotbar(0)` initializer and
+   then creates/starts `MP`, the WebSocket room client, and publishes the
+   `window.__island` diagnostic facade. Browser probes rely on that facade.
+
+### Rules for editing stages
+
+- Preserve manifest order unless you also audit initialization-time calls.
+  Function declarations in a later classic script are NOT hoisted into an
+  earlier script while that earlier script is executing. Therefore earlier
+  top-level initialization code may only call functions/constants from its own
+  or earlier stages. Runtime callbacks (animation, input, network) run after
+  all stages load and may call anything.
+- Shared collider/floor registration helpers live in stage 04 because stage 05
+  registers resource colliders during initialization. The hotbar initializer is
+  deferred to stage 17 because it calls `exitBuildMode` from stage 12.
+- Keep comments with the code they explain. Add a section header to the file
+  whose responsibility you are changing.
+- `client/boot.js` is the only module bootstrap; the root `main.js` should stay
+  tiny. Existing ES feature modules (`item-models.js`, `furnace-model.js`,
+  `player-models.js`, `multiplayer.js`) remain separate reusable libraries.
+
+## Stage map (load order)
+
+| Stage | Responsibility | Key exports / debug surface |
+|---|---|---|
+| `stages/01-foundation.js` | Runtime flags (`MP`, remote-apply guard), config constants, seeded Perlin noise, island height field. | `THREE` is global from boot; `withRemoteApply`, `noise*`, `heightAt`, movement constants. |
+| `stages/02-world-scene.js` | Renderer/camera/scene, lighting/fog, sky day-night cycle, terrain mesh, ground detail textures, tree geometry/textures/meshes. | `scene`, `camera`, `renderer`, `updateSky`, `makeBarkTexture`, `makeLeafTexture`, species/tree geometry. |
+| `stages/03-cabin-ground-foliage.js` | Cabin model/colliders, terrain/ground samples, solid prop-top helpers, foliage scatter and grass variants. | `cabin`, `groundAt`, `playerGroundAt`, `propSurfaceAt`, `foliageAPI`. |
+| `stages/04-collision-world.js` | Short-grass carpet, collision footprints/hulls, fallen wood, cell-bucketed collision grid, shared add/remove collider + floor registration. | `cells`, `addCollider`, `removeCollider`, `addFloor`, `removeFloor`, `resolvePolygon`, `pushOutBox`. |
+| `stages/05-resources-sparks-ocean.js` | Harvestable ore nodes/models/distribution, tool sparks, blood droplets/update, ocean mesh/waves. | `resourceNodes`, `RESOURCE_TYPES`, `spawnToolSparks`, `spawnBloodSplatter`, `water`, `updateWater`. |
+| `stages/06-player-input-physics.js` | Player position/velocity/vitals variables, pointer-lock/mouse/keyboard, ladder-zone math and `updatePlayer`. | `pos`, `vel`, `keys`, `BUILD` state shell, `updatePlayer`, `ladderZoneAt`, `damagePlayer` inputs. |
+| `stages/07-items-visuals-icons.js` | Item catalog/stacks, tool/bow/resource/deployable mesh builders, generated PNG icon URLs. | `ITEMS`, `MAX_STACK`, `buildAxeMesh`, `buildBowMesh`, `buildArrowMesh`, icon URL helpers. |
+| `stages/08-inventory-vitals-ui.js` | Spawn-default inventory factory, inventory grid state, chat, vitals HUD, damage/death/respawn dialog and Escape options. | `inv`, `makeDefaultInventory`, `renderVitals`, `enterDeath`, `respawnPlayer`, chat helpers. |
+| `stages/09-viewmodel-dragdrop.js` | Held-item viewmodel pose/sway/swing-aware rendering, weapon equip/hotbar selection, inventory drag/drop, screen-to-ground ray march. | `vmGroup`, `equipViewmodel`, `selectHotbar`, `startDrag`, `screenToGround`. |
+| `stages/10-building-placement.js` | Building piece catalog/materials, polygon/edge geometry helpers and `computePlacement` for foundations/walls/floors/stairs. | `BUILD_PIECES`, build materials, `foundationPoly`, `polyEdges`, `computePlacement`. |
+| `stages/11-building-visuals-commit.js` | Builds piece meshes/details/colliders/floors from descriptors; commits and removes pieces recursively. | `buildPieceInto`, `describeBuildPiece`, `commitSlot`, `removePiece`. |
+| `stages/12-building-aim-ui.js` | Candidate generation/ranking, gaze-only aim candidates, ground aim, ghost preview cache, radial menu, build HUD/input/debug API. | `candidatesFor`, `lookCandidatesFor`, `updateGhost`, `buildAPI` (`window.__island.build`). |
+| `stages/13-deployables.js` | Doors, ladders, clay-furnace placements/models, furnace simulation/UI/drag-drop/hold-E radial, deployment removal and deploy API. | `DEPLOY`, `deployAPI` (`window.__island.deploy`), `placeDoor`, `placeLadder`, `placeFurnace`, `removeDeployable`, `tryPlaceDeployable`. |
+| `stages/14-death-backpack.js` | Detached physical ragdoll limbs, shared lootable canvas backpack model/storage UI/drag-drop, debug APIs. | `corpseLimbs`, `spawnCorpseFromAvatar`, `updateCorpses`, `backpacks`, `openBackpack`, `backpackAPI`, `corpseAPI`. |
+| `stages/15-drops-thrown-bow.js` | Dropped-item pickup target/prompt, thrown-item physics, bow draw/fire state and arrow flight/stick logic. | `dropped`, `buildItemMesh`, `updateThrown`, `updatePickupUI`, `BOW`, `flyingArrows`, `updateArrows`, `tryFireBow`. |
+| `stages/16-tools-chopping.js` | Swing timers/poses/tool impacts, procedural chop-mark decals, tree felling and log decay animations. | `updateSwing`, `chopHit`, `pickaxeHit`, `startFell`, `updateFallingTrees`, `updateFallingLogs`. |
+| `stages/17-loop-multiplayer.js` | Deferred hotbar init, WebSocket room client/reconciliation/publish hooks, `window.__island` facade and `animate` loop. | `createGameMultiplayer`, `MP`, `animate`, `window.__island`. |
+
+## Where to make common changes
+
+- Movement/ladders/vitals: stage 06 (render HUD in 08; network state in 17).
+- Add/edit an item or inventory icon: stage 07 (`ITEMS`, builder helpers).
+- Death, ragdoll limbs, backpacks: stage 14 (respawn defaults in 08).
+- Building rules/snapping: stage 10 for placement rules, stage 12 for aimed
+  ranking/ghost, stage 11 for visuals/commit.
+- Furnace/ladder/door deployment and furnace UI: stage 13.
+- Arrows/throwing/pickups: stage 15; swing/tool hits/felling: stage 16.
+- Server messages and debug API additions: stage 17 plus `server/room.js`.
+
+## Verification
+
+No build step is required. Run the game server (`node server.js`) and load the
+page; probes under `dbg/` exercise the real browser client. At minimum run the
+required suite from root `README.md` after changing stages. `window.__island`
+exposes `scene`, `camera`, `renderer`, `inventory`, `build`, `deploy`,
+`backpacks`, `corpses`, `multiplayer`, vitals and tooling helpers for probes.

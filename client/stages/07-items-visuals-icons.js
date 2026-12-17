@@ -1,0 +1,722 @@
+'use strict';
+// Dust client stage: Item catalog, held/world mesh builders for tools/bow/resources/deployables and generated inventory icon URLs.
+// Loaded in manifest order by client/boot.js as a classic script so stages share
+// the same global lexical environment. See client/README.md before editing.
+// ---------------- Items & inventory ----------------
+// A 6x5 grid of 30 slots. Row 5 (indices 24-29) is the hotbar: it stays
+// visible at all times, while rows 1-4 (indices 0-23) only appear when the
+// player opens the inventory with Tab. Opening the inventory drops pointer
+// lock so the mouse cursor can drag slots; closing it re-locks.
+
+const MAX_STACK = 1000; // maximum count of any stackable inventory item
+const ITEMS = {
+  axe: { name: 'Axe', stack: 1 },
+  wood: { name: 'Wood', stack: MAX_STACK },
+  build_plan: { name: 'Building Plan', stack: 1 },
+  bow: { name: 'Bow', stack: 1 },
+  arrow: { name: 'Arrow', stack: MAX_STACK },
+  pickaxe: { name: 'Pickaxe', stack: 1 },
+  door: { name: 'Door', stack: MAX_STACK, category: 'deployable' },
+  ladder: { name: 'Ladder', stack: MAX_STACK, category: 'deployable' },
+  furnace: { name: 'Furnace', stack: MAX_STACK, category: 'deployable' },
+  stone: { name: 'Stone', stack: MAX_STACK },
+  metal_ore: { name: 'Metal Ore', stack: MAX_STACK },
+  high_quality_metal_ore: { name: 'High Quality Metal Ore', stack: MAX_STACK },
+  sulfur_ore: { name: 'Sulfur Ore', stack: MAX_STACK },
+  // Refined outputs produced only by the furnace.
+  metal: { name: 'Metal', stack: MAX_STACK, refined: true },
+  high_quality_metal: { name: 'High Quality Metal', stack: MAX_STACK, refined: true },
+  sulfur: { name: 'Sulfur', stack: MAX_STACK, refined: true },
+  charcoal: { name: 'Charcoal', stack: MAX_STACK, refined: true },
+};
+
+// The held axe, rebuilt from correct-axe.jpeg.  Proportions are in "head
+// width" units (W = 1) with the origin at the centre of the head's bounding
+// box, blade to -X, poll to +X; the reference is 2926x1408 at FOV 72.
+// The head is two thicknesses: a thin blade (0.06 W) and the chunky poll
+// block (0.26 W) -- which is why the reference shows the poll's lit top face
+// and a dark poll side, but not a thick outline around the cutting edge.
+// Facets are coloured directly (warm grey steel, pale grind band, dark poll,
+// orange-brown haft) instead of relying on the sun, which at some times of
+// day leaves the old lit materials almost black.
+const AXE_TOP = [[-0.468, 0.259], [-0.136, 0.287], [0.168, 0.416], [0.424, 0.420], [0.491, 0.382]];
+const AXE_BOTTOM = [[-0.421, -0.469], [-0.231, -0.320], [-0.079, -0.183], [-0.023, -0.130], [0.168, -0.164], [0.491, -0.087]];
+const AXE_PROFILE = [
+  [-0.468, 0.259], [-0.497, 0.135], [-0.500, 0.021], [-0.482, -0.130], [-0.459, -0.264], [-0.421, -0.469],
+  [-0.231, -0.320], [-0.079, -0.183], [-0.023, -0.130], [0.168, -0.164], [0.491, -0.087],
+  [0.491, 0.382], [0.424, 0.420], [0.168, 0.416], [-0.136, 0.287],
+];
+// the thick poll block: the same outline cut at x = 0.20
+const AXE_POLL = [[0.20, -0.160], [0.491, -0.087], [0.491, 0.382], [0.424, 0.420], [0.20, 0.417]];
+const AXE_POLL_CUT = 0.20;
+
+function axeEdgeY(list, x) {
+  for (let i = 0; i < list.length - 1; i++) {
+    const [x0, y0] = list[i];
+    const [x1, y1] = list[i + 1];
+    if ((x >= x0 && x <= x1) || (x <= x0 && x >= x1)) return y0 + (y1 - y0) * (x - x0) / (x1 - x0);
+  }
+  return list[list.length - 1][1];
+}
+
+function axeSrgb(r, g, b) {
+  // sRGB 0..255 -> linear working space (the renderer outputs sRGB)
+  return new THREE.Color().setRGB(r / 255, g / 255, b / 255, THREE.SRGBColorSpace);
+}
+
+function axePaintFlat(geo, pick) {
+  // Colour every triangle flat according to its outward normal and centroid.
+  const g = geo.index ? geo.toNonIndexed() : geo;
+  g.computeVertexNormals();
+  const pos = g.attributes.position;
+  const colors = new Float32Array(pos.count * 3);
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), n = new THREE.Vector3(), mid = new THREE.Vector3();
+  for (let i = 0; i < pos.count; i += 3) {
+    a.fromBufferAttribute(pos, i); b.fromBufferAttribute(pos, i + 1); c.fromBufferAttribute(pos, i + 2);
+    n.crossVectors(b.clone().sub(a), c.clone().sub(a)).normalize();
+    mid.copy(a).add(b).add(c).multiplyScalar(1 / 3);
+    const col = axeSrgb(...pick(n, mid));
+    for (let k = 0; k < 3; k++) { colors[(i + k) * 3] = col.r; colors[(i + k) * 3 + 1] = col.g; colors[(i + k) * 3 + 2] = col.b; }
+  }
+  g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  return g;
+}
+
+function axePolygonGeo(points) {
+  const s = new THREE.Shape();
+  s.moveTo(points[0][0], points[0][1]);
+  for (let i = 1; i < points.length; i++) s.lineTo(points[i][0], points[i][1]);
+  s.closePath();
+  return new THREE.ShapeGeometry(s);
+}
+
+function buildAxeMesh(scale = 1) {
+  const g = new THREE.Group();
+  const S = scale;
+  const hg = new THREE.Group();
+  g.add(hg);
+  hg.scale.set(0.858, 1.037, 1); // match the reference silhouette on screen
+  const add = (mesh, order, parent) => { mesh.userData.vmOrder = order; (parent || g).add(mesh); return mesh; };
+  const basic = (opts) => { const m = new THREE.MeshBasicMaterial(opts); capFog(m); return m; };
+
+  // ---- thin blade: the extruded silhouette (thickness TB along Z) ----------
+  const TB = 0.06, TP = 0.26;
+  const extrude = (pts, depth) => {
+    const s = new THREE.Shape();
+    pts.forEach(([x, y], i) => { if (i === 0) s.moveTo(x * S, y * S); else s.lineTo(x * S, y * S); });
+    s.closePath();
+    const geo = new THREE.ExtrudeGeometry(s, { depth: depth * S, bevelEnabled: false });
+    geo.translate(0, 0, -depth * S / 2);
+    return geo;
+  };
+  const bladeGeo = extrude(AXE_PROFILE, TB);
+  const bladePainted = axePaintFlat(bladeGeo, (n, m) => {
+    if (n.z > 0.5) return [88, 82, 77];      // camera-facing steel (bands are added in front)
+    if (n.y > 0.3) return [104, 96, 89];     // thin lit top edge of the blade
+    if (n.x < -0.3) return [180, 168, 155];  // cutting-edge thickness face
+    if (n.y < -0.3) return [18, 20, 23];     // underside in shadow
+    return [40, 41, 44];                     // poll side
+  });
+  add(new THREE.Mesh(bladePainted, basic({ vertexColors: true })), 0, hg);
+
+  // ---- chunky poll block, a thick slice of the same outline ---------------
+  const pollGeo = extrude(AXE_POLL, TP);
+  const pollPainted = axePaintFlat(pollGeo, (n, m) => {
+    if (n.z > 0.5) return [88, 82, 77];      // front steel (dark poll face is an overlay)
+    if (n.y > 0.3) return [182, 163, 149];   // the lit top face of the poll
+    if (n.x < -0.3) return [88, 82, 77];     // the hidden cut at x = 0.20
+    if (n.y < -0.3) return [18, 20, 23];     // underside
+    return [40, 41, 44];                     // right side of the poll
+  });
+  add(new THREE.Mesh(pollPainted, basic({ vertexColors: true })), 1, hg);
+
+  // ---- front-face colour bands, flat a hair in front of the relevant face --
+  const zBlade = TB * S / 2 + 0.0012 * S;
+  const zPoll = TP * S / 2 + 0.0012 * S;
+  const panel = (pts, rgb, order, z) => {
+    const geo = axePolygonGeo(pts);
+    geo.translate(0, 0, z);
+    return add(new THREE.Mesh(geo, basic({ color: axeSrgb(...rgb) })), order, hg);
+  };
+  const band = (x0, x1, rgb, order, z) => panel([
+    [x0 * S, axeEdgeY(AXE_BOTTOM, x0) * S], [x1 * S, axeEdgeY(AXE_BOTTOM, x1) * S],
+    [x1 * S, axeEdgeY(AXE_TOP, x1) * S], [x0 * S, axeEdgeY(AXE_TOP, x0) * S],
+  ], rgb, order, z);
+
+  // pale grind band hugging the cutting edge
+  panel([
+    [-0.468, 0.259], [-0.497, 0.135], [-0.500, 0.021], [-0.482, -0.130], [-0.459, -0.264], [-0.421, -0.469],
+    [-0.375, -0.400], [-0.374, -0.245], [-0.425, 0.021], [-0.383, 0.249],
+  ].map(([x, y]) => [x * S, y * S]), [183, 171, 158], 2, zBlade);
+  band(-0.140, -0.030, [70, 66, 62], 2, zBlade);       // darker cheek facet
+  band(0.217, 0.270, [150, 136, 123], 2, zPoll);        // bright ridge between cheek and poll
+  band(0.270, 0.491, [40, 41, 44], 2, zPoll);           // dark poll face
+
+  // ---- handle: an 8-sided faceted haft, thick and warm, knob above the head --
+  const hx = 0.270;        // the haft's axis sits right of the head's centre
+  const yTop = 0.56, yBot = -2.0;
+  const rTop = 0.160, rBot = 0.173;
+  const ang = [-90, 2.9, 45.4, 90, 134.6, 177.1, 225, 270].map((d) => d * Math.PI / 180);
+  const facetCols = [[150, 98, 59], [108, 72, 42], [48, 36, 22], [44, 32, 21], [44, 32, 21], [48, 36, 22], [108, 72, 42], [150, 98, 59]];
+  const hp = [], hc = [];
+  const pushTri = (p1, p2, p3, rgb) => {
+    const c = axeSrgb(...rgb);
+    for (const p of [p1, p2, p3]) { hp.push(p[0] * S, p[1] * S, p[2] * S); hc.push(c.r, c.g, c.b); }
+  };
+  // The haft runs through the centre of the head's thickness: the head is drawn
+  // over it (renderOrder) where they overlap, so the wood shows below and pokes
+  // out above the head as the knob - the stick goes through the axe head.
+  const P = (i, y, r) => [hx + r * Math.sin(ang[i]), y, r * Math.cos(ang[i])];
+  for (let i = 0; i < 8; i++) {
+    const j = (i + 1) % 8;
+    const col = facetCols[i];
+    pushTri(P(i, yTop, rTop), P(i, yBot, rBot), P(j, yBot, rBot), col);
+    pushTri(P(i, yTop, rTop), P(j, yBot, rBot), P(j, yTop, rTop), col);
+  }
+  for (let i = 1; i < 7; i++) pushTri(P(0, yTop, rTop), P(i, yTop, rTop), P(i + 1, yTop, rTop), [155, 102, 60]); // top cap (wound to face +Y)
+  const hGeo = new THREE.BufferGeometry();
+  hGeo.setAttribute('position', new THREE.Float32BufferAttribute(hp, 3));
+  hGeo.setAttribute('color', new THREE.Float32BufferAttribute(hc, 3));
+  hGeo.computeVertexNormals();
+  // FrontSide only: with depthTest off, back facets drawn later would otherwise
+  // paint over the camera-facing ones.
+  add(new THREE.Mesh(hGeo, basic({ vertexColors: true })), -1); // drawn before the head
+
+  return g;
+}
+
+// ---- Pickaxe viewmodel / world model ------------------------------------
+// Warm wooden haft with a faceted dark-steel double-pointed pick head.
+// Authored in the same "head at origin, haft down" frame as the axe so the
+// existing viewmodel rest/raise/sway poses and swing arc apply unchanged.
+function buildPickaxeMesh(scale = 1) {
+  const g = new THREE.Group();
+  const S = scale;
+  const basic = (rgb) => new THREE.MeshBasicMaterial({ color: axeSrgb(...rgb) });
+  const add = (geo, rgb, order, x, y, z) => {
+    const m = new THREE.Mesh(geo, basic(rgb));
+    m.userData.vmOrder = order;
+    if (x !== undefined) m.position.set(x * S, y * S, z * S);
+    g.add(m); return m;
+  };
+  // Haft: octagonal warm wood, slightly thicker toward the grip.
+  add(new THREE.CylinderGeometry(0.105 * S, 0.13 * S, 2.45 * S, 8), [164, 105, 61], 0, 0, -0.88, 0);
+  // Dark leather grip wrap on the lower handle and light wood highlights.
+  add(new THREE.CylinderGeometry(0.142 * S, 0.148 * S, 0.50 * S, 8), [64, 43, 29], 1, 0, -1.68, 0);
+  add(new THREE.CylinderGeometry(0.145 * S, 0.145 * S, 0.055 * S, 8), [190, 132, 80], 2, 0, -1.42, 0);
+  add(new THREE.CylinderGeometry(0.118 * S, 0.118 * S, 0.055 * S, 8), [190, 132, 80], 2, 0, -1.94, 0);
+  // Socket/eye block around the top of the haft.
+  add(new THREE.BoxGeometry(0.42 * S, 0.34 * S, 0.235 * S), [58, 68, 78], 4, 0, 0.12, 0);
+  add(new THREE.BoxGeometry(0.24 * S, 0.38 * S, 0.26 * S), [104, 116, 126], 5, 0, 0.12, 0);
+  // Two four-sided tapered pick blades sweeping down and out from the eye.
+  for (const side of [-1, 1]) {
+    const blade = new THREE.Mesh(new THREE.ConeGeometry(0.215 * S, 1.12 * S, 4), basic([66, 79, 91]));
+    blade.userData.vmOrder = 3;
+    blade.position.set(side * 0.54 * S, 0.06 * S, 0);
+    blade.rotation.z = -side * 1.75;
+    g.add(blade);
+    // A paler sharpened facet along each point catches the eye at rest.
+    const edge = new THREE.Mesh(new THREE.ConeGeometry(0.125 * S, 0.62 * S, 4), basic([156, 171, 181]));
+    edge.userData.vmOrder = 4;
+    edge.position.set(side * 0.79 * S, 0.012 * S, 0.012 * S);
+    edge.rotation.z = -side * 1.75;
+    g.add(edge);
+  }
+  return g;
+}
+
+// ---- Bow and arrow models ------------------------------------------------
+// Projectile / inventory arrow. Its local +Z points at the arrowhead, the
+// tail is at z=-0.55*scale and the exact tip at z=+0.55*scale. A named
+// `arrowTip` marker lets tests and the aiming viewmodel read that tip.
+function buildArrowMesh(scale = 1) {
+  const g = new THREE.Group();
+  const S = scale;
+  const basic = (opts) => { const m = new THREE.MeshBasicMaterial(opts); return m; };
+  const add = (geo, mat, order) => {
+    const m = new THREE.Mesh(geo, mat);
+    m.userData.vmOrder = order;
+    g.add(m); return m;
+  };
+  // Shaft: warm pale wood with a brighter central highlight strip.
+  const shaftGeo = new THREE.CylinderGeometry(0.019 * S, 0.019 * S, 0.95 * S, 8);
+  shaftGeo.rotateX(Math.PI / 2);
+  shaftGeo.translate(0, 0, -0.075 * S);
+  add(shaftGeo, basic({ color: axeSrgb(190, 143, 83) }), 1);
+  // Broadhead: dark steel cone, tip exactly at +0.55*S.
+  const headGeo = new THREE.ConeGeometry(0.052 * S, 0.16 * S, 8);
+  headGeo.rotateX(Math.PI / 2);
+  headGeo.translate(0, 0, 0.47 * S);
+  add(headGeo, basic({ color: axeSrgb(165, 175, 180) }), 4);
+  // Dark ferrule at the head/shaft join and a red nock binding at the tail.
+  const collar = new THREE.CylinderGeometry(0.026 * S, 0.026 * S, 0.042 * S, 8);
+  collar.rotateX(Math.PI / 2); collar.translate(0, 0, 0.382 * S);
+  add(collar, basic({ color: axeSrgb(78, 86, 92) }), 3);
+  const bind = new THREE.CylinderGeometry(0.027 * S, 0.027 * S, 0.045 * S, 8);
+  bind.rotateX(Math.PI / 2); bind.translate(0, 0, -0.49 * S);
+  add(bind, basic({ color: axeSrgb(172, 67, 48) }), 2);
+  // Three feather fletchings around the tail: cream with red-tipped accents.
+  for (let k = 0; k < 3; k++) {
+    const fg = new THREE.BoxGeometry(0.076 * S, 0.005 * S, 0.155 * S);
+    fg.translate(0.047 * S, 0, -0.458 * S);
+    const feather = add(fg, basic({ color: axeSrgb(k === 1 ? 190 : 232, k === 1 ? 72 : 221, k === 1 ? 51 : 197) }), 0);
+    feather.rotation.z = k * (Math.PI * 2 / 3) + 0.25;
+    // A darker quill line along the feather.
+    const qg = new THREE.BoxGeometry(0.058 * S, 0.006 * S, 0.010 * S);
+    qg.translate(0.050 * S, 0, -0.458 * S);
+    const quill = add(qg, basic({ color: axeSrgb(90, 56, 42) }), 1);
+    quill.rotation.z = feather.rotation.z;
+  }
+  const tip = new THREE.Object3D();
+  tip.name = 'arrowTip';
+  tip.position.set(0, 0, 0.55 * S);
+  g.add(tip);
+  return g;
+}
+
+// Update the two visible cable segments from the limb tips to the nock.
+function setBowString(g, progress) {
+  const d = g.userData.bow;
+  if (!d) return;
+  const n = d.nockRest.clone().lerp(d.nockDrawn, THREE.MathUtils.clamp(progress, 0, 1));
+  const UP = new THREE.Vector3(0, 1, 0);
+  for (const [mesh, tip] of [[d.stringUpper, d.tipUpper], [d.stringLower, d.tipLower]]) {
+    const dir = n.clone().sub(tip);
+    const len = dir.length();
+    mesh.position.copy(tip).add(n).multiplyScalar(0.5);
+    mesh.quaternion.setFromUnitVectors(UP, dir.normalize());
+    mesh.scale.set(0.0065 * d.S, len, 0.0065 * d.S);
+  }
+  d.nockLocal.copy(n);
+}
+
+// Stylized wooden recurve bow with dark cams, green cables and a leather grip.
+// Local +Y is the upper limb, -Y the lower limb, -Z the shooting direction.
+// `scale` is used for the world item/viewmodel (1 = about 1.68 m tall).
+function buildBowMesh(scale = 1) {
+  const g = new THREE.Group();
+  const S = scale;
+  const basic = (opts) => new THREE.MeshBasicMaterial(opts);
+  const add = (geo, mat, order) => {
+    const m = new THREE.Mesh(geo, mat);
+    m.userData.vmOrder = order;
+    g.add(m); return m;
+  };
+  const wood = basic({ color: axeSrgb(129, 66, 40) });
+  const woodLight = basic({ color: axeSrgb(164, 91, 51) });
+  const leather = basic({ color: axeSrgb(47, 29, 23) });
+  const metal = basic({ color: axeSrgb(83, 88, 94) });
+  const metalHi = basic({ color: axeSrgb(152, 150, 138) });
+  const green = basic({ color: axeSrgb(78, 178, 104) });
+  // Limbs curve away toward the belly and curl back at the cam tips.
+  const limbPts = [
+    [0.000, 0.000, 0.000], [-0.012, 0.115, -0.012], [-0.040, 0.285, -0.030],
+    [-0.074, 0.465, -0.040], [-0.079, 0.615, -0.028], [-0.052, 0.725, -0.012],
+    [-0.006, 0.800, 0.008], [0.040, 0.840, 0.030],
+  ].map(([x, y, z]) => new THREE.Vector3(x * S, y * S, z * S));
+  const lowerPts = limbPts.map((p) => new THREE.Vector3(p.x, -p.y, p.z));
+  const upperCurve = new THREE.CatmullRomCurve3(limbPts);
+  const lowerCurve = new THREE.CatmullRomCurve3(lowerPts);
+  add(new THREE.TubeGeometry(upperCurve, 25, 0.027 * S, 7, false), woodLight, 2);
+  add(new THREE.TubeGeometry(lowerCurve, 25, 0.027 * S, 7, false), wood, 2);
+  // Shorter outer lamination strips give the limbs a two-tone carved look.
+  const upperInner = new THREE.CatmullRomCurve3(limbPts.slice(1, 7).map((p) => new THREE.Vector3(p.x + 0.014 * S, p.y, p.z - 0.007 * S)));
+  const lowerInner = new THREE.CatmullRomCurve3(lowerPts.slice(1, 7).map((p) => new THREE.Vector3(p.x + 0.014 * S, p.y, p.z - 0.007 * S)));
+  add(new THREE.TubeGeometry(upperInner, 20, 0.015 * S, 6, false), wood, 3);
+  add(new THREE.TubeGeometry(lowerInner, 20, 0.015 * S, 6, false), woodLight, 3);
+  // Chunky wrapped riser/grip, with two narrow lighter binding rings.
+  const grip = add(new THREE.CylinderGeometry(0.048 * S, 0.056 * S, 0.255 * S, 8), leather, 5);
+  for (const yy of [-0.085, 0.0, 0.085]) {
+    const ring = add(new THREE.TorusGeometry(0.052 * S, 0.010 * S, 6, 12), woodLight, 6);
+    ring.position.y = yy * S; ring.rotation.x = Math.PI / 2;
+  }
+  // Cams/wheels at both recurved tips.
+  const tipUpper = limbPts[limbPts.length - 1].clone();
+  const tipLower = tipUpper.clone(); tipLower.y *= -1;
+  for (const tip of [tipUpper, tipLower]) {
+    const cam = add(new THREE.TorusGeometry(0.048 * S, 0.014 * S, 7, 18), metal, 4);
+    cam.position.copy(tip);
+    const hub = add(new THREE.CircleGeometry(0.031 * S, 14), metalHi, 5);
+    hub.material.side = THREE.DoubleSide;
+    hub.position.copy(tip); hub.position.z += 0.004 * S;
+    const pin = add(new THREE.CircleGeometry(0.011 * S, 10), metal, 6);
+    pin.material.side = THREE.DoubleSide;
+    pin.position.copy(tip); pin.position.z += 0.006 * S;
+  }
+  // Cables are real cylinders so they read clearly at the doubled UI scale.
+  const unitStr = new THREE.CylinderGeometry(1, 1, 1, 6);
+  const stringUpper = add(unitStr, green, 8);
+  const stringLower = add(unitStr, green, 8);
+  stringUpper.frustumCulled = false; stringLower.frustumCulled = false;
+  g.userData.bow = {
+    S, stringUpper, stringLower, tipUpper, tipLower,
+    nockRest: new THREE.Vector3(0.040 * S, 0, 0.030 * S),
+    nockDrawn: new THREE.Vector3(0.040 * S, 0, 0.325 * S),
+    nockLocal: new THREE.Vector3(0.040 * S, 0, 0.030 * S),
+  };
+  setBowString(g, 0);
+  return g;
+}
+
+// Slot icons are drawn once to a canvas and reused as CSS background images.
+function makeAxeIconUrl() {
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = 64;
+  const c = cv.getContext('2d');
+  c.lineJoin = 'round';
+  c.lineCap = 'round';
+  // Handle: a diagonal stick from the bottom-left to the head at the top-right.
+  c.beginPath();
+  c.moveTo(22, 52);
+  c.lineTo(42, 18);
+  c.strokeStyle = '#5f4628';
+  c.lineWidth = 10;
+  c.stroke();
+  c.strokeStyle = '#a0764c';
+  c.lineWidth = 6;
+  c.stroke();
+  // Head: a wedge around the handle's top end; the cutting edge faces the
+  // top-left, so the wide edge sits away from the grip and tapers into it.
+  c.beginPath();
+  c.moveTo(23.6, 17.7); // lower point of the cutting edge
+  c.lineTo(32.8, 2.1);  // upper point of the cutting edge
+  c.lineTo(45, 12.8);   // back corner, upper
+  c.lineTo(39, 23.2);   // back corner, lower
+  c.closePath();
+  c.fillStyle = '#b8c0c8';
+  c.strokeStyle = '#7c848c';
+  c.lineWidth = 2;
+  c.fill();
+  c.stroke();
+  // Bright bevel along the cutting edge.
+  c.beginPath();
+  c.moveTo(23.6, 17.7);
+  c.lineTo(32.8, 2.1);
+  c.strokeStyle = '#e8edf2';
+  c.lineWidth = 2;
+  c.stroke();
+  return cv.toDataURL();
+}
+ITEMS.axe.iconUrl = makeAxeIconUrl();
+
+// Wood: a cut log seen slightly from the side â€” bark body with a ringed end
+// face, drawn in the same flat style as the axe icon.
+function makeWoodIconUrl() {
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = 64;
+  const c = cv.getContext('2d');
+  // Bark body.
+  c.beginPath();
+  c.moveTo(18, 18);
+  c.lineTo(50, 18);
+  c.quadraticCurveTo(60, 32, 50, 46);
+  c.lineTo(18, 46);
+  c.quadraticCurveTo(12, 32, 18, 18);
+  c.closePath();
+  c.fillStyle = '#8a6240';
+  c.fill();
+  c.strokeStyle = '#5c3f26';
+  c.lineWidth = 2;
+  c.stroke();
+  // Bark streaks along the body.
+  c.strokeStyle = 'rgba(58,38,20,0.55)';
+  c.lineWidth = 1.5;
+  c.beginPath(); c.moveTo(24, 24); c.lineTo(46, 24); c.stroke();
+  c.beginPath(); c.moveTo(22, 33); c.lineTo(50, 33); c.stroke();
+  c.beginPath(); c.moveTo(26, 40); c.lineTo(44, 40); c.stroke();
+  // Cut end face with growth rings.
+  c.beginPath();
+  c.ellipse(19, 32, 7, 14, 0, 0, Math.PI * 2);
+  c.fillStyle = '#c9a066';
+  c.fill();
+  c.strokeStyle = '#7a5836';
+  c.lineWidth = 2;
+  c.stroke();
+  c.strokeStyle = '#a3804e';
+  c.lineWidth = 1.5;
+  c.beginPath(); c.ellipse(19, 32, 4.5, 9, 0, 0, Math.PI * 2); c.stroke();
+  c.beginPath(); c.ellipse(19, 32, 2, 4, 0, 0, Math.PI * 2); c.stroke();
+  return cv.toDataURL();
+}
+ITEMS.wood.iconUrl = makeWoodIconUrl();
+
+// Bow icon: a curved wooden bow with green string and a nocked arrow.
+function makeBowIconUrl() {
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = 64;
+  const c = cv.getContext('2d');
+  c.lineCap = 'round';
+  c.lineJoin = 'round';
+  // Upper and lower curved limbs.
+  c.strokeStyle = '#7a4528';
+  c.lineWidth = 5;
+  c.beginPath(); c.moveTo(44, 6); c.quadraticCurveTo(16, 10, 24, 32); c.quadraticCurveTo(16, 54, 44, 58); c.stroke();
+  c.strokeStyle = '#b06a3c';
+  c.lineWidth = 2;
+  c.beginPath(); c.moveTo(43, 6); c.quadraticCurveTo(17, 11, 25, 32); c.quadraticCurveTo(17, 53, 43, 58); c.stroke();
+  // Grip.
+  c.strokeStyle = '#3a2419'; c.lineWidth = 6;
+  c.beginPath(); c.moveTo(25, 25); c.lineTo(25, 39); c.stroke();
+  // Green string, drawn back to the arrow nock.
+  c.strokeStyle = '#61b56b'; c.lineWidth = 2;
+  c.beginPath(); c.moveTo(44, 6); c.lineTo(31, 32); c.lineTo(44, 58); c.stroke();
+  // Nocked arrow pointing left across the bow.
+  c.strokeStyle = '#d7b070'; c.lineWidth = 2.5;
+  c.beginPath(); c.moveTo(59, 32); c.lineTo(10, 32); c.stroke();
+  c.beginPath(); c.moveTo(6, 32); c.lineTo(14, 27); c.lineTo(14, 37); c.closePath();
+  c.fillStyle = '#b8c0c8'; c.fill();
+  c.strokeStyle = '#c6533f'; c.lineWidth = 2.5;
+  c.beginPath(); c.moveTo(59, 32); c.lineTo(52, 26); c.moveTo(59, 32); c.lineTo(52, 38); c.stroke();
+  return cv.toDataURL();
+}
+ITEMS.bow.iconUrl = makeBowIconUrl();
+
+// Arrow icon: diagonal fletched shaft with a steel broadhead.
+function makeArrowIconUrl() {
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = 64;
+  const c = cv.getContext('2d');
+  c.lineCap = 'round';
+  c.lineJoin = 'round';
+  c.strokeStyle = '#c99959'; c.lineWidth = 4;
+  c.beginPath(); c.moveTo(12, 52); c.lineTo(48, 16); c.stroke();
+  c.strokeStyle = '#f0d29a'; c.lineWidth = 1.4;
+  c.beginPath(); c.moveTo(13, 50); c.lineTo(48, 16); c.stroke();
+  // Broadhead.
+  c.beginPath(); c.moveTo(54, 10); c.lineTo(38, 16); c.lineTo(48, 26); c.closePath();
+  c.fillStyle = '#b8c0c8'; c.fill();
+  c.strokeStyle = '#737d86'; c.lineWidth = 1.5; c.stroke();
+  // Red and cream fletching feathers.
+  c.fillStyle = '#c6533f';
+  c.beginPath(); c.moveTo(11, 42); c.lineTo(22, 41); c.lineTo(17, 53); c.lineTo(8, 54); c.closePath(); c.fill();
+  c.fillStyle = '#efe6cf';
+  c.beginPath(); c.moveTo(22, 52); c.lineTo(23, 41); c.lineTo(11, 54); c.lineTo(12, 60); c.closePath(); c.fill();
+  c.strokeStyle = '#552e20'; c.lineWidth = 3;
+  c.beginPath(); c.moveTo(11, 53); c.lineTo(13, 50); c.stroke();
+  return cv.toDataURL();
+}
+ITEMS.arrow.iconUrl = makeArrowIconUrl();
+
+// Pickaxe icon: warm wooden haft with a curved dark-steel double head.
+function makePickaxeIconUrl() {
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = 64;
+  const c = cv.getContext('2d');
+  c.lineCap = 'round'; c.lineJoin = 'round';
+  c.strokeStyle = '#8f5e36'; c.lineWidth = 6;
+  c.beginPath(); c.moveTo(22, 55); c.lineTo(39, 19); c.stroke();
+  c.strokeStyle = '#c08b56'; c.lineWidth = 2;
+  c.beginPath(); c.moveTo(20.5, 52); c.lineTo(37.5, 19); c.stroke();
+  c.strokeStyle = '#4d5863'; c.lineWidth = 8;
+  c.beginPath(); c.moveTo(12, 28); c.quadraticCurveTo(29, 4, 52, 19); c.stroke();
+  c.strokeStyle = '#aeb9c1'; c.lineWidth = 3;
+  c.beginPath(); c.moveTo(14, 23); c.quadraticCurveTo(29, 3, 50, 14); c.stroke();
+  c.fillStyle = '#34404a'; c.fillRect(34, 14, 8, 10);
+  return cv.toDataURL();
+}
+ITEMS.pickaxe.iconUrl = makePickaxeIconUrl();
+
+function makeResourceIconUrl(kind) {
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = 64;
+  const c = cv.getContext('2d');
+  c.lineJoin = 'round';
+  const rock = (fill, stroke) => {
+    c.beginPath();
+    c.moveTo(10, 38); c.lineTo(18, 20); c.lineTo(33, 11); c.lineTo(51, 21);
+    c.lineTo(55, 40); c.lineTo(42, 53); c.lineTo(21, 51); c.closePath();
+    c.fillStyle = fill; c.fill(); c.strokeStyle = stroke; c.lineWidth = 2; c.stroke();
+  };
+  if (kind === 'stone') {
+    rock('#9ba1a5', '#626a70');
+    c.strokeStyle = 'rgba(230,235,238,0.55)'; c.lineWidth = 2;
+    c.beginPath(); c.moveTo(18, 20); c.lineTo(33, 11); c.lineTo(51, 21); c.lineTo(40, 28); c.closePath(); c.stroke();
+  } else if (kind === 'metal_ore') {
+    rock('#545d66', '#252c35');
+    c.strokeStyle = '#10161d'; c.lineWidth = 4;
+    c.beginPath(); c.moveTo(15, 30); c.lineTo(28, 25); c.lineTo(38, 32); c.lineTo(53, 29); c.stroke();
+    c.strokeStyle = '#b9c6cf'; c.lineWidth = 1.4;
+    c.beginPath(); c.moveTo(23, 20); c.lineTo(30, 18); c.moveTo(42, 40); c.lineTo(49, 37); c.stroke();
+  } else if (kind === 'hq_metal_ore') {
+    rock('#46515d', '#18212a');
+    c.strokeStyle = '#d9ecf4'; c.lineWidth = 2.5;
+    c.beginPath(); c.moveTo(18, 32); c.lineTo(30, 23); c.lineTo(38, 34); c.lineTo(50, 24); c.stroke();
+    c.fillStyle = '#fff3a8';
+    for (const [x, y] of [[26, 18], [43, 37], [18, 42]]) { c.beginPath(); c.arc(x, y, 2, 0, Math.PI * 2); c.fill(); }
+  } else {
+    rock('#878d91', '#565d63');
+    c.strokeStyle = '#e8c62f'; c.lineWidth = 4;
+    c.beginPath(); c.moveTo(14, 34); c.lineTo(27, 28); c.lineTo(36, 36); c.lineTo(52, 31); c.stroke();
+    c.strokeStyle = '#fff17a'; c.lineWidth = 1.5;
+    c.beginPath(); c.moveTo(15, 36); c.lineTo(27, 31); c.lineTo(36, 39); c.lineTo(50, 34); c.stroke();
+  }
+  return cv.toDataURL();
+}
+ITEMS.stone.iconUrl = makeResourceIconUrl('stone');
+ITEMS.metal_ore.iconUrl = makeResourceIconUrl('metal_ore');
+ITEMS.high_quality_metal_ore.iconUrl = makeResourceIconUrl('hq_metal_ore');
+ITEMS.sulfur_ore.iconUrl = makeResourceIconUrl('sulfur_ore');
+
+// Building-plan icon: a clipboard with a little isometric house on it.
+function makeBuildPlanIconUrl() {
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = 64;
+  const c = cv.getContext('2d');
+  c.lineJoin = 'round';
+  c.lineCap = 'round';
+  // Clipboard board.
+  c.beginPath();
+  c.roundRect(14, 10, 36, 46, 4);
+  c.fillStyle = '#b8945f';
+  c.fill();
+  c.strokeStyle = '#7a5c34';
+  c.lineWidth = 2;
+  c.stroke();
+  // Clip at the top.
+  c.beginPath();
+  c.roundRect(25, 5, 14, 8, 2);
+  c.fillStyle = '#8f8f8f';
+  c.fill();
+  // Isometric house: body + roof + door.
+  c.beginPath();
+  c.moveTo(24, 34); c.lineTo(38, 34); c.lineTo(38, 48); c.lineTo(24, 48); c.closePath();
+  c.fillStyle = '#e8e2d2'; c.fill();
+  c.strokeStyle = '#9a8a6a'; c.lineWidth = 1.5; c.stroke();
+  c.beginPath();
+  c.moveTo(21, 34); c.lineTo(31, 24); c.lineTo(41, 34); c.closePath();
+  c.fillStyle = '#a85a3a'; c.fill();
+  c.beginPath();
+  c.rect(29, 41, 5, 7);
+  c.fillStyle = '#6a4a2a'; c.fill();
+  return cv.toDataURL();
+}
+ITEMS.build_plan.iconUrl = makeBuildPlanIconUrl();
+
+// Door item icon: a warm wooden panelled door with dark braces and a brass knob.
+function makeDoorIconUrl() {
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = 64;
+  const c = cv.getContext('2d');
+  c.lineJoin = 'round'; c.lineCap = 'round';
+  c.fillStyle = '#4a2f1b';
+  c.beginPath(); c.roundRect(12, 5, 40, 55, 3); c.fill();
+  c.fillStyle = '#9a6438';
+  c.beginPath(); c.roundRect(16, 8, 32, 49, 2); c.fill();
+  c.strokeStyle = '#6f4424'; c.lineWidth = 1.5;
+  for (const x of [24, 32, 40]) { c.beginPath(); c.moveTo(x, 8); c.lineTo(x, 57); c.stroke(); }
+  c.fillStyle = '#7d512c';
+  c.fillRect(16, 13, 32, 6); c.fillRect(16, 46, 32, 6);
+  c.strokeStyle = '#5e3b20'; c.lineWidth = 3;
+  c.beginPath(); c.moveTo(19, 46); c.lineTo(45, 17); c.stroke();
+  c.fillStyle = '#343b44';
+  c.fillRect(15, 20, 8, 3); c.fillRect(15, 42, 8, 3);
+  c.beginPath(); c.arc(41, 32, 3.6, 0, Math.PI * 2);
+  c.fillStyle = '#e7bd62'; c.fill();
+  c.strokeStyle = '#7d5c22'; c.lineWidth = 1; c.stroke();
+  return cv.toDataURL();
+}
+ITEMS.door.iconUrl = makeDoorIconUrl();
+
+// Ladder icon: two warm wooden rails with pale rungs.
+function makeLadderIconUrl() {
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = 64;
+  const c = cv.getContext('2d');
+  c.lineCap = 'round'; c.lineJoin = 'round';
+  c.strokeStyle = '#5b351c'; c.lineWidth = 10;
+  c.beginPath(); c.moveTo(18, 56); c.lineTo(26, 8); c.moveTo(46, 56); c.lineTo(38, 8); c.stroke();
+  c.strokeStyle = '#bd8244'; c.lineWidth = 6;
+  c.beginPath(); c.moveTo(18, 56); c.lineTo(26, 8); c.moveTo(46, 56); c.lineTo(38, 8); c.stroke();
+  c.strokeStyle = '#e0b575'; c.lineWidth = 4;
+  for (const [y, l, r] of [[47, 19, 45], [37, 21, 43], [27, 23, 41], [17, 25, 39]]) {
+    c.beginPath(); c.moveTo(l, y); c.lineTo(r, y - 1); c.stroke();
+  }
+  c.fillStyle = '#3a3632';
+  c.beginPath(); c.arc(18, 56, 3, 0, Math.PI * 2); c.arc(46, 56, 3, 0, Math.PI * 2); c.fill();
+  return cv.toDataURL();
+}
+ITEMS.ladder.iconUrl = makeLadderIconUrl();
+
+// Furnace icon: a little terracotta kiln with a glowing arched mouth.
+function makeFurnaceIconUrl() {
+  const cv = document.createElement('canvas'); cv.width = cv.height = 64;
+  const c = cv.getContext('2d');
+  c.lineJoin = 'round'; c.lineCap = 'round';
+  const body = c.createLinearGradient(8, 0, 56, 0);
+  body.addColorStop(0, '#8f4e35'); body.addColorStop(.42, '#d08a5e'); body.addColorStop(1, '#9a5438');
+  c.fillStyle = body;
+  c.beginPath();
+  c.moveTo(12, 58); c.quadraticCurveTo(4, 36, 17, 23); c.quadraticCurveTo(22, 18, 22, 10);
+  c.lineTo(42, 10); c.quadraticCurveTo(42, 18, 47, 23); c.quadraticCurveTo(60, 36, 52, 58);
+  c.closePath(); c.fill();
+  c.strokeStyle = '#5f2c1d'; c.lineWidth = 2; c.stroke();
+  c.fillStyle = '#7d412c'; c.beginPath(); c.roundRect(19, 7, 26, 6, 2); c.fill();
+  c.fillStyle = '#4a2218'; c.beginPath(); c.roundRect(24, 4, 16, 5, 1.5); c.fill();
+  c.fillStyle = '#23100b'; c.beginPath(); c.moveTo(25, 55); c.lineTo(25, 42); c.arc(32, 42, 7, Math.PI, 0); c.lineTo(39, 55); c.closePath(); c.fill();
+  c.fillStyle = '#ff9b32'; c.beginPath(); c.moveTo(32, 55); c.quadraticCurveTo(25, 49, 30, 43); c.quadraticCurveTo(34, 47, 32, 55); c.fill();
+  c.fillStyle = '#ffe59a'; c.beginPath(); c.moveTo(32, 55); c.quadraticCurveTo(29, 51, 32, 47); c.quadraticCurveTo(35, 51, 32, 55); c.fill();
+  c.strokeStyle = 'rgba(255,207,159,.43)'; c.lineWidth = 1.5;
+  c.beginPath(); c.moveTo(20, 27); c.quadraticCurveTo(14, 38, 19, 52); c.stroke();
+  return cv.toDataURL();
+}
+ITEMS.furnace.iconUrl = makeFurnaceIconUrl();
+
+function makeRefinedIconUrl(kind) {
+  const cv = document.createElement('canvas'); cv.width = cv.height = 64;
+  const c = cv.getContext('2d');
+  c.lineJoin = 'round'; c.lineCap = 'round';
+  if (kind === 'metal' || kind === 'high_quality_metal') {
+    const hq = kind === 'high_quality_metal';
+    const g = c.createLinearGradient(6, 18, 56, 50);
+    if (hq) { g.addColorStop(0, '#ffffff'); g.addColorStop(.35, '#c7efff'); g.addColorStop(.66, '#9ec9e6'); g.addColorStop(1, '#e7d9b4'); }
+    else { g.addColorStop(0, '#d6dce1'); g.addColorStop(.42, '#919ba5'); g.addColorStop(1, '#5d6873'); }
+    const ingot = (pts, fill) => { c.beginPath(); pts.forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y)); c.closePath(); c.fillStyle = fill; c.fill(); c.strokeStyle = hq ? '#f8fcff' : '#43505b'; c.lineWidth = 1.8; c.stroke(); };
+    ingot([[17, 20], [41, 20], [49, 30], [25, 30]], hq ? '#eaf9ff' : '#c4ccd3');
+    ingot([[11, 30], [25, 30], [49, 30], [55, 42], [39, 49], [17, 49], [7, 40]], g);
+    ingot([[39, 49], [55, 42], [55, 48], [43, 53]], hq ? '#b1d8ee' : '#687581');
+    ingot([[7, 40], [17, 49], [17, 54], [7, 47]], hq ? '#93c5e1' : '#4e5a65');
+    c.strokeStyle = hq ? '#ffffff' : '#e9eef2'; c.lineWidth = hq ? 2.2 : 1.5;
+    c.beginPath(); c.moveTo(16, 34); c.lineTo(39, 34); c.stroke();
+    if (hq) { c.fillStyle = '#fff8c9'; for (const [x, y] of [[47, 24], [18, 40], [37, 45]]) { c.beginPath(); c.arc(x, y, 1.7, 0, Math.PI * 2); c.fill(); } }
+  } else if (kind === 'sulfur') {
+    const crystal = (pts, fill, stroke) => { c.beginPath(); pts.forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y)); c.closePath(); c.fillStyle = fill; c.fill(); c.strokeStyle = stroke; c.lineWidth = 1.8; c.stroke(); };
+    crystal([[8, 46], [20, 37], [28, 50], [15, 56]], '#d7a618', '#8a6a0c');
+    crystal([[20, 37], [29, 15], [40, 22], [33, 38], [28, 50]], '#ffe146', '#aa820c');
+    crystal([[29, 15], [40, 22], [34, 32], [29, 25]], '#fff68f');
+    crystal([[33, 38], [46, 31], [57, 42], [50, 54], [39, 52]], '#f3c927', '#9a740d');
+    crystal([[46, 31], [54, 35], [57, 42], [49, 38]], '#fff27a');
+    c.fillStyle = '#fffbd0'; c.beginPath(); c.arc(33, 25, 1.6, 0, Math.PI * 2); c.arc(24, 45, 1.4, 0, Math.PI * 2); c.fill();
+  } else if (kind === 'charcoal') {
+    const lump = (pts, fill, edge) => { c.beginPath(); pts.forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y)); c.closePath(); c.fillStyle = fill; c.fill(); c.strokeStyle = edge; c.lineWidth = 1.7; c.stroke(); };
+    lump([[11, 27], [30, 12], [39, 19], [35, 35], [18, 41]], '#2a2a2d', '#606068');
+    lump([[36, 34], [52, 26], [58, 39], [47, 52], [33, 48]], '#222226', '#525259');
+    lump([[13, 40], [34, 35], [42, 46], [37, 56], [18, 56], [8, 48]], '#333338', '#6e6e76');
+    c.strokeStyle = 'rgba(166,166,176,.55)'; c.lineWidth = 1.5;
+    c.beginPath(); c.moveTo(18, 27); c.lineTo(30, 18); c.lineTo(34, 24); c.stroke();
+    c.beginPath(); c.moveTo(40, 41); c.lineTo(52, 32); c.stroke();
+    c.fillStyle = '#ff9b46'; c.beginPath(); c.arc(48, 47, 1.4, 0, Math.PI * 2); c.arc(27, 36, 1.1, 0, Math.PI * 2); c.fill();
+  }
+  return cv.toDataURL();
+}
+ITEMS.metal.iconUrl = makeRefinedIconUrl('metal');
+ITEMS.high_quality_metal.iconUrl = makeRefinedIconUrl('high_quality_metal');
+ITEMS.sulfur.iconUrl = makeRefinedIconUrl('sulfur');
+ITEMS.charcoal.iconUrl = makeRefinedIconUrl('charcoal');
+
+// Builders for the carried/dropped resource chunks, tied log bundle and the
+// rolled blueprint. Shared by the viewmodel and buildItemMesh (world drops).
+const ITEM_MODELS = createItemModels({
+  resourceNodeGeo, resourceMats, renderer, capFog, mulberry32, smoothstep, HIGH_QUALITY_RESOURCE_KIND,
+});
+const {
+  RESOURCE_ITEM_KIND, ITEM_VIEWMODEL_BUILDERS, ITEM_VIEWMODEL_POSES,
+  buildResourceItemMesh, buildWoodBundleMesh, buildBlueprintMesh,
+} = ITEM_MODELS;
+for (const [id, def] of Object.entries(ITEM_VIEWMODEL_BUILDERS)) {
+  ITEMS[id].viewmodel = { kind: def.kind, scale: def.scale };
+}
+// The clay furnace viewmodel is literally the placed model at a smaller scale.
+ITEM_VIEWMODEL_BUILDERS.furnace = { kind: 'furnace', scale: 0.20 };
+ITEM_VIEWMODEL_POSES.furnace = { rest: { p: [0.29, -0.255, -0.585], r: [0.075, 0.20, 0.018] } };
+ITEMS.furnace.viewmodel = { kind: 'furnace', scale: 0.20 };
+

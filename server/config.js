@@ -1,0 +1,51 @@
+'use strict';
+// Shared server configuration and static-file MIME types.
+const path = require('path');
+
+const ROOT = path.resolve(__dirname, '..');
+const DEFAULT_PORT = 8021;
+const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
+const DAY_LENGTH = 600;
+const CHOP_HITS = 20;
+const LOG_HITS = 10;
+const RESOURCE_HITS = 14;
+// Projectile collision is simulated here, never decided by a hit report from
+// a client. These mirror the bow constants in main.js and the blocky avatar's
+// standing head/torso envelope in player-models.js.
+const ARROW_SPEED = 138;
+const ARROW_GRAVITY = 9.8;
+const ARROW_LEN = 1.1;
+const ARROW_EMBED = 0.075;
+const ARROW_MAX_AGE = 30;
+const ARROW_STEP_METERS = 0.08;
+const ARROW_EYE_HEIGHT = 1.7;
+const ARROW_DAMAGE_BODY = 40;
+const ARROW_DAMAGE_HEADSHOT = 80;
+const BACKPACK_LIFETIME_MS = 60 * 60 * 1000;
+const BACKPACK_SLOTS = 30;
+const MAX_STACK = 1000;
+const CHAT_MAX_LENGTH = 300;
+const CHAT_HISTORY_LIMIT = 100;
+const FURNACE_WOOD_CAPACITY = 1000;
+const FURNACE_WOOD_PER_SECOND = FURNACE_WOOD_CAPACITY / (30 * 60);
+const FURNACE_CHARCOAL_PER_WOOD = 0.8;
+const FURNACE_SIM_STEP = 0.25;
+const FURNACE_ORE_KINDS = ['metal_ore', 'sulfur_ore', 'high_quality_metal_ore'];
+const FURNACE_OUTPUT_KINDS = ['metal', 'high_quality_metal', 'sulfur', 'charcoal'];
+const FURNACE_RECIPES = {
+  metal_ore: { input: 'metal_ore', output: 'metal', burnSecondsPerItem: 3 },
+  sulfur_ore: { input: 'sulfur_ore', output: 'sulfur', burnSecondsPerItem: 1.5 },
+  high_quality_metal_ore: { input: 'high_quality_metal_ore', output: 'high_quality_metal', burnSecondsPerItem: 9 },
+};
+const PLAYER_COLORS = [
+  '#4f8fc0', '#d97745', '#6ca35a', '#b779b8', '#d1a542', '#4da9a0', '#c85f70', '#7a86cf',
+];
+const MIME = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8',
+};
+
+module.exports = { ROOT, DEFAULT_PORT, WS_GUID, DAY_LENGTH, CHOP_HITS, LOG_HITS, RESOURCE_HITS, ARROW_SPEED, ARROW_GRAVITY, ARROW_LEN, ARROW_EMBED, ARROW_MAX_AGE, ARROW_STEP_METERS, ARROW_EYE_HEIGHT, ARROW_DAMAGE_BODY, ARROW_DAMAGE_HEADSHOT, BACKPACK_LIFETIME_MS, BACKPACK_SLOTS, MAX_STACK, CHAT_MAX_LENGTH, CHAT_HISTORY_LIMIT, FURNACE_WOOD_CAPACITY, FURNACE_WOOD_PER_SECOND, FURNACE_CHARCOAL_PER_WOOD, FURNACE_SIM_STEP, FURNACE_ORE_KINDS, FURNACE_OUTPUT_KINDS, FURNACE_RECIPES, PLAYER_COLORS, MIME };

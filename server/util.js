@@ -1,0 +1,52 @@
+'use strict';
+// Pure validation/sanitization helpers shared by rooms and transport.
+const { BACKPACK_SLOTS, MAX_STACK } = require('./config');
+
+function clampNum(v, lo, hi, fallback = 0) {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : fallback;
+}
+function vec3(v, fallback = [0, 0, 0]) {
+  return Array.isArray(v) && v.length === 3 && v.every((n) => Number.isFinite(Number(n)))
+    ? v.map((n) => Number(n)) : fallback.slice();
+}
+function vec4(v, fallback = [0, 0, 0, 1]) {
+  return Array.isArray(v) && v.length === 4 && v.every((n) => Number.isFinite(Number(n)))
+    ? v.map((n) => Number(n)) : fallback.slice();
+}
+function cleanText(value, max, fallback = '') {
+  if (typeof value !== 'string') return fallback;
+  const s = value.replace(/[\u0000-\u001f\u007f<>]/g, '').trim().slice(0, max);
+  return s || fallback;
+}
+function sanitizeHit(hit) {
+  if (!hit || typeof hit !== 'object') return null;
+  return {
+    point: vec3(hit.point), normal: vec3(hit.normal, [0, 1, 0]),
+    ray: vec3(hit.ray, [0, 0, -1]),
+  };
+}
+function sanitizeRoom(value) {
+  const s = cleanText(value, 40, 'main').replace(/[^A-Za-z0-9_-]/g, '');
+  return s || 'main';
+}
+function normalizeStack(s, allowed) {
+  if (!s || typeof s !== 'object' || !allowed.includes(s.id)) return null;
+  const count = clampNum(s.count, 0, MAX_STACK, 0);
+  return count > 0 ? { id: s.id, count } : null;
+}
+function sanitizeInventory(input) {
+  const out = new Array(BACKPACK_SLOTS).fill(null);
+  if (!Array.isArray(input)) return out;
+  for (let i = 0; i < Math.min(input.length, BACKPACK_SLOTS); i++) {
+    const s = input[i];
+    if (!s || typeof s !== 'object' || typeof s.id !== 'string' || !/^[a-z_]{1,40}$/.test(s.id)) continue;
+    const count = Math.floor(clampNum(s.count, 0, MAX_STACK, 0));
+    if (count > 0) out[i] = { id: s.id, count };
+  }
+  return out;
+}
+function cloneStacks(items) { return items.map((s) => s ? { ...s } : null); }
+function zeroMap(keys) { return Object.fromEntries(keys.map((k) => [k, 0])); }
+
+module.exports = { clampNum, vec3, vec4, cleanText, sanitizeHit, sanitizeRoom, normalizeStack, sanitizeInventory, cloneStacks, zeroMap };

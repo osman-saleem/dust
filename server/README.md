@@ -1,0 +1,73 @@
+# Dust multiplayer server architecture
+
+The root `server.js` is now a small entry point (about 30 lines): it wires the
+modules below, starts the HTTP/WebSocket server when run as `node server.js`,
+and re-exports `{ createDustServer, simulateFurnace, normalizeFurnaceState,
+Room }` for probes/unit tests. No npm packages or build step are required.
+
+## Dependency direction
+
+```
+server.js (entry/CLI)
+  └─ server/app.js ........... HTTP static files + upgrade wiring + rooms Map
+       ├─ server/config.js ... constants, MIME, ROOT (project root)
+       └─ server/transport.js  RFC6455 frames, Client lifecycle, attachWebSocket
+            ├─ server/config.js
+            ├─ server/util.js
+            └─ server/room.js  one shared-world room state + protocol + tick
+                 ├─ server/config.js
+                 ├─ server/util.js
+                 ├─ server/furnace.js .... normalization + deterministic smelting
+                 └─ server/combat.js ..... server-side arrow volume/sweep math
+```
+
+There are no circular dependencies. `config.js` and `util.js` are leaves.
+
+## Module map
+
+| File | Responsibility | Main exports |
+|---|---|---|
+| `server.js` | CLI port selection, process error handling/listening, public module exports. | `createDustServer`, `simulateFurnace`, `normalizeFurnaceState`, `Room` |
+| `server/config.js` | All shared constants: protocol/frame/config timings, hit counts, arrow physics/hitbox constants, backpack lifetime/slots, stack/chat limits, furnace chemistry/recipes, player colors, MIME types, project ROOT. | named constants |
+| `server/util.js` | Pure input validation/sanitization: numeric clamps, vec3/vec4, text/HTML/control stripping, room names, inventory stack normalization/clone, zero maps. | `clampNum`, `vec3`, `cleanText`, `normalizeStack`, `sanitizeInventory`, ... |
+| `server/combat.js` | Server-authoritative projectile hit registration: standing player body/neck/head volumes, swept segment sampling, ballistic arrow advance, quaternion helpers for embedded arrows. No client hit report is trusted. | `simulateArrowOnServer`, `arrowPlayerZone`, `sweepArrowAgainstPlayers`, `unitVec3`, quaternion helpers |
+| `server/furnace.js` | Normalizes/clones furnace state and deterministically advances fuel, charcoal, ore smelting, outputs, blocked states. Shared by Room ticks and exported for tests. | `simulateFurnace`, `normalizeFurnaceState`, `cloneFurnaceState`, furnace transfer helpers |
+| `server/transport.js` | Minimal RFC6455 frame parser (masked client frames, text/ping/pong/close/fragmentation; uncompressed), `sendFrame`, per-socket Client lifecycle, HTTP upgrade validation and room join. Maintains guest counter; rooms Map is injected by `app.js`. | `sendFrame`, `Client`, `attachWebSocket` |
+| `server/room.js` | One room: clients/chat history/world maps; join/leave/broadcast/snapshot; owner state + authoritative vitals/hits; mutation ops for trees/logs/resources/builds/deployables/furnace/drops/arrows/backpacks; 20 Hz tick for furnaces, projectile flight/hits, arrow cleanup, backpack expiry and clock. | `class Room` |
+| `server/app.js` | Static file GET/HEAD handler (blocks dotfiles/dbg/node_modules/Microsoft), owns rooms Map, creates HTTP server and upgrades to `transport.attachWebSocket`. | `createDustServer`, `rooms` |
+
+## Adding protocol behavior
+
+1. Add any limit/constant to `server/config.js`.
+2. Add pure validation/simulation to the relevant helper (`combat.js`,
+   `furnace.js`, `util.js`) so it can be unit-tested and reused.
+3. Add the `op` case in `Room.handleOp` (or player-state logic) in `room.js`.
+   Broadcast/replay state needed by late joiners through `Room.snapshot()` and
+   `welcome`.
+4. Add the matching client publisher/handler in
+   `client/stages/17-loop-multiplayer.js` (or the owning client stage).
+5. Extend a real browser probe under `dbg/` and record results in
+   `todo-progress.md`.
+
+## Invariants / gotchas
+
+- Server authoritative: arrow launch derives from owner room state; tick sweeps
+  server player volumes and alone decides player damage/embedded drops.
+  Legacy `player:hit` ops are ignored. Non-player world stops are deferred to
+  the next tick and cannot cancel a player hit.
+- Trap-door/owner state: health can only be lowered by owner state, never healed
+  except explicit `player:respawn`; hunger/water fixed100.
+- Backpacks: dead-only creation, fresh uid per death, max30 sanitized stacks,
+  removed on empty `backpack:set` or `expiresAt` in tick (3,600,000 ms).
+- `transport.Client` calls `room.leave` on close; when the last client leaves,
+  `Room` clears its timer and invokes its injected `onEmpty(room)` callback so
+  the transport/app layer removes it from the rooms Map without Room importing
+  transport state.
+- `createDustServer` returns a plain Node server with `.dustRooms` for tests.
+  The root server exits with a clear message on EADDRINUSE.
+
+## Verification
+
+Start `node server.js` (default8021) and run probes from root `README.md`.
+`require('./server.js')` also gives `Room` for deterministic non-network tick
+tests (see `dbg/task26_death_backpack.js` backpack expiry checks).

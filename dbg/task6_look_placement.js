@@ -51,7 +51,16 @@ const URL = 'http://localhost:8021/index.html';
       const dx = tx - eye.x, dy = ty - eye.y, dz = tz - eye.z;
       isl.setYaw(Math.atan2(-dx, -dz));
       isl.setPitch(Math.atan2(dy, Math.hypot(dx, dz)));
-      await sleep(260);
+      // Wait for the aim-driven updateGhost refresh instead of assuming a
+      // fixed frame time: software WebGL startup can delay the first rendered
+      // frames on a busy host. If no valid candidate ever arrives, the
+      // deadline expires and the original assertions still fail normally.
+      const deadline = performance.now() + 2500;
+      while (performance.now() < deadline) {
+        await sleep(40);
+        if (B.candidates.length && B.candidates.some((c) => c.ok)) break;
+      }
+      await sleep(80);
     };
     const fresh = async () => { B.clearAll(); B.enterBuild(); isl.warp(20, 20); await sleep(70); };
 

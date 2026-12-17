@@ -1,0 +1,1126 @@
+'use strict';
+// Dust client stage: Animation loop, game multiplayer room client/state reconciliation, world publication hooks and window.__island debug facade.
+// Loaded in manifest order by client/boot.js as a classic script so stages share
+// the same global lexical environment. See client/README.md before editing.
+// ---------------- Loop ----------------
+const clock = new THREE.Clock();
+
+function bowTipNdcNow() {
+  if (!vmBowArrow || !vmBowArrow.visible) return null;
+  const tip = vmBowArrow.getObjectByName('arrowTip');
+  if (!tip) return null;
+  const p = tip.getWorldPosition(new THREE.Vector3());
+  camera.updateMatrixWorld(true);
+  const ndc = p.clone().project(camera);
+  return { x: ndc.x, y: ndc.y, z: ndc.z };
+}
+
+// ---------------- Multiplayer (WebSocket shared world) ----------------
+// The server owns one shared room: world mutations, tree/node health, server-
+// side furnace clocks and the day/night clock. Each client is authoritative
+// only over its own player state and the short physics life of objects it
+// threw or fired; those stream to everyone else and become shared world
+// records when they come to rest. Late joiners receive a complete snapshot.
+function createGameMultiplayer() {
+  const S = {
+    id: null, name: '', color: '#4f8fc0', room: 'main', online: false,
+    status: 'connecting', statusLabel: 'Connecting…', everWelcomed: false,
+    players: new Map(), peerBuilds: new Map(), peerDeploys: new Map(),
+    localSeq: 1, stateTimer: 0, hudTimer: 0, hudDirty: true,
+    remoteArrows: new Map(), localDropUpdates: 0, lastSendAt: 0, furnaceSeq: 0,
+  };
+  let statusEl = null, countEl = null, playersEl = null, roomEl = null, hudEl = null;
+
+  function safeEl(id) { return typeof document !== 'undefined' ? document.getElementById(id) : null; }
+
+  function setStatus(status, label) {
+    S.status = status; S.statusLabel = label || S.statusLabel;
+    S.hudDirty = true;
+    renderHud();
+  }
+
+  function makeRow(name, color, suffix, distance) {
+    const row = document.createElement('div');
+    row.className = 'mp-player';
+    const sw = document.createElement('span'); sw.className = 'mp-swatch'; sw.style.background = color || '#aaa';
+    const nm = document.createElement('span'); nm.className = 'mp-name'; nm.textContent = name || 'Player';
+    row.appendChild(sw); row.appendChild(nm);
+    if (suffix) { const tag = document.createElement('span'); tag.className = 'mp-you'; tag.textContent = suffix; row.appendChild(tag); }
+    if (Number.isFinite(distance)) {
+      const ds = document.createElement('span'); ds.className = 'mp-distance';
+      ds.textContent = distance >= 1000 ? (distance / 1000).toFixed(1) + ' km' : Math.round(distance) + ' m';
+      row.appendChild(ds);
+    }
+    return row;
+  }
+
+  function renderHud() {
+    S.hudDirty = false; S.hudTimer = 0.25;
+    if (!hudEl) {
+      hudEl = safeEl('multiplayer-hud'); statusEl = safeEl('mp-status-text');
+      countEl = safeEl('mp-count'); playersEl = safeEl('mp-players'); roomEl = safeEl('mp-room-label');
+    }
+    if (!hudEl) return;
+    const online = !!S.online && client.online;
+    const label = online ? 'Online' : (client.status === 'connecting' ? 'Connecting…' : 'Offline · solo');
+    hudEl.dataset.status = online ? 'online' : client.status;
+    if (statusEl) statusEl.textContent = label;
+    const rosterCount = (S.id ? 1 : 0) + S.players.size;
+    if (countEl) countEl.textContent = online ? rosterCount + (rosterCount === 1 ? ' explorer' : ' explorers') : '';
+    if (roomEl) {
+      roomEl.textContent = online ? 'Shared world · ' + S.room : (client.status === 'online' ? 'Joining…' : 'Start Dust with server.js for multiplayer');
+    }
+    if (!playersEl) return;
+    const rows = [];
+    if (S.id) rows.push(makeRow(S.name || 'You', S.color, 'you'));
+    for (const r of [...S.players.values()].sort((a, b) => (a.name || '').localeCompare(b.name || ''))) {
+      let dist = NaN;
+      if (r.hasState && r.display) dist = Math.hypot(r.display.x - pos.x, r.display.z - pos.z);
+      rows.push(makeRow(r.name, r.color, '', dist));
+    }
+    playersEl.replaceChildren(...rows);
+  }
+
+  function clearRemotePlayers() {
+    for (const r of S.players.values()) if (r.avatar) r.avatar.dispose();
+    S.players.clear();
+    S.hudDirty = true;
+  }
+
+  function netVital(value, fallback) {
+    const n = Number(value);
+    return Number.isFinite(n) ? Math.max(0, Math.min(100, n)) : fallback;
+  }
+
+  function hashStr(s) {
+    let h = 2166136261;
+    for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return h >>> 0;
+  }
+
+  function addRosterPlayer(p) {
+    if (!p || !p.id || p.id === S.id) return null;
+    let r = S.players.get(p.id);
+    if (!r) {
+      const color = p.color || '#4f8fc0';
+      const avatar = new BlockyPlayer({ id: p.id, name: p.name || 'Wanderer', color, seed: hashStr(p.id) });
+      avatar.root.visible = false;
+      scene.add(avatar.root);
+      const h = netVital(p.health, 100);
+      r = { id: p.id, name: p.name || 'Wanderer', color, avatar, target: null, display: null, hasState: false, lastStateAt: 0,
+        health: h, hunger: 100, water: 100, alive: p.alive !== false && h > 0,
+        diedAt: Number.isFinite(Number(p.diedAt)) ? Number(p.diedAt) : null, corpseSpawned: false };
+      S.players.set(p.id, r);
+    } else {
+      if (p.name && p.name !== r.name) { r.name = p.name; r.avatar.setName(p.name); }
+      if (p.color && p.color !== r.color) { r.color = p.color; r.avatar.root.userData.playerColor = p.color; }
+    }
+    S.hudDirty = true;
+    renderHud();
+    return r;
+  }
+
+  function removeRosterPlayer(id) {
+    const r = S.players.get(id);
+    if (!r) return;
+    if (r.avatar) r.avatar.dispose();
+    S.players.delete(id);
+    S.hudDirty = true;
+    renderHud();
+  }
+
+  function cloneViewState(s) {
+    return {
+      x: s.x, y: s.y, z: s.z, yaw: s.yaw, headYaw: s.headYaw, pitch: s.pitch,
+      moving: !!s.moving, sprinting: !!s.sprinting, onGround: s.onGround !== false, speed: Number(s.speed) || 0,
+      tool: s.tool || '', swing: s.swing ? { tool: s.swing.tool, t: s.swing.t } : null,
+      bow: s.bow ? { drawing: !!s.bow.drawing, ready: !!s.bow.ready, drawT: Number(s.bow.drawT) || 0 } : null,
+      health: s.health, hunger: 100, water: 100, alive: s.alive !== false,
+      diedAt: Number.isFinite(Number(s.diedAt)) ? Number(s.diedAt) : null,
+    };
+  }
+
+  function applyRemotePlayerState(s) {
+    if (!s || !s.id || s.id === S.id) return;
+    let r = S.players.get(s.id);
+    if (!r) r = addRosterPlayer(s);
+    if (!r) return;
+    if (s.name && s.name !== r.name) { r.name = s.name; r.avatar.setName(s.name); S.hudDirty = true; }
+    if (s.color && s.color !== r.color) { r.color = s.color; r.avatar.root.userData.playerColor = s.color; }
+    if (!s.ready) return;
+    const t = cloneViewState(s);
+    const wasAlive = r.alive;
+    r.health = netVital(t.health, r.health);
+    r.hunger = 100; r.water = 100; r.alive = t.alive !== false && r.health > 0;
+    r.diedAt = t.diedAt;
+    if (!r.hasState || !r.display) {
+      r.display = cloneViewState(s); r.hasState = true; r.avatar.root.visible = true;
+    } else if (Math.hypot(t.x - r.display.x, t.z - r.display.z) > 30 || Math.abs(t.y - r.display.y) > 20) {
+      // A teleport/warp should arrive promptly rather than sliding for seconds.
+      r.display = cloneViewState(s);
+    }
+    r.target = t;
+    r.lastStateAt = performance.now();
+    if (r.alive) {
+      r.corpseSpawned = false;
+      r.avatar.root.visible = true;
+    } else {
+      // The first dead update hides the standing avatar and freezes its last
+      // animated pose into individual ragdoll pieces. Later dead state packets
+      // and respawn both leave those already-flying pieces alone.
+      if (!r.corpseSpawned) {
+        r.avatar.update(0, r.display || r.target || {});
+        spawnCorpseFromAvatar(r.avatar, r.id, r.name);
+        r.corpseSpawned = true;
+      }
+      r.avatar.root.visible = false;
+    }
+  }
+
+  function updateRemotePlayers(dt) {
+    const ease = 1 - Math.exp(-dt * 19);
+    for (const r of S.players.values()) {
+      if (!r.hasState || !r.target || !r.display) continue;
+      const d = r.display, t = r.target;
+      d.x += (t.x - d.x) * ease; d.y += (t.y - d.y) * ease; d.z += (t.z - d.z) * ease;
+      d.yaw += wrapPi(t.yaw - d.yaw) * ease;
+      d.headYaw += wrapPi(t.headYaw - d.headYaw) * ease;
+      d.pitch += (t.pitch - d.pitch) * ease;
+      d.moving = t.moving; d.sprinting = t.sprinting; d.onGround = t.onGround; d.speed = t.speed;
+      d.tool = t.tool; d.swing = t.swing; d.bow = t.bow;
+      r.avatar.update(dt, d);
+    }
+  }
+
+  // ---- UID and serialization helpers -----------------------------------
+  function ownUid(prefix, n) { return (S.id || 'local') + ':' + prefix + n; }
+  function cleanDescriptor(piece) {
+    const d = JSON.parse(JSON.stringify(piece.d));
+    d.type = piece.type; d.id = piece.id;
+    return d;
+  }
+
+  function serializeDrop(rec) {
+    return {
+      uid: rec.netUid, owner: S.id, id: rec.id, count: rec.count,
+      pos: rec.mesh.position.toArray(), quat: rec.mesh.quaternion.toArray(),
+      sleeping: !!rec.sleeping, stuck: !!rec.stuck, arrow: !!rec.arrow,
+      ...(rec.stuckTo ? { stuckTo: rec.stuckTo, embedPos: rec.embedPos, embedQuat: rec.embedQuat } : {}),
+      ...(rec.supportPoint ? { supportPoint: rec.supportPoint, supportKind: rec.supportKind } : {}),
+      ...(rec.detached ? { detached: true } : {}),
+    };
+  }
+
+  function cloneStack(s) {
+    return s && s.id && Number(s.count) > 0 ? { id: s.id, count: Math.max(0, Number(s.count) || 0) } : null;
+  }
+
+  function furnaceStateOf(rec) {
+    return {
+      on: !!rec.on, fuel: { id: 'wood', count: Number(rec.fuel.count) || 0 },
+      ore: [cloneStack(rec.ore[0]), cloneStack(rec.ore[1])],
+      output: [cloneStack(rec.output[0]), cloneStack(rec.output[1]), cloneStack(rec.output[2])],
+      burnedWood: Number(rec.burnedWood) || 0, burnTime: Number(rec.burnTime) || 0,
+      charcoalProgress: Number(rec.charcoalProgress) || 0,
+      smeltProgress: {
+        metal_ore: Number(rec.smeltProgress.metal_ore) || 0,
+        sulfur_ore: Number(rec.smeltProgress.sulfur_ore) || 0,
+        high_quality_metal_ore: Number(rec.smeltProgress.high_quality_metal_ore) || 0,
+      },
+      produced: {
+        metal: Number(rec.produced.metal) || 0, high_quality_metal: Number(rec.produced.high_quality_metal) || 0,
+        sulfur: Number(rec.produced.sulfur) || 0, charcoal: Number(rec.produced.charcoal) || 0,
+      },
+      blocked: !!rec.blocked, stopReason: rec.stopReason || null,
+    };
+  }
+
+  function applyFurnaceState(rec, raw) {
+    if (!rec || rec.type !== 'furnace' || !raw) return;
+    rec.on = !!raw.on;
+    rec.fuel = { id: 'wood', count: Math.max(0, Number(raw.fuel && raw.fuel.count) || 0) };
+    rec.ore = [cloneStack(raw.ore && raw.ore[0]), cloneStack(raw.ore && raw.ore[1])];
+    rec.output = [cloneStack(raw.output && raw.output[0]), cloneStack(raw.output && raw.output[1]), cloneStack(raw.output && raw.output[2])];
+    rec.burnedWood = Number(raw.burnedWood) || 0; rec.burnTime = Number(raw.burnTime) || 0;
+    rec.charcoalProgress = Number(raw.charcoalProgress) || 0;
+    rec.smeltProgress = {
+      metal_ore: Number(raw.smeltProgress && raw.smeltProgress.metal_ore) || 0,
+      sulfur_ore: Number(raw.smeltProgress && raw.smeltProgress.sulfur_ore) || 0,
+      high_quality_metal_ore: Number(raw.smeltProgress && raw.smeltProgress.high_quality_metal_ore) || 0,
+    };
+    const p = raw.produced || {};
+    rec.produced = { metal: Number(p.metal) || 0, high_quality_metal: Number(p.high_quality_metal) || 0,
+      sulfur: Number(p.sulfur) || 0, charcoal: Number(p.charcoal) || 0 };
+    rec.blocked = !!raw.blocked; rec.stopReason = raw.stopReason || null;
+    updateFurnaceFire(rec.model.parts, rec.on && rec.fuel.count > 0, 0);
+    if (furnaceOpenRec === rec) renderFurnaceUI();
+  }
+
+  function applyDoorOpen(door, open, instant) {
+    open = !!open;
+    if (instant) {
+      door.open = open; door.openT = open ? 1 : 0;
+      door.angle = -DOOR_OPEN_ANGLE * door.openT; door.pivot.rotation.y = door.angle;
+      if (open) removeDoorCollider(door); else addDoorCollider(door);
+    } else if (!!door.open !== open) {
+      door.open = open;
+      if (open) removeDoorCollider(door);
+      else if (door.openT === 0) addDoorCollider(door);
+    }
+  }
+
+  function findDeployByNet(uid) { return DEPLOY.placed.find((q) => q.netUid === uid) || null; }
+
+  // ---- Snapshot reset and application ----------------------------------
+  function resetDroppedAndArrows() {
+    for (const rec of dropped) scene.remove(rec.mesh);
+    dropped.length = 0; target = null;
+    for (const a of flyingArrows) scene.remove(a.mesh);
+    flyingArrows.length = 0;
+    clearRemoteArrows();
+  }
+
+  function resetTreesBaseline() {
+    const up = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3(), m = new THREE.Matrix4();
+    for (const t of trees) {
+      if (t.decals) for (const d of t.decals) scene.remove(d.mesh);
+      t.decals = []; t.health = CHOP_HITS; t.state = 'alive'; t.fall = null; t.col.r = 0.3 * t.scale;
+      if (t.mesh) {
+        t.mesh.setMatrixAt(t.inst, t.matrix0); t.canopyMesh.setMatrixAt(t.inst, t.matrix0);
+        t.matrix.copy(t.matrix0);
+      }
+      if (t.bbMesh) {
+        t.matrix0.decompose(p, up, s); up.identity(); m.compose(p, up, s); t.bbMesh.setMatrixAt(t.inst, m);
+      }
+    }
+    for (const sp of SPECIES) {
+      if (sp.trunkMesh) sp.trunkMesh.instanceMatrix.needsUpdate = true;
+      if (sp.canopyMesh) sp.canopyMesh.instanceMatrix.needsUpdate = true;
+      if (sp.bbMesh) sp.bbMesh.instanceMatrix.needsUpdate = true;
+    }
+    fallingTrees.length = 0;
+  }
+
+  function resetLogsBaseline() {
+    for (const c of logColliders) {
+      if (!c || c.tag !== 'log') continue;
+      for (const m of c.decals) scene.remove(m);
+      c.decals = []; c.health = LOG_HITS; c.alive = true; c.gone = false;
+      if (logMesh) logMesh.setMatrixAt(c.idx, c.m);
+    }
+    if (logMesh) logMesh.instanceMatrix.needsUpdate = true;
+    fallingLogs.length = 0;
+  }
+
+  function resetResourcesBaseline() {
+    for (const n of resourceNodes) {
+      n.health = RESOURCE_NODE_HITS; n.hitsTaken = 0; n.alive = true; n.collected = {};
+      if (!n.mesh.parent) scene.add(n.mesh);
+      if (n.collider && !colliders.includes(n.collider)) addCollider(n.collider);
+    }
+  }
+
+  function resetDynamicWorld() {
+    withRemoteApply(() => {
+      while (BUILD.pieces.length) removePiece(BUILD.pieces[BUILD.pieces.length - 1]);
+      while (DEPLOY.placed.length) removeDeployable(DEPLOY.placed[DEPLOY.placed.length - 1]);
+      resetDroppedAndArrows();
+      clearBackpacks();
+      clearCorpses();
+      resetTreesBaseline();
+      resetLogsBaseline();
+      resetResourcesBaseline();
+      if (drag) { endDragVisuals(); drag = null; }
+    });
+    BUILD.nextId = 1; DEPLOY.nextId = 1; S.localSeq = 1;
+    BUILD.ghostKey = ''; DEPLOY.preview = null; target = null;
+  }
+
+  function finishTreeGone(tree) {
+    if (!tree || tree.state === 'gone') return;
+    for (const d of tree.decals) scene.remove(d.mesh);
+    tree.decals.length = 0;
+    if (tree.mesh) {
+      tree.mesh.setMatrixAt(tree.inst, _zeroM); tree.canopyMesh.setMatrixAt(tree.inst, _zeroM);
+      tree.mesh.instanceMatrix.needsUpdate = true; tree.canopyMesh.instanceMatrix.needsUpdate = true;
+    }
+    if (tree.bbMesh) { tree.bbMesh.setMatrixAt(tree.inst, _zeroM); tree.bbMesh.instanceMatrix.needsUpdate = true; }
+    tree.matrix.makeScale(0, 0, 0); tree.state = 'gone'; tree.health = 0; tree.col.r = 0;
+    const fi = fallingTrees.indexOf(tree); if (fi >= 0) fallingTrees.splice(fi, 1);
+  }
+
+  function finishLogGone(c) {
+    if (!c) return;
+    if (logMesh) { logMesh.setMatrixAt(c.idx, _zeroM); logMesh.instanceMatrix.needsUpdate = true; }
+    for (const m of c.decals) scene.remove(m);
+    c.decals.length = 0; c.alive = false; c.gone = true; c.health = 0;
+    for (let k = fallingLogs.length - 1; k >= 0; k--) if (fallingLogs[k].c === c) fallingLogs.splice(k, 1);
+  }
+
+  function applyRemoteBuildAdd(msg) {
+    if (!msg || !msg.uid || msg.owner === S.id) return;
+    if (BUILD.pieces.some((p) => p.netUid === msg.uid)) return;
+    if (!msg.d || typeof msg.d !== 'object') return;
+    let peer = S.peerBuilds.get(msg.owner);
+    if (!peer) { peer = new Map(); S.peerBuilds.set(msg.owner, peer); }
+    const d = JSON.parse(JSON.stringify(msg.d));
+    const localId = BUILD.nextId++;
+    peer.set(msg.nid, localId);
+    const remap = (v) => (v == null ? v : (peer.has(v) ? peer.get(v) : v));
+    d.id = localId; d.type = msg.type || d.type;
+    if (d.fid != null) d.fid = remap(d.fid);
+    if (d.sup != null) d.sup = remap(d.sup);
+    if (d.snapFloor != null) d.snapFloor = remap(d.snapFloor);
+    const piece = {
+      type: d.type, id: localId, fid: d.fid, yaw: d.yaw, e: d.e, poly: d.poly,
+      minY: d.minY, maxY: d.maxY, d, group: new THREE.Group(), meshes: [], colliders: [], floors: [],
+    };
+    if (d.x != null) { piece.x = d.x; piece.z = d.z; }
+    withRemoteApply(() => buildPieceInto(d, piece.group, piece.colliders, piece.floors, false));
+    buildGroup.add(piece.group);
+    BUILD.pieces.push(piece);
+    if ((d.type === 'foundation_sq' || d.type === 'foundation_tri') && BUILD.level === null) BUILD.level = d.top;
+    piece.netUid = msg.uid; piece.netNid = msg.nid; piece.netOwner = msg.owner;
+  }
+
+  function applyRemoteBuildRemove(uid) {
+    const p = BUILD.pieces.find((q) => q.netUid === uid);
+    if (!p) return;
+    withRemoteApply(() => removePiece(p));
+  }
+
+  function applyRemoteDeployAdd(msg, instant) {
+    if (!msg || !msg.uid || msg.owner === S.id) return;
+    if (findDeployByNet(msg.uid)) return;
+    let peerDeploy = S.peerDeploys.get(msg.owner);
+    if (!peerDeploy) { peerDeploy = new Map(); S.peerDeploys.set(msg.owner, peerDeploy); }
+    const peerBuild = S.peerBuilds.get(msg.owner) || new Map();
+    const data = msg.data || {};
+    const hostId = peerBuild.has(data.hostNid) ? peerBuild.get(data.hostNid) : null;
+    if (hostId == null) return;
+    let rec = null;
+    withRemoteApply(() => {
+      if (msg.type === 'door') {
+        rec = placeDoor({ hostId, x: data.x, z: data.z, base: data.base, yaw: data.yaw });
+      } else if (msg.type === 'ladder') {
+        rec = placeLadder({ hostId, x: data.x, z: data.z, base: data.base, yaw: data.yaw,
+          normal: { x: data.nx, z: data.nz }, tangent: { x: data.tx, z: data.tz } });
+      } else if (msg.type === 'furnace') {
+        rec = placeFurnace({ hostId, supportId: hostId, x: data.x, z: data.z, base: data.base, yaw: data.yaw });
+      }
+      if (rec) {
+        rec.netUid = msg.uid; rec.netNid = msg.nid; rec.netOwner = msg.owner;
+        peerDeploy.set(msg.nid, rec.id);
+        if (rec.type === 'door') applyDoorOpen(rec, data.open, instant !== false);
+        if (rec.type === 'furnace') applyFurnaceState(rec, msg.state);
+      }
+    });
+  }
+
+  function applyRemoteDeployRemove(uid) {
+    const rec = findDeployByNet(uid);
+    if (!rec) return;
+    withRemoteApply(() => removeDeployable(rec));
+  }
+
+  // ---- Arrows embedded in players ----------------------------------------
+  // A player-hit arrow is owned by the room but visually parented to its
+  // victim. Its anchor is stored in the victim's local frame (feet origin,
+  // body yaw) so translation and turning carry it along on every client. The
+  // shooter captures the anchor at the exact hit frame; the server forwards it
+  // with the arrow drop and includes it in snapshots for late joiners.
+  const embedUp = new THREE.Vector3(0, 1, 0);
+  const embedOffset = new THREE.Vector3();
+  const embedWorldPos = new THREE.Vector3();
+  const embedLocalPos = new THREE.Vector3();
+  const embedYawQ = new THREE.Quaternion();
+  const embedLocalQ = new THREE.Quaternion();
+
+  function playerFrame(playerId) {
+    if (playerId === S.id) return { position: pos, yaw };
+    const r = S.players.get(playerId);
+    if (!r || !r.avatar || !r.hasState) return null;
+    return { position: r.avatar.root.position, yaw: r.avatar.root.rotation.y };
+  }
+
+  function capturePlayerEmbed(playerId, worldPos, worldQuat) {
+    const frame = playerFrame(playerId);
+    if (!frame) return null;
+    embedYawQ.setFromAxisAngle(embedUp, frame.yaw);
+    embedOffset.copy(worldPos).sub(frame.position).applyQuaternion(embedYawQ.clone().invert());
+    embedLocalQ.copy(embedYawQ).invert().multiply(worldQuat).normalize();
+    return { pos: embedOffset.toArray(), quat: embedLocalQ.toArray() };
+  }
+
+  // Runs after updateRemotePlayers so a remote victim's root is already at
+  // this frame's interpolated position/yaw. Works identically for the locally
+  // owned arrow (shooter), the victim's remote drop and observers' drops.
+  function updateEmbeddedDrops() {
+    for (const rec of dropped) {
+      if (!rec.stuckTo || !Array.isArray(rec.embedPos) || !Array.isArray(rec.embedQuat)) continue;
+      const frame = playerFrame(rec.stuckTo);
+      if (!frame) continue;
+      embedYawQ.setFromAxisAngle(embedUp, frame.yaw);
+      embedLocalPos.fromArray(rec.embedPos);
+      embedWorldPos.copy(embedLocalPos).applyQuaternion(embedYawQ).add(frame.position);
+      embedLocalQ.fromArray(rec.embedQuat).normalize();
+      rec.mesh.position.copy(embedWorldPos);
+      rec.mesh.quaternion.copy(embedYawQ).multiply(embedLocalQ);
+    }
+  }
+
+  // Server hit replies own the whole outcome: remove any still-flying copy
+  // (local or remote), replace/adopt the shared arrow drop under the same
+  // network uid, and store the server-computed victim-local anchor.
+  function adoptServerArrowDrop(msg) {
+    const rm = msg && msg.rec;
+    if (!rm || !rm.uid || !Array.isArray(rm.embedPos) || !Array.isArray(rm.embedQuat)) return;
+    for (let i = flyingArrows.length - 1; i >= 0; i--) {
+      if (flyingArrows[i].netUid !== msg.uid) continue;
+      scene.remove(flyingArrows[i].mesh);
+      flyingArrows.splice(i, 1);
+    }
+    removeRemoteArrow(msg.uid);
+    const isRemote = rm.owner !== S.id;
+    let rec = dropped.find((d) => d.netUid === rm.uid);
+    if (!rec) {
+      const mesh = buildItemMesh('arrow');
+      if (!mesh) return;
+      mesh.position.fromArray(rm.pos || [0, 0, 0]);
+      mesh.quaternion.fromArray(rm.quat || [0, 0, 0, 1]);
+      scene.add(mesh);
+      rec = { id: 'arrow', count: 1, mesh, vel: new THREE.Vector3(), remote: isRemote, netUid: rm.uid };
+      dropped.push(rec);
+    }
+    rec.id = 'arrow'; rec.count = 1; rec.remote = isRemote; rec.netUid = rm.uid; rec.netOwner = rm.owner;
+    rec.sleeping = true; rec.stuck = true; rec.arrow = true; rec.playerHit = true;
+    rec.stuckTo = String(rm.stuckTo || '');
+    rec.embedPos = rm.embedPos.map(Number); rec.embedQuat = rm.embedQuat.map(Number);
+    rec.vel.set(0, 0, 0);
+    rec.netPos = new THREE.Vector3().fromArray(rm.pos || [0, 0, 0]);
+    rec.netQuat = new THREE.Quaternion().fromArray(rm.quat || [0, 0, 0, 1]);
+    if (rec.remote) { rec.mesh.position.copy(rec.netPos); rec.mesh.quaternion.copy(rec.netQuat); }
+    updateEmbeddedDrops();
+  }
+
+  function addRemoteDrop(recMsg) {
+    if (!recMsg || !recMsg.uid) return null;
+    if (dropped.some((d) => d.netUid === recMsg.uid)) return null;
+    if (recMsg.owner === S.id) return null;
+    const mesh = buildItemMesh(recMsg.id);
+    if (!mesh) return null;
+    mesh.position.fromArray(recMsg.pos || [0, 0, 0]);
+    mesh.quaternion.fromArray(recMsg.quat || [0, 0, 0, 1]);
+    scene.add(mesh);
+    const rec = {
+      id: recMsg.id, count: recMsg.count, mesh, vel: new THREE.Vector3(),
+      sleeping: !!recMsg.sleeping, remote: true, netUid: recMsg.uid, netOwner: recMsg.owner,
+      stuck: !!recMsg.stuck, arrow: !!recMsg.arrow,
+      netPos: new THREE.Vector3().fromArray(recMsg.pos || [0, 0, 0]),
+      netQuat: new THREE.Quaternion().fromArray(recMsg.quat || [0, 0, 0, 1]),
+    };
+    if (recMsg.stuckTo && Array.isArray(recMsg.embedPos) && recMsg.embedPos.length === 3 && Array.isArray(recMsg.embedQuat) && recMsg.embedQuat.length === 4) {
+      rec.stuckTo = String(recMsg.stuckTo);
+      rec.embedPos = recMsg.embedPos.map(Number);
+      rec.embedQuat = recMsg.embedQuat.map(Number);
+    }
+    if (rec.arrow && Array.isArray(recMsg.supportPoint) && recMsg.supportPoint.length === 3) {
+      rec.supportPoint = recMsg.supportPoint.map(Number);
+      rec.supportKind = recMsg.supportKind || 'terrain';
+      const host = rec.supportKind === 'terrain' ? null : classifyArrowSupport(rec.supportPoint[0], rec.supportPoint[1], rec.supportPoint[2]);
+      if (host) rec.supportRef = host.ref;
+    }
+    if (rec.arrow && recMsg.detached) {
+      rec.detached = true; rec.stuck = false; rec.sleeping = !!recMsg.sleeping;
+    }
+    dropped.push(rec);
+    return rec;
+  }
+
+  function applyDropUpdate(msg) {
+    if (!msg || msg.by === S.id) return;
+    const rec = dropped.find((d) => d.netUid === msg.uid);
+    if (!rec || !rec.remote) return;
+    if (msg.detached && rec.arrow && !rec.detached) detachArrow(rec, 'owner-detached');
+    rec.netPos.fromArray(msg.pos); rec.netQuat.fromArray(msg.quat); rec.sleeping = !!msg.sleeping;
+  }
+
+  function applyDropRemove(uid) {
+    for (let i = dropped.length - 1; i >= 0; i--) {
+      const rec = dropped[i];
+      if (rec.netUid !== uid) continue;
+      scene.remove(rec.mesh);
+      if (target === rec) target = null;
+      dropped.splice(i, 1);
+      return;
+    }
+  }
+
+  function updateRemoteDrops(dt) {
+    const ease = 1 - Math.exp(-dt * 24);
+    for (const rec of dropped) {
+      if (!rec.remote) continue;
+      if (rec.stuckTo) continue; // driven by the victim's frame in updateEmbeddedDrops
+      if (rec.detached && !isPlayerPresent(rec.netOwner)) continue; // ownerless fallback: local gravity simulation
+      rec.mesh.position.lerp(rec.netPos, ease);
+      rec.mesh.quaternion.slerp(rec.netQuat, ease);
+      if (rec.sleeping && rec.mesh.position.distanceToSquared(rec.netPos) < 1e-6) {
+        rec.mesh.position.copy(rec.netPos); rec.mesh.quaternion.copy(rec.netQuat);
+      }
+    }
+  }
+
+  function updateRemoteArrowMesh(ra) {
+    ra.mesh.position.copy(ra.tip).addScaledVector(ra.dir, -ARROW_LEN * 0.5);
+    ra.mesh.quaternion.setFromUnitVectors(_arrowZ, ra.dir);
+  }
+
+  function clearRemoteArrows() {
+    for (const ra of S.remoteArrows.values()) scene.remove(ra.mesh);
+    S.remoteArrows.clear();
+  }
+
+  function removeRemoteArrow(uid) {
+    const ra = S.remoteArrows.get(uid);
+    if (!ra) return;
+    scene.remove(ra.mesh);
+    S.remoteArrows.delete(uid);
+  }
+
+  function addRemoteArrow(a) {
+    if (!a || !a.uid || a.owner === S.id || S.remoteArrows.has(a.uid)) return;
+    const mesh = buildArrowMesh(1);
+    mesh.userData.isArrowProjectile = true;
+    scene.add(mesh);
+    const dir = new THREE.Vector3().fromArray(a.dir || [0, 0, -1]);
+    if (dir.lengthSq() < 0.25) dir.set(0, 0, -1);
+    dir.normalize();
+    const ra = {
+      uid: a.uid, dropUid: a.dropUid, owner: a.owner, mesh,
+      tip: new THREE.Vector3().fromArray(a.tip || [0, 0, 0]),
+      vel: new THREE.Vector3().fromArray(a.vel || [0, 0, 0]), dir, age: Math.max(0, Number(a.age) || 0),
+    };
+    updateRemoteArrowMesh(ra);
+    S.remoteArrows.set(ra.uid, ra);
+  }
+
+  function updateRemoteArrowsNetwork(msg) {
+    const ra = S.remoteArrows.get(msg.uid);
+    if (!ra) return;
+    if (msg.tip) ra.tip.fromArray(msg.tip);
+    if (msg.vel) ra.vel.fromArray(msg.vel);
+    if (msg.dir) {
+      ra.dir.fromArray(msg.dir);
+      if (ra.dir.lengthSq() < 0.25) ra.dir.set(0, 0, -1);
+      ra.dir.normalize();
+    }
+    if (Number.isFinite(msg.age)) ra.age = msg.age;
+    updateRemoteArrowMesh(ra);
+  }
+
+  function updateRemoteArrows(dt) {
+    for (const ra of S.remoteArrows.values()) {
+      ra.age += dt;
+      ra.vel.y -= ARROW_GRAVITY * dt;
+      ra.tip.addScaledVector(ra.vel, dt);
+      if (ra.vel.lengthSq() > 1) ra.dir.copy(ra.vel).normalize();
+      updateRemoteArrowMesh(ra);
+      if (ra.age > ARROW_MAX_AGE + 5) removeRemoteArrow(ra.uid);
+    }
+  }
+
+  function applyTreeHit(msg) {
+    const tree = trees[msg.i];
+    if (!tree) return;
+    const wasAlive = tree.state === 'alive';
+    if (msg.by !== S.id && wasAlive && msg.hit) {
+      const hit = {
+        object: tree.mesh, instanceId: tree.inst,
+        point: new THREE.Vector3().fromArray(msg.hit.point),
+        face: { normal: new THREE.Vector3().fromArray(msg.hit.normal) },
+      };
+      addChopDecal(tree, hit);
+      const p = new THREE.Vector3().fromArray(msg.hit.point);
+      const ray = new THREE.Vector3().fromArray(msg.hit.ray);
+      spawnToolSparks(p, ray.clone().negate(), 'axe', 'tree', 15);
+    }
+    tree.health = Math.max(0, Number(msg.health) || 0);
+    if (msg.fell || tree.health <= 0) {
+      if (tree.state === 'alive') {
+        const fd = msg.fallDir || [1, 0];
+        startFell(tree, { x: fd[0], z: fd[1] });
+      }
+    }
+  }
+
+  function applyLogHit(msg) {
+    const c = logColliders[msg.i];
+    if (!c || c.tag !== 'log') return;
+    const wasAlive = !!c.alive && c.health > 0;
+    if (msg.by !== S.id && wasAlive && msg.hit) {
+      const hit = {
+        object: logMesh, instanceId: c.idx,
+        point: new THREE.Vector3().fromArray(msg.hit.point),
+        face: { normal: new THREE.Vector3().fromArray(msg.hit.normal) },
+      };
+      addLogDecal(c, hit);
+      const p = new THREE.Vector3().fromArray(msg.hit.point);
+      const ray = new THREE.Vector3().fromArray(msg.hit.ray);
+      spawnToolSparks(p, ray.clone().negate(), 'axe', 'log', 15);
+    }
+    c.health = Math.max(0, Number(msg.health) || 0);
+    if (!msg.alive && c.alive) startLogDecay(c);
+  }
+
+  function applyResourceHit(msg) {
+    const node = resourceNodes.find((n) => n.id === msg.id);
+    if (!node) return;
+    const wasAlive = node.alive;
+    if (msg.by !== S.id && wasAlive && msg.hit) {
+      const p = new THREE.Vector3().fromArray(msg.hit.point);
+      const ray = new THREE.Vector3().fromArray(msg.hit.ray);
+      const count = node.type === 'metal' ? 18 : node.type === HIGH_QUALITY_RESOURCE_KIND ? 22 : 14;
+      spawnToolSparks(p, ray.clone().negate(), 'pickaxe', node.type, count);
+    }
+    node.health = Math.max(0, Number(msg.health) || 0);
+    node.hitsTaken = Math.max(0, Number(msg.hitsTaken) || 0);
+    if (!msg.alive && wasAlive) {
+      node.alive = false;
+      scene.remove(node.mesh);
+      if (node.collider) removeCollider(node.collider);
+    }
+  }
+
+  function applyWelcome(msg) {
+    S.id = msg.id; S.name = msg.name; S.color = msg.color; S.room = msg.room;
+    S.online = true; S.everWelcomed = true; S.hudDirty = true;
+    resetChatHistory(msg.chat || []);
+    S.localSeq = 1; S.peerBuilds.clear(); S.peerDeploys.clear(); clearRemotePlayers();
+    resetDynamicWorld();
+    timeOfDay = ((Number(msg.clock && msg.clock.timeOfDay) || 0) % 1 + 1) % 1;
+    for (const p of msg.players || []) {
+      if (p.id === S.id) continue;
+      addRosterPlayer(p);
+      if (p.ready) applyRemotePlayerState(p);
+    }
+    const snap = msg.snapshot || {};
+    withRemoteApply(() => {
+      for (const t of snap.trees || []) {
+        const tree = trees[t.i]; if (!tree) continue;
+        tree.health = Number(t.health) || 0;
+        if (t.state === 'gone') finishTreeGone(tree);
+        else if (t.state === 'falling') startFell(tree, { x: (t.fallDir || [1, 0])[0], z: (t.fallDir || [1, 0])[1] });
+      }
+      for (const l of snap.logs || []) {
+        const c = logColliders[l.i]; if (!c || c.tag !== 'log') continue;
+        c.health = Number(l.health) || 0;
+        if (l.gone) finishLogGone(c);
+        else if (!l.alive) { c.health = 0; if (c.alive) startLogDecay(c); }
+      }
+      for (const r of snap.resources || []) {
+        const node = resourceNodes.find((n) => n.id === r.id); if (!node) continue;
+        node.health = Number(r.health) || 0; node.hitsTaken = Number(r.hitsTaken) || 0;
+        if (!r.alive) { node.alive = false; scene.remove(node.mesh); if (node.collider) removeCollider(node.collider); }
+      }
+      for (const b of snap.builds || []) applyRemoteBuildAdd(b);
+      for (const d of snap.deployables || []) applyRemoteDeployAdd(d, true);
+      for (const d of snap.drops || []) addRemoteDrop(d);
+      for (const a of snap.arrows || []) addRemoteArrow(a);
+      for (const b of snap.backpacks || []) upsertBackpack(b);
+    });
+    S.stateTimer = 0; S.hudTimer = 0;
+    renderHud();
+  }
+
+  // The room detects an arrow/player contact, computes the zone and damage,
+  // and broadcasts this single authoritative result. Every client adopts the
+  // same embedded-arrow record. The shooter records the hit/blood here (there
+  // is no client prediction to reconcile); observers paint the same splatter;
+  // only the victim lowers local health/HUD, and gets no self-splatter.
+  function applyPlayerHit(msg) {
+    if (!msg || !msg.target) return;
+    const targetId = String(msg.target);
+    const newHealth = netVital(msg.health, 0);
+    const zone = msg.zone === 'headshot' ? 'headshot' : 'body';
+    const point = Array.isArray(msg.point) && msg.point.length === 3 && msg.point.every(Number.isFinite)
+      ? new THREE.Vector3(Number(msg.point[0]), Number(msg.point[1]), Number(msg.point[2])) : null;
+    let incoming = Array.isArray(msg.dir) && msg.dir.length === 3 && msg.dir.every(Number.isFinite)
+      ? new THREE.Vector3(Number(msg.dir[0]), Number(msg.dir[1]), Number(msg.dir[2])) : null;
+    if (incoming && incoming.lengthSq() < 1e-12) incoming = null;
+    if (msg.rec) adoptServerArrowDrop(msg);
+    if (targetId === S.id) {
+      const delta = health - newHealth;
+      if (delta > 0) damagePlayer(delta, zone === 'headshot' ? 'headshot' : 'arrow');
+      return;
+    }
+    const r = S.players.get(targetId);
+    if (r) {
+      const wasAlive = r.alive;
+      r.health = newHealth; r.alive = msg.alive !== false && newHealth > 0;
+      if (!r.alive) r.diedAt = Number(msg.diedAt) || Date.now();
+      if (wasAlive && !r.alive && !r.corpseSpawned) {
+        // Arrow death is known immediately from the authoritative hit packet;
+        // hide the avatar now rather than waiting for the next state echo.
+        r.avatar.update(0, r.display || r.target || {});
+        spawnCorpseFromAvatar(r.avatar, r.id, r.name);
+        r.corpseSpawned = true;
+        r.avatar.root.visible = false;
+      }
+    }
+    if (msg.attacker === S.id) {
+      ARROW_HIT_STATS.hits++;
+      if (zone === 'headshot') ARROW_HIT_STATS.headshotHits++; else ARROW_HIT_STATS.bodyHits++;
+      ARROW_HIT_STATS.lastTarget = targetId;
+      ARROW_HIT_STATS.lastTargetName = r ? r.name : null;
+      ARROW_HIT_STATS.lastZone = zone;
+      ARROW_HIT_STATS.lastDamage = Number(msg.damage) || (zone === 'headshot' ? ARROW_DAMAGE_HEADSHOT : ARROW_DAMAGE_BODY);
+      ARROW_HIT_STATS.lastPoint = Array.isArray(msg.point) ? msg.point.map((n) => +Number(n).toFixed(3)) : null;
+      ARROW_HIT_STATS.lastUid = msg.uid || null;
+      ARROW_HIT_STATS.lastMesh = zone === 'headshot' ? 'server-head' : 'server-body';
+      if (point) spawnBloodSplatter(point, incoming, zone, targetId);
+      ARROW_HIT_STATS.confirmedHits++;
+      ARROW_HIT_STATS.lastServerHealth = newHealth;
+      return;
+    }
+    if (point) spawnBloodSplatter(point, incoming, zone, targetId);
+  }
+
+  function handleMessage(msg) {
+    switch (msg.t) {
+      case 'welcome': applyWelcome(msg); break;
+      case 'player:join':
+        if (msg.player && msg.player.id !== S.id) {
+          addRosterPlayer(msg.player);
+          if (msg.player.ready) applyRemotePlayerState(msg.player);
+        }
+        break;
+      case 'player:state': applyRemotePlayerState(msg.state); break;
+      case 'player:hit': applyPlayerHit(msg); break;
+      case 'player:leave': removeRosterPlayer(msg.id); break;
+      case 'clock':
+        if (Number.isFinite(msg.timeOfDay)) timeOfDay = ((msg.timeOfDay % 1) + 1) % 1;
+        break;
+      case 'chat': addChatMessage(msg); break;
+      case 'tree:hit': applyTreeHit(msg); break;
+      case 'tree:gone': finishTreeGone(trees[msg.i]); break;
+      case 'log:hit': applyLogHit(msg); break;
+      case 'log:gone': finishLogGone(logColliders[msg.i]); break;
+      case 'resource:hit': applyResourceHit(msg); break;
+      case 'build:add': applyRemoteBuildAdd(msg); break;
+      case 'build:remove': applyRemoteBuildRemove(msg.uid); break;
+      case 'deploy:add': applyRemoteDeployAdd(msg, false); break;
+      case 'deploy:remove': applyRemoteDeployRemove(msg.uid); break;
+      case 'door:set': {
+        if (msg.by === S.id) break;
+        const rec = findDeployByNet(msg.uid);
+        if (rec && rec.type === 'door') applyDoorOpen(rec, msg.open, false);
+        break;
+      }
+      case 'furnace:set': {
+        // Our own edits are already applied locally; ignore their echo so a
+        // burst of synchronous edits cannot be rolled back by an older reply.
+        if (msg.by === S.id) break;
+        const rec = findDeployByNet(msg.uid);
+        if (rec && rec.type === 'furnace') applyFurnaceState(rec, msg.state);
+        break;
+      }
+      case 'furnace:update': {
+        const rec = findDeployByNet(msg.uid);
+        if (!rec || rec.type !== 'furnace') break;
+        // Ignore ticks generated from an older edit of ours. A newer set from
+        // another player (appliedBy !== S.id) is always authoritative here.
+        if (msg.appliedBy === S.id && Number(msg.appliedSeq || 0) < (rec.localEditSeq || 0)) break;
+        applyFurnaceState(rec, msg.state);
+        break;
+      }
+      case 'drop:add': addRemoteDrop(msg.rec); break;
+      case 'drop:update': applyDropUpdate(msg); break;
+      case 'drop:remove': applyDropRemove(msg.uid); break;
+      case 'arrow:launch': addRemoteArrow(msg.arrow); break;
+      case 'arrow:update': updateRemoteArrowsNetwork(msg); break;
+      case 'arrow:stick': removeRemoteArrow(msg.uid); addRemoteDrop(msg.rec); break;
+      case 'arrow:cancel': removeRemoteArrow(msg.uid); break;
+      case 'backpack:add': upsertBackpack(msg.rec); break;
+      case 'backpack:set': {
+        const bp = backpacks.find((b) => b.uid === msg.uid);
+        if (bp) { bp.items = normalizeBackpackItems(msg.items); if (backpackOpenRec === bp) renderBackpackUI(); }
+        break;
+      }
+      case 'backpack:remove': removeBackpack(msg.uid); break;
+      default: break;
+    }
+  }
+
+  function onDisconnect() {
+    S.online = false; S.hudDirty = true;
+    clearRemotePlayers();
+    clearRemoteArrows();
+    renderHud();
+  }
+
+  const client = new MultiplayerClient({
+    onMessage: (msg) => { try { handleMessage(msg); } catch (e) { console.warn('[multiplayer] message', msg && msg.t, e && e.message); } },
+    onStatus: (status, label) => setStatus(status, label),
+    onDisconnect,
+  });
+
+  // ---- Publish methods used by hooks elsewhere in main.js --------------
+  function publishBuildAdd(piece) {
+    if (!client.online) return;
+    const uid = ownUid('b', piece.id);
+    piece.netUid = uid; piece.netNid = piece.id; piece.netOwner = S.id;
+    client.op('build:add', { nid: piece.id, d: cleanDescriptor(piece) });
+  }
+  function publishBuildRemove(piece) {
+    if (!client.online) return;
+    client.op('build:remove', { uid: piece.netUid || ownUid('b', piece.id) });
+  }
+  function publishDeployAdd(rec) {
+    if (!client.online) return;
+    const uid = ownUid('e', rec.id);
+    rec.netUid = uid; rec.netNid = rec.id; rec.netOwner = S.id;
+    let data;
+    if (rec.type === 'door') data = { hostNid: rec.hostId, x: rec.x, z: rec.z, base: rec.base, yaw: rec.yaw, open: !!rec.open };
+    else if (rec.type === 'ladder') data = { hostNid: rec.hostId, x: rec.x, z: rec.z, base: rec.base, yaw: rec.yaw,
+      nx: rec.normal.x, nz: rec.normal.z, tx: rec.tangent.x, tz: rec.tangent.z };
+    else data = { hostNid: rec.hostId, x: rec.x, z: rec.z, base: rec.base, top: rec.top, yaw: rec.yaw, supportType: rec.supportType };
+    client.op('deploy:add', { nid: rec.id, type: rec.type, data,
+      ...(rec.type === 'furnace' ? { state: furnaceStateOf(rec) } : {}) });
+  }
+  function publishDeployRemove(rec) {
+    if (!client.online) return;
+    client.op('deploy:remove', { uid: rec.netUid || ownUid('e', rec.id) });
+  }
+  function publishDoor(door) {
+    if (!client.online || !door || door.type !== 'door') return;
+    client.op('door:set', { uid: door.netUid || ownUid('e', door.id), open: !!door.open });
+  }
+  function publishFurnace(rec) {
+    if (!client.online || !rec || rec.type !== 'furnace') return;
+    rec.localEditSeq = ++S.furnaceSeq;
+    client.op('furnace:set', { uid: rec.netUid || ownUid('e', rec.id), state: furnaceStateOf(rec), seq: rec.localEditSeq });
+  }
+  function publishDropAdd(rec) {
+    if (!client.online || rec.remote) return;
+    if (!rec.netUid) rec.netUid = ownUid('d', S.localSeq++);
+    rec.netOwner = S.id;
+    const msg = serializeDrop(rec);
+    delete msg.owner;
+    client.op('drop:add', msg);
+    rec.lastNetSend = performance.now();
+  }
+  function publishDropUpdate(rec, force) {
+    if (!client.online || !rec || rec.remote || !rec.netUid) return;
+    client.op('drop:update', { uid: rec.netUid, pos: rec.mesh.position.toArray(),
+      quat: rec.mesh.quaternion.toArray(), sleeping: !!rec.sleeping, detached: !!rec.detached });
+    rec.lastNetSend = performance.now(); S.localDropUpdates++;
+  }
+  function publishDropRemove(rec) {
+    if (!client.online || !rec || !rec.netUid) return;
+    client.op('drop:remove', { uid: rec.netUid });
+  }
+  function sendArrowUpdate(a) {
+    client.op('arrow:update', { uid: a.netUid, tip: a.tip.toArray(), vel: a.vel.toArray(), dir: a.dir.toArray(), age: a.age });
+    a.lastNetSend = performance.now();
+  }
+  function publishArrowLaunch(a) {
+    if (!client.online) return;
+    const seq = S.localSeq++;
+    a.netUid = ownUid('a', seq); a.netDropUid = ownUid('d', seq);
+    client.op('arrow:launch', { uid: a.netUid, dropUid: a.netDropUid,
+      tip: a.tip.toArray(), vel: a.vel.toArray(), dir: a.dir.toArray() });
+    a.lastNetSend = performance.now();
+  }
+  function publishArrowStick(a, rec) {
+    if (!client.online) return;
+    if (a.netDropUid) rec.netUid = a.netDropUid;
+    client.op('arrow:stick', { uid: a.netUid, dropUid: a.netDropUid, rec: serializeDrop(rec) });
+  }
+  function publishArrowCancel(a) {
+    if (!client.online || !a.netUid) return;
+    client.op('arrow:cancel', { uid: a.netUid });
+  }
+  function publishPlayerHit(hit) {
+    if (!client.online || !hit || !hit.target || !hit.uid) return false;
+    const point = Array.isArray(hit.point) && hit.point.length === 3 ? hit.point.map(Number) : null;
+    const dir = Array.isArray(hit.dir) && hit.dir.length === 3 ? hit.dir.map(Number) : null;
+    if (!point || !dir || !point.every(Number.isFinite) || !dir.every(Number.isFinite)) return false;
+    return client.op('player:hit', {
+      target: String(hit.target), zone: hit.zone === 'headshot' ? 'headshot' : 'body',
+      uid: String(hit.uid), point, dir,
+    });
+  }
+  function notifyRespawn() {
+    if (!client.online) return false;
+    return client.op('player:respawn', {});
+  }
+  function publishDeath(items) {
+    if (!client.online) return false;
+    const packed = Array.isArray(items) ? items.map((s) => s && s.id && s.count > 0 ? { id: s.id, count: s.count } : null) : [];
+    return client.op('player:death', { items: packed });
+  }
+  function publishBackpackSet(uid, items) {
+    if (!client.online || !uid) return false;
+    const packed = Array.isArray(items) ? items.map((s) => s && s.id && s.count > 0 ? { id: s.id, count: s.count } : null) : [];
+    return client.op('backpack:set', { uid: String(uid), items: packed });
+  }
+  function playerCanCarryArrow(playerId) {
+    if (playerId === S.id) return !playerDead && health > 0;
+    const r = S.players.get(playerId);
+    return !!(r && r.hasState && r.alive && r.health > 0);
+  }
+  function isPlayerPresent(playerId) {
+    if (playerId === S.id) return true;
+    return !!(client.online && S.players.has(playerId));
+  }
+  function hitPointPayload(point, normal, ray) {
+    return {
+      point: point ? [point.x, point.y, point.z] : [0, 0, 0],
+      normal: normal ? [normal.x, normal.y, normal.z] : [0, 1, 0],
+      ray: ray ? [ray.x, ray.y, ray.z] : [0, 0, -1],
+    };
+  }
+  function publishTreeHit(tree, point, normal, ray) {
+    if (!client.online) return;
+    client.op('tree:hit', { i: tree.netIndex, hit: hitPointPayload(point, normal, ray),
+      fallDir: [tree.fallDir.x, tree.fallDir.z] });
+  }
+  function publishLogHit(c, point, normal, ray) {
+    if (!client.online) return;
+    client.op('log:hit', { i: c.netIndex, hit: hitPointPayload(point, normal, ray) });
+  }
+  function publishResourceHit(node, point, ray) {
+    if (!client.online) return;
+    client.op('resource:hit', { id: node.id, hit: hitPointPayload(point, null, ray) });
+  }
+  function publishTreeGone(tree) {
+    if (!client.online || !tree || tree.netIndex == null) return;
+    client.op('tree:gone', { i: tree.netIndex });
+  }
+  function publishLogGone(c) {
+    if (!client.online || !c || c.netIndex == null) return;
+    client.op('log:gone', { i: c.netIndex });
+  }
+  function setClock(t) { if (client.online) client.op('clock:set', { timeOfDay: t }); }
+  function sendChat(text) {
+    if (!client.online) return false;
+    return client.op('chat:send', { text: String(text == null ? '' : text).slice(0, CHAT_CLIENT_MAX) });
+  }
+
+  function sendPlayerStateNow() {
+    if (!client.online) return;
+    const speed = Math.hypot(vel.x, vel.z);
+    client.op('player:state', { state: {
+      x: pos.x, y: pos.y, z: pos.z, yaw, headYaw, pitch,
+      moving: speed > 0.15, sprinting: !!playerSprinting, onGround, speed: +speed.toFixed(3),
+      tool: vmId || '', swing: swingT >= 0 && swingTool ? { tool: swingTool, t: +THREE.MathUtils.clamp(swingT, 0, 1).toFixed(3) } : null,
+      bow: vmId === 'bow' ? { drawing: !!BOW.drawing, ready: !!BOW.ready, drawT: +BOW.drawT.toFixed(3) } : null,
+      health: Math.round(health * 10) / 10, hunger: Math.round(hunger * 10) / 10, water: Math.round(waterLevel * 10) / 10,
+      alive: !playerDead,
+    } });
+    S.lastSendAt = performance.now();
+  }
+
+  function update(dt) {
+    // Player transform + pose stream (20 Hz).
+    if (client.online) {
+      S.stateTimer -= dt;
+      if (S.stateTimer <= 0) {
+        S.stateTimer = 0.05;
+        sendPlayerStateNow();
+      }
+      const now = performance.now();
+      for (const rec of dropped) {
+        if (rec.remote || rec.sleeping || !rec.netUid) continue;
+        if (now - (rec.lastNetSend || 0) >= 50) publishDropUpdate(rec, false);
+      }
+      // Do not stream projectile transforms: the room simulates flight,
+      // broadcasts arrow:update and decides every player hit itself.
+    }
+    updateRemoteDrops(dt);
+    updateRemotePlayers(dt);
+    updateEmbeddedDrops();
+    updateRemoteArrows(dt);
+    S.hudTimer -= dt;
+    if (S.hudDirty || S.hudTimer <= 0) renderHud();
+  }
+
+  return {
+    start() { client.start(); },
+    get online() { return client.online; },
+    get id() { return S.id; },
+    get name() { return S.name; },
+    get color() { return S.color; },
+    get room() { return S.room; },
+    get status() { return client.status; },
+    get playerCount() { return (client.online ? 1 : 0) + S.players.size; },
+    get remotePlayers() {
+      return [...S.players.values()].map((r) => ({
+        id: r.id, name: r.name, color: r.color, ready: r.hasState,
+        x: r.display ? r.display.x : 0, y: r.display ? r.display.y : 0, z: r.display ? r.display.z : 0,
+        yaw: r.display ? r.display.yaw : 0, model: r.avatar.root, animation: r.avatar.root.userData.animation,
+        target: r.target, health: r.health, hunger: r.hunger, water: r.water, alive: r.alive,
+        diedAt: r.diedAt, corpseSpawned: r.corpseSpawned, avatarVisible: r.avatar.root.visible,
+      }));
+    },
+    get remoteArrows() { return [...S.remoteArrows.values()]; },
+    get stats() { return { localDropUpdates: S.localDropUpdates, lastSendAt: S.lastSendAt, status: client.status }; },
+    get chat() { return { open: chatOpen, messages: chatMessages.map((m) => ({ ...m })), input: chatInputEl ? chatInputEl.value : '' }; },
+    client,
+    update,
+    syncNow: sendPlayerStateNow,
+    publishPlayerHit, notifyRespawn, publishDeath, publishBackpackSet,
+    playerCanCarryArrow, isPlayerPresent, capturePlayerEmbed,
+    publishBuildAdd, publishBuildRemove, publishDeployAdd, publishDeployRemove, publishDoor, publishFurnace,
+    publishDropAdd, publishDropUpdate, publishDropRemove,
+    publishArrowLaunch, publishArrowStick, publishArrowCancel,
+    hitTree: publishTreeHit, hitLog: publishLogHit, hitResource: publishResourceHit, setClock,
+    treeGone: publishTreeGone, logGone: publishLogGone,
+    sendChat, openChat, closeChat, sendChatMessage,
+  };
+}
+
+// Deferred client initialization: all stages are now loaded, so hotbar setup
+// can call build-mode helpers declared in later-downloaded stages.
+selectHotbar(0);
+
+MP = createGameMultiplayer();
+MP.start();
+
+// Run the first frame before exposing the diagnostic facade: probes wait for
+// window.__island, and that guarantees the aim/build/ghost systems have
+// already updated once even on slow headless software-rendered startup.
+animate();
+
+// Debug hook for browser console inspection.
+window.__island = { scene, camera, renderer, terrain, water, sampleTerrain, groundAt, playerGroundAt, cabin, floorRegions, addItem, items: ITEMS, itemModels: ITEM_MODELS, player: { pos, vel }, keys, get walkSpeed() { return WALK_SPEED; }, get runSpeed() { return RUN_SPEED; }, get airMove() { return AIR_MOVE; }, get airControl() { return AIR_CONTROL; }, get jumpVelocity() { return JUMP_VELOCITY; }, get jumpHeight() { return JUMP_HEIGHT; }, get wallTopMargin() { return WALL_TOP_MARGIN; }, setYaw: (v) => { yaw = v; headYaw = v; }, setPitch: (v) => { pitch = v; }, get yaw() { return yaw; }, get headYaw() { return headYaw; }, get altHeld() { return altHeld; }, get optionsOpen() { return optionsOpen; }, get started() { return started; }, warp: (x, z) => { pos.set(x, groundAt(x, z), z); vel.set(0, 0, 0); onGround = true; }, tick: updatePlayer, get onGround() { return onGround; }, get landPause() { return landPause; }, colliderCount: colliders.length, colliders, treeCount, trees, CHOP_HITS, TREE_WOOD_PER_HIT, RESOURCE_NODE_HITS, resourceNodes, resourceTypes: RESOURCE_TYPES, get sparkStats() { return { ...SPARK_STATS, active: sparks.length }; }, get swingState() { const pose = swingT >= 0 && swingTool && SWING_ANIM[swingTool] ? swingPose(swingTool, THREE.MathUtils.clamp(swingT, 0, 1)) : null; return { t: swingT, tool: swingTool, cooldown: swingCooldown, primaryHeld, pose }; }, swing: startSwing, pickaxeHit, chopHit, get swingCfg() { return { axe: { ...SWING_CFG.axe }, pickaxe: { ...SWING_CFG.pickaxe } }; }, swingPoseAt: (tool, u) => swingPose(tool, u), get swingAnimKeys() { return SWING_ANIM; }, get swinging() { return swingT >= 0; }, get vm() { return vmId; }, get vmGroup() { return vmGroup; }, get vmBowRest() { return { p: VM_BOW_REST.p.slice(), r: VM_BOW_REST.r.slice() }; }, get vmBowAim() { return { p: VM_BOW_AIM.p.slice(), r: VM_BOW_AIM.r.slice() }; }, get vmSway() { return { phase: VM_SWAY.phase, blend: VM_SWAY.blend, sprintMix: VM_SWAY.sprintMix, rate: VM_SWAY.rate, offset: { ...VM_SWAY.offset } }; }, get sprintingNow() { return playerSprinting; }, get bow() { return { drawTime: BOW.drawTime, chambered: BOW.chambered, magazineSize: BOW.magazineSize, drawing: BOW.drawing, drawT: BOW.drawT, drawProgress: BOW.drawing ? BOW.drawT / BOW.drawTime : 0, ready: BOW.ready, rmbHeld: BOW.rmbHeld, shots: BOW.shots, ammo: countArrows(), returnT: BOW.returnT, returnTime: BOW.returnTime }; }, get bowArrowView() { return vmBowArrow; }, get bowTipNdc() { return bowTipNdcNow(); }, get arrowProjectiles() { return flyingArrows; }, get arrowSpeed() { return ARROW_SPEED; }, bowStart: startBowDraw, bowRelease: releaseBowDraw, bowFire: tryFireBow, get vmLookSway() { return { yawVel: VM_LOOK.yawVel, pitchVel: VM_LOOK.pitchVel, rawYawVel: VM_LOOK.rawYawVel, rawPitchVel: VM_LOOK.rawPitchVel, targetX: VM_LOOK.targetX, targetY: VM_LOOK.targetY, x: VM_LOOK.x, y: VM_LOOK.y, maxX: VM_LOOK.maxX, maxY: VM_LOOK.maxY, ref: VM_LOOK.ref, velTau: VM_LOOK.velTau, offsetTau: VM_LOOK.offsetTau }; }, treeDebug, treePositions, treeBillboards, get treeSpCounts() { return SPECIES.map((s) => s.trees.length); }, species: SPECIES.map((s) => ({ id: s.id, trunkColor: s.trunkColor, canopyColor: s.canopyColor })), boulderCount, boulderPositions, logCount, branchCount, logPositions, branchPositions, woodDiag, setDayTime: (t) => { timeOfDay = ((t % 1) + 1) % 1; if (MP && MP.online) MP.setClock(timeOfDay); }, dayLength: DAY_LENGTH, get timeOfDay() { return timeOfDay; }, chat: { get open() { return chatOpen; }, get messages() { return chatMessages; }, get input() { return chatInputEl.value; }, openChat, closeChat, sendChatMessage }, inventory: { slots: inv, dropped, defaults: () => makeDefaultInventory(), get open() { return invOpen; }, get selected() { return selected; }, get target() { return target; }, toggle: toggleInventory, selectHotbar, throwItem, tryPickup, setLocked: (v) => { locked = v; syncOverlay(); } }, build: buildAPI, deploy: deployAPI, furnace: deployAPI, foliage: foliageAPI, treeModels: treeModelAPI, buildModels: buildModelsAPI, shortGrass: shortGrassAPI, grass: shortGrassAPI, multiplayer: MP, damagePlayer, respawnPlayer, get vitals() { return vitalsSnapshot(); }, get bloodStats() { return { ...BLOOD_STATS, active: bloodDrops.length, config: BLOOD_CONFIG }; }, get arrowHitStats() { return { ...ARROW_HIT_STATS }; }, spawnBloodSplatter, get billboardDist() { return BILLBOARD_DIST; }, backpacks: backpackAPI, corpses: corpseAPI };
+
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  if (cabin.fireLight) {
+    const t = clock.elapsedTime;
+    cabin.fireLight.intensity = 2.4 + Math.sin(t * 9.3) * 0.35 + Math.sin(t * 23.7) * 0.2;
+  }
+  updatePlayer(dt);
+  updateDeploy(dt);
+  updateFurnaceHold(dt);
+  updateBow(dt);
+  updateViewmodel(dt);
+  updateSwing(dt);
+  updateArrowSupports();
+  updateCorpses(dt);
+  updateThrown(dt);
+  updateArrows(dt);
+  updateSparks(dt);
+  updateBlood(dt);
+  updateFallingTrees(dt);
+  updateFallingLogs(dt);
+  updateSky(dt);
+  updateWater(clock.elapsedTime);
+  updatePickupUI();
+  updateBuild(dt);
+  updateShortGrass(dt);
+  MP.update(dt);
+  renderer.render(scene, camera);
+}

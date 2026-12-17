@@ -1,0 +1,471 @@
+'use strict';
+// Dust client stage: Held-item viewmodel poses/sway/swing-aware transform, hotbar runtime, inventory drag/drop and screen-to-ground ray-march.
+// Loaded in manifest order by client/boot.js as a classic script so stages share
+// the same global lexical environment. See client/README.md before editing.
+// ---- Viewmodel: the held item, rendered as a child of the camera ----
+scene.add(camera); // required so the camera's children (the viewmodel) render
+const vmGroup = new THREE.Group();
+camera.add(vmGroup);
+const VM_REST = { p: [0.312, -0.085, -0.55], r: [0.13, -1.53, 0.075] };
+const VM_START = { p: [0.36, -0.95, -0.32], r: [-1.2, -1.53, 0.05] };
+let vmMesh = null;
+let vmId = null;
+let vmT = 1;
+let vmBowArrow = null; // nocked-arrow aiming overlay (direct camera child)
+// Locomotion sway (walk bob). It is a viewmodel-only additive offset on top
+// of the rest/swing pose, so the item stays attached to the camera and keeps
+// its normal resting pose whenever the player stands still.
+const VM_SWAY = {
+  walkRate: 8.4,        // rad/s: comfortable walking cadence (~1.34 Hz)
+  sprintRate: 13.6,     // rad/s: noticeably quicker sprint cadence (~2.16 Hz)
+  walkAmp: { x: 0.018, y: 0.014, z: 0.004, rx: 0.012, ry: 0.006, rz: 0.028 },
+  sprintAmp: { x: 0.030, y: 0.024, z: 0.007, rx: 0.020, ry: 0.010, rz: 0.046 },
+  phase: 0,             // advances only while moving / fading out
+  blend: 0,             // smoothed 0..1 locomotion amount
+  sprintMix: 0,         // smoothed 0..1 walk-to-sprint character blend
+  rate: 0,              // current angular rate, for diagnostics
+  offset: { x: 0, y: 0, z: 0, rx: 0, ry: 0, rz: 0 },
+};
+// Camera-look sway. Turning the view lags the held item behind the head:
+// looking right translates it left on screen, and looking left translates it
+// right. The steady offset is proportional to camera angular velocity, from
+// zero up to Â±max at the 90Â°/s reference; faster turns clamp at the maximum.
+// Vertical pitch gets the matching opposite-direction Y response. Both the
+// measured angular velocity and the offset are low-pass filtered so a quick
+// turn ramps in smoothly and the item eases back to its default pose on stop.
+const VM_LOOK = {
+  ref: Math.PI / 2,      // 90 degrees per second = full reference sway
+  maxX: 0.075,           // camera-local metres at 90Â°/s (moving right => -X)
+  maxY: 0.045,           // camera-local metres for pitch at 90Â°/s
+  velTau: 0.035,         // seconds: angular-velocity smoothing
+  offsetTau: 0.05,       // seconds: viewmodel sway easing
+  maxMeasured: Math.PI * 4, // ignore absurd single-frame teleport spikes beyond 720Â°/s
+  yawVel: 0, pitchVel: 0, rawYawVel: 0, rawPitchVel: 0,
+  targetX: 0, targetY: 0, x: 0, y: 0,
+  prevYaw: null, prevPitch: null,
+};
+// Per-item viewmodel poses. The axe keeps its original constants above; the
+// bow rests low across the bottom-right like bow-resting.png, then raises and
+// cants diagonally into the drawn pose inspired by bow-aiming.png.
+// Task 6: the resting carry pose sits slightly lower on screen (Y lowered
+// from -0.215 to -0.25, about 31 px down at the default FOV). Aim/start poses
+// are unchanged.
+const VM_BOW_REST = { p: [0.25, -0.25, -0.56], r: [0.16, -0.30, -1.12] };
+const VM_BOW_START = { p: [0.34, -0.78, -0.42], r: [0.05, -0.35, -1.08] };
+const VM_BOW_AIM = { p: [0.065, -0.235, -0.56], r: [0.10, -0.12, -0.52] };
+const BOW_AIM_TIP_Z = 1.0; // camera-local aim tip: straight through screen centre
+// Bow gameplay state. `chambered` is the imaginary size-one magazine; taking
+// an arrow out of the inventory happens when RMB starts a pull, and firing
+// empties the chamber. Releasing RMB early cancels the draw but keeps the
+// already-chambered arrow for the next pull instead of consuming another.
+const BOW = {
+  drawTime: 1.0,      // seconds from RMB down to fully drawn/ready
+  chambered: 0,       // 0 or 1: size-one bow magazine
+  drawing: false,     // RMB is held and the string is being pulled
+  drawT: 0,           // seconds accumulated in the current pull
+  ready: false,       // pull has reached full draw
+  rmbHeld: false,
+  shots: 0,
+  lastShotAge: 0,
+  magazineSize: 1,
+  returnT: 0,         // 0..1 phase of the smooth post-draw/after-shot lowering
+  returnTime: 0.35,   // seconds to ease from the aimed pose back to the resting pose
+};
+// Temporary rotation used to keep the arm body-fixed while the head free-looks.
+const _vmAltAxis = new THREE.Vector3();
+const _vmAltQ = new THREE.Quaternion();
+
+function updateViewmodelSway(dt) {
+  const hspeed = Math.hypot(vel.x, vel.z);
+  const moving = onGround && hspeed > 0.2;
+  // Reach full sway at normal walking pace; sprinting changes the cadence and
+  // the amplitude rather than merely stretching the same animation.
+  const targetBlend = moving ? THREE.MathUtils.clamp(hspeed / WALK_SPEED, 0, 1) : 0;
+  const targetSprint = moving && playerSprinting && hspeed > WALK_SPEED * 0.9 ? 1 : 0;
+  const ease = 1 - Math.exp(-dt * 9);
+  VM_SWAY.blend += (targetBlend - VM_SWAY.blend) * ease;
+  VM_SWAY.sprintMix += (targetSprint - VM_SWAY.sprintMix) * (1 - Math.exp(-dt * 6));
+  if (VM_SWAY.blend < 1e-4) VM_SWAY.blend = 0;
+  if (VM_SWAY.sprintMix < 1e-4) VM_SWAY.sprintMix = 0;
+  VM_SWAY.rate = THREE.MathUtils.lerp(VM_SWAY.walkRate, VM_SWAY.sprintRate, VM_SWAY.sprintMix);
+  if (moving || VM_SWAY.blend > 0) VM_SWAY.phase += dt * VM_SWAY.rate;
+
+  const m = VM_SWAY.sprintMix, a = VM_SWAY.blend, p = VM_SWAY.phase;
+  const x = THREE.MathUtils.lerp(VM_SWAY.walkAmp.x, VM_SWAY.sprintAmp.x, m);
+  const y = THREE.MathUtils.lerp(VM_SWAY.walkAmp.y, VM_SWAY.sprintAmp.y, m);
+  const z = THREE.MathUtils.lerp(VM_SWAY.walkAmp.z, VM_SWAY.sprintAmp.z, m);
+  const rx = THREE.MathUtils.lerp(VM_SWAY.walkAmp.rx, VM_SWAY.sprintAmp.rx, m);
+  const ry = THREE.MathUtils.lerp(VM_SWAY.walkAmp.ry, VM_SWAY.sprintAmp.ry, m);
+  const rz = THREE.MathUtils.lerp(VM_SWAY.walkAmp.rz, VM_SWAY.sprintAmp.rz, m);
+  // A figure-eight: one side-to-side cycle per stride, two vertical dips with
+  // matching roll/pitch so the axe rocks naturally with the shoulders.
+  const s1 = Math.sin(p), s2 = Math.sin(p * 2);
+  VM_SWAY.offset.x = s1 * x * a;
+  VM_SWAY.offset.y = s2 * y * a;
+  VM_SWAY.offset.z = s1 * z * a;
+  VM_SWAY.offset.rx = s2 * rx * a;
+  VM_SWAY.offset.ry = s1 * ry * a;
+  VM_SWAY.offset.rz = s1 * rz * a;
+}
+
+function updateViewmodelLookSway(dt) {
+  if (VM_LOOK.prevYaw === null) {
+    VM_LOOK.prevYaw = yaw;
+    VM_LOOK.prevPitch = pitch;
+  }
+  const dyaw = wrapPi(yaw - VM_LOOK.prevYaw);
+  const dpitch = pitch - VM_LOOK.prevPitch;
+  VM_LOOK.prevYaw = yaw;
+  VM_LOOK.prevPitch = pitch;
+  if (dt <= 0) return;
+
+  const lim = VM_LOOK.maxMeasured;
+  // `yaw` is the body facing; during Alt free-look only headYaw changes, so the
+  // arm correctly sees no turn and stays body-fixed (task 2).
+  const rawYawVel = THREE.MathUtils.clamp(dyaw / dt, -lim, lim);
+  // Pitch only drives the arm while head and body are aligned. During Alt's
+  // independent head look the extra motion belongs to the head, not the arm.
+  const aligned = Math.abs(wrapPi(headYaw - yaw)) < 1e-4;
+  const rawPitchVel = aligned ? THREE.MathUtils.clamp(dpitch / dt, -lim, lim) : 0;
+  VM_LOOK.rawYawVel = rawYawVel;
+  VM_LOOK.rawPitchVel = rawPitchVel;
+
+  const kv = 1 - Math.exp(-dt / VM_LOOK.velTau);
+  VM_LOOK.yawVel += (rawYawVel - VM_LOOK.yawVel) * kv;
+  VM_LOOK.pitchVel += (rawPitchVel - VM_LOOK.pitchVel) * kv;
+  // Negative yaw velocity is a turn to the right, which pushes the item left
+  // (negative camera-local X); a left turn is positive and pushes it right.
+  // Positive pitch velocity is looking up, so negate to push the item down.
+  VM_LOOK.targetX = VM_LOOK.maxX * THREE.MathUtils.clamp(VM_LOOK.yawVel / VM_LOOK.ref, -1, 1);
+  VM_LOOK.targetY = -VM_LOOK.maxY * THREE.MathUtils.clamp(VM_LOOK.pitchVel / VM_LOOK.ref, -1, 1);
+  const ko = 1 - Math.exp(-dt / VM_LOOK.offsetTau);
+  VM_LOOK.x += (VM_LOOK.targetX - VM_LOOK.x) * ko;
+  VM_LOOK.y += (VM_LOOK.targetY - VM_LOOK.y) * ko;
+  // Once the camera has been still long enough, settle to exact zero rather
+  // than leaving an imperceptible asymptotic residue.
+  if (Math.abs(VM_LOOK.yawVel) < 1e-4 && Math.abs(VM_LOOK.pitchVel) < 1e-4 &&
+      Math.abs(VM_LOOK.x) < 2e-4 && Math.abs(VM_LOOK.y) < 2e-4) {
+    VM_LOOK.yawVel = 0; VM_LOOK.pitchVel = 0; VM_LOOK.x = 0; VM_LOOK.y = 0;
+    VM_LOOK.targetX = 0; VM_LOOK.targetY = 0;
+  }
+}
+
+function prepareViewmodelObj(obj, baseOrder) {
+  obj.traverse((o) => {
+    if (o.isMesh) {
+      o.material = o.material.clone();
+      // Solid multi-part models (logs, rolled blueprint, lit ore chunks) keep
+      // their depth buffer so near parts correctly occlude far parts. The old
+      // flat/unlit tool meshes keep the original always-on-top treatment.
+      const keepDepth = o.userData.vmDepthTest === true;
+      o.material.depthTest = keepDepth;
+      o.material.depthWrite = keepDepth;
+      o.renderOrder = baseOrder + (o.userData.vmOrder || 0);
+    }
+  });
+}
+
+// Camera-local position of the string nock at the full-draw aim pose. The
+// nocked-arrow overlay is sized so its point lands exactly at screen centre
+// when the bow reaches this pose.
+function bowAimNockCameraLocal() {
+  const q = new THREE.Quaternion().setFromEuler(
+    new THREE.Euler(VM_BOW_AIM.r[0], VM_BOW_AIM.r[1], VM_BOW_AIM.r[2], 'XYZ'));
+  return new THREE.Vector3(0.040, 0, 0.325).applyQuaternion(q).add(new THREE.Vector3(VM_BOW_AIM.p[0], VM_BOW_AIM.p[1], VM_BOW_AIM.p[2]));
+}
+
+function equipViewmodel(id) {
+  if (id === vmId) return;
+  if (vmId === 'bow' && id !== 'bow') {
+    // Holstering the bow cancels the pull; a chambered arrow stays in the
+    // imaginary size-one magazine until it is actually fired.
+    BOW.drawing = false; BOW.drawT = 0; BOW.ready = false; BOW.rmbHeld = false;
+  }
+  if (id === 'bow') BOW.returnT = 0; // a freshly equipped bow raises from its normal start pose
+  vmId = id;
+  if (vmMesh) { vmGroup.remove(vmMesh); vmMesh = null; }
+  if (vmBowArrow) vmBowArrow.visible = false;
+  if (!id || (id !== 'axe' && id !== 'bow' && id !== 'pickaxe' && !ITEM_VIEWMODEL_BUILDERS[id])) { vmGroup.visible = false; return; }
+  if (id === 'axe') {
+    vmMesh = buildAxeMesh(0.187);
+  } else if (id === 'pickaxe') {
+    vmMesh = buildPickaxeMesh(0.187);
+  } else if (id === 'bow') {
+    vmMesh = buildBowMesh(1);
+    if (!vmBowArrow) {
+      vmBowArrow = buildArrowMesh(1);
+      prepareViewmodelObj(vmBowArrow, 30);
+      camera.add(vmBowArrow);
+    }
+    const n1 = bowAimNockCameraLocal();
+    const arrowLen = new THREE.Vector3(0, 0, -BOW_AIM_TIP_Z).sub(n1).length();
+    vmBowArrow.scale.setScalar(arrowLen / 1.1);
+    vmBowArrow.visible = false;
+  } else {
+    const def = ITEM_VIEWMODEL_BUILDERS[id];
+    if (def.kind === 'resource') vmMesh = buildResourceItemMesh(id, def.scale);
+    else if (def.kind === 'wood') vmMesh = buildWoodBundleMesh(def.scale);
+    else if (def.kind === 'blueprint') vmMesh = buildBlueprintMesh(def.scale);
+    else if (def.kind === 'furnace') vmMesh = buildFurnaceModel({ scale: def.scale }).root;
+  }
+  prepareViewmodelObj(vmMesh, 10);
+  vmGroup.add(vmMesh);
+  vmGroup.visible = true;
+  vmT = 0; // play the raise-into-view animation
+}
+
+function updateViewmodel(dt) {
+  // Track/decay the sway state even while a non-model item (e.g. the building
+  // plan) is equipped, so switching back to the axe never resumes stale lag.
+  updateViewmodelLookSway(dt);
+  updateViewmodelSway(dt);
+  if (!vmMesh) return;
+  const isBow = vmId === 'bow';
+  const customPose = ITEM_VIEWMODEL_POSES[vmId];
+  const rest = isBow ? VM_BOW_REST : customPose ? customPose.rest : VM_REST;
+  const start = isBow ? VM_BOW_START : customPose ? (customPose.start || VM_START) : VM_START;
+  if (vmT < 1) {
+    vmT = Math.min(1, vmT + dt / 0.22);
+    const e = 1 - Math.pow(1 - vmT, 3); // ease-out
+    vmGroup.position.set(
+      start.p[0] + (rest.p[0] - start.p[0]) * e,
+      start.p[1] + (rest.p[1] - start.p[1]) * e,
+      start.p[2] + (rest.p[2] - start.p[2]) * e
+    );
+    vmGroup.rotation.set(
+      start.r[0] + (rest.r[0] - start.r[0]) * e,
+      start.r[1] + (rest.r[1] - start.r[1]) * e,
+      start.r[2] + (rest.r[2] - start.r[2]) * e
+    );
+  } else {
+    vmGroup.position.set(rest.p[0], rest.p[1], rest.p[2]);
+    vmGroup.rotation.set(rest.r[0], rest.r[1], rest.r[2]);
+  }
+  if (isBow) {
+    // While drawing, the aim blend follows the pull. After firing or releasing
+    // the pull, returnT carries the pose smoothly back to rest over returnTime
+    // instead of dropping drawT to zero and snapping the model down at once.
+    let raw = 0;
+    if (BOW.drawing) {
+      raw = THREE.MathUtils.clamp(BOW.drawT / BOW.drawTime, 0, 1);
+      if (BOW.returnT > 0) BOW.returnT = Math.max(0, BOW.returnT - dt / BOW.returnTime);
+    } else if (BOW.returnT > 0) {
+      BOW.returnT = Math.max(0, BOW.returnT - dt / BOW.returnTime);
+    }
+    if (BOW.returnT < 1e-7) BOW.returnT = 0;
+    const phase = Math.max(raw, BOW.returnT);
+    const ep = phase * phase * (3 - 2 * phase);
+    if (ep > 0) {
+      // Raise from the resting carry pose into the diagonal full-draw pose.
+      vmGroup.position.set(
+        THREE.MathUtils.lerp(rest.p[0], VM_BOW_AIM.p[0], ep),
+        THREE.MathUtils.lerp(rest.p[1], VM_BOW_AIM.p[1], ep),
+        THREE.MathUtils.lerp(rest.p[2], VM_BOW_AIM.p[2], ep));
+      vmGroup.rotation.set(
+        THREE.MathUtils.lerp(rest.r[0], VM_BOW_AIM.r[0], ep),
+        THREE.MathUtils.lerp(rest.r[1], VM_BOW_AIM.r[1], ep),
+        THREE.MathUtils.lerp(rest.r[2], VM_BOW_AIM.r[2], ep));
+    }
+    const bowData = vmMesh.userData.bow;
+    setBowString(vmMesh, ep);
+    if (vmBowArrow) {
+      const show = BOW.drawing && BOW.chambered > 0;
+      vmBowArrow.visible = show;
+      if (show) {
+        // Ideal (unswayed) camera-local nock of the string, then point the
+        // fixed-length arrow from it along the ray toward the screen-centre
+        // aim tip. At full draw that ray is exactly |arrow| long, so tip = T.
+        const nockCam = bowData.nockLocal.clone().applyQuaternion(vmGroup.quaternion).add(vmGroup.position);
+        const aimTip = new THREE.Vector3(0, 0, -BOW_AIM_TIP_Z);
+        const dir = aimTip.clone().sub(nockCam);
+        if (dir.lengthSq() < 1e-10) dir.set(0, 0, -1);
+        dir.normalize();
+        const arrowLen = vmBowArrow.scale.x * 1.1;
+        vmBowArrow.position.copy(nockCam).addScaledVector(dir, arrowLen * 0.5);
+        vmBowArrow.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), dir);
+      }
+    }
+  }
+  vmGroup.scale.set(1, 1, 1);
+  if (swingT >= 0 && SWING_ANIM[swingTool]) {
+    // Task 6: the whole held tool lunges from the right through screen centre
+    // with its head right on the crosshair at the hit frame (see swingPose).
+    const pose = swingPose(swingTool, THREE.MathUtils.clamp(swingT, 0, 1));
+    vmGroup.position.set(pose.p[0], pose.p[1], pose.p[2]);
+    vmGroup.rotation.set(pose.r[0], pose.r[1], pose.r[2]);
+    vmGroup.scale.set(pose.s[0], pose.s[1], pose.s[2]);
+  }
+  vmGroup.position.x += VM_SWAY.offset.x + VM_LOOK.x;
+  vmGroup.position.y += VM_SWAY.offset.y + VM_LOOK.y;
+  vmGroup.position.z += VM_SWAY.offset.z;
+  vmGroup.rotation.x += VM_SWAY.offset.rx;
+  vmGroup.rotation.y += VM_SWAY.offset.ry;
+  vmGroup.rotation.z += VM_SWAY.offset.rz;
+  // Alt free-look turns only the head; the arm holding the item belongs to the
+  // body. vmGroup is parented to the camera for screen-space rendering, so
+  // when the head is turned away from the body counter-rotate the viewmodel
+  // about the world-up axis, expressed in camera-local coordinates. This is
+  // the exact rigid counter-rotation of the camera's extra head yaw (including
+  // during the release ease), keeping the item's world position and
+  // orientation fixed relative to the stationary torso. At full free-look the
+  // axe therefore swings out of view instead of remaining glued to the screen.
+  const altOff = wrapPi(headYaw - yaw);
+  if (Math.abs(altOff) > 1e-7) {
+    // Camera-local direction of world +Y for a YXZ camera pitched by `pitch`.
+    _vmAltAxis.set(0, Math.cos(pitch), -Math.sin(pitch));
+    _vmAltQ.setFromAxisAngle(_vmAltAxis, -altOff);
+    vmGroup.position.applyQuaternion(_vmAltQ);
+    vmGroup.quaternion.premultiply(_vmAltQ);
+  }
+  // The nocked-arrow overlay is a direct camera child so its tip can land on
+  // the exact centre pixel. During Alt's head-only look the arm leaves the
+  // view, so hide the aiming overlay rather than leaving it floating.
+  if (isBow && vmBowArrow && Math.abs(altOff) > 1e-5) vmBowArrow.visible = false;
+}
+
+function selectHotbar(i) {
+  selected = THREE.MathUtils.clamp(i, 0, 5);
+  renderSlots();
+  const item = inv[HOTBAR_START + selected];
+  if (item) {
+    equipViewmodel(item.id);
+    // The building plan toggles build mode on/off; any other item leaves it.
+    if (item.id === 'build_plan') enterBuildMode();
+    else exitBuildMode();
+  } else {
+    equipViewmodel(null);
+    exitBuildMode();
+  }
+}
+// Initial hotbar selection is performed by stage 17 after build-mode handlers
+// (defined in a later stage) are available; see boot/deferred initialization.
+
+// ---- Drag & drop ----
+let drag = null; // { slot }
+let dragOverEl = null;
+
+function startDrag(slot) {
+  drag = { slot };
+  slotEls[slot].classList.add('drag-src');
+  ghostEl.style.backgroundImage = 'url("' + ITEMS[inv[slot].id].iconUrl + '")';
+  ghostEl.style.display = 'block';
+}
+
+function endDragVisuals() {
+  for (const el of slotEls) el.classList.remove('drag-src', 'drag-over');
+  for (const el of document.querySelectorAll('.furnace-slot')) el.classList.remove('drag-src', 'drag-over', 'accepts', 'reject');
+  for (const el of document.querySelectorAll('.backpack-slot')) el.classList.remove('drag-src', 'drag-over');
+  ghostEl.style.display = 'none';
+  dragOverEl = null;
+}
+
+document.addEventListener('mousemove', (e) => {
+  if (!drag) return;
+  ghostEl.style.left = e.clientX + 'px';
+  ghostEl.style.top = e.clientY + 'px';
+  const under = document.elementFromPoint(e.clientX, e.clientY);
+  const fEl = under && under.closest ? under.closest('[data-furnace-slot]') : null;
+  const bEl = under && under.closest ? under.closest('[data-backpack-slot]') : null;
+  const el = fEl || bEl || (under && under.closest ? under.closest('[data-slot]') : null);
+  if (el !== dragOverEl) {
+    if (dragOverEl) dragOverEl.classList.remove('drag-over');
+    dragOverEl = el;
+    if (el) {
+      el.classList.add('drag-over');
+      // While carrying an inventory item over the furnace, hint which slots
+      // accept it. Output slots are take-only and always reject deposits.
+      if (fEl && !drag.furnace) {
+        const src = inv[drag.slot];
+        for (const fs of document.querySelectorAll('.furnace-slot')) {
+          const ok = src && furnaceSlotAccepts(fs.dataset.furnaceSlot, src.id);
+          fs.classList.toggle('accepts', !!ok); fs.classList.toggle('reject', !ok);
+        }
+      }
+    }
+  }
+});
+
+document.addEventListener('mouseup', (e) => {
+  if (!drag) return;
+  const src = drag;
+  const under = document.elementFromPoint(e.clientX, e.clientY);
+  const fEl = under && under.closest ? under.closest('[data-furnace-slot]') : null;
+  const bEl = under && under.closest ? under.closest('[data-backpack-slot]') : null;
+  const el = under && under.closest ? under.closest('[data-slot]') : null;
+  endDragVisuals();
+  drag = null;
+  if (src.furnace) {
+    // Dragging out of a furnace: fuel/ore stacks return to inventory, and
+    // finished output stacks are collected the same way. A furnace slot can
+    // never be dropped into another furnace slot (no input shuffling).
+    if (el) withdrawFurnaceStack(src, Number(el.dataset.slot));
+    return;
+  }
+  if (src.backpack) {
+    if (el) withdrawBackpackToInventory(src.backpack, src.slot, Number(el.dataset.slot));
+    return;
+  }
+  const srcSlot = src.slot;
+  if (fEl) {
+    depositInventorySlotToFurnace(srcSlot, fEl);
+    return;
+  }
+  if (bEl && backpackOpen && backpackOpenRec) {
+    depositInventorySlotToBackpack(srcSlot, backpackOpenRec, Number(bEl.dataset.backpackSlot));
+    return;
+  }
+  if (el) {
+    const j = Number(el.dataset.slot);
+    if (j !== srcSlot && inv[j] !== undefined) {
+      const tmp = inv[j];
+      inv[j] = inv[srcSlot];
+      inv[srcSlot] = tmp;
+      renderSlots();
+    }
+  } else {
+    throwItem(srcSlot);
+  }
+});
+
+// March the camera ray through the height field instead of raycasting the
+// terrain mesh: sampleTerrain is a few array lookups, so ~1600 samples cost
+// far less than three.js testing every triangle of the 320x320 grid.
+function screenToGround(clientX, clientY) {
+  const ndc = new THREE.Vector2(
+    (clientX / window.innerWidth) * 2 - 1,
+    -(clientY / window.innerHeight) * 2 + 1
+  );
+  const raycaster = new THREE.Raycaster();
+  // setFromCamera reads camera.matrixWorld as-is, but the renderer only
+  // refreshes it at the end of the frame â€” without this, a camera moved
+  // earlier in the same tick would cast against the previous frame's matrix.
+  camera.updateMatrixWorld();
+  raycaster.setFromCamera(ndc, camera);
+  const o = raycaster.ray.origin, d = raycaster.ray.direction;
+  const lim = WORLD_SIZE / 2 - 2;
+  let a = 0, b = 0.5;
+  for (let t = 0.5; t <= 800; t += 0.5) {
+    const x = o.x + d.x * t, z = o.z + d.z * t;
+    if (Math.abs(x) > lim || Math.abs(z) > lim) break;
+    if (o.y + d.y * t <= groundAt(x, z)) {
+      for (let k = 0; k < 12; k++) { // bisect the crossing
+        const m = (a + b) / 2;
+        if (o.y + d.y * m <= groundAt(o.x + d.x * m, o.z + d.z * m)) b = m;
+        else a = m;
+      }
+      const tt = (a + b) / 2;
+      return new THREE.Vector3(o.x + d.x * tt, o.y + d.y * tt, o.z + d.z * tt);
+    }
+    a = t; b = t + 0.5;
+  }
+  // Looking at the sky or past the world edge: drop a couple of meters ahead.
+  const f = new THREE.Vector3();
+  camera.getWorldDirection(f);
+  const p = camera.position.clone().addScaledVector(f, 2.5);
+  p.x = THREE.MathUtils.clamp(p.x, -lim, lim);
+  p.z = THREE.MathUtils.clamp(p.z, -lim, lim);
+  p.y = groundAt(p.x, p.z);
+  return p;
+}
+
+// ============================================================
