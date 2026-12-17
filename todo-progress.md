@@ -323,3 +323,25 @@ FEATURE_CHECKS                           exit=0  229/229
 ```
 
 Legacy historical probes `dbg/task6_ui_radial.js` and `dbg/task8_radial_hold.js` are not in README's required/affected list and remain incompatible with the current design: they were written for an unlocked real OS cursor or the older fake dot respectively. No test was deleted or weakened to hide a code regression; new task23 replaces the superseded soft-lock assertions with direct checks for the latest reported aiming/visibility/centring defects.
+
+### Synced feature-branch and final merged-primary verification
+
+After feature commit `7afd7d2` and feature ledger `eb599d6`, `git fetch origin` / `git pull --ff-only origin master` reported primary still at `24d7f64`; `git merge master` on `fix/radial-native-aim` was already up to date and `git merge-base --is-ancestor master HEAD` exited 0. The synced branch was merged into refreshed `master` with `git merge --no-ff fix/radial-native-aim -m "Merge branch 'fix/radial-native-aim'"`, producing `b614e9c`.
+
+Final checks on both the synced feature branch and merged primary `b614e9c` used a fresh project `node server.js 8021` for every probe, no SHOT overrides, and all exited 0 with zero FAIL lines and zero page/console errors:
+
+```
+node dbg/task1_hq_metal.js               exit=0  ALL PASS 14/14
+node dbg/task2_item_models.js            exit=0  ALL PASS 37/37
+node dbg/task3_furnace.js                exit=0  ALL PASS 66/66
+node dbg/task13_multiplayer.js           exit=0  ALL PASS 40/40
+REQUIRED_SUITE                           exit=0  157/157
+node dbg/task23_radial_cursor_repeat.js  exit=0  ALL PASS 13/13
+node dbg/task15_escape_lock.js           exit=0  ALL PASS 17/17
+node dbg/task16_furnace_tab.js           exit=0  ALL PASS 14/14
+node dbg/task18_text_chat.js             exit=0  ALL PASS 28/28
+AFFECTED_ADDITIONAL                      exit=0  72/72
+FINAL_CHECKS                             exit=0  229/229
+```
+
+`SHOT=1 node dbg/task23_radial_cursor_repeat.js` also passed 13/13; its two committed screenshots were inspected and show the drawn arrow at exact ring centre both on an initial opening and on the first opening after real placement. Headed physical CUA verification was run on the same runtime patch before merge and is detailed in the R2 row above. After final checks no Dust server remained: port 8021 not listening, no `node ... server.js` or `start-server.bat` process, and both temporary debug Edge profiles/windows were closed and removed. Remaining scope/risk: the radial pointer is an intentionally drawn arrow while native pointer lock stays active, not the OS hardware cursor; this is what makes its centre position and visibility deterministic and preserves unlimited relative mouse-look. If the browser refuses native pointer lock altogether, the existing general soft-lock fallback still applies and is outside this fix's normal tested path. No long-session or multi-monitor soak was performed.
