@@ -11,5 +11,6 @@
    DONE 9c03274 — furnaces use their lathe silhouette and ore nodes use rendered lumpy hull levels/triangles; both tops are jumpable; `node dbg/task17_prop_tops.js` 9/9.
 
 5: if im on a ladder and i hold w and then jump, i should only be launched forward, not forward and up. i only get launched up if i only press space, or if im looking up. w and jump launches me in the direction im looking, while only jump launches me up. also make the launch distance further. remember if the launch causes me to leave the ladder "zone" then whatever velocity i left it at should be the velocity i start at once i enter gravity again.
+   DONE af0300d — jumps launch ballistically at 7.5 m/s: Space alone straight up, movement keys along look-relative direction (W level = pure forward); velocity is carried out of the zone into gravity; `node dbg/task8_ladder.js` 23/23.
 
 6: add a text chat that everyone on the server can chat with. t to open it, enter to send message, tab to close it, and whenever the text chat closes, from either a message getting sent or you exiting with tab, the cursor should go back to controlling the camera again. really i dont see a scenario that the cursor should be free to move unless im in some kind of gui.
