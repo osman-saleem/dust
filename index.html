@@ -378,6 +378,80 @@
       background: rgba(10,17,24,.5); border: 1px solid rgba(255,255,255,.10);
       color: rgba(244,241,232,.66); font: 700 10px/1 ui-monospace, Consolas, monospace; letter-spacing: .8px; }
     #chat.open #chat-keyhint { display: none; }
+    /* ---- Player vitals (bottom right) ----
+       Three flat, translucent colour bars floating over the scene, following
+       the health-bar reference: lime health, blue water and orange hunger,
+       each with a pale icon inside its left edge. No opaque backing panel. */
+    #vitals {
+      position: fixed; right: 24px; bottom: 24px; z-index: 21;
+      width: clamp(200px, 19vw, 260px);
+      display: flex; flex-direction: column; gap: 5px;
+      pointer-events: none; user-select: none;
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      filter: drop-shadow(0 3px 5px rgba(0,0,0,0.28));
+    }
+    .vital {
+      position: relative; width: 100%;
+      height: clamp(27px, 2.3vw, 34px);
+      border-radius: 2px; overflow: hidden;
+      background: rgba(10, 17, 20, 0.52);
+      box-shadow: inset 0 0 0 1px rgba(255,255,255,0.09), 0 1px 2px rgba(0,0,0,0.22);
+    }
+    .vital-fill {
+      position: absolute; left: 0; top: 0; bottom: 0; width: 100%;
+      transition: width 180ms ease-out;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.18), inset 0 -1px 0 rgba(0,0,0,0.16);
+    }
+    .vital[data-vital="health"] .vital-fill { background: linear-gradient(90deg, rgba(154,201,61,0.93), rgba(175,218,79,0.92)); }
+    .vital[data-vital="water"] .vital-fill { background: linear-gradient(90deg, rgba(68,151,215,0.92), rgba(93,178,234,0.92)); }
+    .vital[data-vital="hunger"] .vital-fill { background: linear-gradient(90deg, rgba(220,125,72,0.93), rgba(238,150,87,0.93)); }
+    .vital-icon {
+      position: absolute; left: 15%; top: 50%;
+      width: clamp(18px, 1.55vw, 21px); height: clamp(18px, 1.55vw, 21px);
+      transform: translate(-50%, -50%); display: flex; align-items: center; justify-content: center;
+      pointer-events: none; filter: drop-shadow(0 1px 1px rgba(0,0,0,0.28));
+    }
+    .vital-icon svg { display: block; width: 100%; height: 100%; }
+    .vital[data-vital="health"] .vital-icon { color: rgba(241,249,204,0.82); }
+    .vital[data-vital="water"] .vital-icon { color: rgba(224,244,255,0.82); }
+    .vital[data-vital="hunger"] .vital-icon { color: rgba(255,228,200,0.82); }
+    .vital.hit::after {
+      content: ""; position: absolute; inset: 0; pointer-events: none;
+      background: rgba(255,246,223,0.48);
+      animation: vital-hit 360ms ease-out forwards;
+    }
+    @keyframes vital-hit { from { opacity: 1; } to { opacity: 0; } }
+    @keyframes vital-critical { 50% { opacity: 0.72; } }
+    .vital[data-vital="health"].critical .vital-fill { animation: vital-critical 1.1s ease-in-out infinite; }
+    /* On narrower windows lift the bars above the centred hotbar instead of
+       letting the two HUD elements overlap; wide windows keep them bottom-right. */
+    @media (max-width: 1164px) {
+      #vitals { right: 16px; bottom: 144px; }
+    }
+    /* ---- Death / respawn overlay ---- */
+    #death-screen {
+      position: fixed; inset: 0; z-index: 70; display: flex; align-items: center; justify-content: center;
+      padding: 24px; box-sizing: border-box; text-align: center; cursor: default;
+      color: #f7e8dd; font-family: Georgia, "Times New Roman", serif;
+      background: radial-gradient(ellipse at center, rgba(70,15,12,0.44) 0%, rgba(17,6,7,0.86) 62%, rgba(5,3,4,0.96) 100%);
+      opacity: 0; visibility: hidden; pointer-events: none;
+      transition: opacity 320ms ease, visibility 0s linear 320ms;
+    }
+    #death-screen.open { opacity: 1; visibility: visible; pointer-events: auto; transition: opacity 320ms ease; }
+    #death-screen .death-card { max-width: 680px; transform: translateY(8px); }
+    #death-screen.open .death-card { transform: translateY(0); transition: transform 500ms ease-out; }
+    #death-screen .death-kicker { font: 700 12px/1 "Segoe UI", system-ui, sans-serif; letter-spacing: 4px; text-transform: uppercase; color: #c99b87; }
+    #death-screen h2 { margin: 16px 0 10px; font-size: clamp(48px, 8vw, 96px); line-height: 1; font-weight: 700; letter-spacing: .1em; color: #f1c7b4; text-shadow: 0 4px 30px rgba(0,0,0,.65), 0 0 42px rgba(192,56,42,.25); }
+    #death-screen p { margin: 0 0 30px; font: 400 18px/1.5 "Segoe UI", system-ui, sans-serif; color: rgba(247,232,221,.76); }
+    #respawn-btn {
+      cursor: pointer; padding: 14px 34px; border-radius: 4px;
+      font: 800 14px/1 "Segoe UI", system-ui, sans-serif; letter-spacing: 2.4px;
+      color: #24100c; background: linear-gradient(180deg,#ffc47e,#e58a4b);
+      border: 1px solid #ffe1b7; box-shadow: 0 8px 24px rgba(0,0,0,.4), inset 0 1px 0 rgba(255,255,255,.45);
+    }
+    #respawn-btn:hover { filter: brightness(1.08); }
+    #respawn-btn:focus-visible { outline: 3px solid #ffe4a9; outline-offset: 4px; }
+    #respawn-btn:active { transform: translateY(1px); }
   </style>
   <script type="importmap">
     { "imports": { "three": "./three.module.js" } }
@@ -425,6 +499,26 @@
   <div id="inv-title">INVENTORY</div>
   <div id="inv-upper"></div>
   <div id="hotbar"></div>
+  <div id="vitals" role="group" aria-label="Player vitals">
+    <div class="vital" id="vital-health" data-vital="health" role="progressbar" aria-label="Health" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100">
+      <div class="vital-fill"></div>
+      <span class="vital-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6a1 1 0 0 1 1 1v5h5a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-5v5a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1v-5H3a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1h5V4a1 1 0 0 1 1-1Z" fill="currentColor"/></svg>
+      </span>
+    </div>
+    <div class="vital" id="vital-water" data-vital="water" role="progressbar" aria-label="Water" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100">
+      <div class="vital-fill"></div>
+      <span class="vital-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.2c-.5 0-.9.25-1.17.68C8.9 6.33 5 11.57 5 15.25A7 7 0 0 0 19 15.25c0-3.68-3.9-8.92-5.83-12.37A1.4 1.4 0 0 0 12 2.2Z" fill="currentColor"/></svg>
+      </span>
+    </div>
+    <div class="vital" id="vital-hunger" data-vital="hunger" role="progressbar" aria-label="Hunger" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100">
+      <div class="vital-fill"></div>
+      <span class="vital-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2M7 2v20M21 15V2a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3Zm0 0v7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </span>
+    </div>
+  </div>
   <div id="pickup"></div>
   <div id="drag-ghost"></div>
   <div id="radialfx"></div>
@@ -506,6 +600,14 @@
       <span id="chat-form-hint">Enter send · Tab close</span>
     </div>
     <div id="chat-keyhint">T · CHAT</div>
+  </div>
+  <div id="death-screen" role="dialog" aria-modal="true" aria-labelledby="death-title" aria-describedby="death-message" aria-hidden="true">
+    <div class="death-card">
+      <div class="death-kicker">Your journey ends</div>
+      <h2 id="death-title">YOU DIED</h2>
+      <p id="death-message">The island claimed you.</p>
+      <button id="respawn-btn" type="button">RESPAWN</button>
+    </div>
   </div>
   <script type="module" src="./main.js"></script>
 </body>
