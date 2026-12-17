@@ -66,11 +66,15 @@ surface it reaches and becomes a shared stuck arrow there.
 
 - A **body hit** deals **40 damage**. A **headshot** (a hit on any head-group
   mesh other than the neck) deals **80 damage**.
-- Damage is confirmed by the server: each arrow can hurt at most one living
-  player, only its owner can report it, and health is clamped at 0. The hit
-  syncs immediately to the victim's health bar, death screen, the shooter's
-  roster and late joiners. Dying from an arrow shows the normal **YOU DIED** /
-  **RESPAWN** flow; respawning restores full health across the room.
+- Hit registration and damage belong to the room: it derives each launch from
+  the owner's authoritative position/aim, simulates the arrow ballistically,
+  sweeps its own standing body/neck/head volumes, and decides the target and
+  headshot-vs-body zone without trusting a client ray or `player:hit` report.
+  Each arrow can hurt at most one living player and health is clamped at 0.
+  The authoritative hit syncs immediately to the victim's health bar, death
+  screen, the shooter's roster and late joiners. Dying from an arrow shows the
+  normal **YOU DIED** / **RESPAWN** flow; respawning restores full health
+  across the room.
 - A body hit throws a compact burst of **24** red blood droplets at the exact
   impact point, using the same flying-particle idea as tool sparks but with
   normal-blended crimson drops that arc under gravity. A headshot is visibly
@@ -96,9 +100,12 @@ surface it reaches and becomes a shared stuck arrow there.
 - World state is server-owned: tree/log/resource damage, building pieces,
   doors, ladders, furnace contents and smelting, dropped objects and fired
   arrows. Furnaces keep smelting on the server while players are away.
-- Thrown/fired objects are simulated by the player who launched them and
-  their positions stream in real time; they become shared pick-up-able world
-  objects once they land. Late joiners receive a complete snapshot.
+- Thrown objects are simulated by the player who launched them and their
+  positions stream in real time; they become shared pick-up-able world objects
+  once they land. Arrows are different: the room derives each launch from the
+  owner's authoritative position/aim, advances ballistic flight on its own
+  tick, and is solely responsible for detecting player contacts. Late joiners
+  receive a complete snapshot.
 - Static world generation and scenery stay deterministic and client-side, so
   only changes need to travel over the network.
 - Every shared room has plain-text chat: `chat:send` messages are broadcast to
@@ -257,3 +264,9 @@ Additional gameplay regressions:
   sweep looks back. `SHOT=1` writes `dbg/task23_radial_cursor_center.png` and
   `dbg/task23_radial_cursor_after_place.png`; both were inspected and show
   the arrow clearly over the ring/hub at centre.
+- `node dbg/task24_server_arrow_authority.js` — server-authoritative arrow hit
+  registration: two real clients equip/fire a bow; a live arrow deliberately
+  fired away from the target is paired with forged legacy `player:hit` reports
+  from its owner and from a third client. Both reports are ignored (Bob stays
+  at 100 health, with no blood, hit stats or embedded arrow) and the runtime
+  no longer exposes the old client avatar raycast hit tester.

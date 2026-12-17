@@ -9631,35 +9631,6 @@ function stickArrow(a, hitX, hitY, hitZ, options = {}) {
   if (i >= 0) flyingArrows.splice(i, 1);
 }
 
-// The shooter's client is authoritative for its own arrow's flight, so it
-// tests each substep against the rendered remote-player avatars. A confirmed
-// hit stops the arrow in the target, throws blood at the exact surface point,
-// records local stats for reproducible tests, and tells the server which
-// player/zone was struck. The server alone applies the health change.
-function arrowHitPlayer(a, hit) {
-  const incoming = a.vel.lengthSq() > 1e-9 ? a.vel.clone().normalize() : a.dir.clone().normalize();
-  const point = hit.point.clone();
-  const zone = hit.zone === 'headshot' ? 'headshot' : 'body';
-  const damage = zone === 'headshot' ? ARROW_DAMAGE_HEADSHOT : ARROW_DAMAGE_BODY;
-  ARROW_HIT_STATS.hits++;
-  if (zone === 'headshot') ARROW_HIT_STATS.headshotHits++; else ARROW_HIT_STATS.bodyHits++;
-  ARROW_HIT_STATS.lastTarget = hit.id;
-  ARROW_HIT_STATS.lastTargetName = hit.name || null;
-  ARROW_HIT_STATS.lastZone = zone;
-  ARROW_HIT_STATS.lastDamage = damage;
-  ARROW_HIT_STATS.lastPoint = [+point.x.toFixed(3), +point.y.toFixed(3), +point.z.toFixed(3)];
-  ARROW_HIT_STATS.lastUid = a.netUid || null;
-  ARROW_HIT_STATS.lastMesh = hit.meshName || null;
-  spawnBloodSplatter(point, incoming, zone, hit.id);
-  if (MP && !applyingRemote) {
-    MP.publishPlayerHit({
-      target: hit.id, zone, uid: a.netUid,
-      point: point.toArray(), dir: incoming.toArray(),
-    });
-  }
-  stickArrow(a, point.x, point.y, point.z, { impactPlayer: true, attachedTo: hit.id });
-}
-
 function updateArrows(dt) {
   for (let i = flyingArrows.length - 1; i >= 0; i--) {
     const a = flyingArrows[i];
@@ -9672,11 +9643,11 @@ function updateArrows(dt) {
       const px = a.tip.x, py = a.tip.y, pz = a.tip.z;
       a.vel.y -= ARROW_GRAVITY * sdt;
       const nx = px + a.vel.x * sdt, ny = py + a.vel.y * sdt, nz = pz + a.vel.z * sdt;
-      const playerHit = MP && MP.hitTestArrow(px, py, pz, nx, ny, nz);
-      if (playerHit) {
-        arrowHitPlayer(a, playerHit);
-        stuck = true; break;
-      }
+      // Player-hit registration is deliberately absent here. In multiplayer
+      // the room's tick advances the authoritative arrow and sweeps its own
+      // player volumes; a `player:hit` reply stops/adopts the arrow on every
+      // client. This local loop only settles misses against static world
+      // geometry and reports that world contact as a non-player arrow:stick.
       if (arrowPointHitsSolid(nx, ny, nz)) {
         stickArrow(a, nx, ny, nz);
         stuck = true; break;
@@ -10465,63 +10436,6 @@ function createGameMultiplayer() {
     }
   }
 
-  // ---- Arrow vs remote-player hit detection -----------------------------
-  // The shooting client sweeps its arrowhead segment through the actual
-  // rendered body boxes of living remote avatars every physics substep. Held
-  // tools/bows and the name billboard are excluded so only the blocky body and
-  // head are hittable. A mesh under the avatar's head group (except the neck)
-  // is a headshot; every other body part is a normal hit. Returns the nearest
-  // player hit as { id, name, zone, point, distance, meshName } or null.
-  const arrowHitRay = new THREE.Raycaster();
-  const arrowHitOrigin = new THREE.Vector3();
-  const arrowHitDir = new THREE.Vector3();
-
-  function arrowBodyMeshes(r) {
-    if (r._arrowBodyMeshes) return r._arrowBodyMeshes;
-    const out = [];
-    const skipRoots = new Set([r.avatar.tools.axe, r.avatar.tools.pickaxe, r.avatar.bow]);
-    r.avatar.visual.traverse((o) => {
-      if (!o.isMesh) return;
-      for (let p = o; p && p !== r.avatar.visual; p = p.parent) if (skipRoots.has(p)) return;
-      out.push(o);
-    });
-    r._arrowBodyMeshes = out;
-    return out;
-  }
-
-  function hitTestArrow(ox, oy, oz, ex, ey, ez) {
-    if (!S.online) return null;
-    const dx = ex - ox, dy = ey - oy, dz = ez - oz;
-    const length = Math.hypot(dx, dy, dz);
-    if (!(length > 1e-9) || !Number.isFinite(length)) return null;
-    arrowHitOrigin.set(ox, oy, oz);
-    arrowHitDir.set(dx / length, dy / length, dz / length);
-    arrowHitRay.set(arrowHitOrigin, arrowHitDir);
-    arrowHitRay.near = 0; arrowHitRay.far = length;
-    let best = null;
-    for (const r of S.players.values()) {
-      if (!r.hasState || !r.avatar || !r.alive || !(r.health > 0)) continue;
-      const root = r.avatar.root;
-      if (!root.visible) continue;
-      // Avatars animate in updateRemotePlayers; make sure the ray tests this
-      // frame's interpolated root position and head/torso limb rotations.
-      root.updateMatrixWorld(true);
-      const hits = arrowHitRay.intersectObjects(arrowBodyMeshes(r), false);
-      if (!hits.length) continue;
-      const h = hits[0];
-      if (best && h.distance >= best.distance) continue;
-      let underHead = false;
-      for (let p = h.object; p && p !== r.avatar.visual; p = p.parent) {
-        if (p === r.avatar.head) { underHead = true; break; }
-      }
-      best = {
-        id: r.id, name: r.name, zone: underHead && h.object.name !== 'neck' ? 'headshot' : 'body',
-        point: h.point.clone(), distance: h.distance, meshName: h.object.name || '',
-      };
-    }
-    return best;
-  }
-
   // ---- UID and serialization helpers -----------------------------------
   function ownUid(prefix, n) { return (S.id || 'local') + ':' + prefix + n; }
   function cleanDescriptor(piece) {
@@ -10795,6 +10709,40 @@ function createGameMultiplayer() {
     }
   }
 
+  // Server hit replies own the whole outcome: remove any still-flying copy
+  // (local or remote), replace/adopt the shared arrow drop under the same
+  // network uid, and store the server-computed victim-local anchor.
+  function adoptServerArrowDrop(msg) {
+    const rm = msg && msg.rec;
+    if (!rm || !rm.uid || !Array.isArray(rm.embedPos) || !Array.isArray(rm.embedQuat)) return;
+    for (let i = flyingArrows.length - 1; i >= 0; i--) {
+      if (flyingArrows[i].netUid !== msg.uid) continue;
+      scene.remove(flyingArrows[i].mesh);
+      flyingArrows.splice(i, 1);
+    }
+    removeRemoteArrow(msg.uid);
+    const isRemote = rm.owner !== S.id;
+    let rec = dropped.find((d) => d.netUid === rm.uid);
+    if (!rec) {
+      const mesh = buildItemMesh('arrow');
+      if (!mesh) return;
+      mesh.position.fromArray(rm.pos || [0, 0, 0]);
+      mesh.quaternion.fromArray(rm.quat || [0, 0, 0, 1]);
+      scene.add(mesh);
+      rec = { id: 'arrow', count: 1, mesh, vel: new THREE.Vector3(), remote: isRemote, netUid: rm.uid };
+      dropped.push(rec);
+    }
+    rec.id = 'arrow'; rec.count = 1; rec.remote = isRemote; rec.netUid = rm.uid; rec.netOwner = rm.owner;
+    rec.sleeping = true; rec.stuck = true; rec.arrow = true; rec.playerHit = true;
+    rec.stuckTo = String(rm.stuckTo || '');
+    rec.embedPos = rm.embedPos.map(Number); rec.embedQuat = rm.embedQuat.map(Number);
+    rec.vel.set(0, 0, 0);
+    rec.netPos = new THREE.Vector3().fromArray(rm.pos || [0, 0, 0]);
+    rec.netQuat = new THREE.Quaternion().fromArray(rm.quat || [0, 0, 0, 1]);
+    if (rec.remote) { rec.mesh.position.copy(rec.netPos); rec.mesh.quaternion.copy(rec.netQuat); }
+    updateEmbeddedDrops();
+  }
+
   function addRemoteDrop(recMsg) {
     if (!recMsg || !recMsg.uid) return null;
     if (dropped.some((d) => d.netUid === recMsg.uid)) return null;
@@ -11012,35 +10960,45 @@ function createGameMultiplayer() {
     renderHud();
   }
 
-  // A server-confirmed arrow hit. The shooter already predicted blood when it
-  // collided locally; other observers paint the same body/headshot splatter
-  // at the reported impact. Only the targeted client lowers its local
-  // health/HUD here, using the server's remaining health so a stale owner-state
-  // packet can never heal an arrow wound. The victim deliberately gets no
-  // first-person self-splatter (the camera sits inside that burst, so droplets
-  // would just fill the screen and hide the newly damaged health bar).
+  // The room detects an arrow/player contact, computes the zone and damage,
+  // and broadcasts this single authoritative result. Every client adopts the
+  // same embedded-arrow record. The shooter records the hit/blood here (there
+  // is no client prediction to reconcile); observers paint the same splatter;
+  // only the victim lowers local health/HUD, and gets no self-splatter.
   function applyPlayerHit(msg) {
     if (!msg || !msg.target) return;
     const targetId = String(msg.target);
     const newHealth = netVital(msg.health, 0);
-    if (targetId === S.id) {
-      const delta = health - newHealth;
-      if (delta > 0) damagePlayer(delta, msg.zone === 'headshot' ? 'headshot' : 'arrow');
-      return;
-    }
-    const r = S.players.get(targetId);
-    if (r) { r.health = newHealth; r.alive = msg.alive !== false && newHealth > 0; }
-    if (msg.attacker === S.id) {
-      ARROW_HIT_STATS.confirmedHits++;
-      ARROW_HIT_STATS.lastServerHealth = newHealth;
-      return;
-    }
+    const zone = msg.zone === 'headshot' ? 'headshot' : 'body';
     const point = Array.isArray(msg.point) && msg.point.length === 3 && msg.point.every(Number.isFinite)
       ? new THREE.Vector3(Number(msg.point[0]), Number(msg.point[1]), Number(msg.point[2])) : null;
     let incoming = Array.isArray(msg.dir) && msg.dir.length === 3 && msg.dir.every(Number.isFinite)
       ? new THREE.Vector3(Number(msg.dir[0]), Number(msg.dir[1]), Number(msg.dir[2])) : null;
     if (incoming && incoming.lengthSq() < 1e-12) incoming = null;
-    if (point) spawnBloodSplatter(point, incoming, msg.zone === 'headshot' ? 'headshot' : 'body', targetId);
+    if (msg.rec) adoptServerArrowDrop(msg);
+    if (targetId === S.id) {
+      const delta = health - newHealth;
+      if (delta > 0) damagePlayer(delta, zone === 'headshot' ? 'headshot' : 'arrow');
+      return;
+    }
+    const r = S.players.get(targetId);
+    if (r) { r.health = newHealth; r.alive = msg.alive !== false && newHealth > 0; }
+    if (msg.attacker === S.id) {
+      ARROW_HIT_STATS.hits++;
+      if (zone === 'headshot') ARROW_HIT_STATS.headshotHits++; else ARROW_HIT_STATS.bodyHits++;
+      ARROW_HIT_STATS.lastTarget = targetId;
+      ARROW_HIT_STATS.lastTargetName = r ? r.name : null;
+      ARROW_HIT_STATS.lastZone = zone;
+      ARROW_HIT_STATS.lastDamage = Number(msg.damage) || (zone === 'headshot' ? ARROW_DAMAGE_HEADSHOT : ARROW_DAMAGE_BODY);
+      ARROW_HIT_STATS.lastPoint = Array.isArray(msg.point) ? msg.point.map((n) => +Number(n).toFixed(3)) : null;
+      ARROW_HIT_STATS.lastUid = msg.uid || null;
+      ARROW_HIT_STATS.lastMesh = zone === 'headshot' ? 'server-head' : 'server-body';
+      if (point) spawnBloodSplatter(point, incoming, zone, targetId);
+      ARROW_HIT_STATS.confirmedHits++;
+      ARROW_HIT_STATS.lastServerHealth = newHealth;
+      return;
+    }
+    if (point) spawnBloodSplatter(point, incoming, zone, targetId);
   }
 
   function handleMessage(msg) {
@@ -11266,10 +11224,8 @@ function createGameMultiplayer() {
         if (rec.remote || rec.sleeping || !rec.netUid) continue;
         if (now - (rec.lastNetSend || 0) >= 50) publishDropUpdate(rec, false);
       }
-      for (const a of flyingArrows) {
-        if (!a.netUid) continue;
-        if (now - (a.lastNetSend || 0) >= 40) sendArrowUpdate(a);
-      }
+      // Do not stream projectile transforms: the room simulates flight,
+      // broadcasts arrow:update and decides every player hit itself.
     }
     updateRemoteDrops(dt);
     updateRemotePlayers(dt);
@@ -11302,7 +11258,7 @@ function createGameMultiplayer() {
     client,
     update,
     syncNow: sendPlayerStateNow,
-    hitTestArrow, publishPlayerHit, notifyRespawn, capturePlayerEmbed,
+    publishPlayerHit, notifyRespawn, capturePlayerEmbed,
     publishBuildAdd, publishBuildRemove, publishDeployAdd, publishDeployRemove, publishDoor, publishFurnace,
     publishDropAdd, publishDropUpdate, publishDropRemove,
     publishArrowLaunch, publishArrowStick, publishArrowCancel,

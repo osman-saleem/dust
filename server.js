@@ -16,6 +16,18 @@ const DAY_LENGTH = 600;
 const CHOP_HITS = 20;
 const LOG_HITS = 10;
 const RESOURCE_HITS = 14;
+// Projectile collision is simulated here, never decided by a hit report from
+// a client. These mirror the bow constants in main.js and the blocky avatar's
+// standing head/torso envelope in player-models.js.
+const ARROW_SPEED = 138;
+const ARROW_GRAVITY = 9.8;
+const ARROW_LEN = 1.1;
+const ARROW_EMBED = 0.075;
+const ARROW_MAX_AGE = 30;
+const ARROW_STEP_METERS = 0.08;
+const ARROW_EYE_HEIGHT = 1.7;
+const ARROW_DAMAGE_BODY = 40;
+const ARROW_DAMAGE_HEADSHOT = 80;
 const MAX_STACK = 1000;
 const CHAT_MAX_LENGTH = 300;
 const CHAT_HISTORY_LIMIT = 100;
@@ -77,6 +89,87 @@ function normalizeStack(s, allowed) {
   return count > 0 ? { id: s.id, count } : null;
 }
 function zeroMap(keys) { return Object.fromEntries(keys.map((k) => [k, 0])); }
+
+function unitVec3(v, fallback = [0, 0, -1]) {
+  const len = Math.hypot(v[0], v[1], v[2]);
+  return Number.isFinite(len) && len > 1e-9 ? v.map((n) => n / len) : fallback.slice();
+}
+
+// Quaternion for rotating the arrow's local +Z axis onto its flight vector.
+function quatFromZTo(d) {
+  const dot = d[2];
+  if (dot < -0.999999) return [0, 1, 0, 0];
+  const q = [-d[1], d[0], 0, 1 + dot];
+  const len = Math.hypot(q[0], q[1], q[2], q[3]);
+  return q.map((n) => n / len);
+}
+
+// Rotate v by the inverse of a rotation about +Y, then multiply quaternions
+// (a*b) for converting a world arrow into the victim's feet/body-yaw frame.
+function rotateY(v, angle) {
+  const c = Math.cos(angle), s = Math.sin(angle);
+  return [v[0] * c + v[2] * s, v[1], -v[0] * s + v[2] * c];
+}
+function quatMul(a, b) {
+  const [ax, ay, az, aw] = a, [bx, by, bz, bw] = b;
+  return [
+    aw * bx + ax * bw + ay * bz - az * by,
+    aw * by - ax * bz + ay * bw + az * bx,
+    aw * bz + ax * by - ay * bx + az * bw,
+    aw * bw - ax * bx - ay * by - az * bz,
+  ];
+}
+
+// The server's own standing player volume: legs/hips/torso/arms form a broad
+// lower cylinder, the exposed neck is narrow, and the blocky head is a
+// separate narrower cylinder above it. A hit in the upper cylinder only is a
+// headshot; there is no client-supplied zone or target in this calculation.
+function arrowPlayerZone(player, x, y, z) {
+  if (!player) return null;
+  const rel = y - player.y;
+  if (rel < -0.04 || rel > 2.06) return null;
+  const rho = Math.hypot(x - player.x, z - player.z);
+  if (rel >= 1.60) return rho <= 0.315 ? 'headshot' : null;
+  if (rel >= 1.46) return rho <= 0.215 ? 'body' : null;
+  return rho <= 0.43 ? 'body' : null;
+}
+
+function sweepArrowAgainstPlayers(world, arrow, x, y, z) {
+  let best = null;
+  for (const p of world.players.values()) {
+    if (!p || p.id === arrow.owner || !p.ready || !p.alive || !(p.health > 0)) continue;
+    const zone = arrowPlayerZone(p, x, y, z);
+    if (!zone) continue;
+    const d2 = (x - p.x) ** 2 + (y - p.y) ** 2 + (z - p.z) ** 2;
+    if (!best || d2 < best.d2) best = { target: p, zone, d2 };
+  }
+  return best;
+}
+
+// Advance one server-owned arrow ballistically for `seconds`, sweeping in
+// short segments so a 138 m/s shot cannot tunnel through a head or torso.
+// Returns the first player contact (nearest endpoint) or null. Terrain/world
+// contacts are reported later by the owning client as `arrow:stick`; those
+// are deferred until after this authoritative player sweep on the same tick.
+function simulateArrowOnServer(world, a, seconds) {
+  if (!(seconds > 0)) return null;
+  const speed = Math.hypot(a.vel[0], a.vel[1], a.vel[2]);
+  const steps = Math.max(1, Math.ceil((speed * seconds) / ARROW_STEP_METERS));
+  const h = seconds / steps;
+  for (let i = 0; i < steps; i++) {
+    a.vel[1] -= ARROW_GRAVITY * h;
+    const nx = a.tip[0] + a.vel[0] * h;
+    const ny = a.tip[1] + a.vel[1] * h;
+    const nz = a.tip[2] + a.vel[2] * h;
+    const contact = sweepArrowAgainstPlayers(world, a, nx, ny, nz);
+    a.dir = unitVec3(a.vel, a.dir);
+    if (contact) return { ...contact, point: [nx, ny, nz], dir: a.dir.slice() };
+    a.tip = [nx, ny, nz];
+    a.age += h;
+    if (a.tip[1] < -200) break;
+  }
+  return null;
+}
 
 function normalizeFurnaceState(input) {
   const s = input && typeof input === 'object' ? input : {};
@@ -340,7 +433,10 @@ class Room {
         ...(rec.type === 'furnace' ? { state: cloneFurnaceState(rec.state) } : {}),
       })),
       drops: [...w.drops.values()],
-      arrows: [...w.arrows.values()].map((a) => ({ ...a })),
+      arrows: [...w.arrows.values()].map((a) => {
+        const { _worldStick, ...publicArrow } = a;
+        return { ...publicArrow };
+      }),
     };
   }
 
@@ -422,30 +518,11 @@ class Room {
         return;
       }
       case 'player:hit': {
-        // Shooter-authoritative collision report, server-authoritative damage.
-        // Every arrow can wound at most one living player, only its owner may
-        // report with that arrow uid, and the zone alone decides 40 vs 80.
-        const uid = cleanText(msg.uid, 96, '');
-        const a = uid ? w.arrows.get(uid) : null;
-        if (!a || a.owner !== c.id || a.hit) return;
-        const targetId = cleanText(msg.target, 64, '');
-        const target = targetId && targetId !== c.id ? w.players.get(targetId) : null;
-        if (!target || !target.alive || target.health <= 0) return;
-        if (msg.zone !== 'body' && msg.zone !== 'headshot') return;
-        const zone = msg.zone;
-        const requested = zone === 'headshot' ? 80 : 40;
-        const applied = Math.min(target.health, requested);
-        target.health = Math.max(0, target.health - requested);
-        target.alive = target.health > 0;
-        a.hit = true; a.hitAt = Date.now(); a.hitTarget = targetId;
-        const point = vec3(msg.point).map((n) => clampNum(n, -100000, 100000, 0));
-        let dir = vec3(msg.dir, [0, 0, -1]);
-        const len = Math.hypot(dir[0], dir[1], dir[2]);
-        if (len > 1e-9) dir = dir.map((n) => n / len);
-        this.broadcast({
-          t: 'player:hit', attacker: c.id, target: targetId, zone, damage: requested, applied,
-          health: target.health, alive: target.alive, point, dir, uid,
-        });
+        // Legacy client hit reports are deliberately not trusted. Whether an
+        // arrow hit, which player it hit and whether that was a headshot are
+        // all decided by simulateArrowOnServer()/tick() from server-owned
+        // arrow and player state. Keep the op silent so old clients neither
+        // crash nor gain any authority.
         return;
       }
       case 'clock:set': {
@@ -607,19 +684,25 @@ class Room {
         const uid = cleanText(msg.uid, 96, ''), dropUid = cleanText(msg.dropUid, 96, '');
         if (!uid.startsWith(c.id + ':') || !dropUid.startsWith(c.id + ':') || w.arrows.has(uid)) return;
         if (w.arrows.size >= 1000) return;
-        const a = { uid, dropUid, owner: c.id, tip: vec3(msg.tip), vel: vec3(msg.vel),
-          dir: vec3(msg.dir, [0, 0, -1]), age: 0, updatedAt: Date.now() };
+        // Derive origin, direction and speed from the owner's authoritative
+        // room state rather than accepting a client-supplied ray or velocity.
+        const p = c.player;
+        if (!p.ready || !p.alive || !(p.health > 0)) return;
+        const cp = Math.cos(p.pitch), sp = Math.sin(p.pitch);
+        const sy = Math.sin(p.headYaw), cy = Math.cos(p.headYaw);
+        const dir = unitVec3([-sy * cp, sp, -cy * cp]);
+        const now = Date.now();
+        const eye = [p.x, p.y + ARROW_EYE_HEIGHT, p.z];
+        const tip = eye.map((v, i) => v + dir[i] * 0.62);
+        const a = { uid, dropUid, owner: c.id, tip, vel: dir.map((n) => n * ARROW_SPEED),
+          dir, age: 0, updatedAt: now, launchedAt: now, lastSim: now };
         w.arrows.set(uid, a);
         this.broadcast({ t: 'arrow:launch', arrow: { ...a } });
         return;
       }
       case 'arrow:update': {
-        const uid = cleanText(msg.uid, 96, ''), a = w.arrows.get(uid);
-        if (!a || a.owner !== c.id) return;
-        a.tip = vec3(msg.tip, a.tip); a.vel = vec3(msg.vel, a.vel); a.dir = vec3(msg.dir, a.dir);
-        a.age = clampNum(msg.age, 0, 1e6, a.age);
-        a.updatedAt = Date.now();
-        this.broadcast({ t: 'arrow:update', uid, tip: a.tip, vel: a.vel, dir: a.dir, age: a.age, by: c.id });
+        // Flight is server-simulated and broadcast from tick(); never let an
+        // owner rewrite an in-flight arrow's position or velocity.
         return;
       }
       case 'arrow:stick': {
@@ -628,16 +711,10 @@ class Room {
         const rec = this.cleanDrop(msg.rec, c.id, a.dropUid);
         if (!rec) return;
         rec.id = 'arrow'; rec.count = 1; rec.sleeping = true; rec.stuck = true; rec.arrow = true;
-        // Only a server-confirmed victim can carry an embedded arrow. Keep the
-        // shooter's player-local anchor so observers and late joiners place the
-        // same arrow on the victim even after they have walked away/turned.
-        const ep = msg.rec && msg.rec.embedPos, eq = msg.rec && msg.rec.embedQuat;
-        if (a.hitTarget && Array.isArray(ep) && ep.length === 3 && ep.every((n) => Number.isFinite(Number(n))) &&
-            Array.isArray(eq) && eq.length === 4 && eq.every((n) => Number.isFinite(Number(n))) && Math.hypot(...eq.map(Number)) > 1e-6) {
-          rec.stuckTo = a.hitTarget; rec.embedPos = vec3(ep); rec.embedQuat = vec4(eq);
-        }
-        w.arrows.delete(uid); w.drops.set(rec.uid, rec);
-        this.broadcast({ t: 'arrow:stick', uid, dropUid: rec.uid, rec, by: c.id });
+        // A client can only report a non-player world contact. Hold it until
+        // the next tick has run the server's own player sweep; that prevents
+        // a wall report from racing ahead and cancelling a legitimate hit.
+        a._worldStick = { rec, by: c.id };
         return;
       }
       case 'arrow:cancel': {
@@ -661,6 +738,51 @@ class Room {
     };
   }
 
+  // Turn a server-detected arrow/player contact into the one authoritative
+  // damage event and the shared embedded-arrow record. Called only from tick()
+  // after simulateArrowOnServer() has found the target body volume itself.
+  resolveServerArrowHit(a, contact, now) {
+    const w = this.world;
+    const target = contact.target;
+    if (!w.arrows.has(a.uid) || !target || !target.alive || target.health <= 0) return;
+    const zone = contact.zone === 'headshot' ? 'headshot' : 'body';
+    const requested = zone === 'headshot' ? ARROW_DAMAGE_HEADSHOT : ARROW_DAMAGE_BODY;
+    const applied = Math.min(target.health, requested);
+    target.health = Math.max(0, target.health - requested);
+    target.alive = target.health > 0;
+    const d = unitVec3(contact.dir);
+    const point = contact.point.slice();
+    // The authoritative arrow record is already embedded in the victim's
+    // feet/body-yaw frame, so it follows movement and survives late joins.
+    const center = point.map((v, i) => v + d[i] * (ARROW_EMBED - ARROW_LEN * 0.5));
+    const worldQuat = quatFromZTo(d);
+    const yawHalf = target.yaw * 0.5;
+    const yawInv = [0, -Math.sin(yawHalf), 0, Math.cos(yawHalf)];
+    const localPos = rotateY([center[0] - target.x, center[1] - target.y, center[2] - target.z], -target.yaw);
+    const localQuat = quatMul(yawInv, worldQuat).map((n) => +n.toFixed(9));
+    const rec = {
+      uid: a.dropUid, owner: a.owner, id: 'arrow', count: 1, pos: center, quat: worldQuat,
+      sleeping: true, stuck: true, arrow: true, playerHit: true,
+      stuckTo: target.id, embedPos: localPos, embedQuat: localQuat,
+    };
+    a.hit = true; a.hitAt = now; a.hitTarget = target.id; a.hitZone = zone;
+    w.arrows.delete(a.uid); w.drops.set(rec.uid, rec);
+    this.broadcast({
+      t: 'player:hit', attacker: a.owner, target: target.id, zone, damage: requested, applied,
+      health: target.health, alive: target.alive, point, dir: d, uid: a.uid,
+      dropUid: rec.uid, rec, serverHit: true,
+    });
+  }
+
+  commitArrowWorldStick(a, pending) {
+    const w = this.world;
+    if (!w.arrows.has(a.uid) || !pending || !pending.rec) return;
+    const rec = pending.rec;
+    w.arrows.delete(a.uid);
+    w.drops.set(rec.uid, rec);
+    this.broadcast({ t: 'arrow:stick', uid: a.uid, dropUid: rec.uid, rec, by: pending.by });
+  }
+
   tick() {
     const now = Date.now();
     const dt = clampNum((now - this.lastTick) / 1000, 0, 1, 0);
@@ -679,13 +801,28 @@ class Room {
           appliedBy: rec.lastSetBy || null, appliedSeq: rec.lastSetSeq || 0 });
       }
     }
-    // An arrow whose shooter vanished never lands. Drop it after the same age
-    // limit the local simulation uses so late joiners never see frozen arrows.
+    // Server-authoritative projectile flight. Each arrow advances for the time
+    // since its previous server step, sweeps through living players itself,
+    // and only then may a pending client world-contact report be committed.
     for (const [uid, a] of [...this.world.arrows.entries()]) {
-      if (now - (a.updatedAt || now) > 35000) {
+      const elapsed = clampNum((now - (a.lastSim || a.launchedAt || now)) / 1000, 0, 0.25, 0);
+      a.lastSim = now;
+      const contact = simulateArrowOnServer(this.world, a, elapsed);
+      if (contact) {
+        this.resolveServerArrowHit(a, contact, now);
+        continue;
+      }
+      a.updatedAt = now;
+      if (a.age > ARROW_MAX_AGE || a.tip[1] < -200) {
         this.world.arrows.delete(uid);
         this.broadcast({ t: 'arrow:cancel', uid, by: 'server' });
+        continue;
       }
+      if (a._worldStick) {
+        this.commitArrowWorldStick(a, a._worldStick);
+        continue;
+      }
+      this.broadcast({ t: 'arrow:update', uid, tip: a.tip, vel: a.vel, dir: a.dir, age: a.age });
     }
     if (now - this.lastClockSent >= 1000) {
       this.lastClockSent = now;

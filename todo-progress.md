@@ -363,3 +363,29 @@ node dbg/task3_furnace.js       exit=0  ALL PASS 66/66
 node dbg/task13_multiplayer.js  exit=0  ALL PASS 40/40
 REQUIRED_SUITE                  exit=0  157/157
 ```
+
+## Current backlog — server-authoritative arrow hit registration (todo item 2)
+
+| # | Task | Commit | Check command | Result |
+|---|---|---|---|---|
+| 2 | Check whether arrow hit registration is client-side and, if so, move it to the server to avoid damage desync | `5ae4c9b` | `node dbg/task24_server_arrow_authority.js` | PASS (6/6), exit 0, zero console/page errors. Confirmed the old path: the shooter's `hitTestArrow` raycast animated remote avatar meshes locally, then `player:hit` supplied target/zone/point to a server that trusted those fields. Now `updateArrows` only settles local misses against static world geometry; there is no client avatar hit test. On `arrow:launch` the room derives tip/direction/speed from the owner's authoritative ready/alive player position, `headYaw` and pitch, then each 50 ms `tick()` advances every arrow with gravity in <=0.08 m swept steps against server-owned living-player volumes (broad body/limbs, narrow neck/body, headshot cylinder above). It computes 40/80 (clamped by remaining health), updates and broadcasts health/alive once, and creates the embedded drop with a server-computed victim-local anchor/quaternion under the same drop uid. `player:hit` reports are ignored; client `arrow:update` cannot rewrite flight; world `arrow:stick` reports are deferred until after the player sweep on the next tick. Shooter hit stats/blood are now recorded from the authoritative `player:hit` reply; observer/victim behavior is unchanged. New probe real-fires one bow arrow away from Bob, then sends a plausible forged live-uid headshot report from Alice and from third client Cara: Bob remains 100/alive, no hit stats, blood, embedded drop or damage appear, and `hitTestArrow` is absent. Existing task21 real-input body/head/lethal/respawn flow passed 26/26 with the server-computed hits, and task22 embedded movement/turn/pickup passed 11/11. |
+
+### Feature-branch verification after syncing primary
+
+Implementation/probe commit `5ae4c9b` on `fix/server-arrow-hit-registration`. `git fetch origin` / `git pull --ff-only origin master` reported primary still at `4ef5384`, `git merge master` was already up to date, and `git merge-base --is-ancestor master HEAD` exited 0. Every probe below got a fresh project `node server.js 8021`, no SHOT overrides, from the project root and was stopped afterwards; all exited 0 with zero page errors:
+
+```
+node dbg/task1_hq_metal.js                 exit=0  ALL PASS 14/14
+node dbg/task2_item_models.js              exit=0  ALL PASS 37/37
+node dbg/task3_furnace.js                  exit=0  ALL PASS 66/66
+node dbg/task13_multiplayer.js             exit=0  ALL PASS 40/40
+REQUIRED_SUITE                             exit=0  157/157
+node dbg/task21_arrow_hits.js              exit=0  ALL PASS 26/26
+node dbg/task22_arrow_attachment.js        exit=0  ALL PASS 11/11
+node dbg/task24_server_arrow_authority.js  exit=0  ALL PASS 6/6
+node dbg/task8_bow_arrows.js               exit=0  ALL PASS 25/25
+node dbg/task4_arrow_sparks.js             exit=0  ALL PASS
+node dbg/task3_arrow_speed.js              exit=0  ALL PASS 7/7
+```
+
+Remaining scope/risk for this item: server collision uses the standing blocky body/neck/head envelope and authoritative 20 Hz transforms rather than each animated limb triangle or lag-compensated historical pose; fast-moving targets/high-latency interpolation can therefore differ slightly from the visible animated limb silhouette. World-terrain stops are still discovered by the firing client and reported as non-player `arrow:stick`, deferred one server tick so they cannot cancel a player hit. These are deliberate authority/latency tradeoffs, not client damage authority.

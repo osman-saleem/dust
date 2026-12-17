@@ -2,6 +2,7 @@
    DONE 335baf3 — player-hit arrows are anchored in the victim's local frame and follow their movement and turning on shooter/victim/observer clients and late-join snapshots; still pick-up-able with E; `node dbg/task22_arrow_attachment.js` 11/11.
 
 2: my friend said he saw himself headshot me twice but i didnt die, so that makes me think the calculation for when a hit happens is done on the client, and the client tells the server, which can cause a desync issue like that. so can you check if thats actually the case? if so, make the hit registration happen on the server instead. 
+   DONE 5ae4c9b — confirmed the old hit was a shooter-side raycast against animated avatars plus a trusted `player:hit` zone report. The room now derives launches from authoritative owner aim, simulates ballistic flight with swept standing body/head volumes, decides target/zone/damage and embedded arrows itself; clients cannot submit hits or rewrite arrow flight. `node dbg/task24_server_arrow_authority.js` 6/6 PASS, plus task21 26/26 and task22 11/11.
 
 3: if any arrows are stuck into anything that can disappear, like a building piece, a deployable, a player, a tree, anything that can disappear, then the arrow that was stuck into it should fall to the ground instead of remaining stuck mid-air
 
