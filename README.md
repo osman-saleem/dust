@@ -77,6 +77,13 @@ surface it reaches and becomes a shared stuck arrow there.
   more intense: **56** larger, faster and longer-lived droplets with a wider
   spray. The shooter, victim's damage HUD and observers all receive the hit;
   the victim's first-person view has no self-splatter, so it stays readable.
+- An arrow that hits a player stays embedded in that player instead of hanging
+  at the old impact point in mid-air. Its position and direction are stored
+  relative to the victim's feet and body yaw, so it walks, falls, turns and
+  rotates with them on the shooter's, victim's and observers' screens. The
+  arrow is part of the server's room snapshot, so a late joiner also finds it
+  in the moving player. It remains an ordinary dropped arrow: the player can
+  look at it and press **E** to pick it back up, which removes it for everyone.
 
 ## Multiplayer model
 
@@ -215,3 +222,13 @@ Additional gameplay regressions:
   rejection, and health sync for a late joiner. `SHOT=1` writes
   `dbg/task21_arrow_body_hit.png`, `dbg/task21_arrow_headshot.png`, and
   `dbg/task21_arrow_victim_health20.png`.
+- `node dbg/task22_arrow_attachment.js` — four-client real-input regression
+  for arrows embedded in players. After a real bow hit on Bob, real held **S**
+  moves him over a metre and a turn rotates him in place; the arrow's
+  translation and orientation follow him on the victim, shooter and observer
+  clients. It also verifies the victim and player-local anchor in the server
+  snapshot for late joiner Dina, and that Bob can really aim at the embedded
+  arrow and press **E** to pick it up (40 → 41 arrows) with its removal synced
+  to everyone. `SHOT=1` writes
+  `dbg/task22_arrow_stuck_to_moved_player.png`, showing the arrow still in Bob
+  after he has moved away from the original hit point.

@@ -9592,6 +9592,13 @@ function stickArrow(a, hitX, hitY, hitZ, options = {}) {
   // physics while remaining valid pickup targets.
   const rec = { id: 'arrow', count: 1, mesh: a.mesh, vel: new THREE.Vector3(), sleeping: true, stuck: true, arrow: true };
   if (options.impactPlayer) rec.playerHit = true;
+  if (options.attachedTo && MP) {
+    // Remember where the arrow entered this player in the player's own frame,
+    // not in world space. Every client can then move/rotate the arrow with the
+    // avatar without the shooter having to stream a new position.
+    const anchor = MP.capturePlayerEmbed(options.attachedTo, a.mesh.position, a.mesh.quaternion);
+    if (anchor) { rec.stuckTo = options.attachedTo; rec.embedPos = anchor.pos; rec.embedQuat = anchor.quat; }
+  }
   if (a.netDropUid) rec.netUid = a.netDropUid;
   dropped.push(rec);
   if (MP && !applyingRemote) MP.publishArrowStick(a, rec);
@@ -9625,7 +9632,7 @@ function arrowHitPlayer(a, hit) {
       point: point.toArray(), dir: incoming.toArray(),
     });
   }
-  stickArrow(a, point.x, point.y, point.z, { impactPlayer: true });
+  stickArrow(a, point.x, point.y, point.z, { impactPlayer: true, attachedTo: hit.id });
 }
 
 function updateArrows(dt) {
@@ -10503,6 +10510,7 @@ function createGameMultiplayer() {
       uid: rec.netUid, owner: S.id, id: rec.id, count: rec.count,
       pos: rec.mesh.position.toArray(), quat: rec.mesh.quaternion.toArray(),
       sleeping: !!rec.sleeping, stuck: !!rec.stuck, arrow: !!rec.arrow,
+      ...(rec.stuckTo ? { stuckTo: rec.stuckTo, embedPos: rec.embedPos, embedQuat: rec.embedQuat } : {}),
     };
   }
 
@@ -10716,6 +10724,52 @@ function createGameMultiplayer() {
     withRemoteApply(() => removeDeployable(rec));
   }
 
+  // ---- Arrows embedded in players ----------------------------------------
+  // A player-hit arrow is owned by the room but visually parented to its
+  // victim. Its anchor is stored in the victim's local frame (feet origin,
+  // body yaw) so translation and turning carry it along on every client. The
+  // shooter captures the anchor at the exact hit frame; the server forwards it
+  // with the arrow drop and includes it in snapshots for late joiners.
+  const embedUp = new THREE.Vector3(0, 1, 0);
+  const embedOffset = new THREE.Vector3();
+  const embedWorldPos = new THREE.Vector3();
+  const embedLocalPos = new THREE.Vector3();
+  const embedYawQ = new THREE.Quaternion();
+  const embedLocalQ = new THREE.Quaternion();
+
+  function playerFrame(playerId) {
+    if (playerId === S.id) return { position: pos, yaw };
+    const r = S.players.get(playerId);
+    if (!r || !r.avatar || !r.hasState) return null;
+    return { position: r.avatar.root.position, yaw: r.avatar.root.rotation.y };
+  }
+
+  function capturePlayerEmbed(playerId, worldPos, worldQuat) {
+    const frame = playerFrame(playerId);
+    if (!frame) return null;
+    embedYawQ.setFromAxisAngle(embedUp, frame.yaw);
+    embedOffset.copy(worldPos).sub(frame.position).applyQuaternion(embedYawQ.clone().invert());
+    embedLocalQ.copy(embedYawQ).invert().multiply(worldQuat).normalize();
+    return { pos: embedOffset.toArray(), quat: embedLocalQ.toArray() };
+  }
+
+  // Runs after updateRemotePlayers so a remote victim's root is already at
+  // this frame's interpolated position/yaw. Works identically for the locally
+  // owned arrow (shooter), the victim's remote drop and observers' drops.
+  function updateEmbeddedDrops() {
+    for (const rec of dropped) {
+      if (!rec.stuckTo || !Array.isArray(rec.embedPos) || !Array.isArray(rec.embedQuat)) continue;
+      const frame = playerFrame(rec.stuckTo);
+      if (!frame) continue;
+      embedYawQ.setFromAxisAngle(embedUp, frame.yaw);
+      embedLocalPos.fromArray(rec.embedPos);
+      embedWorldPos.copy(embedLocalPos).applyQuaternion(embedYawQ).add(frame.position);
+      embedLocalQ.fromArray(rec.embedQuat).normalize();
+      rec.mesh.position.copy(embedWorldPos);
+      rec.mesh.quaternion.copy(embedYawQ).multiply(embedLocalQ);
+    }
+  }
+
   function addRemoteDrop(recMsg) {
     if (!recMsg || !recMsg.uid) return null;
     if (dropped.some((d) => d.netUid === recMsg.uid)) return null;
@@ -10732,6 +10786,11 @@ function createGameMultiplayer() {
       netPos: new THREE.Vector3().fromArray(recMsg.pos || [0, 0, 0]),
       netQuat: new THREE.Quaternion().fromArray(recMsg.quat || [0, 0, 0, 1]),
     };
+    if (recMsg.stuckTo && Array.isArray(recMsg.embedPos) && recMsg.embedPos.length === 3 && Array.isArray(recMsg.embedQuat) && recMsg.embedQuat.length === 4) {
+      rec.stuckTo = String(recMsg.stuckTo);
+      rec.embedPos = recMsg.embedPos.map(Number);
+      rec.embedQuat = recMsg.embedQuat.map(Number);
+    }
     dropped.push(rec);
     return rec;
   }
@@ -10758,6 +10817,7 @@ function createGameMultiplayer() {
     const ease = 1 - Math.exp(-dt * 24);
     for (const rec of dropped) {
       if (!rec.remote) continue;
+      if (rec.stuckTo) continue; // driven by the victim's frame in updateEmbeddedDrops
       rec.mesh.position.lerp(rec.netPos, ease);
       rec.mesh.quaternion.slerp(rec.netQuat, ease);
       if (rec.sleeping && rec.mesh.position.distanceToSquared(rec.netPos) < 1e-6) {
@@ -11188,6 +11248,7 @@ function createGameMultiplayer() {
     }
     updateRemoteDrops(dt);
     updateRemotePlayers(dt);
+    updateEmbeddedDrops();
     updateRemoteArrows(dt);
     S.hudTimer -= dt;
     if (S.hudDirty || S.hudTimer <= 0) renderHud();
@@ -11216,7 +11277,7 @@ function createGameMultiplayer() {
     client,
     update,
     syncNow: sendPlayerStateNow,
-    hitTestArrow, publishPlayerHit, notifyRespawn,
+    hitTestArrow, publishPlayerHit, notifyRespawn, capturePlayerEmbed,
     publishBuildAdd, publishBuildRemove, publishDeployAdd, publishDeployRemove, publishDoor, publishFurnace,
     publishDropAdd, publishDropUpdate, publishDropRemove,
     publishArrowLaunch, publishArrowStick, publishArrowCancel,
