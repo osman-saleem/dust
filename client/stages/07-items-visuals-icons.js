@@ -96,7 +96,11 @@ function buildAxeMesh(scale = 1) {
   const hg = new THREE.Group();
   g.add(hg);
   hg.scale.set(0.858, 1.037, 1); // match the reference silhouette on screen
-  const add = (mesh, order, parent) => { mesh.userData.vmOrder = order; (parent || g).add(mesh); return mesh; };
+  const add = (mesh, order, parent) => {
+    mesh.userData.vmOrder = order;
+    mesh.userData.vmDepthTest = true;
+    (parent || g).add(mesh); return mesh;
+  };
   const basic = (opts) => { const m = new THREE.MeshBasicMaterial(opts); capFog(m); return m; };
 
   // ---- thin blade: the extruded silhouette (thickness TB along Z) ----------
@@ -153,9 +157,15 @@ function buildAxeMesh(scale = 1) {
   band(0.270, 0.491, [40, 41, 44], 2, zPoll);           // dark poll face
 
   // ---- handle: an 8-sided faceted haft, thick and warm, knob above the head --
-  const hx = 0.270;        // the haft's axis sits right of the head's centre
-  const yTop = 0.56, yBot = -2.0;
-  const rTop = 0.160, rBot = 0.173;
+  // The haft uses the same S/head transform as the blade and poll. Keeping it
+  // in the same model space lets the poll physically enclose the tenon now
+  // that the viewmodel writes depth. Its oval section is also deliberately
+  // flatter front-to-back than the poll block (HAFT_Z below), so the wood is
+  // occluded where it passes through the head and is visible only as the knob
+  // above and shaft below, never as a stripe through the cheek.
+  const hx = 0.330;        // centred through the poll block, right of blade centre
+  const yTop = 0.53, yBot = -2.0;
+  const rTop = 0.125, rBot = 0.135;
   const ang = [-90, 2.9, 45.4, 90, 134.6, 177.1, 225, 270].map((d) => d * Math.PI / 180);
   const facetCols = [[150, 98, 59], [108, 72, 42], [48, 36, 22], [44, 32, 21], [44, 32, 21], [48, 36, 22], [108, 72, 42], [150, 98, 59]];
   const hp = [], hc = [];
@@ -163,10 +173,10 @@ function buildAxeMesh(scale = 1) {
     const c = axeSrgb(...rgb);
     for (const p of [p1, p2, p3]) { hp.push(p[0] * S, p[1] * S, p[2] * S); hc.push(c.r, c.g, c.b); }
   };
-  // The haft runs through the centre of the head's thickness: the head is drawn
-  // over it (renderOrder) where they overlap, so the wood shows below and pokes
-  // out above the head as the knob - the stick goes through the axe head.
-  const P = (i, y, r) => [hx + r * Math.sin(ang[i]), y, r * Math.cos(ang[i])];
+  const HAFT_Z = 0.80;
+  // pushTri applies the common model S; the handle also lives in hg so it
+  // shares the head's exact placement/scale transform.
+  const P = (i, y, r) => [hx + r * Math.sin(ang[i]), y, r * Math.cos(ang[i]) * HAFT_Z];
   for (let i = 0; i < 8; i++) {
     const j = (i + 1) % 8;
     const col = facetCols[i];
@@ -178,9 +188,8 @@ function buildAxeMesh(scale = 1) {
   hGeo.setAttribute('position', new THREE.Float32BufferAttribute(hp, 3));
   hGeo.setAttribute('color', new THREE.Float32BufferAttribute(hc, 3));
   hGeo.computeVertexNormals();
-  // FrontSide only: with depthTest off, back facets drawn later would otherwise
-  // paint over the camera-facing ones.
-  add(new THREE.Mesh(hGeo, basic({ vertexColors: true })), -1); // drawn before the head
+  // Closed octagonal haft; FrontSide keeps only its outward-facing facets.
+  add(new THREE.Mesh(hGeo, basic({ vertexColors: true })), -1, hg); // inside the head transform, drawn before it
 
   return g;
 }
@@ -196,6 +205,7 @@ function buildPickaxeMesh(scale = 1) {
   const add = (geo, rgb, order, x, y, z) => {
     const m = new THREE.Mesh(geo, basic(rgb));
     m.userData.vmOrder = order;
+    m.userData.vmDepthTest = true;
     if (x !== undefined) m.position.set(x * S, y * S, z * S);
     g.add(m); return m;
   };
@@ -212,12 +222,14 @@ function buildPickaxeMesh(scale = 1) {
   for (const side of [-1, 1]) {
     const blade = new THREE.Mesh(new THREE.ConeGeometry(0.215 * S, 1.12 * S, 4), basic([66, 79, 91]));
     blade.userData.vmOrder = 3;
+    blade.userData.vmDepthTest = true;
     blade.position.set(side * 0.54 * S, 0.06 * S, 0);
     blade.rotation.z = -side * 1.75;
     g.add(blade);
     // A paler sharpened facet along each point catches the eye at rest.
     const edge = new THREE.Mesh(new THREE.ConeGeometry(0.125 * S, 0.62 * S, 4), basic([156, 171, 181]));
     edge.userData.vmOrder = 4;
+    edge.userData.vmDepthTest = true;
     edge.position.set(side * 0.79 * S, 0.012 * S, 0.012 * S);
     edge.rotation.z = -side * 1.75;
     g.add(edge);
@@ -290,69 +302,95 @@ function setBowString(g, progress) {
   d.nockLocal.copy(n);
 }
 
-// Stylized wooden recurve bow with dark cams, green cables and a leather grip.
-// Local +Y is the upper limb, -Y the lower limb, -Z the shooting direction.
-// `scale` is used for the world item/viewmodel (1 = about 1.68 m tall).
+// Traditional smooth bow: one continuous, symmetric "(" arc from lower tip to
+// upper tip, with rounded wooden ends, a leather-wrapped centre grip and a
+// straight green string. There are deliberately no cams, curling tips or
+// recurve inflections: x moves only from the belly on the left to the tips on
+// the right as |y| increases. Local +Y is up and -Z the shooting direction.
+// `scale` is used for the world item/viewmodel (1 = about 1.72 m tall).
+const BOW_TIP_X = 0.115;
+const BOW_TIP_Y = 0.86;
+const BOW_TIP_Z = 0.060;
+const BOW_BELLY_X = -0.165;
+const BOW_BELLY_Z = 0.000;
+const BOW_LIMB_R = 0.028;
+const BOW_NOCK_REST_Z = BOW_TIP_Z;
+const BOW_NOCK_DRAWN_Z = 0.325;
+
+// Centreline of the smooth paren-like bow at a given vertical coordinate.
+// x(y) is convex and monotonic from the centre (leftmost belly) to either tip
+// (rightmost), so no part of the limb turns back toward the belly.
+function bowArcPoint(y) {
+  const u = y / BOW_TIP_Y;
+  const w = 1 - u * u;
+  return new THREE.Vector3(
+    BOW_TIP_X + (BOW_BELLY_X - BOW_TIP_X) * w,
+    y,
+    BOW_TIP_Z + (BOW_BELLY_Z - BOW_TIP_Z) * w
+  );
+}
+
 function buildBowMesh(scale = 1) {
   const g = new THREE.Group();
   const S = scale;
   const basic = (opts) => new THREE.MeshBasicMaterial(opts);
-  const add = (geo, mat, order) => {
+  const add = (geo, mat, order, name) => {
     const m = new THREE.Mesh(geo, mat);
     m.userData.vmOrder = order;
+    // Viewmodels are real depth-tested geometry: the wrapped bands wrap around
+    // the grip instead of drawing their hidden halves through it, and the
+    // limbs/string occlude one another exactly as the dropped world model does.
+    m.userData.vmDepthTest = true;
+    if (name) m.name = name;
     g.add(m); return m;
   };
-  const wood = basic({ color: axeSrgb(129, 66, 40) });
   const woodLight = basic({ color: axeSrgb(164, 91, 51) });
   const leather = basic({ color: axeSrgb(47, 29, 23) });
-  const metal = basic({ color: axeSrgb(83, 88, 94) });
-  const metalHi = basic({ color: axeSrgb(152, 150, 138) });
+  const tan = basic({ color: axeSrgb(190, 132, 80) });
   const green = basic({ color: axeSrgb(78, 178, 104) });
-  // Limbs curve away toward the belly and curl back at the cam tips.
-  const limbPts = [
-    [0.000, 0.000, 0.000], [-0.012, 0.115, -0.012], [-0.040, 0.285, -0.030],
-    [-0.074, 0.465, -0.040], [-0.079, 0.615, -0.028], [-0.052, 0.725, -0.012],
-    [-0.006, 0.800, 0.008], [0.040, 0.840, 0.030],
-  ].map(([x, y, z]) => new THREE.Vector3(x * S, y * S, z * S));
-  const lowerPts = limbPts.map((p) => new THREE.Vector3(p.x, -p.y, p.z));
-  const upperCurve = new THREE.CatmullRomCurve3(limbPts);
-  const lowerCurve = new THREE.CatmullRomCurve3(lowerPts);
-  add(new THREE.TubeGeometry(upperCurve, 25, 0.027 * S, 7, false), woodLight, 2);
-  add(new THREE.TubeGeometry(lowerCurve, 25, 0.027 * S, 7, false), wood, 2);
-  // Shorter outer lamination strips give the limbs a two-tone carved look.
-  const upperInner = new THREE.CatmullRomCurve3(limbPts.slice(1, 7).map((p) => new THREE.Vector3(p.x + 0.014 * S, p.y, p.z - 0.007 * S)));
-  const lowerInner = new THREE.CatmullRomCurve3(lowerPts.slice(1, 7).map((p) => new THREE.Vector3(p.x + 0.014 * S, p.y, p.z - 0.007 * S)));
-  add(new THREE.TubeGeometry(upperInner, 20, 0.015 * S, 6, false), wood, 3);
-  add(new THREE.TubeGeometry(lowerInner, 20, 0.015 * S, 6, false), woodLight, 3);
-  // Chunky wrapped riser/grip, with two narrow lighter binding rings.
-  const grip = add(new THREE.CylinderGeometry(0.048 * S, 0.056 * S, 0.255 * S, 8), leather, 5);
-  for (const yy of [-0.085, 0.0, 0.085]) {
-    const ring = add(new THREE.TorusGeometry(0.052 * S, 0.010 * S, 6, 12), woodLight, 6);
-    ring.position.y = yy * S; ring.rotation.x = Math.PI / 2;
-  }
-  // Cams/wheels at both recurved tips.
-  const tipUpper = limbPts[limbPts.length - 1].clone();
-  const tipLower = tipUpper.clone(); tipLower.y *= -1;
-  for (const tip of [tipUpper, tipLower]) {
-    const cam = add(new THREE.TorusGeometry(0.048 * S, 0.014 * S, 7, 18), metal, 4);
-    cam.position.copy(tip);
-    const hub = add(new THREE.CircleGeometry(0.031 * S, 14), metalHi, 5);
-    hub.material.side = THREE.DoubleSide;
-    hub.position.copy(tip); hub.position.z += 0.004 * S;
-    const pin = add(new THREE.CircleGeometry(0.011 * S, 10), metal, 6);
-    pin.material.side = THREE.DoubleSide;
-    pin.position.copy(tip); pin.position.z += 0.006 * S;
-  }
-  // Cables are real cylinders so they read clearly at the doubled UI scale.
+  // One smooth curve per half, sharing the belly endpoint under the grip.
+  // More curve samples and radial sides keep the outer silhouette round and
+  // parenthesis-like rather than faceted.
+  const halfCurve = (sign) => {
+    const pts = [];
+    for (let i = 0; i <= 20; i++) pts.push(bowArcPoint(sign * BOW_TIP_Y * (i / 20)));
+    return new THREE.CatmullRomCurve3(pts, false, 'centripetal');
+  };
+  const upperCurve = halfCurve(1), lowerCurve = halfCurve(-1);
+  add(new THREE.TubeGeometry(upperCurve, 32, BOW_LIMB_R * S, 14, false), woodLight, 2, 'bow-limb-upper');
+  add(new THREE.TubeGeometry(lowerCurve, 32, BOW_LIMB_R * S, 14, false), woodLight, 2, 'bow-limb-lower');
+  const tipUpper = bowArcPoint(BOW_TIP_Y).multiplyScalar(S);
+  const tipLower = bowArcPoint(-BOW_TIP_Y).multiplyScalar(S);
+  // Rounded wooden tip caps: smooth terminals, not cams or curled recurves.
+  const tipUpperMesh = add(new THREE.SphereGeometry(BOW_LIMB_R * 1.01 * S, 12, 8), woodLight, 4, 'bow-tip-upper');
+  tipUpperMesh.position.copy(tipUpper);
+  const tipLowerMesh = add(new THREE.SphereGeometry(BOW_LIMB_R * 1.01 * S, 12, 8), woodLight, 4, 'bow-tip-lower');
+  tipLowerMesh.position.copy(tipLower);
+  // Thick leather sleeve wrapping the middle of the stave along the same arc.
+  const gripPts = [-0.11, -0.075, -0.038, 0, 0.038, 0.075, 0.11].map((y) => bowArcPoint(y).multiplyScalar(S));
+  const gripCurve = new THREE.CatmullRomCurve3(gripPts, false, 'centripetal');
+  add(new THREE.TubeGeometry(gripCurve, 20, 0.052 * S, 14, false), leather, 5, 'bow-grip-wrap');
+  // Five tan leather binding bands follow the local tangent of the curved
+  // grip. They are ordinary depth-writing opaque meshes, so their rear halves
+  // are hidden behind the sleeve instead of appearing as see-through rings.
+  [-0.092, -0.046, 0, 0.046, 0.092].forEach((yy, i) => {
+    const p = bowArcPoint(yy).multiplyScalar(S);
+    const tangent = new THREE.Vector3(0.757 * yy, 1, 0.162 * yy).normalize();
+    const ring = add(new THREE.TorusGeometry(0.055 * S, 0.008 * S, 8, 20), tan, 6, 'bow-grip-band-' + i);
+    ring.position.copy(p);
+    ring.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), tangent);
+  });
+  // The straight rest chord joins the two rightmost tips. It sits behind the
+  // belly/grip and pulls back along +Z to the drawn nock in the same plane.
   const unitStr = new THREE.CylinderGeometry(1, 1, 1, 6);
-  const stringUpper = add(unitStr, green, 8);
-  const stringLower = add(unitStr, green, 8);
+  const stringUpper = add(unitStr, green, 8, 'bow-string-upper');
+  const stringLower = add(unitStr, green, 8, 'bow-string-lower');
   stringUpper.frustumCulled = false; stringLower.frustumCulled = false;
   g.userData.bow = {
     S, stringUpper, stringLower, tipUpper, tipLower,
-    nockRest: new THREE.Vector3(0.040 * S, 0, 0.030 * S),
-    nockDrawn: new THREE.Vector3(0.040 * S, 0, 0.325 * S),
-    nockLocal: new THREE.Vector3(0.040 * S, 0, 0.030 * S),
+    nockRest: new THREE.Vector3(BOW_TIP_X * S, 0, BOW_NOCK_REST_Z * S),
+    nockDrawn: new THREE.Vector3(BOW_TIP_X * S, 0, BOW_NOCK_DRAWN_Z * S),
+    nockLocal: new THREE.Vector3(BOW_TIP_X * S, 0, BOW_NOCK_REST_Z * S),
   };
   setBowString(g, 0);
   return g;
@@ -719,4 +757,3 @@ for (const [id, def] of Object.entries(ITEM_VIEWMODEL_BUILDERS)) {
 ITEM_VIEWMODEL_BUILDERS.furnace = { kind: 'furnace', scale: 0.20 };
 ITEM_VIEWMODEL_POSES.furnace = { rest: { p: [0.29, -0.255, -0.585], r: [0.075, 0.20, 0.018] } };
 ITEMS.furnace.viewmodel = { kind: 'furnace', scale: 0.20 };
-
