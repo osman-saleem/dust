@@ -3716,6 +3716,12 @@ window.addEventListener('resize', () => {
 // vertical distance from its bottom. Only the player's foot point decides
 // membership, so looking freely never changes whether they are held.
 let ladderJumpLatch = false;
+// A ladder jump is a true ballistic launch, not the old brief push that the
+// viscous ladder drag immediately swallowed. While this flag is set the
+// launched velocity is carried unchanged through the invisible zone; the
+// frame the feet leave the zone normal gravity takes over with exactly the
+// velocity they had at the boundary (no speed boost or damping snap).
+let ladderLaunch = false;
 
 function ladderZoneAt(x, y, z) {
   for (const rec of DEPLOY.placed) {
@@ -3765,12 +3771,15 @@ function updatePlayer(dt) {
   }
 
   // ---- Deployed-ladder zone: zero gravity, heavy drag, slow 3D WASD ------
-  // If the feet are in a ladder's invisible box, gravity is skipped entirely
-  // and sprint state is ignored. Input drives a slow target velocity along
-  // the full 3D look direction; exponential drag is the molasses. A fresh
-  // Space press adds a brief upward push plus the held movement direction.
-  // Leaving the box simply falls through to the normal movement code below
-  // on the next frame, carrying the exact `vel` reached at the boundary.
+  // If the feet are in a ladder's invisible box, gravity is skipped and
+  // sprint state is ignored. Normal WASD input drives a slow target velocity
+  // along the full 3D look direction with exponential molasses drag. A fresh
+  // Space press is different: with W/A/S/D held it launches along the actual
+  // look-relative movement direction at LADDER_JUMP_SPEED (W + jump looking
+  // level = pure forward, no upward component); with no direction held it
+  // launches straight up. The launch velocity is preserved without drag while
+  // it crosses the zone. Leaving the box then falls through to the normal
+  // gravity code below carrying exactly the velocity reached at the boundary.
   const ladderRig = ladderZoneAt(pos.x, pos.y, pos.z);
   if (ladderRig) {
     playerSprinting = false;
@@ -3779,20 +3788,22 @@ function updatePlayer(dt) {
     const ty = dir ? dir.y * LADDER_MOVE_SPEED : 0;
     const tz = dir ? dir.z * LADDER_MOVE_SPEED : 0;
     const kv = 1 - Math.exp(-LADDER_VISCOSITY * dt);
-    vel.x += (tx - vel.x) * kv;
-    vel.y += (ty - vel.y) * kv;
-    vel.z += (tz - vel.z) * kv;
     if (keys['Space'] && !ladderJumpLatch) {
-      // Brief impulse: upward push plus (when any movement key is held) the
-      // normalized look-relative input direction. Viscous drag above pulls
-      // this extra velocity back to zero (or to the slow climb target).
-      let jx = 0, jy = LADDER_JUMP_VELOCITY, jz = 0;
-      if (dir) {
-        jx += dir.x * LADDER_JUMP_INPUT;
-        jy += dir.y * LADDER_JUMP_INPUT;
-        jz += dir.z * LADDER_JUMP_INPUT;
-      }
-      vel.set(jx, jy, jz);
+      // W+jump while looking level gives dir.y = 0, so the result is purely
+      // horizontal forward. Looking up tilts that same launch upward; no
+      // movement keys gives a straight-up launch regardless of view pitch.
+      if (dir) vel.set(dir.x * LADDER_JUMP_SPEED, dir.y * LADDER_JUMP_SPEED, dir.z * LADDER_JUMP_SPEED);
+      else vel.set(0, LADDER_JUMP_SPEED, 0);
+      ladderLaunch = true;
+    } else if (!ladderLaunch) {
+      // Ordinary slow climbing is still governed by the heavy ladder drag.
+      vel.x += (tx - vel.x) * kv;
+      vel.y += (ty - vel.y) * kv;
+      vel.z += (tz - vel.z) * kv;
+    } else if (vel.lengthSq() < 1e-8) {
+      // A launch that was completely stopped by a wall/ceiling/floor is over,
+      // so it cannot leave the player hovering with a dead immune velocity.
+      ladderLaunch = false;
     }
     ladderJumpLatch = !!keys['Space'];
     onGround = false; // zero gravity: ground contact is just a solid boundary below
@@ -3828,6 +3839,7 @@ function updatePlayer(dt) {
     camera.rotation.set(pitch, headYaw, 0);
     return;
   }
+  ladderLaunch = false; // outside the zone, ordinary gravity/movement owns velocity
   ladderJumpLatch = !!keys['Space']; // entering with Space already held must not auto-push
 
   // Sprinting only applies while moving straight forward; any strafe or
@@ -7860,9 +7872,8 @@ const LADDER_ZONE_HALF_WIDTH = LADDER_W / 2 + PLAYER_RADIUS * 0.5; // 0.66 m eac
 const LADDER_ZONE_DEPTH = PLAYER_RADIUS + 0.18;                   // 0.78 m out from the wall surface
 const LADDER_ZONE_BELOW = 0.10;                                   // include feet at floor/base level for boarding
 const LADDER_MOVE_SPEED = 1.1;    // m/s slow molasses-speed movement in the zone
-const LADDER_VISCOSITY = 14;      // 1/s response: heavy damping, brief jump push decays fast
-const LADDER_JUMP_VELOCITY = 3.2; // m/s upward push on its own
-const LADDER_JUMP_INPUT = 1.6;    // extra m/s along the held movement direction when jumping
+const LADDER_VISCOSITY = 14;      // 1/s response: heavy damping while climbing, not while launching
+const LADDER_JUMP_SPEED = 7.5;   // m/s ballistic launch: straight up with Space alone, else along the look-relative move direction
 const ladderRailMat = new THREE.MeshStandardMaterial({ color: 0x8c5a2f, roughness: 0.9 });
 const ladderRungMat = new THREE.MeshStandardMaterial({ color: 0xc08f58, roughness: 0.88 });
 capFog(ladderRailMat); capFog(ladderRungMat);
@@ -8779,12 +8790,13 @@ const deployAPI = {
   get ladderConfig() {
     return { width: LADDER_W, height: LADDER_H, standoff: LADDER_STANDOFF, bottomGap: LADDER_BOTTOM_GAP,
       zoneHalfWidth: LADDER_ZONE_HALF_WIDTH, zoneDepth: LADDER_ZONE_DEPTH, zoneBelow: LADDER_ZONE_BELOW,
-      moveSpeed: LADDER_MOVE_SPEED, viscosity: LADDER_VISCOSITY, jumpVelocity: LADDER_JUMP_VELOCITY, jumpInput: LADDER_JUMP_INPUT };
+      moveSpeed: LADDER_MOVE_SPEED, viscosity: LADDER_VISCOSITY, jumpSpeed: LADDER_JUMP_SPEED };
   },
   get ladderActive() {
     const z = ladderZoneAt(pos.x, pos.y, pos.z);
     return z ? { id: z.rec.id, u: z.u, depth: z.depth, along: z.along } : null;
   },
+  get ladderLaunch() { return ladderLaunch; },
   held: heldDeployableId,
   place: tryPlaceDeployable,
   interact: tryToggleDoor,

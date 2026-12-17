@@ -151,7 +151,7 @@ const R = (v, d = 3) => +v.toFixed(d);
     const out = { cfg, rec: { x: rec.x, z: rec.z, base: rec.base, normal: rec.normal, tangent: rec.tangent } };
     const resetKeys = () => { for (const k in keys) keys[k] = false; };
     const mid = (along, depth) => { resetKeys(); P.set(rec.x + rec.normal.x * depth, rec.base + along, rec.z + rec.normal.z * depth); v.set(0, 0, 0); isl.setYaw(0); isl.setPitch(0); };
-    const snap = () => ({ p: P.toArray(), v: v.toArray(), speed: v.length(), g: isl.onGround, act: isl.deploy.ladderActive, sprint: isl.sprintingNow });
+    const snap = () => ({ p: P.toArray(), v: v.toArray(), speed: v.length(), g: isl.onGround, act: isl.deploy.ladderActive, launch: isl.deploy.ladderLaunch, sprint: isl.sprintingNow });
     const r3 = (o) => JSON.parse(JSON.stringify(o, (k, val) => typeof val === 'number' ? +val.toFixed(6) : val));
 
     // A. Zero-gravity hover for 2 s while freely looking all around (no input).
@@ -182,15 +182,18 @@ const R = (v, d = 3) => +v.toFixed(d);
     for (let i = 0; i < 24; i++) isl.tick(dt);
     out.reverse = r3(snap()); resetKeys();
 
-    // D. Plain ladder jump: brief upward push, no held direction, drags back to zero.
-    mid(1.5, 0.65); isl.tick(dt); // settle latch
+    // D. Plain ladder jump with no movement keys: vertical launch, regardless
+    // of view pitch; velocity is preserved through the zone, exits the top,
+    // then normal gravity arcs the player up and back down.
+    mid(1.5, 0.65); isl.setPitch(0.9); isl.tick(dt); // settle latch; pitch alone must not tilt a plain jump
     keys.Space = true; isl.tick(dt); keys.Space = false;
     const plain = { first: snap(), ticks: [] }; let prevSpeed = plain.first.speed;
     for (let i = 1; i < 60; i++) { isl.tick(dt); if ([2, 5, 10, 15, 20, 30, 45, 59].includes(i)) plain.ticks.push({ i, ...r3(snap()) }); }
     plain.end = snap(); plain.rise = Math.max(...plain.ticks.map((s) => s.p[1] - 1.5 - 0)) - (plain.first.p[1] - 1.5);
     out.plainJump = r3(plain);
 
-    // E. Ladder jump holding W while looking up/outward: direction is added to initial velocity.
+    // E. Ladder jump holding W while looking up/outward: launch follows the
+    // actual look-relative movement direction at full jump speed.
     mid(1.5, 0.68); isl.setYaw(0); isl.setPitch(1.1);
     keys.KeyW = true; keys.Space = true; isl.tick(dt); keys.Space = false; keys.KeyW = false;
     const direct = { first: snap(), ticks: [] };
@@ -198,7 +201,30 @@ const R = (v, d = 3) => +v.toFixed(d);
     direct.end = snap(); direct.rise = direct.ticks.reduce((m, s) => Math.max(m, s.p[1]), direct.first.p[1]) - 1.5 - rec.base;
     out.directedJump = r3(direct);
     const expDir = { x: 0, y: Math.sin(1.1), z: -Math.cos(1.1) };
-    out.expectedDirected = { x: 0, y: 3.2 + 1.6 * expDir.y, z: 1.6 * expDir.z };
+    out.expectedDirected = { x: 0, y: cfg.jumpSpeed * expDir.y, z: cfg.jumpSpeed * expDir.z };
+
+    // E2. Hold W while looking level, then jump: pure forward launch (v.y=0),
+    // no upward component, speed preserved through the zone and full velocity
+    // carried out into gravity, giving a much longer forward launch.
+    mid(1.5, 0.68); isl.setYaw(0); isl.setPitch(0);
+    keys.KeyW = true; keys.Space = true; isl.tick(dt); keys.Space = false;
+    const level = { first: snap(), path: [] };
+    for (let i = 1; i < 180; i++) {
+      isl.tick(dt);
+      const s = snap(); level.path.push(s);
+      if (level.exitIndex === undefined && !s.act && !s.g && level.path.length > 1) {
+        const prev = level.path[level.path.length - 2];
+        if (prev && !prev.g) { level.exitIndex = level.path.length - 1; continue; }
+      }
+      if (level.exitIndex !== undefined && level.exitIndex >= 0 && s.g) { level.landIndex = level.path.length - 1; break; }
+    }
+    resetKeys();
+    const lf = level.first, lp = level.path;
+    const lLand = lp[level.landIndex];
+    out.levelJump = r3({ first: lf, nextNormal: lp[0], landed: lLand,
+      startDepth: 0.68, exitDepthAfterFirstTick: 0.805,
+      horizontalTravel: lLand ? Math.hypot(lLand.p[0] - lf.p[0], lLand.p[2] - lf.p[2]) : null,
+      samples: lp.filter((_, i) => i % 6 === 0) });
 
     // F. Look perpendicularly away from the wall + W: tiny travel, leave zone, carry velocity into gravity.
     mid(1.2, 0.6); // 0.60 m out from the mounting surface, hugging the wall
@@ -247,13 +273,14 @@ const R = (v, d = 3) => +v.toFixed(d);
     ['clipping is rejected: aimed near the adjacent east wall, the ladder clamps to the wall edge, snaps to the face, turns red "blocked", and cannot be placed', r.clipping.preview && r.clipping.preview.type === 'ladder' && r.clipping.preview.valid === false && r.clipping.preview.reason === 'blocked' && r.clipping.preview.hostId === wallId && near(r.clipping.preview.x, 1.14, 1e-6) && near(r.clipping.preview.z, mid[1] - 0.125 - C.standoff, 1e-6) && r.clipping.ghostVisible && r.clipping.ghostHex === '#ff4455' && r.afterClippedClick.placed.length === 0 && r.afterClippedClick.ladderCount === 5],
     ['returning to the clear wall centre is green again; real LMB consumes one ladder 5→4 and installs one 14-mesh wooden ladder snapped to that wall', r.validAgain.preview && r.validAgain.preview.valid && r.afterPlace.placed.length === 1 && r.afterPlace.ladderCount === 4 && r.afterPlace.placed[0].type === 'ladder' && r.afterPlace.placed[0].hostId === wallId && r.afterPlace.placed[0].meshes === 14 && r.afterPlace.placed[0].inDeployGroup && r.installed.rootPos[0] === r.afterPlace.placed[0].x && r.installed.rootPos[1] === base + C.bottomGap && r.installed.rootPos[2] === r.afterPlace.placed[0].z && near(Math.abs(r.installed.rootYaw), Math.PI, 1e-9) && r.installed.childMeshes.length === 14 && r.installed.childMeshes.some((m) => m.mat === 'c08f58')],
     ['a second click on the ladder-occupied spot is rejected with red "occupied" preview; count stays4; switching to another hotbar item hides the ghost', r.afterSecondClick.placed.length === 1 && r.afterSecondClick.ladderCount === 4 && r.afterSecondClick.preview && r.afterSecondClick.preview.valid === false && r.afterSecondClick.preview.reason === 'occupied' && r.afterSecondClick.ghostVisible && r.afterSecondClick.ghostHex === '#ff4455' && r.placedClean.vm === 'axe' && !r.placedClean.ghostVisible && r.placedClean.preview === null && r.placedClean.placed.length === 1],
-    ['zone config is slow + viscous: width0.72 (zone half-width0.66), depth0.78, slow speed1.1 m/s vs walk3.64/sprint4.73, attraction14/s, jump3.2 up +1.6 direction', near(C.moveSpeed, 1.1, 1e-9) && near(C.viscosity, 14, 1e-9) && near(C.zoneDepth, 0.78, 1e-9) && near(C.zoneHalfWidth, 0.66, 1e-9) && near(C.jumpVelocity, 3.2, 1e-9) && near(C.jumpInput, 1.6, 1e-9) && C.moveSpeed < 1.2],
+    ['zone config: slow viscous climb; ballistic jump speed 7.5 m/s upward alone or along the look-relative move direction', near(C.moveSpeed, 1.1, 1e-9) && near(C.viscosity, 14, 1e-9) && near(C.zoneDepth, 0.78, 1e-9) && near(C.zoneHalfWidth, 0.66, 1e-9) && near(C.jumpSpeed, 7.5, 1e-9) && C.jumpSpeed > 3.2 && C.moveSpeed < 1.2],
     ['inside the invisible zone there is no gravity: starting mid-ladder, 2 s (120 ticks) of free look all around with no input keeps position exact, velocity zero, onGround false, zone active', P.hover.start.act && P.hover.action.every((s) => s.act && s.g === false && s.speed < 1e-6) && P.hover.end.g === false && near(P.hover.end.p[0], P.hover.start.p[0], 1e-9) && near(P.hover.end.p[1], P.hover.start.p[1], 1e-9) && near(P.hover.end.p[2], P.hover.start.p[2], 1e-9) && P.hover.end.speed < 1e-6 && P.hover.y.every((y) => near(y, P.hover.start.p[1], 1e-9))],
     ['looking straight up + W starts moving upward slowly and in that direction: after 0.6 s velocity is pure +Y, ~1.1 m/s, far under walk/sprint; position rises', P.climb.walk.first.v[1] > 0.15 && Math.abs(P.climb.walk.first.v[0]) < 1e-9 && Math.abs(P.climb.walk.first.v[2]) < 1e-9 && P.climb.walk.last.v[1] > 1.07 && P.climb.walk.last.v[1] <= 1.100001 && P.climb.walk.last.speed < 1.11 && P.climb.walk.last.speed < 3.64 && P.climb.walk.last.p[1] > P.climb.walk.first.p[1] + 0.3 && P.climb.walk.last.act && P.climb.walk.last.g === false],
     ['sprinting has no effect in the zone: Shift+W produces identical tick-by-tick positions/speeds to W, both max1.1 m/s, sprint flag never true', P.climb.maxDiff < 1e-9 && P.climb.sprint.last.speed < 1.101 && !P.climb.anySprintFlag && near(P.climb.sprint.last.v[1], P.climb.walk.last.v[1], 1e-9)],
     ['S while looking up moves backward along the look vector: dominantly downward slow velocity and descending y (full 3D movement, not just horizontal)', P.reverse.v[1] < -0.9 && Math.abs(P.reverse.v[0]) < 1e-9 && P.reverse.v[2] < 0.05 && P.reverse.v[2] > -0.15 && P.reverse.p[1] < base + C.bottomGap + 1.8 - 0.2 && P.reverse.act],
-    ['plain ladder jump gives an immediate brief upward push only: first tick velocity exactly (0,3.2,0) m/s, then decays monotonically with no gravity parabola, peak <0.35 m and returns to ~zero while still held in zone', near(P.plainJump.first.v[1], 3.2, 1e-9) && near(P.plainJump.first.v[0], 0, 1e-9) && near(P.plainJump.first.v[2], 0, 1e-9) && P.plainJump.ticks.every((s, i, a) => i === 0 || s.speed <= a[i - 1].speed + 1e-9) && P.plainJump.end.speed < 0.001 && P.plainJump.end.p[1] - (P.plainJump.first.p[1] - 3.2 / 60) > 0.15 && P.plainJump.end.p[1] - (P.plainJump.first.p[1] - 3.2 / 60) < 0.35 && P.plainJump.end.act && P.plainJump.end.g === false],
-    ['jump while holding W looking up/outward adds that direction to initial velocity: v = (0, 3.2+1.6·sin(pitch), -1.6·cos(pitch)), then viscosity drags it back to zero', near(P.directedJump.first.v[0], 0, 1e-9) && near(P.directedJump.first.v[1], P.expectedDirected.y, 0.08) && near(P.directedJump.first.v[2], P.expectedDirected.z, 0.02) && P.directedJump.first.v[1] > P.plainJump.first.v[1] + 1 && P.directedJump.ticks.every((s, i, a) => i === 0 || s.speed <= a[i - 1].speed + 1e-9) && P.directedJump.rise > P.plainJump.end.p[1] - (P.plainJump.first.p[1] - 3.2 / 60) + 0.05 && P.directedJump.rise < 0.55 && P.directedJump.end.speed < 0.001 && P.directedJump.end.act],
+    ['Space alone launches straight up at 7.5 m/s regardless of view pitch: pure +Y velocity preserved inside the zone, then gravity arcs up and back down', near(P.plainJump.first.v[1], 7.5, 1e-9) && near(P.plainJump.first.v[0], 0, 1e-9) && near(P.plainJump.first.v[2], 0, 1e-9) && P.plainJump.first.launch === true && P.plainJump.first.act && P.plainJump.ticks.filter((s) => s.launch === true).length >= 3 && P.plainJump.ticks.filter((s) => s.launch === true).every((s) => near(s.speed, 7.5, 1e-9) && near(s.v[0], 0, 1e-9) && near(s.v[2], 0, 1e-9)) && P.plainJump.ticks.some((s) => !s.act && s.v[1] > 1 && s.v[1] < 7.5) && P.plainJump.rise > 1.5 && P.plainJump.rise < 3.5 && P.plainJump.end.speed < 1.2 && P.plainJump.end.act],
+    ['W+jump looking up/outward launches at 7.5 m/s along the look-relative move direction: v=(0, 7.5*sin(pitch), -7.5*cos(pitch)) with no extra upward baseline', near(P.directedJump.first.v[0], 0, 1e-9) && near(P.directedJump.first.v[1], P.expectedDirected.y, 0.02) && near(P.directedJump.first.v[2], P.expectedDirected.z, 0.02) && near(P.directedJump.first.speed, 7.5, 1e-6) && P.directedJump.first.launch === true && near(P.expectedDirected.y, 7.5 * Math.sin(1.1), 1e-9) && near(P.expectedDirected.z, -7.5 * Math.cos(1.1), 1e-9) && P.directedJump.ticks[0] && !P.directedJump.ticks[0].act && near(P.directedJump.ticks[0].v[2], P.expectedDirected.z, 0.02) && P.directedJump.rise > 0.6 && P.directedJump.rise < 2.5 && P.directedJump.end.g === true],
+    ['W+jump while looking level is pure forward (v.y=0, no up kick): 7.5 m/s is preserved out of the zone, gravity then takes over while horizontal velocity stays -7.5 and the landing travels ~3 m', P.levelJump.first && near(P.levelJump.first.v[0], 0, 1e-9) && near(P.levelJump.first.v[1], 0, 1e-9) && near(P.levelJump.first.v[2], -7.5, 1e-9) && near(P.levelJump.first.speed, 7.5, 1e-9) && P.levelJump.first.launch === true && P.levelJump.first.act === null && P.levelJump.nextNormal && near(P.levelJump.nextNormal.v[0], 0, 1e-9) && near(P.levelJump.nextNormal.v[2], -7.5, 1e-9) && near(P.levelJump.nextNormal.v[1], -25 / 60, 0.02) && P.levelJump.nextNormal.launch === false && P.levelJump.landed && P.levelJump.landed.g === true && near(P.levelJump.landed.v[2], -7.5, 1e-9) && P.levelJump.horizontalTravel > 2.5 && P.levelJump.horizontalTravel < 3.6],
     ['looking perpendicularly away + W moves only a tiny distance (~0.2 m) inside the zone, then exits and falls under normal gravity', P.exit.start.act && P.exit.insideFrames >= 3 && P.exit.insideFrames <= 25 && P.exit.insideDisplacement > 0.05 && P.exit.insideDisplacement < 0.3 && P.exit.exitTick && !P.exit.exitTick.act && P.exit.exitTick.g === false && P.exit.exitTick.v[2] < -0.8 && P.exit.insideLast && near(P.exit.exitTick.p[1], P.exit.start.p[1], 0.01)],
     ['exiting carries the just-traveled ladder velocity into normal movement: next tick horizontal velocity unchanged, gravity immediately pulls down, then lands under ordinary walking physics', P.exit.nextNormalTick && near(P.exit.nextNormalTick.v[2], P.exit.exitTick.v[2], 1e-9) && near(P.exit.nextNormalTick.v[0], P.exit.exitTick.v[0], 1e-9) && P.exit.nextNormalTick.v[1] < -0.3 && near(P.exit.nextNormalTick.v[1], P.exit.exitTick.v[1] - 25 / 60, 0.03) && !P.exit.nextNormalTick.act && P.exit.landed.g === true && P.exit.landed.p[1] < P.exit.start.p[1] - 1 && P.exit.landed.speed > 1.5],
     ['exiting through the top of the ladder likewise carries upward/tangent velocity into the air, then normal gravity arcs/falls', P.topExit.insideFrames > 0 && P.topExit.exitTick && !P.topExit.exitTick.act && P.topExit.exitTick.v[1] > 0.3 && P.topExit.nextNormalTick && P.topExit.nextNormalTick.v[1] < P.topExit.exitTick.v[1] - 0.3 && P.topExit.maxY > base + 3.0 && P.topExit.landed.g === true],

@@ -94,3 +94,9 @@ Additional gameplay regressions:
   side follows the pot lathe dimensions, a node uses its rendered lumpy
   triangles and horizontal hull slices, and the player can land on both tops
   from above or by holding W and jumping beside them.
+- `node dbg/task8_ladder.js` — ladder placement, climbing and jump physics.
+  Jumping with no movement keys launches straight up (7.5 m/s); holding W (or
+  another movement key) launches along the look-relative movement direction
+  at the same speed, so looking level with W gives a purely forward jump.
+  The launch keeps its velocity through the ladder zone and leaves it
+  unchanged into normal gravity at the boundary.
