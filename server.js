@@ -437,7 +437,7 @@ class Room {
         const applied = Math.min(target.health, requested);
         target.health = Math.max(0, target.health - requested);
         target.alive = target.health > 0;
-        a.hit = true; a.hitAt = Date.now();
+        a.hit = true; a.hitAt = Date.now(); a.hitTarget = targetId;
         const point = vec3(msg.point).map((n) => clampNum(n, -100000, 100000, 0));
         let dir = vec3(msg.dir, [0, 0, -1]);
         const len = Math.hypot(dir[0], dir[1], dir[2]);
@@ -628,6 +628,14 @@ class Room {
         const rec = this.cleanDrop(msg.rec, c.id, a.dropUid);
         if (!rec) return;
         rec.id = 'arrow'; rec.count = 1; rec.sleeping = true; rec.stuck = true; rec.arrow = true;
+        // Only a server-confirmed victim can carry an embedded arrow. Keep the
+        // shooter's player-local anchor so observers and late joiners place the
+        // same arrow on the victim even after they have walked away/turned.
+        const ep = msg.rec && msg.rec.embedPos, eq = msg.rec && msg.rec.embedQuat;
+        if (a.hitTarget && Array.isArray(ep) && ep.length === 3 && ep.every((n) => Number.isFinite(Number(n))) &&
+            Array.isArray(eq) && eq.length === 4 && eq.every((n) => Number.isFinite(Number(n))) && Math.hypot(...eq.map(Number)) > 1e-6) {
+          rec.stuckTo = a.hitTarget; rec.embedPos = vec3(ep); rec.embedQuat = vec4(eq);
+        }
         w.arrows.delete(uid); w.drops.set(rec.uid, rec);
         this.broadcast({ t: 'arrow:stick', uid, dropUid: rec.uid, rec, by: c.id });
         return;
