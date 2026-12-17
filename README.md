@@ -84,3 +84,8 @@ Additional gameplay regressions:
   exit pointer lock, and the hidden-cursor soft-lock fallback that keeps mouse
   look live and silently reacquires real pointer lock on the next allowed
   gesture. It also verifies the cursor returns for inventory and options.
+- `node dbg/task16_furnace_tab.js` — opens a real clay furnace with E, closes
+  its workbench with Tab (without toggling inventory), and verifies immediate
+  camera look on return. It also covers the hidden-cursor fallback when
+  pointer lock is rejected on close. `SHOT=1` saves the workbench screenshot
+  `dbg/task16_furnace_tab.png`.
