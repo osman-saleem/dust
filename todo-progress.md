@@ -12,11 +12,11 @@
 Rerun from this project directory with `node server.js 8021` serving the merged source and **without** `SHOT` overrides, in todo order. Each probe exited 0; exact summary output:
 
 ```
-TEST dbg/task1_hq_metal.js exit=0 4.3s | ALL PASS 14/14 | FAIL-lines=0
-TEST dbg/task2_item_models.js exit=0 14.7s | ALL PASS 37/37 | FAIL-lines=0
-TEST dbg/task3_furnace.js exit=0 42.4s | ALL PASS 66/66 | FAIL-lines=0
-TEST dbg/task13_multiplayer.js exit=0 52.1s | ALL PASS 40/40 | FAIL-lines=0
+TEST dbg/task1_hq_metal.js exit=0 4.5s | ALL PASS 14/14 | FAIL-lines=0
+TEST dbg/task2_item_models.js exit=0 14.6s | ALL PASS 37/37 | FAIL-lines=0
+TEST dbg/task3_furnace.js exit=0 42.5s | ALL PASS 66/66 | FAIL-lines=0
+TEST dbg/task13_multiplayer.js exit=0 51.9s | ALL PASS 40/40 | FAIL-lines=0
 FINAL_VERIFY_ALL_PASS=True
 ```
 
-Commands: `node dbg/task1_hq_metal.js`, `node dbg/task2_item_models.js`, `node dbg/task3_furnace.js`, `node dbg/task13_multiplayer.js`. Total: 4/4 probes exited 0, 157/157 checks PASS, zero FAIL lines, zero page errors. Task 4 feature commit: `ec6dd97` on `task/13-multiplayer`; ledger update follows in its own docs commit and the branch is merged with `--no-ff`. Task 1–3 feature commits remain `0f0baba`, `644c68a`, `ac79a47`. `git status --short` shows only the never-committed `.qwen/` and `Microsoft/` directories; no tracked project file is dirty.
+Commands: `node dbg/task1_hq_metal.js`, `node dbg/task2_item_models.js`, `node dbg/task3_furnace.js`, `node dbg/task13_multiplayer.js`. Total: 4/4 probes exited 0, 157/157 checks PASS, zero FAIL lines, zero page errors. Task 4 commits on `task/13-multiplayer`: feature `ec6dd97`, furnace tick/edit-revision fix `dcf9e90`, ledger updates `ddcf9c4` and `18f555b`; merged with `--no-ff` in `3ec1533` and `0669fa1`. Task 1–3 feature commits remain `0f0baba`, `644c68a`, `ac79a47`. `git status --short` shows only the never-committed `.qwen/` and `Microsoft/` directories; no tracked project file is dirty.
