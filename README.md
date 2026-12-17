@@ -88,6 +88,13 @@ surface it reaches and becomes a shared stuck arrow there.
   arrow is part of the server's room snapshot, so a late joiner also finds it
   in the moving player. It remains an ordinary dropped arrow: the player can
   look at it and press **E** to pick it back up, which removes it for everyone.
+- An arrow stuck in anything that can disappear also remembers its host: a
+  built wall/floor, deployable furnace/door, harvestable node, tree trunk,
+  fallen log, or a player. When that host is removed, felled, broken, opened
+  or leaves the room, the arrow is released at its last world transform and
+  falls under gravity to an ordinary sleeping ground drop; observers and late
+  joiners see the landed state. Terrain is permanent, so arrows in the ground
+  stay stuck.
 
 ## Multiplayer model
 
@@ -270,3 +277,8 @@ Additional gameplay regressions:
   from its owner and from a third client. Both reports are ignored (Bob stays
   at 100 health, with no blood, hit stats or embedded arrow) and the runtime
   no longer exposes the old client avatar raycast hit tester.
+- `node dbg/task25_arrow_support_loss.js` — real bow shots into a built wall,
+  deployed clay furnace, living tree trunk and Bob. Removing the wall, picking
+  up the furnace, felling the tree with an axe contact, and Bob leaving the
+  room each release the stuck arrow to fall and sleep on the ground. Checks
+  Alice, observer Bob and late-joiner Cara plus the permanent-terrain control.

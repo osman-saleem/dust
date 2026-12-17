@@ -389,3 +389,27 @@ node dbg/task3_arrow_speed.js              exit=0  ALL PASS 7/7
 ```
 
 Remaining scope/risk for this item: server collision uses the standing blocky body/neck/head envelope and authoritative 20 Hz transforms rather than each animated limb triangle or lag-compensated historical pose; fast-moving targets/high-latency interpolation can therefore differ slightly from the visible animated limb silhouette. World-terrain stops are still discovered by the firing client and reported as non-player `arrow:stick`, deferred one server tick so they cannot cancel a player hit. These are deliberate authority/latency tradeoffs, not client damage authority.
+
+## Current backlog — arrows fall when their host disappears (todo item 3)
+
+| # | Task | Commit | Check command | Result |
+|---|---|---|---|---|
+| 3 | An arrow stuck in anything removable (building, deployable, player, tree, etc.) must fall to the ground when that host disappears | `62ac0ee` | `node dbg/task25_arrow_support_loss.js` | PASS (17/17), exit 0, zero console/page errors on all three real browser clients. World arrow impacts now return/record the exact collider (tree trunk, resource/furnace body, building solid, door, fallen log/flight log) or building floor host plus the impact point, serialized as inert `supportPoint`/`supportKind` metadata. Terrain is explicitly permanent. `updateArrowSupports()` watches every arrow drop (owner, remote or snapshot): felled tree disables its trunk collider, broken node/resource or removed/opened building/deploy collider disappears from `colliders`, removed piece floor disappears from `floorRegions`, and departed/dead player frames no longer exist. Any lost host calls `detachArrow`: clears stuck/embedding, enters ordinary gravity/tumble via `updateThrown`, settles sleeping on the ground and the owner streams `drop:update` with `detached:true`. Server clears stuck flags in its drop record so snapshots/late joiners restore a landed drop, not a floating one; remote clients follow owner's transforms while present or simulate locally if the owner vanished. Probe real-fires and removes: built wall -> fall 2.216 m to sleep; adjacent deployed furnace picked up -> falls from kiln to sleep; living tree trunk hit by server/server-local arrow -> real axe contact fells it -> falls to sleep; Bob hit by real bow (100→60) then leaves -> embedded arrow detaches `player-gone`, falls 1.149 m to ground. Observer Bob and late joiner Cara see the wall arrow's detached sleeping ground state; permanent-terrain control remains stuck/sleeping. |
+
+### Feature-branch verification after syncing primary
+
+Commit `62ac0ee` on `fix/detach-arrows-lost-support`; after `git fetch origin`, `git pull --ff-only origin master` reported primary still at `82ecc30`, `git merge master` was already up to date and `git merge-base --is-ancestor master HEAD` exited 0. With no SHOT overrides and a fresh project `node server.js 8021` per probe stopped afterwards, all exited 0 with zero page errors:
+
+```
+node dbg/task1_hq_metal.js               exit=0  ALL PASS 14/14
+node dbg/task2_item_models.js            exit=0  ALL PASS 37/37
+node dbg/task3_furnace.js                exit=0  ALL PASS 66/66
+node dbg/task13_multiplayer.js           exit=0  ALL PASS 40/40
+REQUIRED_SUITE                           exit=0  157/157
+node dbg/task25_arrow_support_loss.js    exit=0  ALL PASS 17/17
+node dbg/task24_server_arrow_authority.js exit=0 ALL PASS 6/6
+node dbg/task21_arrow_hits.js            exit=0  ALL PASS 26/26
+node dbg/task22_arrow_attachment.js      exit=0  ALL PASS 11/11
+```
+
+Remaining scope/risk: world-contact arrows are still locally detected against collider proxies (deployable ladder has no collider so an arrow goes through to whatever is behind it rather than embedding in the ladder mesh); a host removed on the exact frame an arrow is created is caught on the following frame; if the owning shooter disconnects while an arrow is stuck to a still-existing host, observers keep rendering the shared embedded arrow until that host disappears or is picked up, then they detach it locally. Death-driven arrow release shares this mechanism and is also exercised once corpse/backpack behavior lands in item 4.
