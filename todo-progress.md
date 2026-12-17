@@ -731,3 +731,19 @@ node dbg/task5_foliage.js                   exit=0  ALL PASS
 ```
 
 Port 8021 was verified closed afterwards.
+
+### Final merged-primary verification (soft grass back-face shading)
+
+The synced `fix/soften-grass-backface-shadows` branch was merged into refreshed `master` with `git merge --no-ff fix/soften-grass-backface-shadows -m "Merge branch 'fix/soften-grass-backface-shadows'"`, producing `f292c25` on primary. Immediately before merging, fetch/pull reported primary still at `69e2adb`; all work was committed (`a607f71` implementation/probe/screenshots, `e9883d3` docs/ledger/todo). On merged primary `f292c25`, with no SHOT overrides and a fresh project `node server.js 8021` stopped after every probe, every run exited 0 with zero page errors:
+
+```
+node dbg/task1_hq_metal.js                  exit=0  ALL PASS 14/14
+node dbg/task2_item_models.js               exit=0  ALL PASS 37/37
+node dbg/task3_furnace.js                   exit=0  ALL PASS 66/66
+node dbg/task13_multiplayer.js              exit=0  ALL PASS 40/40
+REQUIRED_SUITE                              exit=0  157/157
+node dbg/task34_grass_softness.js           exit=0  ALL PASS 6/6
+MERGED_GRASS_CHECKS                         exit=0  163/163
+```
+
+`node dbg/task5_foliage.js` also passed ALL PASS on the synced branch before merge. One synced-branch `task2_item_models.js` run transiently measured the blueprint at enlarged offscreen bounds (36/37); an immediate fresh isolated rerun and the subsequent complete required-suite rerun both passed 37/37 with the normal bounds `left674/right1178/top428/bottom796`, with no code change. `f292c25` was pushed to `origin/master` (`69e2adb..f292c25 master -> master`, exit 0). Port 8021 was verified not listening and `git status --short` clean before this ledger-only follow-up. Scope/risk note: screenshots/pixel metrics use the fixed morning light and 1280×720 headless Edge; day/night lighting still intentionally darkens all vegetation at night, and other times of day/FOV/aspect ratios were not separately captured. Foliage other than short/tall grass (bushes, ferns, trees) was intentionally left with its existing shading.
