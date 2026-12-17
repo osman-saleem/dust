@@ -1,61 +1,281 @@
-INSTRUCTIONS - read this file first, then do the work below.
+DUST - CONTRIBUTOR AND AI-ASSISTANT WORKING AGREEMENT
 
-You are working on the Three.js game in this directory. todo.txt holds my task list.
-Re-read todo.txt from disk every time you start (it changes between sessions) and work
-through every numbered task in it, in order, one at a time, until all of them are done.
+Read this file first, then README.md for how to run and play the game. These rules apply
+to every contributor, human or AI. If anything here conflicts with an explicit request
+from the project owner, ask before proceeding; do not silently break the workflow.
 
-For each task:
-1. Read the relevant code and existing tests first.
-2. Implement the task. Keep the game playable and do not break existing behavior.
-3. Verify it in the running game with the existing browser probe/test harness
-   (dbg/ scripts, window.__island; use screenshots for visual changes).
-4. git add and git commit the finished task. Do not commit .qwen/ or Microsoft/.
+The short version: never develop on the primary branch. Do the work on its own branch,
+merge the latest primary into it, run the required tests on the synced result, and only
+then merge it back. Run the tests on the merged primary before pushing it.
 
-Git branches - do this for every task:
-- Before starting a task, create a branch off the current master:
-  git switch -c task/<number>-<short-name>   (for example task/2-stairs).
-  If that branch already exists, switch to it and continue on it.
-- Make all of that task's edits and commits on its branch, including the
-  todo-progress.md update for that task.
-- When the task is finished and its checks pass, switch back to master and merge:
-  git switch master && git merge --no-ff task/<number>-<short-name>.
-  Then start the next task on a new branch from master.
-- Never work directly on master for a task, never force-push, and never rewrite history.
-- Do not delete, rename or rewrite a branch or worktree you did not create, and do
-  not run git worktree remove or git worktree prune. Leave other agents' branches
-  and worktree checkouts alone. Exception: if todo.txt explicitly asks you to merge
-  another branch into master, that is allowed and expected - merge it and resolve
-  any conflicts, without deleting the branch.
-- If a git command fails because .git/index.lock is in use, wait a few seconds and
-  retry; never delete the lock file.
 
-Rules:
-- Never read a whole large file in a single read_file call. main.js is about 195 KB
-  (~50k tokens) and one full read fills half the context window. Use grep_search
-  to find the relevant lines, then read_file with offset and limit (at most about
-  300 lines per call). Read only the sections you need, and do not re-read lines
-  you have already read unless they changed. The same applies to any other large
-  file, log, or output: read a targeted slice or grep the part you need.
-- todo-progress.md is the persistent ledger: keep one line per task with the git
-  commit and the command you ran plus its PASS result. Update it as you go. This file will likely hold progress reports from previous tasks that are already completed. In that case, wipe the file and start from scratch, only keeping updates from the current todo tasks.
-- If a task in todo.txt is already implemented and committed (check git log), verify
-  it still passes and move on; do not redo or revert finished work.
-- Never mark a task done without running its check. Never skip or weaken a test.
-- Do not install packages. Do not modify anything outside this project - not the
-  local Qwen Code/model installation, not other projects, not system files. Only
-  commit project files.
-- Do not ask me questions; I am asleep. If a task is ambiguous, make a reasonable
-  choice, write it down in todo-progress.md, and continue.
-- If a task references an image (e.g. a .webp), the read_file tool can view images;
-  if it cannot read .webp, convert a copy to PNG inside the project and view that.
-- Do not propose the goal as blocked. Do not propose it complete until every task is
-  done and the checks below have been run.
+1. PROJECT AND PRIMARY BRANCH
 
-Before calling update_goal with status complete:
-- Re-run one full verification pass covering every task in todo.txt and paste its
-  output in your final message (this is the proof the verifier checks).
-- Confirm git status is clean (ignoring untracked .qwen/ and Microsoft/) and list
-  the commits in your proposal reason.
+Dust is a Three.js island survival/building game served by a dependency-free Node.js
+(18+) server. README.md is the source of truth for gameplay, controls, running the
+server, and verification commands. Keep it up to date when behavior or setup changes.
 
-Done when: every numbered task in todo.txt is implemented and committed, the final
-full verification pass reports PASS, and git status is clean.
+This repository currently calls its primary branch "master". If the remote's default
+branch is called "main", use that name wherever this file says "master"; do not rename
+the primary branch casually. After cloning, find the remote's default with:
+
+    git symbolic-ref --short refs/remotes/origin/HEAD
+
+Primary branch rules:
+- New features, bug fixes, documentation, and maintenance work all use a branch.
+- Never commit unfinished or unreviewed work straight to the primary branch.
+- Do not rewrite, reset, delete, or force-push shared history.
+- Leave branches and worktrees you did not create alone. Do not delete, rename, reset,
+  or remove another person's branch or checkout, even after their work is merged.
+
+Shared project files:
+- todo.txt is the shared backlog, not a checklist that every contributor must finish.
+  Pick up an item only when it is assigned to you or you have coordinated with the
+  owner. AI assistants: work only on the task/branch requested in the current session
+  unless the owner explicitly asks you to take several tasks.
+- todo-progress.md is the shared verification ledger. Add or update only your own
+  task's entry with its commit, exact check command, and actual result. Do not wipe,
+  renumber, or replace other people's entries. If a merge conflicts, keep both sides'
+  records and reconcile the facts; never discard someone else's verification history.
+- Do not redo already merged work just because it is still listed in todo.txt.
+
+
+2. FIRST-TIME SETUP
+
+    git clone <repository-url>
+    cd <repository-folder>
+    node --version
+
+The game itself needs Node.js 18 or newer and no npm packages. The browser probes need
+their own dependencies, which are declared in dbg/package.json and pinned in
+dbg/package-lock.json. Install them from the tracked lockfile:
+
+    cd dbg
+    npm ci
+    cd ..
+
+node_modules/ is ignored and must never be committed. If a dependency changes, commit
+both dbg/package.json and dbg/package-lock.json so others can reproduce it with npm ci.
+
+The probes currently launch Microsoft Edge from a hard-coded Windows path
+(C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe) and expect the game at
+http://localhost:8021. On another OS or browser installation, change the probe launcher
+in a separate branch (ideally to accept an environment variable) or run the probes on a
+supported Windows machine. Never commit a machine-specific path that only you can use.
+
+If the project has no remote yet, a maintainer publishes the primary branch once tests
+are green:
+
+    git remote add origin <repository-url>
+    git push -u origin master
+
+
+3. CREATE A BRANCH FOR EACH CHANGE
+
+Start from an up-to-date primary branch, with no unrelated uncommitted changes:
+
+    git status --short
+    git switch master
+    git pull --ff-only origin master
+    git switch -c feature/<short-name>
+
+Omit git pull until a remote exists. Use lowercase, short, descriptive names:
+
+    feature/door-locking       new gameplay or capability
+    fix/furnace-tick-rollback  bug fix
+    docs/testing-setup         documentation only
+    chore/dependency-update    maintenance/tooling
+
+One branch should cover one coherent feature or bug fix. Older branches named
+task/<number>-<name> are historical; they are not a reason to deviate from this naming.
+If a branch already exists, do not overwrite or reset it. Fetch and switch to it only if
+it is yours or you are explicitly collaborating on it.
+
+Work in your own clone. Do not share one working directory with another developer. If
+you need several checkouts on one machine, use a worktree for your own branch:
+
+    git worktree add ../dust-feature-name -b feature/<short-name> master
+
+Never run git worktree remove or git worktree prune on a worktree you did not create.
+
+While developing:
+- Read the relevant code and probes before editing. Keep the game playable and avoid
+  unrelated refactors in the same branch.
+- Commit small, coherent chunks with clear messages (for example
+  "fix: prevent stale furnace ticks after an edit"). Stage specific paths, inspect
+  git diff --staged, and never sweep up someone else's uncommitted changes.
+- Before committing, check git status. Do not commit secrets, local environment files,
+  node_modules, logs, scratch screenshots, generated output, personal paths, backups,
+  or local tool state. .gitignore is a safety net, not a reason to stage ignored files.
+- If a git command fails because .git/index.lock is in use, wait a few seconds and retry.
+  Never delete the lock file.
+- Do not amend, rebase, or force-push commits that others may have pulled. Prefer
+  additional commits and merge commits over rewriting history.
+
+AI assistants: only modify files in the project checkout and branch assigned to you.
+Do not change other projects, local tool/model installations, system files, global git
+configuration, or another contributor's checkout. Do not add runtime dependencies
+without the owner's agreement; the test-only npm ci above is expected.
+
+
+4. SYNC WITH PRIMARY BEFORE MERGING (REQUIRED)
+
+A branch that was created earlier is not automatically up to date when its work is
+finished. From your feature branch, with your work committed:
+
+    git fetch origin
+    git switch master
+    git pull --ff-only origin master
+    git switch feature/<short-name>
+    git merge master
+
+If the project has no remote yet, skip fetch/pull and merge your local master. If the
+remote default is main, use main in these commands. Merging primary into your branch
+(rather than rebasing your branch) keeps shared history intact and needs no force-push.
+
+The merge may report "Already up to date" when primary has not moved. Otherwise resolve
+every conflict on your branch, stage the resolved files, and finish the merge commit.
+Keep both sides' intended behavior; never resolve by discarding a teammate's change
+wholesale or committing conflict markers. If you are unsure what a teammate intended,
+ask them or the owner rather than guessing.
+
+Confirm your branch contains the latest primary before testing:
+
+    git merge-base --is-ancestor master HEAD
+
+That command should exit successfully (status 0). Then run the tests described next.
+If primary advances again after those tests and before the merge, repeat this section
+and rerun the tests. A green run on an out-of-date branch does not count.
+
+
+5. TESTS AND VERIFICATION
+
+Required tests must pass on the feature branch AFTER the latest primary has been merged
+into it. If you change code after a green run, run the checks again. Never skip, delete,
+weaken, or rewrite a test merely to make a branch look green.
+
+Start the game server in one terminal from the repository root:
+
+    node server.js
+
+On Windows you can also double-click start-server.bat. The default address is
+http://localhost:8021. Keep the server running and use a second terminal, also in the
+repository root, for the browser probes. The main regression suite is:
+
+    node dbg/task1_hq_metal.js
+    node dbg/task2_item_models.js
+    node dbg/task3_furnace.js
+    node dbg/task13_multiplayer.js
+
+The last recorded full pass was 157/157 checks (14/14, 37/37, 66/66, 40/40), with zero
+page errors. Counts can grow as tests are added; the rule is that every check must pass
+and each probe must exit with code 0. Record the exact commands and actual totals. Run
+the additional dbg/task*.js probes that cover the area you changed, including any
+regression probe you add for a bug fix. Update README.md when you add or rename a
+required verification command.
+
+Testing expectations:
+- Tests must be repeatable and isolated. Use unique room names/timestamps like the
+  existing multiplayer probe so concurrent runs do not collide. Tests must not depend
+  on one developer's saved browser profile, node_modules edits, or local state.
+- For a new feature, add or extend an automated check where practical. For a bug fix,
+  add a regression check that fails before the fix and passes after it when feasible.
+- For user-visible changes, actually run the game and check the affected behavior in
+  the browser. For visual/model/UI changes, exercise the screenshot mode and inspect
+  the images; passing numeric checks alone is not enough for a rendering change.
+- Screenshot mode writes PNGs under dbg/. In PowerShell use
+  $env:SHOT = '1'; node dbg/<probe>.js; Remove-Item Env:SHOT.
+  In bash, prefix the command with SHOT=1. Some screenshots overwrite tracked files.
+  Commit screenshot updates only when they are intentional evidence of the change;
+  otherwise restore accidental changes. Do not commit scratch captures or logs.
+- After testing, inspect git status --short. Test side effects are not part of the
+  change unless deliberately updated. Keep the worktree clean before syncing/merging.
+- If a required check fails, fix it on the branch and rerun. If an environment problem
+  prevents a required check from running, report the exact command and error; do not
+  call it passing. Do not merge until required checks pass or the owner explicitly
+  accepts the risk in writing.
+
+
+6. MERGE INTO PRIMARY AND PUBLISH
+
+Preconditions: your feature is complete; all work is committed on the branch; the
+latest primary has been merged into the branch; and the required tests passed after
+that sync. Refreshing primary immediately before integrating should be a no-op. If
+pull brought in new commits, go back and redo the sync and test step first.
+
+For local/CLI integration:
+
+    git fetch origin
+    git switch master
+    git pull --ff-only origin master
+    git merge --no-ff feature/<short-name> -m "Merge branch 'feature/<short-name>'"
+
+Use a merge commit rather than squashing or rebasing. Then run the main regression suite
+again on the merged master; stop and fix the branch (or revert the merge on a new
+branch) if it fails. Never leave the primary branch red. When the merged primary is
+green, publish it:
+
+    git push origin master
+
+If push is rejected because the remote primary moved, never force-push. Run
+git fetch origin, merge origin/master into your local master with a merge commit (not a
+rebase), resolve any conflicts, rerun the required tests, then push again.
+
+If you use pull requests or another review host:
+- Push your own feature branch early for backup/review:
+      git push -u origin feature/<short-name>
+- Open a pull request targeting the primary branch. Include a short summary, exact test
+  commands and results, linked task/issue, and any unresolved risk.
+- The PR branch must be synced and green after the latest base-branch commit. If the PR
+  shows new base commits or new review changes, sync again on the branch and rerun the
+  tests. Merge with a merge commit to match the local workflow.
+- After the PR is merged, update local primary (git switch master; git pull --ff-only
+  origin master), rerun the relevant tests if the merged tree is new to you, and ensure
+  CI/checks on the merged result are green. Do not push a broken primary.
+
+After a successful merge, you may delete your own fully merged branch or remote feature
+branch if the team agrees. Never delete branches or worktrees owned by someone else.
+
+
+7. REPOSITORY HYGIENE
+
+.gitignore excludes locally installed dependencies (node_modules/), environment/secrets
+(.env and .env.*), logs, build/coverage/cache output, temporary files and backups
+(including dbg/backups/), editor/IDE state, OS metadata, and local tool/machine state
+(.qwen/, Microsoft/). Do not force-add ignored files. If a genuinely needed project
+file is ignored, adjust .gitignore on a branch and explain why.
+
+dbg/node_modules/ and the obsolete dbg/backups/ snapshots were previously tracked and
+are intentionally removed from the index. They remain in older git history. Keep the
+test probes, dbg/package.json, dbg/package-lock.json, and deliberate screenshot evidence
+tracked. To run probes on a fresh clone, use npm ci in dbg/ as described above.
+
+.gitignore does not make secrets safe to store. Never commit passwords, access tokens,
+private keys, connection strings, or personal data. If a secret is committed, remove it
+from use and rotate/revoke it immediately, then tell the maintainers; deleting it in a
+later commit does not erase it from history.
+
+Do not rewrite shared history to remove old large files or dependencies. Once clones
+exist, history changes require coordination. Keep new commits clean instead. Avoid
+committing large scratch/debug output; only purposeful regression evidence belongs in
+the repository. Do not modify files outside the project.
+
+
+8. DEFINITION OF DONE
+
+Before calling any feature or bug fix finished, confirm all of the following:
+
+- The change and any tests/docs are committed on its own branch, not on primary.
+- The latest primary has been merged into the branch with conflicts resolved.
+- Every required check was run after that sync and passed; visual changes were checked
+  by running the game/inspecting screenshots; results and exact commands are recorded.
+- Primary was refreshed, the green branch was merged with a merge commit, and the main
+  suite passed again on the merged primary before pushing.
+- README.md, todo-progress.md, and todo.txt reflect the change where relevant without
+  overwriting other contributors' records.
+- git status is clean (no uncommitted project edits or staged junk). Only ignored local
+  files such as node_modules, .qwen/, and Microsoft/ may remain untracked.
+- Final report to the owner/teammates lists the commits, what changed, test commands and
+  results, anything not verified, and any remaining risk or follow-up.
+
+If any required item above is missing or any check is red/unrun, the work is not done.
