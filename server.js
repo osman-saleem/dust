@@ -389,9 +389,12 @@ class Room {
     p.bow = s.bow && typeof s.bow === 'object'
       ? { drawing: !!s.bow.drawing, ready: !!s.bow.ready, drawT: clampNum(s.bow.drawT, 0, 2, 0) } : null;
     // Vitals are per-player and travel with the existing 20 Hz owner state.
-    // Health is clamped to the real 0..100 range; hunger and water have no
-    // mechanics yet, so the server deliberately keeps both fixed at 100.
-    p.health = clampNum(s.health, 0, 100, p.health);
+    // Health is clamped to the real 0..100 range. Owner state may LOWER it
+    // (normal local damage / legacy debug hooks) but never heal it here:
+    // server-confirmed arrow hits are authoritative, and a stale packet sent
+    // before the hit must not roll the wound back. Only player:respawn heals.
+    // Hunger and water have no mechanics yet and stay fixed at 100.
+    p.health = Math.min(p.health, clampNum(s.health, 0, 100, p.health));
     p.hunger = 100;
     p.water = 100;
     p.alive = p.health > 0;
@@ -409,6 +412,42 @@ class Room {
     const w = this.world;
     switch (msg.op) {
       case 'player:state': this.playerState(c, msg); return;
+      case 'player:respawn': {
+        // Explicit death-screen respawn resets the server-owned health. The
+        // resulting full state goes to everyone (including the target's other
+        // views/observers); the local target already reset its own HUD.
+        const p = c.player;
+        p.health = 100; p.hunger = 100; p.water = 100; p.alive = true;
+        this.broadcast({ t: 'player:state', state: { ...p } });
+        return;
+      }
+      case 'player:hit': {
+        // Shooter-authoritative collision report, server-authoritative damage.
+        // Every arrow can wound at most one living player, only its owner may
+        // report with that arrow uid, and the zone alone decides 40 vs 80.
+        const uid = cleanText(msg.uid, 96, '');
+        const a = uid ? w.arrows.get(uid) : null;
+        if (!a || a.owner !== c.id || a.hit) return;
+        const targetId = cleanText(msg.target, 64, '');
+        const target = targetId && targetId !== c.id ? w.players.get(targetId) : null;
+        if (!target || !target.alive || target.health <= 0) return;
+        if (msg.zone !== 'body' && msg.zone !== 'headshot') return;
+        const zone = msg.zone;
+        const requested = zone === 'headshot' ? 80 : 40;
+        const applied = Math.min(target.health, requested);
+        target.health = Math.max(0, target.health - requested);
+        target.alive = target.health > 0;
+        a.hit = true; a.hitAt = Date.now();
+        const point = vec3(msg.point).map((n) => clampNum(n, -100000, 100000, 0));
+        let dir = vec3(msg.dir, [0, 0, -1]);
+        const len = Math.hypot(dir[0], dir[1], dir[2]);
+        if (len > 1e-9) dir = dir.map((n) => n / len);
+        this.broadcast({
+          t: 'player:hit', attacker: c.id, target: targetId, zone, damage: requested, applied,
+          health: target.health, alive: target.alive, point, dir, uid,
+        });
+        return;
+      }
       case 'clock:set': {
         const t = Number(msg.timeOfDay);
         if (!Number.isFinite(t)) return;

@@ -3295,6 +3295,92 @@ function updateSparks(dt) {
   }
 }
 
+// Arrow blood splatter: crimson droplets that fan out and arc like the impact
+// sparks, but use normal blending and a heavier fall. A body hit is a compact
+// burst; a headshot uses many more, larger, faster and longer-lived droplets
+// (over twice the count, more than twice the top speed, about twice the life)
+// so the two hit types are visibly and measurably distinct.
+const bloodDrops = [];
+const BLOOD_CONFIG = {
+  body: { count: 24, minSpeed: 1.3, speedRange: 4.0, minLife: 0.30, lifeRange: 0.34,
+    minScale: 0.70, scaleRange: 0.85, gravity: 12.5, spread: 1.15, up: 0.32 },
+  headshot: { count: 56, minSpeed: 3.0, speedRange: 8.8, minLife: 0.62, lifeRange: 0.62,
+    minScale: 1.15, scaleRange: 1.65, gravity: 15.5, spread: 1.75, up: 0.55 },
+};
+const BLOOD_STATS = {
+  events: 0, bodyEvents: 0, headshotEvents: 0, totalSpawned: 0,
+  lastZone: null, lastTarget: null, lastCount: 0,
+  lastMinSpeed: 0, lastMaxSpeed: 0, lastMinLife: 0, lastMaxLife: 0, lastMaxScale: 0,
+  lastPoint: null, lastDirection: null,
+};
+const bloodGeo = new THREE.OctahedronGeometry(0.05, 0);
+const bloodMaterials = [
+  new THREE.MeshBasicMaterial({ color: 0x7c0b14, transparent: true, opacity: 0.97, depthWrite: false }),
+  new THREE.MeshBasicMaterial({ color: 0xb3151e, transparent: true, opacity: 0.97, depthWrite: false }),
+  new THREE.MeshBasicMaterial({ color: 0xdc2f32, transparent: true, opacity: 0.94, depthWrite: false }),
+];
+
+function spawnBloodSplatter(point, incoming, zone = 'body', targetId = null) {
+  const headshot = zone === 'headshot';
+  const cfg = headshot ? BLOOD_CONFIG.headshot : BLOOD_CONFIG.body;
+  const back = incoming && incoming.lengthSq() > 1e-8
+    ? incoming.clone().normalize().negate() : new THREE.Vector3(0, 1, 0);
+  BLOOD_STATS.events++;
+  if (headshot) BLOOD_STATS.headshotEvents++; else BLOOD_STATS.bodyEvents++;
+  BLOOD_STATS.lastZone = headshot ? 'headshot' : 'body';
+  BLOOD_STATS.lastTarget = targetId;
+  BLOOD_STATS.lastCount = cfg.count;
+  BLOOD_STATS.lastPoint = [+point.x.toFixed(3), +point.y.toFixed(3), +point.z.toFixed(3)];
+  BLOOD_STATS.lastDirection = [+back.x.toFixed(4), +back.y.toFixed(4), +back.z.toFixed(4)];
+  let minSpeed = Infinity, maxSpeed = 0, minLife = Infinity, maxLife = 0, maxScale = 0;
+  for (let i = 0; i < cfg.count; i++) {
+    const mesh = new THREE.Mesh(bloodGeo, bloodMaterials[i % bloodMaterials.length]);
+    mesh.name = 'blood-drop';
+    mesh.position.copy(point).addScaledVector(back, 0.04 + Math.random() * 0.08);
+    const baseScale = cfg.minScale + Math.random() * cfg.scaleRange;
+    const stretch = 0.75 + Math.random() * 0.65;
+    const scale = [baseScale * stretch, baseScale * (1.0 + Math.random() * 0.45), baseScale * stretch];
+    mesh.scale.set(scale[0], scale[1], scale[2]);
+    mesh.rotation.set(Math.random() * Math.PI * 2, Math.random() * Math.PI * 2, Math.random() * Math.PI * 2);
+    scene.add(mesh);
+    // Fan out from the impact: broadly around the arrow's incoming axis with
+    // a lively upward component so droplets arc and are readable in motion.
+    const rx = (Math.random() - 0.5) * 2 * cfg.spread;
+    const rz = (Math.random() - 0.5) * 2 * cfg.spread;
+    const ry = cfg.up + (Math.random() - 0.25) * (headshot ? 1.35 : 1.0);
+    const speed = cfg.minSpeed + Math.random() * cfg.speedRange;
+    const vel = new THREE.Vector3(back.x + rx, back.y * 0.55 + ry, back.z + rz)
+      .normalize().multiplyScalar(speed);
+    const life = cfg.minLife + Math.random() * cfg.lifeRange;
+    bloodDrops.push({ mesh, vel, life, maxLife: life, scale, gravity: cfg.gravity });
+    minSpeed = Math.min(minSpeed, speed); maxSpeed = Math.max(maxSpeed, speed);
+    minLife = Math.min(minLife, life); maxLife = Math.max(maxLife, life);
+    maxScale = Math.max(maxScale, baseScale);
+    BLOOD_STATS.totalSpawned++;
+  }
+  BLOOD_STATS.lastMinSpeed = +minSpeed.toFixed(3); BLOOD_STATS.lastMaxSpeed = +maxSpeed.toFixed(3);
+  BLOOD_STATS.lastMinLife = +minLife.toFixed(3); BLOOD_STATS.lastMaxLife = +maxLife.toFixed(3);
+  BLOOD_STATS.lastMaxScale = +maxScale.toFixed(3);
+}
+
+function updateBlood(dt) {
+  for (let i = bloodDrops.length - 1; i >= 0; i--) {
+    const s = bloodDrops[i];
+    s.life -= dt;
+    if (s.life <= 0) {
+      scene.remove(s.mesh);
+      bloodDrops.splice(i, 1);
+      continue;
+    }
+    s.vel.y -= s.gravity * dt;
+    s.vel.multiplyScalar(Math.exp(-1.25 * dt));
+    s.mesh.position.addScaledVector(s.vel, dt);
+    s.mesh.rotation.x += 9 * dt; s.mesh.rotation.y += 6 * dt; s.mesh.rotation.z -= 7 * dt;
+    const k = Math.max(0.02, Math.min(1, s.life / (s.maxLife * 0.68)));
+    s.mesh.scale.set(s.scale[0] * k, s.scale[1] * k, s.scale[2] * k);
+  }
+}
+
 // Push the player out of a convex footprint. The polygon is CCW in XZ, so
 // (ez, -ex) is its outward normal and an interior point has every edge at or
 // behind it. Resolve against whichever edge or vertex is closest.
@@ -5099,7 +5185,13 @@ function respawnPlayer() {
   onGround = true; landPause = 0;
   yaw = Math.atan2(sx - cabin.x, sz - cabin.z); headYaw = yaw; pitch = 0;
   renderVitals();
-  if (MP && !applyingRemote) MP.syncNow();
+  if (MP && !applyingRemote) {
+    // Health on the server only moves down from owner reports (or up through
+    // this explicit respawn op), so a death screen click cannot be raced by a
+    // stale ready-to-respawn state packet.
+    MP.notifyRespawn();
+    MP.syncNow();
+  }
   if (started) requestLock();
   syncOverlay();
   return true;
@@ -9335,7 +9427,14 @@ const ARROW_RADIUS = 0.035;    // collision skin around the arrowhead
 const ARROW_EMBED = 0.075;     // metres the head goes into the struck surface
 const ARROW_LEN = 1.1;         // world arrow length (0.55 either side of origin)
 const ARROW_MAX_AGE = 30;      // safety cleanup for arrows lost off-world
+const ARROW_DAMAGE_BODY = 40;
+const ARROW_DAMAGE_HEADSHOT = 80;
 const flyingArrows = [];
+const ARROW_HIT_STATS = {
+  hits: 0, bodyHits: 0, headshotHits: 0, confirmedHits: 0,
+  lastTarget: null, lastTargetName: null, lastZone: null, lastDamage: null,
+  lastPoint: null, lastUid: null, lastServerHealth: null, lastMesh: null,
+};
 const _arrowDir = new THREE.Vector3();
 const _arrowZ = new THREE.Vector3(0, 0, 1);
 
@@ -9470,12 +9569,14 @@ function spawnPlayerArrow() {
   return a;
 }
 
-function stickArrow(a, hitX, hitY, hitZ) {
+function stickArrow(a, hitX, hitY, hitZ, options = {}) {
   // Every arrow landing (ground, tree, rock, building...) throws the same
   // bright spark burst as a successful axe/pickaxe contact, from the exact
   // impact point and back out along the incoming trajectory.
   const incoming = a.vel.lengthSq() > 1e-9 ? a.vel.clone().normalize() : a.dir.clone().normalize();
-  spawnToolSparks(new THREE.Vector3(hitX, hitY, hitZ), incoming.negate(), 'arrow', 'arrow-landing', 15);
+  if (!options.impactPlayer) {
+    spawnToolSparks(new THREE.Vector3(hitX, hitY, hitZ), incoming.negate(), 'arrow', 'arrow-landing', 15);
+  }
   const d = a.vel.clone().normalize();
   if (!Number.isFinite(d.x) || d.lengthSq() < 0.5) d.copy(a.dir);
   a.dir.copy(d);
@@ -9490,11 +9591,41 @@ function stickArrow(a, hitX, hitY, hitZ) {
   // arrow back to the inventory, and sleeping records are skipped by throw
   // physics while remaining valid pickup targets.
   const rec = { id: 'arrow', count: 1, mesh: a.mesh, vel: new THREE.Vector3(), sleeping: true, stuck: true, arrow: true };
+  if (options.impactPlayer) rec.playerHit = true;
   if (a.netDropUid) rec.netUid = a.netDropUid;
   dropped.push(rec);
   if (MP && !applyingRemote) MP.publishArrowStick(a, rec);
   const i = flyingArrows.indexOf(a);
   if (i >= 0) flyingArrows.splice(i, 1);
+}
+
+// The shooter's client is authoritative for its own arrow's flight, so it
+// tests each substep against the rendered remote-player avatars. A confirmed
+// hit stops the arrow in the target, throws blood at the exact surface point,
+// records local stats for reproducible tests, and tells the server which
+// player/zone was struck. The server alone applies the health change.
+function arrowHitPlayer(a, hit) {
+  const incoming = a.vel.lengthSq() > 1e-9 ? a.vel.clone().normalize() : a.dir.clone().normalize();
+  const point = hit.point.clone();
+  const zone = hit.zone === 'headshot' ? 'headshot' : 'body';
+  const damage = zone === 'headshot' ? ARROW_DAMAGE_HEADSHOT : ARROW_DAMAGE_BODY;
+  ARROW_HIT_STATS.hits++;
+  if (zone === 'headshot') ARROW_HIT_STATS.headshotHits++; else ARROW_HIT_STATS.bodyHits++;
+  ARROW_HIT_STATS.lastTarget = hit.id;
+  ARROW_HIT_STATS.lastTargetName = hit.name || null;
+  ARROW_HIT_STATS.lastZone = zone;
+  ARROW_HIT_STATS.lastDamage = damage;
+  ARROW_HIT_STATS.lastPoint = [+point.x.toFixed(3), +point.y.toFixed(3), +point.z.toFixed(3)];
+  ARROW_HIT_STATS.lastUid = a.netUid || null;
+  ARROW_HIT_STATS.lastMesh = hit.meshName || null;
+  spawnBloodSplatter(point, incoming, zone, hit.id);
+  if (MP && !applyingRemote) {
+    MP.publishPlayerHit({
+      target: hit.id, zone, uid: a.netUid,
+      point: point.toArray(), dir: incoming.toArray(),
+    });
+  }
+  stickArrow(a, point.x, point.y, point.z, { impactPlayer: true });
 }
 
 function updateArrows(dt) {
@@ -9509,6 +9640,11 @@ function updateArrows(dt) {
       const px = a.tip.x, py = a.tip.y, pz = a.tip.z;
       a.vel.y -= ARROW_GRAVITY * sdt;
       const nx = px + a.vel.x * sdt, ny = py + a.vel.y * sdt, nz = pz + a.vel.z * sdt;
+      const playerHit = MP && MP.hitTestArrow(px, py, pz, nx, ny, nz);
+      if (playerHit) {
+        arrowHitPlayer(a, playerHit);
+        stuck = true; break;
+      }
       if (arrowPointHitsSolid(nx, ny, nz)) {
         stickArrow(a, nx, ny, nz);
         stuck = true; break;
@@ -10297,6 +10433,63 @@ function createGameMultiplayer() {
     }
   }
 
+  // ---- Arrow vs remote-player hit detection -----------------------------
+  // The shooting client sweeps its arrowhead segment through the actual
+  // rendered body boxes of living remote avatars every physics substep. Held
+  // tools/bows and the name billboard are excluded so only the blocky body and
+  // head are hittable. A mesh under the avatar's head group (except the neck)
+  // is a headshot; every other body part is a normal hit. Returns the nearest
+  // player hit as { id, name, zone, point, distance, meshName } or null.
+  const arrowHitRay = new THREE.Raycaster();
+  const arrowHitOrigin = new THREE.Vector3();
+  const arrowHitDir = new THREE.Vector3();
+
+  function arrowBodyMeshes(r) {
+    if (r._arrowBodyMeshes) return r._arrowBodyMeshes;
+    const out = [];
+    const skipRoots = new Set([r.avatar.tools.axe, r.avatar.tools.pickaxe, r.avatar.bow]);
+    r.avatar.visual.traverse((o) => {
+      if (!o.isMesh) return;
+      for (let p = o; p && p !== r.avatar.visual; p = p.parent) if (skipRoots.has(p)) return;
+      out.push(o);
+    });
+    r._arrowBodyMeshes = out;
+    return out;
+  }
+
+  function hitTestArrow(ox, oy, oz, ex, ey, ez) {
+    if (!S.online) return null;
+    const dx = ex - ox, dy = ey - oy, dz = ez - oz;
+    const length = Math.hypot(dx, dy, dz);
+    if (!(length > 1e-9) || !Number.isFinite(length)) return null;
+    arrowHitOrigin.set(ox, oy, oz);
+    arrowHitDir.set(dx / length, dy / length, dz / length);
+    arrowHitRay.set(arrowHitOrigin, arrowHitDir);
+    arrowHitRay.near = 0; arrowHitRay.far = length;
+    let best = null;
+    for (const r of S.players.values()) {
+      if (!r.hasState || !r.avatar || !r.alive || !(r.health > 0)) continue;
+      const root = r.avatar.root;
+      if (!root.visible) continue;
+      // Avatars animate in updateRemotePlayers; make sure the ray tests this
+      // frame's interpolated root position and head/torso limb rotations.
+      root.updateMatrixWorld(true);
+      const hits = arrowHitRay.intersectObjects(arrowBodyMeshes(r), false);
+      if (!hits.length) continue;
+      const h = hits[0];
+      if (best && h.distance >= best.distance) continue;
+      let underHead = false;
+      for (let p = h.object; p && p !== r.avatar.visual; p = p.parent) {
+        if (p === r.avatar.head) { underHead = true; break; }
+      }
+      best = {
+        id: r.id, name: r.name, zone: underHead && h.object.name !== 'neck' ? 'headshot' : 'body',
+        point: h.point.clone(), distance: h.distance, meshName: h.object.name || '',
+      };
+    }
+    return best;
+  }
+
   // ---- UID and serialization helpers -----------------------------------
   function ownUid(prefix, n) { return (S.id || 'local') + ':' + prefix + n; }
   function cleanDescriptor(piece) {
@@ -10734,6 +10927,37 @@ function createGameMultiplayer() {
     renderHud();
   }
 
+  // A server-confirmed arrow hit. The shooter already predicted blood when it
+  // collided locally; other observers paint the same body/headshot splatter
+  // at the reported impact. Only the targeted client lowers its local
+  // health/HUD here, using the server's remaining health so a stale owner-state
+  // packet can never heal an arrow wound. The victim deliberately gets no
+  // first-person self-splatter (the camera sits inside that burst, so droplets
+  // would just fill the screen and hide the newly damaged health bar).
+  function applyPlayerHit(msg) {
+    if (!msg || !msg.target) return;
+    const targetId = String(msg.target);
+    const newHealth = netVital(msg.health, 0);
+    if (targetId === S.id) {
+      const delta = health - newHealth;
+      if (delta > 0) damagePlayer(delta, msg.zone === 'headshot' ? 'headshot' : 'arrow');
+      return;
+    }
+    const r = S.players.get(targetId);
+    if (r) { r.health = newHealth; r.alive = msg.alive !== false && newHealth > 0; }
+    if (msg.attacker === S.id) {
+      ARROW_HIT_STATS.confirmedHits++;
+      ARROW_HIT_STATS.lastServerHealth = newHealth;
+      return;
+    }
+    const point = Array.isArray(msg.point) && msg.point.length === 3 && msg.point.every(Number.isFinite)
+      ? new THREE.Vector3(Number(msg.point[0]), Number(msg.point[1]), Number(msg.point[2])) : null;
+    let incoming = Array.isArray(msg.dir) && msg.dir.length === 3 && msg.dir.every(Number.isFinite)
+      ? new THREE.Vector3(Number(msg.dir[0]), Number(msg.dir[1]), Number(msg.dir[2])) : null;
+    if (incoming && incoming.lengthSq() < 1e-12) incoming = null;
+    if (point) spawnBloodSplatter(point, incoming, msg.zone === 'headshot' ? 'headshot' : 'body', targetId);
+  }
+
   function handleMessage(msg) {
     switch (msg.t) {
       case 'welcome': applyWelcome(msg); break;
@@ -10744,6 +10968,7 @@ function createGameMultiplayer() {
         }
         break;
       case 'player:state': applyRemotePlayerState(msg.state); break;
+      case 'player:hit': applyPlayerHit(msg); break;
       case 'player:leave': removeRosterPlayer(msg.id); break;
       case 'clock':
         if (Number.isFinite(msg.timeOfDay)) timeOfDay = ((msg.timeOfDay % 1) + 1) % 1;
@@ -10881,6 +11106,20 @@ function createGameMultiplayer() {
     if (!client.online || !a.netUid) return;
     client.op('arrow:cancel', { uid: a.netUid });
   }
+  function publishPlayerHit(hit) {
+    if (!client.online || !hit || !hit.target || !hit.uid) return false;
+    const point = Array.isArray(hit.point) && hit.point.length === 3 ? hit.point.map(Number) : null;
+    const dir = Array.isArray(hit.dir) && hit.dir.length === 3 ? hit.dir.map(Number) : null;
+    if (!point || !dir || !point.every(Number.isFinite) || !dir.every(Number.isFinite)) return false;
+    return client.op('player:hit', {
+      target: String(hit.target), zone: hit.zone === 'headshot' ? 'headshot' : 'body',
+      uid: String(hit.uid), point, dir,
+    });
+  }
+  function notifyRespawn() {
+    if (!client.online) return false;
+    return client.op('player:respawn', {});
+  }
   function hitPointPayload(point, normal, ray) {
     return {
       point: point ? [point.x, point.y, point.z] : [0, 0, 0],
@@ -10977,6 +11216,7 @@ function createGameMultiplayer() {
     client,
     update,
     syncNow: sendPlayerStateNow,
+    hitTestArrow, publishPlayerHit, notifyRespawn,
     publishBuildAdd, publishBuildRemove, publishDeployAdd, publishDeployRemove, publishDoor, publishFurnace,
     publishDropAdd, publishDropUpdate, publishDropRemove,
     publishArrowLaunch, publishArrowStick, publishArrowCancel,
@@ -10990,7 +11230,7 @@ MP = createGameMultiplayer();
 MP.start();
 
 // Debug hook for browser console inspection.
-window.__island = { scene, camera, renderer, terrain, water, sampleTerrain, groundAt, playerGroundAt, cabin, floorRegions, addItem, items: ITEMS, itemModels: ITEM_MODELS, player: { pos, vel }, keys, get walkSpeed() { return WALK_SPEED; }, get runSpeed() { return RUN_SPEED; }, get airMove() { return AIR_MOVE; }, get airControl() { return AIR_CONTROL; }, get jumpVelocity() { return JUMP_VELOCITY; }, get jumpHeight() { return JUMP_HEIGHT; }, get wallTopMargin() { return WALL_TOP_MARGIN; }, setYaw: (v) => { yaw = v; headYaw = v; }, setPitch: (v) => { pitch = v; }, get yaw() { return yaw; }, get headYaw() { return headYaw; }, get altHeld() { return altHeld; }, get optionsOpen() { return optionsOpen; }, get started() { return started; }, warp: (x, z) => { pos.set(x, groundAt(x, z), z); vel.set(0, 0, 0); onGround = true; }, tick: updatePlayer, get onGround() { return onGround; }, get landPause() { return landPause; }, colliderCount: colliders.length, colliders, treeCount, trees, CHOP_HITS, TREE_WOOD_PER_HIT, RESOURCE_NODE_HITS, resourceNodes, resourceTypes: RESOURCE_TYPES, get sparkStats() { return { ...SPARK_STATS, active: sparks.length }; }, get swingState() { const pose = swingT >= 0 && swingTool && SWING_ANIM[swingTool] ? swingPose(swingTool, THREE.MathUtils.clamp(swingT, 0, 1)) : null; return { t: swingT, tool: swingTool, cooldown: swingCooldown, primaryHeld, pose }; }, swing: startSwing, pickaxeHit, chopHit, get swingCfg() { return { axe: { ...SWING_CFG.axe }, pickaxe: { ...SWING_CFG.pickaxe } }; }, swingPoseAt: (tool, u) => swingPose(tool, u), get swingAnimKeys() { return SWING_ANIM; }, get swinging() { return swingT >= 0; }, get vm() { return vmId; }, get vmGroup() { return vmGroup; }, get vmBowRest() { return { p: VM_BOW_REST.p.slice(), r: VM_BOW_REST.r.slice() }; }, get vmBowAim() { return { p: VM_BOW_AIM.p.slice(), r: VM_BOW_AIM.r.slice() }; }, get vmSway() { return { phase: VM_SWAY.phase, blend: VM_SWAY.blend, sprintMix: VM_SWAY.sprintMix, rate: VM_SWAY.rate, offset: { ...VM_SWAY.offset } }; }, get sprintingNow() { return playerSprinting; }, get bow() { return { drawTime: BOW.drawTime, chambered: BOW.chambered, magazineSize: BOW.magazineSize, drawing: BOW.drawing, drawT: BOW.drawT, drawProgress: BOW.drawing ? BOW.drawT / BOW.drawTime : 0, ready: BOW.ready, rmbHeld: BOW.rmbHeld, shots: BOW.shots, ammo: countArrows(), returnT: BOW.returnT, returnTime: BOW.returnTime }; }, get bowArrowView() { return vmBowArrow; }, get bowTipNdc() { return bowTipNdcNow(); }, get arrowProjectiles() { return flyingArrows; }, get arrowSpeed() { return ARROW_SPEED; }, bowStart: startBowDraw, bowRelease: releaseBowDraw, bowFire: tryFireBow, get vmLookSway() { return { yawVel: VM_LOOK.yawVel, pitchVel: VM_LOOK.pitchVel, rawYawVel: VM_LOOK.rawYawVel, rawPitchVel: VM_LOOK.rawPitchVel, targetX: VM_LOOK.targetX, targetY: VM_LOOK.targetY, x: VM_LOOK.x, y: VM_LOOK.y, maxX: VM_LOOK.maxX, maxY: VM_LOOK.maxY, ref: VM_LOOK.ref, velTau: VM_LOOK.velTau, offsetTau: VM_LOOK.offsetTau }; }, treeDebug, treePositions, treeBillboards, get treeSpCounts() { return SPECIES.map((s) => s.trees.length); }, species: SPECIES.map((s) => ({ id: s.id, trunkColor: s.trunkColor, canopyColor: s.canopyColor })), boulderCount, boulderPositions, logCount, branchCount, logPositions, branchPositions, woodDiag, setDayTime: (t) => { timeOfDay = ((t % 1) + 1) % 1; if (MP && MP.online) MP.setClock(timeOfDay); }, dayLength: DAY_LENGTH, get timeOfDay() { return timeOfDay; }, chat: { get open() { return chatOpen; }, get messages() { return chatMessages; }, get input() { return chatInputEl.value; }, openChat, closeChat, sendChatMessage }, inventory: { slots: inv, dropped, get open() { return invOpen; }, get selected() { return selected; }, get target() { return target; }, toggle: toggleInventory, selectHotbar, throwItem, tryPickup, setLocked: (v) => { locked = v; syncOverlay(); } }, build: buildAPI, deploy: deployAPI, furnace: deployAPI, foliage: foliageAPI, treeModels: treeModelAPI, buildModels: buildModelsAPI, shortGrass: shortGrassAPI, grass: shortGrassAPI, multiplayer: MP, damagePlayer, respawnPlayer, get vitals() { return vitalsSnapshot(); }, get billboardDist() { return BILLBOARD_DIST; } };
+window.__island = { scene, camera, renderer, terrain, water, sampleTerrain, groundAt, playerGroundAt, cabin, floorRegions, addItem, items: ITEMS, itemModels: ITEM_MODELS, player: { pos, vel }, keys, get walkSpeed() { return WALK_SPEED; }, get runSpeed() { return RUN_SPEED; }, get airMove() { return AIR_MOVE; }, get airControl() { return AIR_CONTROL; }, get jumpVelocity() { return JUMP_VELOCITY; }, get jumpHeight() { return JUMP_HEIGHT; }, get wallTopMargin() { return WALL_TOP_MARGIN; }, setYaw: (v) => { yaw = v; headYaw = v; }, setPitch: (v) => { pitch = v; }, get yaw() { return yaw; }, get headYaw() { return headYaw; }, get altHeld() { return altHeld; }, get optionsOpen() { return optionsOpen; }, get started() { return started; }, warp: (x, z) => { pos.set(x, groundAt(x, z), z); vel.set(0, 0, 0); onGround = true; }, tick: updatePlayer, get onGround() { return onGround; }, get landPause() { return landPause; }, colliderCount: colliders.length, colliders, treeCount, trees, CHOP_HITS, TREE_WOOD_PER_HIT, RESOURCE_NODE_HITS, resourceNodes, resourceTypes: RESOURCE_TYPES, get sparkStats() { return { ...SPARK_STATS, active: sparks.length }; }, get swingState() { const pose = swingT >= 0 && swingTool && SWING_ANIM[swingTool] ? swingPose(swingTool, THREE.MathUtils.clamp(swingT, 0, 1)) : null; return { t: swingT, tool: swingTool, cooldown: swingCooldown, primaryHeld, pose }; }, swing: startSwing, pickaxeHit, chopHit, get swingCfg() { return { axe: { ...SWING_CFG.axe }, pickaxe: { ...SWING_CFG.pickaxe } }; }, swingPoseAt: (tool, u) => swingPose(tool, u), get swingAnimKeys() { return SWING_ANIM; }, get swinging() { return swingT >= 0; }, get vm() { return vmId; }, get vmGroup() { return vmGroup; }, get vmBowRest() { return { p: VM_BOW_REST.p.slice(), r: VM_BOW_REST.r.slice() }; }, get vmBowAim() { return { p: VM_BOW_AIM.p.slice(), r: VM_BOW_AIM.r.slice() }; }, get vmSway() { return { phase: VM_SWAY.phase, blend: VM_SWAY.blend, sprintMix: VM_SWAY.sprintMix, rate: VM_SWAY.rate, offset: { ...VM_SWAY.offset } }; }, get sprintingNow() { return playerSprinting; }, get bow() { return { drawTime: BOW.drawTime, chambered: BOW.chambered, magazineSize: BOW.magazineSize, drawing: BOW.drawing, drawT: BOW.drawT, drawProgress: BOW.drawing ? BOW.drawT / BOW.drawTime : 0, ready: BOW.ready, rmbHeld: BOW.rmbHeld, shots: BOW.shots, ammo: countArrows(), returnT: BOW.returnT, returnTime: BOW.returnTime }; }, get bowArrowView() { return vmBowArrow; }, get bowTipNdc() { return bowTipNdcNow(); }, get arrowProjectiles() { return flyingArrows; }, get arrowSpeed() { return ARROW_SPEED; }, bowStart: startBowDraw, bowRelease: releaseBowDraw, bowFire: tryFireBow, get vmLookSway() { return { yawVel: VM_LOOK.yawVel, pitchVel: VM_LOOK.pitchVel, rawYawVel: VM_LOOK.rawYawVel, rawPitchVel: VM_LOOK.rawPitchVel, targetX: VM_LOOK.targetX, targetY: VM_LOOK.targetY, x: VM_LOOK.x, y: VM_LOOK.y, maxX: VM_LOOK.maxX, maxY: VM_LOOK.maxY, ref: VM_LOOK.ref, velTau: VM_LOOK.velTau, offsetTau: VM_LOOK.offsetTau }; }, treeDebug, treePositions, treeBillboards, get treeSpCounts() { return SPECIES.map((s) => s.trees.length); }, species: SPECIES.map((s) => ({ id: s.id, trunkColor: s.trunkColor, canopyColor: s.canopyColor })), boulderCount, boulderPositions, logCount, branchCount, logPositions, branchPositions, woodDiag, setDayTime: (t) => { timeOfDay = ((t % 1) + 1) % 1; if (MP && MP.online) MP.setClock(timeOfDay); }, dayLength: DAY_LENGTH, get timeOfDay() { return timeOfDay; }, chat: { get open() { return chatOpen; }, get messages() { return chatMessages; }, get input() { return chatInputEl.value; }, openChat, closeChat, sendChatMessage }, inventory: { slots: inv, dropped, get open() { return invOpen; }, get selected() { return selected; }, get target() { return target; }, toggle: toggleInventory, selectHotbar, throwItem, tryPickup, setLocked: (v) => { locked = v; syncOverlay(); } }, build: buildAPI, deploy: deployAPI, furnace: deployAPI, foliage: foliageAPI, treeModels: treeModelAPI, buildModels: buildModelsAPI, shortGrass: shortGrassAPI, grass: shortGrassAPI, multiplayer: MP, damagePlayer, respawnPlayer, get vitals() { return vitalsSnapshot(); }, get bloodStats() { return { ...BLOOD_STATS, active: bloodDrops.length, config: BLOOD_CONFIG }; }, get arrowHitStats() { return { ...ARROW_HIT_STATS }; }, spawnBloodSplatter, get billboardDist() { return BILLBOARD_DIST; } };
 
 function animate() {
   requestAnimationFrame(animate);
@@ -11008,6 +11248,7 @@ function animate() {
   updateThrown(dt);
   updateArrows(dt);
   updateSparks(dt);
+  updateBlood(dt);
   updateFallingTrees(dt);
   updateFallingLogs(dt);
   updateSky(dt);
