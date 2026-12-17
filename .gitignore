@@ -1,0 +1,48 @@
+# Installed dependencies (recreate with npm ci from the tracked lockfile).
+node_modules/
+.pnpm-store/
+
+# Local environment files and secrets. Keep a sanitized .env.example if needed.
+.env
+.env.*
+!.env.example
+
+# Logs and diagnostic output.
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Build, coverage, and cache output.
+coverage/
+.nyc_output/
+dist/
+build/
+out/
+.cache/
+
+# Temporary files, local backups, and editor swap files.
+*.tmp
+*.temp
+*.bak
+*.orig
+*.rej
+*.swp
+*.swo
+*~
+dbg/backups/
+
+# Editor/IDE state local to one developer.
+.vscode/
+.idea/
+.history/
+
+# Operating-system metadata.
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Local assistant/tool state and machine-specific caches. Never force-add these.
+.qwen/
+Microsoft/
