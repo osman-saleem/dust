@@ -240,3 +240,32 @@ FINAL_MERGED_CHECKS                     exit=0  168/168
 ```
 
 All runs reported zero FAIL lines and zero page/console errors. After the last probe the project Dust server was stopped and verified absent: port 8021 was not listening, no `node ... server.js` process remained, and no `cmd ... start-server.bat` process remained. Known scope/risk for item 1: the arrow is anchored to the victim's feet/body-yaw frame rather than a separately animated limb bone, so it follows all player translation, vertical movement and body turning but does not add extra sway from arm/leg animation; body-shape deformation and corpse/backpack behavior are item 4's scope. Remaining untested conditions are high-latency packet loss and long-session soak. These are implementation scope notes, not failures of the requested follow-while-moving behavior.
+
+## Building radial cursor — visible on every reopening
+
+| # | Task | Commit | Check command | Result |
+|---|---|---|---|---|
+| R1 | Holding RMB to open the building-piece radial releases/shows the mouse cursor the first time, but the second and later openings show no cursor | `1ef70c2` | `node dbg/task23_radial_cursor_repeat.js` | PASS (9/9), exit 0, zero console/page errors. Root cause reproduced with physical system mouse input in headed Edge (`Edg/159.0.4402.55`) plus Win32 `GetCursorInfo`: the first opening exits native lock normally and reports `flags=1`, `hCursor=65563`; `closeRadial()` then synchronously requested native pointer lock from the RMB `mouseup`. The re-lock itself succeeded, but on the second RMB opening `document.pointerLockElement` was null and computed cursor CSS was `default` while the OS still reported `flags=0, hCursor=0` — the native cursor was genuinely hidden by the browser, not a CSS/z-index/ring problem. Deferring the native re-lock by 0/120ms or requesting it without the soft-lock CSS did not help (second opening still flags0). Fix: after a radial closes, build mode enters the existing hidden-cursor soft-lock (`setSoftLock(true)` + overlay sync) instead of requesting native pointer lock again; its mousemove camera control stays live. Soft-lock-to-native upgrade listeners leave build mode alone, so every later radial opens without another native lock: `openRadial` clears soft-lock (`cursor` becomes `default` again) and the real OS cursor returns. Leaving build mode lets the next normal key/pointer input upgrade to native lock as before. The logical radial pointer still resets exactly to hub centre, and a restored/parked OS-position mousemove at the old wedge is ignored until the physical pointer really moves (then absolute movement highlights the actual wedge under it). |
+
+Physical headed verification after the final patch: first, second, third and subsequent RMB openings all showed computed `cursor: default` with `locked:false, soft:false, bodyClass:radial-open`; Win32 reported `flags=1` with real handle `65563` on the second and third openings (pre-fix second opening `flags=0, hCursor=0`). First cycle moved over wedge2 and selected Wall; after close the page reported `soft:true, locked:false, cursor:none`, and physical mouse movement changed yaw from `-1.5708` to `-1.9360` (still under soft-lock). Second opening initially kept `hi:-1`, logical pointer `[693,431.5]` at the 1386x863 viewport's centre with the OS cursor visible; moving to wedge8 highlighted only L Stairs and release selected `l_stairs`. Third opening again had visible OS cursor `flags=1`, `soft:false`, `hi:-1`, pointer centre, and releasing in the hub kept `l_stairs`. The physical pointer is restored by Edge at its previous OS screen position on reopen; the page cannot warp the native OS pointer, so only the logical selector is guaranteed to start at hub centre, and it does so without a stale wedge highlight until real movement.
+
+Automated regression `dbg/task23_radial_cursor_repeat.js` (headless Edge, real click/Digit2/RMB events): 5 consecutive openings all had native cursor CSS (`default` on body and wedge), pointer lock released, soft-lock cleared and logical pointer exactly at `[640,360]` with no highlighted wedge. Wedges 2,5,0,8 selected Wall, Square Floor, Square Foundation and L Stairs respectively; a hub-only release kept the previous Wall. After each release: ring hidden, `locked:false`, `soft:true`, body `soft-locked`, cursor `none`, crosshair shown, no latched keys; mouse look between openings changed yaw each time. After Digit1 exit, the next W input upgraded soft-lock to native pointer lock (`locked:true, soft:false, cursor:auto`). The physical OS-visibility proof is manual CUA/Win32 evidence; the committed Node probe can assert the DOM/pointer-lock state transitions but cannot read the Windows hardware cursor.
+
+### Feature-branch verification
+
+On `fix/radial-cursor-repeat` at `1ef70c2` (before merging primary), with project `node server.js 8021` serving changed files and no SHOT overrides:
+
+```
+node dbg/task1_hq_metal.js              exit=0  ALL PASS 14/14
+node dbg/task2_item_models.js           exit=0  ALL PASS 37/37
+node dbg/task3_furnace.js               exit=0  ALL PASS 66/66
+node dbg/task13_multiplayer.js          exit=0  ALL PASS 40/40
+REQUIRED_SUITE                          exit=0  157/157
+node dbg/task23_radial_cursor_repeat.js exit=0  ALL PASS 9/9
+node dbg/task15_escape_lock.js          exit=0  ALL PASS 17/17
+node dbg/task16_furnace_tab.js          exit=0  ALL PASS 14/14
+node dbg/task18_text_chat.js            exit=0  ALL PASS 28/28
+AFFECTED_ADDITIONAL                     exit=0  68/68
+```
+
+An earlier attempt during this run lost its background test server mid-suite (task2 showed WebSocket connection refused, task3/task13/task23 could not navigate); the server was re-established and the complete suite above passed. Legacy historical probes outside README's required/affected set are stale for the intentional lock-model change: `task6_ui_radial.js` expects native re-lock/visible cursor after radial release, and `task8_radial_hold.js` still queries the removed `#radial-cursor` fake element. Neither is used as required verification here.
