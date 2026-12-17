@@ -102,3 +102,26 @@ MERGED_VITALS_CHECKS              exit=0  185/185
 ```
 
 `26f6428` was pushed to `origin/master` (`d067232..26f6428 master -> master`, exit 0). This docs-only follow-up records the final results and marks item 1 DONE in `todo.txt`; it does not change runtime source, tests, screenshots or other backlog items. Servers were stopped and port 8021 was verified not listening after the last probe. Remaining scope note: health is live state with a complete damage → death → respawn path and room sync, but this HUD task deliberately adds no natural damage source; fall damage (item 2) and player-hitting arrows (item 3) can call `damagePlayer` in their own tasks. Not verified: long play-session soak, physical-keyboard death/respawn outside CDP-driven Edge, and responsive small-window screenshots beyond the 1280×720 inspected captures.
+
+## Current backlog — building plan viewmodel (item 5)
+
+| # | Task | Commit | Check command | Result |
+|---|---|---|---|---|
+| 5 | Lower the building plan viewmodel because it blocks the centre of the screen and hides what is being placed | `7b12b72` | `SHOT=1 node dbg/task20_plan_view.js` | PASS (11/11), exit 0, no console/page errors. Root cause: `ITEM_VIEWMODEL_POSES.build_plan.rest` still placed the front-facing sheet at camera-local `[0.015, -0.035, -0.625]`, projecting across screen centre. Only the held-plan rest position changed to `[0.32, -0.29, -0.625]` (same z, rotation `[-0.12, 0.015, -0.035]`, same 0.90 scale, same 13-mesh textured sheet/4 rolls, same world-drop model). In the live placement flow (real click to start, real key 2), exact projected rendered vertices at 1280×720 moved from old bounds left409.18/right889/top224.07/bottom560.99 (centre649.09,392.53, covering the reticle at640,360) to left681/right1164.06/top431.79/bottom787.25 (centre922.53,609.52): 207.72 px lower at the top, 271.82 px further right at the left edge, entirely below and right of the reticle and outside an 80×80 px reticle-safe region; placement ghost is visible and buildbar says Square Foundation valid. Still clear at 1920×1080 (left1021.5/right1746.08/top647.68) and the reported 2560×1217 wide view (left1349.3/right2165.8/top729.84/bottom1330.68, reticle centre1280/608.5, 121.34 px below reticle, 69.3 px right of centre, right edge 110.2 px clear of vitals left2276, 248.16 px of plan visible above placement bar). Key1 holsters to the axe/build off and key2 re-equips to the same pose/preview. Updated the old task2 assertion that required the centre pose to the new lower-right bounds; task2 remains37/37. Regenerated task2 PNGs (including unrelated HUD/roster/loading differences) were not committed; the two new task20 captures were inspected and committed. |
+
+### Fix-branch verification after syncing primary
+
+Commits on `fix/building-plan-lower`: `20ad3de` preserves the owner's current `todo.txt` edit, `7b12b72` implements the pose fix, updated task2 check, new task20 probe and screenshot evidence, followed by a README/ledger/todo docs commit. After committing the fix, `git fetch origin`, `git pull --ff-only origin master` on master and `git merge master` on the branch were already up to date at primary `7659d16`; `git merge-base --is-ancestor master HEAD` exited 0. No SHOT overrides for these runs; fresh project `node server.js 8021` per probe, stopped and port 8021 verified closed afterwards:
+
+```
+node dbg/task1_hq_metal.js        exit=0  ALL PASS 14/14
+node dbg/task2_item_models.js     exit=0  ALL PASS 37/37
+node dbg/task3_furnace.js         exit=0  ALL PASS 66/66
+node dbg/task13_multiplayer.js    exit=0  ALL PASS 40/40
+REQUIRED_SUITE                    exit=0  157/157
+node dbg/task20_plan_view.js      exit=0  ALL PASS 11/11
+node dbg/task19_vitals.js         exit=0  ALL PASS 28/28
+FIX_BRANCH_ADDITIONAL             exit=0  39/39
+```
+
+Visual evidence: `SHOT=1 node dbg/task20_plan_view.js` passed11/11 and wrote `dbg/task20_plan_build_1280.png` and `dbg/task20_plan_build_2560.png`; both were inspected. In the wide capture the blueprint is tucked into the lower-right hand and the crosshair, cabin/trees above it and green foundation ghost to its left are unobstructed. At 1280×720 the blueprint is also out of the centre/right-lower, though the pre-existing wide two-line build hint and hotbar cover much of its lower part at that narrower size. `SHOT=1 node dbg/task2_item_models.js` also passed37/37 with the new expected bounds; its regenerated images had unrelated HUD/roster/loading differences and were restored.

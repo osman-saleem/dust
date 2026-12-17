@@ -86,6 +86,10 @@ use/swing/fire, **RMB** aim bow, **Tab** inventory, **1–6** hotbar, **E**
 interact/pick up (hold on a furnace for its radial), **Esc** options. Drag
 items out of the inventory to throw them.
 
+- Selecting the **Building Plan** (hotbar slot 2) enters build mode and holds
+  the blueprint low in the right hand. The whole held sheet sits below and to
+  the right of the centre reticle, leaving the aim point and placement ghost
+  visible; its detailed sheet, rolled edges and world-drop model are unchanged.
 - **T** opens the shared text chat. Type a message and press **Enter** to send
   it to everyone in the room; sending closes the chat and immediately returns
   the hidden cursor to camera control. **Tab** closes/discards the chat the
@@ -169,3 +173,13 @@ Additional gameplay regressions:
   state, and health sync for a second player and a late joiner. `SHOT=1`
   writes `dbg/task19_vitals_full.png`, `dbg/task19_vitals_damaged.png`, and
   `dbg/task19_vitals_dead.png`.
+- `SHOT=1 node dbg/task20_plan_view.js` — verifies the held building-plan
+  viewmodel in real placement mode (start click, then hotbar key **2**): the
+  blueprint is lowered and right-shifted from its old centre pose, its actual
+  rendered vertices clear an 80×80 px safe region around the crosshair, and it
+  sits entirely below and right of the reticle at 1280×720, 1920×1080 and the
+  reported 2560×1217 view while the placement ghost stays visible. In the
+  2560×1217 view a substantial top area is visible above the placement bar and
+  the blueprint stays clear of the bottom-right vitals HUD. Also covers
+  switching back to the axe and re-equipping the plan. `SHOT=1` writes
+  `dbg/task20_plan_build_1280.png` and `dbg/task20_plan_build_2560.png`.

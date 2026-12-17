@@ -1,5 +1,4 @@
 1: add a healthbar in the bottom right of the screen. add hunger and water too, but keep those at 100 for now, no mechanics controlling it. health should be in affect though. look at "health bar.png" for how to make it look. 
-   DONE 26f6428 — reference-style lime health / blue water / orange hunger bars in the bottom right with icons; health is live through damage, death and respawn (and shared with the room), hunger/water stay fixed at 100; `SHOT=1 node dbg/task19_vitals.js` 28/28.
 
 2: add fall damage, which happens after 1.5 wall heights of fall, and kills you after 6 wall heights fall. 
 
@@ -8,3 +7,4 @@
 4: bug i found when climbing ladder. if i am on a ladder and i jump, the first jump works exactly as i expect. the second jump though, it isnt a velocity burst like it normally is, but rather i keep the upwards velocity until i reach the top of the ladder. fix that.
 
 5: lower the building plan viewmodel because it blocks the center of my screen when i hold it and cant see what im placing
+   DONE 7b12b72 — blueprint rest pose lowered from y -0.035 to -0.29 and moved into the right hand (x 0.015 to 0.32), same scale/tilt; reticle and placement ghost visible at 1280×720, 1920×1080 and 2560×1217; `SHOT=1 node dbg/task20_plan_view.js` 11/11.
