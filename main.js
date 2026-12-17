@@ -9598,7 +9598,7 @@ function createGameMultiplayer() {
     status: 'connecting', statusLabel: 'Connecting…', everWelcomed: false,
     players: new Map(), peerBuilds: new Map(), peerDeploys: new Map(),
     localSeq: 1, stateTimer: 0, hudTimer: 0, hudDirty: true,
-    remoteArrows: new Map(), localDropUpdates: 0, lastSendAt: 0,
+    remoteArrows: new Map(), localDropUpdates: 0, lastSendAt: 0, furnaceSeq: 0,
   };
   let statusEl = null, countEl = null, playersEl = null, roomEl = null, hudEl = null;
 
@@ -10212,9 +10212,9 @@ function createGameMultiplayer() {
       case 'furnace:update': {
         const rec = findDeployByNet(msg.uid);
         if (!rec || rec.type !== 'furnace') break;
-        // Give a just-edited local furnace a short quiet window: server ticks
-        // already in flight from before the edit must not briefly undo it.
-        if (rec.lastLocalEditAt && performance.now() - rec.lastLocalEditAt < 350) break;
+        // Ignore ticks generated from an older edit of ours. A newer set from
+        // another player (appliedBy !== S.id) is always authoritative here.
+        if (msg.appliedBy === S.id && Number(msg.appliedSeq || 0) < (rec.localEditSeq || 0)) break;
         applyFurnaceState(rec, msg.state);
         break;
       }
@@ -10275,8 +10275,8 @@ function createGameMultiplayer() {
   }
   function publishFurnace(rec) {
     if (!client.online || !rec || rec.type !== 'furnace') return;
-    rec.lastLocalEditAt = performance.now();
-    client.op('furnace:set', { uid: rec.netUid || ownUid('e', rec.id), state: furnaceStateOf(rec) });
+    rec.localEditSeq = ++S.furnaceSeq;
+    client.op('furnace:set', { uid: rec.netUid || ownUid('e', rec.id), state: furnaceStateOf(rec), seq: rec.localEditSeq });
   }
   function publishDropAdd(rec) {
     if (!client.online || rec.remote) return;

@@ -317,7 +317,9 @@ class Room {
     };
     this.lastTick = Date.now();
     this.lastClockSent = 0;
-    this.timer = setInterval(() => this.tick(), 250);
+    // 20 Hz keeps smelting responsive for short on/off toggles and makes the
+    // fractional fuel/ore clocks feel continuous on every client.
+    this.timer = setInterval(() => this.tick(), 50);
     if (this.timer.unref) this.timer.unref();
   }
 
@@ -483,7 +485,10 @@ class Room {
         const data = msg.data && typeof msg.data === 'object' ? msg.data : {};
         if (type === 'door') data.open = !!data.open;
         const rec = { uid, owner: c.id, nid, type, data };
-        if (type === 'furnace') { rec.state = normalizeFurnaceState(msg.state); rec.lastTick = Date.now(); }
+        if (type === 'furnace') {
+          rec.state = normalizeFurnaceState(msg.state); rec.lastTick = Date.now();
+          rec.lastSetBy = null; rec.lastSetSeq = 0;
+        }
         w.deployables.set(uid, rec);
         this.broadcast({ t: 'deploy:add', uid, owner: rec.owner, nid, type, data,
           ...(type === 'furnace' ? { state: cloneFurnaceState(rec.state) } : {}) });
@@ -507,7 +512,9 @@ class Room {
         const rec = w.deployables.get(cleanText(msg.uid, 96, ''));
         if (!rec || rec.type !== 'furnace') return;
         rec.state = normalizeFurnaceState(msg.state); rec.lastTick = Date.now();
-        this.broadcast({ t: 'furnace:set', uid: rec.uid, state: cloneFurnaceState(rec.state), by: c.id });
+        rec.lastSetBy = c.id; rec.lastSetSeq = Math.max(0, Math.floor(clampNum(msg.seq, 0, 1e12, 0)));
+        this.broadcast({ t: 'furnace:set', uid: rec.uid, state: cloneFurnaceState(rec.state), by: c.id,
+          seq: rec.lastSetSeq, appliedBy: rec.lastSetBy, appliedSeq: rec.lastSetSeq });
         return;
       }
       case 'drop:add': {
@@ -597,7 +604,8 @@ class Room {
       const before = JSON.stringify(state);
       simulateFurnace(state, elapsed);
       if (JSON.stringify(state) !== before) {
-        this.broadcast({ t: 'furnace:update', uid: rec.uid, state: cloneFurnaceState(state), by: 'server' });
+        this.broadcast({ t: 'furnace:update', uid: rec.uid, state: cloneFurnaceState(state), by: 'server',
+          appliedBy: rec.lastSetBy || null, appliedSeq: rec.lastSetSeq || 0 });
       }
     }
     // An arrow whose shooter vanished never lands. Drop it after the same age
