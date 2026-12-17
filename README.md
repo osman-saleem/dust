@@ -89,3 +89,8 @@ Additional gameplay regressions:
   camera look on return. It also covers the hidden-cursor fallback when
   pointer lock is rejected on close. `SHOT=1` saves the workbench screenshot
   `dbg/task16_furnace_tab.png`.
+- `node dbg/task17_prop_tops.js` — checks that clay furnaces and harvestable
+  ore nodes are solid, silhouette-shaped props with walkable tops: the furnace
+  side follows the pot lathe dimensions, a node uses its rendered lumpy
+  triangles and horizontal hull slices, and the player can land on both tops
+  from above or by holding W and jumping beside them.

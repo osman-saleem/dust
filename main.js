@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { createItemModels } from './item-models.js';
-import { buildFurnaceModel, updateFurnaceFire } from './furnace-model.js';
+import { buildFurnaceModel, updateFurnaceFire, FURNACE_BODY_PROFILE } from './furnace-model.js';
 import { BlockyPlayer } from './player-models.js';
 import { MultiplayerClient } from './multiplayer.js';
 
@@ -1210,7 +1210,93 @@ function playerGroundAt(x, z, feetY) {
   }
   const organic = organicSurfaceAt(x, z, feetY);
   if (organic && organic.y > h) h = organic.y;
+  const prop = propSurfaceAt(x, z, feetY);
+  if (prop !== null && prop > h) h = prop;
   return h;
+}
+
+// ---- Solid prop tops: harvestable nodes and clay furnaces are jumpable ----
+// Their collision follows the visible rounded silhouette instead of an
+// infinitely tall cylinder. Support height is sampled at the closest part of
+// the foot disc (the highest real surface underfoot), with a forgiving
+// overhang so the rounded crown of a kiln or a lumpy ore top is practical to
+// land on. The wide dome of a node already offers a large target, so its foot
+// overlap is kept smaller to avoid early landings on the low outer skirt.
+const FURNACE_FOOT_OVERHANG = PLAYER_RADIUS * 1.1;
+const NODE_FOOT_OVERHANG = PLAYER_RADIUS * 0.5;
+
+// Highest point of a lathe-shaped radial solid at horizontal radius `rho`
+// from its axis. `profile` is bottom-to-top [{ y: absoluteY, r }]. The crown
+// is capped at c.topY (the furnace's recorded 1.405 m height).
+function radialProfileTopAt(c, rho) {
+  const P = c.radialProfile;
+  if (!P || P.length < 2) return null;
+  for (let i = P.length - 1; i > 0; i--) {
+    const a = P[i - 1], b = P[i];
+    if (rho > Math.max(a.r, b.r) + 1e-9) continue;
+    if (rho <= Math.min(a.r, b.r) + 1e-9) return b.y;
+    if (Math.abs(b.r - a.r) < 1e-9) continue;
+    const t = (rho - a.r) / (b.r - a.r);
+    return a.y + (b.y - a.y) * t;
+  }
+  return null;
+}
+
+// Largest radius of a radial solid across the vertical band the player's
+// body spans. This makes the sides bulbous where the pot belly is, narrower
+// at the neck/crown, and lets the feet clear the top before moving inward.
+function radialProfileBandRadius(c, yLo, yHi) {
+  const P = c.radialProfile;
+  if (!P || P.length < 2) return 0;
+  const lo = Math.max(yLo, c.baseY), hi = Math.min(yHi, c.topY);
+  if (hi < c.baseY || lo > c.topY) return 0;
+  let rMax = 0;
+  for (let i = 1; i < P.length; i++) {
+    const a = P[i - 1], b = P[i];
+    if (Math.max(a.y, b.y) < lo || Math.min(a.y, b.y) > hi) continue;
+    const yA = Math.max(a.y, lo), yB = Math.min(b.y, hi);
+    if (b.y - a.y < 1e-9) { rMax = Math.max(rMax, a.r); continue; }
+    for (const y of [yA, yB]) {
+      const t = (y - a.y) / (b.y - a.y);
+      rMax = Math.max(rMax, a.r + (b.r - a.r) * t);
+    }
+  }
+  return rMax;
+}
+
+// Standable height of a prop under the player's foot disc, or null when the
+// feet do not overlap it. Furnaces use their exported lathe silhouette;
+// resource nodes use the very triangles rendered for that lumpy ore boulder
+// (the same exact-surface query boulders/logs already use for walking on top).
+function propTopSupportAt(c, x, z) {
+  if (!c || (!c.furnace && !c.resource)) return null;
+  const dx = x - c.x, dz = z - c.z, rho = Math.hypot(dx, dz);
+  const overhang = c.furnace ? FURNACE_FOOT_OVERHANG : NODE_FOOT_OVERHANG;
+  let top = null;
+  if (c.radialProfile) {
+    top = radialProfileTopAt(c, Math.max(0, rho - overhang));
+  } else if (c.tris) {
+    const k = rho > overhang ? (rho - overhang) / rho : 0;
+    const s = topSurfaceAt(c.tris, x - dx * k, z - dz * k);
+    top = s ? s.y : null;
+  }
+  if (top === null || !Number.isFinite(top)) return null;
+  // The low skirt at ground level is not a standable step; it belongs to the
+  // side profile. This keeps walking into a furnace/ore blocking as a wall.
+  if (top < c.baseY + STEP_OVER - 1e-3) return null;
+  return top;
+}
+
+function propSurfaceAt(x, z, feetY) {
+  const lim = feetY + STEP_OVER + 1e-3;
+  let best = null;
+  for (const c of nearbyColliders(x, z)) {
+    if (!c.furnace && !c.resource) continue;
+    const s = propTopSupportAt(c, x, z);
+    if (s === null || s > lim) continue;
+    if (best === null || s > best) best = s;
+  }
+  return best;
 }
 const floorRegions = [];
 
@@ -3052,7 +3138,13 @@ function resourceSpotClear(x, z, r) {
     mesh.name = 'resource_' + kind + '_' + made;
     mesh.updateMatrixWorld(true);
     scene.add(mesh);
-    const col = { t: 0, x, z, r, topY: y + 1.29 * sc, resource: true };
+    // Exact rendered lumpy-ore surface: horizontal hull slices follow the
+    // shrinking cross-sections as the node rises, and the baked world
+    // triangles provide the real walkable top for jumping/standing on it.
+    // `r`/`topY` stay for placement spacing, clipping and arrow flight bounds.
+    const shape = boulderLevels(resourceNodeGeo, mesh.matrixWorld, x, z);
+    const col = { t: 0, x, z, r, topY: y + 1.29 * sc, resource: true, baseY: y,
+      levels: shape.levels, tris: shape.tris };
     addCollider(col);
     const node = {
       id: kind + '-' + made, type: kind, kind,
@@ -3418,8 +3510,28 @@ function resolveCollisions() {
       const vn = vel.x * nx + vel.z * nz;
       if (vn < 0) { vel.x -= vn * nx; vel.z -= vn * nz; }
     } else {
-      // Trunk cylinders (t: 0).
-      pushOutCircle(c.x, c.z, c.r, pr, pos, vel);
+      // Cylinders (t: 0). Trunks stay simple full-height circles; harvestable
+      // ore nodes and clay furnaces are real jumpable solids whose sides follow
+      // their rendered silhouette. Once the feet are over a real top (within
+      // one step), skip horizontal pushout so the ground logic can land/snap
+      // them onto it instead of shoving them off the edge forever.
+      if (c.furnace) {
+        const supportH = propTopSupportAt(c, pos.x, pos.z);
+        if (supportH !== null && supportH - pos.y <= STEP_OVER + 1e-3) continue;
+        const rr = radialProfileBandRadius(c, pos.y, pos.y + PLAYER_HEIGHT);
+        if (rr > 0) pushOutCircle(c.x, c.z, rr, pr, pos, vel);
+      } else if (c.resource && c.tris) {
+        const supportH = propTopSupportAt(c, pos.x, pos.z);
+        if (supportH !== null && supportH - pos.y <= STEP_OVER + 1e-3) continue;
+        if (c.levels && c.levels.length) {
+          const yLo = pos.y, yHi = pos.y + PLAYER_HEIGHT;
+          for (const lv of c.levels) {
+            if (lv.y >= yLo && lv.y <= yHi) resolvePolygon(lv.poly, pr, pos, vel);
+          }
+        } else pushOutCircle(c.x, c.z, c.r, pr, pos, vel);
+      } else {
+        pushOutCircle(c.x, c.z, c.r, pr, pos, vel);
+      }
     }
   }
 }
@@ -8129,6 +8241,20 @@ function placeLadder(cand) {
   return ladder;
 }
 
+// Clay furnace collider: a solid of revolution matching the rendered pot's
+// lathe silhouette (wide belly, narrowing shoulder/neck, rounded crown top).
+// Absolute heights let the generic radial-profile helpers resolve against the
+// player's feet/head band wherever the kiln sits (ground, foundation, floor).
+function makeFurnaceCollider(x, z, base) {
+  const last = FURNACE_BODY_PROFILE.length - 1;
+  const radialProfile = FURNACE_BODY_PROFILE.map(([r, dy], i) =>
+    ({ r, y: base + (i === last ? FURNACE_HEIGHT : dy) }));
+  return {
+    t: 0, x, z, r: FURNACE_COLLIDER_RADIUS, topY: base + FURNACE_HEIGHT,
+    baseY: base, furnace: true, radialProfile,
+  };
+}
+
 function placeFurnace(cand) {
   const host = BUILD.pieces.find((p) => p.id === cand.supportId && p.d && (IS_FOUND(p.type) || IS_FLOOR(p.type)));
   if (!host) return null;
@@ -8153,7 +8279,7 @@ function placeFurnace(cand) {
     smeltProgress: { metal_ore: 0, sulfur_ore: 0, high_quality_metal_ore: 0 },
     produced: { metal: 0, high_quality_metal: 0, sulfur: 0, charcoal: 0 },
     blocked: false, stopReason: null, colliderActive: true,
-    collider: { t: 0, x: cand.x, z: cand.z, r: FURNACE_COLLIDER_RADIUS, topY: cand.base + FURNACE_HEIGHT, furnace: true },
+    collider: makeFurnaceCollider(cand.x, cand.z, cand.base),
   };
   Object.defineProperties(rec, {
     wood: { enumerable: true, get() { return this.fuel.count; }, set(v) { this.fuel.count = Math.max(0, Math.min(FURNACE_WOOD_CAPACITY, Number(v) || 0)); } },
