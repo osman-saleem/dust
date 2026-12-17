@@ -213,6 +213,25 @@ consumes support and lowers the percentage. The resulting raw percentage is
   length-limited, stripped of control/HTML angle brackets and rendered with
   `textContent`.
 
+## Bow model and held-tool rendering
+
+- The bow (both held viewmodel and dropped world item) is one traditional,
+  symmetric smooth arc shaped like a parenthesis `(`: its belly is the leftmost
+  point at the wrapped centre grip, both limbs curve smoothly outward to the
+  rightmost rounded tips, and there are no recurved tips, cams, hubs or pins.
+  A straight green string joins the tips; pulling RMB draws its nock back along
+  the aiming plane while the bow raises into the existing aim pose. The five
+  binding bands follow the curved leather sleeve, and the arrow/rest dimensions
+  use the same arc constants as the aiming overlay.
+- Held axe, pickaxe and bow meshes are real solid depth-tested, depth-writing
+  geometry in the viewmodel. Rear-facing parts (the bow bands/string, axe head
+  faces/bands and pickaxe blades/socket/haft) are therefore hidden by nearer
+  solid surfaces instead of being drawn through them in render order. The axe
+  haft now shares the head's model transform and has an oval section that fits
+  inside the poll block, so the head encloses it while the knob above and shaft
+  below remain visible. The separate nocked-arrow aiming overlay intentionally
+  stays on top so its reticle tip is never hidden behind the bow limb.
+
 ## Controls
 
 **WASD** move, **Shift** sprint, **Space** jump, **mouse** look, **LMB**
@@ -440,3 +459,13 @@ Additional gameplay regressions:
   ghost is the looked-at tile (-3,-3) rather than the ground-favoured (-3,0),
   placing from the live aim commits that flush elevated slab, and zero page
   errors. `SHOT=1` writes the inspected `dbg/task32_floor_snap_elevated.png`.
+- `SHOT=1 node dbg/task33_bow_viewmodel_depth.js` — bow-shape and held-tool
+  depth regression. Equips the bow with real key **3**, checks all twelve parts
+  are opaque depth-tested/depth-writing meshes, the old cams/hubs/pins are
+  gone, and both limb centre lines are symmetric monotonic paren arcs measured
+  from real tube vertices. Real RMB draw verifies the aimed bow stays visible
+  while the nocked-arrow reticle overlay remains on top and centred. Real keys
+  **1** and **5** verify every mesh of the held axe and pickaxe now tests and
+  writes depth. `SHOT=1` writes the inspected `dbg/task33_bow_rest.png`,
+  `dbg/task33_bow_aim.png`, `dbg/task33_axe.png` and
+  `dbg/task33_pickaxe.png`.

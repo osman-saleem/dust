@@ -154,9 +154,14 @@ function prepareViewmodelObj(obj, baseOrder) {
   obj.traverse((o) => {
     if (o.isMesh) {
       o.material = o.material.clone();
-      // Solid multi-part models (logs, rolled blueprint, lit ore chunks) keep
-      // their depth buffer so near parts correctly occlude far parts. The old
-      // flat/unlit tool meshes keep the original always-on-top treatment.
+      // Models built as real solid multi-part props (logs, rolled blueprint,
+      // lit ore chunks, and the held axe/pickaxe/bow) keep depth testing and
+      // writes so near surfaces correctly obscure far ones. Always-on-top
+      // ordering made the bow's wrapped bands/string show through the grip and
+      // similarly x-rayed the axe and pickaxe; only legacy models without the
+      // explicit vmDepthTest contract retain that old ordering. (The separate
+      // nocked-arrow aiming overlay stays on top so its reticle tip is never
+      // hidden behind the bow limb during a draw.)
       const keepDepth = o.userData.vmDepthTest === true;
       o.material.depthTest = keepDepth;
       o.material.depthWrite = keepDepth;
@@ -171,7 +176,7 @@ function prepareViewmodelObj(obj, baseOrder) {
 function bowAimNockCameraLocal() {
   const q = new THREE.Quaternion().setFromEuler(
     new THREE.Euler(VM_BOW_AIM.r[0], VM_BOW_AIM.r[1], VM_BOW_AIM.r[2], 'XYZ'));
-  return new THREE.Vector3(0.040, 0, 0.325).applyQuaternion(q).add(new THREE.Vector3(VM_BOW_AIM.p[0], VM_BOW_AIM.p[1], VM_BOW_AIM.p[2]));
+  return new THREE.Vector3(BOW_TIP_X, 0, BOW_NOCK_DRAWN_Z).applyQuaternion(q).add(new THREE.Vector3(VM_BOW_AIM.p[0], VM_BOW_AIM.p[1], VM_BOW_AIM.p[2]));
 }
 
 function equipViewmodel(id) {

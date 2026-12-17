@@ -53,6 +53,11 @@ const near = (a, b, tol) => typeof a === 'number' && typeof b === 'number' && Ma
     };
     T.raf = requestAnimationFrame(tick);
   });
+  // The fresh headless page can receive the next Puppeteer command before its
+  // first animation frame. Wait for actual pre-shot rendered samples here:
+  // the assertion below requires them, and relying on protocol timing made a
+  // valid held aim intermittently see pre=[] and fail for having no frame.
+  await page.waitForFunction(() => window.__t7 && window.__t7.samples.length >= 2, { timeout: 1500 });
   await page.mouse.down({ button: 'left' });
   await sleep(35);
   await page.mouse.up({ button: 'left' });
