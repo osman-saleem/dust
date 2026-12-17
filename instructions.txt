@@ -7,7 +7,10 @@ from the project owner, ask before proceeding; do not silently break the workflo
 The short version: never develop on the primary branch. Do the work on its own branch,
 merge the latest primary into it, run the required tests on the synced result, and only
 then merge it back. Run the tests on the merged primary before pushing it. Whenever a
-round of work is finished, make sure no Dust server is left running.
+round of work is finished, make sure no Dust server is left running. When the owner asks
+you to read or follow this file, or to work on todo.txt without naming a smaller task,
+finish EVERY unfinished item in todo.txt. Do not stop after the first item. Section 1
+defines exactly what is in scope.
 
 
 1. PROJECT AND PRIMARY BRANCH
@@ -30,15 +33,40 @@ Primary branch rules:
   or remove another person's branch or checkout, even after their work is merged.
 
 Shared project files:
-- todo.txt is the shared backlog, not a checklist that every contributor must finish.
-  Pick up an item only when it is assigned to you or you have coordinated with the
-  owner. AI assistants: work only on the task/branch requested in the current session
-  unless the owner explicitly asks you to take several tasks.
+- todo.txt is the owner's current work order for the project. For an AI assistant, ALL
+  unfinished items in todo.txt are assigned and in scope for the session by default.
+  You must keep going until every one of them has been completed, verified, merged into
+  primary, and pushed, unless the owner's explicit request in this session limits the
+  work to a named item or a named subset.
+- A general request such as "look at instructions.txt and do what it says", "do what
+  the instructions say", "work on the todo list", "do the tasks in todo.txt", or any
+  similar instruction with no explicit limit means DO THE ENTIRE LIST. It never means
+  "pick one item" or "only do the first item". Do not require the owner to name each
+  task separately before you continue.
+- If the owner explicitly names one task, number, or smaller subset, do only that named
+  scope and report what remains. If the owner asks for everything, or gives only a
+  general instruction to follow this file, the default is the whole list. If a request
+  is genuinely unclear about whether it limits scope, ask before dropping any item;
+  never silently assume that only the first item was requested.
+- Work through the list one item (or one coherent feature/bug fix) at a time, following
+  the branch, sync, verification, merge, and publish rules in this file for EACH item.
+  Once an item is merged and pushed, immediately take the next unfinished item and
+  continue. Completing one item is a checkpoint, not completion of the owner's
+  request. The ONLY valid reasons to end a round early with items still unfinished are:
+  (a) the owner explicitly narrowed the scope to a subset, or (b) a concrete blocker
+  (missing access/information, an unresolvable conflict, or an explicit owner decision
+  to accept the risk) has persisted and you have reported it exactly. A long list, a
+  large refactor, limited time, difficulty, or the absence of a task name in the opening
+  message are NOT permission to stop after the first item.
 - todo-progress.md is the shared verification ledger. Add or update only your own
   task's entry with its commit, exact check command, and actual result. Do not wipe,
   renumber, or replace other people's entries. If a merge conflicts, keep both sides'
   records and reconcile the facts; never discard someone else's verification history.
-- Do not redo already merged work just because it is still listed in todo.txt.
+- Do not redo already merged work just because it is still listed in todo.txt. Check
+  todo.txt's DONE notes, todo-progress.md, and the merged history to identify work that
+  is already complete. Skip completed/merged items when choosing the next unfinished
+  item; an old unmarked listing does not excuse stopping while genuinely unfinished
+  items remain.
 
 
 2. FIRST-TIME SETUP
@@ -113,10 +141,13 @@ While developing:
 - Do not amend, rebase, or force-push commits that others may have pulled. Prefer
   additional commits and merge commits over rewriting history.
 
-AI assistants: only modify files in the project checkout and branch assigned to you.
-Do not change other projects, local tool/model installations, system files, global git
-configuration, or another contributor's checkout. Do not add runtime dependencies
-without the owner's agreement; the test-only npm ci above is expected.
+AI assistants: only modify files in the project checkout and the branch for the current
+item. Task scope comes from section 1: unless explicitly narrowed by the owner, every
+unfinished todo.txt item is assigned and you continue through all of them on their own
+normal branches; do not stop at the first. Do not change other projects, local
+tool/model installations, system files, global git configuration, or another
+contributor's checkout. Do not add runtime dependencies without the owner's agreement;
+the test-only npm ci above is expected.
 
 
 4. SYNC WITH PRIMARY BEFORE MERGING (REQUIRED)
@@ -269,6 +300,10 @@ the repository. Do not modify files outside the project.
 
 8. DEFINITION OF DONE
 
+Definition of done has two levels: EACH item must meet every rule below, and the OWNER'S
+WHOLE REQUEST must meet the completion gate at the end of this section. Passing the
+first level for one item does not make a multi-item request done.
+
 Before calling any feature or bug fix finished, confirm all of the following:
 
 - The change and any tests/docs are committed on its own branch, not on primary.
@@ -287,4 +322,24 @@ Before calling any feature or bug fix finished, confirm all of the following:
 - Final report to the owner/teammates lists the commits, what changed, test commands and
   results, anything not verified, and any remaining risk or follow-up.
 
-If any required item above is missing or any check is red/unrun, the work is not done.
+Whole-request completion gate (apply before every final response):
+
+- If the owner gave a general instruction to follow this file or do todo.txt (or
+  otherwise asked for all tasks), every unfinished item in the todo.txt snapshot you
+  started with must have its own implementation, tests/docs, feature-branch
+  verification after syncing primary, merge commit on primary, passing required suite
+  on merged primary, and push. Then re-read todo.txt. If new unfinished items appeared,
+  they are in scope too unless the owner explicitly excluded them. Only then may you
+  report the request complete.
+- An item being finished is not a stopping point. After its merge/push, move directly to
+  the next unfinished item. Do not wait for another message from the owner, and do not
+  give a "final" report that leaves other items untouched.
+- If the owner explicitly limited the request to a named item or subset, report that
+  scope and explicitly list the remaining todo.txt items as not requested in this
+  session. Do not silently shrink a general request to that subset.
+- If ending early because of a concrete blocker, state the exact blocker, every item
+  completed so far with its commits and verification, and every remaining item. The
+  request is blocked/incomplete, not done. Never present a partial result as finished.
+- If any required rule above is missing for any in-scope item, or any check is red or
+  unrun, the work is not done and must be continued or truthfully reported as
+  incomplete or blocked.

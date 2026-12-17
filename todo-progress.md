@@ -345,3 +345,21 @@ FINAL_CHECKS                             exit=0  229/229
 ```
 
 `SHOT=1 node dbg/task23_radial_cursor_repeat.js` also passed 13/13; its two committed screenshots were inspected and show the drawn arrow at exact ring centre both on an initial opening and on the first opening after real placement. Headed physical CUA verification was run on the same runtime patch before merge and is detailed in the R2 row above. After final checks no Dust server remained: port 8021 not listening, no `node ... server.js` or `start-server.bat` process, and both temporary debug Edge profiles/windows were closed and removed. Remaining scope/risk: the radial pointer is an intentionally drawn arrow while native pointer lock stays active, not the OS hardware cursor; this is what makes its centre position and visibility deterministic and preserves unlimited relative mouse-look. If the browser refuses native pointer lock altogether, the existing general soft-lock fallback still applies and is outside this fix's normal tested path. No long-session or multi-monitor soak was performed.
+
+## Workflow documentation — a general instruction means the entire todo list
+
+| Task | Commit | Check commands | Result |
+|---|---|---|---|
+| Clarify instructions.txt so "look at instructions.txt and do what it says" and similar general instructions require EVERY unfinished todo.txt item to be completed, not just the first | `f59318e` | `git diff 50f3034..f59318e -- instructions.txt`; required suite commands below | PASS. Owner's updated todo.txt (removing the now-finished radial item and renumbering the rest) was committed unchanged and separately as `d691f01` (`docs: sync owner current todo list`), so its uncommitted edits were preserved. `f59318e` edits only `instructions.txt`: short version now says all unfinished items; section 1 replaces the old "shared backlog, not a checklist" / "only the task requested" wording with an explicit default scope of ALL unfinished items, concrete general-instruction examples (including the owner's opening message), a continue-after-each-merge rule and narrow exceptions; section 3 aligns branch scope; section 8 adds a whole-request completion gate requiring every in-scope item to be implemented, verified, merged and pushed before reporting complete, with explicit remaining/blocker reporting for scoped or blocked rounds. No task in todo.txt was implemented in this documentation round, as the owner requested. |
+
+Root cause of the original premature stop: the opening message was only "look at instructions.txt and do what it says"; the then-current instructions explicitly said todo.txt was a shared backlog, NOT a checklist every contributor must finish, and that AI assistants must work only on the task requested in the current session unless the owner explicitly asked for several. No task number was named, so the first open backlog entry was inferred as the single current task. The old definition of done applied only to "any feature or bug fix" and had no whole-request completion gate. Thus stopping after the arrows item followed the old written instructions; those instructions, not an explicit all-tasks rule, caused the mismatch. The wording is now unambiguous.
+
+Documentation-branch verification on `docs/require-complete-todo` at `f59318e`, with no runtime source changes and a fresh project `node server.js 8021` per probe:
+
+```
+node dbg/task1_hq_metal.js      exit=0  ALL PASS 14/14
+node dbg/task2_item_models.js   exit=0  ALL PASS 37/37
+node dbg/task3_furnace.js       exit=0  ALL PASS 66/66
+node dbg/task13_multiplayer.js  exit=0  ALL PASS 40/40
+REQUIRED_SUITE                  exit=0  157/157
+```
