@@ -162,7 +162,7 @@ const near = (a, b, tol) => typeof a === 'number' && typeof b === 'number' && Ma
     body1.before.ammo === 40 && body1.drawn.bow.ready === true && body1.drawn.bow.chambered === 1 &&
     p1.bow.shots === 1 && p1.bow.ammo === 39 && p1.hitStats.hits === 1,
     { aim: body1.aim, ready: body1.ready, shownReady: body1.drawn.bow, bowAfter: p1.bow, hits: hitBrief(p1.hitStats) });
-  check('first arrow collides with Bob\'s body (not a head box) and predicts 40 damage',
+  check('the server registers the first arrow against Bob\'s body (not his head) and reports 40 damage',
     p1.hitStats.hits === 1 && p1.hitStats.bodyHits === 1 && p1.hitStats.headshotHits === 0 && p1.hitStats.lastDamage === 40 &&
     p1.hitStats.lastZone === 'body' && p1.hitStats.lastTargetName === 'Bob' && p1.hitStats.lastTarget === sb.id && p1.hitStats.lastMesh && p1.hitStats.lastMesh !== 'neck' &&
     p1.hitStats.lastPoint && Math.abs(p1.hitStats.lastPoint[0] - 139) < 0.65 && Math.abs(p1.hitStats.lastPoint[2] - 73) < 0.5,
