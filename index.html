@@ -187,10 +187,17 @@
     }
     #radial .wedge.hi .plate { display: block; }
     #radial .wedge.hi .ic svg { width: 80px; height: 80px; color: #fff; }
-    /* While right mouse holds the ring open, pointer lock is released and the
-       real system cursor is shown (never a drawn stand-in). It opens at the
-       hub centre and follows raw client coordinates over the wedges. */
-    body.radial-open, body.radial-open #radial .wedge { cursor: default; }
+    /* Hold-RMB radial: native pointer lock stays active so camera look keeps
+       unlimited relative motion after release. The radial therefore hides the
+       system cursor and draws an ordinary arrow pointer at its virtual
+       position. Every opening starts that arrow at the exact hub centre. */
+    body.radial-open, body.radial-open * { cursor: none !important; }
+    #radial-cursor {
+      display: none; position: fixed; left: 0; top: 0; width: 28px; height: 32px;
+      z-index: 30; pointer-events: none;
+      filter: drop-shadow(0 2px 2px rgba(0, 0, 0, 0.55));
+    }
+    #radial-cursor svg { display: block; width: 100%; height: 100%; overflow: visible; }
     #buildbar {
       position: fixed; left: 50%; transform: translateX(-50%); bottom: 168px;
       z-index: 20; display: none; pointer-events: none;
@@ -523,6 +530,7 @@
   <div id="drag-ghost"></div>
   <div id="radialfx"></div>
   <div id="radial"></div>
+  <div id="radial-cursor" aria-hidden="true"><svg viewBox="0 0 28 32" aria-hidden="true"><path d="M2 1 L2 25.5 L8.2 20.1 L12.6 29.8 L16.6 28 L12.2 18.6 L20.8 18.6 Z" fill="#fff" stroke="#111" stroke-width="1.8" stroke-linejoin="round"/></svg></div>
   <div id="buildbar"></div>
   <div id="furnace-ui" role="dialog" aria-label="Clay Furnace" aria-hidden="true">
     <div class="furnace-panel">

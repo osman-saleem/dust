@@ -118,17 +118,18 @@ items out of the inventory to throw them.
   the blueprint low in the right hand. The whole held sheet sits below and to
   the right of the centre reticle, leaving the aim point and placement ghost
   visible; its detailed sheet, rolled edges and world-drop model are unchanged.
-- Hold **RMB** in build mode to open the building-piece radial. It releases
-  native pointer lock and shows the real system cursor over the cream ring,
-  starting its logical pointer at the hub centre with no wedge highlighted.
-  Moving the cursor anywhere in a wedge's pie slice highlights that wedge and
-  mirrors it in the hub; releasing **RMB** selects it. Releasing in the hub
-  keeps the current piece. After closing, camera look and placement stay in
-  hidden-cursor soft-lock control for the rest of build mode, so every later
-  opening reveals the real cursor again instead of getting stuck behind a
-  native re-lock. Exiting build mode and giving the next normal gameplay input
-  restores native pointer lock. A restored pointer position left over from
-  the previous opening is ignored until the pointer really moves.
+- Hold **RMB** in build mode to open the building-piece radial. The game keeps
+  native pointer lock for the whole hold and draws a white, black-outlined
+  arrow pointer at a virtual cursor position over the cream ring. Every
+  opening starts that arrow at the exact hub centre with no wedge
+  highlighted. Mouse movement is relative while locked: moving anywhere in a
+  wedge's pie slice glides the arrow there, highlights that wedge and mirrors
+  it in the hub; releasing **RMB** selects it. Releasing in the hub keeps the
+  current piece. Closing hides the drawn arrow and resumes normal
+  relative mouse-look immediately, with unlimited rotation and no screen-edge
+  limit. Because pointer lock is never exited or re-requested, the pointer is
+  consistently visible on every opening, including the first one after
+  placing a block.
 - **T** opens the shared text chat. Type a message and press **Enter** to send
   it to everyone in the room; sending closes the chat and immediately returns
   the hidden cursor to camera control. **Tab** closes/discards the chat the
@@ -243,16 +244,16 @@ Additional gameplay regressions:
   to everyone. `SHOT=1` writes
   `dbg/task22_arrow_stuck_to_moved_player.png`, showing the arrow still in Bob
   after he has moved away from the original hit point.
-- `node dbg/task23_radial_cursor_repeat.js` — repeated building-radial cursor
-  regression. With real RMB input it opens the ring five times (including a
-  hub-only release that keeps the current piece and four wedge selections).
-  Every opening must show the native cursor CSS with pointer lock released and
-  the logical pointer exactly at the hub centre with nothing highlighted;
-  every release must return to hidden-cursor soft-lock camera control rather
-  than native re-lock, and mouse-look must remain live between openings. It
-  also checks that leaving build mode lets the next gameplay input upgrade the
-  soft lock to native pointer lock normally. The OS-level cursor visibility
-  was additionally verified with physical CUA mouse input and Win32
-  `GetCursorInfo`: before the fix the second opening reported
-  `flags=0, hCursor=0`; after it the second and third openings reported
-  `flags=1` with a real cursor handle.
+- `node dbg/task23_radial_cursor_repeat.js` — building-radial pointer
+  regression. Real clicks, **Digit2**, RMB holds, relative mouse movement and
+  a real left-button placement run in headless Edge. It verifies native
+  pointer lock is acquired once at start and never released (one
+  `pointerlockchange` total), the opaque drawn arrow is visible at exact hub
+  centre with no wedge highlighted on every opening, relative motion
+  highlights and selects Wall, Square Foundation and L Stairs while staying
+  locked, and the very first opening immediately after placing a foundation
+  is still centred and visible. After closing, a 2500 px relative sweep turns
+  the camera 5.5 radians without hitting a screen edge, and a 1500 px reverse
+  sweep looks back. `SHOT=1` writes `dbg/task23_radial_cursor_center.png` and
+  `dbg/task23_radial_cursor_after_place.png`; both were inspected and show
+  the arrow clearly over the ring/hub at centre.
