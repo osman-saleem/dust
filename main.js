@@ -7639,7 +7639,7 @@ function lookCandidatesFor(type, aim) {
       const px = d.cx != null ? d.cx : c.slot.x, pz = d.cz != null ? d.cz : c.slot.z;
       if (px == null || pz == null) continue;
       if ((px - o.x) * _lookD.x + (pz - o.z) * _lookD.z <= 0) continue;
-      let tier = 0, lateral = 0, along = 0, align = 0;
+      let tier = 0, lateral = 0, along = 0, align = 0, aimDist = 0, aimX = aim.x, aimZ = aim.z;
       if (c.slot.snapFloor != null) {
         const anchor = pieceById(c.slot.snapFloor);
         if (!anchor) continue;
@@ -7656,6 +7656,24 @@ function lookCandidatesFor(type, aim) {
         if (footIds.has(anchor.id)) tier = 1;       // the slab underfoot
         else if (IS_FLOOR(anchor.type)) tier = 2;    // other floors' forward edges
         else continue;                               // foundations only when underfoot
+        // The old ranking used only horizontal view heading, so standing off
+        // centre and looking diagonally could snap to the wrong side of the
+        // tile even though the reticle clearly aimed at another valid edge.
+        // Intersect the actual centre ray with this candidate's floor-top
+        // plane and score by distance from that aimed point to its footprint.
+        // Inside the footprint means zero (the reticle is literally on the
+        // tile that would be placed).
+        if (_lookD.y < -1e-4) {
+          const tt = (d.top - o.y) / _lookD.y;
+          if (tt > 1e-6) { aimX = o.x + _lookD.x * tt; aimZ = o.z + _lookD.z * tt; }
+        }
+        const poly = d.poly || (anchor.d && anchor.d.poly);
+        if (poly) {
+          if (!pointInPoly([aimX, aimZ], poly)) {
+            const [qx, qz] = closestOnPoly(poly, aimX, aimZ);
+            aimDist = Math.hypot(aimX - qx, aimZ - qz);
+          }
+        } else aimDist = Math.hypot(px - aimX, pz - aimZ);
       } else {
         // Floor slab carried by a foundation: aimed (snap) beats merely nearby.
         tier = c.snap ? 0 : 3;
@@ -7664,17 +7682,24 @@ function lookCandidatesFor(type, aim) {
       }
       markReach(c);
       c._floorTier = tier; c._floorLateral = lateral; c._floorAlong = along; c._floorAlign = align;
+      c._floorAimDist = aimDist; c._floorAimX = aimX; c._floorAimZ = aimZ;
       out.push(c);
     }
     out.sort((a, b) => {
       const va = a.ok ? 0 : 1, vb = b.ok ? 0 : 1;
       if (va !== vb) return va - vb;
-      if (a._floorTier !== b._floorTier) return a._floorTier - b._floorTier;
-      if (a._floorTier === 1) {
-        // Around the slab underfoot the most directly-forward edge wins.
+      const as = a.slot.snapFloor != null ? 1 : 0, bs = b.slot.snapFloor != null ? 1 : 0;
+      if (as !== bs) return as - bs; // aimed foundation-slab ceiling stays preferred
+      if (as === 1) {
+        // Edge-join candidates: the reticle's actual aimed plane point decides
+        // which valid tile is selected, regardless of which anchor owns it or
+        // which cardinal direction merely has the larger heading dot product.
+        if (Math.abs(a._floorAimDist - b._floorAimDist) > 1e-3) return a._floorAimDist - b._floorAimDist;
+        // Equidistant (e.g. aiming exactly at a corner): prefer the tile more
+        // directly ahead, then the slab actually underfoot.
         if (Math.abs(a._floorAlign - b._floorAlign) > 1e-6) return b._floorAlign - a._floorAlign;
+        if (a._floorTier !== b._floorTier) return a._floorTier - b._floorTier;
       } else if (Math.abs(a._floorLateral - b._floorLateral) > 1e-3) {
-        // Otherwise prefer the tile straight ahead (small sideways offset).
         return a._floorLateral - b._floorLateral;
       }
       if (Math.abs(a._floorAlong - b._floorAlong) > 1e-3) return a._floorAlong - b._floorAlong;
@@ -7738,9 +7763,13 @@ function updateGhost() {
   // Foundation previews never rebuild geometry: their transforms are live
   // below, so the mesh always sits on the terrain under the aim and spins with
   // the view. Attached pieces rebuild when their support's edge data changes.
+  // Every visual/geometry-affecting placement field belongs in the rebuild
+  // signature. In particular floors snapped to two different edges/anchors
+  // share fid/sup/yaw/top; omitting cx/cz left the OLD ghost on screen even
+  // after the aimed candidate (and actual commit target) changed.
   const sig = IS_FOUND(d.type) ? d.type
-    : d.sup != null ? [d.type, d.sup, d.x, d.z, d.yaw, d.base].join(',')
-    : [d.fid, d.e | 0, d.yaw, d.type, d.base, d.top].join(',');
+    : [d.type, d.sup ?? '', d.fid ?? '', d.snapFloor ?? '', d.e ?? '', d.x ?? '', d.z ?? '',
+       d.cx ?? '', d.cz ?? '', d.yaw, d.base ?? '', d.top ?? ''].join(',');
   if (sig !== BUILD.ghostKey) {
     BUILD.ghostKey = sig;
     rebuildGhostFor(d);
