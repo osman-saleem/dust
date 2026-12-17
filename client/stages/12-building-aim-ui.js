@@ -705,7 +705,7 @@ const buildAPI = {
   enterBuild: enterBuildMode,
   exitBuild: exitBuildMode,
   openRadial, closeRadial,
-  clearAll: () => { while (BUILD.pieces.length) removePiece(BUILD.pieces[0]); },
+  clearAll: () => { while (BUILD.pieces.length) removePiece(BUILD.pieces[0], { debris: false }); },
   count: () => BUILD.pieces.length,
   socketsAt: (x, z) => {
     const aim = new THREE.Vector3(x, groundAt(x, z), z);

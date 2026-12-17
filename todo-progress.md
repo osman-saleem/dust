@@ -543,3 +543,27 @@ node dbg/task1_ladder_stacking.js          exit=0  ALL PASS
 ```
 
 The initial modular task6 run intermittently failed only its first wall-top section: its evaluate began building before the asynchronous initial multiplayer `welcome` arrived, and `resetDynamicWorld()` legitimately cleared the newly built fixture. `adff641` makes only that historical probe wait for `multiplayer.online === true` before setup and waits for the aim-driven ghost refresh rather than fixed frame timings (no assertion weakened). Three fresh-server runs after the tweak passed; other probes that exercise multiplayer already waited for welcome. Remaining scope/risk for the refactor: client stages intentionally share global lexical bindings and load order (documented in `client/README.md`) rather than being independently importable ES modules; this is the chosen zero-build seam to move the live monolith safely. Future independent systems should be standalone ES/CommonJS modules; new dependent client logic belongs to the mapped stage. Browser compatibility relies on top-level module await for sequential stage loading (Edge/Chromium tested). No gameplay logic was intentionally changed in this refactor beyond the existing latest bugfixes already merged before branching.
+
+## Current backlog — physical building shards on break (todo item 9)
+
+| # | Task | Commit | Check command | Result |
+|---|---|---|---|---|
+| 9 | Any breaking building piece must turn into 4–6 real physical shard bits that reconstruct the original part conceptually, spawn in place in the very next frame, fall/tumble, and despawn after 10 s (purely aesthetic) | `ae4c2d8` | `SHOT=1 node dbg/task30_building_shards.js` | PASS (9/9), exit0, zero page errors. Client stage11 now tessellates every removed/breaking piece into `BUILD_SHARD_COUNT=5` shard Groups synchronously before intact removal. It traverses all visible source meshes, transforms each triangle to world space, bins by triangle centroid along the piece's longest axis with small deterministic cut wobble, and copies only those triangles' positions/normals/UVs into fresh BufferGeometry per shard/material. Original material objects are reused, so rearranging the five shards exactly recreates the original rendered model. Wall test:23 source meshes/308 triangles/7 materials →5 non-empty shards(13/11/4/11/13 submeshes;82/59/27/58/82 triangles), sorted triangle multiset and material UUID set equal original exactly, normals+UV counts preserved. Floor:34 meshes/536 triangles/7 materials →5 exact shards. Complex L-stairs:100 meshes/1616 triangles/6 materials →5 exact shards. Each piece has synchronous removal, emits exactly5 with individual outward/upward velocities and tumbling spins (definite per-shard torque), TTL10s, no shard collider/floor registration; only original piece colliders/floors are removed with it. Wall debris measured moved/tumbling/falling under gravity and all5 slept grounded by age~0.93s. Actual wall shard refs were removed/detached/geometry.dispose flagged at10s and absent from scene/registry; remaining floor/stairs/extra shards likewise reached removed==spawned after TTL. Debug `BUILD.clearAll()` and dynamic reset use `{debris:false}` and clear current shards silently. `window.__island.buildingShards` exposes active/stats/config/breakById. `SHOT=1` screenshot `dbg/task30_building_shards.png` inspected: live game after breaking a wall shows several distinct brown timber/wall fragments suspended mid-tumble over the foundation. |
+
+### Feature-branch verification after syncing primary
+
+Commit `ae4c2d8` on `feature/building-break-shards`; `git fetch origin` / `git pull --ff-only origin master` reported primary still `589e1fe`, merge up to date, `git merge-base --is-ancestor master HEAD` exit0. Fresh project `node server.js 8021` per probe, no SHOT override, stopped after each, all exit0 with zero page errors:
+
+```
+node dbg/task1_hq_metal.js             exit=0  ALL PASS 14/14
+node dbg/task2_item_models.js          exit=0  ALL PASS 37/37
+node dbg/task3_furnace.js              exit=0  ALL PASS 66/66
+node dbg/task13_multiplayer.js         exit=0  ALL PASS 40/40
+REQUIRED_SUITE                         exit=0  157/157
+node dbg/task30_building_shards.js     exit=0  ALL PASS 9/9
+node dbg/task25_arrow_support_loss.js  exit=0  ALL PASS 17/17
+node dbg/task26_death_backpack.js      exit=0  ALL PASS 17/17
+node dbg/task29_floor_snap_aim.js      exit=0  ALL PASS 8/8
+```
+
+Remaining scope/risk: shards are client-side ephemeral visual debris; no network snapshot/debris replay for late joiners and each observer generates its own similar tumble. They use original shared materials (correctly persist for global build materials; geometry resources per shard are disposed on expiry). Approximate rigid movement treats each irregular piece as its bounding oriented box for ground contact. A manually removed piece (debug X/removePieceById) also shatters; internal resets/clearAll are silent. Remote build:remove triggers the same local shattering on already-connected observers.

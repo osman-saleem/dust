@@ -485,16 +485,203 @@ function commitSlot(slot) {
   return { ok: true, piece };
 }
 
-function removePiece(piece) {
+// ---- Physical building shards ------------------------------------------------
+// Every removed/breaking piece is tessellated into five rigid shard meshes.
+// The union of the shards is the ORIGINAL rendered geometry: each shard owns
+// an exact subset of the source triangles (position/normal/uv/material
+// preserved), so conceptually the pieces can be rearranged to rebuild the
+// wall/floor/stair/etc. They are purely aesthetic: no colliders or gameplay.
+const BUILD_SHARD_COUNT = 5;
+const BUILD_SHARD_DURATION = 10;
+const BUILD_SHARD_GRAVITY = 25;
+const BUILD_SHARD_BOUNCE = 0.24;
+const buildingShards = [];
+const BUILD_SHARD_STATS = { events: 0, spawned: 0, removed: 0, lastType: null, lastPieceId: null, lastCount: 0, lastTriangles: 0 };
+const _bsMatrix = new THREE.Matrix4();
+const _bsNormal = new THREE.Matrix3();
+const _bsVec = new THREE.Vector3();
+const _bsAxis = new THREE.Vector3();
+const _bsSpin = new THREE.Quaternion();
+
+function spawnBuildingShards(piece) {
+  if (!piece || !piece.group) return [];
+  piece.group.updateMatrixWorld(true);
+  // Gather triangles (world-space) with their original material.
+  const sources = [];
+  let minX = Infinity, minY = Infinity, minZ = Infinity, maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  piece.group.traverse((mesh) => {
+    if (!mesh.isMesh || !mesh.geometry || !mesh.geometry.attributes || !mesh.geometry.attributes.position) return;
+    if (mesh.visible === false) return;
+    const geo = mesh.geometry, pos = geo.attributes.position, norm = geo.attributes.normal, uv = geo.attributes.uv;
+    const index = geo.index ? geo.index.array : null;
+    const triCount = Math.floor((index ? index.length : pos.count) / 3);
+    if (!triCount) return;
+    const world = mesh.matrixWorld;
+    _bsNormal.getNormalMatrix(world);
+    const wtri = [];
+    for (let t = 0; t < triCount; t++) {
+      const tri = { p: [], n: [], u: [], cx: 0, cy: 0, cz: 0 };
+      for (let k = 0; k < 3; k++) {
+        const vi = index ? index[t * 3 + k] : t * 3 + k;
+        _bsVec.fromBufferAttribute(pos, vi).applyMatrix4(world);
+        tri.p.push(_bsVec.x, _bsVec.y, _bsVec.z);
+        tri.cx += _bsVec.x / 3; tri.cy += _bsVec.y / 3; tri.cz += _bsVec.z / 3;
+        if (norm) { _bsVec.fromBufferAttribute(norm, vi).applyMatrix3(_bsNormal).normalize(); tri.n.push(_bsVec.x, _bsVec.y, _bsVec.z); }
+        if (uv) tri.u.push(uv.getX(vi), uv.getY(vi));
+      }
+      if (tri.cx < minX) minX = tri.cx; if (tri.cx > maxX) maxX = tri.cx;
+      if (tri.cy < minY) minY = tri.cy; if (tri.cy > maxY) maxY = tri.cy;
+      if (tri.cz < minZ) minZ = tri.cz; if (tri.cz > maxZ) maxZ = tri.cz;
+      wtri.push(tri);
+    }
+    sources.push({ mesh, geo, material: mesh.material, wtri, hasNormals: !!norm, hasUV: !!uv });
+  });
+  if (!sources.length || !Number.isFinite(minX)) return [];
+  const ext = { x: maxX - minX, y: maxY - minY, z: maxZ - minZ };
+  // Slice along the longest world axis: walls become horizontal bands,
+  // floors/foundations become broad strips, mixed stairs become slabs.
+  const axis = ext.x >= ext.y && ext.x >= ext.z ? 'x' : (ext.y >= ext.z ? 'y' : 'z');
+  const lo = axis === 'x' ? minX : axis === 'y' ? minY : minZ;
+  const span = Math.max(1e-5, ext[axis]);
+  // Per-shard, per-source-mesh vertex buffers. Materials stay the original ones.
+  const buckets = Array.from({ length: BUILD_SHARD_COUNT }, () => new Map());
+  let keptTriangles = 0;
+  for (const src of sources) {
+    for (const tri of src.wtri) {
+      const coord = axis === 'x' ? tri.cx : axis === 'y' ? tri.cy : tri.cz;
+      let bin = Math.max(0, Math.min(BUILD_SHARD_COUNT - 1, Math.floor((coord - lo) / span * BUILD_SHARD_COUNT)));
+      // Mostly straight structural cuts with a tiny deterministic stagger so
+      // the result reads as broken material rather than a perfect grid.
+      if (bin < BUILD_SHARD_COUNT - 1) {
+        const wobble = (Math.sin(tri.cy * 12.9898 + tri.cx * 4.1414 + tri.cz * 7.233) * 0.5) * (span / BUILD_SHARD_COUNT) * 0.16;
+        bin = Math.max(0, Math.min(BUILD_SHARD_COUNT - 1, Math.floor((coord + wobble - lo) / span * BUILD_SHARD_COUNT)));
+      }
+      const key = src.mesh.uuid;
+      let b = buckets[bin].get(key);
+      if (!b) { b = { material: src.material, p: [], n: [], u: [], hasNormals: src.hasNormals, hasUV: src.hasUV }; buckets[bin].set(key, b); }
+      for (const v of tri.p) b.p.push(v);
+      if (src.hasNormals) for (const v of tri.n) b.n.push(v);
+      if (src.hasUV) for (const v of tri.u) b.u.push(v);
+      keptTriangles++;
+    }
+  }
+  const made = [];
+  const pieceCenter = new THREE.Vector3((minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2);
+  for (let s = 0; s < BUILD_SHARD_COUNT; s++) {
+    const entries = [...buckets[s].values()];
+    if (!entries.length) continue;
+    let bx0 = Infinity, by0 = Infinity, bz0 = Infinity, bx1 = -Infinity, by1 = -Infinity, bz1 = -Infinity;
+    for (const b of entries) for (let i = 0; i < b.p.length; i += 3) {
+      if (b.p[i] < bx0) bx0 = b.p[i]; if (b.p[i] > bx1) bx1 = b.p[i];
+      if (b.p[i + 1] < by0) by0 = b.p[i + 1]; if (b.p[i + 1] > by1) by1 = b.p[i + 1];
+      if (b.p[i + 2] < bz0) bz0 = b.p[i + 2]; if (b.p[i + 2] > bz1) bz1 = b.p[i + 2];
+    }
+    const cx = (bx0 + bx1) / 2, cy = (by0 + by1) / 2, cz = (bz0 + bz1) / 2;
+    const holder = new THREE.Group();
+    holder.name = 'building-shard-' + piece.type + '-' + piece.id + '-' + s;
+    holder.position.set(cx, cy, cz);
+    holder.userData.buildingShard = { pieceId: piece.id, type: piece.type, index: s };
+    for (const b of entries) {
+      const g = new THREE.BufferGeometry();
+      const lp = new Float32Array(b.p.length);
+      for (let i = 0; i < b.p.length; i += 3) { lp[i] = b.p[i] - cx; lp[i + 1] = b.p[i + 1] - cy; lp[i + 2] = b.p[i + 2] - cz; }
+      g.setAttribute('position', new THREE.BufferAttribute(lp, 3));
+      if (b.hasNormals && b.n.length === b.p.length) g.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(b.n), 3));
+      else g.computeVertexNormals();
+      if (b.hasUV && b.u.length) g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(b.u), 2));
+      g.computeBoundingSphere();
+      const mesh = new THREE.Mesh(g, b.material);
+      holder.add(mesh);
+    }
+    const half = [Math.max(0.03, (bx1 - bx0) / 2), Math.max(0.03, (by1 - by0) / 2), Math.max(0.03, (bz1 - bz0) / 2)];
+    const radial = new THREE.Vector3(cx - pieceCenter.x, 0, cz - pieceCenter.z);
+    if (radial.lengthSq() < 1e-4) radial.set(Math.cos(s * 2.1), 0, Math.sin(s * 2.1));
+    radial.normalize();
+    const kick = 1.15 + (s % 3) * 0.38;
+    const vel = new THREE.Vector3(radial.x * kick + (Math.random() - 0.5) * 0.45, 0.95 + Math.random() * 1.55 + Math.max(0, cy - pieceCenter.y) * 0.22, radial.z * kick + (Math.random() - 0.5) * 0.45);
+    const angVel = new THREE.Vector3((Math.random() - 0.5) * 5.5, (Math.random() - 0.5) * 4.5, (Math.random() - 0.5) * 5.5);
+    // Definite per-shard tumble so even a centre/bottom fragment visibly
+    // rotates and falls apart instead of settling in its original pose.
+    angVel.x += (s % 2 ? 1 : -1) * (1.25 + s * 0.22);
+    angVel.z += ((s % 3) - 1) * 1.35;
+    angVel.y += ((s % 2) ? 0.8 : -0.8);
+    scene.add(holder);
+    const rec = { pieceId: piece.id, type: piece.type, index: s, holder, meshes: holder.children.slice(), half, vel, angVel, age: 0, ttl: BUILD_SHARD_DURATION, sleeping: false, rest: false, triangleCount: entries.reduce((n, b) => n + b.p.length / 9, 0) };
+    buildingShards.push(rec); made.push(rec);
+    BUILD_SHARD_STATS.spawned++;
+  }
+  BUILD_SHARD_STATS.events++;
+  BUILD_SHARD_STATS.lastType = piece.type; BUILD_SHARD_STATS.lastPieceId = piece.id;
+  BUILD_SHARD_STATS.lastCount = made.length;
+  BUILD_SHARD_STATS.lastTriangles = keptTriangles;
+  return made;
+}
+
+function clearBuildingShards() {
+  for (const r of buildingShards.slice()) {
+    if (r.holder.parent) r.holder.parent.remove(r.holder);
+    for (const m of r.meshes) m.geometry.dispose();
+    r.disposed = true; r.removed = true;
+  }
+  buildingShards.length = 0;
+}
+
+function updateBuildingShards(dt) {
+  for (let i = buildingShards.length - 1; i >= 0; i--) {
+    const r = buildingShards[i];
+    r.age += dt;
+    if (r.age >= r.ttl) {
+      if (r.holder.parent) r.holder.parent.remove(r.holder);
+      for (const m of r.meshes) m.geometry.dispose();
+      r.removed = true; r.inScene = false; r.sleeping = true; r.disposed = true;
+      buildingShards.splice(i, 1); BUILD_SHARD_STATS.removed++;
+      continue;
+    }
+    if (r.sleeping) continue;
+    r.vel.y -= BUILD_SHARD_GRAVITY * dt;
+    r.holder.position.addScaledVector(r.vel, dt);
+    const spin = r.angVel.length();
+    if (spin > 1e-6) { _bsAxis.copy(r.angVel).multiplyScalar(1 / spin); _bsSpin.setFromAxisAngle(_bsAxis, spin * dt); r.holder.quaternion.premultiply(_bsSpin).normalize(); }
+    _bsMatrix.makeRotationFromQuaternion(r.holder.quaternion);
+    const m = _bsMatrix.elements;
+    const extentY = Math.abs(m[1]) * r.half[0] + Math.abs(m[5]) * r.half[1] + Math.abs(m[9]) * r.half[2];
+    const p = r.holder.position;
+    const ground = groundAt(p.x, p.z);
+    if (r.vel.y <= 0 && p.y - extentY <= ground) {
+      p.y = ground + extentY;
+      if (r.vel.y < 0) r.vel.y = -r.vel.y * BUILD_SHARD_BOUNCE;
+      r.vel.x *= 0.64; r.vel.z *= 0.64; r.angVel.multiplyScalar(0.62);
+      if (r.age > 2.2) { r.vel.x *= 0.45; r.vel.z *= 0.45; r.angVel.multiplyScalar(0.55); }
+      if (r.age > 0.9 && r.vel.length() < 0.38 && r.angVel.length() < 0.5) { r.vel.set(0, 0, 0); r.angVel.set(0, 0, 0); r.sleeping = true; r.rest = true; }
+      if (r.age > 3.6) { r.vel.set(0, 0, 0); r.angVel.set(0, 0, 0); r.sleeping = true; r.rest = true; }
+    }
+    const lim = WORLD_SIZE / 2 - 2;
+    if (Math.abs(p.x) > lim || Math.abs(p.z) > lim) { p.x = THREE.MathUtils.clamp(p.x, -lim, lim); p.z = THREE.MathUtils.clamp(p.z, -lim, lim); r.vel.x = 0; r.vel.z = 0; }
+  }
+}
+
+const buildingShardsAPI = {
+  get active() { return buildingShards; },
+  get stats() { return { ...BUILD_SHARD_STATS, active: buildingShards.length }; },
+  get config() { return { piecesPerBreak: BUILD_SHARD_COUNT, lifetimeSeconds: BUILD_SHARD_DURATION, gravity: BUILD_SHARD_GRAVITY }; },
+  breakById: (id) => { const p = BUILD.pieces.find((q) => q.id === id); if (!p) return false; removePiece(p); return true; },
+};
+
+function removePiece(piece, options = {}) {
+  if (!piece || !BUILD.pieces.includes(piece)) return;
+  const withDebris = options.debris !== false;
+  // Spawn the broken bits synchronously BEFORE removing the intact visuals so
+  // the very next rendered frame shows the original replaced by its shards.
+  if (withDebris) spawnBuildingShards(piece);
   // Anything deployed into/onto this piece goes with it.
   removeDeployablesOnHost(piece.id);
   // Stairs seated on a support die with it, before anything else goes.
   for (const p of BUILD.pieces.slice())
-    if (p.d && p.d.sup === piece.id) removePiece(p);
+    if (p.d && p.d.sup === piece.id) removePiece(p, options);
   // Foundations carry everything attached to them: drop the dependents first.
   if (piece.type === 'foundation_sq' || piece.type === 'foundation_tri') {
     for (const p of BUILD.pieces.slice())
-      if (p.fid === piece.id) removePiece(p);
+      if (p.fid === piece.id) removePiece(p, options);
   }
   buildGroup.remove(piece.group);
   for (const c of piece.colliders) removeCollider(c);
@@ -526,4 +713,3 @@ function removeAimed() {
   }
   return { ok: false };
 }
-
