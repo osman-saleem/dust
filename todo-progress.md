@@ -625,3 +625,29 @@ node dbg/task1_ladder_stacking.js          exit=0  ALL PASS
 ```
 
 After the final run port8021 was not listening and no project Dust server process (managed background jobs stopped, per-probe child servers stopped, detached smoke server ended) remained. This final section is a documentation-only commit on `docs/final-backlog-verification`; runtime files are byte-identical to the fully verified `757dc34` primary.
+
+## Current backlog — floor snapping at an elevated reticle target (todo item 1)
+
+| # | Task | Commit | Check command | Result |
+|---|---|---|---|---|
+| 1 | Fix floor snapping still preferring the wrong tile when clearly aiming at a valid floor spot | `b5629f6` | `SHOT=1 node dbg/task32_floor_snap_elevated.js` | PASS (6/6), exit 0, zero page errors. Root cause reproduced with a real elevated two-tile floor on top of a foundation: looking UP from the ground aimed at the raised north-west edge tile `(-3,-3)` on the shared top `165.53`, but the candidate list selected `(-3,0)` (ghost at `[-3,0]`). The old floor ranking only intersected a downward ray with a candidate's top plane; for an upward view (`_lookD.y > 0`, below the slab) that intersection is not usable, so it fell back to ground-projected `aimDist`, where `(-3,0)` scored `0.303` and the aimed `(-3,-3)` scored `3.303`. Stage12 now clips the actual centre view ray against each valid floor's horizontal convex slab volume (`rayFloorSlabEntry`: polygon half-planes + bottom/top bounds) and ranks the nearest slab actually crossed by the reticle ahead of the legacy plane/ground fallback. In the reproduction both candidates remain valid with identical elevation and equal heading alignment `0.275`; the aimed slab is selected (`cx=-3, cz=-3`, green), and `placeFromAim()` commits it at shared top with `snapFloor=3`. `SHOT=1` wrote `dbg/task32_floor_snap_elevated.png`, inspected: the translucent green floor ghost sits directly under the white crosshair with the wooden upper platform to its right and no off-target ghost. Existing `node dbg/task29_floor_snap_aim.js` remains 8/8, `node dbg/task3_floor_snapping.js` 20/20, `node dbg/task6_look_placement.js` ALL PASS, `node dbg/task4_snap.js` 20/20 checks. |
+
+### Feature-branch verification after syncing primary
+
+Commit `b5629f6` on `fix/floor-snapping-reticle-visible` contains the Stage12 fix, the new `dbg/task32_floor_snap_elevated.js` regression probe and its inspected PNG evidence. `git merge-base --is-ancestor master HEAD` exited 0 at primary `dcb269e` (branch created from that exact primary; no newer base commits existed on fetch). With no SHOT overrides for these final runs and a fresh project `node server.js 8021` stopped after every probe, exact commands and results:
+
+```
+node dbg/task1_hq_metal.js                 exit=0  ALL PASS 14/14
+node dbg/task2_item_models.js              exit=0  ALL PASS 37/37
+node dbg/task3_furnace.js                  exit=0  ALL PASS 66/66
+node dbg/task13_multiplayer.js             exit=0  ALL PASS 40/40
+REQUIRED_SUITE                             exit=0  157/157
+node dbg/task32_floor_snap_elevated.js     exit=0  ALL PASS 6/6
+node dbg/task29_floor_snap_aim.js          exit=0  ALL PASS 8/8
+node dbg/task3_floor_snapping.js           exit=0  ALL PASS (20/20)
+node dbg/task6_look_placement.js           exit=0  ALL PASS
+node dbg/task4_snap.js                     exit=0  TASK4 SNAP TESTS PASS (20/20 checks)
+AFFECTED_ADDITIONAL                        exit=0  all passed
+```
+
+All runs above had zero FAIL lines and zero page errors; port 8021 was verified closed afterwards.
