@@ -86,3 +86,19 @@ node dbg/task16_furnace_tab.js    exit=0  ALL PASS 14/14
 node dbg/task18_text_chat.js      exit=0  ALL PASS 28/28
 AFFECTED_ADDITIONAL               exit=0  87/87
 ```
+
+### Final merged-primary verification (vitals HUD)
+
+The green feature branch was merged into refreshed `master` with a merge commit (`git merge --no-ff feature/health-vitals-hud -m "Merge branch 'feature/health-vitals-hud'"`), producing `26f6428` on primary. Immediately before merging, `git fetch origin` + `git pull --ff-only origin master` reported already up to date at `d067232`, and the branch already contained that primary. On merged primary `26f6428` every probe below got a fresh project `node server.js 8021`, no SHOT env, and the exact command was run from the project root; the server was stopped after each probe. Exit codes were 0, all checks passed, and no page or console errors were reported:
+
+```
+node dbg/task1_hq_metal.js        exit=0  ALL PASS 14/14
+node dbg/task2_item_models.js     exit=0  ALL PASS 37/37
+node dbg/task3_furnace.js         exit=0  ALL PASS 66/66
+node dbg/task13_multiplayer.js    exit=0  ALL PASS 40/40
+REQUIRED_SUITE                    exit=0  157/157
+node dbg/task19_vitals.js         exit=0  ALL PASS 28/28
+MERGED_VITALS_CHECKS              exit=0  185/185
+```
+
+`26f6428` was pushed to `origin/master` (`d067232..26f6428 master -> master`, exit 0). This docs-only follow-up records the final results and marks item 1 DONE in `todo.txt`; it does not change runtime source, tests, screenshots or other backlog items. Servers were stopped and port 8021 was verified not listening after the last probe. Remaining scope note: health is live state with a complete damage → death → respawn path and room sync, but this HUD task deliberately adds no natural damage source; fall damage (item 2) and player-hitting arrows (item 3) can call `damagePlayer` in their own tasks. Not verified: long play-session soak, physical-keyboard death/respawn outside CDP-driven Edge, and responsive small-window screenshots beyond the 1280×720 inspected captures.
