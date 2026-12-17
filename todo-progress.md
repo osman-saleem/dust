@@ -20,3 +20,11 @@ FINAL_VERIFY_ALL_PASS=True
 ```
 
 Commands: `node dbg/task1_hq_metal.js`, `node dbg/task2_item_models.js`, `node dbg/task3_furnace.js`, `node dbg/task13_multiplayer.js`. Total: 4/4 probes exited 0, 157/157 checks PASS, zero FAIL lines, zero page errors. Task 4 commits on `task/13-multiplayer`: feature `ec6dd97`, furnace tick/edit-revision fix `dcf9e90`, ledger updates `ddcf9c4` and `18f555b`; merged with `--no-ff` in `3ec1533` and `0669fa1`. Task 1–3 feature commits remain `0f0baba`, `644c68a`, `ac79a47`. `git status --short` shows only the never-committed `.qwen/` and `Microsoft/` directories; no tracked project file is dirty.
+
+## Current backlog verification (owner's six-item list)
+
+These rows record the current `todo.txt` items; the earlier table above is kept as the previous round's history and is not overwritten or renumbered.
+
+| # | Task | Commit | Check command | Result |
+|---|---|---|---|---|
+| 1 | Eliminate the lag spike when placing a furnace or equipping the furnace item | `4921419` | `node dbg/task14_furnace_lag.js` | PASS (18/18), exit 0, no page errors. Furnace fire illumination now mirrors the nearest burning furnaces onto a permanent pool of 10 `PointLight`s created at startup; the per-furnace `parts.light` object stays attached and carries the same animated intensity but is hidden from the renderer, so the rendered point-light count never changes. Clay materials (placed and viewmodel variants) are precompiled once during startup against the final light setup. Measured headless frame gaps: first-ever furnace equip 29.4 ms max (old ~600 ms, programs 20→35), placements 19.8 / 14.7 / 23.0 / 14.5 ms max with 0 added programs (old 618 / 758 / 788 / 1164 ms with +14 programs and +1 light each), burning on/off ≤23.6 ms. Rendered point lights stayed at 11 and pool lights at 10 throughout. Regression checks: `node dbg/task3_furnace.js` PASS 66/66; `SHOT=1 node dbg/task3_furnace.js` PASS 66/66 and the regenerated burning-furnace screenshot was inspected for flame, glow, emission and warm light on the kiln; regenerated PNGs were intentionally not committed because unrelated remote-player HUD pixels differed. |
