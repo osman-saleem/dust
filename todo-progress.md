@@ -63,3 +63,26 @@ Visual checks: `SHOT=1 node dbg/task3_furnace.js` passed 66/66 on the furnace-la
 | # | Task | Commit | Check command | Result |
 |---|---|---|---|---|
 | R1 | Spawn and downhill movement floated on invisible platform heights above the terrain | `81d575d` | `node dbg/task17_prop_tops.js` | PASS (11/11), exit 0, no page errors. Root cause: the new ore-node foot-overhang sample in `propTopSupportAt` used `k=(rho-overhang)/rho` and sampled `x - dx*k`, which for ANY position within the 32 m collider grid collapsed the sample to the node centre. Every nearby resource node therefore returned its top height as ground for the player, creating an invisible platform around it. Fix samples only the closest point of the player's local foot disc toward the node: `k = rho > overhang ? overhang/rho : 1`, so the sample is at radius `max(0, rho-overhang)` from the node centre. Node overhang is now the full `PLAYER_RADIUS` (0.60 m) so a genuine W+Space jump still lands on the upper lumpy surface now that phantom support is gone. Verified before fix: spawn y=97.506326 vs terrain/groundAt=96.450821 (1.0555 m floating); disabling only resource `tris` dropped playerGroundAt back to terrain 96.450821. After fix: spawn y=terrain=groundAt=96.450821; simulated 6 s W walk straight downhill covered 21.54 m and descended 5.36 m with max `(player.y - sampleTerrain)` gap 0.000 m at every tick; real W+Space node jump lands at y=96.730993, h=1.232665 above node.y (actual apex96.88861; within 0.158 m of crest) on first approach; furnace crown drop/jump and node top drop all still pass (probe grew 9→11 checks). Required main suite and final merged verification are recorded in the final report. |
+
+## Current backlog — health, hunger and water HUD (item 1)
+
+| # | Task | Commit | Check command | Result |
+|---|---|---|---|---|
+| 1 | Add a bottom-right health bar plus hunger and water at 100; keep hunger/water fixed, make health live; match `health bar.png` | `7924db8` | `SHOT=1 node dbg/task19_vitals.js` | PASS (28/28), exit 0, no page or console errors on 3 browser clients. New `#vitals` HUD at bottom right (1280×720: 243.19×29.44 px bars, 24 px right/bottom inset, 23 px clear of the hotbar) has equal-width stacked translucent lime health / blue water / orange hunger fills with pale cross/droplet/cutlery SVG icons, matching `progressbar` ARIA values and a critical pulse at ≤25 health. All start at 100; sprinting 6.22 m left all three at 100. `damagePlayer(40)` reduced health to 60, health bar ratio 1→0.600 and `aria-valuenow` 100→60 while hunger/water stayed at 100 full bars; invalid/non-positive/non-finite damage ignored. Lethal `damagePlayer(999)` applied only remaining 60, clamped health to 0, emptied the bar, opened focused YOU DIED / RESPAWN dialog, released cursor without opening options, ignored held W (drift 0) and post-death damage. Real click on RESPAWN restored all three to 100, hid dialog, respawned at original spawn (distance 0), returned pointer lock/crosshair; health could be damaged again (15 health → 0.15 bar + critical class). Health replicated to Bob and late-joining Cara at 100→60→0/dead→100/alive; server fixed hunger/water at 100 and clamps health 0..100. `window.__island.vitals`, `.damagePlayer(amount,cause)`, `.respawnPlayer()` added for gameplay/test hooks. Health is a live damage/death/respawn path; no natural hazard was added here (fall damage and player-hitting arrows remain separate backlog items). Screenshots `dbg/task19_vitals_full.png`, `dbg/task19_vitals_damaged.png`, `dbg/task19_vitals_dead.png` inspected: readable bottom-right bars over the live game, 60% depleted health, and death overlay; full visual pass also inspected a second regenerated full screenshot. |
+
+### Feature-branch verification after syncing primary
+
+Feature commits on `feature/health-vitals-hud`: `03a2d50` records the owner-provided current backlog and `health bar.png` reference, `7924db8` implements the vitals HUD, server sync, probe and screenshot evidence; README and ledger are updated in the following docs commit. After committing, `git fetch origin`, `git pull --ff-only origin master` on master and `git merge master` on the feature branch were all up to date at primary `d067232`; `git merge-base --is-ancestor master HEAD` exited 0. No SHOT overrides; each probe got a fresh project `node server.js 8021`, stopped and verified port 8021 closed afterwards:
+
+```
+node dbg/task1_hq_metal.js        exit=0  ALL PASS 14/14
+node dbg/task2_item_models.js     exit=0  ALL PASS 37/37
+node dbg/task3_furnace.js         exit=0  ALL PASS 66/66
+node dbg/task13_multiplayer.js    exit=0  ALL PASS 40/40
+REQUIRED_SUITE                    exit=0  157/157
+node dbg/task19_vitals.js         exit=0  ALL PASS 28/28
+node dbg/task15_escape_lock.js    exit=0  ALL PASS 17/17
+node dbg/task16_furnace_tab.js    exit=0  ALL PASS 14/14
+node dbg/task18_text_chat.js      exit=0  ALL PASS 28/28
+AFFECTED_ADDITIONAL               exit=0  87/87
+```
