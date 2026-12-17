@@ -6,7 +6,8 @@ from the project owner, ask before proceeding; do not silently break the workflo
 
 The short version: never develop on the primary branch. Do the work on its own branch,
 merge the latest primary into it, run the required tests on the synced result, and only
-then merge it back. Run the tests on the merged primary before pushing it.
+then merge it back. Run the tests on the merged primary before pushing it. Whenever a
+round of work is finished, make sure no Dust server is left running.
 
 
 1. PROJECT AND PRIMARY BRANCH
@@ -194,6 +195,11 @@ Testing expectations:
   prevents a required check from running, report the exact command and error; do not
   call it passing. Do not merge until required checks pass or the owner explicitly
   accepts the risk in writing.
+- Whenever a round of work is finished, stop every Dust game server and verify that none
+  is still running: no `node server.js` or `start-server.bat` process for this project,
+  and port 8021 is not listening. The game server is for testing/playing during the
+  round, not a background service to leave behind. Only stop Dust server processes;
+  never kill unrelated Node processes or another project's server.
 
 
 6. MERGE INTO PRIMARY AND PUBLISH
@@ -273,6 +279,9 @@ Before calling any feature or bug fix finished, confirm all of the following:
   suite passed again on the merged primary before pushing.
 - README.md, todo-progress.md, and todo.txt reflect the change where relevant without
   overwriting other contributors' records.
+- Every Dust server has been stopped and verified absent (no project `server.js` or
+  `start-server.bat` process, and port 8021 is not listening) before reporting the work
+  finished. This applies to every round of work, including documentation-only rounds.
 - git status is clean (no uncommitted project edits or staged junk). Only ignored local
   files such as node_modules, .qwen/, and Microsoft/ may remain untracked.
 - Final report to the owner/teammates lists the commits, what changed, test commands and
