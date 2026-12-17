@@ -163,3 +163,19 @@ ARROW_BRANCH_ADDITIONAL           exit=0  54/54
 ```
 
 Additional older arrow-specific regressions on the same commit: `node dbg/task8_bow_arrows.js` exit 0 ALL PASS (25/25); `node dbg/task4_arrow_sparks.js` exit 0 ALL PASS (8/8); `node dbg/task3_arrow_speed.js` exit 0 ALL PASS (7/7). All had zero page errors; combined arrow-branch total 251/251 checks.
+### Final merged-primary verification (arrows hurt players)
+
+Refreshed `master` was merged with `git merge --no-ff fix/arrow-player-hits -m "Merge branch 'fix/arrow-player-hits'"`, producing `41e2fda` on primary. Immediately before that merge, fetch/pull reported primary still at `aec4795` and `git merge-base --is-ancestor master fix/arrow-player-hits` exited 0. On merged primary `41e2fda`, with no SHOT overrides and a fresh project `node server.js 8021` per probe (stopped after each), every run exited 0 with zero page errors:
+
+```
+node dbg/task1_hq_metal.js        exit=0  ALL PASS 14/14
+node dbg/task2_item_models.js     exit=0  ALL PASS 37/37
+node dbg/task3_furnace.js         exit=0  ALL PASS 66/66
+node dbg/task13_multiplayer.js    exit=0  ALL PASS 40/40
+REQUIRED_SUITE                    exit=0  157/157
+node dbg/task21_arrow_hits.js     exit=0  ALL PASS 26/26
+node dbg/task19_vitals.js         exit=0  ALL PASS 28/28
+MERGED_ARROW_CHECKS               exit=0  211/211
+```
+
+`41e2fda` was pushed to `origin/master` (`aec4795..41e2fda master -> master`, exit 0). This docs-only follow-up records the final results and changes no runtime source, tests, screenshots or other backlog items. Remaining risk / not verified: arrow hits were exercised on a local loopback server with stationary players and default FOV; high-latency/packet-loss conditions, fast strafing targets, and long play-session soak were not separately tested. Headshot/body classification is computed by the shooting client from the rendered avatar boxes and confirmed/authorized for damage by the server; the shooter's client predicts the blood effect. Victim-side self-splatter is intentionally suppressed to keep the damaged HUD readable; shooter and observers see blood. These are documented implementation choices, while the required real shot → hit → damage → death/respawn flow is covered end-to-end by the passing probes.
