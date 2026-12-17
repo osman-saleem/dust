@@ -16,6 +16,7 @@
 6: building snapping is still not exactly correct. look at incorrect-snapping.png, clearly where the game thinks im trying to place a floor is not where i intend, because where im aiming theres a perfectly valid spot for a floor but the snapping is preferring something where im not aiming. fix that.
 
 7: there should be a "default inventory" that i spawn with after i die, not just when i load into the server. if i die somehow, i need to respawn with that default set of items. right now it keeps whatever i had before i died and thats not correct behaviour. im aware at this point people can duplicate items by dying repeatedly but thats ok, we'll solve that later.
+   DONE 98e56b9 — one fresh-copy default inventory factory is used at join and respawn. Every respawn replaces all 30 slots, clears bow chamber/draw state, re-equips the axe and repaints the inventory UI; the old death backpack remains separate loot. `node dbg/task28_respawn_inventory.js` 10/10 PASS.
 
 8: the entire client code is in main.js and the entire server code is in server.js. refactor both of these files with good game development and general software development principles so that they arent in giant files. make it easy for future AI agents to parse and understand, so that they dont have to go around digging through huge files to find what to edit. it needs to be very AI friendly, the folder structure and descriptions of what each piece of code is. this is a big refactoring job so take your time and be careful and smart with it.
 
