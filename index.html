@@ -300,6 +300,32 @@
       body.furnace-open #inv-upper { left: 12px; bottom: 118px; gap: 6px; }
       .furnace-panel { right: 12px; top: 16px; width: 472px; }
     }
+    /* ---- Shared-world HUD (top right, click-through) ---- */
+    #multiplayer-hud {
+      position: fixed; top: 16px; right: 16px; z-index: 22;
+      min-width: 190px; max-width: 270px; box-sizing: border-box;
+      padding: 11px 14px 10px; border-radius: 12px; pointer-events: none;
+      color: #f4f1e8; font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      background: linear-gradient(160deg, rgba(25,34,44,0.88), rgba(13,20,28,0.82));
+      border: 1px solid rgba(255,255,255,0.16);
+      box-shadow: 0 10px 30px rgba(0,0,0,0.28), inset 0 1px 0 rgba(255,255,255,0.08);
+      backdrop-filter: blur(5px); user-select: none;
+    }
+    #multiplayer-hud .mp-head { display: flex; align-items: center; gap: 8px; }
+    #multiplayer-hud .mp-dot { width: 8px; height: 8px; flex: 0 0 8px; border-radius: 50%; background: #7d8892; box-shadow: 0 0 0 3px rgba(125,136,146,.18); }
+    #multiplayer-hud[data-status="online"] .mp-dot { background: #6de394; box-shadow: 0 0 0 3px rgba(109,227,148,.18), 0 0 10px rgba(109,227,148,.55); }
+    #multiplayer-hud[data-status="connecting"] .mp-dot { background: #f0c45e; animation: mp-pulse 1s ease-in-out infinite; }
+    @keyframes mp-pulse { 50% { opacity: .4; } }
+    #mp-status-text { font: 800 12px/1 system-ui, -apple-system, "Segoe UI", sans-serif; letter-spacing: 1.2px; text-transform: uppercase; color: #eaf4ef; }
+    #mp-count { margin-left: auto; font: 600 11px/1 ui-monospace, Consolas, monospace; color: #b8c5c9; white-space: nowrap; }
+    #mp-room-label { margin-top: 6px; color: #a8b7ba; font: 600 10px/1.35 ui-monospace, Consolas, monospace; letter-spacing: .2px; }
+    #mp-players { margin-top: 8px; padding-top: 7px; border-top: 1px solid rgba(255,255,255,.11); display: flex; flex-direction: column; gap: 5px; }
+    #mp-players:empty { display: none; }
+    .mp-player { display: flex; align-items: center; gap: 7px; font: 650 12px/1.25 system-ui, -apple-system, "Segoe UI", sans-serif; }
+    .mp-player .mp-swatch { width: 8px; height: 8px; border-radius: 2px; flex: 0 0 8px; box-shadow: 0 0 0 1px rgba(255,255,255,.22); }
+    .mp-player .mp-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .mp-player .mp-you { color: #ffd27f; font: 700 9px/1 ui-monospace, Consolas, monospace; text-transform: uppercase; letter-spacing: .6px; margin-left: 1px; }
+    .mp-player .mp-distance { margin-left: auto; color: #a7b6b8; font: 600 10px/1 ui-monospace, Consolas, monospace; white-space: nowrap; }
   </style>
   <script type="importmap">
     { "imports": { "three": "./three.module.js" } }
@@ -333,6 +359,15 @@
   <div id="overlay">
     <h1>DUST</h1>
     <p>Click anywhere to start</p>
+  </div>
+  <div id="multiplayer-hud" data-status="connecting" aria-label="Shared world status">
+    <div class="mp-head">
+      <span class="mp-dot" aria-hidden="true"></span>
+      <span id="mp-status-text">Connecting…</span>
+      <span id="mp-count"></span>
+    </div>
+    <div id="mp-room-label">Shared world · main</div>
+    <div id="mp-players"></div>
   </div>
   <div id="crosshair"></div>
   <div id="inv-title">INVENTORY</div>

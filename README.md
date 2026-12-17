@@ -1,0 +1,72 @@
+# Dust
+
+Dust is a Three.js island survival and building game. It now runs as a shared
+multiplayer world over WebSockets.
+
+## Play
+
+1. Install Node.js 18 or newer (no npm packages are needed).
+2. Double-click `start-server.bat`, or run:
+
+   ```powershell
+   node server.js
+   ```
+
+3. Open <http://localhost:8021/>. To play with someone on the same network,
+   give them `http://<your-computer's-LAN-IP>:8021/` and allow Node through
+   the firewall if Windows asks.
+
+Everyone who opens the same server URL joins the shared `main` room and sees
+the same island, players, buildings, deployables, dropped items, arrows,
+tree/resource damage, furnace progress and day/night clock. The top-right HUD
+shows connection state and who is nearby.
+
+Optional URL parameters:
+
+- `?name=YourName` chooses a display name (otherwise a guest name is assigned).
+- `?room=other-room` creates a separate shared world for testing or groups.
+
+Multiplayer is automatic when the page is served by `server.js`. If the
+WebSocket cannot be reached (for example, a plain static file server), the HUD
+shows **Offline · solo** and the single-player game remains playable.
+
+## Multiplayer model
+
+- `server.js` is a dependency-free Node HTTP + RFC 6455 WebSocket server. It
+  serves the game and hosts in-memory shared rooms. A room resets when its
+  last player leaves.
+- Player transforms and animation poses stream at 20 Hz and are interpolated
+  on other clients. Every remote explorer is a blocky voxel character with
+  idle, walk/sprint, jump, axe/pickaxe swing and bow-draw animations.
+- World state is server-owned: tree/log/resource damage, building pieces,
+  doors, ladders, furnace contents and smelting, dropped objects and fired
+  arrows. Furnaces keep smelting on the server while players are away.
+- Thrown/fired objects are simulated by the player who launched them and
+  their positions stream in real time; they become shared pick-up-able world
+  objects once they land. Late joiners receive a complete snapshot.
+- Static world generation and scenery stay deterministic and client-side, so
+  only changes need to travel over the network.
+
+## Controls
+
+The existing controls are unchanged: **WASD** move, **Shift** sprint, **Space**
+jump, **mouse** look, **LMB** use/swing/fire, **RMB** aim bow, **Tab**
+inventory, **1–6** hotbar, **E** interact/pick up (hold on a furnace for its
+radial), **Esc** options. Drag items out of the inventory to throw them.
+
+## Verification
+
+With the server running on port 8021:
+
+```powershell
+node dbg/task13_multiplayer.js
+```
+
+The probe opens several real browser clients in a private room and checks
+roster/HUD, movement, avatar animations, shared resource/tree health, building
+and deployable replication, server-driven furnace progress, thrown items,
+fired arrows, late-join snapshots and disconnect cleanup.
+
+The earlier single-player regression probes remain under `dbg/`:
+`node dbg/task1_hq_metal.js`, `node dbg/task2_item_models.js`,
+`node dbg/task3_furnace.js`.

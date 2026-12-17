@@ -1,16 +1,9 @@
-const http = require('http');
-const fs = require('fs');
+// Local probe server. Delegates to the real game server so the browser test
+// harness exercises the same static files, HTTP routes and WebSocket endpoint
+// as players do.
 const path = require('path');
+const { createDustServer } = require(path.resolve(__dirname, '..', 'server.js'));
 
-const ROOT = path.resolve(__dirname, '..');
-const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.png': 'image/png', '.json': 'application/json', '.css': 'text/css' };
-
-http.createServer((req, res) => {
-  const urlPath = decodeURIComponent(req.url.split('?')[0]);
-  const file = path.join(ROOT, urlPath === '/' ? 'index.html' : urlPath);
-  fs.readFile(file, (err, data) => {
-    if (err) { res.writeHead(404); res.end('not found'); return; }
-    res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream' });
-    res.end(data);
-  });
-}).listen(8021, () => console.log('serving ' + ROOT + ' on http://localhost:8021'));
+createDustServer().listen(8021, '0.0.0.0', () => {
+  console.log('serving ' + path.resolve(__dirname, '..') + ' on http://localhost:8021');
+});
