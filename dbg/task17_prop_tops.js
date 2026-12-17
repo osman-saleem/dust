@@ -6,6 +6,8 @@
 //     horizontal hull levels instead of one infinitely tall cylinder;
 //   * player lands on the furnace crown and an ore node top from above;
 //   * a real W+Space jump from the foundation lands on top of the furnace.
+//   * regression: spawn/downhill walking stays on real terrain — distant ore
+//     nodes must NOT create invisible top-supported platforms around them.
 // Run: node dbg/task17_prop_tops.js   (expects http://localhost:8021)
 const puppeteer = require('puppeteer-core');
 
@@ -38,6 +40,39 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   // `heldDeployableId` in its normal player-input state).
   await page.mouse.click(640, 360);
   await sleep(650);
+
+  // ---- Regression: no phantom "walk on an invisible plane" around nodes ----
+  // The foot-overhang sample must stay within `overhang` of the player toward
+  // the node, never collapse to the node centre from anywhere nearby. Before
+  // that fix the spawn itself was lifted ~1.05 m above the terrain and walking
+  // downhill stayed on a resource-node top instead of descending the slope.
+  const terrainWalk = await page.evaluate(() => {
+    const isl = window.__island, P = isl.player.pos;
+    const spawn = { x: P.x, y: P.y, z: P.z, terrain: isl.sampleTerrain(P.x, P.z), groundAt: isl.groundAt(P.x, P.z) };
+    const e = 2;
+    const gx = (isl.sampleTerrain(P.x + e, P.z) - isl.sampleTerrain(P.x - e, P.z)) / (2 * e);
+    const gz = (isl.sampleTerrain(P.x, P.z + e) - isl.sampleTerrain(P.x, P.z - e)) / (2 * e);
+    // Forward = (-sin(yaw), -cos(yaw)); pick the steepest downhill gradient.
+    const yaw = Math.atan2(gx, gz);
+    isl.setYaw(yaw); isl.setPitch(0);
+    for (const k in isl.keys) isl.keys[k] = false;
+    isl.keys.KeyW = true;
+    let maxGap = 0, gapAt = 0;
+    const samples = [];
+    for (let n = 0; n < 360; n++) {
+      isl.tick(1 / 60);
+      const gap = P.y - isl.sampleTerrain(P.x, P.z);
+      if (gap > maxGap) { maxGap = gap; gapAt = n; }
+      if (n % 60 === 0) samples.push({ n, x: +P.x.toFixed(2), y: +P.y.toFixed(2), z: +P.z.toFixed(2), terrain: +isl.sampleTerrain(P.x, P.z).toFixed(2), gap: +gap.toFixed(3), onGround: isl.onGround });
+    }
+    isl.keys.KeyW = false;
+    const end = { x: P.x, y: P.y, z: P.z, terrain: isl.sampleTerrain(P.x, P.z) };
+    // Put the player back at the original spawn for the prop-top tests below.
+    isl.warp(spawn.x, spawn.z); isl.player.vel.set(0, 0, 0); isl.setYaw(0); isl.setPitch(0);
+    return { spawn, maxGap, gapAt, end, walked: Math.hypot(end.x - spawn.x, end.z - spawn.z), descend: spawn.terrain - end.terrain, samples };
+  });
+  check('spawn is on the real terrain surface, not floating above it on a distant ore-node platform', Math.abs(terrainWalk.spawn.y - terrainWalk.spawn.terrain) < 0.04 && Math.abs(terrainWalk.spawn.y - terrainWalk.spawn.groundAt) < 0.04, terrainWalk.spawn);
+  check('walking downhill from spawn follows the terrain down with zero phantom ground gap', terrainWalk.walked > 5 && terrainWalk.descend > 1 && terrainWalk.maxGap < 0.05 && Math.abs(terrainWalk.end.y - terrainWalk.end.terrain) < 0.05, { walked: +terrainWalk.walked.toFixed(2), descend: +terrainWalk.descend.toFixed(2), maxGap: +terrainWalk.maxGap.toFixed(4), gapAt: terrainWalk.gapAt, end: terrainWalk.end, samples: terrainWalk.samples });
 
   const setup = await page.evaluate(async () => {
     const isl = window.__island, p0 = isl.player.pos.clone();

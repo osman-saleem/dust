@@ -1218,12 +1218,12 @@ function playerGroundAt(x, z, feetY) {
 // ---- Solid prop tops: harvestable nodes and clay furnaces are jumpable ----
 // Their collision follows the visible rounded silhouette instead of an
 // infinitely tall cylinder. Support height is sampled at the closest part of
-// the foot disc (the highest real surface underfoot), with a forgiving
-// overhang so the rounded crown of a kiln or a lumpy ore top is practical to
-// land on. The wide dome of a node already offers a large target, so its foot
-// overlap is kept smaller to avoid early landings on the low outer skirt.
+// the closest point of the foot disc toward the prop (the highest real surface
+// underfoot), with a forgiving overhang so the rounded crown of a kiln or a
+// lumpy ore top is practical to jump onto. The overhang is a local foot-disc
+// reach only: it must never turn into a platform around a distant prop.
 const FURNACE_FOOT_OVERHANG = PLAYER_RADIUS * 1.1;
-const NODE_FOOT_OVERHANG = PLAYER_RADIUS * 0.5;
+const NODE_FOOT_OVERHANG = PLAYER_RADIUS * 1.0;
 
 // Highest point of a lathe-shaped radial solid at horizontal radius `rho`
 // from its axis. `profile` is bottom-to-top [{ y: absoluteY, r }]. The crown
@@ -1276,7 +1276,12 @@ function propTopSupportAt(c, x, z) {
   if (c.radialProfile) {
     top = radialProfileTopAt(c, Math.max(0, rho - overhang));
   } else if (c.tris) {
-    const k = rho > overhang ? (rho - overhang) / rho : 0;
+    // Sample the closest point of the foot disc to the prop: step exactly
+    // `overhang` metres from the player toward the node centre (or the centre
+    // itself when already inside that radius). Do NOT multiply dx by
+    // (rho-overhang)/rho: that collapses every point to the node centre and
+    // gives the node an infinite-radius invisible platform around it.
+    const k = rho > overhang ? overhang / rho : 1;
     const s = topSurfaceAt(c.tris, x - dx * k, z - dz * k);
     top = s ? s.y : null;
   }
