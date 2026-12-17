@@ -46,13 +46,36 @@ shows **Offline · solo** and the single-player game remains playable.
   objects once they land. Late joiners receive a complete snapshot.
 - Static world generation and scenery stay deterministic and client-side, so
   only changes need to travel over the network.
+- Every shared room has plain-text chat: `chat:send` messages are broadcast to
+  all clients in that room and the latest history is included in a late
+  joiner's welcome snapshot. Names/colors travel with each message; input is
+  length-limited, stripped of control/HTML angle brackets and rendered with
+  `textContent`.
 
 ## Controls
 
-The existing controls are unchanged: **WASD** move, **Shift** sprint, **Space**
-jump, **mouse** look, **LMB** use/swing/fire, **RMB** aim bow, **Tab**
-inventory, **1–6** hotbar, **E** interact/pick up (hold on a furnace for its
-radial), **Esc** options. Drag items out of the inventory to throw them.
+**WASD** move, **Shift** sprint, **Space** jump, **mouse** look, **LMB**
+use/swing/fire, **RMB** aim bow, **Tab** inventory, **1–6** hotbar, **E**
+interact/pick up (hold on a furnace for its radial), **Esc** options. Drag
+items out of the inventory to throw them.
+
+- **T** opens the shared text chat. Type a message and press **Enter** to send
+  it to everyone in the room; sending closes the chat and immediately returns
+  the hidden cursor to camera control. **Tab** closes/discards the chat the
+  same way. Chat history stays visible above the hotbar after closing. If the
+  browser refuses the native pointer-lock request, camera look stays live in
+  the hidden-cursor soft-lock state until the next allowed input upgrades it.
+- **Esc** opens/closes the options dialog; closing it returns directly to
+  hidden-cursor camera control (the browser-consumed Esc that exits pointer
+  lock also opens the dialog on the first press).
+- A clay furnace workbench is opened with **E** and closed with **Tab** (or
+  **Esc**/**E**), returning straight to camera control. **E** on a furnace
+  still picks up/operates other aimed objects first as before.
+- On a deployed ladder, **Space** alone launches straight up; holding a
+  movement key while jumping launches along the look-relative direction
+  (holding **W** while looking level is purely forward). Launch speed is
+  7.5 m/s, velocity is preserved through the ladder zone, and the exact exit
+  velocity carries into normal gravity.
 
 ## Verification
 
@@ -100,3 +123,9 @@ Additional gameplay regressions:
   at the same speed, so looking level with W gives a purely forward jump.
   The launch keeps its velocity through the ladder zone and leaves it
   unchanged into normal gravity at the boundary.
+- `SHOT=1 node dbg/task18_text_chat.js` — multi-client room chat regression:
+  T/focus, typing, Enter send + close/relock, Tab cancel + close/relock,
+  everyone-in-room delivery with names/colors, plain-text sanitization,
+  late-join history, and the hidden-cursor camera fallback on rejected
+  pointer lock. `SHOT=1` writes `dbg/task18_chat_open.png` and
+  `dbg/task18_chat_messages.png`.
