@@ -125,3 +125,19 @@ FIX_BRANCH_ADDITIONAL             exit=0  39/39
 ```
 
 Visual evidence: `SHOT=1 node dbg/task20_plan_view.js` passed11/11 and wrote `dbg/task20_plan_build_1280.png` and `dbg/task20_plan_build_2560.png`; both were inspected. In the wide capture the blueprint is tucked into the lower-right hand and the crosshair, cabin/trees above it and green foundation ghost to its left are unobstructed. At 1280×720 the blueprint is also out of the centre/right-lower, though the pre-existing wide two-line build hint and hotbar cover much of its lower part at that narrower size. `SHOT=1 node dbg/task2_item_models.js` also passed37/37 with the new expected bounds; its regenerated images had unrelated HUD/roster/loading differences and were restored.
+### Final merged-primary verification (building plan viewmodel)
+
+The synced `fix/building-plan-lower` branch was merged into refreshed `master` with `git merge --no-ff fix/building-plan-lower -m "Merge branch 'fix/building-plan-lower'"`, producing `fc712ac` on primary. Immediately before merging, fetch/pull reported primary still at `7659d16` and `git merge-base --is-ancestor master fix/building-plan-lower` exited 0. On merged primary `fc712ac`, with no SHOT overrides and a fresh project `node server.js 8021` stopped after each probe, every run exited 0 with zero page errors:
+
+```
+node dbg/task1_hq_metal.js        exit=0  ALL PASS 14/14
+node dbg/task2_item_models.js     exit=0  ALL PASS 37/37
+node dbg/task3_furnace.js         exit=0  ALL PASS 66/66
+node dbg/task13_multiplayer.js    exit=0  ALL PASS 40/40
+REQUIRED_SUITE                    exit=0  157/157
+node dbg/task20_plan_view.js      exit=0  ALL PASS 11/11
+node dbg/task19_vitals.js         exit=0  ALL PASS 28/28
+MERGED_PLAN_CHECKS                exit=0  196/196
+```
+
+`fc712ac` was pushed to `origin/master` (`7659d16..fc712ac master -> master`, exit 0). This docs-only follow-up records the final results and changes no runtime source, tests, screenshots or other backlog items. Remaining scope note / risk: the fix changes only the building-plan held rest pose; no placement mechanics, blueprint geometry/textures or other item poses changed. Visual screenshots covered three viewport sizes (1280x720, 1920x1080, 2560x1217) at the default 72-degree FOV while stationary; other FOV settings, extreme aspect ratios and long play sessions were not separately tested. At 1280x720 the pre-existing wide two-line placement hint and hotbar occupy much of the lower screen and visually cover the lowered plan's bottom portion; the reticle, world above it and placement ghost remain clear, and the reported 2560x1217 view shows the blueprint substantially at lower right.
