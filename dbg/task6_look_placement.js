@@ -27,6 +27,10 @@ const URL = 'http://localhost:8021/index.html';
   page.on('pageerror', (e) => errs.push('PAGEERROR ' + e.message));
   await page.goto(URL, { waitUntil: 'domcontentloaded', timeout: 180000 });
   await page.waitForFunction('window.__island && window.__island.build', { timeout: 60000 });
+  // Let the initial multiplayer welcome/snapshot reset finish before building
+  // test pieces; otherwise a late welcome can legitimately clear the room's
+  // world in the middle of the first synchronous test section.
+  await page.waitForFunction('window.__island.multiplayer && window.__island.multiplayer.online === true', { timeout: 15000 });
 
   const r = await page.evaluate(async () => {
     const isl = window.__island, B = isl.build;
