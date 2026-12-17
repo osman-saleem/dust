@@ -1,4 +1,5 @@
 1: arrows that hit a player remain floating mid air. this is not good. the arrow should remain stuck in the player themselves and stay in them while they move around. of course the player will literally see floating arrows all around them that they can pick up, thats okay. 
+   DONE 335baf3 — player-hit arrows are anchored in the victim's local frame and follow their movement and turning on shooter/victim/observer clients and late-join snapshots; still pick-up-able with E; `node dbg/task22_arrow_attachment.js` 11/11.
 
 2: my friend said he saw himself headshot me twice but i didnt die, so that makes me think the calculation for when a hit happens is done on the client, and the client tells the server, which can cause a desync issue like that. so can you check if thats actually the case? if so, make the hit registration happen on the server instead. 
 

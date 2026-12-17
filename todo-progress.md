@@ -179,3 +179,31 @@ MERGED_ARROW_CHECKS               exit=0  211/211
 ```
 
 `41e2fda` was pushed to `origin/master` (`aec4795..41e2fda master -> master`, exit 0). This docs-only follow-up records the final results and changes no runtime source, tests, screenshots or other backlog items. Remaining risk / not verified: arrow hits were exercised on a local loopback server with stationary players and default FOV; high-latency/packet-loss conditions, fast strafing targets, and long play-session soak were not separately tested. Headshot/body classification is computed by the shooting client from the rendered avatar boxes and confirmed/authorized for damage by the server; the shooter's client predicts the blood effect. Victim-side self-splatter is intentionally suppressed to keep the damaged HUD readable; shooter and observers see blood. These are documented implementation choices, while the required real shot → hit → damage → death/respawn flow is covered end-to-end by the passing probes.
+
+## Current backlog — arrows stay embedded in players (item 1)
+
+| # | Task | Commit | Check command | Result |
+|---|---|---|---|---|
+| 1 | Arrows that hit a player must stay stuck in that player and follow them as they move rather than floating at the old impact point | `335baf3` | `node dbg/task22_arrow_attachment.js` | PASS (11/11), exit 0, zero page/console errors on four real browser clients. Before the fix the same probe was 3/11: the shared hit arrow stayed at `[138.3286,119.0602,73]` while Bob walked under real held **S** to `[142.1090,117.1996,73]`, so its movement delta was `[0,0,0]`; he could not reach it to pick it up. The hit now records `stuckTo` plus the arrow's position and quaternion in the victim's feet/body-yaw frame. The shooter captures it at the confirmed hit, the server keeps it only for a confirmed `arrow:stick` victim and includes it in welcome snapshots, and every client drives the shared drop from that victim's own/interpolated avatar frame. Measured after the fix: Bob's real held-S walk moved him `3.1356 m` (`Δ=[3.1356,-0.5186,0]` m in the recorded run), his arrow's Δ was exactly the same (error `0.0000`), and shooter Alice and observer Cara each saw the same arrow Δ as Bob (error `0.0000`). Turning Bob in place by `0.9 rad` moved the arrow `[0.2541,0,0.5260]` m with no body translation and rotated its quaternion; shooter/observer matched. Late joiner Dina received Bob at his moved position with the arrow already embedded there (`3.178 m` from the original hit point). Bob aimed down at the still-embedded arrow, saw the real `Press E to pick up Arrow` prompt at `0.757 m`, pressed **E**, and his inventory went `40→41` arrows; all four clients' arrow drops became zero. Health stayed server-confirmed at 60 and Alice/Cara at 100. `SHOT=1 node dbg/task22_arrow_attachment.js` also passed 11/11; `dbg/task22_arrow_stuck_to_moved_player.png` was inspected (including a close enlarged view) and shows Bob moved away from the hit spot with the arrow shaft/fletching still protruding from his torso. |
+
+Owner's updated current backlog/reference screenshot were preserved separately in `d8f0de3` (`docs: sync owner current backlog state`), not mixed into the runtime commit. Implementation/probe/screenshot commit: `335baf3` (`dbg/task22_arrow_attachment.js` is new; `main.js` and `server.js` changed). The regression was first run against the pre-fix server and failed the eight embedding/following/pickup checks as recorded above, then passed after the implementation.
+
+### Feature-branch verification
+
+From `fix/arrows-stick-to-players` at `335baf3`, with the project `node server.js 8021` serving the changed files and no SHOT override, exact commands run from the project root:
+
+```
+node dbg/task1_hq_metal.js              exit=0  ALL PASS 14/14
+node dbg/task2_item_models.js           exit=0  ALL PASS 37/37
+node dbg/task3_furnace.js               exit=0  ALL PASS 66/66
+node dbg/task13_multiplayer.js          exit=0  ALL PASS 40/40
+REQUIRED_SUITE                          exit=0  157/157
+node dbg/task22_arrow_attachment.js     exit=0  ALL PASS 11/11
+node dbg/task21_arrow_hits.js           exit=0  ALL PASS 26/26
+node dbg/task8_bow_arrows.js            exit=0  ALL PASS 25/25
+node dbg/task4_arrow_sparks.js          exit=0  ALL PASS 8/8
+node dbg/task3_arrow_speed.js           exit=0  ALL PASS 7/7
+AFFECTED_ADDITIONAL                     exit=0  77/77
+```
+
+All outputs reported no page/console errors. The feature probe was also run with `$env:SHOT='1'` (same 11/11 result) and the environment override removed afterwards.
