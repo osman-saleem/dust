@@ -1,19 +1,9 @@
-1: whenever i place a furnace or equip the furnace item from my inventory theres a lag spike. fix that
-   DONE 4921419 — furnace lights use a permanent pool and shaders are warmed at startup; `node dbg/task14_furnace_lag.js` 18/18.
+1: add a healthbar in the bottom right of the screen. add hunger and water too, but keep those at 100 for now, no mechanics controlling it. health should be in affect though. look at "health bar.png" for how to make it look. 
 
-2: if need to press escape twice for the options menu to come up. this is not correct, it should be one press of escape brings it up, one press closes it, and when it closes my cursor should not be free, it should be hidden and used for moving the camera.
-   DONE 6ecbaf4 — first Escape opens options even when the browser consumes the pointer-lock exit; closing restores hidden-cursor camera control (real lock or soft-lock grace); `node dbg/task15_escape_lock.js` 17/17.
+2: add fall damage, which happens after 1.5 wall heights of fall, and kills you after 6 wall heights fall. 
 
-3: if i open a furnace with e, i should close it with tab. right now i have to press escape, and then my mouse cursor is free, and i have to click near the middle of the screen to lock it back into the camera. this is incorrect behaviour. open with e, close with tab, and my mouse is controlling the camera, thats the correct behaviour
-   DONE d1c25d1 — Tab closes the furnace workbench instead of opening inventory, returns to hidden-cursor camera control; `node dbg/task16_furnace_tab.js` 14/14 (screenshot `dbg/task16_furnace_tab.png`).
+3: make arrows able to hurt players. arrows do 40 damage when they hit a player. a headshot does 80 damage. an arrow that hits the body has a blood splatter effect, similar to the sparks flying effect that already exists, and a headshot has a more intense version of that animation.
 
-4: i cant jump on top of furnaces or nodes, their hitboxes are not properly shaped
-   DONE 9c03274 — furnaces use their lathe silhouette and ore nodes use rendered lumpy hull levels/triangles; both tops are jumpable; `node dbg/task17_prop_tops.js` 9/9.
+4: bug i found when climbing ladder. if i am on a ladder and i jump, the first jump works exactly as i expect. the second jump though, it isnt a velocity burst like it normally is, but rather i keep the upwards velocity until i reach the top of the ladder. fix that.
 
-5: if im on a ladder and i hold w and then jump, i should only be launched forward, not forward and up. i only get launched up if i only press space, or if im looking up. w and jump launches me in the direction im looking, while only jump launches me up. also make the launch distance further. remember if the launch causes me to leave the ladder "zone" then whatever velocity i left it at should be the velocity i start at once i enter gravity again.
-   DONE af0300d — jumps launch ballistically at 7.5 m/s: Space alone straight up, movement keys along look-relative direction (W level = pure forward); velocity is carried out of the zone into gravity; `node dbg/task8_ladder.js` 23/23.
-
-6: add a text chat that everyone on the server can chat with. t to open it, enter to send message, tab to close it, and whenever the text chat closes, from either a message getting sent or you exiting with tab, the cursor should go back to controlling the camera again. really i dont see a scenario that the cursor should be free to move unless im in some kind of gui.
-   DONE 4e6d161 — room-wide server chat: T opens focused composer, Enter sends+closes, Tab cancels+closes, both restore hidden-cursor camera control (native lock or soft-lock fallback); `SHOT=1 node dbg/task18_text_chat.js` 28/28.
-
-Follow-up regression reported after the six items: walking downhill from spawn floated on an invisible plane at resource-node top heights. FIXED 81d575d — foot-overhang support was sampling the node centre from anywhere nearby; it now samples only the closest point of the local foot disc. `node dbg/task17_prop_tops.js` 11/11 (spawn exactly on terrain, 21.54 m downhill walk with max gap 0 m, real furnace and node jumps still pass).
+5: lower the building plan viewmodel because it blocks the center of my screen when i hold it and cant see what im placing
