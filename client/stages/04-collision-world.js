@@ -113,7 +113,10 @@ if ( vGrassFade < 0.999 ) {
   if ( sgDither > vGrassFade ) discard;
 }`);
 };
-shortGrassMat.customProgramCacheKey = () => 'short-grass-wind-fade-v1';
+// The vertex normals above are already sky-biased per blade. Prevent the
+// built-in double-sided normal flip from turning reversed blades downward
+// (the dark-back-face bug); both faces now receive the same soft ambient/sun.
+patchGrassSoftNormals(shortGrassMat, 'short-grass-wind-fade-softnormals-v2');
 {
   shortGrass.mesh = new THREE.InstancedMesh(shortGrassGeometry, shortGrassMat, SHORT_GRASS.capacity);
   shortGrass.mesh.name = 'short_grass_instances';
