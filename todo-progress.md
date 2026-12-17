@@ -691,3 +691,21 @@ node dbg/task7_bow_return_smooth.js         exit=0  ALL PASS (10/10)
 ```
 
 All listed runs had zero page errors. Port 8021 was verified closed afterwards. A follow-up post-sync run of `node dbg/task7_bow_return_smooth.js` exposed a probe-only timing race: its `pre` sample array was empty (`[]`) because Puppeteer's immediate LMB down arrived before the fresh headless page's first animation frame; the aimed pose and the whole smooth return still passed. Test-only commit `ac65cf8` makes the probe wait for two actual pre-shot rAF samples before clicking LMB (no assertion weakened or removed). Two fresh-server reruns then both exited 0 with `ALL PASS (10/10)` and `TIMING shotReturn=349.4ms` / `350.0ms`, `intermediatePoses=16`, curve/rotation errors below 5e-16.
+
+### Final merged-primary verification (bow and held-tool depth)
+
+The synced `feature/bow-smooth-viewmodel-depth` branch was merged into refreshed `master` with `git merge --no-ff feature/bow-smooth-viewmodel-depth -m "Merge branch 'feature/bow-smooth-viewmodel-depth'"`, producing `48fd6e8` on primary. Immediately before merging, fetch/pull reported primary still at `a82d84f`; all branch work was committed (`fdfc11c` implementation/probe/screenshots, `5ad32e2` docs/ledger/todo, `ac65cf8` probe timing stabilization, `523cc52` follow-up ledger note). On merged primary `48fd6e8`, with no SHOT overrides and a fresh project `node server.js 8021` stopped after every probe, every run exited 0 with zero page errors:
+
+```
+node dbg/task1_hq_metal.js                  exit=0  ALL PASS 14/14
+node dbg/task2_item_models.js               exit=0  ALL PASS 37/37
+node dbg/task3_furnace.js                   exit=0  ALL PASS 66/66
+node dbg/task13_multiplayer.js              exit=0  ALL PASS 40/40
+REQUIRED_SUITE                              exit=0  157/157
+node dbg/task33_bow_viewmodel_depth.js      exit=0  ALL PASS 10/10
+node dbg/task8_bow_arrows.js                exit=0  ALL PASS (25/25)
+node dbg/task7_bow_return_smooth.js         exit=0  ALL PASS (10/10)
+MERGED_BOW_CHECKS                           exit=0  202/202
+```
+
+The same synced branch immediately before merge also passed `node dbg/task6_bow_rest_lower.js` 7/7, `node dbg/task21_arrow_hits.js` 26/26 and `node dbg/task22_arrow_attachment.js` 11/11. `48fd6e8` was pushed to `origin/master` (`a82d84f..48fd6e8 master -> master`, exit 0). Port 8021 was verified not listening and `git status --short` clean before this ledger-only follow-up. Scope/risk note: visual verification is through inspected headless Edge 1280x720 captures in the live game for rest, drawn bow, axe and pickaxe; long-session playing and other aspect ratios/FOVs were not separately re-captured for this visual change. The separate nocked-arrow aiming overlay remains intentionally on top while the bow itself is depth-tested, so its reticle tip stays visible.
