@@ -3779,21 +3779,22 @@ document.addEventListener('pointerlockchange', () => {
     openOptions();
   }
 });
-// Raw cursor position, tracked even while pointer lock is released so the
-// radial menu can highlight the wedge under the mouse.
+// Pointer position in client coordinates. During the building radial this is
+// a virtual cursor driven by pointer-lock relative motion (see below).
 const mouse = { x: window.innerWidth / 2, y: window.innerHeight / 2 };
-let radialPointerParked = null; // OS pointer position when the ring opened
-let radialPointerArmed = true;  // false until the user actually moves after opening
 document.addEventListener('mousemove', (e) => {
-  if (BUILD.radialOpen && !radialPointerArmed) {
-    // Releasing native pointer lock restores the OS pointer at its old screen
-    // position and emits a synthetic move there. Keep the logical radial
-    // cursor at the hub centre until the pointer really moves, instead of
-    // immediately highlighting the previous opening's wedge.
-    const p = radialPointerParked;
-    if (p && Math.abs(e.clientX - p.x) <= 1 && Math.abs(e.clientY - p.y) <= 1) return;
-    radialPointerArmed = true;
-    radialPointerParked = null;
+  if (BUILD.radialOpen) {
+    // Keep native pointer lock held for the whole radial interaction. That
+    // gives unlimited relative mouselook immediately on release (the physical
+    // cursor never hits a screen edge) and avoids Edge's broken cursor-restore
+    // after exiting/re-entering pointer lock. Move the drawn pointer by the
+    // same relative deltas that camera look uses, starting from the hub every
+    // time.
+    const dx = Number(e.movementX) || 0, dy = Number(e.movementY) || 0;
+    mouse.x = THREE.MathUtils.clamp(mouse.x + dx, 0, Math.max(0, window.innerWidth - 1));
+    mouse.y = THREE.MathUtils.clamp(mouse.y + dy, 0, Math.max(0, window.innerHeight - 1));
+    positionRadialCursor();
+    return;
   }
   mouse.x = e.clientX;
   mouse.y = e.clientY;
@@ -5225,19 +5226,16 @@ renderVitals();
 window.addEventListener('keydown', (e) => {
   if (!softLocked || locked || e.code === 'Escape') return;
   if (optionsOpen || invOpen || furnaceOpen || furnaceRadialOpen || BUILD.radialOpen) return;
-  if (BUILD.mode === 'build') return; // build mode keeps the soft lock so every radial opening can show the real cursor
   requestLock();
 }, true);
 window.addEventListener('keyup', (e) => {
   if (e.code !== 'Escape' || !softLocked || locked) return;
   if (optionsOpen || invOpen || furnaceOpen || furnaceRadialOpen || BUILD.radialOpen) return;
-  if (BUILD.mode === 'build') return;
   requestLock();
 }, true);
 window.addEventListener('pointerdown', (e) => {
   if (!softLocked || locked) return;
   if (optionsOpen || invOpen || furnaceOpen || furnaceRadialOpen || BUILD.radialOpen) return;
-  if (BUILD.mode === 'build') return;
   requestLock();
 }, true);
 
@@ -7701,7 +7699,15 @@ function updateGhost() {
 // ---- radial menu ----------------------------------------------------
 const radialEl = document.getElementById('radial');
 const radialFxEl = document.getElementById('radialfx');
+const radialCursorEl = document.getElementById('radial-cursor');
 const buildbarEl = document.getElementById('buildbar');
+
+function positionRadialCursor() {
+  if (!radialCursorEl) return;
+  // The arrow tip is the hotspot: SVG path tip sits at (2, 1) in its box.
+  radialCursorEl.style.left = (mouse.x - 2) + 'px';
+  radialCursorEl.style.top = (mouse.y - 1) + 'px';
+}
 
 function buildRadial() {
   if (!radialEl || !radialFxEl) return;
@@ -7759,22 +7765,19 @@ function openRadial() {
   if (BUILD.mode !== 'build' || !radialEl || BUILD.radialOpen) return;
   setSoftLock(false);
   BUILD.radialOpen = true;
-  // Every opening starts its logical radial pointer at the exact screen/radial
-  // centre. The parked OS pointer's restored position is ignored until the
-  // user actually moves it (see the mousemove handler).
-  radialPointerParked = { x: mouse.x, y: mouse.y };
-  radialPointerArmed = false;
+  // Every opening starts the radial pointer at the exact screen/radial centre.
   mouse.x = window.innerWidth / 2;
   mouse.y = window.innerHeight / 2;
   BUILD.radialHi = -1;
   radialEl.style.display = 'flex';
   if (radialFxEl) radialFxEl.style.display = 'block';
+  if (radialCursorEl) radialCursorEl.style.display = 'block';
   document.body.classList.add('radial-open');
+  positionRadialCursor();
   updateRadialHighlight();
-  // Release pointer lock so the real OS cursor is visible over the ring and
-  // raw client coordinates can highlight/select the wedge beneath it.
-  document.exitPointerLock();
-  syncOverlay(); // the menu shows with the lock released â€” don't let the start overlay cover it
+  // Deliberately keep native pointer lock: the visible arrow above is drawn at
+  // the virtual pointer, and releasing RMB resumes camera look with zero gap.
+  syncOverlay();
 }
 
 // Right-button release selects whatever wedge the cursor is on at that exact
@@ -7783,24 +7786,16 @@ function openRadial() {
 function closeRadial(apply = true, relock = true) {
   if (!BUILD.radialOpen) return;
   BUILD.radialOpen = false;
-  radialPointerArmed = true;
-  radialPointerParked = null;
   radialEl.style.display = 'none';
   if (radialFxEl) radialFxEl.style.display = 'none';
+  if (radialCursorEl) radialCursorEl.style.display = 'none';
   for (const w of radialEl.children) w.classList.remove('hi');
   document.body.classList.remove('radial-open');
   if (apply && BUILD.radialHi >= 0 && BUILD.radialHi < BUILD_PIECES.length) setPiece(BUILD_PIECES[BUILD.radialHi].id);
   updateHubUI();
-  if (relock) {
-    // Stay in hidden-cursor camera control instead of re-requesting native
-    // pointer lock from the right-button release. After such a programmatic
-    // re-lock Edge can leave the OS cursor hidden on the next exit, so the
-    // second and later radial openings have no visible pointer. Soft-lock
-    // keeps mouselook live and hides the cursor with CSS only; openRadial()
-    // removes the class to reveal the real cursor again without another lock.
-    setSoftLock(true);
-    syncOverlay();
-  }
+  // A normal radial already owns native pointer lock, so nothing needs to be
+  // re-requested here. Only recover a genuinely unlocked/fallback state.
+  if (relock && !locked) requestLock();
 }
 
 function updateRadialHighlight() {
@@ -7826,6 +7821,7 @@ function exitBuildMode() {
   BUILD.radialOpen = false;
   if (radialEl) radialEl.style.display = 'none';
   if (radialFxEl) radialFxEl.style.display = 'none';
+  if (radialCursorEl) radialCursorEl.style.display = 'none';
   document.body.classList.remove('radial-open');
   if (BUILD.ghost) { buildGroup.remove(BUILD.ghost); BUILD.ghost = null; }
   BUILD.ghostKey = '';
