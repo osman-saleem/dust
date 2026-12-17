@@ -57,7 +57,7 @@ small, cohesive stages under `client/stages/`.
 | `stages/10-building-placement.js` | Building piece catalog/materials, polygon/edge geometry helpers and `computePlacement` for foundations/walls/floors/stairs. | `BUILD_PIECES`, build materials, `foundationPoly`, `polyEdges`, `computePlacement`. |
 | `stages/11-building-visuals-commit.js` | Builds piece meshes/details/colliders/floors from descriptors; commits/removes pieces; solves foundation-rooted stability percentages and cascading collapse; shatters removed pieces into physical exact-triangle shard meshes and updates/cleans them. | `buildPieceInto`, `describeBuildPiece`, `commitSlot`, `removePiece`, `computeBuildingStabilityReport`, `recalculateBuildingStability`, `spawnBuildingShards`, `updateBuildingShards`, `buildingShardsAPI`. |
 | `stages/12-building-aim-ui.js` | Candidate generation/ranking, gaze-only aim candidates, ground aim, ghost preview cache, radial menu, build HUD/input/debug API. | `candidatesFor`, `lookCandidatesFor`, `updateGhost`, `buildAPI` (`window.__island.build`). |
-| `stages/13-deployables.js` | Doors, ladders, clay-furnace placements/models, furnace simulation/UI/drag-drop/hold-E radial, deployment removal and deploy API. | `DEPLOY`, `deployAPI` (`window.__island.deploy`), `placeDoor`, `placeLadder`, `placeFurnace`, `removeDeployable`, `tryPlaceDeployable`. |
+| `stages/13-deployables.js` | Doors, ladders, clay-furnace placements/models, furnace simulation/UI/drag-drop/hold-E radial, door-mounted code-lock model/lights/keypad modal/hold-E radial/knock/zap, deployment removal and deploy API. | `DEPLOY`, `deployAPI` (`window.__island.deploy`), `deployAPI.codeLock`, `placeDoor`, `placeLadder`, `placeFurnace`, `placeCodeLock`, `applyCodeLockState`, `openCodePad`, `openCodeLockRadial`, `removeDeployable`, `tryPlaceDeployable`. |
 | `stages/14-death-backpack.js` | Detached physical ragdoll limbs, shared lootable canvas backpack model/storage UI/drag-drop, debug APIs. | `corpseLimbs`, `spawnCorpseFromAvatar`, `updateCorpses`, `backpacks`, `openBackpack`, `backpackAPI`, `corpseAPI`. |
 | `stages/15-drops-thrown-bow.js` | Dropped-item pickup target/prompt, thrown-item physics, bow draw/fire state and arrow flight/stick logic. | `dropped`, `buildItemMesh`, `updateThrown`, `updatePickupUI`, `BOW`, `flyingArrows`, `updateArrows`, `tryFireBow`. |
 | `stages/16-tools-chopping.js` | Swing timers/poses/tool impacts, procedural chop-mark decals, tree felling and log decay animations. | `updateSwing`, `chopHit`, `pickaxeHit`, `startFell`, `updateFallingTrees`, `updateFallingLogs`. |
@@ -71,7 +71,7 @@ small, cohesive stages under `client/stages/`.
 - Building rules/snapping/stability: stage 10 for placement rules, stage 12 for
   aimed ranking/ghost and stability debug queries, stage 11 for visuals/commit,
   stability graph solver/collapse and break-shard debris.
-- Furnace/ladder/door deployment and furnace UI: stage 13.
+- Furnace/ladder/door/code-lock deployment, furnace UI, code-lock keypad/radial/lights: stage 13 (default inventory in stage 08, item icon in stage 07, network handlers/publishers in stage 17 and `server/room.js`).
 - Arrows/throwing/pickups: stage 15; swing/tool hits/felling: stage 16.
 - Server messages and debug API additions: stage 17 plus `server/room.js`.
 

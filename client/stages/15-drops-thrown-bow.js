@@ -16,6 +16,7 @@ function buildItemMesh(id) {
   if (id === 'pickaxe') return buildPickaxeMesh(1);
   if (id === 'bow') return buildBowMesh(1);
   if (id === 'arrow') return buildArrowMesh(1);
+  if (id === 'code_lock') return buildCodeLockModel({ ghost: false }).root;
   if (id === 'furnace') {
     const root = buildFurnaceModel({ scale: 1, withLight: false }).root;
     root.userData.pickupCenter = { x: 0, y: 0.68, z: 0 };
@@ -534,4 +535,3 @@ window.addEventListener('blur', () => {
     BOW.drawing = false; BOW.drawT = 0; BOW.ready = false;
   }
 });
-

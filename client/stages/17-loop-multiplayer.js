@@ -416,7 +416,10 @@ function createGameMultiplayer() {
       if (rec) {
         rec.netUid = msg.uid; rec.netNid = msg.nid; rec.netOwner = msg.owner;
         peerDeploy.set(msg.nid, rec.id);
-        if (rec.type === 'door') applyDoorOpen(rec, data.open, instant !== false);
+        if (rec.type === 'door') {
+          applyDoorOpen(rec, data.open, instant !== false);
+          if (data.lock) applyCodeLockState(rec, data.lock);
+        }
         if (rec.type === 'furnace') applyFurnaceState(rec, msg.state);
       }
     });
@@ -821,6 +824,40 @@ function createGameMultiplayer() {
         if (rec && rec.type === 'door') applyDoorOpen(rec, msg.open, false);
         break;
       }
+      case 'lock:set': {
+        const rec = findDeployByNet(msg.uid);
+        if (!rec || rec.type !== 'door') break;
+        applyCodeLockState(rec, msg.lock);
+        if (codePadOpen && codePadDoorRec === rec && msg.authorizedBy === S.id) closeCodePad(true);
+        break;
+      }
+      case 'lock:zap': {
+        const rec = findDeployByNet(msg.uid);
+        if (!rec || rec.type !== 'door') break;
+        triggerCodeLockZap(rec);
+        if (codePadOpen && codePadDoorRec === rec) {
+          codePadEntry = '';
+          codePadNoticeText = msg.by === S.id ? 'WRONG CODE · -10 HEALTH' : 'WRONG CODE';
+          updateCodePadUI(); codePadFlashError();
+        }
+        if (msg.by === S.id || msg.target === S.id) {
+          // The room is authoritative for wrong-code damage. Applying only the
+          // health delta keeps local damage/death/respawn UI and roster in sync
+          // with what observers already received in the player:state broadcast.
+          const target = msg.by === S.id ? S.id : msg.target;
+          if (target === S.id) {
+            const authoritative = netVital(msg.health, health);
+            const delta = health - authoritative;
+            if (delta > 0) damagePlayer(delta, 'code_lock');
+          }
+        }
+        break;
+      }
+      case 'lock:knock': {
+        const rec = findDeployByNet(msg.uid);
+        if (rec && rec.type === 'door' && msg.by !== S.id) knockDoor(rec, true);
+        break;
+      }
       case 'furnace:set': {
         // Our own edits are already applied locally; ignore their echo so a
         // burst of synchronous edits cannot be rolled back by an older reply.
@@ -899,6 +936,30 @@ function createGameMultiplayer() {
   function publishDoor(door) {
     if (!client.online || !door || door.type !== 'door') return;
     client.op('door:set', { uid: door.netUid || ownUid('e', door.id), open: !!door.open });
+  }
+  function publishLockPlace(door, side) {
+    if (!client.online || !door || door.type !== 'door') return;
+    client.op('lock:place', { uid: door.netUid || ownUid('e', door.id), side: side === -1 ? -1 : 1 });
+  }
+  function publishLockSetCode(door, code) {
+    if (!client.online || !door || door.type !== 'door') return;
+    client.op('lock:code', { uid: door.netUid || ownUid('e', door.id), code: String(code) });
+  }
+  function publishLockAuthorize(door, code) {
+    if (!client.online || !door || door.type !== 'door') return;
+    client.op('lock:authorize', { uid: door.netUid || ownUid('e', door.id), code: String(code) });
+  }
+  function publishLockUnlock(door) {
+    if (!client.online || !door || door.type !== 'door') return;
+    client.op('lock:unlock', { uid: door.netUid || ownUid('e', door.id) });
+  }
+  function publishLockRemove(door) {
+    if (!client.online || !door || door.type !== 'door') return;
+    client.op('lock:remove', { uid: door.netUid || ownUid('e', door.id) });
+  }
+  function publishLockKnock(door) {
+    if (!client.online || !door || door.type !== 'door') return;
+    client.op('lock:knock', { uid: door.netUid || ownUid('e', door.id) });
   }
   function publishFurnace(rec) {
     if (!client.online || !rec || rec.type !== 'furnace') return;
@@ -1077,6 +1138,7 @@ function createGameMultiplayer() {
     publishPlayerHit, notifyRespawn, publishDeath, publishBackpackSet,
     playerCanCarryArrow, isPlayerPresent, capturePlayerEmbed,
     publishBuildAdd, publishBuildRemove, publishDeployAdd, publishDeployRemove, publishDoor, publishFurnace,
+    publishLockPlace, publishLockSetCode, publishLockAuthorize, publishLockUnlock, publishLockRemove, publishLockKnock,
     publishDropAdd, publishDropUpdate, publishDropRemove,
     publishArrowLaunch, publishArrowStick, publishArrowCancel,
     hitTree: publishTreeHit, hitLog: publishLogHit, hitResource: publishResourceHit, setClock,
@@ -1110,6 +1172,7 @@ function animate() {
   updatePlayer(dt);
   updateDeploy(dt);
   updateFurnaceHold(dt);
+  updateCodeLockHold(dt);
   updateBow(dt);
   updateViewmodel(dt);
   updateSwing(dt);

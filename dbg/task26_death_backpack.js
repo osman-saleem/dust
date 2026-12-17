@@ -196,10 +196,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     { opened: { bpOpen: opened.bpOpen, bpOpenId: opened.bpOpenId, bpUiOpen: opened.bpUiOpen, backdrop: opened.bpBackdrop, upperOpen: opened.upperOpen, cursor: opened.cursor, locked: opened.locked }, domSlots: domSlots.filter((s) => s.bg) });
   if (process.env.SHOT) await A.page.screenshot({ path: path.join(__dirname, 'task26_backpack_loot_open.png') });
 
-  // Real mouse drag: backpack slot 2 (stone x137) -> Alice inventory upper slot 2.
+  // Real mouse drag: backpack slot 2 (stone x137) -> Alice's first empty
+  // upper inventory slot 3 (slot 2 now holds the default three code locks).
   const rects = await ev(A, () => {
     const s = document.querySelector('.backpack-slot[data-backpack-slot="2"]').getBoundingClientRect();
-    const d = document.querySelector('.slot[data-slot="2"]').getBoundingClientRect();
+    const d = document.querySelector('.slot[data-slot="3"]').getBoundingClientRect();
     return { from: [s.left + s.width / 2, s.top + s.height / 2], to: [d.left + d.width / 2, d.top + d.height / 2], s: [s.left, s.top, s.width, s.height], d: [d.left, d.top, d.width, d.height] };
   });
   await A.page.mouse.move(rects.from[0], rects.from[1]); await sleep(70);
@@ -208,9 +209,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await A.page.mouse.up({ button: 'left' }); await sleep(250);
   const afterWithdraw = await getState(A);
   const bagAfterWithdraw = afterWithdraw.backpacks.find((b) => b.uid === bagA.uid);
-  check('dragging a stack from the storage grid into Alice\'s inventory moves all 137 stone into her slot and out of the bag',
-    afterWithdraw.items[2] && afterWithdraw.items[2].id === 'stone' && afterWithdraw.items[2].count === 137 && bagAfterWithdraw && bagAfterWithdraw.items[2] === null && afterWithdraw.bpOpen,
-    { aliceSlot2: afterWithdraw.items[2], backpack2: bagAfterWithdraw && bagAfterWithdraw.items[2], stillOpen: afterWithdraw.bpOpen });
+  check('dragging a stack from the storage grid into Alice\'s inventory moves all 137 stone into her empty slot 3 and out of the bag',
+    afterWithdraw.items[3] && afterWithdraw.items[3].id === 'stone' && afterWithdraw.items[3].count === 137 && afterWithdraw.items[2] && afterWithdraw.items[2].id === 'code_lock' && bagAfterWithdraw && bagAfterWithdraw.items[2] === null && afterWithdraw.bpOpen,
+    { aliceSlot3: afterWithdraw.items[3], aliceSlot2: afterWithdraw.items[2], backpack2: bagAfterWithdraw && bagAfterWithdraw.items[2], stillOpen: afterWithdraw.bpOpen });
   const bobSawLoot = await B.page.waitForFunction(({ uid }) => { const b = window.__island.backpacks.all.find((q) => q.uid === uid); return b ? { stone: b.items[2], items: b.items.filter(Boolean).length } : false; }, { timeout: 3000 }, { uid: bagA.uid }).then((h) => h.jsonValue()).catch(() => null);
   check('the looted stone stack disappears live from Bob\'s own copy and every client shares the server\'s updated storage',
     !!bobSawLoot && bobSawLoot.stone === null && (await getState(B)).backpacks.find((b) => b.uid === bagA.uid).items[2] === null,
