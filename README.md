@@ -118,6 +118,17 @@ items out of the inventory to throw them.
   the blueprint low in the right hand. The whole held sheet sits below and to
   the right of the centre reticle, leaving the aim point and placement ghost
   visible; its detailed sheet, rolled edges and world-drop model are unchanged.
+- Hold **RMB** in build mode to open the building-piece radial. It releases
+  native pointer lock and shows the real system cursor over the cream ring,
+  starting its logical pointer at the hub centre with no wedge highlighted.
+  Moving the cursor anywhere in a wedge's pie slice highlights that wedge and
+  mirrors it in the hub; releasing **RMB** selects it. Releasing in the hub
+  keeps the current piece. After closing, camera look and placement stay in
+  hidden-cursor soft-lock control for the rest of build mode, so every later
+  opening reveals the real cursor again instead of getting stuck behind a
+  native re-lock. Exiting build mode and giving the next normal gameplay input
+  restores native pointer lock. A restored pointer position left over from
+  the previous opening is ignored until the pointer really moves.
 - **T** opens the shared text chat. Type a message and press **Enter** to send
   it to everyone in the room; sending closes the chat and immediately returns
   the hidden cursor to camera control. **Tab** closes/discards the chat the
@@ -232,3 +243,16 @@ Additional gameplay regressions:
   to everyone. `SHOT=1` writes
   `dbg/task22_arrow_stuck_to_moved_player.png`, showing the arrow still in Bob
   after he has moved away from the original hit point.
+- `node dbg/task23_radial_cursor_repeat.js` — repeated building-radial cursor
+  regression. With real RMB input it opens the ring five times (including a
+  hub-only release that keeps the current piece and four wedge selections).
+  Every opening must show the native cursor CSS with pointer lock released and
+  the logical pointer exactly at the hub centre with nothing highlighted;
+  every release must return to hidden-cursor soft-lock camera control rather
+  than native re-lock, and mouse-look must remain live between openings. It
+  also checks that leaving build mode lets the next gameplay input upgrade the
+  soft lock to native pointer lock normally. The OS-level cursor visibility
+  was additionally verified with physical CUA mouse input and Win32
+  `GetCursorInfo`: before the fix the second opening reported
+  `flags=0, hCursor=0`; after it the second and third openings reported
+  `flags=1` with a real cursor handle.
