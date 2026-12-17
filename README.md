@@ -170,6 +170,12 @@ items out of the inventory to throw them.
   limit. Because pointer lock is never exited or re-requested, the pointer is
   consistently visible on every opening, including the first one after
   placing a block.
+- Floor edge snapping follows the reticle, not just the horizontal heading:
+  the centre view ray is intersected with the candidate floor-top plane and
+  the valid edge-flush tile whose footprint is nearest that aimed point wins,
+  including tiles attached to other slabs of the same platform. The ghost is
+  rebuilt whenever the chosen tile/position changes, so it always previews
+  the slab that a click would actually place.
 - **T** opens the shared text chat. Type a message and press **Enter** to send
   it to everyone in the room; sending closes the chat and immediately returns
   the hidden cursor to camera control. **Tab** closes/discards the chat the
@@ -337,3 +343,10 @@ Additional gameplay regressions:
   verifies all 30 slots exactly match fresh defaults, equipment/UI reset, the
   old backpack remains independent, template copies are independent, and a
   second customized death cycle resets completely again.
+- `SHOT=1 node dbg/task29_floor_snap_aim.js` — gaze-accurate floor snap
+  regression. Off-centre diagonal aim offers both valid west and north tiles
+  but picks west because the reticle plane target is inside its footprint;
+  on a two-tile platform aim near a valid tile attached to the other slab
+  chooses that tile rather than the underfoot heading choice. Verifies live
+  ghost position and the slab actually committed. `SHOT=1` writes the
+  inspected `dbg/task29_floor_snap_aim.png`.
