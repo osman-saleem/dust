@@ -3782,7 +3782,19 @@ document.addEventListener('pointerlockchange', () => {
 // Raw cursor position, tracked even while pointer lock is released so the
 // radial menu can highlight the wedge under the mouse.
 const mouse = { x: window.innerWidth / 2, y: window.innerHeight / 2 };
+let radialPointerParked = null; // OS pointer position when the ring opened
+let radialPointerArmed = true;  // false until the user actually moves after opening
 document.addEventListener('mousemove', (e) => {
+  if (BUILD.radialOpen && !radialPointerArmed) {
+    // Releasing native pointer lock restores the OS pointer at its old screen
+    // position and emits a synthetic move there. Keep the logical radial
+    // cursor at the hub centre until the pointer really moves, instead of
+    // immediately highlighting the previous opening's wedge.
+    const p = radialPointerParked;
+    if (p && Math.abs(e.clientX - p.x) <= 1 && Math.abs(e.clientY - p.y) <= 1) return;
+    radialPointerArmed = true;
+    radialPointerParked = null;
+  }
   mouse.x = e.clientX;
   mouse.y = e.clientY;
   // While the soft lock is active the pointer is hidden even though the
@@ -5213,16 +5225,19 @@ renderVitals();
 window.addEventListener('keydown', (e) => {
   if (!softLocked || locked || e.code === 'Escape') return;
   if (optionsOpen || invOpen || furnaceOpen || furnaceRadialOpen || BUILD.radialOpen) return;
+  if (BUILD.mode === 'build') return; // build mode keeps the soft lock so every radial opening can show the real cursor
   requestLock();
 }, true);
 window.addEventListener('keyup', (e) => {
   if (e.code !== 'Escape' || !softLocked || locked) return;
   if (optionsOpen || invOpen || furnaceOpen || furnaceRadialOpen || BUILD.radialOpen) return;
+  if (BUILD.mode === 'build') return;
   requestLock();
 }, true);
 window.addEventListener('pointerdown', (e) => {
   if (!softLocked || locked) return;
   if (optionsOpen || invOpen || furnaceOpen || furnaceRadialOpen || BUILD.radialOpen) return;
+  if (BUILD.mode === 'build') return;
   requestLock();
 }, true);
 
@@ -7744,8 +7759,11 @@ function openRadial() {
   if (BUILD.mode !== 'build' || !radialEl || BUILD.radialOpen) return;
   setSoftLock(false);
   BUILD.radialOpen = true;
-  // Every opening starts at the exact screen/radial centre, not wherever the
-  // OS pointer happened to be when the previous radial closed.
+  // Every opening starts its logical radial pointer at the exact screen/radial
+  // centre. The parked OS pointer's restored position is ignored until the
+  // user actually moves it (see the mousemove handler).
+  radialPointerParked = { x: mouse.x, y: mouse.y };
+  radialPointerArmed = false;
   mouse.x = window.innerWidth / 2;
   mouse.y = window.innerHeight / 2;
   BUILD.radialHi = -1;
@@ -7765,13 +7783,24 @@ function openRadial() {
 function closeRadial(apply = true, relock = true) {
   if (!BUILD.radialOpen) return;
   BUILD.radialOpen = false;
+  radialPointerArmed = true;
+  radialPointerParked = null;
   radialEl.style.display = 'none';
   if (radialFxEl) radialFxEl.style.display = 'none';
   for (const w of radialEl.children) w.classList.remove('hi');
   document.body.classList.remove('radial-open');
   if (apply && BUILD.radialHi >= 0 && BUILD.radialHi < BUILD_PIECES.length) setPiece(BUILD_PIECES[BUILD.radialHi].id);
   updateHubUI();
-  if (relock) requestLock();
+  if (relock) {
+    // Stay in hidden-cursor camera control instead of re-requesting native
+    // pointer lock from the right-button release. After such a programmatic
+    // re-lock Edge can leave the OS cursor hidden on the next exit, so the
+    // second and later radial openings have no visible pointer. Soft-lock
+    // keeps mouselook live and hides the cursor with CSS only; openRadial()
+    // removes the class to reveal the real cursor again without another lock.
+    setSoftLock(true);
+    syncOverlay();
+  }
 }
 
 function updateRadialHighlight() {
