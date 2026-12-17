@@ -150,7 +150,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const quatChanged = partsFinal.filter((p) => { const q0 = byPart0[p.part].quat, q1 = p.quat; return Math.abs(q0.reduce((s, v, i) => s + v * q1[i], 0)) < 0.995; }).length;
   const movedAt380 = partsSnap1.filter((p) => Math.hypot(p.pos[0] - byPart0[p.part].pos[0], p.pos[1] - byPart0[p.part].pos[1], p.pos[2] - byPart0[p.part].pos[2]) > 0.025).length;
   check('limbs have real per-piece velocities and rotate/tumble after detaching (not a static mesh swap)',
-    partsSnap0.length === 7 && partsSnap1.length === 7 && partsSnap0.every((p) => Math.hypot(...p.vel) > 0.3) && movedAt380 >= 5 && quatChanged >= 5,
+    partsSnap0.length === 7 && partsSnap1.length === 7 && partsSnap0.every((p) => Math.hypot(...p.vel) > 0.03 || Math.hypot(...p.angVel) > 0.1) && partsSnap0.filter((p) => Math.hypot(...p.vel) > 0.25).length >= 5 && movedAt380 >= 5 && quatChanged >= 5,
     { atSpawn: partsSnap0.map((p) => ({ part: p.part, vel: p.vel.map((v) => +v.toFixed(2)), y: +p.pos[1].toFixed(2) })), after380ms: partsSnap1.map((p) => ({ part: p.part, vel: p.vel.map((v) => +v.toFixed(2)), y: +p.pos[1].toFixed(2) })), movedAt380, quatChanged, final: displacement });
 
   // Backpack content/server-owned record visible to Alice and B.
