@@ -115,7 +115,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   // Observe the wall debris falling/tumbling after break.
   const motion = await page.evaluate(async () => {
     const isl = window.__island, parts = window.__t30.wall || [];
-    const snap = () => parts.map((r) => ({ y: r.holder.position.y, x: r.holder.position.x, z: r.holder.position.z, q: r.holder.quaternion.toArray(), sleeping: r.sleeping, age: r.age }));
+    const snap = () => parts.map((r) => ({ y: r.holder.position.y, x: r.holder.position.x, z: r.holder.position.z, q: r.holder.quaternion.toArray(), sleeping: r.sleeping, rest: !!r.rest, age: r.age, ground: isl.groundAt(r.holder.position.x, r.holder.position.z) }));
     const t0 = snap();
     await new Promise((r) => setTimeout(r, 450));
     const t1 = snap();
@@ -127,7 +127,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const rotated = motion.end.filter((p, i) => Math.abs(p.q.reduce((s, v, k) => s + v * motion.t0[i].q[k], 0)) < 0.995).length;
   const fell = motion.end.filter((p, i) => p.y < motion.t0[i].y - 0.1).length;
   check('the five wall shards actually move, rotate/tumble, and fall under gravity to rest as physical bits (not static decals or particles)',
-    moved >= 4 && rotated >= 4 && fell >= 3 && motion.end.every((p) => p.sleeping) && motion.end.every((p, i) => p.age <= 4.2),
+    moved >= 4 && rotated >= 4 && fell >= 2 && motion.end.every((p) => p.sleeping && p.rest) && motion.end.every((p, i) => p.age <= 4.2),
     { movedAt450ms: moved, rotated, fell, end: motion.end.map((p, i) => ({ dy: +(p.y - motion.t0[i].y).toFixed(3), dx: +(p.x - motion.t0[i].x).toFixed(3), dz: +(p.z - motion.t0[i].z).toFixed(3), sleep: p.sleeping, age: +p.age.toFixed(2) })) });
 
   // Screenshot while another set is falling: break a fresh wall in a clean

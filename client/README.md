@@ -55,7 +55,7 @@ small, cohesive stages under `client/stages/`.
 | `stages/08-inventory-vitals-ui.js` | Spawn-default inventory factory, inventory grid state, chat, vitals HUD, damage/death/respawn dialog and Escape options. | `inv`, `makeDefaultInventory`, `renderVitals`, `enterDeath`, `respawnPlayer`, chat helpers. |
 | `stages/09-viewmodel-dragdrop.js` | Held-item viewmodel pose/sway/swing-aware rendering, weapon equip/hotbar selection, inventory drag/drop, screen-to-ground ray march. | `vmGroup`, `equipViewmodel`, `selectHotbar`, `startDrag`, `screenToGround`. |
 | `stages/10-building-placement.js` | Building piece catalog/materials, polygon/edge geometry helpers and `computePlacement` for foundations/walls/floors/stairs. | `BUILD_PIECES`, build materials, `foundationPoly`, `polyEdges`, `computePlacement`. |
-| `stages/11-building-visuals-commit.js` | Builds piece meshes/details/colliders/floors from descriptors; commits and removes pieces recursively; shatters removed pieces into physical exact-triangle shard meshes and updates/cleans them. | `buildPieceInto`, `describeBuildPiece`, `commitSlot`, `removePiece`, `spawnBuildingShards`, `updateBuildingShards`, `buildingShardsAPI`. |
+| `stages/11-building-visuals-commit.js` | Builds piece meshes/details/colliders/floors from descriptors; commits/removes pieces; solves foundation-rooted stability percentages and cascading collapse; shatters removed pieces into physical exact-triangle shard meshes and updates/cleans them. | `buildPieceInto`, `describeBuildPiece`, `commitSlot`, `removePiece`, `computeBuildingStabilityReport`, `recalculateBuildingStability`, `spawnBuildingShards`, `updateBuildingShards`, `buildingShardsAPI`. |
 | `stages/12-building-aim-ui.js` | Candidate generation/ranking, gaze-only aim candidates, ground aim, ghost preview cache, radial menu, build HUD/input/debug API. | `candidatesFor`, `lookCandidatesFor`, `updateGhost`, `buildAPI` (`window.__island.build`). |
 | `stages/13-deployables.js` | Doors, ladders, clay-furnace placements/models, furnace simulation/UI/drag-drop/hold-E radial, deployment removal and deploy API. | `DEPLOY`, `deployAPI` (`window.__island.deploy`), `placeDoor`, `placeLadder`, `placeFurnace`, `removeDeployable`, `tryPlaceDeployable`. |
 | `stages/14-death-backpack.js` | Detached physical ragdoll limbs, shared lootable canvas backpack model/storage UI/drag-drop, debug APIs. | `corpseLimbs`, `spawnCorpseFromAvatar`, `updateCorpses`, `backpacks`, `openBackpack`, `backpackAPI`, `corpseAPI`. |
@@ -68,8 +68,9 @@ small, cohesive stages under `client/stages/`.
 - Movement/ladders/vitals: stage 06 (render HUD in 08; network state in 17).
 - Add/edit an item or inventory icon: stage 07 (`ITEMS`, builder helpers).
 - Death, ragdoll limbs, backpacks: stage 14 (respawn defaults in 08).
-- Building rules/snapping: stage 10 for placement rules, stage 12 for aimed
-  ranking/ghost, stage 11 for visuals/commit and break-shard debris.
+- Building rules/snapping/stability: stage 10 for placement rules, stage 12 for
+  aimed ranking/ghost and stability debug queries, stage 11 for visuals/commit,
+  stability graph solver/collapse and break-shard debris.
 - Furnace/ladder/door deployment and furnace UI: stage 13.
 - Arrows/throwing/pickups: stage 15; swing/tool hits/felling: stage 16.
 - Server messages and debug API additions: stage 17 plus `server/room.js`.

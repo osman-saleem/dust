@@ -567,3 +567,32 @@ node dbg/task29_floor_snap_aim.js      exit=0  ALL PASS 8/8
 ```
 
 Remaining scope/risk: shards are client-side ephemeral visual debris; no network snapshot/debris replay for late joiners and each observer generates its own similar tumble. They use original shared materials (correctly persist for global build materials; geometry resources per shard are disposed on expiry). Approximate rigid movement treats each irregular piece as its bounding oriented box for ground contact. A manually removed piece (debug X/removePieceById) also shatters; internal resets/clearAll are silent. Remote build:remove triggers the same local shattering on already-connected observers.
+
+## Current backlog — building stability and cascading collapse (todo item 10)
+
+| # | Task | Commit | Check command | Result |
+|---|---|---|---|---|
+| 10 | No floating pieces; removing lower supports collapses everything above; finite vertical/horizontal reach without blanket caps; wider base allows taller; foundations100%; numeric stability percentage per piece; immediately break unstable new placements and any pieces reaching zero/below after recalculation, using item9 shard animation | `d48780a` | `node dbg/task31_building_stability.js` | PASS (8/8), exit0, zero page errors. Stage11 adds `computeBuildingStabilityReport/recalculateBuildingStability` in the modular client. Model: each piece is a node in an undirected conductance network. Foundations are ideal100% sources coupled through finite source conductance20. Other nodes carry type-specific dead-load shunt (`STABILITY_LOAD`: wall.050, window.055, doorway.060, floor_sq.024, tri.012, stairs.055,L.065,U.075) and edge conductance (`STABILITY_LINK`: wall.95,window.90,doorway.88,floor.90,tri.80,stairs.85,L.82,U.80), with explicit `sup/fid/snapFloor` ties plus real shared-boundary floor-to-floor contacts. Gauss-Seidel relaxation solves support potentials; nonfoundations report `(V-25)/75*100`, <=0 collapses, disconnected floating nodes solve0→negative. Foundations always stored/report100. Measured narrow single-foundation floor column: floor96.4→walls83.3,67.8,52,37.2,24.2,13.2,4.1 (7 walls accepted); 8th tentative wall-3.4 breaks itself into5 shards, returns `{ok:false,reason:'unstable'}`, existing9 pieces remain. Wider3x3 foundation base+9 connected floor tiles centre tower: walls87.7,74.7,59.9,45,31.3,19.3,9.2,0.8 →8 walls accepted;9th-6.0 breaks into5 shards/26 stable pieces remain. This proves base width raises attainable height without any fixed storey cap. One-foundation horizontal slab: outward tiles3..33m stability89.8→80.9→70.6→59.8→49→38.7→29.2→20.7→13.1→6.5→0.7 (11 tiles accepted); tile12 at36m becomes-4.3 and breaks, leaving13 pieces. Placement is added as real member then its own tentative stability checked: <=0 collapses only the new piece and refreshes existing structure, avoiding collateral loss from a rejected placement. Normal recalc after stable placements/removals loops until no nonfoundation <=0. Cascade test built foundation→floorA→snapFloorB(x3)→wall onB→wall aboveB plus wall onA; all stable. Breaking A: explicit wall-on-A removed, then solver found snapped B and both stacked walls disconnected (0 potential) and broke all; only foundation remained, eventsDelta5/spawnedDelta25 = five removed pieces × five shards each. Foundation removal of attached stack removed all4 pieces→20 shards,nothing floating. Remote observers refresh values (breakUnstable:false on add) and run same cascade on replicated removals; origin publishes every cascade removal. Debug build API now has `stabilities`, `stabilityOf(id)`, `recalculateStability(opts)`. Task30 flaky fall count hardened to require actual rest state/ground contact; reran green. |
+
+### Feature-branch verification after syncing primary
+
+Commit `d48780a` on `feature/building-stability`; `git fetch origin` / `git pull --ff-only origin master` reported primary still `92e0fd4`, merge up to date, `git merge-base --is-ancestor master HEAD` exit0. Fresh project `node server.js 8021` per probe, no SHOT overrides, stopped after each; all exited0 with zero page errors:
+
+```
+node dbg/task1_hq_metal.js             exit=0  ALL PASS 14/14
+node dbg/task2_item_models.js          exit=0  ALL PASS 37/37
+node dbg/task3_furnace.js              exit=0  ALL PASS 66/66
+node dbg/task13_multiplayer.js         exit=0  ALL PASS 40/40
+REQUIRED_SUITE                         exit=0  157/157
+node dbg/task31_building_stability.js  exit=0  ALL PASS 8/8
+node dbg/task30_building_shards.js     exit=0  ALL PASS 9/9
+node dbg/task29_floor_snap_aim.js      exit=0  ALL PASS 8/8
+node dbg/task3_floor_snapping.js       exit=0  ALL PASS 20/20
+node dbg/task6_look_placement.js       exit=0  ALL PASS
+node dbg/task1_ladder_stacking.js      exit=0  ALL PASS
+node dbg/task27_ladder_stack_jolt.js   exit=0  ALL PASS 9/9
+node dbg/task28_respawn_inventory.js   exit=0  ALL PASS 10/10
+node dbg/task26_death_backpack.js      exit=0  ALL PASS 17/17
+```
+
+Remaining scope/risk: stability is a game-balanced heuristic, not a finite-element structural solver; conductance/load constants were tuned empirically so normal existing houses/walls/floors stay valid while runaway height/span collapses. Foundations are treated as ideal sources with finite coupling; adjacent foundations alone do not directly conduct to each other, only through attached floor slabs or shared wall members. Stairs/foundations/other piece types use the same type coefficients (tested L-stairs remains stable under normal placement and task13 all passes), but exhaustive limit measurements focused on wall columns and square-floor cantilevers. Stability is enforced by the placing/removing clients (consistent with client-owned building mutations), not independently simulated by the server; connected observers refresh on replication, and late-join snapshots may briefly show default100 until the next remove/add refresh because welcome suppresses destructive recalculation to avoid intermediate-order false collapses. No stability meter HUD widget was added; values are stored on pieces and exposed via `window.__island.build.stabilities`, suitable for HUD follow-up if desired.

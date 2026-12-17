@@ -155,6 +155,39 @@ on every observing client; internal room resets and the debug `clearAll`
 cleanup are silent. `window.__island.buildingShards` exposes `{ active, stats,
 config, breakById }` for diagnostics.
 
+## Building stability
+
+Every building piece has a live **stability percentage** (`piece.stability`,
+also available through `window.__island.build.stabilities` / `stabilityOf(id)`).
+Foundations are the rooted sources and always report **100%**. The rest of a
+building is solved like an electrical support network: each piece conducts
+between its structural neighbours (explicit parent/anchor/seat relations plus
+shared-edge floor slab contacts), while each wall/floor/stairs has a
+type-specific dead-load leak. Wider, multi-foundation bases feed that network
+in parallel and carry more height; each extra storey or outward floor tile
+consumes support and lowers the percentage. The resulting raw percentage is
+`(supportPotential - 25) / 75 * 100`; at zero or below the piece fails.
+
+- There is no blanket "maximum N storeys/tiles" rule. With the tuned network, a
+  single narrow foundation/floor column carries seven more wall courses before
+  the next placement breaks; a 3x3 foundation platform with connected floor
+  slab carries eight more wall courses on its centre tile. A one-foundation
+  floor cantilever stays up for eleven outward tiles (3–33 m) and the next
+  overloads and breaks. The numbers emerge from the graph/loads, not hard caps.
+- A newly placed piece whose own stability is zero or negative stands only for
+  that placement step, then **breaks immediately** with the same five-shard
+  physics animation. Its transient load does not destroy an already-stable
+  building; the failed placement returns `{ok:false, reason:'unstable'}`.
+- Removing/breaking any piece removes its explicit dependents and then
+  recalculates the entire remaining structure. Every non-foundation at zero or
+  below immediately breaks with shards too, repeating until stable. This
+  catches snapped floors and upper walls that aren't in the legacy recursive
+  `fid/sup` tree; disconnected or floating pieces solve to zero and cannot
+  remain. Removing a foundation also takes down its whole attached stack.
+- Remote observers refresh their displayed stability values on replicated
+  adds and perform the same local cascade break on replicated removals; each
+  collapsing piece sends its own build removal, so the room ends consistent.
+
 ## Multiplayer model
 
 - `server.js` is a dependency-free Node HTTP + RFC 6455 WebSocket server. It
@@ -392,3 +425,10 @@ Additional gameplay regressions:
   colliders/floors, 10-second removal/geometry disposal, silent debug cleanup
   and zero page errors. `SHOT=1` writes the inspected
   `dbg/task30_building_shards.png`.
+- `node dbg/task31_building_stability.js` — stability/collapse regression.
+  Verifies foundation100, decreasing numeric percentages, finite narrow
+  vertical tower, strictly taller central column on a wider 3x3 platform,
+  finite horizontal cantilever, immediate shatter of a new unstable piece
+  without collateral loss of stable existing pieces, cascading removal of a
+  snapped-floor subtree plus walls into 5 shards each, and complete collapse
+  of an attached stack when its foundation is removed.

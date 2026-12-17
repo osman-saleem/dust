@@ -705,7 +705,10 @@ const buildAPI = {
   enterBuild: enterBuildMode,
   exitBuild: exitBuildMode,
   openRadial, closeRadial,
-  clearAll: () => { while (BUILD.pieces.length) removePiece(BUILD.pieces[0], { debris: false }); },
+  clearAll: () => { while (BUILD.pieces.length) removePiece(BUILD.pieces[0], { debris: false, stability: false }); },
+  get stabilities() { return BUILD.pieces.map((p) => ({ id: p.id, type: p.type, stability: p.stability == null ? 100 : p.stability, supportVoltage: p.supportVoltage == null ? 100 : p.supportVoltage, foundation: IS_FOUND(p.type) })); },
+  stabilityOf: (id) => { const p = BUILD.pieces.find((q) => q.id === id); return p ? (p.stability == null ? 100 : p.stability) : null; },
+  recalculateStability: (opts) => recalculateBuildingStability(opts || {}),
   count: () => BUILD.pieces.length,
   socketsAt: (x, z) => {
     const aim = new THREE.Vector3(x, groundAt(x, z), z);

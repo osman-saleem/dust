@@ -323,7 +323,7 @@ function createGameMultiplayer() {
   function resetDynamicWorld() {
     withRemoteApply(() => {
       clearBuildingShards();
-      while (BUILD.pieces.length) removePiece(BUILD.pieces[BUILD.pieces.length - 1], { debris: false });
+      while (BUILD.pieces.length) removePiece(BUILD.pieces[BUILD.pieces.length - 1], { debris: false, stability: false });
       while (DEPLOY.placed.length) removeDeployable(DEPLOY.placed[DEPLOY.placed.length - 1]);
       resetDroppedAndArrows();
       clearBackpacks();
@@ -382,6 +382,10 @@ function createGameMultiplayer() {
     BUILD.pieces.push(piece);
     if ((d.type === 'foundation_sq' || d.type === 'foundation_tri') && BUILD.level === null) BUILD.level = d.top;
     piece.netUid = msg.uid; piece.netNid = msg.nid; piece.netOwner = msg.owner;
+    // Observer keeps displayed stability numbers in sync. The originating
+    // client already enforced collapse before/at placement; a remote welcome
+    // snapshot may arrive in arbitrary member order, so never destroy here.
+    recalculateBuildingStability({ breakUnstable: false });
   }
 
   function applyRemoteBuildRemove(uid) {

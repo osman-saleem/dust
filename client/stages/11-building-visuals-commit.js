@@ -459,6 +459,139 @@ function pieceName(type) {
   return p ? p.name : type;
 }
 
+// ---- Structural stability: foundation-rooted support potential ------------
+// A building is an electrical-like resistor network. Each foundation is fed
+// from an ideal 100% source through a finite source conductance; every piece
+// is a structural conductor with a type-specific dead-load leak to ground.
+// Gauss-Seidel relaxation solves the resulting node potentials. Wider/more
+// numerous foundation bases feed the network in parallel (raising potentials
+// and allowing more height), while every extra storey or horizontal tile
+// consumes support and decays the potential. Disconnected floating pieces
+// solve to 0 and collapse immediately. Foundations always report 100%.
+const STABILITY_SOURCE_VOLTAGE = 100;
+const STABILITY_MIN_VOLTAGE = 25;
+const STABILITY_SOURCE_CONDUCTANCE = 20.0;
+const STABILITY_LINK = { wall: 0.95, wall_window: 0.90, wall_doorway: 0.88, floor_sq: 0.90, floor_tri: 0.80, stairs: 0.85, l_stairs: 0.82, u_stairs: 0.80 };
+const STABILITY_LOAD = { wall: 0.050, wall_window: 0.055, wall_doorway: 0.060, floor_sq: 0.024, floor_tri: 0.012, stairs: 0.055, l_stairs: 0.065, u_stairs: 0.075 };
+let stabilitySolving = false;
+
+function stabilityLink(type) { return STABILITY_LINK[type] || 1; }
+function stabilityLoad(type) { return STABILITY_LOAD[type] || 0.055; }
+
+// Two floor-family slabs tie together structurally only when their footprints
+// share a real boundary edge (not just a single diagonal corner).
+function stabilityPolysShareEdge(a, b) {
+  if (!a || !b || a.length < 3 || b.length < 3) return false;
+  for (let k = 0; k < a.length; k++) {
+    const va = a[k], vb = a[(k + 1) % a.length];
+    const samples = [[(va[0] + vb[0]) / 2, (va[1] + vb[1]) / 2], va, vb];
+    let hits = 0;
+    for (const q of samples) {
+      const [qx, qz] = closestOnPoly(b, q[0], q[1]);
+      if (Math.hypot(q[0] - qx, q[1] - qz) <= 0.07) hits++;
+    }
+    if (hits >= 2) return true;
+  }
+  return false;
+}
+
+function computeBuildingStabilityReport() {
+  const pieces = BUILD.pieces, n = pieces.length;
+  const index = new Map(pieces.map((p, i) => [p.id, i]));
+  const adj = Array.from({ length: n }, () => new Map());
+  const addEdge = (i, j, g) => {
+    if (i === j || i < 0 || j < 0 || i >= n || j >= n) return;
+    if (!(g > 0)) return;
+    const old = adj[i].get(j) || 0;
+    if (g > old) { adj[i].set(j, g); adj[j].set(i, g); }
+  };
+  // Explicit placement relations are structural ties. Snapshot/serialized
+  // descriptors carry all three fields; any existing target is a support.
+  for (let i = 0; i < n; i++) {
+    const p = pieces[i], d = p.d || {};
+    const refs = [d.sup, d.fid, d.snapFloor];
+    for (const ref of refs) {
+      if (ref == null) continue;
+      const j = index.get(ref);
+      if (j == null) continue;
+      addEdge(i, j, Math.min(stabilityLink(p.type), stabilityLink(pieces[j].type)));
+    }
+  }
+  // A new floor tile may land flush against several existing neighbours while
+  // snapFloor records only one anchor. Every shared-edge slab contact shares
+  // load, which is what lets a broad foundation platform support a taller
+  // central span than a single narrow column.
+  for (let i = 0; i < n; i++) {
+    const a = pieces[i];
+    if (!IS_FLOOR(a.type) || !a.d || !a.d.poly) continue;
+    for (let j = i + 1; j < n; j++) {
+      const b = pieces[j];
+      if (!IS_FLOOR(b.type) || !b.d || !b.d.poly) continue;
+      if (Math.abs((a.maxY || 0) - (b.maxY || 0)) > 0.06) continue;
+      if (!stabilityPolysShareEdge(a.d.poly, b.d.poly)) continue;
+      addEdge(i, j, Math.min(stabilityLink(a.type), stabilityLink(b.type)) * 0.96);
+    }
+  }
+  const V = new Float64Array(n);
+  for (let i = 0; i < n; i++) V[i] = IS_FOUND(pieces[i].type) ? 100 : 45;
+  const maxIter = Math.max(800, Math.min(6000, n * 60));
+  for (let iter = 0; iter < maxIter; iter++) {
+    let biggest = 0;
+    for (let i = 0; i < n; i++) {
+      const p = pieces[i], src = IS_FOUND(p.type);
+      let sum = src ? STABILITY_SOURCE_CONDUCTANCE * STABILITY_SOURCE_VOLTAGE : 0;
+      let den = src ? STABILITY_SOURCE_CONDUCTANCE : stabilityLoad(p.type);
+      for (const [j, g] of adj[i]) { sum += g * V[j]; den += g; }
+      const nv = den > 0 ? sum / den : 0;
+      const delta = Math.abs(nv - V[i]);
+      if (delta > biggest) biggest = delta;
+      V[i] = nv;
+    }
+    if (biggest < 1e-6) break;
+  }
+  return pieces.map((p, i) => {
+    const foundation = IS_FOUND(p.type);
+    const raw = foundation ? 100 : ((V[i] - STABILITY_MIN_VOLTAGE) / (100 - STABILITY_MIN_VOLTAGE)) * 100;
+    return { piece: p, voltage: foundation ? 100 : V[i], stability: Math.round(Math.max(-9999, raw) * 10) / 10, connected: foundation || adj[i].size > 0 };
+  });
+}
+
+function writeBuildingStability(report) {
+  for (const row of report) {
+    row.piece.stability = row.stability;
+    row.piece.stabilityPercent = row.stability;
+    row.piece.supportVoltage = Math.round(Math.max(0, row.voltage) * 10) / 10;
+  }
+}
+
+// Recalculate every piece after a placement/removal. Any non-foundation at
+// zero or below breaks immediately with the same physical shard animation as
+// any other break; removed supports can therefore cascade through a whole
+// structure until only a stable, foundation-connected remainder survives.
+function recalculateBuildingStability(options = {}) {
+  if (stabilitySolving) return [];
+  const breakUnstable = options.breakUnstable !== false;
+  const removed = [];
+  stabilitySolving = true;
+  try {
+    for (let pass = 0; pass < 40; pass++) {
+      const report = computeBuildingStabilityReport();
+      writeBuildingStability(report);
+      if (!breakUnstable) return removed;
+      const unstable = report.filter((r) => !IS_FOUND(r.piece.type) && r.stability <= 0);
+      if (!unstable.length) break;
+      unstable.sort((a, b) => a.stability - b.stability || a.piece.id - b.piece.id);
+      for (const row of unstable) {
+        const p = row.piece;
+        if (!BUILD.pieces.includes(p)) continue;
+        removed.push({ id: p.id, type: p.type, stability: row.stability, supportVoltage: row.voltage });
+        removePiece(p, { debris: true, stability: false });
+      }
+    }
+  } finally { stabilitySolving = false; }
+  return removed;
+}
+
 // ---- commit / remove ------------------------------------------------
 function commitSlot(slot) {
   if (BUILD.pieces.length >= MAX_PIECES) {
@@ -482,6 +615,23 @@ function commitSlot(slot) {
     BUILD.level = d.top;
   }
   if (MP && !applyingRemote) MP.publishBuildAdd(piece);
+  // Stability is checked AFTER the piece exists as a real building member:
+  // an unsupported/overloaded placement briefly stands then immediately
+  // breaks into shards (and is reported false to the placer). If the NEW
+  // piece itself cannot carry its load, collapse only that new piece first;
+  // its transient weight must not knock down an already-stable top course.
+  const tentative = computeBuildingStabilityReport();
+  writeBuildingStability(tentative);
+  const own = tentative.find((row) => row.piece === piece);
+  if (own && !IS_FOUND(piece.type) && own.stability <= 0) {
+    removePiece(piece, { debris: true, stability: false });
+    recalculateBuildingStability(); // refresh existing structure; new piece is already gone
+    return { ok: false, reason: 'unstable', piece };
+  }
+  // Stable new piece: normal full-building check can still cascade-break any
+  // existing member pushed to zero by the added load/support redistribution.
+  recalculateBuildingStability();
+  if (!BUILD.pieces.includes(piece)) return { ok: false, reason: 'unstable', piece };
   return { ok: true, piece };
 }
 
@@ -670,6 +820,7 @@ const buildingShardsAPI = {
 function removePiece(piece, options = {}) {
   if (!piece || !BUILD.pieces.includes(piece)) return;
   const withDebris = options.debris !== false;
+  const cascadeOptions = { ...options, stability: false };
   // Spawn the broken bits synchronously BEFORE removing the intact visuals so
   // the very next rendered frame shows the original replaced by its shards.
   if (withDebris) spawnBuildingShards(piece);
@@ -677,11 +828,11 @@ function removePiece(piece, options = {}) {
   removeDeployablesOnHost(piece.id);
   // Stairs seated on a support die with it, before anything else goes.
   for (const p of BUILD.pieces.slice())
-    if (p.d && p.d.sup === piece.id) removePiece(p, options);
+    if (p.d && p.d.sup === piece.id) removePiece(p, cascadeOptions);
   // Foundations carry everything attached to them: drop the dependents first.
   if (piece.type === 'foundation_sq' || piece.type === 'foundation_tri') {
     for (const p of BUILD.pieces.slice())
-      if (p.fid === piece.id) removePiece(p, options);
+      if (p.fid === piece.id) removePiece(p, cascadeOptions);
   }
   buildGroup.remove(piece.group);
   for (const c of piece.colliders) removeCollider(c);
@@ -693,6 +844,10 @@ function removePiece(piece, options = {}) {
     BUILD.level = null;
   }
   if (MP && !applyingRemote) MP.publishBuildRemove(piece);
+  // Everything still standing is a fresh structure now: re-evaluate support
+  // and cascade-break pieces that slipped to zero/below (e.g. a floor whose
+  // snapFloor anchor vanished but was not in the old explicit fid/sup tree).
+  if (options.stability !== false && !stabilitySolving) recalculateBuildingStability();
 }
 
 // Remove the piece the crosshair is aimed at (within reach).
