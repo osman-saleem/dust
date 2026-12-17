@@ -651,3 +651,19 @@ AFFECTED_ADDITIONAL                        exit=0  all passed
 ```
 
 All runs above had zero FAIL lines and zero page errors; port 8021 was verified closed afterwards.
+
+### Final merged-primary verification (floor snapping)
+
+The synced `fix/floor-snapping-reticle-visible` branch was merged into refreshed `master` with `git merge --no-ff fix/floor-snapping-reticle-visible -m "Merge branch 'fix/floor-snapping-reticle-visible'"`, producing `d35d8f2` on primary. Immediately before that merge, fetch/pull reported primary still at `dcb269e`; the branch contained that base and all work was committed (`b5629f6` implementation/probe/screenshot, `3697653` docs/ledger/todo). On merged primary `d35d8f2`, with no SHOT overrides and a fresh project `node server.js 8021` stopped after each probe, every run exited 0 with zero page errors:
+
+```
+node dbg/task1_hq_metal.js                 exit=0  ALL PASS 14/14
+node dbg/task2_item_models.js              exit=0  ALL PASS 37/37
+node dbg/task3_furnace.js                  exit=0  ALL PASS 66/66
+node dbg/task13_multiplayer.js             exit=0  ALL PASS 40/40
+REQUIRED_SUITE                             exit=0  157/157
+node dbg/task32_floor_snap_elevated.js     exit=0  ALL PASS 6/6
+MERGED_FLOOR_CHECKS                        exit=0  163/163
+```
+
+`d35d8f2` was pushed to `origin/master` (`dcb269e..d35d8f2 master -> master`, exit 0). Port 8021 was verified not listening and `git status --short` was clean before this ledger-only follow-up. Scope/risk note: the new ranking uses the centre ray's actual intersection with each valid floor slab volume and only falls back to the previous aim-plane/ground ordering when no slab volume is crossed; visual evidence is the inspected headless 1280×720 regression capture, not a recreation of the owner's exact world from a single static screenshot.
