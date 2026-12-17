@@ -140,6 +140,21 @@ surface it reaches and becomes a shared stuck arrow there.
   the axe is selected again and the hotbar/inventory UI is repainted. The
   old backpack remains an independent loot container.
 
+## Breaking building pieces into physical shards
+
+When a building piece breaks or is removed, the intact mesh is replaced on
+the very next frame by **five** independently moving shard meshes. They are
+not generic particles: each shard owns an exact subset of the original
+rendered triangles with the original normals, UVs and materials, so all five
+together reconstruct the source wall/floor/foundation/stairs design. Shards
+start exactly in the broken piece's world-space geometry with outward/upward
+velocity and tumble spin, bounce/rest under gravity, are purely aesthetic
+(they register no colliders or walkable floors), and disappear with their
+geometries ten seconds after breaking. Cascade and multiplayer removals shatter
+on every observing client; internal room resets and the debug `clearAll`
+cleanup are silent. `window.__island.buildingShards` exposes `{ active, stats,
+config, breakById }` for diagnostics.
+
 ## Multiplayer model
 
 - `server.js` is a dependency-free Node HTTP + RFC 6455 WebSocket server. It
@@ -368,3 +383,12 @@ Additional gameplay regressions:
   chooses that tile rather than the underfoot heading choice. Verifies live
   ghost position and the slab actually committed. `SHOT=1` writes the
   inspected `dbg/task29_floor_snap_aim.png`.
+- `SHOT=1 node dbg/task30_building_shards.js` — physical building shard
+  regression. Breaks real wall, elevated square floor and L-stairs pieces;
+  compares the multiset of all original rendered world triangles (including
+  detail meshes/materials/UVs) to the five shard meshes and requires an exact
+  subset reconstruction. Verifies synchronous replacement before removal,
+  per-shard velocities/spins, gravity tumbling/grounded rest, no new gameplay
+  colliders/floors, 10-second removal/geometry disposal, silent debug cleanup
+  and zero page errors. `SHOT=1` writes the inspected
+  `dbg/task30_building_shards.png`.
