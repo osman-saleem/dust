@@ -762,6 +762,28 @@ const treeModelAPI = {
 const foliageEntries = []; // { type, variant, x, y, z, scale, yaw }
 const foliageVariants = [];
 const FOLIAGE_TYPES = ['bush', 'fern', 'tall_grass'];
+
+// Thin grass ribbons are double-sided, but a blade is not an opaque two-faced
+// solid: flipping its mostly-upward normal on the back face points it into the
+// ground (dark hemisphere, almost no sun), which painted every reversed blade
+// near-black against the bright lawn. Keep the same sky-biased normal on both
+// faces so leaf backs read as soft, sky-lit foliage instead of near-black.
+// Marked in GLSL so diagnostics can identify the compiled grass program.
+const GRASS_SOFT_NORMAL_BEGIN = THREE.ShaderChunk.normal_fragment_begin.replace(
+  'normal *= faceDirection;',
+  '// DUST_SOFT_GRASS_NORMALS: both leaf faces keep the sky-biased normal\n\tnormal *= 1.0;'
+);
+function patchGrassSoftNormals(material, cacheKey) {
+  const previous = material.onBeforeCompile;
+  material.onBeforeCompile = (shader, renderer) => {
+    if (previous) previous(shader, renderer);
+    shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_begin>', GRASS_SOFT_NORMAL_BEGIN);
+  };
+  material.customProgramCacheKey = () => cacheKey || 'dust-soft-grass-normals-v1';
+  material.userData.softGrassNormals = true;
+  return material;
+}
+
 {
   const UP = new THREE.Vector3(0, 1, 0);
 
@@ -813,7 +835,14 @@ const FOLIAGE_TYPES = ['bush', 'fern', 'tall_grass'];
     }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    g.computeVertexNormals();
+    // Sky-biased soft leaf normals instead of the raw ribbon-facing normal.
+    // The local +X tilt follows the blade's outward bend after rotateY(angle),
+    // matching the short-grass carpet's upward normals. Both sides of every
+    // blade then see similar sun/sky light and no back face turns black.
+    const softN = new THREE.Vector3(0.22, 0.95, 0.10).normalize();
+    const nrm = new Float32Array(pos.length);
+    for (let i = 0; i < nrm.length; i += 3) { nrm[i] = softN.x; nrm[i + 1] = softN.y; nrm[i + 2] = softN.z; }
+    g.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
     return g;
   };
   const makeFernGeometry = (spec) => {
@@ -1003,7 +1032,7 @@ const FOLIAGE_TYPES = ['bush', 'fern', 'tall_grass'];
     material.onBeforeCompile = (shader) => { shader.vertexShader = shader.vertexShader.replace('#include <project_vertex>', chunk); };
   };
   // Bake a straight-on orthographic sprite of the variant's real geometry.
-  const bakeFoliageSprite = (geo, color, side, sprH, frameW) => {
+  const bakeFoliageSprite = (geo, color, side, sprH, frameW, softGrass = false) => {
     const RT_H = 128, RT_W = Math.max(32, Math.min(512, Math.round(RT_H * frameW / sprH)));
     const rt = new THREE.WebGLRenderTarget(RT_W, RT_H, { generateMipmaps: true });
     rt.texture.magFilter = THREE.LinearFilter;
@@ -1014,6 +1043,7 @@ const FOLIAGE_TYPES = ['bush', 'fern', 'tall_grass'];
     bakeSun.position.set(120, 180, 60);
     bakeScene.add(bakeSun);
     const bakeMat = new THREE.MeshStandardMaterial({ color, roughness: 1, metalness: 0, side });
+    if (softGrass) patchGrassSoftNormals(bakeMat, 'dust-bake-soft-grass-v1');
     bakeScene.add(new THREE.Mesh(geo, bakeMat));
     const bakeCam = new THREE.OrthographicCamera(-frameW / 2, frameW / 2, sprH / 2, -sprH / 2, 0.1, 100);
     bakeCam.position.set(0, sprH / 2, 30);
@@ -1038,7 +1068,7 @@ const FOLIAGE_TYPES = ['bush', 'fern', 'tall_grass'];
     const halfW = Math.max(Math.abs(bb.min.x), Math.abs(bb.max.x), Math.abs(bb.min.z), Math.abs(bb.max.z)) + 0.06;
     const frameW = halfW * 2;
     const side = def.doubleSided ? THREE.DoubleSide : THREE.FrontSide;
-    const texture = bakeFoliageSprite(geo, def.color, side, sprH, frameW);
+    const texture = bakeFoliageSprite(geo, def.color, side, sprH, frameW, def.type === 'tall_grass');
 
     const mat = new THREE.MeshStandardMaterial({ color: def.color, roughness: 1, metalness: 0, side });
     capFog(mat);
@@ -1048,6 +1078,7 @@ const FOLIAGE_TYPES = ['bush', 'fern', 'tall_grass'];
     detail.frustumCulled = false;
     detail.name = 'foliage_' + def.type + '_v' + def.variant + '_3d';
     patchFoliageProject(mat, collapse3D);
+    if (def.type === 'tall_grass') patchGrassSoftNormals(mat, 'dust-tall-grass-soft-v1');
     scene.add(detail);
 
     const bbGeo = new THREE.PlaneGeometry(frameW, sprH);
@@ -1094,6 +1125,8 @@ const foliageAPI = {
       frameW: v.frameW, frameH: v.frameH, vertexCount: v.geometry.attributes.position.count,
       billboardHasTexture: !!(v.billboardMaterial.map && v.billboardMaterial.map.isTexture),
       doubleSided: v.material.side === THREE.DoubleSide,
+      materialType: v.material.type,
+      materialUserData: { ...v.material.userData },
       shaderPatched: typeof v.material.onBeforeCompile === 'function' && typeof v.billboardMaterial.onBeforeCompile === 'function',
       spriteWidth: v.spriteWidth, spriteHeight: v.spriteHeight,
     }));
@@ -1101,4 +1134,3 @@ const foliageAPI = {
   get countsByType() { return FOLIAGE_TYPES.reduce((a, t) => (a[t] = foliageEntries.filter((e) => e.type === t).length, a), {}); },
   get countsByVariant() { return foliageVariants.map((v) => ({ type: v.type, variant: v.variant, count: v.count })); },
 };
-
