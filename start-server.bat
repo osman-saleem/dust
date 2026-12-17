@@ -1,17 +1,12 @@
 @echo off
 setlocal
 
-rem Dust - start the static game server and open it in the browser.
+rem Dust - start the multiplayer game server and open it in the browser.
 rem Usage: double-click this file, or run "start-server.bat [port]".
 
 set PORT=8021
 if not "%~1"=="" set PORT=%~1
 cd /d "%~dp0"
-
-rem Pick a python launcher ("python" on Store installs, "py" elsewhere).
-set PYCMD=python
-where python >nul 2>nul
-if errorlevel 1 set PYCMD=py
 
 rem If something already listens on the port, just open the browser.
 netstat -an | findstr /c:":%PORT% " | findstr /c:"LISTENING" >nul 2>nul
@@ -21,8 +16,15 @@ if not errorlevel 1 (
   exit /b 0
 )
 
-echo Starting static server: %PYCMD% -m http.server %PORT%
-start "Dust server" %PYCMD% -m http.server %PORT%
+where node >nul 2>nul
+if errorlevel 1 (
+  echo Node.js is required to run the Dust multiplayer server.
+  echo Install Node.js from https://nodejs.org/ and run this file again.
+  exit /b 1
+)
+
+echo Starting multiplayer server: node server.js %PORT%
+start "Dust server" cmd /c node server.js %PORT%
 
 rem Wait for the server to accept connections (about 10s), then open browser.
 set /a tries=0

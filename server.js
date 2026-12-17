@@ -1,0 +1,697 @@
+'use strict';
+
+// Dust multiplayer server. No npm packages are required: this file serves the
+// game's static files and implements the small RFC 6455 WebSocket subset the
+// browser client uses (text frames, ping/pong, close, fragmented messages).
+
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+
+const ROOT = __dirname;
+const DEFAULT_PORT = 8021;
+const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
+const DAY_LENGTH = 600;
+const CHOP_HITS = 20;
+const LOG_HITS = 10;
+const RESOURCE_HITS = 14;
+const MAX_STACK = 1000;
+const FURNACE_WOOD_CAPACITY = 1000;
+const FURNACE_WOOD_PER_SECOND = FURNACE_WOOD_CAPACITY / (30 * 60);
+const FURNACE_CHARCOAL_PER_WOOD = 0.8;
+const FURNACE_SIM_STEP = 0.25;
+const FURNACE_ORE_KINDS = ['metal_ore', 'sulfur_ore', 'high_quality_metal_ore'];
+const FURNACE_OUTPUT_KINDS = ['metal', 'high_quality_metal', 'sulfur', 'charcoal'];
+const FURNACE_RECIPES = {
+  metal_ore: { input: 'metal_ore', output: 'metal', burnSecondsPerItem: 3 },
+  sulfur_ore: { input: 'sulfur_ore', output: 'sulfur', burnSecondsPerItem: 1.5 },
+  high_quality_metal_ore: { input: 'high_quality_metal_ore', output: 'high_quality_metal', burnSecondsPerItem: 9 },
+};
+const PLAYER_COLORS = [
+  '#4f8fc0', '#d97745', '#6ca35a', '#b779b8', '#d1a542', '#4da9a0', '#c85f70', '#7a86cf',
+];
+const MIME = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8',
+};
+const rooms = new Map();
+let guestNumber = 0;
+
+function clampNum(v, lo, hi, fallback = 0) {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : fallback;
+}
+function vec3(v, fallback = [0, 0, 0]) {
+  return Array.isArray(v) && v.length === 3 && v.every((n) => Number.isFinite(Number(n)))
+    ? v.map((n) => Number(n)) : fallback.slice();
+}
+function vec4(v, fallback = [0, 0, 0, 1]) {
+  return Array.isArray(v) && v.length === 4 && v.every((n) => Number.isFinite(Number(n)))
+    ? v.map((n) => Number(n)) : fallback.slice();
+}
+function cleanText(value, max, fallback = '') {
+  if (typeof value !== 'string') return fallback;
+  const s = value.replace(/[\u0000-\u001f\u007f<>]/g, '').trim().slice(0, max);
+  return s || fallback;
+}
+function sanitizeHit(hit) {
+  if (!hit || typeof hit !== 'object') return null;
+  return {
+    point: vec3(hit.point), normal: vec3(hit.normal, [0, 1, 0]),
+    ray: vec3(hit.ray, [0, 0, -1]),
+  };
+}
+function sanitizeRoom(value) {
+  const s = cleanText(value, 40, 'main').replace(/[^A-Za-z0-9_-]/g, '');
+  return s || 'main';
+}
+function normalizeStack(s, allowed) {
+  if (!s || typeof s !== 'object' || !allowed.includes(s.id)) return null;
+  const count = clampNum(s.count, 0, MAX_STACK, 0);
+  return count > 0 ? { id: s.id, count } : null;
+}
+function zeroMap(keys) { return Object.fromEntries(keys.map((k) => [k, 0])); }
+
+function normalizeFurnaceState(input) {
+  const s = input && typeof input === 'object' ? input : {};
+  const oreIn = Array.isArray(s.ore) ? s.ore : [];
+  const outIn = Array.isArray(s.output) ? s.output : [];
+  const prog = s.smeltProgress && typeof s.smeltProgress === 'object' ? s.smeltProgress : {};
+  const prod = s.produced && typeof s.produced === 'object' ? s.produced : {};
+  const out = {
+    on: !!s.on,
+    fuel: { id: 'wood', count: clampNum(s.fuel && s.fuel.count, 0, FURNACE_WOOD_CAPACITY, 0) },
+    ore: [normalizeStack(oreIn[0], FURNACE_ORE_KINDS), normalizeStack(oreIn[1], FURNACE_ORE_KINDS)],
+    output: [
+      normalizeStack(outIn[0], FURNACE_OUTPUT_KINDS), normalizeStack(outIn[1], FURNACE_OUTPUT_KINDS),
+      normalizeStack(outIn[2], FURNACE_OUTPUT_KINDS),
+    ],
+    burnedWood: clampNum(s.burnedWood, 0, 1e9, 0), burnTime: clampNum(s.burnTime, 0, 1e9, 0),
+    charcoalProgress: clampNum(s.charcoalProgress, 0, 10, 0),
+    smeltProgress: Object.fromEntries(FURNACE_ORE_KINDS.map((k) => [k, clampNum(prog[k], 0, 100, 0)])),
+    produced: Object.fromEntries(FURNACE_OUTPUT_KINDS.map((k) => [k, Math.floor(clampNum(prod[k], 0, 1e9, 0))])),
+    blocked: !!s.blocked, stopReason: typeof s.stopReason === 'string' ? s.stopReason.slice(0, 32) : null,
+  };
+  if (out.fuel.count <= 0) out.on = false;
+  return out;
+}
+function cloneFurnaceState(s) {
+  return {
+    on: s.on, fuel: { ...s.fuel }, ore: s.ore.map((v) => v ? { ...v } : null),
+    output: s.output.map((v) => v ? { ...v } : null),
+    burnedWood: s.burnedWood, burnTime: s.burnTime, charcoalProgress: s.charcoalProgress,
+    smeltProgress: { ...s.smeltProgress }, produced: { ...s.produced },
+    blocked: s.blocked, stopReason: s.stopReason,
+  };
+}
+
+function furnaceOreCount(f, id) {
+  let n = 0;
+  for (const s of f.ore) if (s && s.id === id) n += s.count;
+  return n;
+}
+function furnaceOutputFree(f, id) {
+  let n = 0;
+  for (const s of f.output) {
+    if (!s) n += MAX_STACK;
+    else if (s.id === id) n += Math.max(0, MAX_STACK - s.count);
+  }
+  return n;
+}
+function furnaceOutputCanAccept(f, id, amount = 1) { return furnaceOutputFree(f, id) >= amount; }
+function addFurnaceOutput(f, id, amount) {
+  let left = amount;
+  for (const s of f.output) {
+    if (left <= 0) break;
+    if (s && s.id === id && s.count < MAX_STACK) {
+      const a = Math.min(left, MAX_STACK - s.count); s.count += a; left -= a;
+    }
+  }
+  for (let i = 0; i < f.output.length && left > 0; i++) {
+    if (f.output[i]) continue;
+    const a = Math.min(left, MAX_STACK); f.output[i] = { id, count: a }; left -= a;
+  }
+  return left;
+}
+function takeFurnaceOre(f, id) {
+  for (let i = 0; i < f.ore.length; i++) {
+    const s = f.ore[i];
+    if (s && s.id === id && s.count > 0) { s.count--; if (s.count <= 0) f.ore[i] = null; return true; }
+  }
+  return false;
+}
+function furnaceSecondsOfFuel(f) { return Math.max(0, f.fuel.count) / FURNACE_WOOD_PER_SECOND; }
+
+// Mirrors main.js simulateFurnace exactly so smelting continues while every
+// player is away and every client receives the same fractional progress.
+function simulateFurnace(f, seconds) {
+  if (!(seconds > 0) || !f.on || f.fuel.count <= 0) return f;
+  let remaining = Math.min(seconds, furnaceSecondsOfFuel(f));
+  f.blocked = false;
+  while (remaining > 1e-10 && f.on && f.fuel.count > 1e-9) {
+    const h = Math.min(remaining, FURNACE_SIM_STEP);
+    if (!furnaceOutputCanAccept(f, 'charcoal', 1)) { f.blocked = true; f.stopReason = 'output full'; break; }
+    const active = FURNACE_ORE_KINDS.filter((id) =>
+      furnaceOreCount(f, id) > 0 && furnaceOutputCanAccept(f, FURNACE_RECIPES[id].output, 1));
+    const burn = Math.min(f.fuel.count, FURNACE_WOOD_PER_SECOND * h);
+    const t = burn / FURNACE_WOOD_PER_SECOND;
+    f.fuel.count -= burn;
+    if (f.fuel.count < 1e-8) f.fuel.count = 0;
+    f.burnedWood += burn; f.burnTime += t;
+    f.charcoalProgress += burn * FURNACE_CHARCOAL_PER_WOOD;
+    const wholeChar = Math.floor(f.charcoalProgress + 1e-7);
+    if (wholeChar > 0) {
+      if (!furnaceOutputCanAccept(f, 'charcoal', wholeChar)) {
+        f.fuel.count += burn; f.burnedWood -= burn; f.burnTime -= t;
+        f.charcoalProgress -= burn * FURNACE_CHARCOAL_PER_WOOD;
+        f.blocked = true; f.stopReason = 'output full'; break;
+      }
+      f.charcoalProgress -= wholeChar; addFurnaceOutput(f, 'charcoal', wholeChar); f.produced.charcoal += wholeChar;
+    }
+    if (active.length) {
+      const share = t / active.length;
+      for (const id of active) {
+        const recipe = FURNACE_RECIPES[id];
+        f.smeltProgress[id] += share;
+        while (f.smeltProgress[id] >= recipe.burnSecondsPerItem - 1e-7 && furnaceOreCount(f, id) > 0) {
+          if (!furnaceOutputCanAccept(f, recipe.output, 1)) break;
+          f.smeltProgress[id] -= recipe.burnSecondsPerItem;
+          takeFurnaceOre(f, id); addFurnaceOutput(f, recipe.output, 1); f.produced[recipe.output]++;
+        }
+      }
+    }
+    remaining -= t;
+    if (f.fuel.count <= 0) { f.fuel.count = 0; f.on = false; f.stopReason = 'out of wood'; break; }
+  }
+  if (Math.abs(f.fuel.count) < 1e-7) f.fuel.count = 0;
+  if (Math.abs(f.charcoalProgress) < 1e-7) f.charcoalProgress = 0;
+  for (const id of FURNACE_ORE_KINDS) if (Math.abs(f.smeltProgress[id]) < 1e-9) f.smeltProgress[id] = 0;
+  return f;
+}
+
+function sendFrame(socket, opcode, payload) {
+  if (socket.destroyed || !socket.writable) return;
+  const data = Buffer.isBuffer(payload) ? payload : Buffer.from(String(payload));
+  let header;
+  if (data.length < 126) {
+    header = Buffer.allocUnsafe(2); header[1] = data.length;
+  } else if (data.length < 65536) {
+    header = Buffer.allocUnsafe(4); header[1] = 126; header.writeUInt16BE(data.length, 2);
+  } else {
+    header = Buffer.allocUnsafe(10); header[1] = 127; header.writeBigUInt64BE(BigInt(data.length), 2);
+  }
+  header[0] = 0x80 | opcode;
+  try { socket.write(Buffer.concat([header, data])); } catch (e) { /* closed */ }
+}
+
+class Client {
+  constructor(socket, id, name, color) {
+    this.socket = socket; this.id = id; this.name = name; this.color = color;
+    this.room = null; this.closed = false; this.buffer = Buffer.alloc(0);
+    this.fragments = []; this.fragmentOpcode = 0; this.fragmentBytes = 0;
+    this.player = { id, name, color, x: 0, y: 0, z: 0, yaw: 0, headYaw: 0, pitch: 0, ready: false };
+    socket.on('data', (chunk) => this.onData(chunk));
+    socket.on('close', () => this.onClose());
+    socket.on('error', () => this.onClose());
+  }
+  send(obj) {
+    if (this.closed) return;
+    sendFrame(this.socket, 0x1, Buffer.from(JSON.stringify(obj)));
+  }
+  close(code = 1000, reason = '') {
+    if (this.closed) return;
+    const rb = Buffer.from(reason);
+    const p = Buffer.allocUnsafe(2 + rb.length); p.writeUInt16BE(code, 0); rb.copy(p, 2);
+    sendFrame(this.socket, 0x8, p);
+    try { this.socket.end(); } catch (e) { /* ignore */ }
+  }
+  onClose() {
+    if (this.closed) return;
+    this.closed = true;
+    if (this.room) this.room.leave(this);
+  }
+  onData(chunk) {
+    if (this.closed) return;
+    this.buffer = this.buffer.length ? Buffer.concat([this.buffer, chunk]) : chunk;
+    if (this.buffer.length > 2 * 1024 * 1024) { this.close(1009, 'message too large'); return; }
+    while (this.readFrame()) { /* keep parsing buffered frames */ }
+  }
+  readFrame() {
+    const b = this.buffer;
+    if (b.length < 2) return false;
+    const b0 = b[0], b1 = b[1];
+    const fin = (b0 & 0x80) !== 0, opcode = b0 & 0x0f;
+    const masked = (b1 & 0x80) !== 0;
+    let len = b1 & 0x7f, off = 2;
+    if (len === 126) {
+      if (b.length < 4) return false;
+      len = b.readUInt16BE(2); off = 4;
+    } else if (len === 127) {
+      if (b.length < 10) return false;
+      const big = b.readBigUInt64BE(2);
+      if (big > BigInt(1024 * 1024)) { this.close(1009, 'message too large'); return false; }
+      len = Number(big); off = 10;
+    }
+    if (!masked) { this.close(1002, 'client frames must be masked'); return false; }
+    if (len > 1024 * 1024) { this.close(1009, 'message too large'); return false; }
+    if (b.length < off + 4 + len) return false;
+    const mask = b.subarray(off, off + 4); off += 4;
+    const payload = Buffer.allocUnsafe(len);
+    for (let i = 0; i < len; i++) payload[i] = b[off + i] ^ mask[i & 3];
+    this.buffer = b.subarray(off + len);
+    if (opcode === 0x8) {
+      if (len >= 2) {
+        const code = payload.readUInt16BE(0);
+        const p = Buffer.allocUnsafe(2 + Math.min(len - 2, 64)); p.writeUInt16BE(code, 0);
+        payload.copy(p, 2, 2, Math.min(len, 66)); sendFrame(this.socket, 0x8, p);
+      } else sendFrame(this.socket, 0x8, Buffer.alloc(0));
+      try { this.socket.end(); } catch (e) { /* ignore */ }
+      this.onClose();
+      return false;
+    }
+    if (opcode === 0x9) { sendFrame(this.socket, 0xA, payload); return true; }
+    if (opcode === 0xA) return true;
+    if (opcode === 0x1 || opcode === 0x2) {
+      if (this.fragments.length) { this.close(1002, 'bad continuation'); return false; }
+      if (fin) { this.deliver(opcode, payload); return true; }
+      this.fragmentOpcode = opcode; this.fragments = [payload]; this.fragmentBytes = payload.length;
+      return true;
+    }
+    if (opcode === 0x0) {
+      if (!this.fragments.length) { this.close(1002, 'unexpected continuation'); return false; }
+      this.fragmentBytes += payload.length;
+      if (this.fragmentBytes > 1024 * 1024) { this.close(1009, 'message too large'); return false; }
+      this.fragments.push(payload);
+      if (fin) {
+        const data = Buffer.concat(this.fragments), op = this.fragmentOpcode;
+        this.fragments = []; this.fragmentBytes = 0; this.fragmentOpcode = 0;
+        this.deliver(op, data);
+      }
+      return true;
+    }
+    this.close(1002, 'unsupported opcode');
+    return false;
+  }
+  deliver(opcode, payload) {
+    if (opcode !== 0x1) return;
+    let msg;
+    try { msg = JSON.parse(payload.toString('utf8')); } catch (e) { return; }
+    if (!msg || typeof msg !== 'object') return;
+    if (this.room) this.room.onClientMessage(this, msg);
+  }
+}
+
+class Room {
+  constructor(name) {
+    this.name = name;
+    this.clients = new Map();
+    this.nextSpawn = 0;
+    this.world = {
+      timeOfDay: 0.30, trees: new Map(), logs: new Map(), resources: new Map(),
+      builds: new Map(), deployables: new Map(), drops: new Map(), arrows: new Map(),
+      players: new Map(),
+    };
+    this.lastTick = Date.now();
+    this.lastClockSent = 0;
+    this.timer = setInterval(() => this.tick(), 250);
+    if (this.timer.unref) this.timer.unref();
+  }
+
+  snapshot() {
+    const w = this.world;
+    return {
+      trees: [...w.trees.entries()].map(([i, t]) => ({ i, ...t })),
+      logs: [...w.logs.entries()].map(([i, t]) => ({ i, ...t })),
+      resources: [...w.resources.entries()].map(([id, t]) => ({ id, ...t })),
+      builds: [...w.builds.values()],
+      deployables: [...w.deployables.values()].map((rec) => ({
+        uid: rec.uid, owner: rec.owner, nid: rec.nid, type: rec.type, data: rec.data,
+        ...(rec.type === 'furnace' ? { state: cloneFurnaceState(rec.state) } : {}),
+      })),
+      drops: [...w.drops.values()],
+      arrows: [...w.arrows.values()].map((a) => ({ ...a })),
+    };
+  }
+
+  join(client) {
+    client.room = this;
+    this.clients.set(client.id, client);
+    this.world.players.set(client.id, client.player);
+    client.send({
+      t: 'welcome', id: client.id, name: client.name, color: client.color, room: this.name,
+      clock: { timeOfDay: this.world.timeOfDay },
+      players: [...this.world.players.values()].map((p) => ({ ...p })),
+      snapshot: this.snapshot(),
+    });
+    this.broadcast({ t: 'player:join', player: { ...client.player } }, client.id);
+  }
+
+  leave(client) {
+    if (!this.clients.has(client.id)) return;
+    this.clients.delete(client.id);
+    this.world.players.delete(client.id);
+    this.broadcast({ t: 'player:leave', id: client.id });
+    if (this.clients.size === 0) {
+      clearInterval(this.timer);
+      if (rooms.get(this.name) === this) rooms.delete(this.name);
+    }
+  }
+
+  broadcast(obj, exceptId = null) {
+    for (const c of this.clients.values()) if (c.id !== exceptId) c.send(obj);
+  }
+
+  playerState(client, msg) {
+    const s = msg.state;
+    if (!s || typeof s !== 'object') return;
+    const p = client.player;
+    p.x = clampNum(s.x, -10000, 10000, p.x); p.y = clampNum(s.y, -1000, 5000, p.y);
+    p.z = clampNum(s.z, -10000, 10000, p.z);
+    p.yaw = clampNum(s.yaw, -1e6, 1e6, p.yaw); p.headYaw = clampNum(s.headYaw, -1e6, 1e6, p.headYaw);
+    p.pitch = clampNum(s.pitch, -1.6, 1.6, p.pitch);
+    p.moving = !!s.moving; p.sprinting = !!s.sprinting; p.onGround = !!s.onGround;
+    p.speed = clampNum(s.speed, 0, 100, 0);
+    p.tool = cleanText(s.tool, 24, '');
+    p.swing = s.swing && typeof s.swing === 'object'
+      ? { tool: cleanText(s.swing.tool, 24, ''), t: clampNum(s.swing.t, 0, 1, 0) } : null;
+    p.bow = s.bow && typeof s.bow === 'object'
+      ? { drawing: !!s.bow.drawing, ready: !!s.bow.ready, drawT: clampNum(s.bow.drawT, 0, 2, 0) } : null;
+    p.ready = true;
+    this.broadcast({ t: 'player:state', state: { ...p } }, client.id);
+  }
+
+  onClientMessage(client, msg) {
+    if (msg.t === 'op' && typeof msg.op === 'string') {
+      try { this.handleOp(client, msg); } catch (e) { console.error('[room] bad op', msg.op, e.message); }
+    }
+  }
+
+  handleOp(c, msg) {
+    const w = this.world;
+    switch (msg.op) {
+      case 'player:state': this.playerState(c, msg); return;
+      case 'clock:set': {
+        const t = Number(msg.timeOfDay);
+        if (!Number.isFinite(t)) return;
+        w.timeOfDay = ((t % 1) + 1) % 1;
+        this.broadcast({ t: 'clock', timeOfDay: w.timeOfDay });
+        return;
+      }
+      case 'tree:hit': {
+        const i = Number(msg.i);
+        if (!Number.isSafeInteger(i) || i < 0 || i > 200000) return;
+        const t = w.trees.get(i) || { health: CHOP_HITS, state: 'alive' };
+        if (t.state !== 'alive' || t.health <= 0) return;
+        t.health = Math.max(0, t.health - 1);
+        const fell = t.health === 0;
+        if (fell) {
+          t.state = 'falling';
+          const fd = Array.isArray(msg.fallDir) && msg.fallDir.length === 2 && msg.fallDir.every(Number.isFinite)
+            ? msg.fallDir.map(Number) : [1, 0];
+          t.fallDir = fd;
+        }
+        w.trees.set(i, t);
+        this.broadcast({ t: 'tree:hit', i, health: t.health, state: t.state, by: c.id, fell,
+          hit: sanitizeHit(msg.hit), fallDir: t.fallDir || [1, 0] });
+        return;
+      }
+      case 'tree:gone': {
+        const i = Number(msg.i), t = w.trees.get(i);
+        if (!t) return;
+        t.state = 'gone'; t.health = 0; w.trees.set(i, t);
+        this.broadcast({ t: 'tree:gone', i, by: c.id });
+        return;
+      }
+      case 'log:hit': {
+        const i = Number(msg.i);
+        if (!Number.isSafeInteger(i) || i < 0 || i > 200000) return;
+        const t = w.logs.get(i) || { health: LOG_HITS, alive: true, gone: false };
+        if (!t.alive || t.gone || t.health <= 0) return;
+        t.health = Math.max(0, t.health - 1);
+        if (t.health === 0) t.alive = false;
+        w.logs.set(i, t);
+        this.broadcast({ t: 'log:hit', i, health: t.health, alive: t.alive, by: c.id, hit: sanitizeHit(msg.hit) });
+        return;
+      }
+      case 'log:gone': {
+        const i = Number(msg.i), t = w.logs.get(i);
+        if (!t || t.alive) return;
+        t.gone = true; w.logs.set(i, t);
+        this.broadcast({ t: 'log:gone', i, by: c.id });
+        return;
+      }
+      case 'resource:hit': {
+        const id = cleanText(msg.id, 64, '');
+        if (!/^[a-z_]+-\d+$/.test(id)) return;
+        const t = w.resources.get(id) || { health: RESOURCE_HITS, hitsTaken: 0, alive: true };
+        if (!t.alive || t.health <= 0) return;
+        t.health = Math.max(0, t.health - 1); t.hitsTaken++;
+        if (t.health === 0) t.alive = false;
+        w.resources.set(id, t);
+        this.broadcast({ t: 'resource:hit', id, health: t.health, hitsTaken: t.hitsTaken, alive: t.alive,
+          by: c.id, hit: sanitizeHit(msg.hit) });
+        return;
+      }
+      case 'build:add': {
+        const nid = Number(msg.nid), d = msg.d;
+        if (!Number.isSafeInteger(nid) || nid < 1 || !d || typeof d !== 'object' || typeof d.type !== 'string') return;
+        if (w.builds.size >= 1000) return;
+        const uid = `${c.id}:b${nid}`;
+        if (w.builds.has(uid)) return;
+        const rec = { uid, owner: c.id, nid, type: d.type.slice(0, 32), d };
+        w.builds.set(uid, rec);
+        this.broadcast({ t: 'build:add', ...rec });
+        return;
+      }
+      case 'build:remove': {
+        const uid = cleanText(msg.uid, 96, '');
+        const rec = w.builds.get(uid);
+        if (!rec) return;
+        w.builds.delete(uid);
+        this.broadcast({ t: 'build:remove', uid });
+        return;
+      }
+      case 'deploy:add': {
+        const nid = Number(msg.nid), type = cleanText(msg.type, 16, '');
+        if (!Number.isSafeInteger(nid) || nid < 1 || !['door', 'ladder', 'furnace'].includes(type)) return;
+        const uid = `${c.id}:e${nid}`;
+        if (w.deployables.has(uid) || w.deployables.size >= 2000) return;
+        const data = msg.data && typeof msg.data === 'object' ? msg.data : {};
+        if (type === 'door') data.open = !!data.open;
+        const rec = { uid, owner: c.id, nid, type, data };
+        if (type === 'furnace') { rec.state = normalizeFurnaceState(msg.state); rec.lastTick = Date.now(); }
+        w.deployables.set(uid, rec);
+        this.broadcast({ t: 'deploy:add', uid, owner: rec.owner, nid, type, data,
+          ...(type === 'furnace' ? { state: cloneFurnaceState(rec.state) } : {}) });
+        return;
+      }
+      case 'deploy:remove': {
+        const uid = cleanText(msg.uid, 96, ''), rec = w.deployables.get(uid);
+        if (!rec) return;
+        w.deployables.delete(uid);
+        this.broadcast({ t: 'deploy:remove', uid });
+        return;
+      }
+      case 'door:set': {
+        const rec = w.deployables.get(cleanText(msg.uid, 96, ''));
+        if (!rec || rec.type !== 'door') return;
+        rec.data.open = !!msg.open;
+        this.broadcast({ t: 'door:set', uid: rec.uid, open: rec.data.open, by: c.id });
+        return;
+      }
+      case 'furnace:set': {
+        const rec = w.deployables.get(cleanText(msg.uid, 96, ''));
+        if (!rec || rec.type !== 'furnace') return;
+        rec.state = normalizeFurnaceState(msg.state); rec.lastTick = Date.now();
+        this.broadcast({ t: 'furnace:set', uid: rec.uid, state: cloneFurnaceState(rec.state), by: c.id });
+        return;
+      }
+      case 'drop:add': {
+        const uid = cleanText(msg.uid, 96, '');
+        if (!uid.startsWith(c.id + ':') || w.drops.has(uid) || w.drops.size >= 5000) return;
+        const rec = this.cleanDrop(msg, c.id, uid);
+        if (!rec) return;
+        w.drops.set(uid, rec);
+        this.broadcast({ t: 'drop:add', rec });
+        return;
+      }
+      case 'drop:update': {
+        const uid = cleanText(msg.uid, 96, ''), rec = w.drops.get(uid);
+        if (!rec || rec.owner !== c.id) return;
+        rec.pos = vec3(msg.pos, rec.pos); rec.quat = vec4(msg.quat, rec.quat);
+        rec.sleeping = !!msg.sleeping;
+        this.broadcast({ t: 'drop:update', uid, pos: rec.pos, quat: rec.quat, sleeping: rec.sleeping, by: c.id });
+        return;
+      }
+      case 'drop:remove': {
+        const uid = cleanText(msg.uid, 96, '');
+        if (!w.drops.delete(uid)) return;
+        this.broadcast({ t: 'drop:remove', uid, by: c.id });
+        return;
+      }
+      case 'arrow:launch': {
+        const uid = cleanText(msg.uid, 96, ''), dropUid = cleanText(msg.dropUid, 96, '');
+        if (!uid.startsWith(c.id + ':') || !dropUid.startsWith(c.id + ':') || w.arrows.has(uid)) return;
+        if (w.arrows.size >= 1000) return;
+        const a = { uid, dropUid, owner: c.id, tip: vec3(msg.tip), vel: vec3(msg.vel),
+          dir: vec3(msg.dir, [0, 0, -1]), age: 0, updatedAt: Date.now() };
+        w.arrows.set(uid, a);
+        this.broadcast({ t: 'arrow:launch', arrow: { ...a } });
+        return;
+      }
+      case 'arrow:update': {
+        const uid = cleanText(msg.uid, 96, ''), a = w.arrows.get(uid);
+        if (!a || a.owner !== c.id) return;
+        a.tip = vec3(msg.tip, a.tip); a.vel = vec3(msg.vel, a.vel); a.dir = vec3(msg.dir, a.dir);
+        a.age = clampNum(msg.age, 0, 1e6, a.age);
+        a.updatedAt = Date.now();
+        this.broadcast({ t: 'arrow:update', uid, tip: a.tip, vel: a.vel, dir: a.dir, age: a.age, by: c.id });
+        return;
+      }
+      case 'arrow:stick': {
+        const uid = cleanText(msg.uid, 96, ''), a = w.arrows.get(uid);
+        if (!a || a.owner !== c.id) return;
+        const rec = this.cleanDrop(msg.rec, c.id, a.dropUid);
+        if (!rec) return;
+        rec.id = 'arrow'; rec.count = 1; rec.sleeping = true; rec.stuck = true; rec.arrow = true;
+        w.arrows.delete(uid); w.drops.set(rec.uid, rec);
+        this.broadcast({ t: 'arrow:stick', uid, dropUid: rec.uid, rec, by: c.id });
+        return;
+      }
+      case 'arrow:cancel': {
+        const uid = cleanText(msg.uid, 96, ''), a = w.arrows.get(uid);
+        if (!a || a.owner !== c.id) return;
+        w.arrows.delete(uid);
+        this.broadcast({ t: 'arrow:cancel', uid, by: c.id });
+        return;
+      }
+      default: return;
+    }
+  }
+
+  cleanDrop(msg, owner, uid) {
+    const id = cleanText(msg.id, 40, '');
+    if (!id || !/^[a-z_]+$/.test(id)) return null;
+    const count = Math.floor(clampNum(msg.count, 1, 1e6, 1));
+    return {
+      uid, owner, id, count, pos: vec3(msg.pos), quat: vec4(msg.quat),
+      sleeping: !!msg.sleeping, stuck: !!msg.stuck, arrow: !!msg.arrow,
+    };
+  }
+
+  tick() {
+    const now = Date.now();
+    const dt = clampNum((now - this.lastTick) / 1000, 0, 1, 0);
+    this.lastTick = now;
+    this.world.timeOfDay = (this.world.timeOfDay + dt / DAY_LENGTH) % 1;
+    for (const rec of this.world.deployables.values()) {
+      if (rec.type !== 'furnace') continue;
+      const elapsed = clampNum((now - rec.lastTick) / 1000, 0, 1, 0);
+      rec.lastTick = now;
+      const state = rec.state;
+      if (!state.on || state.fuel.count <= 0) continue;
+      const before = JSON.stringify(state);
+      simulateFurnace(state, elapsed);
+      if (JSON.stringify(state) !== before) {
+        this.broadcast({ t: 'furnace:update', uid: rec.uid, state: cloneFurnaceState(state), by: 'server' });
+      }
+    }
+    // An arrow whose shooter vanished never lands. Drop it after the same age
+    // limit the local simulation uses so late joiners never see frozen arrows.
+    for (const [uid, a] of [...this.world.arrows.entries()]) {
+      if (now - (a.updatedAt || now) > 35000) {
+        this.world.arrows.delete(uid);
+        this.broadcast({ t: 'arrow:cancel', uid, by: 'server' });
+      }
+    }
+    if (now - this.lastClockSent >= 1000) {
+      this.lastClockSent = now;
+      this.broadcast({ t: 'clock', timeOfDay: this.world.timeOfDay });
+    }
+  }
+}
+
+function handleHttp(req, res) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.writeHead(405, { Allow: 'GET, HEAD' }); res.end('Method Not Allowed'); return;
+  }
+  let pathname;
+  try { pathname = decodeURIComponent(new URL(req.url, 'http://localhost').pathname); }
+  catch (e) { res.writeHead(400); res.end('Bad Request'); return; }
+  if (pathname === '/') pathname = '/index.html';
+  const file = path.resolve(ROOT, '.' + pathname);
+  const rel = path.relative(ROOT, file);
+  const parts = rel.split(path.sep);
+  const blocked = !rel || rel.startsWith('..') || path.isAbsolute(rel) ||
+    parts.some((p) => p.startsWith('.')) || ['dbg', 'node_modules', 'Microsoft'].includes(parts[0]);
+  if (blocked) { res.writeHead(404, { 'Content-Type': 'text/plain' }); res.end('Not Found'); return; }
+  fs.stat(file, (err, stat) => {
+    if (err || !stat.isFile()) { res.writeHead(404, { 'Content-Type': 'text/plain' }); res.end('Not Found'); return; }
+    const ext = path.extname(file).toLowerCase();
+    const headers = {
+      'Content-Type': MIME[ext] || 'application/octet-stream',
+      'Content-Length': stat.size,
+      'Cache-Control': (ext === '.html' || ext === '.js' || ext === '.css') ? 'no-store' : 'public, max-age=3600',
+    };
+    res.writeHead(200, headers);
+    if (req.method === 'HEAD') { res.end(); return; }
+    fs.createReadStream(file).on('error', () => res.destroy()).pipe(res);
+  });
+}
+
+function attachWebSocket(req, socket, head) {
+  const url = new URL(req.url, 'http://localhost');
+  if (url.pathname !== '/ws') { socket.destroy(); return; }
+  const key = req.headers['sec-websocket-key'];
+  const version = req.headers['sec-websocket-version'];
+  if (!key || version !== '13' || String(req.headers.upgrade).toLowerCase() !== 'websocket') {
+    socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n'); socket.destroy(); return;
+  }
+  const accept = crypto.createHash('sha1').update(key + WS_GUID).digest('base64');
+  socket.write(
+    'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n' +
+    'Sec-WebSocket-Accept: ' + accept + '\r\n\r\n'
+  );
+  socket.setNoDelay(true);
+  guestNumber++;
+  const id = 'p' + crypto.randomBytes(5).toString('hex');
+  const requestedName = url.searchParams.get('name');
+  const name = cleanText(requestedName || '', 18, 'Wanderer ' + guestNumber);
+  const colorIndex = (guestNumber - 1) % PLAYER_COLORS.length;
+  const client = new Client(socket, id, name, PLAYER_COLORS[colorIndex]);
+  const roomName = sanitizeRoom(url.searchParams.get('room') || 'main');
+  let room = rooms.get(roomName);
+  if (!room) { room = new Room(roomName); rooms.set(roomName, room); }
+  room.join(client);
+  if (head && head.length) client.onData(head);
+}
+
+function createDustServer() {
+  const server = http.createServer(handleHttp);
+  server.on('upgrade', (req, socket, head) => {
+    try { attachWebSocket(req, socket, head); }
+    catch (e) { try { socket.destroy(); } catch (_) { /* ignore */ } }
+  });
+  server.dustRooms = rooms;
+  return server;
+}
+
+if (require.main === module) {
+  const port = Number(process.argv[2] || process.env.PORT || DEFAULT_PORT);
+  const server = createDustServer();
+  server.on('error', (err) => {
+    if (err.code === 'EADDRINUSE') console.error(`Port ${port} is already in use. Dust may already be running at http://localhost:${port}/`);
+    else console.error(err);
+    process.exit(1);
+  });
+  server.listen(port, '0.0.0.0', () => {
+    console.log(`Dust multiplayer server running at http://localhost:${port}/`);
+    console.log(`Open the same URL on other devices on your network to play in the shared world.`);
+  });
+}
+
+module.exports = { createDustServer, simulateFurnace, normalizeFurnaceState, Room };
