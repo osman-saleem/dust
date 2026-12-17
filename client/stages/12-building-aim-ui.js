@@ -161,6 +161,47 @@ function rayOBBEntry(o, dir, cx, cy, cz, hx, hy, hz, yaw) {
   return tMax >= 0 ? tMin : null;
 }
 
+// Entry distance of a world-space view ray into a horizontal, convex floor
+// slab (its footprint polygon extruded from bottomY to topY), or null when the
+// ray misses it. Floors on upper storeys live above the eye, so looking UP at
+// one must test its real 3D volume; a downward-only ray/top-plane or a ground
+// aim point cannot tell which elevated tile the reticle is actually over.
+function rayFloorSlabEntry(o, dir, poly, bottomY, topY) {
+  if (!poly || !poly.length) return null;
+  const EPS = 1e-6;
+  let tMin = 0, tMax = Infinity;
+  // Vertical extent of the slab.
+  if (Math.abs(dir.y) < 1e-9) {
+    if (o.y < bottomY - EPS || o.y > topY + EPS) return null;
+  } else {
+    let a = (bottomY - o.y) / dir.y, b = (topY - o.y) / dir.y;
+    if (a > b) { const s = a; a = b; b = s; }
+    if (a > tMin) tMin = a;
+    if (b < tMax) tMax = b;
+    if (tMin > tMax + EPS) return null;
+  }
+  // Horizontal interior is the intersection of the edge half-planes. The
+  // footprint generators wind counter-clockwise, so (ez, -ex) points outward.
+  for (let k = 0; k < poly.length; k++) {
+    const a = poly[k], b = poly[(k + 1) % poly.length];
+    const ex = b[0] - a[0], ez = b[1] - a[1];
+    const len = Math.hypot(ex, ez) || 1;
+    const nx = ez / len, nz = -ex / len;
+    const po = (o.x - a[0]) * nx + (o.z - a[1]) * nz;
+    const dr = dir.x * nx + dir.z * nz;
+    if (Math.abs(dr) < 1e-9) {
+      if (po > EPS) return null;
+      continue;
+    }
+    const t = -po / dr;
+    if (dr > 0) {
+      if (t < tMax) tMax = t;
+    } else if (t > tMin) tMin = t;
+    if (tMin > tMax + EPS) return null;
+  }
+  return tMax >= 0 ? tMin : null;
+}
+
 const _lookO = new THREE.Vector3(), _lookD = new THREE.Vector3();
 
 // ---- gaze-only placement outline -------------------------------------
@@ -285,6 +326,10 @@ function lookCandidatesFor(type, aim) {
       if (px == null || pz == null) continue;
       if ((px - o.x) * _lookD.x + (pz - o.z) * _lookD.z <= 0) continue;
       let tier = 0, lateral = 0, along = 0, align = 0, aimDist = 0, aimX = aim.x, aimZ = aim.z;
+      // The reticle's real 3D ray is the primary aiming signal. A floor on an
+      // upper storey is seen at its own height, not where the ray would land
+      // on the ground; rank an actual volume hit ahead of any fallback.
+      const rayT = rayFloorSlabEntry(o, _lookD, d.poly, d.minY, d.maxY);
       if (c.slot.snapFloor != null) {
         const anchor = pieceById(c.slot.snapFloor);
         if (!anchor) continue;
@@ -328,11 +373,22 @@ function lookCandidatesFor(type, aim) {
       markReach(c);
       c._floorTier = tier; c._floorLateral = lateral; c._floorAlong = along; c._floorAlign = align;
       c._floorAimDist = aimDist; c._floorAimX = aimX; c._floorAimZ = aimZ;
+      c._floorRayT = rayT;
       out.push(c);
     }
     out.sort((a, b) => {
       const va = a.ok ? 0 : 1, vb = b.ok ? 0 : 1;
       if (va !== vb) return va - vb;
+      // If the reticle ray actually enters a floor slab (top, underside or
+      // side), that tile is literally being aimed at. The nearest entered slab
+      // is the one the player can see at the crosshair. This handles elevated
+      // and upward views, where the old top-plane/ground projection had no hit
+      // and silently fell back to a different tile.
+      if (a._floorRayT != null || b._floorRayT != null) {
+        if (a._floorRayT == null) return 1;
+        if (b._floorRayT == null) return -1;
+        if (Math.abs(a._floorRayT - b._floorRayT) > 1e-4) return a._floorRayT - b._floorRayT;
+      }
       const as = a.slot.snapFloor != null ? 1 : 0, bs = b.slot.snapFloor != null ? 1 : 0;
       if (as !== bs) return as - bs; // aimed foundation-slab ceiling stays preferred
       if (as === 1) {
