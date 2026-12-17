@@ -116,7 +116,10 @@ Additional gameplay regressions:
   ore nodes are solid, silhouette-shaped props with walkable tops: the furnace
   side follows the pot lathe dimensions, a node uses its rendered lumpy
   triangles and horizontal hull slices, and the player can land on both tops
-  from above or by holding W and jumping beside them.
+  from above or by holding W and jumping beside them. It also guards against
+  phantom top support: spawning and walking downhill from the spawn point must
+  stay on the real terrain, not on an invisible platform around distant ore
+  nodes (the closest-point foot-overhang sampling is local to each prop).
 - `node dbg/task8_ladder.js` — ladder placement, climbing and jump physics.
   Jumping with no movement keys launches straight up (7.5 m/s); holding W (or
   another movement key) launches along the look-relative movement direction
