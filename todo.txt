@@ -14,3 +14,4 @@
    DONE af0300d — jumps launch ballistically at 7.5 m/s: Space alone straight up, movement keys along look-relative direction (W level = pure forward); velocity is carried out of the zone into gravity; `node dbg/task8_ladder.js` 23/23.
 
 6: add a text chat that everyone on the server can chat with. t to open it, enter to send message, tab to close it, and whenever the text chat closes, from either a message getting sent or you exiting with tab, the cursor should go back to controlling the camera again. really i dont see a scenario that the cursor should be free to move unless im in some kind of gui.
+   DONE 4e6d161 — room-wide server chat: T opens focused composer, Enter sends+closes, Tab cancels+closes, both restore hidden-cursor camera control (native lock or soft-lock fallback); `SHOT=1 node dbg/task18_text_chat.js` 28/28.
