@@ -74,7 +74,7 @@ const IDS = ['wood', 'stone', 'sulfur_ore', 'metal_ore', 'high_quality_metal_ore
     if (id === 'wood') check('wood held as real bundle of cut logs', v.meshCount >= 25 && v.model.logs === 5 && v.names.filter((n) => n.startsWith('wood-log-bark-')).length === 5, v.names);
     if (id === 'build_plan') {
       check('blueprint is blue textured paper with visible drawings', v.materials.some((m) => m.includes('MeshStandardMaterial+map')) && v.model.rolls === 4 && v.meshCount === 13, { mats: v.materials, model: v.model });
-      check('blueprint viewmodel is in the lower centre, clear of the hotbar', v.px.cx > 580 && v.px.cx < 700 && v.px.top > 180 && v.px.top < 300 && v.px.bottom > 480 && v.px.bottom < 590 && v.px.left > 330 && v.px.right < 960 && v.px.cy > 330, v.px);
+      check('blueprint viewmodel is held low in the right-hand, entirely outside the centre reticle zone', v.px.cx > 850 && v.px.cx < 1000 && v.px.cy > 540 && v.px.top > 400 && v.px.bottom > 700 && v.px.left > 650 && v.px.right < 1210, v.px);
     }
     if (id === 'stone' || id === 'sulfur_ore' || id === 'metal_ore' || id === 'high_quality_metal_ore') {
       check(id + ': looks like the real node (same geometry as world node + same PBR material/texture)', v.sameNodeGeo && v.sameTexture && v.sameMaterialParams, { sameNodeGeo: v.sameNodeGeo, sameTexture: v.sameTexture, sameMaterialParams: v.sameMaterialParams, mats: v.materials });

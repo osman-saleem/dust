@@ -400,9 +400,11 @@ export function createItemModels(deps) {
     metal_ore: { rest: ROCK_REST }, high_quality_metal_ore: { rest: ROCK_REST },
     // Tied log bundle rests diagonally in the right hand.
     wood: { rest: { p: [0.23, -0.18, -0.55], r: [0.55, 0.18, -0.55] } },
-    // Blueprint is held front-facing at lower centre, slightly tilted so the
-    // rolled top/bottom and side edges show their thickness.
-    build_plan: { rest: { p: [0.015, -0.035, -0.625], r: [-0.12, 0.015, -0.035] } },
+    // Blueprint is held front-facing in the lower-right hand, well below the
+    // reticle so the centre of the screen and the placement preview stay clear.
+    // Lowered from y -0.035 (the old screen-centre pose) to -0.29 and moved
+    // from x 0.015 to 0.32; the slight tilt still shows the rolled edges.
+    build_plan: { rest: { p: [0.32, -0.29, -0.625], r: [-0.12, 0.015, -0.035] } },
   };
 
   // World mesh for a dropped item: every resource, the wood bundle and the
