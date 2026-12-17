@@ -487,3 +487,26 @@ node dbg/task26_death_backpack.js      exit=0  ALL PASS 17/17
 ```
 
 Remaining scope/risk for item 7: reset is local to the respawning player's inventory; the server does not validate or replicate inventory contents (existing client-owned inventory model). Consumable/chamber state is reset, but lifetime shot counters used by diagnostics are not reset. Intentional death-backpack duplication remains as the owner said it may be solved later.
+
+## Current backlog — floor snapping follows the reticle (todo item 6)
+
+| # | Task | Commit | Check command | Result |
+|---|---|---|---|---|
+| 6 | Fix floor snapping preferring a tile other than the valid aimed spot shown in `incorrect-snapping.png` | `825007a` | `node dbg/task29_floor_snap_aim.js` | PASS (8/8), exit0, zero page errors. Root causes: (1) `lookCandidatesFor` floor edge joins were ranked for all underfoot candidates by largest horizontal heading dot product, ignoring where the centre ray actually met the floor plane and player off-centre offset; other-floor candidates were also demoted behind any valid underfoot edge; (2) ghost cache signature omitted `cx/cz/snapFloor/cx...`, so square floors sharing fid/sup/yaw/top never rebuilt when the aimed tile changed, leaving the old ghost visible. Fix: for each edge-join `snapFloor`, intersect the real centre look ray `_lookD` with that candidate's floor-top plane (when looking downward), then score distance from that aimed point to the candidate footprint polygon (0 if inside). Sort valid candidates: foundation-slab ceiling preference retained; edge-join tiles by aimed footprint distance across underfoot and other slabs, ties by heading alignment then underfoot tier. Store `_floorAimDist/_floorAimX/_floorAimZ` for tests. Ghost signature now includes type/sup/fid/snapFloor/e/x/z/cx/cz/yaw/base/top. Scenario1: floor at origin, player off-centre at(-1.2,1.2), yaw.70/pitch-.60. Both west(-3,0) and north(0,-3) valid; heading favours north (.765>.644) but ray plane target(-2.801,-0.701) is INSIDE west tile (aimDist0 vs north1.527). Selected ghost moved from stale east/north to exact west(-3,0), green; actual placeFromAim committed slab(-3,0) same top. Scenario2: 2-tile platform (orig0, north0,-3), player at origin, yaw-.5/pitch-.3. Candidates: aimed tile(3,-3) attached to other north slab tier2 aimDist.323; heading-favoured underfoot east(3,0) tier1 aimDist3.323; north-next(0,-6) align.878 aimDist1.135. New selected valid tile(3,-3), ghost exact there, placeFromAim commits(3,-3) flush same top. `SHOT=1` regenerated `dbg/task29_floor_snap_aim.png`, inspected: live build HUD, green ghost lies directly around the centre reticle on the aimed west tile, own floor brown at lower right. |
+
+### Feature-branch verification after syncing primary
+
+Commit `825007a` on `fix/floor-snap-aimed-spot`; `git fetch origin` / `git pull --ff-only origin master` primary still `2df6e38`, merge up to date, `git merge-base --is-ancestor master HEAD` exit0. Fresh project `node server.js 8021` per probe, no SHOT override, stopped each; exit0 and zero page errors:
+
+```
+node dbg/task1_hq_metal.js          exit=0  ALL PASS 14/14
+node dbg/task2_item_models.js       exit=0  ALL PASS 37/37
+node dbg/task3_furnace.js           exit=0  ALL PASS 66/66
+node dbg/task13_multiplayer.js      exit=0  ALL PASS 40/40
+REQUIRED_SUITE                      exit=0  157/157
+node dbg/task29_floor_snap_aim.js   exit=0  ALL PASS 8/8
+node dbg/task3_floor_snapping.js    exit=0  ALL PASS 20/20
+node dbg/task6_look_placement.js    exit=0  ALL PASS
+```
+
+Remaining scope/risk: targeting ray-plane scoring is applied to floor-family edge joins (square/triangle floors), which is the reported snapping issue; walls/stairs/foundations retain their existing aimed socket logic. Other historical probes such as `task4_snap.js` run exit0 but do not print a summary. Direct screenshot recreation of the owner's exact 2560x1217 custom building was not possible from the image alone; deterministic off-centre diagonal and cross-anchor regressions cover the same preference/stale-ghost mechanisms.
