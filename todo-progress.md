@@ -596,3 +596,32 @@ node dbg/task26_death_backpack.js      exit=0  ALL PASS 17/17
 ```
 
 Remaining scope/risk: stability is a game-balanced heuristic, not a finite-element structural solver; conductance/load constants were tuned empirically so normal existing houses/walls/floors stay valid while runaway height/span collapses. Foundations are treated as ideal sources with finite coupling; adjacent foundations alone do not directly conduct to each other, only through attached floor slabs or shared wall members. Stairs/foundations/other piece types use the same type coefficients (tested L-stairs remains stable under normal placement and task13 all passes), but exhaustive limit measurements focused on wall columns and square-floor cantilevers. Stability is enforced by the placing/removing clients (consistent with client-owned building mutations), not independently simulated by the server; connected observers refresh on replication, and late-join snapshots may briefly show default100 until the next remove/add refresh because welcome suppresses destructive recalculation to avoid intermediate-order false collapses. No stability meter HUD widget was added; values are stored on pieces and exposed via `window.__island.build.stabilities`, suitable for HUD follow-up if desired.
+
+## Final backlog status — all unfinished todo.txt items completed
+
+All unfinished items in the owner's list (2 through 10; item 1 was already DONE before this session) are implemented, recorded, merged into `master`, and pushed to `origin/master`. Final merged primary commit under test: `757dc34` (after the stability merge). Every probe below ran against a fresh project `node server.js 8021` with no SHOT override; each server was stopped immediately afterwards. All exited 0 with zero console/page errors:
+
+```
+node dbg/task1_hq_metal.js                 exit=0  ALL PASS 14/14
+node dbg/task2_item_models.js              exit=0  ALL PASS 37/37
+node dbg/task3_furnace.js                  exit=0  ALL PASS 66/66
+node dbg/task13_multiplayer.js             exit=0  ALL PASS 40/40
+REQUIRED_SUITE                             exit=0  157/157
+node dbg/task19_vitals.js                  exit=0  ALL PASS 28/28
+node dbg/task21_arrow_hits.js              exit=0  ALL PASS 26/26
+node dbg/task22_arrow_attachment.js        exit=0  ALL PASS 11/11
+node dbg/task24_server_arrow_authority.js  exit=0  ALL PASS 6/6
+node dbg/task25_arrow_support_loss.js      exit=0  ALL PASS 17/17
+node dbg/task26_death_backpack.js          exit=0  ALL PASS 17/17
+node dbg/task27_ladder_stack_jolt.js       exit=0  ALL PASS 9/9
+node dbg/task28_respawn_inventory.js       exit=0  ALL PASS 10/10
+node dbg/task29_floor_snap_aim.js          exit=0  ALL PASS 8/8
+node dbg/task30_building_shards.js         exit=0  ALL PASS 9/9
+node dbg/task31_building_stability.js      exit=0  ALL PASS 8/8
+node dbg/task8_ladder.js                   exit=0  ALL PASS 23/23
+node dbg/task3_floor_snapping.js           exit=0  ALL PASS 20/20
+node dbg/task6_look_placement.js           exit=0  ALL PASS
+node dbg/task1_ladder_stacking.js          exit=0  ALL PASS
+```
+
+After the final run port8021 was not listening and no project Dust server process (managed background jobs stopped, per-probe child servers stopped, detached smoke server ended) remained. This final section is a documentation-only commit on `docs/final-backlog-verification`; runtime files are byte-identical to the fully verified `757dc34` primary.
