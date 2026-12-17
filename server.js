@@ -28,6 +28,8 @@ const ARROW_STEP_METERS = 0.08;
 const ARROW_EYE_HEIGHT = 1.7;
 const ARROW_DAMAGE_BODY = 40;
 const ARROW_DAMAGE_HEADSHOT = 80;
+const BACKPACK_LIFETIME_MS = 60 * 60 * 1000;
+const BACKPACK_SLOTS = 30;
 const MAX_STACK = 1000;
 const CHAT_MAX_LENGTH = 300;
 const CHAT_HISTORY_LIMIT = 100;
@@ -88,6 +90,18 @@ function normalizeStack(s, allowed) {
   const count = clampNum(s.count, 0, MAX_STACK, 0);
   return count > 0 ? { id: s.id, count } : null;
 }
+function sanitizeInventory(input) {
+  const out = new Array(BACKPACK_SLOTS).fill(null);
+  if (!Array.isArray(input)) return out;
+  for (let i = 0; i < Math.min(input.length, BACKPACK_SLOTS); i++) {
+    const s = input[i];
+    if (!s || typeof s !== 'object' || typeof s.id !== 'string' || !/^[a-z_]{1,40}$/.test(s.id)) continue;
+    const count = Math.floor(clampNum(s.count, 0, MAX_STACK, 0));
+    if (count > 0) out[i] = { id: s.id, count };
+  }
+  return out;
+}
+function cloneStacks(items) { return items.map((s) => s ? { ...s } : null); }
 function zeroMap(keys) { return Object.fromEntries(keys.map((k) => [k, 0])); }
 
 function unitVec3(v, fallback = [0, 0, -1]) {
@@ -309,7 +323,7 @@ class Client {
     this.room = null; this.closed = false; this.buffer = Buffer.alloc(0);
     this.fragments = []; this.fragmentOpcode = 0; this.fragmentBytes = 0;
     this.player = { id, name, color, x: 0, y: 0, z: 0, yaw: 0, headYaw: 0, pitch: 0, ready: false,
-      health: 100, hunger: 100, water: 100, alive: true };
+      health: 100, hunger: 100, water: 100, alive: true, diedAt: null };
     socket.on('data', (chunk) => this.onData(chunk));
     socket.on('close', () => this.onClose());
     socket.on('error', () => this.onClose());
@@ -408,10 +422,11 @@ class Room {
     this.nextSpawn = 0;
     this.chatLog = [];
     this.chatSeq = 0;
+    this.backpackSeq = 0;
     this.world = {
       timeOfDay: 0.30, trees: new Map(), logs: new Map(), resources: new Map(),
       builds: new Map(), deployables: new Map(), drops: new Map(), arrows: new Map(),
-      players: new Map(),
+      players: new Map(), backpacks: new Map(),
     };
     this.lastTick = Date.now();
     this.lastClockSent = 0;
@@ -437,6 +452,7 @@ class Room {
         const { _worldStick, ...publicArrow } = a;
         return { ...publicArrow };
       }),
+      backpacks: [...w.backpacks.values()].map((b) => ({ ...b, items: cloneStacks(b.items) })),
     };
   }
 
@@ -490,10 +506,13 @@ class Room {
     // server-confirmed arrow hits are authoritative, and a stale packet sent
     // before the hit must not roll the wound back. Only player:respawn heals.
     // Hunger and water have no mechanics yet and stay fixed at 100.
+    const wasAlive = p.health > 0;
     p.health = Math.min(p.health, clampNum(s.health, 0, 100, p.health));
     p.hunger = 100;
     p.water = 100;
     p.alive = p.health > 0;
+    if (!p.alive && wasAlive) p.diedAt = Date.now();
+    else if (p.alive) p.diedAt = null;
     p.ready = true;
     this.broadcast({ t: 'player:state', state: { ...p } }, client.id);
   }
@@ -514,7 +533,41 @@ class Room {
         // views/observers); the local target already reset its own HUD.
         const p = c.player;
         p.health = 100; p.hunger = 100; p.water = 100; p.alive = true;
+        p.diedAt = null; c.deathBackpackId = null;
         this.broadcast({ t: 'player:state', state: { ...p } });
+        return;
+      }
+      case 'player:death': {
+        // The dying client supplies its inventory contents exactly once per
+        // death. Only a server-dead player may leave a backpack; the room owns
+        // the container record, its expiry (one hour), and empty-removal.
+        const p = c.player;
+        if (p.alive || p.health > 0) return;
+        if (c.deathBackpackId && w.backpacks.has(c.deathBackpackId)) return;
+        const items = sanitizeInventory(msg.items);
+        if (!items.some(Boolean)) { c.deathBackpackId = null; return; }
+        const now = Date.now();
+        const uid = `${c.id}:bp${++this.backpackSeq}`;
+        const rec = {
+          uid, owner: c.id, ownerName: c.name, x: p.x, y: p.y, z: p.z, yaw: p.yaw,
+          items, createdAt: now, expiresAt: now + BACKPACK_LIFETIME_MS,
+        };
+        c.deathBackpackId = uid;
+        w.backpacks.set(uid, rec);
+        this.broadcast({ t: 'backpack:add', rec: { ...rec, items: cloneStacks(rec.items) } });
+        return;
+      }
+      case 'backpack:set': {
+        const uid = cleanText(msg.uid, 96, ''), rec = w.backpacks.get(uid);
+        if (!rec) return;
+        const items = sanitizeInventory(msg.items);
+        if (!items.some(Boolean)) {
+          w.backpacks.delete(uid);
+          this.broadcast({ t: 'backpack:remove', uid, reason: 'empty', by: c.id });
+          return;
+        }
+        rec.items = items; rec.updatedAt = Date.now();
+        this.broadcast({ t: 'backpack:set', uid, items: cloneStacks(items), by: c.id });
         return;
       }
       case 'player:hit': {
@@ -769,7 +822,8 @@ class Room {
     const requested = zone === 'headshot' ? ARROW_DAMAGE_HEADSHOT : ARROW_DAMAGE_BODY;
     const applied = Math.min(target.health, requested);
     target.health = Math.max(0, target.health - requested);
-    target.alive = target.health > 0;
+        target.alive = target.health > 0;
+        if (!target.alive) target.diedAt = Date.now();
     const d = unitVec3(contact.dir);
     const point = contact.point.slice();
     // The authoritative arrow record is already embedded in the victim's
@@ -790,7 +844,7 @@ class Room {
     this.broadcast({
       t: 'player:hit', attacker: a.owner, target: target.id, zone, damage: requested, applied,
       health: target.health, alive: target.alive, point, dir: d, uid: a.uid,
-      dropUid: rec.uid, rec, serverHit: true,
+      dropUid: rec.uid, rec, serverHit: true, diedAt: target.diedAt || null,
     });
   }
 
@@ -843,6 +897,13 @@ class Room {
         continue;
       }
       this.broadcast({ t: 'arrow:update', uid, tip: a.tip, vel: a.vel, dir: a.dir, age: a.age });
+    }
+    // Dead players' bags remain lootable for one hour, then disappear.
+    for (const [uid, rec] of [...this.world.backpacks.entries()]) {
+      if (now >= rec.expiresAt) {
+        this.world.backpacks.delete(uid);
+        this.broadcast({ t: 'backpack:remove', uid, reason: 'expired', by: 'server' });
+      }
     }
     if (now - this.lastClockSent >= 1000) {
       this.lastClockSent = now;
