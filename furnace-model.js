@@ -8,6 +8,17 @@ let clayTex = null;
 let glowTex = null;
 const geometryCache = {};
 
+// Outer lathe silhouette [radius, height] from bottom centre to top centre,
+// shared with the player's collision profile so the hitbox follows the visible
+// pot belly, narrowing shoulder, neck and crown instead of one fat cylinder.
+export const FURNACE_BODY_PROFILE = [
+  [0.00, 0.00], [0.414, 0.000], [0.476, 0.018], [0.500, 0.060], [0.498, 0.098],
+  [0.480, 0.150], [0.462, 0.220], [0.448, 0.330], [0.446, 0.420], [0.458, 0.530],
+  [0.468, 0.635], [0.456, 0.750], [0.424, 0.850], [0.376, 0.934], [0.324, 0.996],
+  [0.287, 1.040], [0.274, 1.100], [0.284, 1.155], [0.276, 1.225], [0.238, 1.297],
+  [0.200, 1.355], [0.177, 1.393], [0.000, 1.395],
+];
+
 function getClayTexture() {
   if (clayTex) return clayTex;
   const S = 256;
@@ -65,13 +76,7 @@ function getGeometry() {
   if (geometryCache.body) return geometryCache;
   // Pot-bellied hand-thrown clay kiln. Max radius is exactly 0.50 m, so its
   // width is 1.00 m = one third of the 3 m wall module. Origin at bottom centre.
-  const profile = [
-    [0.00, 0.00], [0.414, 0.000], [0.476, 0.018], [0.500, 0.060], [0.498, 0.098],
-    [0.480, 0.150], [0.462, 0.220], [0.448, 0.330], [0.446, 0.420], [0.458, 0.530],
-    [0.468, 0.635], [0.456, 0.750], [0.424, 0.850], [0.376, 0.934], [0.324, 0.996],
-    [0.287, 1.040], [0.274, 1.100], [0.284, 1.155], [0.276, 1.225], [0.238, 1.297],
-    [0.200, 1.355], [0.177, 1.393], [0.000, 1.395],
-  ].map(([x, y]) => new THREE.Vector2(x, y));
+  const profile = FURNACE_BODY_PROFILE.map(([x, y]) => new THREE.Vector2(x, y));
   geometryCache.body = new THREE.LatheGeometry(profile, 40);
   geometryCache.baseBand = new THREE.TorusGeometry(0.476, 0.018, 8, 40); geometryCache.baseBand.rotateX(Math.PI / 2);
   geometryCache.shoulderBand = new THREE.TorusGeometry(0.427, 0.016, 8, 40); geometryCache.shoulderBand.rotateX(Math.PI / 2);
