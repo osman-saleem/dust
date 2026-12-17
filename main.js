@@ -3835,14 +3835,17 @@ window.addEventListener('resize', () => {
 // vertical distance from its bottom. Only the player's foot point decides
 // membership, so looking freely never changes whether they are held.
 let ladderJumpLatch = false;
-// A ladder jump is a true ballistic launch, not the old brief push that the
-// viscous ladder drag immediately swallowed. While this flag is set the
-// launched velocity is carried unchanged through the invisible zone; the
-// frame the feet leave the zone normal gravity takes over with exactly the
-// velocity they had at the boundary (no speed boost or damping snap).
+// True only while a fresh jump impulse is still visibly above ordinary slow
+// ladder climbing. It is diagnostic: unlike the old launch flag it NEVER
+// disables the viscous drag. A ladder jump is a quick, brief velocity jolt;
+// molasses damping immediately eats it unless the same displacement carries
+// the feet out of the zone. Once outside, normal gravity/movement keeps the
+// exact exit velocity (there is no speed boost or damping snap).
 let ladderLaunch = false;
+let ladderJumpTicks = 0;
 
 function ladderZoneAt(x, y, z) {
+  let best = null;
   for (const rec of DEPLOY.placed) {
     if (rec.type !== 'ladder') continue;
     const dx = x - rec.x, dz = z - rec.z;
@@ -3850,9 +3853,16 @@ function ladderZoneAt(x, y, z) {
     const depth = dx * rec.normal.x + dz * rec.normal.z;
     const along = y - rec.base;
     if (Math.abs(u) <= LADDER_ZONE_HALF_WIDTH && depth >= 0 && depth <= LADDER_ZONE_DEPTH &&
-        along >= -LADDER_ZONE_BELOW && along <= LADDER_H) return { rec, u, depth, along };
+        along >= -LADDER_ZONE_BELOW && along <= LADDER_H) {
+      // At a vertical stack's seam both zones can overlap slightly. Always
+      // choose the highest ladder whose zone contains the feet: the upper
+      // ladder begins below its own base (zoneBelow), so there is no gap and
+      // previously-placed lower ladders can never pin the climber to the
+      // upper ladder's underside.
+      if (!best || rec.base > best.rec.base) best = { rec, u, depth, along };
+    }
   }
-  return null;
+  return best;
 }
 
 // WASD inside the ladder zone moves along the actual 3D look direction
@@ -3900,15 +3910,14 @@ function updatePlayer(dt) {
   }
 
   // ---- Deployed-ladder zone: zero gravity, heavy drag, slow 3D WASD ------
-  // If the feet are in a ladder's invisible box, gravity is skipped and
-  // sprint state is ignored. Normal WASD input drives a slow target velocity
-  // along the full 3D look direction with exponential molasses drag. A fresh
-  // Space press is different: with W/A/S/D held it launches along the actual
-  // look-relative movement direction at LADDER_JUMP_SPEED (W + jump looking
-  // level = pure forward, no upward component); with no direction held it
-  // launches straight up. The launch velocity is preserved without drag while
-  // it crosses the zone. Leaving the box then falls through to the normal
-  // gravity code below carrying exactly the velocity reached at the boundary.
+  // Gravity is skipped and sprint ignored. WASD drives a slow target velocity
+  // along the full 3D look direction through exponential molasses drag.
+  // A fresh Space press gives a quick, brief velocity jolt: pure +Y with no
+  // movement held, otherwise along the look-relative held direction (W+jump
+  // looking level is pure forward). On following frames the SAME molasses
+  // drag applies to that velocity. Only if the jolt carries the feet outside
+  // the invisible box does normal gravity take over, starting with exactly
+  // the velocity at the boundary. There is no sustained high-speed mode.
   const ladderRig = ladderZoneAt(pos.x, pos.y, pos.z);
   if (ladderRig) {
     playerSprinting = false;
@@ -3924,15 +3933,19 @@ function updatePlayer(dt) {
       if (dir) vel.set(dir.x * LADDER_JUMP_SPEED, dir.y * LADDER_JUMP_SPEED, dir.z * LADDER_JUMP_SPEED);
       else vel.set(0, LADDER_JUMP_SPEED, 0);
       ladderLaunch = true;
-    } else if (!ladderLaunch) {
-      // Ordinary slow climbing is still governed by the heavy ladder drag.
+      ladderJumpTicks = 0;
+    } else {
+      // Ordinary slow climbing and the decaying tail of every jump use the
+      // same heavy ladder drag. A jump is never exempt from the molasses.
       vel.x += (tx - vel.x) * kv;
       vel.y += (ty - vel.y) * kv;
       vel.z += (tz - vel.z) * kv;
-    } else if (vel.lengthSq() < 1e-8) {
-      // A launch that was completely stopped by a wall/ceiling/floor is over,
-      // so it cannot leave the player hovering with a dead immune velocity.
-      ladderLaunch = false;
+      if (ladderLaunch) {
+        ladderJumpTicks++;
+        // Once the decaying jolt is back down to ordinary slow-climb speed,
+        // stop calling it a launch. Drag continues regardless of this flag.
+        if (vel.length() <= LADDER_MOVE_SPEED * LADDER_JUMP_TAIL + 0.02) ladderLaunch = false;
+      }
     }
     ladderJumpLatch = !!keys['Space'];
     onGround = false; // zero gravity: ground contact is just a solid boundary below
@@ -3968,7 +3981,7 @@ function updatePlayer(dt) {
     camera.rotation.set(pitch, headYaw, 0);
     return;
   }
-  ladderLaunch = false; // outside the zone, ordinary gravity/movement owns velocity
+  ladderLaunch = false; ladderJumpTicks = 0; // outside the zone, ordinary gravity/movement owns the exact exit velocity
   ladderJumpLatch = !!keys['Space']; // entering with Space already held must not auto-push
 
   // Sprinting only applies while moving straight forward; any strafe or
@@ -5155,7 +5168,7 @@ function enterDeath(cause) {
   deathCause = typeof cause === 'string' && cause.trim() ? cause.trim().slice(0, 64) : 'damage';
   for (const k in keys) keys[k] = false;
   altHeld = false; altSnapT = 0; playerSprinting = false;
-  ladderLaunch = false; ladderJumpLatch = false;
+  ladderLaunch = false; ladderJumpLatch = false; ladderJumpTicks = 0;
   primaryHeld = false;
   if (BOW.drawing || BOW.rmbHeld) releaseBowDraw();
   furnaceHold = null;
@@ -5208,7 +5221,7 @@ function respawnPlayer() {
   if (vitalEls.health) vitalEls.health.root.classList.remove('hit');
   for (const k in keys) keys[k] = false;
   altHeld = false; altSnapT = 0; playerSprinting = false;
-  ladderLaunch = false; ladderJumpLatch = false; primaryHeld = false; furnaceHold = null;
+  ladderLaunch = false; ladderJumpLatch = false; ladderJumpTicks = 0; primaryHeld = false; furnaceHold = null;
   const [sx, , sz] = SPAWN;
   pos.set(sx, sampleTerrain(sx, sz), sz); vel.set(0, 0, 0);
   onGround = true; landPause = 0;
@@ -8317,7 +8330,8 @@ const LADDER_ZONE_DEPTH = PLAYER_RADIUS + 0.18;                   // 0.78 m out 
 const LADDER_ZONE_BELOW = 0.10;                                   // include feet at floor/base level for boarding
 const LADDER_MOVE_SPEED = 1.1;    // m/s slow molasses-speed movement in the zone
 const LADDER_VISCOSITY = 14;      // 1/s response: heavy damping while climbing, not while launching
-const LADDER_JUMP_SPEED = 7.5;   // m/s ballistic launch: straight up with Space alone, else along the look-relative move direction
+const LADDER_JUMP_SPEED = 7.5;   // m/s initial brief jolt: straight up with Space alone, else along the look-relative held direction
+const LADDER_JUMP_TAIL = 1.35;   // diagnostic launch flag clears once the decaying jolt reaches normal slow-climb scale
 const ladderRailMat = new THREE.MeshStandardMaterial({ color: 0x8c5a2f, roughness: 0.9 });
 const ladderRungMat = new THREE.MeshStandardMaterial({ color: 0xc08f58, roughness: 0.88 });
 capFog(ladderRailMat); capFog(ladderRungMat);
@@ -9711,6 +9725,7 @@ const deployAPI = {
     return z ? { id: z.rec.id, u: z.u, depth: z.depth, along: z.along } : null;
   },
   get ladderLaunch() { return ladderLaunch; },
+  get ladderJumpAge() { return ladderJumpTicks; },
   held: heldDeployableId,
   place: tryPlaceDeployable,
   interact: tryToggleDoor,

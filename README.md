@@ -176,11 +176,17 @@ items out of the inventory to throw them.
 - A clay furnace workbench is opened with **E** and closed with **Tab** (or
   **Esc**/**E**), returning straight to camera control. **E** on a furnace
   still picks up/operates other aimed objects first as before.
-- On a deployed ladder, **Space** alone launches straight up; holding a
-  movement key while jumping launches along the look-relative direction
-  (holding **W** while looking level is purely forward). Launch speed is
-  7.5 m/s, velocity is preserved through the ladder zone, and the exact exit
-  velocity carries into normal gravity.
+- Vertically stacked ladders form one continuous climb: at the small overlap
+  between two ladders the higher ladder owns the movement zone, so the lower
+  ladder can never pin the player to the upper ladder's underside. Ordinary
+  **WASD** movement stays on the slow, heavily dragged molasses model.
+- On a deployed ladder, a fresh **Space** press is a quick, brief velocity
+  jolt: with no movement held it is straight up only; with movement held it
+  follows the look-relative direction (holding **W** while looking level is
+  purely forward). The first tick can reach 7.5 m/s, but the same heavy ladder
+  drag immediately decays it on following ticks instead of sustaining a high
+  speed. If that short jolt carries the feet out of the ladder zone, normal
+  gravity takes over with exactly the residual velocity at the boundary.
 
 ## Verification
 
@@ -225,12 +231,18 @@ Additional gameplay regressions:
   phantom top support: spawning and walking downhill from the spawn point must
   stay on the real terrain, not on an invisible platform around distant ore
   nodes (the closest-point foot-overhang sampling is local to each prop).
-- `node dbg/task8_ladder.js` — ladder placement, climbing and jump physics.
-  Jumping with no movement keys launches straight up (7.5 m/s); holding W (or
-  another movement key) launches along the look-relative movement direction
-  at the same speed, so looking level with W gives a purely forward jump.
-  The launch keeps its velocity through the ladder zone and leaves it
-  unchanged into normal gravity at the boundary.
+- `node dbg/task8_ladder.js` — ladder placement, climbing and brief-jolt
+  physics. Jumping with no movement keys is pure upward (7.5 m/s at the fresh
+  tick); holding W uses the look-relative direction. Inside the zone the jolt
+  is rapidly damped by the molasses (not a constant-speed push); if it exits
+  immediately or after damping, the exact boundary velocity carries into
+  normal gravity.
+- `node dbg/task27_ladder_stack_jolt.js` — two real stacked ladder
+  deployments across a two-storey wall. Samples the zone every 5 mm across
+  the seam (no gaps, upper owns overlap), climbs with WASD only through both
+  ladders to the top, crosses the seam with a damped Space jolt, verifies
+  quick exponential decay (7.5→5.94→4.70→3.72 m/s on successive 60 Hz ticks),
+  residual exit velocity into gravity, and a brief level W+Space forward jolt.
 - `SHOT=1 node dbg/task18_text_chat.js` — multi-client room chat regression:
   T/focus, typing, Enter send + close/relock, Tab cancel + close/relock,
   everyone-in-room delivery with names/colors, plain-text sanitization,
