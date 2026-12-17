@@ -690,4 +690,4 @@ node dbg/task6_bow_rest_lower.js            exit=0  ALL PASS (7/7)
 node dbg/task7_bow_return_smooth.js         exit=0  ALL PASS (10/10)
 ```
 
-All listed runs had zero page errors. Port 8021 was verified closed afterwards.
+All listed runs had zero page errors. Port 8021 was verified closed afterwards. A follow-up post-sync run of `node dbg/task7_bow_return_smooth.js` exposed a probe-only timing race: its `pre` sample array was empty (`[]`) because Puppeteer's immediate LMB down arrived before the fresh headless page's first animation frame; the aimed pose and the whole smooth return still passed. Test-only commit `ac65cf8` makes the probe wait for two actual pre-shot rAF samples before clicking LMB (no assertion weakened or removed). Two fresh-server reruns then both exited 0 with `ALL PASS (10/10)` and `TIMING shotReturn=349.4ms` / `350.0ms`, `intermediatePoses=16`, curve/rotation errors below 5e-16.
