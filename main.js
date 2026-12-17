@@ -3517,7 +3517,7 @@ document.addEventListener('keyup', (e) => {
     altSnapT = ALT_SNAP_TIME;
   }
 });
-window.addEventListener('blur', () => { for (const k in keys) keys[k] = false; altHeld = false; altSnapT = 0; });
+window.addEventListener('blur', () => { for (const k in keys) keys[k] = false; altHeld = false; altSnapT = 0; setSoftLock(false); });
 
 const overlay = document.getElementById('overlay');
 const crosshair = document.getElementById('crosshair');
@@ -3525,14 +3525,41 @@ const optionsEl = document.getElementById('options');
 const fovSliderEl = document.getElementById('fov-slider');
 const fovValueEl = document.getElementById('fov-value');
 let locked = false;
+// True between closing a gameplay dialog (usually with Escape) and actually
+// reacquiring pointer lock. Chrome/Edge may refuse requestPointerLock() from an
+// Escape keydown, so this grace mode keeps the cursor hidden and mouse-look
+// alive; the next permitted gesture upgrades it to real pointer lock.
+let softLocked = false;
 let optionsOpen = false;
 let started = false; // the start title/prompt is a one-time gate, never a pause/controls screen
 
+function setSoftLock(on) {
+  on = !!on;
+  if (softLocked === on) return;
+  softLocked = on;
+  document.body.classList.toggle('soft-locked', on);
+}
+
+function hasPointerControl() { return locked || softLocked; }
+
 overlay.addEventListener('click', () => renderer.domElement.requestPointerLock());
 document.addEventListener('pointerlockchange', () => {
+  const wasLocked = locked;
   locked = document.pointerLockElement === renderer.domElement;
-  if (locked) started = true;
+  if (locked) { started = true; setSoftLock(false); }
   syncOverlay();
+  // Browsers consume the physical Escape that leaves pointer lock themselves;
+  // the page never gets that first keydown. Treat an unexpected loss of lock
+  // during gameplay as that Escape press and open the options menu right away,
+  // instead of stranding the player with a free cursor until a second Escape.
+  // Programmatic releases for the inventory/furnace/build radial already have
+  // their own dialog flag set before exitPointerLock(), so they are ignored
+  // here. A blur (Alt-Tab) also releases the lock but is not an Escape press.
+  if (!locked && wasLocked && started && document.hasFocus() &&
+      !optionsOpen && !invOpen && !furnaceOpen && !furnaceRadialOpen && !BUILD.radialOpen) {
+    if (BUILD.mode === 'build') exitBuildMode(); // a browser-consumed Esc leaves build mode too
+    openOptions();
+  }
 });
 // Raw cursor position, tracked even while pointer lock is released so the
 // radial menu can highlight the wedge under the mouse.
@@ -3540,7 +3567,11 @@ const mouse = { x: window.innerWidth / 2, y: window.innerHeight / 2 };
 document.addEventListener('mousemove', (e) => {
   mouse.x = e.clientX;
   mouse.y = e.clientY;
-  if (!locked) return;
+  // While the soft lock is active the pointer is hidden even though the
+  // browser has not granted real pointer lock yet. mousemove movementX/Y is
+  // still reported, so camera look works immediately after Escape closes the
+  // menu instead of needing a click to re-lock first.
+  if (!locked && !softLocked) return;
   if (altHeld) {
     // Head turns freely while the body keeps its facing direction.
     // Clamp the offset after adding this event's delta, without reducing the
@@ -4671,15 +4702,40 @@ function syncOverlay() {
   // that Escape/options (or any other pointer-lock release) only ever shows the
   // relevant game UI: there is no controls/pause screen to pop back up.
   overlay.style.display = (!started && !invOpen && !BUILD.radialOpen && !optionsOpen && !furnaceOpen && !furnaceRadialOpen) ? 'flex' : 'none';
-  crosshair.style.display = (locked && !optionsOpen && !furnaceOpen && !furnaceRadialOpen) ? 'block' : 'none';
+  crosshair.style.display = ((locked || softLocked) && !optionsOpen && !furnaceOpen && !furnaceRadialOpen) ? 'block' : 'none';
 }
 
 function requestLock() {
+  // Hide the cursor and keep camera look alive straight away; a successful
+  // pointerlockchange clears the grace state in favour of the native lock.
+  setSoftLock(true);
   try {
     const p = renderer.domElement.requestPointerLock();
     if (p && p.catch) p.catch(() => {});
   } catch (e) { /* older browsers: ignore */ }
 }
+
+// Browsers reject pointer-lock requests made from an Escape keydown, which is
+// why closing the options menu with Escape used to leave a free cursor. The
+// soft lock above keeps looking/moving immediately; these trusted events try
+// to upgrade to real pointer lock as soon as the browser permits it. Escape
+// itself is excluded on keydown (it belongs to the dialog toggle), but its
+// keyup is a harmless extra chance to acquire the lock.
+window.addEventListener('keydown', (e) => {
+  if (!softLocked || locked || e.code === 'Escape') return;
+  if (optionsOpen || invOpen || furnaceOpen || furnaceRadialOpen || BUILD.radialOpen) return;
+  requestLock();
+}, true);
+window.addEventListener('keyup', (e) => {
+  if (e.code !== 'Escape' || !softLocked || locked) return;
+  if (optionsOpen || invOpen || furnaceOpen || furnaceRadialOpen || BUILD.radialOpen) return;
+  requestLock();
+}, true);
+window.addEventListener('pointerdown', (e) => {
+  if (!softLocked || locked) return;
+  if (optionsOpen || invOpen || furnaceOpen || furnaceRadialOpen || BUILD.radialOpen) return;
+  requestLock();
+}, true);
 
 // ---- Escape options menu ------------------------------------------------
 // FOV is live: every slider input updates the camera projection immediately.
@@ -4695,6 +4751,7 @@ function applyFov(value) {
 
 function openOptions() {
   if (optionsOpen || invOpen || BUILD.mode === 'build') return;
+  setSoftLock(false);
   optionsOpen = true;
   optionsEl.classList.add('open');
   // Releasing lock hands control to the real cursor so the slider can be
@@ -4727,6 +4784,7 @@ function toggleInventory(open) {
   upperEl.classList.toggle('open', invOpen);
   titleEl.classList.toggle('open', invOpen);
   if (invOpen) {
+    setSoftLock(false);
     if (document.exitPointerLock) document.exitPointerLock();
   } else {
     requestLock();
@@ -4753,7 +4811,7 @@ document.addEventListener('keydown', (e) => {
   }
   if (e.code === 'Tab') {
     e.preventDefault();
-    if (locked || invOpen) toggleInventory();
+    if (locked || softLocked || invOpen) toggleInventory();
     return;
   }
   if (e.code === 'Escape') {
@@ -4767,7 +4825,7 @@ document.addEventListener('keydown', (e) => {
     // Existing dropped-item pickup keeps priority; otherwise E operates a
     // door the player is looking at, or begins the tap/hold gesture on a
     // clay furnace (tap = GUI, hold = two-option radial).
-    if (!invOpen && locked) {
+    if (!invOpen && (locked || softLocked)) {
       if (!tryPickup() && !tryToggleDoor()) {
         const furn = !e.repeat ? furnaceUnderCrosshair() : null;
         if (furn && !furnaceHold) furnaceHold = { rec: furn, t: 0, active: false, down: true };
@@ -7172,6 +7230,7 @@ function radialWedge() {
 
 function openRadial() {
   if (BUILD.mode !== 'build' || !radialEl || BUILD.radialOpen) return;
+  setSoftLock(false);
   BUILD.radialOpen = true;
   // Every opening starts at the exact screen/radial centre, not wherever the
   // OS pointer happened to be when the previous radial closed.
@@ -7742,7 +7801,7 @@ function ensureDeployGhost(kind) {
 // The item currently held in the selected hotbar slot, when it is a
 // deployable and gameplay (not inventory/options/build mode) owns input.
 function heldDeployableId() {
-  if (!locked || invOpen || optionsOpen || BUILD.mode === 'build') return null;
+  if (!hasPointerControl() || invOpen || optionsOpen || BUILD.mode === 'build') return null;
   const it = inv[HOTBAR_START + selected];
   if (!it || it.count <= 0 || vmId !== it.id) return null;
   const def = ITEMS[it.id];
@@ -8335,6 +8394,7 @@ function furnaceUnderCrosshair(maxDist = 5.5) {
 function openFurnace(rec) {
   if (!rec || rec.type !== 'furnace') return false;
   if (furnaceOpen || optionsOpen || invOpen || BUILD.mode === 'build' || BUILD.radialOpen) return false;
+  setSoftLock(false);
   furnaceOpen = true; furnaceOpenRec = rec;
   document.body.classList.add('furnace-open');
   furnaceEl.classList.add('open'); furnaceEl.setAttribute('aria-hidden', 'false');
@@ -8451,6 +8511,7 @@ function updateFurnaceRadialHighlight() {
 
 function openFurnaceRadial(rec) {
   if (!rec || rec.type !== 'furnace' || !DEPLOY.placed.includes(rec) || furnaceRadialOpen) return false;
+  setSoftLock(false);
   furnaceRadialRec = rec; furnaceRadialOpen = true; furnaceRadialHi = -1;
   mouse.x = window.innerWidth / 2; mouse.y = window.innerHeight / 2;
   furnaceRadialEl.classList.add('open'); furnaceRadialEl.setAttribute('aria-hidden', 'false');
@@ -8779,7 +8840,7 @@ function updateThrown(dt) {
 }
 
 function updatePickupUI() {
-  if (invOpen || !locked || dropped.length === 0) {
+  if (invOpen || !hasPointerControl() || dropped.length === 0) {
     target = null;
     pickupEl.style.display = 'none';
     return;
@@ -8863,7 +8924,7 @@ function consumeArrowFromInventory() {
 }
 
 function startBowDraw() {
-  if (!locked || invOpen || BUILD.mode === 'build' || vmId !== 'bow' || BOW.drawing) return false;
+  if (!hasPointerControl() || invOpen || BUILD.mode === 'build' || vmId !== 'bow' || BOW.drawing) return false;
   BOW.rmbHeld = true;
   if (BOW.chambered <= 0) {
     if (!consumeArrowFromInventory()) {
@@ -8886,7 +8947,7 @@ function releaseBowDraw() {
 }
 
 function updateBow(dt) {
-  if (vmId !== 'bow' || !locked || invOpen || BUILD.mode === 'build') {
+  if (vmId !== 'bow' || !hasPointerControl() || invOpen || BUILD.mode === 'build') {
     // Losing focus/opening inventory/equipping another item cancels the pull.
     // The arrow stays chambered (already removed from the inventory).
     if (BOW.drawing || BOW.rmbHeld) {
@@ -9039,7 +9100,7 @@ function updateArrows(dt) {
 }
 
 function tryFireBow() {
-  if (!locked || invOpen || BUILD.mode === 'build' || vmId !== 'bow') return false;
+  if (!hasPointerControl() || invOpen || BUILD.mode === 'build' || vmId !== 'bow') return false;
   // Only a click made while RMB is still held and after the arrow is fully
   // pulled back launches it. Early clicks are ignored (not queued).
   if (!BOW.rmbHeld || !BOW.drawing || !BOW.ready || BOW.chambered < 1 || BOW.drawT < BOW.drawTime) return false;
@@ -9188,7 +9249,7 @@ const _zeroM = new THREE.Matrix4().makeScale(0, 0, 0);
 
 function startSwing() {
   const tool = vmId;
-  if (!locked || invOpen || BUILD.mode === 'build' || !SWING_CFG[tool] || swingT >= 0 || swingCooldown > 0) return false;
+  if (!hasPointerControl() || invOpen || BUILD.mode === 'build' || !SWING_CFG[tool] || swingT >= 0 || swingCooldown > 0) return false;
   swingT = 0;
   swingHit = false;
   swingTool = tool;
@@ -9208,7 +9269,7 @@ function swingAngle(u) {
 function updateSwing(dt) {
   if (swingCooldown > 0) swingCooldown = Math.max(0, swingCooldown - dt);
   const tool = (vmId === 'axe' || vmId === 'pickaxe') ? vmId : null;
-  if (!tool || !locked || invOpen || BUILD.mode === 'build') {
+  if (!tool || !hasPointerControl() || invOpen || BUILD.mode === 'build') {
     primaryHeld = false;
     swingT = -1; swingTool = null;
     return;
