@@ -207,3 +207,36 @@ AFFECTED_ADDITIONAL                     exit=0  77/77
 ```
 
 All outputs reported no page/console errors. The feature probe was also run with `$env:SHOT='1'` (same 11/11 result) and the environment override removed afterwards.
+
+### Synced feature-branch verification
+
+After committing the docs above (`945c6ab`), `git fetch origin` / `git pull --ff-only origin master` reported primary still at `004fe6d` and `git merge master` on `fix/arrows-stick-to-players` was already up to date; `git merge-base --is-ancestor master HEAD` exited 0. The project server was restarted for fresh post-sync runs. From the project root, with no SHOT override:
+
+```
+node dbg/task1_hq_metal.js              exit=0  ALL PASS 14/14
+node dbg/task2_item_models.js           exit=0  ALL PASS 37/37
+node dbg/task3_furnace.js               exit=0  ALL PASS 66/66
+node dbg/task13_multiplayer.js          exit=0  ALL PASS 40/40
+REQUIRED_SUITE                          exit=0  157/157
+node dbg/task22_arrow_attachment.js     exit=0  ALL PASS 11/11
+node dbg/task21_arrow_hits.js           exit=0  ALL PASS 26/26
+SYNCED_ARROW_CHECKS                     exit=0  37/37
+```
+
+### Probe stability follow-up and final merged-primary verification
+
+The synced `fix/arrows-stick-to-players` branch was merged into refreshed `master` with `git merge --no-ff fix/arrows-stick-to-players -m "Merge branch 'fix/arrows-stick-to-players'"`, producing `a03f555`. The required four-probe suite passed again there (157/157), but an additional `node dbg/task22_arrow_attachment.js` run reported 10/11 on its last, generic cleanup assertion. The new detailed diagnostics showed all arrow/pickup and gameplay invariants still good (all four clients had zero arrow drops, zero flying arrows, zero remote arrows, Alice/Cara/Dina health 100, Bob health 60, no keys latched, no page errors); only observer Cara had `optionsOpen=true`. Focus changes can release the observer's pointer lock and the game legitimately opens options, so requiring that unrelated UI state to be closed was an over-broad probe assertion. Follow-up `bafc39c` on `fix/task22-probe-stability` removes only that final `!optionsOpen` requirement, keeps a fuller diagnostic dump and leaves every arrow/error/key assertion in place. The before-fix run had 8 genuine arrow failures, so the regression coverage is unchanged. Before merging the follow-up, fetch/pull reported primary unchanged; `git merge master` and `git merge-base --is-ancestor master HEAD` on the stability branch were clean, and `node dbg/task22_arrow_attachment.js` passed 11/11 there. It was merged into `master` with `--no-ff` as `7998cf3` (`Merge branch 'fix/task22-probe-stability'`); this follow-up touches only the probe, no runtime source.
+
+Final verification on merged primary `7998cf3`, with the project `node server.js 8021` running and no SHOT overrides, exact commands:
+
+```
+node dbg/task1_hq_metal.js              exit=0  ALL PASS 14/14
+node dbg/task2_item_models.js           exit=0  ALL PASS 37/37
+node dbg/task3_furnace.js               exit=0  ALL PASS 66/66
+node dbg/task13_multiplayer.js          exit=0  ALL PASS 40/40
+REQUIRED_SUITE                          exit=0  157/157
+node dbg/task22_arrow_attachment.js     exit=0  ALL PASS 11/11
+FINAL_MERGED_CHECKS                     exit=0  168/168
+```
+
+All runs reported zero FAIL lines and zero page/console errors. After the last probe the project Dust server was stopped and verified absent: port 8021 was not listening, no `node ... server.js` process remained, and no `cmd ... start-server.bat` process remained. Known scope/risk for item 1: the arrow is anchored to the victim's feet/body-yaw frame rather than a separately animated limb bone, so it follows all player translation, vertical movement and body turning but does not add extra sway from arm/leg animation; body-shape deformation and corpse/backpack behavior are item 4's scope. Remaining untested conditions are high-latency packet loss and long-session soak. These are implementation scope notes, not failures of the requested follow-while-moving behavior.
