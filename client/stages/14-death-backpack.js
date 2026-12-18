@@ -382,7 +382,7 @@ function backpackUnderCrosshair(maxDist = BACKPACK_REACH) {
 
 function openBackpack(rec) {
   if (!rec || !backpacks.includes(rec) || backpackOpen) return false;
-  if (playerDead || furnaceOpen || optionsOpen || invOpen || BUILD.mode === 'build' || BUILD.radialOpen) return false;
+  if (playerDead || furnaceOpen || optionsOpen || invOpen || craftOpen || BUILD.mode === 'build' || BUILD.radialOpen) return false;
   setSoftLock(false);
   backpackOpen = true; backpackOpenRec = rec;
   document.body.classList.add('backpack-open');

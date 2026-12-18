@@ -1241,6 +1241,9 @@ Object.defineProperty(window.__island, 'viewmodelLighting', {
   },
 });
 
+// Crafting menu/timed queue diagnostics and automation hooks (stage 08a).
+window.__island.crafting = craftAPI;
+
 // Escape-menu mouse sensitivity, readable and writable for diagnostics and
 // browser probes. The actual look handler lives in stage 06.
 Object.defineProperty(window.__island, 'mouseSensitivity', {
@@ -1259,6 +1262,7 @@ function animate() {
   updateGun(dt);
   updatePlayer(dt);
   updateGunEffects(dt);
+  updateCrafting(dt);
   updateDeploy(dt);
   updateFurnaceHold(dt);
   updateCodeLockHold(dt);

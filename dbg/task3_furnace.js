@@ -325,9 +325,14 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const afterTake = await ev(() => { const isl = window.__island; const f = isl.deploy.furnaces[isl.deploy.furnaces.length - 1]; const c = (id) => isl.inventory.slots.reduce((a, s) => a + (s && s.id === id ? s.count : 0), 0); return { out: f.output.map((s) => s && ({ id: s.id, count: s.count })), charcoal: c('charcoal'), sulfur: c('sulfur'), metal: c('metal'), takeExists: !!document.getElementById('furnace-take') }; });
   check('with no Take Outputs button, real mouse drags withdraw every remaining output stack into the inventory (charcoal +800, sulfur +600, metal +300; all three output slots empty)', afterMetalDrag.remaining.length === 2 && afterTake.takeExists === false && afterTake.out.every((s) => s === null) && afterTake.charcoal === invBeforeTake.charcoal + 800 && afterTake.sulfur === invBeforeTake.sulfur + 600 && afterTake.metal === invBeforeTake.metal + 300, { afterTake, invBeforeTake, afterMetalDrag });
 
-  // Close the furnace dialog with Escape.
+  // Escape closes the furnace UI AND brings up OPTIONS; leaving OPTIONS
+  // returns straight to normal aiming (no previous menu restored).
   await page.keyboard.press('Escape'); await sleep(220);
-  check('Escape closes the furnace GUI and the inventory grid', await ev(() => !window.__island.deploy.open && !document.getElementById('furnace-ui').classList.contains('open') && !document.getElementById('inv-upper').classList.contains('open') && !document.body.classList.contains('furnace-open')));
+  const escapeFurnace = await ev(() => ({ furnace: __island.deploy.open, inv: __island.inventory.open, options: __island.optionsOpen, openCls: document.getElementById('furnace-ui').classList.contains('open'), invCls: document.getElementById('inv-upper').classList.contains('open'), body: document.body.classList.contains('furnace-open'), optDisplay: getComputedStyle(document.getElementById('options')).display }));
+  check('Escape closes the furnace GUI and inventory grid and opens the OPTIONS dialog', !escapeFurnace.furnace && !escapeFurnace.inv && !escapeFurnace.openCls && !escapeFurnace.invCls && !escapeFurnace.body && escapeFurnace.options && escapeFurnace.optDisplay === 'flex', escapeFurnace);
+  await page.keyboard.press('Escape'); await sleep(220);
+  const leaveFurnaceOptions = await ev(() => ({ options: __island.optionsOpen, furnace: __island.deploy.open, invOpen: __island.inventory.open, locked: !!document.pointerLockElement }));
+  check('leaving OPTIONS returns directly to normal aiming with the furnace UI closed', !leaveFurnaceOptions.options && !leaveFurnaceOptions.furnace && !leaveFurnaceOptions.invOpen && leaveFurnaceOptions.locked, leaveFurnaceOptions);
 
   // ---------- 9. Burning visuals: visible flame + real warm point light ----------
   const flameState = await ev(async () => {

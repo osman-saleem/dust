@@ -908,6 +908,82 @@
       #backpack-ui #backpack-grid { gap: 5px; }
       #backpack-ui .backpack-slot { width: max(15px, calc((50vw - 420px) / 6)); height: max(15px, calc((50vw - 420px) / 6)); }
     }
+
+    /* ---- Crafting: vertical categories + recipe cards + bottom job queue ----
+       Same inventory design language: neutral translucent dark sheets, white
+       sans-serif type, plain brighter translucent rectangles, zero radius.
+       Q opens crafting; Q/Tab swap crafting<->inventory; Esc from either
+       closes it and opens OPTIONS. Movement keys stay live while this is up. */
+    #crafting-ui {
+      position: fixed; inset: 0; z-index: 45; display: none; pointer-events: none;
+      color: #fff; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; user-select: none;
+      background: rgba(8, 12, 16, 0.28);
+    }
+    #crafting-ui.open { display: block; }
+    #crafting-ui .craft-shell {
+      position: absolute; inset: 0; box-sizing: border-box; padding: 24px 28px 20px;
+      display: grid; grid-template-columns: 196px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto;
+      gap: 14px 18px;
+    }
+    #crafting-ui .craft-nav, #crafting-ui .craft-main, #crafting-ui .craft-queue {
+      pointer-events: auto; box-sizing: border-box; border: 1px solid rgba(255, 255, 255, 0.10); border-radius: 0;
+      background: rgba(23, 26, 29, 0.78); box-shadow: 0 20px 60px rgba(0, 0, 0, 0.38);
+      -webkit-backdrop-filter: blur(9px); backdrop-filter: blur(9px);
+    }
+    #crafting-ui .craft-nav { display: flex; flex-direction: column; gap: 5px; padding: 10px; overflow-y: auto; }
+    #crafting-ui .craft-nav-btn {
+      appearance: none; display: block; width: 100%; flex: 0 0 auto; height: 44px; padding: 0 14px;
+      text-align: left; border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 0; cursor: pointer;
+      background: rgba(225, 228, 228, 0.10); color: rgba(255, 255, 255, 0.86);
+      font: 600 15px/1 system-ui, -apple-system, "Segoe UI", sans-serif; letter-spacing: .7px;
+    }
+    #crafting-ui .craft-nav-btn:hover { background: rgba(232, 235, 235, 0.20); color: #fff; }
+    #crafting-ui .craft-nav-btn.active { background: rgba(74, 143, 194, 0.52); border-color: rgba(181, 221, 247, 0.72); color: #fff; }
+    #crafting-ui .craft-main { padding: 20px 22px 18px; overflow-y: auto; }
+    #crafting-ui .craft-heading { margin: 0 0 16px; font: 700 28px/1.1 system-ui, -apple-system, "Segoe UI", sans-serif; letter-spacing: 2px; color: #fff; text-shadow: none; }
+    #crafting-ui .craft-recipes { display: grid; grid-template-columns: repeat(auto-fill, minmax(245px, 1fr)); gap: 12px; align-content: start; }
+    #crafting-ui .craft-recipe {
+      appearance: none; position: relative; display: grid; grid-template-columns: 86px minmax(0, 1fr); gap: 13px; align-items: center;
+      min-height: 116px; padding: 13px; box-sizing: border-box; text-align: left; cursor: pointer; color: #fff;
+      background: rgba(225, 228, 228, 0.12); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 0;
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif; transition: background-color .08s, border-color .08s;
+    }
+    #crafting-ui .craft-recipe:hover { background: rgba(232, 235, 235, 0.20); border-color: rgba(255, 255, 255, 0.18); }
+    #crafting-ui .craft-recipe.craftable { border-color: rgba(255, 255, 255, 0.18); }
+    #crafting-ui .craft-recipe.lacking { opacity: .62; }
+    #crafting-ui .craft-recipe-icon {
+      width: 86px; height: 86px; background-color: rgba(225, 228, 228, 0.20); border: 1px solid rgba(255, 255, 255, 0.08);
+      background-size: 74px 74px; background-position: center; background-repeat: no-repeat; box-sizing: border-box;
+    }
+    #crafting-ui .craft-recipe-name { display: block; font: 700 18px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif; letter-spacing: .4px; color: #fff; }
+    #crafting-ui .craft-yield { display: inline-block; margin-top: 4px; color: rgba(255, 255, 255, 0.72); font: 600 12px/1.2 ui-monospace, Consolas, monospace; letter-spacing: .3px; }
+    #crafting-ui .craft-costs { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+    #crafting-ui .craft-cost { display: inline-block; padding: 4px 7px; background: rgba(225, 228, 228, 0.12); border: 1px solid rgba(255,255,255,.08); font: 600 12px/1.1 system-ui, -apple-system, "Segoe UI", sans-serif; color: rgba(255, 255, 255, 0.9); white-space: nowrap; }
+    #crafting-ui .craft-cost.missing { color: #ffb8b0; background: rgba(255, 120, 110, 0.12); border-color: rgba(255, 150, 140, 0.28); }
+    #crafting-ui .craft-recipe-time { position: absolute; right: 10px; top: 9px; color: rgba(255, 255, 255, 0.52); font: 600 11px/1 ui-monospace, Consolas, monospace; letter-spacing: .3px; }
+    #crafting-ui .craft-empty { color: rgba(255, 255, 255, 0.52); font: 500 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; padding: 8px 2px; }
+    #crafting-ui .craft-queue { grid-column: 1 / -1; display: flex; align-items: center; gap: 16px; min-height: 108px; padding: 12px 16px; }
+    #crafting-ui .craft-queue-heading { flex: 0 0 auto; margin: 0; font: 700 15px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif; letter-spacing: 1.8px; text-transform: uppercase; color: rgba(255,255,255,.86); }
+    #crafting-ui .craft-queue-items { display: flex; align-items: center; gap: 8px; flex: 1 1 auto; min-width: 0; overflow-x: auto; min-height: 80px; scrollbar-width: thin; }
+    #crafting-ui .craft-queue-empty { color: rgba(255, 255, 255, 0.48); font: 500 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; padding-left: 4px; }
+    #crafting-ui .craft-queue-item {
+      appearance: none; flex: 0 0 76px; width: 76px; height: 76px; padding: 0; position: relative; overflow: hidden; cursor: pointer;
+      border: 1px solid rgba(255, 255, 255, 0.10); border-radius: 0; background-color: rgba(225, 228, 228, 0.18);
+      background-size: 62px 62px; background-repeat: no-repeat; background-position: center;
+    }
+    #crafting-ui .craft-queue-item:hover { border-color: rgba(255, 160, 150, 0.72); background-color: rgba(235, 238, 240, 0.24); }
+    #crafting-ui .craft-queue-item.active { border-color: rgba(181, 221, 247, 0.72); }
+    #crafting-ui .craft-queue-progress { position: absolute; left: 0; right: 0; bottom: 0; height: 100%; background: rgba(181, 221, 247, 0.22); pointer-events: none; }
+    #crafting-ui .craft-queue-time { position: absolute; right: 4px; bottom: 3px; color: #fff; font: 700 11px/1 ui-monospace, Consolas, monospace; text-shadow: 0 1px 2px rgba(0,0,0,.95); pointer-events: none; }
+    #crafting-ui .craft-queue-yield { position: absolute; left: 4px; top: 3px; color: #fff; font: 700 11px/1 ui-monospace, Consolas, monospace; text-shadow: 0 1px 2px rgba(0,0,0,.95); pointer-events: none; }
+    body.crafting-open #hotbar, body.crafting-open #inv-upper, body.crafting-open #inv-title,
+    body.crafting-open #chat, body.crafting-open #pickup, body.crafting-open #vitals { display: none !important; }
+    @media (max-width: 1050px) {
+      #crafting-ui .craft-shell { padding: 16px 16px 14px; grid-template-columns: 172px minmax(0, 1fr); gap: 10px 12px; }
+      #crafting-ui .craft-main { padding: 16px; }
+      #crafting-ui .craft-recipes { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 9px; }
+      #crafting-ui .craft-queue-heading { font-size: 13px; letter-spacing: 1.2px; }
+    }
   </style>
   <script type="importmap">
     { "imports": { "three": "./three.module.js" } }
@@ -987,6 +1063,19 @@
   <div id="radial"></div>
   <div id="radial-cursor" aria-hidden="true"><svg viewBox="0 0 28 32" aria-hidden="true"><path d="M2 1 L2 25.5 L8.2 20.1 L12.6 29.8 L16.6 28 L12.2 18.6 L20.8 18.6 Z" fill="#fff" stroke="#111" stroke-width="1.8" stroke-linejoin="round"/></svg></div>
   <div id="buildbar"></div>
+  <div id="crafting-ui" role="dialog" aria-label="Crafting" aria-hidden="true">
+    <div class="craft-shell">
+      <nav class="craft-nav" id="craft-nav" aria-label="Crafting categories"></nav>
+      <section class="craft-main" aria-live="polite">
+        <h2 class="craft-heading" id="craft-category-title">Items</h2>
+        <div class="craft-recipes" id="craft-recipes"></div>
+      </section>
+      <section class="craft-queue" aria-label="Crafting queue">
+        <h3 class="craft-queue-heading">Crafting Queue</h3>
+        <div class="craft-queue-items" id="craft-queue-items"><span class="craft-queue-empty">Queue is empty</span></div>
+      </section>
+    </div>
+  </div>
   <div id="furnace-ui" role="dialog" aria-label="Clay Furnace" aria-hidden="true">
     <div class="furnace-panel">
       <div class="furnace-heading">

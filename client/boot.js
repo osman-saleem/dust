@@ -35,6 +35,7 @@ export const CLIENT_STAGE_FILES = [
   './stages/06-player-input-physics.js',
   './stages/07-items-visuals-icons.js',
   './stages/08-inventory-vitals-ui.js',
+  './stages/08a-crafting.js',
   './stages/09-viewmodel-dragdrop.js',
   './stages/10-building-placement.js',
   './stages/11-building-visuals-commit.js',

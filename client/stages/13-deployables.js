@@ -998,14 +998,15 @@ function furnaceUnderCrosshair(maxDist = 5.5) {
 
 function openFurnace(rec) {
   if (!rec || rec.type !== 'furnace') return false;
-  if (furnaceOpen || backpackOpen || optionsOpen || invOpen || BUILD.mode === 'build' || BUILD.radialOpen || codePadOpen || codeLockRadialOpen) return false;
+  if (furnaceOpen || backpackOpen || optionsOpen || invOpen || craftOpen || BUILD.mode === 'build' || BUILD.radialOpen || codePadOpen || codeLockRadialOpen) return false;
   setSoftLock(false);
   furnaceOpen = true; furnaceOpenRec = rec;
   document.body.classList.add('furnace-open');
   furnaceEl.classList.add('open'); furnaceEl.setAttribute('aria-hidden', 'false');
   // Show the normal inventory grid next to the workbench for drag-and-drop.
   upperEl.classList.add('open'); titleEl.classList.add('open');
-  for (const k of ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ShiftLeft', 'ShiftRight', 'Space']) keys[k] = false;
+  // Do not clear movement keys here: the sidebar is non-modal and WASD/Space
+  // must keep moving the player while the furnace inventory is open.
   primaryHeld = false;
   if (document.pointerLockElement && document.exitPointerLock) document.exitPointerLock();
   locked = false;
@@ -1576,7 +1577,7 @@ function handleCodePadKeyDown(e) {
   if (digit !== null) { e.preventDefault(); if (!e.repeat) codePadAppendDigit(digit); return; }
   if (e.code === 'Backspace') { e.preventDefault(); if (!e.repeat) codePadBackspace(); return; }
   if (e.code === 'Delete') { e.preventDefault(); if (!e.repeat) codePadClear(); return; }
-  if (e.code === 'Escape') { e.preventDefault(); if (!e.repeat) closeCodePad(true); return; }
+  if (e.code === 'Escape') { e.preventDefault(); if (!e.repeat) { closeCodePad(false); openOptions(); } return; }
   if (e.code === 'Enter' || e.code === 'NumpadEnter') { e.preventDefault(); if (!e.repeat) submitCodePad(); return; }
   if (e.code === 'Tab') e.preventDefault();
 }
