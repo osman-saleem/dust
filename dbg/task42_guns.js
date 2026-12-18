@@ -90,7 +90,7 @@ const near = (a, b, tol) => typeof a === 'number' && typeof b === 'number' && Ma
   check('fresh loadout keeps the original hotbar and adds Rifle, Uzi and 128-round ammunition stacks above', baseline.len === 30 && JSON.stringify(baseline.items) === JSON.stringify(baseline.defaults) &&
     baseline.items[24].id === 'axe' && baseline.items[25].id === 'build_plan' && baseline.items[26].id === 'bow' && baseline.items[27].count === 40 && baseline.items[28].id === 'pickaxe' && baseline.items[29].id === 'door' &&
     JSON.stringify(baseline.items[3]) === JSON.stringify({ id: 'rifle', count: 1 }) && JSON.stringify(baseline.items[4]) === JSON.stringify({ id: 'uzi', count: 1 }) &&
-    JSON.stringify(baseline.items[5]) === JSON.stringify({ id: 'rifle_bullets', count: 128 }) && JSON.stringify(baseline.items[6]) === JSON.stringify({ id: '9mm_bullets', count: 128 }) && baseline.items.filter(Boolean).length === 13,
+    JSON.stringify(baseline.items[5]) === JSON.stringify({ id: 'rifle_bullets', count: 128 }) && JSON.stringify(baseline.items[6]) === JSON.stringify({ id: '9mm_bullets', count: 128 }) && JSON.stringify(baseline.items[7]) === JSON.stringify({ id: 'chest', count: 3 }) && JSON.stringify(baseline.items[8]) === JSON.stringify({ id: 'small_chest', count: 3 }) && baseline.items.filter(Boolean).length === 15,
   { items: baseline.items.map((v, i) => v ? `${i}:${v.id}x${v.count}` : null).filter(Boolean) });
 
   // ---------- start, open the real inventory and drag both guns into the hotbar ----------

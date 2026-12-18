@@ -899,6 +899,33 @@
     #backpack-ui #backpack-take-all:hover:not(:disabled) { background: rgba(255,255,255,.24); }
     #backpack-ui #backpack-hint { display: none; }
 
+    /* Chests use the same fixed-centre-inventory + left sidebar rule. The two
+       grids are 6 columns wide: large 6x8 (48 plain squares), small 6x3 (18).
+       Only z-index is raised here; inventory geometry is never touched. */
+    body.chest-open #inv-title, body.chest-open #inv-upper, body.chest-open #hotbar { z-index: 46; }
+    body.chest-open #drag-ghost { z-index: 60; }
+    #chest-ui { display: none; position: fixed; inset: 0; z-index: 44; pointer-events: none;
+      color: #fff; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+    #chest-ui.open { display: block; }
+    #chest-ui .chest-panel {
+      position: absolute; top: 74px; right: auto; left: max(12px, calc(50vw - 640px));
+      width: min(290px, calc(50vw - 371px)); box-sizing: border-box;
+      padding: 18px 16px 16px; border-radius: 0;
+      background: rgba(23, 26, 29, 0.82); border: 1px solid rgba(255, 255, 255, 0.10);
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.38);
+      -webkit-backdrop-filter: blur(9px); backdrop-filter: blur(9px); pointer-events: auto;
+    }
+    #chest-ui .chest-title { margin: 0 0 12px; font: 700 26px/1.1 system-ui, -apple-system, "Segoe UI", sans-serif; letter-spacing: 2px; color: #fff; text-shadow: none; }
+    #chest-ui #chest-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; justify-content: stretch; }
+    #chest-ui .chest-slot {
+      width: 100%; aspect-ratio: 1 / 1; position: relative; box-sizing: border-box; border-radius: 0;
+      background-color: rgba(225, 228, 228, 0.20); background-size: 82% 82%; background-repeat: no-repeat; background-position: center;
+      border: 1px solid rgba(255, 255, 255, 0.08); box-shadow: none;
+    }
+    #chest-ui .chest-slot .chest-count { position: absolute; right: 3px; bottom: 2px; font: 700 12px/1 ui-monospace, Consolas, monospace; color: #fff; text-shadow: 0 1px 3px rgba(0,0,0,.9); pointer-events: none; }
+    #chest-ui .chest-slot.drag-src { opacity: 0.35; }
+    #chest-ui .chest-slot.drag-over { border-color: rgba(255, 255, 255, 0.58); background-color: rgba(235, 238, 240, 0.25); }
+
     @media (max-width: 1279px) {
       #furnace-ui .furnace-panel { left: 12px; top: 70px; width: min(250px, calc(50vw - 371px)); padding: 16px 12px 14px; }
       #furnace-ui .furnace-row { gap: 6px; }
@@ -907,6 +934,9 @@
       #backpack-ui .backpack-panel { left: 12px; top: 70px; width: min(260px, calc(50vw - 371px)); padding: 16px 12px 14px; }
       #backpack-ui #backpack-grid { gap: 5px; }
       #backpack-ui .backpack-slot { width: max(15px, calc((50vw - 420px) / 6)); height: max(15px, calc((50vw - 420px) / 6)); }
+      #chest-ui .chest-panel { left: 12px; top: 70px; width: min(290px, calc(50vw - 371px)); padding: 16px 12px 14px; }
+      #chest-ui .chest-title { font-size: 24px; }
+      #chest-ui #chest-grid { gap: 5px; }
     }
 
     /* ---- Crafting: vertical categories + recipe cards + bottom job queue ----
@@ -1136,6 +1166,12 @@
         <button id="backpack-take-all" type="button">Take All</button>
         <div id="backpack-hint">Drag items into your inventory · Tab closes</div>
       </div>
+    </div>
+  </div>
+  <div id="chest-ui" role="dialog" aria-label="Chest" aria-hidden="true">
+    <div class="chest-panel">
+      <div class="chest-title" id="chest-title">Chest</div>
+      <div id="chest-grid"></div>
     </div>
   </div>
   <div id="furnace-radial" role="menu" aria-label="Furnace actions" aria-hidden="true">

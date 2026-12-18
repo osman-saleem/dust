@@ -382,7 +382,7 @@ function backpackUnderCrosshair(maxDist = BACKPACK_REACH) {
 
 function openBackpack(rec) {
   if (!rec || !backpacks.includes(rec) || backpackOpen) return false;
-  if (playerDead || furnaceOpen || optionsOpen || invOpen || craftOpen || BUILD.mode === 'build' || BUILD.radialOpen) return false;
+  if (playerDead || furnaceOpen || chestOpen || optionsOpen || invOpen || craftOpen || BUILD.mode === 'build' || BUILD.radialOpen) return false;
   setSoftLock(false);
   backpackOpen = true; backpackOpenRec = rec;
   document.body.classList.add('backpack-open');
@@ -481,6 +481,7 @@ function tryPlaceDeployable() {
   if (id === 'door') rec = placeDoor(cand);
   else if (id === 'ladder') rec = placeLadder(cand);
   else if (id === 'furnace') rec = placeFurnace(cand);
+  else if (id === 'chest' || id === 'small_chest') rec = placeChest(cand);
   else if (id === 'code_lock') rec = placeCodeLock(cand);
   if (!rec) return false;
   const slot = HOTBAR_START + selected;
@@ -500,7 +501,17 @@ function tryPlaceDeployable() {
 
 function updateDeploy(dt) {
   // Existing deployables keep animating even while the preview is hidden.
-  for (const rec of DEPLOY.placed) if (rec.type === 'door') updateDoor(rec, dt);
+  for (const rec of DEPLOY.placed) {
+    if (rec.type === 'door') updateDoor(rec, dt);
+    else if ((rec.type === 'chest' || rec.type === 'small_chest') && rec.lidPivot) {
+      // The locally opened chest lifts its lid while its storage UI is up.
+      const want = chestOpen && chestOpenRec === rec ? 1 : 0;
+      const k = dt > 0 ? 1 - Math.exp(-dt * 12) : 0;
+      rec.lidOpen = (rec.lidOpen || 0) + (want - (rec.lidOpen || 0)) * k;
+      if (Math.abs(want - rec.lidOpen) < 0.002) rec.lidOpen = want;
+      rec.lidPivot.rotation.x = -CHEST_LID_OPEN_ANGLE * rec.lidOpen;
+    }
+  }
   // Furnace clocks advance in real play time; dt=0 only refreshes visuals.
   tickFurnaces(dt);
   const id = heldDeployableId();
@@ -545,6 +556,7 @@ const deployAPI = {
   get placed() { return DEPLOY.placed; },
   get preview() { return DEPLOY.preview; },
   get ghost() { return DEPLOY.ghost; },
+  get ghostKind() { return DEPLOY.ghostKind; },
   get ghostVisible() { return !!(DEPLOY.ghost && DEPLOY.ghost.visible); },
   get doorDuration() { return DOOR_ANIM_TIME; },
   get doorOpenAngle() { return DOOR_OPEN_ANGLE; },
@@ -580,7 +592,45 @@ const deployAPI = {
       oreKinds: FURNACE_ORE_KINDS.slice(), outputKinds: FURNACE_OUTPUT_KINDS.slice(),
       recipes: Object.fromEntries(Object.entries(FURNACE_RECIPES).map(([k, r]) => [k, { ...r }])),
       smeltSecondsPerItem: { ...FURNACE_SMELT_TIME },
+      freePlacement: true, rotationStep: Math.PI / 2, shape: 'circle',
     };
+  },
+  // ---- free furniture placement + chest storage API ----
+  get chestConfig() {
+    return {
+      rotationStep: Math.PI / 2, reach: CHEST_REACH, openLidAngle: CHEST_LID_OPEN_ANGLE,
+      chests: Object.fromEntries(Object.entries(CHEST_SPECS).map(([k, c]) => [k, { ...c, slots: c.cols * c.rows }])),
+    };
+  },
+  get chests() { return DEPLOY.placed.filter((q) => q.type === 'chest' || q.type === 'small_chest'); },
+  get openChestId() { return chestOpenRec ? chestOpenRec.id : null; },
+  get chestOpen() { return chestOpen; },
+  get rotationQuarter() { return DEPLOY.rotationQuarter; },
+  get placementConfig() { return { free: true, rotationStep: Math.PI / 2, rotationQuarter: DEPLOY.rotationQuarter, shapeFurnace: 'circle', shapeChests: 'box' }; },
+  rotate: rotateHeldDeployable,
+  rotateHeld: rotateHeldDeployable,
+  furnitureSpec: (kind) => furnitureSpecFor(kind),
+  validatePlacement: (kind, x, z, yaw, supportId) => {
+    const spec = furnitureSpecFor(kind);
+    if (!spec) return { valid: false, reason: 'unknown furniture' };
+    const host = BUILD.pieces.find((p) => p.id === supportId);
+    if (!host || !host.d || !host.d.poly || !(IS_FOUND(host.type) || IS_FLOOR(host.type))) return { valid: false, reason: 'no support' };
+    const rYaw = Number(yaw) || 0, base = host.maxY;
+    const footprint = spec.shape === 'box' ? orientedFootprint(x, z, rYaw, spec.width, spec.depth) : null;
+    let reason = furnitureSupportReason(spec, x, z, footprint, host.d.poly);
+    if (!reason) reason = furnitureColliderClipReason(spec, x, z, base, rYaw, footprint);
+    if (!reason) reason = furniturePlayerClipReason(spec, x, z, base, rYaw, footprint);
+    return { valid: !reason, reason: reason || null, x, z, base, yaw: rYaw, supportId: host.id };
+  },
+  chestUnderCrosshair,
+  openChest, closeChest,
+  tryOpenChest: () => { const rec = chestUnderCrosshair(); return rec ? openChest(rec) : false; },
+  chestDeposit: (srcSlot, chestIndex) => depositInventorySlotToChest(srcSlot, chestIndex),
+  chestWithdraw: (chestSlot, invIndex) => withdrawChestStack({ chest: chestOpenRec, slot: chestSlot }, invIndex),
+  chestMove: (from, to) => moveChestStack(chestOpenRec, from, to),
+  chestItems: (recOrId) => {
+    const rec = typeof recOrId === 'object' ? recOrId : DEPLOY.placed.find((q) => q.id === recOrId);
+    return rec && rec.items ? rec.items.map((s) => s ? { id: s.id, count: s.count } : null) : null;
   },
   get openFurnaceId() { return furnaceOpenRec ? furnaceOpenRec.id : null; },
   get open() { return furnaceOpen; },

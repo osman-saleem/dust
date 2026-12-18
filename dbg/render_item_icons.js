@@ -9,7 +9,7 @@ const puppeteer = require('./virtual_input');
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const BASE = process.env.BASE_URL || 'http://localhost:8021';
 const ROOT = path.join(__dirname, '..');
-const ICON_IDS = ['axe', 'wood', 'build_plan', 'bow', 'arrow', 'pickaxe', 'door', 'ladder', 'furnace', 'code_lock', 'stone', 'metal_ore', 'high_quality_metal_ore', 'sulfur_ore'];
+const ICON_IDS = ['axe', 'wood', 'build_plan', 'bow', 'arrow', 'pickaxe', 'door', 'ladder', 'furnace', 'chest', 'small_chest', 'code_lock', 'stone', 'metal_ore', 'high_quality_metal_ore', 'sulfur_ore'];
 // Studio pose only (Euler XYZ on the fresh model root). Geometry/material and
 // scale are never changed: the icon is this item's actual rendered mesh.
 const ORIENT = {
@@ -22,6 +22,10 @@ const ORIENT = {
   door: { rot: [0.05, -0.43, 0] },
   ladder: { rot: [0.12, 0.30, 0.10] },
   furnace: { rot: [0.10, -0.36, 0] },
+  // Three-quarter product views matching large_box.webp / small_box.webp:
+  // camera sees the long front, the left end and the plank top.
+  chest: { rot: [0.21, -0.52, 0] },
+  small_chest: { rot: [0.30, -0.62, 0] },
   code_lock: { rot: [0.12, 0.28, 0.035] },
   stone: { rot: [0.16, 0.25, 0.08] },
   metal_ore: { rot: [0.15, 0.2, 0.10] },

@@ -28,16 +28,34 @@ scene.add(deployGroup);
 const DEPLOY = {
   placed: [],       // deployed records (doors now, more kinds can share this list)
   nextId: 1,
-  preview: null,    // current snapped candidate descriptor, or null
+  preview: null,    // current placement candidate descriptor, or null
   ghost: null,      // preview Group
   ghostKind: '',
+  rotationQuarter: 0, // R-cycled 90-degree placement offset for furniture (chests + furnace)
 };
+
+// ---- Chests: dimensions, storage grids and world-model proportions ---------
+// Free-placed storage furniture. Width runs along local X, depth along local Z
+// and height up from the base. The reference sizes are deliberately a little
+// smaller than an exact 1x1-room packing so a human can aim them with slack:
+//   large: length + rotated depth = 1.50 + 0.84 = 2.34 m in a 2.75 m interior
+//          (0.41 m spare), while one more unrotated chest never fits beside.
+//   small: two along the back wall use 2 x 1.00 = 2.00 m, leaving 0.75 m; the
+//          third only fits after a 90-degree turn (its depth is 0.58 m).
+const CHEST_SPECS = {
+  chest: { cols: 6, rows: 8, width: 1.50, depth: 0.84, height: 0.84, label: 'Chest' },
+  small_chest: { cols: 6, rows: 3, width: 1.00, depth: 0.58, height: 0.56, label: 'Small Chest' },
+};
+const CHEST_REACH = 4.6;
+const CHEST_LID_OPEN_ANGLE = 1.12;
+function isChestKind(type) { return type === 'chest' || type === 'small_chest'; }
+function chestSpecFor(type) { return isChestKind(type) ? CHEST_SPECS[type] : null; }
 
 // ---- Clay furnace: dimensions, fuel/smelt chemistry and deterministic tick --
 // A furnace is 1/3 of the 3 m wall module wide (1.00 m), so three fit across a
 // foundation/floor and nine fit in the 3x3 m square cell (a 1x1 build room).
 const FURNACE_WIDTH = BUILD_CELL / 3;              // 1.00 m
-const FURNACE_GRID = FURNACE_WIDTH;                // lattice pitch for 3 x 3 placements
+const FURNACE_GRID = FURNACE_WIDTH;                // legacy diagnostic value only; placement is free (no lattice)
 const FURNACE_HEIGHT = 1.405;
 const FURNACE_COLLIDER_RADIUS = 0.46;
 const FURNACE_REACH = 8.0;
@@ -342,6 +360,171 @@ function buildLadderModel(ghost) {
   return { root, meshes };
 }
 
+// ---- Chest world models: procedural weathered wooden trunks ---------------
+// Wood grain is a small deterministic canvas texture (no external art) used by
+// MeshStandardMaterial, so the same model reads as planked oak in the world and
+// in the transparent item-icon studio. Large chest: pale weathered trunk with
+// dark iron corner straps, a framed lid, a riveted latch and rope end handles,
+// following large_box.webp. Small chest: warmer, darker banded crate with a
+// four-board top and dark corner edging, following small_box.webp.
+function makeChestWoodTexture(seed, base, light, dark) {
+  const cv = document.createElement('canvas'); cv.width = cv.height = 128;
+  const c = cv.getContext('2d');
+  c.fillStyle = base; c.fillRect(0, 0, 128, 128);
+  const rng = mulberry32(seed >>> 0);
+  for (let i = 0; i < 85; i++) {
+    const y = rng() * 128, x = -20 + rng() * 90, len = 45 + rng() * 90, wob = 2.2 + rng() * 2.4;
+    c.globalAlpha = 0.06 + rng() * 0.16;
+    c.strokeStyle = rng() < 0.56 ? dark : light;
+    c.lineWidth = 0.7 + rng() * 2.6;
+    c.beginPath(); c.moveTo(x, y);
+    c.bezierCurveTo(x + len * 0.3, y + (rng() - 0.5) * wob, x + len * 0.65, y + (rng() - 0.5) * wob, x + len, y + (rng() - 0.5) * wob * 0.6);
+    c.stroke();
+  }
+  for (let k = 0; k < 3; k++) {
+    const kx = 18 + rng() * 92, ky = 18 + rng() * 92;
+    for (let ring = 3; ring >= 1; ring--) {
+      c.globalAlpha = 0.10 + ring * 0.04; c.strokeStyle = dark; c.lineWidth = 1.1;
+      c.beginPath(); c.ellipse(kx, ky, ring * 3.4, ring * 1.9, 0.12, 0, Math.PI * 2); c.stroke();
+    }
+    c.globalAlpha = 0.32; c.fillStyle = dark;
+    c.beginPath(); c.ellipse(kx, ky, 2.6, 1.5, 0.12, 0, Math.PI * 2); c.fill();
+  }
+  c.globalAlpha = 1;
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace; tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+  return tex;
+}
+function chestWoodMat(seed, base, light, dark, roughness = 0.88) {
+  const m = new THREE.MeshStandardMaterial({ map: makeChestWoodTexture(seed, base, light, dark), roughness, metalness: 0.02 });
+  capFog(m); return m;
+}
+const chestMats = {
+  pale: chestWoodMat(0xc4e51a, '#b29a78', '#d8c09a', '#7c6548'),
+  mid: chestWoodMat(0xc4e52b, '#9f8360', '#c3a67d', '#6f573b'),
+  dark: chestWoodMat(0xc4e53c, '#5b452e', '#7a5f40', '#3a2b1c', 0.9),
+  warm: chestWoodMat(0xc4e54d, '#a3794b', '#c99a64', '#75502e'),
+  warmLight: chestWoodMat(0xc4e55e, '#bd9260', '#dbb078', '#8b623c'),
+  iron: new THREE.MeshStandardMaterial({ color: 0x393c3e, roughness: 0.58, metalness: 0.48 }),
+  ironDark: new THREE.MeshStandardMaterial({ color: 0x232527, roughness: 0.64, metalness: 0.42 }),
+  steel: new THREE.MeshStandardMaterial({ color: 0x8e8e85, roughness: 0.38, metalness: 0.7 }),
+  rope: new THREE.MeshStandardMaterial({ color: 0xa69372, roughness: 1.0, metalness: 0.0 }),
+};
+for (const m of Object.values(chestMats)) capFog(m);
+
+function buildChestModel(kind, opts = {}) {
+  const spec = chestSpecFor(kind) || CHEST_SPECS.chest;
+  const ghost = !!opts.ghost;
+  const W = spec.width, D = spec.depth, H = spec.height;
+  const root = new THREE.Group();
+  root.name = ghost ? kind + '-ghost' : (kind === 'chest' ? 'chest-model' : 'small-chest-model');
+  const meshes = [];
+  const mat = (m) => ghost ? buildGhostMat : m;
+  const addBox = (parent, w, h, d, x, y, z, material) => {
+    const mesh = new THREE.Mesh(unitBox, mat(material));
+    mesh.scale.set(w, h, d); mesh.position.set(x, y, z);
+    parent.add(mesh); meshes.push(mesh); return mesh;
+  };
+  const lidPivot = new THREE.Group();
+  lidPivot.name = root.name + '-lid';
+  root.add(lidPivot);
+
+  if (kind === 'small_chest') {
+    const bodyTop = 0.445, lidH = H - bodyTop, hingeZ = -D / 2 + 0.03, cz = D / 2 - 0.03;
+    for (const sx of [-1, 1]) for (const sz of [-1, 1])
+      addBox(root, 0.085, 0.04, 0.075, sx * (W / 2 - 0.075), 0.02, sz * (D / 2 - 0.065), chestMats.dark);
+    addBox(root, W - 0.052, bodyTop - 0.045, D - 0.045, 0, 0.04 + (bodyTop - 0.045) / 2, 0, chestMats.warm);
+    // Three banded horizontal planks on the long faces and the two ends.
+    for (const sz of [-1, 1]) for (let i = 0; i < 3; i++)
+      addBox(root, W - 0.115, 0.108, 0.022, 0, 0.116 + i * 0.123, sz * (D / 2 - 0.011), i % 2 ? chestMats.warm : chestMats.warmLight);
+    for (const sx of [-1, 1]) for (let i = 0; i < 3; i++)
+      addBox(root, 0.022, 0.108, D - 0.105, sx * (W / 2 - 0.011), 0.116 + i * 0.123, 0, i % 2 ? chestMats.warm : chestMats.warmLight);
+    // Dark corner posts with thin bottom/top rails.
+    for (const sx of [-1, 1]) for (const sz of [-1, 1])
+      addBox(root, 0.062, 0.412, 0.062, sx * (W / 2 - 0.031), 0.238, sz * (D / 2 - 0.031), chestMats.dark);
+    for (const sz of [-1, 1]) {
+      addBox(root, W - 0.08, 0.034, 0.024, 0, bodyTop - 0.017, sz * (D / 2 - 0.011), chestMats.dark);
+      addBox(root, W - 0.08, 0.03, 0.024, 0, 0.055, sz * (D / 2 - 0.011), chestMats.dark);
+    }
+    // Hinged lid: short skirt and a four-board top running front to back.
+    lidPivot.position.set(0, bodyTop, hingeZ);
+    addBox(lidPivot, W - 0.004, 0.076, D - 0.004, 0, 0.038, cz, chestMats.warm);
+    const plankN = 4, gap = 0.009, innerW = W - 0.055;
+    const pw = (innerW - gap * (plankN - 1)) / plankN;
+    for (let i = 0; i < plankN; i++)
+      addBox(lidPivot, pw, 0.042, D - 0.035, -innerW / 2 + pw / 2 + i * (pw + gap), lidH - 0.021, cz,
+        i % 2 ? chestMats.warmLight : chestMats.warm);
+    // Dark hinge leaves on the back and a small iron hasp at the front.
+    for (const sx of [-1, 1])
+      addBox(lidPivot, 0.095, 0.036, 0.024, sx * 0.27, 0.05, -0.016, chestMats.ironDark);
+    addBox(lidPivot, 0.115, 0.08, 0.026, 0, 0.055, D - 0.046, chestMats.iron);
+    addBox(lidPivot, 0.06, 0.045, 0.026, 0, 0.055, D - 0.043, chestMats.steel);
+    addBox(root, 0.125, 0.05, 0.026, 0, 0.42, D / 2 - 0.012, chestMats.ironDark);
+  } else {
+    const bodyTop = 0.64, lidH = H - bodyTop, hingeZ = -D / 2 + 0.035, cz = D / 2 - 0.035;
+    // Stubby feet, dark plinth and the main body box.
+    for (const sx of [-1, 1]) for (const sz of [-1, 1])
+      addBox(root, 0.17, 0.06, 0.15, sx * (W / 2 - 0.13), 0.03, sz * (D / 2 - 0.105), chestMats.dark);
+    addBox(root, W - 0.045, 0.075, D - 0.045, 0, 0.0975, 0, chestMats.dark);
+    addBox(root, W - 0.035, bodyTop - 0.115, D - 0.035, 0, (bodyTop + 0.115) / 2, 0, chestMats.mid);
+    // Weathered vertical staves on the long faces.
+    for (const sz of [-1, 1]) {
+      const n = 5, total = W - 0.06, gap = 0.012, sw = (total - gap * (n - 1)) / n;
+      for (let i = 0; i < n; i++)
+        addBox(root, sw, 0.395, 0.022, -total / 2 + sw / 2 + i * (sw + gap), 0.405, sz * (D / 2 - 0.011),
+          (i + (sz > 0 ? 0 : 1)) % 2 ? chestMats.pale : chestMats.mid);
+    }
+    // Horizontal planks on the two ends, partly covered by straps and ropes.
+    for (const sx of [-1, 1]) for (let i = 0; i < 3; i++)
+      addBox(root, 0.022, 0.125, D - 0.17, sx * (W / 2 - 0.011), 0.235 + i * 0.155, 0, i === 1 ? chestMats.pale : chestMats.mid);
+    // Heavy dark iron corner straps and the iron bands under the lid / at the base.
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+      addBox(root, 0.105, 0.535, 0.024, sx * (W / 2 - 0.0525), 0.375, sz * (D / 2 - 0.004), chestMats.iron);
+      addBox(root, 0.024, 0.535, 0.115, sx * (W / 2 - 0.004), 0.375, sz * (D / 2 - 0.062), chestMats.iron);
+    }
+    addBox(root, W - 0.012, 0.066, D - 0.012, 0, 0.6, 0, chestMats.iron);
+    addBox(root, W - 0.01, 0.048, D - 0.01, 0, 0.142, 0, chestMats.ironDark);
+    // Hinged lid: dark lip, wood body, recessed plank field and iron top frame.
+    lidPivot.position.set(0, bodyTop, hingeZ);
+    addBox(lidPivot, W - 0.004, 0.055, D - 0.006, 0, 0.0275, cz, chestMats.iron);
+    addBox(lidPivot, W - 0.035, lidH - 0.058, D - 0.036, 0, 0.055 + (lidH - 0.058) / 2, cz, chestMats.mid);
+    const topPlankN = 3, topGap = 0.012, innerD = D - 0.155;
+    const pd = (innerD - topGap * (topPlankN - 1)) / topPlankN;
+    for (let i = 0; i < topPlankN; i++)
+      addBox(lidPivot, W - 0.20, 0.032, pd, 0, lidH - 0.021, cz - innerD / 2 + pd / 2 + i * (pd + topGap),
+        i === 1 ? chestMats.mid : chestMats.pale);
+    for (const sz of [-1, 1])
+      addBox(lidPivot, W - 0.004, 0.045, 0.068, 0, lidH - 0.024, cz + sz * (D / 2 - 0.038), chestMats.iron);
+    for (const sx of [-1, 1])
+      addBox(lidPivot, 0.082, 0.045, D - 0.14, sx * (W / 2 - 0.045), lidH - 0.024, cz, chestMats.ironDark);
+    for (const sx of [-1, 1]) for (const sz of [-1, 1])
+      addBox(lidPivot, 0.125, lidH - 0.022, 0.125, sx * (W / 2 - 0.0625), (lidH - 0.022) / 2 + 0.004, cz + sz * (D / 2 - 0.0665), chestMats.iron);
+    // Riveted latch plate straddling the lid seam at the front centre.
+    addBox(lidPivot, 0.235, 0.115, 0.032, 0, 0.075, D - 0.055, chestMats.iron);
+    addBox(lidPivot, 0.15, 0.06, 0.04, 0, 0.07, D - 0.055, chestMats.steel);
+    for (const sx of [-1, 1]) addBox(lidPivot, 0.022, 0.022, 0.024, sx * 0.095, 0.078, D - 0.047, chestMats.steel);
+    addBox(root, 0.22, 0.07, 0.03, 0, 0.592, D / 2 - 0.016, chestMats.iron);
+    addBox(root, 0.10, 0.075, 0.03, 0, 0.612, D / 2 - 0.015, chestMats.steel);
+    // Rope carry handles hanging from iron staples on both ends.
+    const handleGeo = new THREE.TorusGeometry(0.112, 0.022, 8, 16, Math.PI);
+    for (const sx of [-1, 1]) {
+      const rope = new THREE.Mesh(handleGeo, mat(chestMats.rope));
+      rope.name = root.name + '-rope-handle';
+      rope.position.set(sx * (W / 2 + 0.024), 0.44, 0);
+      rope.rotation.set(0, Math.PI / 2, Math.PI);
+      root.add(rope); meshes.push(rope);
+      for (const sz of [-1, 1]) addBox(root, 0.032, 0.06, 0.06, sx * (W / 2 + 0.014), 0.44, sz * 0.112, chestMats.ironDark);
+    }
+  }
+  root.userData.chestModel = kind;
+  root.userData.modelType = 'wooden-chest';
+  root.userData.chestWidth = W; root.userData.chestDepth = D; root.userData.chestHeight = H;
+  root.userData.restUpright = true; root.userData.restLift = 0;
+  root.userData.lidPivot = lidPivot;
+  return { root, lidPivot, meshes };
+}
+
 function ensureDeployGhost(kind) {
   if (!DEPLOY.ghost || DEPLOY.ghostKind !== kind) {
     if (DEPLOY.ghost) scene.remove(DEPLOY.ghost);
@@ -351,6 +534,8 @@ function ensureDeployGhost(kind) {
       DEPLOY.ghost = buildLadderModel(true).root;
     } else if (kind === 'furnace') {
       DEPLOY.ghost = buildFurnaceModel({ ghost: true, ghostMat: buildGhostMat }).root;
+    } else if (kind === 'chest' || kind === 'small_chest') {
+      DEPLOY.ghost = buildChestModel(kind, { ghost: true }).root;
     } else if (kind === 'code_lock') {
       DEPLOY.ghost = buildCodeLockModel({ ghost: true }).root;
     } else {
@@ -547,20 +732,128 @@ function ladderCandidateForRay(ray) {
   };
 }
 
-// ---- Furnace placement: third-of-a-tile lattice on foundations/floors -----
-// Only horizontal top surfaces of a foundation_* or floor_* piece are valid.
-// Square tiles expose a 3 x 3 lattice (local offsets -1, 0, +1 m, pitch 1 m):
-// nine furnaces fit in one 1x1 room cell. A triangular tile accepts the one
-// position where the 1 m kiln fits: its centroid.
-function furnaceCandidateForRay(ray) {
+// ---- Free furniture placement (clay furnace, chests) ----------------------
+// These deployables are positioned exactly where the aim ray meets the
+// walkable top of a foundation or a floor: there is no lattice or centre snap.
+// R adds quarter turns to the candidate yaw. A candidate is valid only when its
+// whole footprint is supported by that slab and would not clip any solid
+// collider (walls, stairs, foundations, trees, other deployables) or a player.
+// Dropped items carry no collider, so they never block a placement.
+function furnitureSpecFor(kind) {
+  if (kind === 'furnace') {
+    return { shape: 'circle', radius: FURNACE_COLLIDER_RADIUS, width: FURNACE_WIDTH,
+      depth: FURNACE_COLLIDER_RADIUS * 2, height: FURNACE_HEIGHT };
+  }
+  const c = chestSpecFor(kind);
+  if (c) return { shape: 'box', width: c.width, depth: c.depth, height: c.height };
+  return null;
+}
+function isRotatableDeployable(kind) { return kind === 'furnace' || kind === 'chest' || kind === 'small_chest'; }
+function orientedFootprint(x, z, yaw, width, depth) {
+  const cs = Math.cos(yaw), sn = Math.sin(yaw), hx = width / 2, hz = depth / 2;
+  return [[-hx, -hz], [hx, -hz], [hx, hz], [-hx, hz]].map(([lx, lz]) =>
+    [x + lx * cs + lz * sn, z - lx * sn + lz * cs]);
+}
+function circleHitsOrientedBox(cx, cz, r, x, z, cs, sn, hx, hz) {
+  const dx = cx - x, dz = cz - z;
+  const lx = dx * cs - dz * sn, lz = dx * sn + dz * cs;
+  const qx = THREE.MathUtils.clamp(lx, -hx, hx), qz = THREE.MathUtils.clamp(lz, -hz, hz);
+  const ex = lx - qx, ez = lz - qz;
+  return ex * ex + ez * ez < r * r - 1e-5;
+}
+function circleInsidePoly(cx, cz, r, poly) {
+  if (!pointInPoly([cx, cz], poly)) return false;
+  const [qx, qz] = closestOnPoly(poly, cx, cz);
+  return (cx - qx) ** 2 + (cz - qz) ** 2 >= (r - 0.002) ** 2;
+}
+function circleOverlapsPoly(cx, cz, r, poly) {
+  if (pointInPoly([cx, cz], poly)) return true;
+  const [qx, qz] = closestOnPoly(poly, cx, cz);
+  return (cx - qx) ** 2 + (cz - qz) ** 2 < r * r - 1e-5;
+}
+function colliderVerticalBand(c) {
+  const y0 = c.y0 !== undefined ? c.y0 : (c.baseY !== undefined ? c.baseY : -Infinity);
+  const y1 = c.y1 !== undefined ? c.y1 : (c.topY !== undefined ? c.topY : Infinity);
+  return [y0, y1];
+}
+// True when the proposed spec volume overlaps a solid registered collider.
+// A collider whose vertical band ends at (or starts above) the furniture only
+// touches it, so e.g. the supporting slab itself never blocks its own top.
+function furnitureColliderClipReason(spec, x, z, base, yaw, footprint) {
+  const top = base + spec.height;
+  const yawCs = Math.cos(yaw), yawSn = Math.sin(yaw);
+  const circle = spec.shape === 'circle';
+  // A 12 mm forgiveness inset makes tucking a chest into a corner practical
+  // for a human aim without allowing real clipping through walls or props.
+  const INSET = 0.012;
+  const r = circle ? Math.max(0.05, spec.radius - INSET) : 0;
+  const innerW = Math.max(0.05, spec.width - 2 * INSET), innerD = Math.max(0.05, spec.depth - 2 * INSET);
+  const innerFp = circle ? null : orientedFootprint(x, z, yaw, innerW, innerD);
+  for (const c of nearbyColliders(x, z)) {
+    const [cy0, cy1] = colliderVerticalBand(c);
+    if (cy1 <= base + 0.002 || cy0 >= top - 0.002) continue;
+    if (c.t === 4) {
+      if (circle) {
+        if (circleHitsOrientedBox(x, z, r, c.x, c.z, c.cs, c.sn, c.hx, c.hz)) return 'blocked';
+      } else {
+        const bp = orientedFootprint(c.x, c.z, Math.atan2(c.sn, c.cs), c.hx * 2, c.hz * 2);
+        if (polysOverlap(innerFp, bp)) return 'blocked';
+      }
+    } else if (c.t === 5 || c.t === 2) {
+      if (c.t === 2 && (!c.alive || !c.poly)) continue; // ground-away deadwood is gone
+      if (!c.poly) continue;
+      if (circle) { if (circleOverlapsPoly(x, z, r, c.poly)) return 'blocked'; }
+      else if (polysOverlap(innerFp, c.poly)) return 'blocked';
+    } else if (c.t === 3) {
+      for (const lv of c.levels || []) {
+        if (!lv || !lv.poly) continue;
+        if (circle) { if (circleOverlapsPoly(x, z, r, lv.poly)) return 'blocked'; }
+        else if (polysOverlap(innerFp, lv.poly)) return 'blocked';
+      }
+    } else if (c.t === 0) {
+      if (!(c.r > 0)) continue;
+      if (circle) {
+        if ((c.x - x) ** 2 + (c.z - z) ** 2 < (r + c.r - 0.002) ** 2) return 'blocked';
+      } else if (circleHitsOrientedBox(c.x, c.z, c.r - 0.004, x, z, yawCs, yawSn, innerW / 2, innerD / 2)) {
+        return 'blocked';
+      }
+    }
+  }
+  return null;
+}
+// Players are solid bodies for placement even though they are not part of the
+// static collider grid. The placer is included: you cannot conjure a chest or
+// furnace inside your own (or a remote player's) body.
+function furniturePlayerClipReason(spec, x, z, base, yaw, footprint) {
+  const top = base + spec.height, r = PLAYER_RADIUS - 0.01;
+  const hits = (px, py, pz) => {
+    if (py >= top - 0.01 || py + PLAYER_HEIGHT <= base + 0.01) return false;
+    if (spec.shape === 'circle') return Math.hypot(px - x, pz - z) < spec.radius + r - 0.002;
+    return circleHitsOrientedBox(px, pz, r, x, z, Math.cos(yaw), Math.sin(yaw), spec.width / 2, spec.depth / 2);
+  };
+  if (!playerDead && hits(pos.x, pos.y, pos.z)) return 'blocked by player';
+  if (MP && MP.remotePlayers) {
+    for (const p of MP.remotePlayers) {
+      if (p && p.alive !== false && hits(p.x, p.y, p.z)) return 'blocked by player';
+    }
+  }
+  return null;
+}
+function furnitureSupportReason(spec, x, z, footprint, poly) {
+  if (spec.shape === 'circle') return circleInsidePoly(x, z, spec.radius, poly) ? null : 'not fully supported';
+  for (const p of footprint) if (!pointInPoly(p, poly)) return 'not fully supported';
+  return null;
+}
+function freeFurnitureCandidateForRay(ray, kind) {
+  const spec = furnitureSpecFor(kind);
+  if (!spec) return null;
   camera.updateMatrixWorld(true);
   const supports = BUILD.pieces.filter((p) => p.d && p.d.poly && (IS_FOUND(p.type) || IS_FLOOR(p.type)));
   if (!supports.length) return null;
   _deployRay.set(ray.origin, ray.direction);
   // Cast against every building piece so aiming at a wall/stair cannot place
-  // "through" it onto a slab hidden behind. Existing furnaces are deliberately
-  // not blockers: the 3x3 lattice must stay placeable from one viewpoint even
-  // when nearer kilns stand between the player and the back row.
+  // "through" it onto a slab hidden behind. Other furniture is not a ray
+  // blocker; it is a solid collider in the candidate validation below.
   const hits = _deployRay.intersectObjects(BUILD.pieces.map((p) => p.group), true);
   for (const hit of hits) {
     if (hit.distance > FURNACE_REACH) break;
@@ -572,37 +865,34 @@ function furnaceCandidateForRay(ray) {
     // Must be hit on the walkable top (small grout/trim relief is accepted),
     // never the side or underside of the slab.
     if (hit.point.y < piece.maxY - 0.035 || hit.point.y > piece.maxY + 0.16) continue;
-    const d = piece.d;
-    let x, z;
-    if (piece.type === 'foundation_sq' || piece.type === 'floor_sq') {
-      const cs = Math.cos(d.yaw), sn = Math.sin(d.yaw);
-      const dx = hit.point.x - d.cx, dz = hit.point.z - d.cz;
-      const lx = dx * cs - dz * sn, lz = dx * sn + dz * cs;
-      const u = THREE.MathUtils.clamp(Math.round(lx / FURNACE_GRID), -1, 1) * FURNACE_GRID;
-      const v = THREE.MathUtils.clamp(Math.round(lz / FURNACE_GRID), -1, 1) * FURNACE_GRID;
-      x = d.cx + u * cs + v * sn;
-      z = d.cz - u * sn + v * cs;
-    } else {
-      [x, z] = polyCentroid(d.poly);
-    }
+    const d = piece.d, x = hit.point.x, z = hit.point.z, base = piece.maxY;
     if (!pointInPoly([x, z], d.poly)) continue;
-    const occupied = DEPLOY.placed.some((q) => q.type === 'furnace' &&
-      (q.x - x) * (q.x - x) + (q.z - z) * (q.z - z) < FURNACE_GRID * FURNACE_GRID - 1e-5);
-    // Turn the firebox toward the player so the flames are visible on placing.
-    const yaw = Math.atan2(pos.x - x, pos.z - z);
-    return {
-      type: 'furnace', valid: !occupied, reason: occupied ? 'occupied' : null,
-      x, z, base: piece.maxY, top: piece.maxY, yaw, width: FURNACE_WIDTH, height: FURNACE_HEIGHT,
-      hostId: piece.id, supportId: piece.id, supportType: piece.type, snappedLocal: piece.type === 'foundation_sq' || piece.type === 'floor_sq',
+    const rotQ = ((DEPLOY.rotationQuarter || 0) % 4 + 4) % 4;
+    // The clay furnace's firebox faces the placer by default; chests default
+    // to world-aligned long sides (local X). R always adds the same 90° steps.
+    const baseYaw = kind === 'furnace' ? Math.atan2(pos.x - x, pos.z - z) : 0;
+    const yaw = baseYaw + rotQ * Math.PI / 2;
+    const footprint = spec.shape === 'box' ? orientedFootprint(x, z, yaw, spec.width, spec.depth) : null;
+    let reason = furnitureSupportReason(spec, x, z, footprint, d.poly);
+    if (!reason) reason = furnitureColliderClipReason(spec, x, z, base, yaw, footprint);
+    if (!reason) reason = furniturePlayerClipReason(spec, x, z, base, yaw, footprint);
+    const cand = {
+      type: kind, valid: !reason, reason: reason || null, x, z, base, top: base, yaw,
+      width: spec.width, depth: spec.depth, height: spec.height, shape: spec.shape,
+      hostId: piece.id, supportId: piece.id, supportType: piece.type,
+      free: true, snapped: false, rotationQuarter: rotQ, footprint,
     };
+    if (spec.shape === 'circle') cand.radius = spec.radius;
+    return cand;
   }
   return null;
 }
+function furnaceCandidateForRay(ray) { return freeFurnitureCandidateForRay(ray, 'furnace'); }
 
 function deployCandidateFor(kind, ray) {
   if (kind === 'door') return doorCandidateForRay(ray);
   if (kind === 'ladder') return ladderCandidateForRay(ray);
-  if (kind === 'furnace') return furnaceCandidateForRay(ray);
+  if (kind === 'furnace' || kind === 'chest' || kind === 'small_chest') return freeFurnitureCandidateForRay(ray, kind);
   // The lock query sweeps a Raycaster against door meshes (the other
   // candidate solvers only need the underlying Ray).
   if (kind === 'code_lock') return codeLockCandidateForRay(_deployRay);
@@ -722,10 +1012,12 @@ function makeFurnaceCollider(x, z, base) {
 }
 
 function placeFurnace(cand) {
-  const host = BUILD.pieces.find((p) => p.id === cand.supportId && p.d && (IS_FOUND(p.type) || IS_FLOOR(p.type)));
+  const supportId = cand.supportId !== undefined ? cand.supportId : cand.hostId;
+  const host = BUILD.pieces.find((p) => p.id === supportId && p.d && (IS_FOUND(p.type) || IS_FLOOR(p.type)));
   if (!host) return null;
-  if (DEPLOY.placed.some((q) => q.type === 'furnace' &&
-      (q.x - cand.x) ** 2 + (q.z - cand.z) ** 2 < FURNACE_GRID * FURNACE_GRID - 1e-5)) return null;
+  // Low-level placement: callers pass an already validated free-placement
+  // candidate (or replicated authoritative state). The old 3x3 lattice
+  // occupancy rule is gone; solid overlap is checked in the candidate test.
   const model = buildFurnaceModel({ scale: 1 });
   const root = model.root;
   root.position.set(cand.x, cand.base, cand.z);
@@ -760,6 +1052,64 @@ function placeFurnace(cand) {
   return rec;
 }
 
+// ---- Chest placement / state helpers --------------------------------------
+function makeChestCollider(rec) {
+  return {
+    t: 4, x: rec.x, z: rec.z, cs: Math.cos(rec.yaw), sn: Math.sin(rec.yaw),
+    hx: rec.width / 2, hz: rec.depth / 2, y0: rec.base, y1: rec.base + rec.height,
+    chest: rec,
+  };
+}
+function normalizeChestItems(raw, slots) {
+  const out = new Array(slots).fill(null);
+  if (!Array.isArray(raw)) return out;
+  for (let i = 0; i < Math.min(raw.length, slots); i++) {
+    const s = raw[i];
+    if (!s || typeof s !== 'object' || typeof s.id !== 'string' || !ITEMS[s.id]) continue;
+    const max = ITEMS[s.id].stack || 1;
+    const count = Math.floor(Math.min(max, Number(s.count) || 0));
+    if (count > 0) out[i] = { id: s.id, count };
+  }
+  return out;
+}
+function chestStateOf(rec) {
+  return { items: rec.items.map((s) => s ? { id: s.id, count: s.count } : null) };
+}
+function applyChestState(rec, raw) {
+  if (!rec || !isChestKind(rec.type)) return;
+  const spec = CHEST_SPECS[rec.type], slots = spec.cols * spec.rows;
+  const list = Array.isArray(raw) ? raw : (raw && typeof raw === 'object' ? raw.items : null);
+  rec.items = normalizeChestItems(list, slots);
+  if (chestOpen && chestOpenRec === rec) renderChestUI();
+}
+function placeChest(cand) {
+  const kind = cand && cand.type;
+  const spec = chestSpecFor(kind);
+  if (!spec) return null;
+  const supportId = cand.supportId !== undefined ? cand.supportId : cand.hostId;
+  const host = BUILD.pieces.find((p) => p.id === supportId && p.d && (IS_FOUND(p.type) || IS_FLOOR(p.type)));
+  if (!host) return null;
+  const model = buildChestModel(kind, {});
+  const root = model.root;
+  root.position.set(cand.x, cand.base, cand.z);
+  root.rotation.set(0, cand.yaw, 0);
+  deployGroup.add(root);
+  const rec = {
+    id: DEPLOY.nextId++, type: kind, hostId: host.id, supportId: host.id,
+    group: root, meshes: model.meshes, lidPivot: model.lidPivot, lidOpen: 0,
+    x: cand.x, z: cand.z, base: cand.base, top: cand.base, yaw: cand.yaw,
+    width: spec.width, depth: spec.depth, height: spec.height, supportType: host.type,
+    cols: spec.cols, rows: spec.rows, slots: spec.cols * spec.rows,
+    items: new Array(spec.cols * spec.rows).fill(null), colliderActive: true,
+  };
+  rec.collider = makeChestCollider(rec);
+  root.userData.deploy = rec; root.userData.chest = rec;
+  addCollider(rec.collider);
+  DEPLOY.placed.push(rec);
+  if (MP && !applyingRemote) MP.publishDeployAdd(rec);
+  return rec;
+}
+
 function removeDeployable(rec) {
   if (rec.type === 'door') {
     removeDoorCollider(rec);
@@ -772,6 +1122,10 @@ function removeDeployable(rec) {
     const fi = FURNACES.indexOf(rec); if (fi >= 0) FURNACES.splice(fi, 1);
     updateFurnaceFire(rec.model.parts, false, 0);
     if (furnaceOpenRec === rec) closeFurnace();
+  }
+  if (isChestKind(rec.type)) {
+    if (rec.colliderActive) { removeCollider(rec.collider); rec.colliderActive = false; }
+    if (chestOpenRec === rec) closeChest(false);
   }
   deployGroup.remove(rec.group);
   const i = DEPLOY.placed.indexOf(rec);
@@ -998,7 +1352,7 @@ function furnaceUnderCrosshair(maxDist = 5.5) {
 
 function openFurnace(rec) {
   if (!rec || rec.type !== 'furnace') return false;
-  if (furnaceOpen || backpackOpen || optionsOpen || invOpen || craftOpen || BUILD.mode === 'build' || BUILD.radialOpen || codePadOpen || codeLockRadialOpen) return false;
+  if (furnaceOpen || chestOpen || backpackOpen || optionsOpen || invOpen || craftOpen || BUILD.mode === 'build' || BUILD.radialOpen || codePadOpen || codeLockRadialOpen) return false;
   setSoftLock(false);
   furnaceOpen = true; furnaceOpenRec = rec;
   document.body.classList.add('furnace-open');
@@ -1188,6 +1542,160 @@ for (const [el, idx] of [[furnaceRadialAction, 0], [furnaceRadialPickup, 1]]) {
 window.addEventListener('blur', () => {
   if (furnaceRadialOpen) closeFurnaceRadial(false);
   furnaceHold = null;
+});
+
+// ---- Chest storage sidebar, item transfers and R rotation -----------------
+const chestEl = document.getElementById('chest-ui');
+const chestGridEl = document.getElementById('chest-grid');
+const chestTitleEl = document.getElementById('chest-title');
+let chestSlotEls = [];
+
+function chestUnderCrosshair(maxDist = CHEST_REACH) {
+  camera.updateMatrixWorld(true);
+  _deployRay.setFromCamera(_deployCenter, camera);
+  let best = null, bestDist = maxDist;
+  for (const rec of DEPLOY.placed) {
+    if (!isChestKind(rec.type)) continue;
+    rec.group.updateMatrixWorld(true);
+    const hits = _deployRay.intersectObject(rec.group, true);
+    for (const h of hits) {
+      if (!h.object || !h.object.isMesh) continue;
+      if (h.distance < bestDist) { bestDist = h.distance; best = rec; }
+    }
+  }
+  return best;
+}
+function buildChestGrid(rec) {
+  chestGridEl.replaceChildren(); chestSlotEls = [];
+  const n = rec.items.length;
+  for (let i = 0; i < n; i++) {
+    const el = document.createElement('div');
+    el.className = 'chest-slot';
+    el.dataset.chestSlot = String(i);
+    el.setAttribute('aria-label', CHEST_SPECS[rec.type].label + ' slot ' + (i + 1));
+    const cnt = document.createElement('span'); cnt.className = 'chest-count';
+    el.appendChild(cnt);
+    el.addEventListener('mousedown', (e) => {
+      if (e.button !== 0 || !chestOpen || chestOpenRec !== rec) return;
+      e.preventDefault();
+      const stack = rec.items[i];
+      if (!stack || stack.count <= 0) return;
+      drag = { chest: rec, slot: i };
+      el.classList.add('drag-src');
+      ghostEl.style.backgroundImage = 'url("' + ITEMS[stack.id].iconUrl + '")';
+      ghostEl.style.display = 'block';
+    });
+    chestGridEl.appendChild(el); chestSlotEls.push(el);
+  }
+}
+function renderChestUI() {
+  const rec = chestOpenRec;
+  if (!chestOpen || !rec) return;
+  if (!DEPLOY.placed.includes(rec)) { closeChest(false); return; }
+  if (chestSlotEls.length !== rec.items.length) buildChestGrid(rec);
+  chestTitleEl.textContent = CHEST_SPECS[rec.type].label;
+  for (let i = 0; i < chestSlotEls.length; i++) {
+    const el = chestSlotEls[i], item = rec.items[i];
+    el.style.backgroundImage = item ? 'url("' + ITEMS[item.id].iconUrl + '")' : '';
+    el.dataset.item = item ? item.id : '';
+    const cnt = el.querySelector('.chest-count');
+    if (cnt) cnt.textContent = item && item.count > 1 ? 'x' + item.count : '';
+    el.title = item ? ITEMS[item.id].name + ' ×' + item.count : '';
+  }
+  renderSlots();
+}
+function openChest(rec) {
+  if (!rec || !isChestKind(rec.type) || !DEPLOY.placed.includes(rec)) return false;
+  if (chestOpen || furnaceOpen || furnaceRadialOpen || backpackOpen || optionsOpen || invOpen || craftOpen || playerDead ||
+      BUILD.mode === 'build' || BUILD.radialOpen || codePadOpen || codeLockRadialOpen || chatOpen) return false;
+  setSoftLock(false);
+  chestOpen = true; chestOpenRec = rec;
+  document.body.classList.add('chest-open');
+  chestEl.classList.add('open'); chestEl.setAttribute('aria-hidden', 'false');
+  chestEl.setAttribute('aria-label', CHEST_SPECS[rec.type].label);
+  upperEl.classList.add('open'); titleEl.classList.add('open');
+  // Non-modal sidebar: leave movement keys alone so WASD/Shift/Space remain live.
+  primaryHeld = false;
+  if (document.pointerLockElement && document.exitPointerLock) document.exitPointerLock();
+  locked = false;
+  syncOverlay(); buildChestGrid(rec); renderChestUI();
+  return true;
+}
+function closeChest(relock = true) {
+  if (!chestOpen) return;
+  chestOpen = false; chestOpenRec = null;
+  document.body.classList.remove('chest-open');
+  chestEl.classList.remove('open'); chestEl.setAttribute('aria-hidden', 'true');
+  if (!invOpen) { upperEl.classList.remove('open'); titleEl.classList.remove('open'); }
+  if (drag) { endDragVisuals(); drag = null; }
+  if (relock) requestLock();
+  syncOverlay();
+}
+function publishChestItems(rec) {
+  if (!rec || !isChestKind(rec.type)) return;
+  if (MP && !applyingRemote) MP.publishChest(rec);
+}
+function withdrawChestStack(src, invIndex) {
+  const rec = src && src.chest;
+  if (!rec || !isChestKind(rec.type) || !DEPLOY.placed.includes(rec) || !chestOpen || chestOpenRec !== rec) return false;
+  if (!Number.isInteger(invIndex) || invIndex < 0 || invIndex >= inv.length) return false;
+  const stack = rec.items[src.slot]; if (!stack || stack.count <= 0) return false;
+  const dst = inv[invIndex], max = ITEMS[stack.id].stack || 1;
+  if (dst && dst.id !== stack.id) return false;
+  const room = dst ? Math.max(0, max - dst.count) : max;
+  const take = Math.min(stack.count, room);
+  if (take <= 0) return false;
+  if (dst) dst.count += take; else inv[invIndex] = { id: stack.id, count: take };
+  stack.count -= take;
+  if (stack.count <= 0) rec.items[src.slot] = null;
+  renderSlots(); renderChestUI();
+  publishChestItems(rec);
+  return true;
+}
+function depositInventorySlotToChest(srcSlot, chestIndex) {
+  const rec = chestOpenRec, item = inv[srcSlot];
+  if (!rec || !item || !chestOpen || !isChestKind(rec.type)) return false;
+  if (!Number.isInteger(chestIndex) || chestIndex < 0 || chestIndex >= rec.items.length) return false;
+  const dst = rec.items[chestIndex], max = ITEMS[item.id].stack || 1;
+  if (dst && dst.id !== item.id) return false;
+  const room = dst ? Math.max(0, max - dst.count) : max;
+  const move = Math.min(item.count, room);
+  if (move <= 0) return false;
+  if (dst) dst.count += move; else rec.items[chestIndex] = { id: item.id, count: move };
+  item.count -= move; if (item.count <= 0) inv[srcSlot] = null;
+  renderSlots(); renderChestUI();
+  publishChestItems(rec);
+  return true;
+}
+function moveChestStack(rec, from, to) {
+  if (!rec || !isChestKind(rec.type) || !Number.isInteger(from) || !Number.isInteger(to) || from === to) return false;
+  if (from < 0 || to < 0 || from >= rec.items.length || to >= rec.items.length) return false;
+  const a = rec.items[from], b = rec.items[to];
+  if (!a || a.count <= 0) return false;
+  if (b && b.id === a.id) {
+    const max = ITEMS[a.id].stack || 1, room = Math.max(0, max - b.count), move = Math.min(a.count, room);
+    if (move <= 0) return false;
+    b.count += move; a.count -= move; if (a.count <= 0) rec.items[from] = null;
+  } else {
+    rec.items[to] = a; rec.items[from] = b || null;
+  }
+  if (chestOpenRec === rec) renderChestUI();
+  publishChestItems(rec);
+  return true;
+}
+// R rotates the intended placement angle of chests and furnaces by 90 degrees.
+// It lives on the real keydown path so probes and players use the same gesture.
+function rotateHeldDeployable() {
+  const id = heldDeployableId();
+  if (!id || !isRotatableDeployable(id)) return false;
+  DEPLOY.rotationQuarter = (DEPLOY.rotationQuarter + 1) % 4;
+  updateDeploy(0);
+  return true;
+}
+document.addEventListener('keydown', (e) => {
+  if (e.code !== 'KeyR' || e.repeat) return;
+  if (BUILD.mode === 'build') return; // building plan's own R binding owns that mode
+  if (rotateHeldDeployable()) e.preventDefault();
 });
 
 // ============================================================================

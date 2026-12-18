@@ -213,7 +213,7 @@ function updateCrafting(dt) {
 }
 
 function openCrafting() {
-  if (playerDead || optionsOpen || furnaceOpen || furnaceRadialOpen || backpackOpen || BUILD.radialOpen || chatOpen || codePadOpen || codeLockRadialOpen) return false;
+  if (playerDead || optionsOpen || furnaceOpen || furnaceRadialOpen || backpackOpen || chestOpen || BUILD.radialOpen || chatOpen || codePadOpen || codeLockRadialOpen) return false;
   if (BUILD.mode === 'build') return false;
   if (invOpen) toggleInventory(false, false);
   if (craftOpen) return true;

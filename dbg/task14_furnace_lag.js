@@ -9,7 +9,7 @@
 const puppeteer = require('./virtual_input');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
-const URL = 'http://localhost:8021/index.html';
+const URL = (process.env.BASE_URL || 'http://localhost:8021') + '/index.html?room=furnacelag_' + Date.now();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 (async () => {
@@ -122,7 +122,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     isl.inventory.selectHotbar(5);
     isl.inventory.setLocked(true);
     document.getElementById('overlay').style.display = 'none';
-    isl.warp(main.x, main.z);
+    // Free placement now rejects a furnace that would clip the player, so stand
+    // in one corner and aim at four well-spaced free points away from the body.
+    isl.warp(main.x + 1.15, main.z + 1.15);
     return { ok: true, main: { id: main.id, x: main.x, z: main.z, top: main.maxY } };
   });
   check('foundation set up for live furnace placements', setup.ok, setup);
@@ -145,10 +147,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   const placements = [];
   const targets = [
-    [setup.main.x, setup.main.z],
-    [setup.main.x, setup.main.z - 1],
-    [setup.main.x + 1, setup.main.z],
-    [setup.main.x - 1, setup.main.z],
+    [setup.main.x - 0.95, setup.main.z - 0.95],
+    [setup.main.x + 0.05, setup.main.z - 0.95],
+    [setup.main.x - 0.95, setup.main.z + 0.05],
+    [setup.main.x + 0.05, setup.main.z + 0.05],
   ];
   for (let i = 0; i < targets.length; i++) {
     await aimAt(targets[i][0], setup.main.top + 0.012, targets[i][1]);

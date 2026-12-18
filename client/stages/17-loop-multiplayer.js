@@ -413,6 +413,8 @@ function createGameMultiplayer() {
           normal: { x: data.nx, z: data.nz }, tangent: { x: data.tx, z: data.tz } });
       } else if (msg.type === 'furnace') {
         rec = placeFurnace({ hostId, supportId: hostId, x: data.x, z: data.z, base: data.base, yaw: data.yaw });
+      } else if (msg.type === 'chest' || msg.type === 'small_chest') {
+        rec = placeChest({ type: msg.type, hostId, supportId: hostId, x: data.x, z: data.z, base: data.base, yaw: data.yaw });
       }
       if (rec) {
         rec.netUid = msg.uid; rec.netNid = msg.nid; rec.netOwner = msg.owner;
@@ -422,6 +424,7 @@ function createGameMultiplayer() {
           if (data.lock) applyCodeLockState(rec, data.lock);
         }
         if (rec.type === 'furnace') applyFurnaceState(rec, msg.state);
+        if (rec.type === 'chest' || rec.type === 'small_chest') applyChestState(rec, msg.state);
       }
     });
   }
@@ -937,6 +940,14 @@ function createGameMultiplayer() {
         applyFurnaceState(rec, msg.state);
         break;
       }
+      case 'chest:set': {
+        // The room echoes every accepted chest write (including our own) in
+        // order, so applying all of them keeps every open chest UI converged
+        // on the room's latest sanitized item list.
+        const rec = findDeployByNet(msg.uid);
+        if (rec && (rec.type === 'chest' || rec.type === 'small_chest')) applyChestState(rec, { items: msg.items });
+        break;
+      }
       case 'drop:add': addRemoteDrop(msg.rec); break;
       case 'drop:update': applyDropUpdate(msg); break;
       case 'drop:remove': applyDropRemove(msg.uid); break;
@@ -987,9 +998,11 @@ function createGameMultiplayer() {
     if (rec.type === 'door') data = { hostNid: rec.hostId, x: rec.x, z: rec.z, base: rec.base, yaw: rec.yaw, open: !!rec.open };
     else if (rec.type === 'ladder') data = { hostNid: rec.hostId, x: rec.x, z: rec.z, base: rec.base, yaw: rec.yaw,
       nx: rec.normal.x, nz: rec.normal.z, tx: rec.tangent.x, tz: rec.tangent.z };
+    else if (rec.type === 'chest' || rec.type === 'small_chest') data = { hostNid: rec.hostId, x: rec.x, z: rec.z, base: rec.base, yaw: rec.yaw, supportType: rec.supportType };
     else data = { hostNid: rec.hostId, x: rec.x, z: rec.z, base: rec.base, top: rec.top, yaw: rec.yaw, supportType: rec.supportType };
     client.op('deploy:add', { nid: rec.id, type: rec.type, data,
-      ...(rec.type === 'furnace' ? { state: furnaceStateOf(rec) } : {}) });
+      ...(rec.type === 'furnace' ? { state: furnaceStateOf(rec) } : {}),
+      ...((rec.type === 'chest' || rec.type === 'small_chest') ? { state: chestStateOf(rec) } : {}) });
   }
   function publishDeployRemove(rec) {
     if (!client.online) return;
@@ -1027,6 +1040,10 @@ function createGameMultiplayer() {
     if (!client.online || !rec || rec.type !== 'furnace') return;
     rec.localEditSeq = ++S.furnaceSeq;
     client.op('furnace:set', { uid: rec.netUid || ownUid('e', rec.id), state: furnaceStateOf(rec), seq: rec.localEditSeq });
+  }
+  function publishChest(rec) {
+    if (!client.online || !rec || (rec.type !== 'chest' && rec.type !== 'small_chest')) return false;
+    return client.op('chest:set', { uid: rec.netUid || ownUid('e', rec.id), items: rec.items.map((s) => s ? { id: s.id, count: s.count } : null) });
   }
   function publishDropAdd(rec) {
     if (!client.online || rec.remote) return;
@@ -1205,7 +1222,7 @@ function createGameMultiplayer() {
     syncNow: sendPlayerStateNow,
     publishPlayerHit, publishGunFire, notifyRespawn, publishDeath, publishBackpackSet,
     playerCanCarryArrow, isPlayerPresent, capturePlayerEmbed,
-    publishBuildAdd, publishBuildRemove, publishDeployAdd, publishDeployRemove, publishDoor, publishFurnace,
+    publishBuildAdd, publishBuildRemove, publishDeployAdd, publishDeployRemove, publishDoor, publishFurnace, publishChest,
     publishLockPlace, publishLockSetCode, publishLockAuthorize, publishLockUnlock, publishLockRemove, publishLockKnock,
     publishDropAdd, publishDropUpdate, publishDropRemove,
     publishArrowLaunch, publishArrowStick, publishArrowCancel,

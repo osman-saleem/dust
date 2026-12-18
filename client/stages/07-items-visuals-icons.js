@@ -19,6 +19,8 @@ const ITEMS = {
   door: { name: 'Door', stack: MAX_STACK, category: 'deployable' },
   ladder: { name: 'Ladder', stack: MAX_STACK, category: 'deployable' },
   furnace: { name: 'Furnace', stack: MAX_STACK, category: 'deployable' },
+  chest: { name: 'Chest', stack: MAX_STACK, category: 'deployable' },
+  small_chest: { name: 'Small Chest', stack: MAX_STACK, category: 'deployable' },
   code_lock: { name: 'Code Lock', stack: MAX_STACK, category: 'deployable' },
   stone: { name: 'Stone', stack: MAX_STACK },
   metal_ore: { name: 'Metal Ore', stack: MAX_STACK },
@@ -824,7 +826,7 @@ ITEMS.uzi.iconUrl = './icons/uzi.png';
 // data:image/png slot contract and load synchronously before the first frame).
 // Items without a model (ammunition, metal/sulfur/charcoal) keep drawn icons.
 const RENDERED_MODEL_ICON_IDS = ['axe', 'wood', 'build_plan', 'bow', 'arrow', 'pickaxe',
-  'door', 'ladder', 'furnace', 'code_lock', 'stone', 'metal_ore',
+  'door', 'ladder', 'furnace', 'chest', 'small_chest', 'code_lock', 'stone', 'metal_ore',
   'high_quality_metal_ore', 'sulfur_ore'];
 for (const id of RENDERED_MODEL_ICON_IDS) {
   const renderedUrl = ITEM_RENDERED_ICON_URLS[id];
@@ -881,3 +883,12 @@ for (const [id, def] of Object.entries(ITEM_VIEWMODEL_BUILDERS)) {
 ITEM_VIEWMODEL_BUILDERS.furnace = { kind: 'furnace', scale: 0.20 };
 ITEM_VIEWMODEL_POSES.furnace = { rest: { p: [0.29, -0.255, -0.585], r: [0.075, 0.20, 0.018] } };
 ITEMS.furnace.viewmodel = { kind: 'furnace', scale: 0.20 };
+// Chests are held as the same full world model at a smaller uniform scale,
+// low in the right hand, while their placement ghost previews the full-size
+// footprint in the world.
+ITEM_VIEWMODEL_BUILDERS.chest = { kind: 'chest', scale: 0.18 };
+ITEM_VIEWMODEL_POSES.chest = { rest: { p: [0.30, -0.245, -0.635], r: [0.09, 0.34, 0.018] } };
+ITEMS.chest.viewmodel = { kind: 'chest', scale: 0.18 };
+ITEM_VIEWMODEL_BUILDERS.small_chest = { kind: 'chest', chestKind: 'small_chest', scale: 0.23 };
+ITEM_VIEWMODEL_POSES.small_chest = { rest: { p: [0.30, -0.245, -0.615], r: [0.09, -0.30, 0.018] } };
+ITEMS.small_chest.viewmodel = { kind: 'chest', chestKind: 'small_chest', scale: 0.23 };
