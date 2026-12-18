@@ -403,6 +403,71 @@ from near spawn out past 2.6 km. Broken nodes still do not respawn.
   normal YOU DIED / RESPAWN flow and reports `A shot found its mark.`;
   `window.__island.guns` exposes live state/stats/logs/casings for diagnostics.
 
+### Firearm sound, third-person guns, and tracers
+
+- **Authored gunshot audio.** The tracked owner files `rifle.wav` and
+  `uzi.wav` (48 kHz/16-bit stereo PCM, 3 s) are fetched and decoded once on
+  demand by `gun-audio.js` (first firearm equip or replicated firearm state, so
+  archery/building-only play pays no audio-context cost). Every accepted physical shot — both the shooter's local
+  first-person shot and each observer's replicated `gun:fire` event — plays
+  the corresponding WAV from its beginning through WebAudio
+  (`AudioBufferSourceNode → GainNode`, with an optional distance filter).
+  Local shots use gain 0.62 and no filter. No procedural sound replaces the
+  WAVs.
+- **Slight per-shot pitch variation.** Every playback draws a new rate from
+  `1.0 ± 5.5%` (about ±0.93 semitone); adjacent shots are guaranteed to
+  differ by at least 0.6 percentage points. It is a small irregular up/down
+  shift, not a fixed pitch and not a new random sample. A Uzi burst therefore
+  has the same 200 ms loudness envelope but each report is slightly distinct.
+- **Other players visibly carry and fire guns.** A remote `tool: 'rifle'` or
+  `'uzi'` lazily creates the matching real authored GLB (496-part Rifle or
+  340-part Uzi, 0.27 uniform scale) on that avatar's upper-body gun anchor.
+  Both blocky arms move to the grip/fore-end, the muzzle points along the
+  owner's aim direction, and Rifle/Uzi hand offsets match their native model
+  orientation. The avatar owns a damped world-model recoil spring: each
+  replicated shot kicks the gun back toward the shoulder, pitches it upward
+  and moves the arms; the Rifle impulse is stronger than the Uzi's and both
+  settle back exactly to the hold pose. Switching tools hides the old gun and
+  shows the new one; gunless avatars incur no model cost.
+- **Replicated shot feedback.** The room now broadcasts a public `gun:fire`
+  event for every accepted shot, including clean misses, with attacker,
+  weapon, sequence, authoritative eye origin/direction, usable range, hit
+  flag/point, and endpoint. The shooter already has local feedback and ignores
+  the echo. Each observer handles the event by starting the remote gun's
+  recoil animation, placing a short-lived additive gold-white multi-sprite
+  muzzle flash in the **main world scene** at that avatar's actual `gun-muzzle-world`
+  marker (the authored GLB muzzle socket, including its pose/recoil), playing
+  its WAV, and emitting a white tracer. No local viewmodel overlay is used for
+  remote fire. Hits still arrive as the separate authoritative `player:hit`
+  with unchanged damage/blood behaviour.
+- **Remote distance audio.** Distance is the observer camera's distance to
+  the shooter's replicated sound origin. Gain falls smoothly with distance
+  beyond arm's reach (full near gain 0.68 through 8 m, then
+  `0.68 / (1 + (d − 8) / 70)`). The low-pass muffle deliberately does **not**
+  begin until **100 m**: at 0–100 m the filter cutoff is 20 kHz and no
+  BiquadFilter node is inserted. Beyond 100 m a real WebAudio `lowpass`
+  BiquadFilter (Q=0.7071) closes logarithmically from 20 kHz toward 400 Hz at
+  420 m, with additional fade; cutoff at distance `d` is
+  `20000 × 0.02^((d − 100) / 320)` Hz. Beyond 420 m no new source is
+  scheduled. `window.__island.guns.mixForDistance(d)` and `guns.audio` report
+  the pure curve, loaded buffers and each actual scheduled node's metadata.
+  `GUN_AUDIO_CONFIG` exposes the thresholds.
+- **White hitscan tracers.** Firing still resolves damage immediately in the
+  same click/update and is not projectile combat. For each local or remote
+  shot, a bright white camera-facing ribbon geometry (`gun-tracer-line`,
+  white `MeshBasicMaterial`, dynamic world-space geometry with depth testing
+  disabled for visibility) starts at the real gun muzzle and races toward the
+  endpoint at **720 m/s**. The moving head advances exactly
+  `720 × dt` metres per frame with a luminous trail behind it of
+  `min(distance, max(4, distance × 0.5), 24)` metres. It reaches a nearby
+  target in a few milliseconds (often one render frame), remains at the
+  endpoint briefly, fades over 0.085 s and is disposed. A local hit received
+  from the room shortens the still-flying tracer to the authoritative server
+  hit point; misses/remote shoots use the room's obstruction/range endpoint.
+  Thus hit detection is instant while the visible line still streaks away so
+  quickly it is difficult to perceive any lag. `guns.tracers` exposes live
+  head/tail/progress/distance/speed/opacity/colour records.
+
 ## Inventory-style UI
 
 The inventory is the visual reference for the game's functional menus, after
@@ -760,3 +825,25 @@ Additional gameplay regressions:
   payload fields cannot hurt Bob. `SHOT=1` writes the inspected
   `task43_rifle_body_hit.png` and `task43_uzi_auto_fire.png` captures (live
   blood, smoke, muzzle flash and ejected brass).
+- `SHOT=1 node dbg/task44_gun_audio_tracers.js` — authored audio and
+  first-person tracer regression (15 checks): verifies the tracked WAV
+  identities, real WebAudio decode of both 3 s stereo buffers, actual local
+  Rifle/Uzi shot source selection and gain, many actual shots with unique
+  bounded pitch rates, the complete distance gain/cutoff/filter threshold
+  curve, and a deterministic 240 Hz local tracer: true GLB muzzle origin,
+  white line geometry, ~3 m head advance per 1/240 s (720 m/s), finite trail,
+  endpoint arrival/fade/disposal, no errors. `SHOT=1` writes the inspected
+  `task44_rifle_tracer.png` (bright white streak leaving the muzzle on a real
+  shot).
+- `SHOT=1 node dbg/task45_remote_gun_feedback.js` — two-client remote-gun
+  regression (20 checks): observer Bob sees Alice holding the real full Rifle
+  GLB in third person (496 parts /73,720 triangles, real authored muzzle
+  marker) and then Uzi (340/63,324); replicated misses start springs/visible
+  recoil, third-person world muzzle flashes, and white tracers; both return
+  to rest; Bob’s actual WebAudio events use rifle.wav then uzi.wav with
+  independently varied rates; real end-to-end shots at ~78 m, ~170 m and
+  ~270 m prove lower gain at distance, no lowpass node through 100 m, then a
+  real `lowpass` BiquadFilter with progressively lower cutoff and quieter
+  gain farther away. `SHOT=1` writes inspected third-person captures
+  `task45_remote_rifle_fire.png` and `task45_remote_uzi_fire.png` (visible
+  held gun, world flash and white tracer).

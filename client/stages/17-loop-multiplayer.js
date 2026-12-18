@@ -160,6 +160,7 @@ function createGameMultiplayer() {
       r.display = cloneViewState(s);
     }
     r.target = t;
+    if ((t.tool === 'rifle' || t.tool === 'uzi') && !GUN_AUDIO.buffers[t.tool]) GUN_AUDIO.preload();
     r.lastStateAt = performance.now();
     if (r.alive) {
       r.corpseSpawned = false;
@@ -789,6 +790,9 @@ function createGameMultiplayer() {
         gs.lastDamage = Number(msg.damage) || gunSpec.damage[zone === 'headshot' ? 'headshot' : 'body'];
         gs.lastPoint = Array.isArray(msg.point) ? msg.point.map((n) => +Number(n).toFixed(3)) : null;
         gs.lastWeapon = gunWeapon; gs.lastShotId = msg.shotId ?? null;
+        // The local tracer is already in flight toward its range/world endpoint;
+        // snap its destination to the room's authoritative player-hit point.
+        shortenLocalGunTracer(msg.point);
         if (point) spawnBloodSplatter(point, incoming, zone, targetId);
         return;
       }
@@ -809,6 +813,36 @@ function createGameMultiplayer() {
     if (point) spawnBloodSplatter(point, incoming, zone, targetId);
   }
 
+  // Every accepted gun:fire is broadcast (including misses). Observers animate
+  // the shooter's third-person GLB recoil, flash at its real muzzle, fire the
+  // proper audio with thresholded distance mixing, and launch a white tracer.
+  function applyRemoteGunShot(msg) {
+    if (!msg || msg.attacker === S.id) return false;
+    const weapon = msg.weapon === 'rifle' || msg.weapon === 'uzi' ? msg.weapon : null;
+    const r = S.players.get(String(msg.attacker));
+    if (!weapon || !r || !r.avatar || !r.hasState) return false;
+    if (!GUN_AUDIO.buffers[weapon]) GUN_AUDIO.preload();
+    if (r.target) r.target.tool = weapon;
+    if (!r.avatar.guns[weapon] || r.avatar._tool !== weapon) r.avatar.setTool(weapon);
+    r.avatar.fireGun(weapon, msg);
+    r.avatar.root.updateMatrixWorld(true);
+    const muzzle = r.avatar.getHeldGunMuzzleWorld(new THREE.Vector3());
+    if (!muzzle) return false;
+    const dir = Array.isArray(msg.dir) && msg.dir.length === 3 ? msg.dir.map(Number) : [0, 0, -1];
+    let end = null;
+    if (Array.isArray(msg.end) && msg.end.length === 3 && msg.end.every(Number.isFinite)) end = msg.end.map(Number);
+    else if (Array.isArray(msg.hitPoint) && msg.hitPoint.length === 3) end = msg.hitPoint.map(Number);
+    else if (Array.isArray(msg.origin) && msg.origin.length === 3) {
+      const t = Math.max(0, Number(msg.maxRange) || 180);
+      end = [msg.origin[0] + dir[0] * t, msg.origin[1] + dir[1] * t, msg.origin[2] + dir[2] * t];
+    }
+    if (!end) return false;
+    S.lastRemoteGunShot = { attacker: r.id, weapon, shotId: msg.shotId ?? null, at: performance.now(), muzzle: muzzle.toArray(), end };
+    gunAPI.receiveRemoteShot({ attacker: r.id, weapon, shotId: msg.shotId ?? null, muzzle: muzzle.toArray(),
+      end, direction: dir, shotOrigin: Array.isArray(msg.origin) ? msg.origin : null });
+    return true;
+  }
+
   function handleMessage(msg) {
     switch (msg.t) {
       case 'welcome': applyWelcome(msg); break;
@@ -820,6 +854,7 @@ function createGameMultiplayer() {
         break;
       case 'player:state': applyRemotePlayerState(msg.state); break;
       case 'player:hit': applyPlayerHit(msg); break;
+      case 'gun:fire': applyRemoteGunShot(msg); break;
       case 'player:leave': removeRosterPlayer(msg.id); break;
       case 'clock':
         if (Number.isFinite(msg.timeOfDay)) timeOfDay = ((msg.timeOfDay % 1) + 1) % 1;
@@ -1215,6 +1250,7 @@ function animate() {
   updateBuild(dt);
   updateShortGrass(dt);
   MP.update(dt);
+  updateGunTracers(dt);
   renderer.render(scene, camera);
   // Firearms use the dedicated reference-matched lens and fixed studio fill.
   // The overlay shares the depth buffer with the world only until clearDepth:
