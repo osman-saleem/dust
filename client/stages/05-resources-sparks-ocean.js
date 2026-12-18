@@ -6,13 +6,14 @@
 // Stone, metal and sulfur share one lovingly lumpy low-poly boulder geometry.
 // A rare high-quality metal node uses that exact same shape with a brighter
 // crystalline ore texture and a polished-metal PBR response. Every kind is
-// scattered with a fixed seed (reproducible across runs): the three common
-// kinds have a few starter nodes in the open clearing around spawn and cover
-// the rest of the island; high-quality metal occurs roughly once per 20 nodes.
+// scattered with a fixed seed (reproducible across runs) on a jittered island-
+// wide lattice, like the trees. High-quality metal stays the rare kind (~1 in
+// 20), but it grows on that same island-wide field instead of at three chosen
+// far-away points. Every kind therefore occurs throughout the map.
 const RESOURCE_NODE_HITS = 14;
-const RESOURCE_NODE_COUNT_PER_TYPE = 20;
 const HIGH_QUALITY_RESOURCE_KIND = 'high_quality_metal';
-const HIGH_QUALITY_NODE_COUNT = 3; // 3 of 63 live nodes = 4.76%, roughly one in 20
+const RESOURCE_LATTICE_SPACING = 120; // jittered world lattice, in metres
+const RESOURCE_LATTICE_CHANCE = 0.42; // proportion of eligible lattice cells accepted
 const RESOURCE_TYPES = {
   stone: {
     label: 'Stone Node', color: '#8c9297',
@@ -244,10 +245,14 @@ function resourceSpotClear(x, z, r) {
 }
 
 {
+  // Same placement idea as the forest: walk a deterministic jittered world
+  // lattice instead of a small disk around spawn. Eligible green-ground cells
+  // have a fixed acceptance chance, so ore fields naturally cover the whole
+  // island, including the quiet clearings between tree groves. The scenery
+  // and earlier ore nodes are already in the collider grid, so every accepted
+  // cell is checked for clearance before it is used.
   const rng = mulberry32(0x5eedd057 | 0);
-  const rareKinds = [HIGH_QUALITY_RESOURCE_KIND];
-  const kinds = Object.keys(RESOURCE_TYPES).filter((k) => !rareKinds.includes(k));
-  const nearSpawn = 3; // first three of each kind in the open area around spawn
+  const kinds = Object.keys(RESOURCE_TYPES);
   const addResourceNode = (kind, x, z, sc) => {
     const made = resourceNodes.filter((n) => n.kind === kind).length;
     const h = sampleTerrain(x, z), r = 0.63 * sc, y = h;
@@ -276,87 +281,41 @@ function resourceSpotClear(x, z, r) {
     resourceNodes.push(node);
   };
 
-  // A few friendly starter nodes in the clearing around spawn...
-  for (const kind of kinds) {
-    let made = 0, attempts = 0;
-    while (made < nearSpawn && attempts < 60000) {
-      attempts++;
-      const a = rng() * Math.PI * 2, rr = 8 + rng() * 19;
-      const x = SPAWN[0] + Math.cos(a) * rr, z = SPAWN[2] + Math.sin(a) * rr;
-      if (!isGreenGround(x, z, 0.45)) continue;
-      if (Math.hypot(x - cabin.x, z - cabin.z) < 8.0) continue;
-      const sc = 0.92 + rng() * 0.26, r = 0.63 * sc;
-      if (!resourceSpotClear(x, z, r)) continue;
-      addResourceNode(kind, x, z, sc);
-      made++;
+  // Shuffle a bag of kind quotas so every region gets all four kinds without
+  // accidentally losing the rare kind to chance. Twelve of each common kind
+  // plus two high-quality per 38 nodes keeps the existing ~5% rarity.
+  let bag = [];
+  const refillBag = () => {
+    bag = [];
+    for (const kind of kinds) {
+      const n = kind === HIGH_QUALITY_RESOURCE_KIND ? 2 : 12;
+      for (let i = 0; i < n; i++) bag.push(kind);
     }
-  }
+    for (let i = bag.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      [bag[i], bag[j]] = [bag[j], bag[i]];
+    }
+  };
+  refillBag();
 
-  // ...then cover the WHOLE island, not just a disk around spawn. Build a
-  // deterministic field of eligible green-ground sites across the full world
-  // bounds (off beaches, snow and steep rocky faces, and clear of scenery),
-  // then greedily pick the site farthest from everything already placed. That
-  // farthest-point covering spreads the remaining nodes evenly into every
-  // quadrant/region out to the far coast instead of clustering by chance.
-  const farSlots = (RESOURCE_NODE_COUNT_PER_TYPE - nearSpawn) * kinds.length;
+  const spacing = RESOURCE_LATTICE_SPACING;
+  const maxExtent = ISLAND_RADIUS + 250;
   const maxNodeR = 0.63 * 1.18 + 1e-6;
-  const field = [];
-  const GRID_STEP = 32;
-  for (let x = -ISLAND_RADIUS; x <= ISLAND_RADIUS; x += GRID_STEP) {
-    for (let z = -ISLAND_RADIUS; z <= ISLAND_RADIUS; z += GRID_STEP) {
-      if (!isGreenGround(x, z, 0.42)) continue;
-      if (Math.hypot(x - cabin.x, z - cabin.z) < 8.0) continue;
-      if (!resourceSpotClear(x, z, maxNodeR)) continue;
-      field.push([x, z]);
+  for (let x = -maxExtent; x <= maxExtent; x += spacing) {
+    for (let z = -maxExtent; z <= maxExtent; z += spacing) {
+      // Jitter within the cell so the result reads as natural scatter rather
+      // than a grid, exactly like tree placement.
+      const px = x + (rng() - 0.5) * 0.8 * spacing;
+      const pz = z + (rng() - 0.5) * 0.8 * spacing;
+      const roll = rng(), pick = rng();
+      if (roll >= RESOURCE_LATTICE_CHANCE) continue;
+      if (!isGreenGround(px, pz, 0.45)) continue;
+      if (Math.hypot(px - cabin.x, pz - cabin.z) < 8.0) continue;
+      const sc = 0.92 + pick * 0.26;
+      if (!resourceSpotClear(px, pz, 0.63 * sc)) continue;
+      if (!bag.length) refillBag();
+      addResourceNode(bag.pop(), px, pz, sc);
     }
-  }
-  const seeded = resourceNodes.map((n) => [n.x, n.z]);
-  // Nearest-squared-distance from each field site to the placed anchors.
-  let minD2 = field.map(([x, z]) => {
-    let best = Infinity;
-    for (const [sx, sz] of seeded) { const d = (x - sx) * (x - sx) + (z - sz) * (z - sz); if (d < best) best = d; }
-    return best;
-  });
-  const picked = [];
-  const farByKind = Object.fromEntries(kinds.map((k) => [k, []]));
-  for (let i = 0; i < farSlots && field.length; i++) {
-    let bi = -1, bd = -1;
-    for (let j = 0; j < field.length; j++) if (minD2[j] > bd) { bd = minD2[j]; bi = j; }
-    if (bi < 0) break;
-    const [px, pz] = field[bi];
-    picked.push([px, pz]);
-    farByKind[kinds[i % kinds.length]].push([px, pz]);
-    minD2[bi] = -1;
-    for (let j = 0; j < field.length; j++) {
-      if (minD2[j] < 0) continue;
-      const d = (field[j][0] - px) * (field[j][0] - px) + (field[j][1] - pz) * (field[j][1] - pz);
-      if (d < minD2[j]) minD2[j] = d;
-    }
-  }
-  for (const kind of kinds) {
-    for (const [x, z] of farByKind[kind]) {
-      const sc = 0.92 + rng() * 0.26;
-      addResourceNode(kind, x, z, sc);
-    }
-  }
-  // Rare high-quality metal: after the common kinds are anchored, add only
-  // HIGH_QUALITY_NODE_COUNT sites (3 of 63 = 4.76%, approximately one in 20).
-  // They take the next farthest-point sites so the rare nodes are also spread
-  // over the island instead of clustering around one lucky spot.
-  for (let r = 0; r < HIGH_QUALITY_NODE_COUNT; r++) {
-    let bi = -1, bd = -1;
-    for (let j = 0; j < field.length; j++) if (minD2[j] > bd) { bd = minD2[j]; bi = j; }
-    if (bi < 0) break;
-    const [px, pz] = field[bi];
-    minD2[bi] = -1;
-    for (let j = 0; j < field.length; j++) {
-      if (minD2[j] < 0) continue;
-      const d = (field[j][0] - px) ** 2 + (field[j][1] - pz) ** 2;
-      if (d < minD2[j]) minD2[j] = d;
-    }
-    const kind = rareKinds[0];
-    const sc = 0.92 + rng() * 0.26;
-    addResourceNode(kind, px, pz, sc);
   }
 }
 
@@ -766,4 +725,3 @@ function updateWater(t) {
   waterPos.needsUpdate = true;
   waterGeo.computeVertexNormals();
 }
-
