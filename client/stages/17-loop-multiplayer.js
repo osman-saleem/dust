@@ -28,6 +28,7 @@ function createGameMultiplayer() {
     players: new Map(), peerBuilds: new Map(), peerDeploys: new Map(),
     localSeq: 1, stateTimer: 0, hudTimer: 0, hudDirty: true,
     remoteArrows: new Map(), localDropUpdates: 0, lastSendAt: 0, furnaceSeq: 0,
+    lastLoadoutKey: '', loadoutTimer: 0,
   };
   let statusEl = null, countEl = null, playersEl = null, roomEl = null, hudEl = null;
 
@@ -359,8 +360,8 @@ function createGameMultiplayer() {
     for (let k = fallingLogs.length - 1; k >= 0; k--) if (fallingLogs[k].c === c) fallingLogs.splice(k, 1);
   }
 
-  function applyRemoteBuildAdd(msg) {
-    if (!msg || !msg.uid || msg.owner === S.id) return;
+  function applyRemoteBuildAdd(msg, allowOwn) {
+    if (!msg || !msg.uid || (msg.owner === S.id && !allowOwn)) return;
     if (BUILD.pieces.some((p) => p.netUid === msg.uid)) return;
     if (!msg.d || typeof msg.d !== 'object') return;
     let peer = S.peerBuilds.get(msg.owner);
@@ -395,8 +396,8 @@ function createGameMultiplayer() {
     withRemoteApply(() => removePiece(p));
   }
 
-  function applyRemoteDeployAdd(msg, instant) {
-    if (!msg || !msg.uid || msg.owner === S.id) return;
+  function applyRemoteDeployAdd(msg, instant, allowOwn) {
+    if (!msg || !msg.uid || (msg.owner === S.id && !allowOwn)) return;
     if (findDeployByNet(msg.uid)) return;
     let peerDeploy = S.peerDeploys.get(msg.owner);
     if (!peerDeploy) { peerDeploy = new Map(); S.peerDeploys.set(msg.owner, peerDeploy); }
@@ -515,10 +516,11 @@ function createGameMultiplayer() {
     updateEmbeddedDrops();
   }
 
-  function addRemoteDrop(recMsg) {
+  function addRemoteDrop(recMsg, allowOwn) {
     if (!recMsg || !recMsg.uid) return null;
     if (dropped.some((d) => d.netUid === recMsg.uid)) return null;
-    if (recMsg.owner === S.id) return null;
+    const own = recMsg.owner === S.id;
+    if (own && !allowOwn) return null;
     const mesh = buildItemMesh(recMsg.id);
     if (!mesh) return null;
     mesh.position.fromArray(recMsg.pos || [0, 0, 0]);
@@ -526,7 +528,10 @@ function createGameMultiplayer() {
     scene.add(mesh);
     const rec = {
       id: recMsg.id, count: recMsg.count, mesh, vel: new THREE.Vector3(),
-      sleeping: !!recMsg.sleeping, remote: true, netUid: recMsg.uid, netOwner: recMsg.owner,
+      // Own drops restored from a snapshot stay locally owned so a mid-air
+      // one can settle and stream its resting transform; other drops use the
+      // normal replicated remote representation.
+      sleeping: !!recMsg.sleeping, remote: !own, netUid: recMsg.uid, netOwner: recMsg.owner,
       stuck: !!recMsg.stuck, arrow: !!recMsg.arrow,
       netPos: new THREE.Vector3().fromArray(recMsg.pos || [0, 0, 0]),
       netQuat: new THREE.Quaternion().fromArray(recMsg.quat || [0, 0, 0, 1]),
@@ -599,8 +604,8 @@ function createGameMultiplayer() {
     S.remoteArrows.delete(uid);
   }
 
-  function addRemoteArrow(a) {
-    if (!a || !a.uid || a.owner === S.id || S.remoteArrows.has(a.uid)) return;
+  function addRemoteArrow(a, allowOwn) {
+    if (!a || !a.uid || (a.owner === S.id && !allowOwn) || S.remoteArrows.has(a.uid)) return;
     const mesh = buildArrowMesh(1);
     mesh.userData.isArrowProjectile = true;
     scene.add(mesh);
@@ -703,7 +708,135 @@ function createGameMultiplayer() {
     }
   }
 
+  // ---- Persistent character restore / loadout sync -----------------------
+  // The client owns its carried inventory and gun magazines, so it streams a
+  // compact loadout snapshot whenever those change (and right after welcome).
+  // The room stores it in the persistent player profile. On a restored
+  // welcome the same data is applied back before the first frame.
+  function loadoutSnapshotNow() {
+    const inventory = playerDead ? new Array(inv.length).fill(null)
+      : inv.map((s) => s && s.id && s.count > 0 ? { id: s.id, count: s.count } : null);
+    return {
+      inventory,
+      selected: Math.max(0, Math.min(5, Math.floor(Number(selected) || 0))),
+      guns: { magazines: {
+        rifle: THREE.MathUtils.clamp(Math.floor(Number(GUN.magazines.rifle) || 0), 0, GUN_SPECS.rifle.magazine),
+        uzi: THREE.MathUtils.clamp(Math.floor(Number(GUN.magazines.uzi) || 0), 0, GUN_SPECS.uzi.magazine),
+      } },
+      bow: { chambered: BOW.chambered > 0 ? 1 : 0 },
+    };
+  }
+
+  function syncLoadoutNow(force) {
+    if (!client.online) return false;
+    const payload = loadoutSnapshotNow();
+    const key = JSON.stringify(payload);
+    if (!force && key === S.lastLoadoutKey) return false;
+    S.lastLoadoutKey = key;
+    return client.op('player:loadout', payload);
+  }
+
+  function restoreLocalLoadout(you) {
+    if (Array.isArray(you.inventory)) {
+      for (let i = 0; i < inv.length; i++) {
+        const s = you.inventory[i];
+        const def = s && typeof s.id === 'string' ? ITEMS[s.id] : null;
+        const count = s ? Math.floor(Number(s.count)) : 0;
+        inv[i] = def && count > 0 ? { id: s.id, count: Math.min(def.stack || 9999, count) } : null;
+      }
+    }
+    // Never carry a pre-restore reload/trigger over the restored magazines.
+    cancelGunActions();
+    const gm = you.guns && you.guns.magazines;
+    if (gm) {
+      for (const weapon of ['rifle', 'uzi']) {
+        const n = Math.floor(Number(gm[weapon]));
+        if (Number.isFinite(n)) GUN.magazines[weapon] = Math.max(0, Math.min(GUN_SPECS[weapon].magazine, n));
+      }
+    }
+    GUN.triggerHeld = false; GUN.triggerWeapon = null;
+    BOW.chambered = you.bow && you.bow.chambered ? 1 : 0;
+    BOW.drawing = false; BOW.ready = false; BOW.rmbHeld = false; BOW.drawT = 0; BOW.returnT = 0;
+    if (vmBowArrow) vmBowArrow.visible = false;
+    selected = THREE.MathUtils.clamp(Math.floor(Number(you.selected) || 0), 0, 5);
+    renderSlots();
+    selectHotbar(selected);
+  }
+
+  function restoreLocalPlayerFromProfile(you) {
+    restoreLocalLoadout(you);
+    const p = you.player && typeof you.player === 'object' ? you.player : null;
+    if (p) {
+      if ([p.x, p.y, p.z].every((v) => Number.isFinite(Number(v)))) {
+        pos.set(Number(p.x), Number(p.y), Number(p.z));
+        vel.set(0, 0, 0); onGround = p.onGround !== false; landPause = 0;
+      }
+      if (Number.isFinite(Number(p.yaw))) yaw = Number(p.yaw);
+      if (Number.isFinite(Number(p.headYaw))) headYaw = Number(p.headYaw); else headYaw = yaw;
+      if (Number.isFinite(Number(p.pitch))) pitch = THREE.MathUtils.clamp(Number(p.pitch), -1.45, 1.45);
+      const hp = netVital(p.health, health);
+      playerDead = !(p.alive !== false && hp > 0);
+      health = playerDead ? 0 : hp; hunger = MAX_HUNGER; waterLevel = MAX_WATER;
+      lastDamage = null; deathCause = playerDead ? 'damage' : '';
+      for (const k in keys) keys[k] = false;
+      altHeld = false; altSnapT = 0; playerSprinting = false;
+      primaryHeld = false; ladderLaunch = false; ladderJumpLatch = false; ladderJumpTicks = 0;
+      if (playerDead) {
+        document.body.classList.add('player-dead');
+        if (deathEl) { deathEl.classList.add('open'); deathEl.setAttribute('aria-hidden', 'false'); }
+        if (deathMessageEl) deathMessageEl.textContent = deathMessageFor(deathCause);
+      } else {
+        document.body.classList.remove('player-dead');
+        if (deathEl) { deathEl.classList.remove('open'); deathEl.setAttribute('aria-hidden', 'true'); }
+      }
+    }
+    renderSlots(); renderVitals(); syncOverlay();
+  }
+
+  // A token the server has no saved profile for (fresh token, or the state
+  // file was deleted while this page stayed open) starts a clean character:
+  // never re-upload the old in-memory progress as if it were saved state.
+  function resetLocalCharacterForFreshIdentity() {
+    health = MAX_HEALTH; hunger = MAX_HUNGER; waterLevel = MAX_WATER; playerDead = false;
+    lastDamage = null; deathCause = '';
+    document.body.classList.remove('player-dead');
+    if (deathEl) { deathEl.classList.remove('open'); deathEl.setAttribute('aria-hidden', 'true'); }
+    for (const k in keys) keys[k] = false;
+    altHeld = false; altSnapT = 0; playerSprinting = false;
+    ladderLaunch = false; ladderJumpLatch = false; ladderJumpTicks = 0; primaryHeld = false;
+    const [sx, , sz] = SPAWN;
+    pos.set(sx, sampleTerrain(sx, sz), sz); vel.set(0, 0, 0); onGround = true; landPause = 0;
+    yaw = Math.atan2(sx - cabin.x, sz - cabin.z); headYaw = yaw; pitch = 0;
+    const fresh = makeDefaultInventory();
+    for (let i = 0; i < inv.length; i++) inv[i] = fresh[i];
+    cancelGunActions();
+    GUN.magazines.rifle = GUN_SPECS.rifle.magazine; GUN.magazines.uzi = GUN_SPECS.uzi.magazine;
+    GUN.triggerHeld = false; GUN.triggerWeapon = null;
+    BOW.chambered = 0; BOW.drawing = false; BOW.ready = false; BOW.rmbHeld = false; BOW.drawT = 0; BOW.returnT = 0;
+    if (vmBowArrow) vmBowArrow.visible = false;
+    selected = 0; renderSlots(); selectHotbar(0); renderVitals(); syncOverlay();
+  }
+
+  // Keep client-generated "<own id>:bN", ":eN", ":dN" and ":aN" identifiers
+  // unique after restored own records are loaded into the fresh local world.
+  function raiseLocalCountersFromSnapshot(snap) {
+    let maxBuild = 0, maxDeploy = 0, maxSeq = 0;
+    for (const b of snap.builds || []) if (b && b.owner === S.id) maxBuild = Math.max(maxBuild, Number(b.nid) || 0);
+    for (const d of snap.deployables || []) if (d && d.owner === S.id) maxDeploy = Math.max(maxDeploy, Number(d.nid) || 0);
+    const suffix = (uid, letter) => {
+      if (typeof uid !== 'string' || !uid.startsWith(S.id + ':' + letter)) return 0;
+      const n = Number(uid.slice(S.id.length + 2));
+      return Number.isSafeInteger(n) && n > 0 ? n : 0;
+    };
+    for (const d of snap.drops || []) if (d && d.owner === S.id) maxSeq = Math.max(maxSeq, suffix(d.uid, 'd'));
+    for (const a of snap.arrows || []) if (a && a.owner === S.id) maxSeq = Math.max(maxSeq, suffix(a.uid, 'a'), suffix(a.dropUid, 'd'));
+    BUILD.nextId = Math.max(BUILD.nextId, maxBuild + 1);
+    DEPLOY.nextId = Math.max(DEPLOY.nextId, maxDeploy + 1);
+    S.localSeq = Math.max(S.localSeq, maxSeq + 1);
+  }
+
   function applyWelcome(msg) {
+    const wasWelcomed = S.everWelcomed;
     S.id = msg.id; S.name = msg.name; S.color = msg.color; S.room = msg.room;
     S.online = true; S.everWelcomed = true; S.hudDirty = true;
     resetChatHistory(msg.chat || []);
@@ -734,13 +867,22 @@ function createGameMultiplayer() {
         node.health = Number(r.health) || 0; node.hitsTaken = Number(r.hitsTaken) || 0;
         if (!r.alive) { node.alive = false; scene.remove(node.mesh); if (node.collider) removeCollider(node.collider); }
       }
-      for (const b of snap.builds || []) applyRemoteBuildAdd(b);
-      for (const d of snap.deployables || []) applyRemoteDeployAdd(d, true);
-      for (const d of snap.drops || []) addRemoteDrop(d);
-      for (const a of snap.arrows || []) addRemoteArrow(a);
+      // Restored records may be owned by this same player (same persistent
+      // id), so the snapshot path must accept own ids unlike live broadcasts.
+      for (const b of snap.builds || []) applyRemoteBuildAdd(b, true);
+      for (const d of snap.deployables || []) applyRemoteDeployAdd(d, true, true);
+      for (const d of snap.drops || []) addRemoteDrop(d, true);
+      for (const a of snap.arrows || []) addRemoteArrow(a, true);
       for (const b of snap.backpacks || []) upsertBackpack(b);
     });
-    S.stateTimer = 0; S.hudTimer = 0;
+    raiseLocalCountersFromSnapshot(snap);
+    const you = msg.you && typeof msg.you === 'object' ? msg.you : null;
+    if (you) {
+      if (you.restored) restoreLocalPlayerFromProfile(you);
+      else if (wasWelcomed) resetLocalCharacterForFreshIdentity();
+    }
+    S.stateTimer = 0; S.hudTimer = 0; S.loadoutTimer = 0.1; S.lastLoadoutKey = '';
+    syncLoadoutNow(true);
     renderHud();
   }
 
@@ -953,7 +1095,7 @@ function createGameMultiplayer() {
       case 'drop:remove': applyDropRemove(msg.uid); break;
       case 'arrow:launch': addRemoteArrow(msg.arrow); break;
       case 'arrow:update': updateRemoteArrowsNetwork(msg); break;
-      case 'arrow:stick': removeRemoteArrow(msg.uid); addRemoteDrop(msg.rec); break;
+      case 'arrow:stick': removeRemoteArrow(msg.uid); addRemoteDrop(msg.rec, true); break;
       case 'arrow:cancel': removeRemoteArrow(msg.uid); break;
       case 'backpack:add': upsertBackpack(msg.rec); break;
       case 'backpack:set': {
@@ -1180,6 +1322,10 @@ function createGameMultiplayer() {
         S.stateTimer = 0.05;
         sendPlayerStateNow();
       }
+      // Pick up every inventory/hotbar/magazine/bow change made anywhere in
+      // the client code without needing a hook at each mutation site.
+      S.loadoutTimer -= dt;
+      if (S.loadoutTimer <= 0) { S.loadoutTimer = 0.1; syncLoadoutNow(false); }
       const now = performance.now();
       for (const rec of dropped) {
         if (rec.remote || rec.sleeping || !rec.netUid) continue;
@@ -1203,6 +1349,7 @@ function createGameMultiplayer() {
     get name() { return S.name; },
     get color() { return S.color; },
     get room() { return S.room; },
+    get playerToken() { return client.playerToken; },
     get status() { return client.status; },
     get playerCount() { return (client.online ? 1 : 0) + S.players.size; },
     get remotePlayers() {
@@ -1220,6 +1367,7 @@ function createGameMultiplayer() {
     client,
     update,
     syncNow: sendPlayerStateNow,
+    syncLoadoutNow,
     publishPlayerHit, publishGunFire, notifyRespawn, publishDeath, publishBackpackSet,
     playerCanCarryArrow, isPlayerPresent, capturePlayerEmbed,
     publishBuildAdd, publishBuildRemove, publishDeployAdd, publishDeployRemove, publishDoor, publishFurnace, publishChest,

@@ -2,7 +2,7 @@
 // Minimal RFC 6455 WebSocket framing/server transport and client connection lifecycle.
 const crypto = require('crypto');
 const { WS_GUID, PLAYER_COLORS } = require('./config');
-const { cleanText, sanitizeRoom } = require('./util');
+const { cleanText, sanitizeRoom, sanitizePlayerToken } = require('./util');
 const { Room } = require('./room');
 let guestNumber = 0;
 
@@ -22,8 +22,15 @@ function sendFrame(socket, opcode, payload) {
 }
 
 class Client {
-  constructor(socket, id, name, color) {
+  constructor(socket, id, name, color, identity = {}) {
     this.socket = socket; this.id = id; this.name = name; this.color = color;
+    // Connection/guest identity before Room.attachProfile decides whether the
+    // browser token resumes an existing persistent profile (and possibly a
+    // different id/name/color) or starts a fresh character.
+    this.guestId = id; this.guestName = name; this.guestColor = color;
+    this.tokenRequested = sanitizePlayerToken(identity.token || '');
+    this.requestedName = cleanText(identity.requestedName || '', 18, '');
+    this.playerToken = ''; this.identityRestored = false; this.profile = null;
     this.room = null; this.closed = false; this.buffer = Buffer.alloc(0);
     this.fragments = []; this.fragmentOpcode = 0; this.fragmentBytes = 0;
     this.player = { id, name, color, x: 0, y: 0, z: 0, yaw: 0, headYaw: 0, pitch: 0, ready: false,
@@ -119,7 +126,7 @@ class Client {
   }
 }
 
-function attachWebSocket(req, socket, head, rooms) {
+function attachWebSocket(req, socket, head, rooms, options = {}) {
   const url = new URL(req.url, 'http://localhost');
   if (url.pathname !== '/ws') { socket.destroy(); return; }
   const key = req.headers['sec-websocket-key'];
@@ -135,16 +142,23 @@ function attachWebSocket(req, socket, head, rooms) {
   socket.setNoDelay(true);
   guestNumber++;
   const id = 'p' + crypto.randomBytes(5).toString('hex');
-  const requestedName = url.searchParams.get('name');
-  const name = cleanText(requestedName || '', 18, 'Wanderer ' + guestNumber);
+  const rawName = url.searchParams.get('name');
+  const requestedName = cleanText(rawName || '', 18, '');
+  const name = requestedName || ('Wanderer ' + guestNumber);
   const colorIndex = (guestNumber - 1) % PLAYER_COLORS.length;
-  const client = new Client(socket, id, name, PLAYER_COLORS[colorIndex]);
+  const token = sanitizePlayerToken(url.searchParams.get('player') || '');
+  const client = new Client(socket, id, name, PLAYER_COLORS[colorIndex], { token, requestedName });
   const roomName = sanitizeRoom(url.searchParams.get('room') || 'main');
   let room = rooms.get(roomName);
   if (!room) {
-    room = new Room(roomName);
-    room.onEmpty = (emptyRoom) => { if (rooms.get(emptyRoom.name) === emptyRoom) rooms.delete(emptyRoom.name); };
-    rooms.set(roomName, room);
+    // app.js supplies a factory that hydrates persisted rooms and stashes them
+    // on empty. The fallback keeps the bare transport usable on its own.
+    room = typeof options.getOrCreateRoom === 'function' ? options.getOrCreateRoom(roomName) : null;
+    if (!room) {
+      room = new Room(roomName);
+      room.onEmpty = (emptyRoom) => { if (rooms.get(emptyRoom.name) === emptyRoom) rooms.delete(emptyRoom.name); };
+      rooms.set(roomName, room);
+    }
   }
   room.join(client);
   if (head && head.length) client.onData(head);
