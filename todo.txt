@@ -1,4 +1,5 @@
 1. the smoke from shooting a gun is rendered on top (in front) of the gun, even if the gun should be obscuring it. fix that. from my first person perspective it looks like the smoke is closer to me than the gun, which is incorrect, the smoke should look like its furthest away from me. 
+   DONE e7d8e18 - First-person Rifle/Uzi smoke is depth-tested against the opaque authored gun in gunViewScene (depthTest true, depthWrite false, transparent pass); puffs spawn just down-range of the real muzzle socket and drift farther along camera -Z. dbg/task51_gun_smoke_depth.js 7/7; screenshots inspected. Details in todo-progress.md.
 
 2. add a mouse sensitivity option to the escape menu, make it a slider
 

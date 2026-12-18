@@ -1239,3 +1239,25 @@ MERGED_RELOAD_HUD_AND_GUN_REGRESSIONS     163/163 plus required157
 ```
 
 Port8021 was verified clear and every managed probe stopped. Working tree clean after this verification-history-only docs commit. The owner's manual reload/HUD request is complete; `todo.txt` was not changed.
+
+## Current backlog round — gun smoke depth ordering (todo item 1)
+
+| # | Task | Commit | Check command | Result |
+|---|---|---|---|---|
+| 1 | First-person gun smoke must look down-range behind the nearer held gun instead of always drawing over it | `e7d8e18` | `SHOT=1 node dbg/task51_gun_smoke_depth.js` | PASS (7/7), exit 0, zero console/page errors. Root cause: every first-person `gun-shot-smoke` sprite had `depthTest:false`, `renderOrder:850+i`, and a camera-local +Z (toward the eye) offset/velocity. It therefore painted over all opaque GLB surfaces in the gun overlay. Fix: smoke uses `depthTest:true`, `depthWrite:false` in the transparent pass of the same gunViewScene; puffs spawn at the real muzzle socket minus z=1.2–3.6 cm and drift camera -Z with slight rise/outward spread. The additive muzzle flash is intentionally unchanged. Both Rifle (5 puffs) and Uzi (4) pass runtime material/drift checks. Actual GPU readPixels with smoke shown vs hidden: Rifle silhouette bleed-through 3,232 ? 137 pixels (1.7% fringe vs over 25% before), Uzi 3,634 ? 92 (1.5% vs over 42%); smoke still contributes 8,052 / 6,001 pixels outside the silhouette. Inspected `dbg/task51_smoke_rifle.png` and `dbg/task51_smoke_uzi.png`: smoke plume emerges beyond the barrel tip, occluded where it meets the gun. Pre-fix version of the same probe failed the smoke checks (1/7). |
+
+### Feature-branch verification after syncing primary
+
+Feature commit `e7d8e18` on `fix/gun-smoke-depth`; `git fetch origin`, `git pull --ff-only origin master`, and `git merge master` were already up to date at primary `9f09206`; `git merge-base --is-ancestor master HEAD` exited 0. No SHOT overrides except the recorded smoke screenshots. Fresh project `node server.js 8021` per probe, stopped after each and port 8021 verified closed:
+
+```
+node dbg/task1_hq_metal.js        exit=0  ALL PASS 14/14
+node dbg/task2_item_models.js     exit=0  ALL PASS 37/37
+node dbg/task3_furnace.js         exit=0  ALL PASS 66/66
+node dbg/task13_multiplayer.js    exit=0  ALL PASS 40/40
+REQUIRED_SUITE                    exit=0  157/157
+node dbg/task42_guns.js           exit=0  ALL PASS 43/43
+node dbg/task48_recoil_flash_night_viewmodels.js exit=0 ALL PASS 16/16
+node dbg/task50_manual_reload_hotbar.js exit=0 ALL PASS 15/15
+AFFECTED_ADDITIONAL               exit=0  74/74
+```
