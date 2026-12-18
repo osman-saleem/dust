@@ -988,3 +988,20 @@ node dbg/task41_bow_handle_aligned.js   exit=0  ALL PASS 6/6
 ```
 
 Residual notes / not verified: no long play-session soak or high-latency/packet-loss measurement. Firearms are first-person viewmodels; remote avatars show their shared hit/blood/death and real dropped guns, but a third-person held-gun mesh on another player’s blocky hand was not requested/added. Bullets have icons but no authored world model (generic thrown-item fallback only). The reference photos are Blender viewport captures: geometry, pose, angle, apparent size and lens were fitted and visually overlaid; scene/lighting colours in Dust are not pixel-identical to the Blender background. Shot ray/zone logic is covered on stationary/aimed targets; no claim of anti-cheat beyond the tested authority rules. Required servers were stopped and port8021 verified clear after the round.
+
+### Final merged-primary verification — Rifle and Uzi
+
+Before integration `git fetch origin` showed local primary exactly equal to `origin/master` and `git pull --ff-only origin master` reported up to date. The synced, green `feature/rifle-uzi-guns` (head `114b649`) was merged into refreshed `master` with `git merge --no-ff feature/rifle-uzi-guns -m "Merge branch 'feature/rifle-uzi-guns'"`, producing **`a764317`**. That primary was then pushed successfully (`50b312a..a764317 master -> master`). Retests on the merged primary used a fresh managed `node server.js` child per probe (port8021 confirmed listening before each, stopped afterward); no SHOT overrides:
+
+```
+node dbg/task1_hq_metal.js              exit=0  ALL PASS 14/14
+node dbg/task2_item_models.js           exit=0  ALL PASS 37/37
+node dbg/task3_furnace.js               exit=0  ALL PASS 66/66
+node dbg/task13_multiplayer.js          exit=0  ALL PASS 40/40
+MERGED_REQUIRED_SUITE                   exit=0  157/157
+node dbg/task42_guns.js                 exit=0  ALL PASS 43/43
+node dbg/task43_gun_combat.js           exit=0  ALL PASS 25/25
+MERGED_FIREARM_CHECKS                   exit=0  225/225 total (157 required + 68 firearm)
+```
+
+After the last probe port8021 was verified clear, no project `node server.js`, `start-server.bat` or Edge probe process remained, and the working tree was clean after final docs commit. This final section changes only verification history; runtime source/tests at `a764317` are the exact green tree tested above. No remaining unfinished todo.txt items: item1 is marked DONE `12f4018` (merged `a764317`).
