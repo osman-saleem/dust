@@ -89,11 +89,19 @@ function candidatesFor(type, aim) {
     // platform in any direction they face); other built floors within reach
     // can supply the next free tile along an already larger platform.
     const ctx2 = (BUILD_REACH + BUILD_CELL * 2) * (BUILD_REACH + BUILD_CELL * 2);
-    const { underfoot, others } = floorJoinAnchors();
+    const { underfoot, others, wallTops } = floorJoinAnchors();
     for (const p of underfoot)
       for (const slot of floorJoinSlots(type, p)) push(slot, true);
     for (const p of others) {
       if (!near(p.x, p.z) && (p.x - pos.x) ** 2 + (p.z - pos.z) ** 2 > ctx2) continue;
+      for (const slot of floorJoinSlots(type, p)) push(slot, true);
+    }
+    // Wall tops are anchors too. This is what lets the first upper-storey
+    // floor attach to a wall on the second floor or higher even before any
+    // floor slab exists at that height.
+    for (const p of wallTops) {
+      const px = p.d.cx, pz = p.d.cz;
+      if (!near(px, pz) && (px - pos.x) ** 2 + (pz - pos.z) ** 2 > ctx2) continue;
       for (const slot of floorJoinSlots(type, p)) push(slot, true);
     }
   } else if (type === 'l_stairs' || type === 'u_stairs') {
@@ -324,7 +332,6 @@ function lookCandidatesFor(type, aim) {
       const d = c.d || {};
       const px = d.cx != null ? d.cx : c.slot.x, pz = d.cz != null ? d.cz : c.slot.z;
       if (px == null || pz == null) continue;
-      if ((px - o.x) * _lookD.x + (pz - o.z) * _lookD.z <= 0) continue;
       let tier = 0, lateral = 0, along = 0, align = 0, aimDist = 0, aimX = aim.x, aimZ = aim.z;
       // The reticle's real 3D ray is the primary aiming signal. A floor on an
       // upper storey is seen at its own height, not where the ray would land
@@ -336,15 +343,12 @@ function lookCandidatesFor(type, aim) {
         const ux0 = px - anchor.x, uz0 = pz - anchor.z;
         const ul = Math.hypot(ux0, uz0) || 1;
         align = (ux0 * fx + uz0 * fz) / ul;
-        // Only the anchor edges facing the gaze are candidates for a placement
-        // "in front" of the player; never silently choose an edge behind or
-        // square to the side of the look direction.
-        if (align <= 0.15) continue;
         const relx = px - pos.x, relz = pz - pos.z;
         along = relx * fx + relz * fz;
         lateral = Math.abs(relx * rx + relz * rz);
         if (footIds.has(anchor.id)) tier = 1;       // the slab underfoot
         else if (IS_FLOOR(anchor.type)) tier = 2;    // other floors' forward edges
+        else if (IS_WALL(anchor.type)) tier = 2;     // wall-top seats at any storey
         else continue;                               // foundations only when underfoot
         // The old ranking used only horizontal view heading, so standing off
         // centre and looking diagonally could snap to the wrong side of the
@@ -353,7 +357,11 @@ function lookCandidatesFor(type, aim) {
         // plane and score by distance from that aimed point to its footprint.
         // Inside the footprint means zero (the reticle is literally on the
         // tile that would be placed).
-        if (_lookD.y < -1e-4) {
+        // Project the real reticle ray onto this candidate's own top plane.
+        // Works both looking DOWN at a ground/floor tile and UP at an elevated
+        // wall-top/floor tile. A small angular offset from a tile is therefore
+        // scored by actual distance to that tile, not by horizontal heading.
+        if (Math.abs(_lookD.y) > 1e-6) {
           const tt = (d.top - o.y) / _lookD.y;
           if (tt > 1e-6) { aimX = o.x + _lookD.x * tt; aimZ = o.z + _lookD.z * tt; }
         }
@@ -398,8 +406,8 @@ function lookCandidatesFor(type, aim) {
         if (Math.abs(a._floorAimDist - b._floorAimDist) > 1e-3) return a._floorAimDist - b._floorAimDist;
         // Equidistant (e.g. aiming exactly at a corner): prefer the tile more
         // directly ahead, then the slab actually underfoot.
-        if (Math.abs(a._floorAlign - b._floorAlign) > 1e-6) return b._floorAlign - a._floorAlign;
         if (a._floorTier !== b._floorTier) return a._floorTier - b._floorTier;
+        if (Math.abs(a._floorAlign - b._floorAlign) > 1e-6) return b._floorAlign - a._floorAlign;
       } else if (Math.abs(a._floorLateral - b._floorLateral) > 1e-3) {
         return a._floorLateral - b._floorLateral;
       }

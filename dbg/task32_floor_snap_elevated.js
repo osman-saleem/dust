@@ -77,9 +77,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       near(view.eye[1] + view.dir[1] * view.len, view.top, 1e-3) &&
       near(view.eye[2] + view.dir[2] * view.len, -3, 1e-3),
     { target: view.target, rayAtTarget: [view.eye[0] + view.dir[0] * view.len, view.eye[1] + view.dir[1] * view.len, view.eye[2] + view.dir[2] * view.len] });
-  check('both edge-flush candidates are valid, but the old ground-projected aim distance alone favours the wrong tile (-3,0)',
+  check('both edge-flush candidates are valid; projecting the real reticle onto each elevated top plane now favours the actually aimed tile (-3,-3) instead of the old ground-favoured (-3,0)',
     aimed && closerGround && aimed.ok && closerGround.ok && aimed.top === view.top && closerGround.top === view.top &&
-      closerGround.aimDist < aimed.aimDist - 1,
+      aimed.aimDist < closerGround.aimDist - 1,
     { aimed: { ok: aimed && aimed.ok, aimDist: aimed && aimed.aimDist, align: aimed && aimed.align, top: aimed && aimed.top },
       wrong: { ok: closerGround && closerGround.ok, aimDist: closerGround && closerGround.aimDist, align: closerGround && closerGround.align, top: closerGround && closerGround.top } });
   check('selected green ghost is the looked-at elevated tile (-3,-3), not the ground-favoured (-3,0)',
