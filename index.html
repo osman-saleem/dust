@@ -124,11 +124,30 @@
       font: 700 22px/1 ui-monospace, Consolas, monospace;
       color: #fff; text-shadow: 0 2px 4px rgba(0,0,0,0.8);
     }
-    .slot .num {
-      position: absolute; left: 6px; top: 4px;
-      font: 600 20px/1 ui-monospace, Consolas, monospace;
-      color: rgba(255,255,255,0.5); text-shadow: 0 2px 4px rgba(0,0,0,0.6);
+    /* Loaded-round count sits beside the firearm icon, replacing the old
+       stack-count slot text. Zero is warm red so an empty gun is unmistakable. */
+    .slot .count.ammo-count {
+      right: 7px; bottom: 5px; z-index: 3;
+      font-size: 27px; font-weight: 800; color: #fff7dc;
+      text-shadow: 0 2px 5px rgba(0,0,0,.95), 0 0 3px rgba(0,0,0,.9);
     }
+    .slot .count.ammo-count.empty { color: #ff8f7d; }
+    /* Reload countdown: a warm disc whose transparent wedge grows clockwise
+       from the top as the radial boundary sweeps the full 360 degrees. */
+    .slot .reload-pie {
+      display: none; position: absolute; left: 50%; top: 50%;
+      width: 76px; height: 76px; margin: -38px 0 0 -38px;
+      border-radius: 50%; border: 2px solid rgba(255,239,188,.96);
+      box-sizing: border-box; pointer-events: none; z-index: 2;
+      background: conic-gradient(from 0deg,
+        rgba(12,19,27,.50) 0deg var(--reload-gone, 0deg),
+        rgba(255,232,146,.93) var(--reload-gone, 0deg) 360deg);
+      box-shadow: 0 0 0 2px rgba(8,12,17,.76), 0 0 12px rgba(255,214,120,.42),
+        inset 0 0 10px rgba(255,248,211,.28);
+    }
+    .slot.reloading .reload-pie { display: block; }
+    .slot.reloading .count.ammo-count { z-index: 3; }
+    .slot.reloading.drag-src .reload-pie { display: none; }
     #drag-ghost {
       position: fixed; width: 112px; height: 112px; z-index: 30; display: none;
       pointer-events: none; transform: translate(-50%,-50%);

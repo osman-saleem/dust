@@ -1179,3 +1179,39 @@ MERGED_RECOIL_FLASH_NIGHT_AND_REGRESSIONS  148/148 plus required157
 ```
 
 Port8021 verified clear and every managed probe stopped. Working tree clean after this verification-history-only docs commit. Direct owner follow-up complete; `todo.txt` unchanged.
+
+## Owner follow-up — manual one-second reloads, loaded-round hotbar numbers, radial countdown, no printed slot numbers
+
+Direct chat request (no `todo.txt` change): automatic gun reload is unwanted; show loaded bullets as a number beside each gun on the hotbar; at0 the player must press R; reload takes one second per gun; during loading show a circular radial-removal countdown on top of the gun; remove the1–6 key numerals from hotbar tiles. Implemented on feature branch `feature/manual-reload-hotbar-ammo`, implementation commit **`653b82c`** from primary `75895c2`.
+
+### Implemented
+
+- **No automatic reload (`17a-guns.js`).** `tryFireGun` on an empty magazine now only records a dry click (debounced for held automatic fire) and returns false. It never calls any reload path: magazine stays0, reserve unchanged, no bullet/projectile, no timer/icon. `autoReloads` remains0. All refill logic moved out of the trigger path.
+- **Manual R reload =1.000 second per gun.** `GUN_RELOAD_MS=1000`; `GUN.reloading` has independent nullable entries for Rifle/Uzi `{weapon,startedAt,durationMs:1000,remainingMs,progress}`. `tryReloadGun()` (=R handler / `gunAPI.reload()`) requires holding that gun, not already loading, a missing round and matching reserve. It starts the timer, clears a held trigger and does not move ammo yet. `updateGunReloads(dt)` subtracts game dt each frame even if trigger is held/dry; `finishGunReload` at zero moves only the missing rounds from actual matching inventory stacks, fills the magazine, increments reload stats and records `lastReload {weapon,rounds,durationMs:1000,automatic:false,...}`. R on full/out-of-reserve/already-reloading is a no-op and cannot restart/extend. `tryFireGun` returns false for the entire countdown. Holstering/switching/dropping/death (`cancelGunActions→cancelGunReloads`) cancels with no transfer and increments cancelled count. `gunAPI.state` exposes `reloading`, `reload` (current snapshot), `reloads` per gun, `reloadDurationMs`; stats exposes `reloadsStarted/reloadsCompleted/reloadsCancelled`, `lastReloadStart/lastReloadCancelled`.
+- **Loaded-round badge beside each hotbar gun (`08-inventory-vitals-ui.js`, `17a-guns.js`, `index.html`).** `window.gunMagazineForSlot(id)` maps only Rifle/Uzi to `GUN.magazines[id]`. `renderSlots` writes that plain number (16/30 initially) into the existing bottom-right `.count` span with `.ammo-count`, plus `data-ammo` on the slot; zero gets `.empty` and warm-red color. Slot class `.ammo-slot` distinguishes firearms; other stacks keep`xN`. `gunRecordShot` calls `renderSlots` immediately after decrement, completion calls it after transfer, so badge changes on every shot/reload. During loading it stays at the old loaded value (e.g red0) until completion when it jumps to new full/partial count.
+- **Radial reload icon on top of that gun tile.** Six hidden `.reload-pie` spans are created for hotbar slots. During a reload the slot gets `.reloading`, showing a centered76×76px circular disc (z-index2 above icon, count z-index3 above it) with gold warm fill over dark translucent backing. CSS `conic-gradient(from0deg, dark0→gone, gold gone→360)` where `--reload-gone = progress×360deg`: at start the entire circle is gold; the transparent removed sector grows clockwise from the top as the invisible radial boundary sweeps0→360°, leaving progressively less gold until hidden at1s. `updateGunReloadUI` runs at R-start and on each loader tick; exposes `data-progress` (elapsed0→1), `data-remaining-ms`, `data-weapon`, `--reload-gone`, accessible slot label`Reloading Rifle: N% complete`. Indicator is centered over the hotbar icon (not the gun world viewmodel), and no overlay at day/night tint is applied to it.
+- **Removed printed1–6 hotbar key labels.** `buildSlots` no longer creates `.num` spans and `.slot .num` CSS is deleted. Keys1–6 still select hotbar slots; only visible numerals are now meaningful stack counts or gun rounds. Existing UI probes task6/task9/task9_ui_scale were updated so they no longer dereference removed `.num` nodes.
+
+### Feature branch verification (`653b82c`)
+
+Fresh managed `node server.js` per probe, no SHOT overrides for pass/fail; all exit0/no page errors:
+
+```
+dbg/task1_hq_metal.js                     ALL PASS 14/14
+dbg/task2_item_models.js                  ALL PASS 37/37
+dbg/task3_furnace.js                      ALL PASS 66/66
+dbg/task13_multiplayer.js                 ALL PASS 40/40  → required157/157
+dbg/task42_guns.js                        ALL PASS 43/43  (updated to manual timed semantics; real hold stops at30, no auto)
+dbg/task43_gun_combat.js                  ALL PASS 25/25
+dbg/task44_gun_audio_tracers.js           ALL PASS 15/15
+dbg/task45_remote_gun_feedback.js         ALL PASS 20/20
+dbg/task46_gun_tuning_impact_sparks.js    ALL PASS 15/15
+dbg/task47_bullet_impact_sparks_multiplayer.js ALL PASS 7/7
+dbg/task48_recoil_flash_night_viewmodels.js ALL PASS 16/16
+dbg/task49_remote_recoil_flash.js         ALL PASS 7/7
+dbg/task50_manual_reload_hotbar.js        ALL PASS 15/15 (SHOT=1 also15/15; inspected)
+```
+
+`task50` proves: no `.num` nodes; badges16/30→Uzi29 immediately after a shot→red0 after30-round hold; real trigger held360ms past empty yields no shot/reload/reserve change/auto count; R starts reloading progress0/remaining1000 with mag/reserve0/128, full gold disc76px centered z2 count z3 red0; deterministic game dt.025s: frame1 prog.025 gone9°,10frames prog.25 gone90° remaining750ms still0/128; trigger click returnsfalse/R repeat preserves same start timestamp, remaining750ms and angle90°;35frames prog.875 gone315° remaining125ms only45° gold;40frames exactly1s completion hides pie, badge0→30 red off, reserve128→98, lastReload rounds30 duration1000 automaticfalse. Real Rifle16 pulls empty it, reserve untouched; R real rAF measured `completedAt-startedAt` about987.5ms, wall after probe~920.6ms, fills16 from reserve128→112 and hides icon; full-gun R no-op.
+
+Known non-green legacy probes: task6_ui_radial/task9_inventory/task9_ui_scale were already outside the maintained required/affected green list and still fail unrelated stale expectations (old border-radius3px/warm-grey colors, inventory widths, missing old overlay/radial selectors). They were only adjusted to stop querying the removed `.num` nodes; not counted as passes here. task28_respawn_inventory passed10/10 in an ad-hoc run but was not rerun on fresh final branch server. No production failures occurred in maintained tests. Evidence tracked: `dbg/task50_ammo_badges.png` (hotbar16 and30 plain numerals, no key labels), `dbg/task50_reload_start.png` (full gold disc over Uzi with red0), `task50_reload_quarter.png` (90° removed), `task50_reload_almost.png` (315° removed), `task50_reload_complete.png` (icon gone, badge30).

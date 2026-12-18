@@ -69,7 +69,7 @@ small, cohesive stages under `client/stages/`.
 | `stages/14-death-backpack.js` | Detached physical ragdoll limbs, shared lootable canvas backpack model/storage UI/drag-drop, debug APIs. | `corpseLimbs`, `spawnCorpseFromAvatar`, `updateCorpses`, `backpacks`, `openBackpack`, `backpackAPI`, `corpseAPI`. |
 | `stages/15-drops-thrown-bow.js` | Dropped-item pickup target/prompt, thrown-item physics, bow draw/fire state and arrow flight/stick logic; real GLB world models/ground-contact lift for dropped guns and clearing a firearm when the carried one is thrown. | `dropped`, `buildItemMesh`, `updateThrown`, `updatePickupUI`, `BOW`, `flyingArrows`, `updateArrows`, `tryFireBow`. |
 | `stages/16-tools-chopping.js` | Swing timers/poses/tool impacts, procedural chop-mark decals, tree felling and log decay animations. | `updateSwing`, `chopHit`, `pickaxeHit`, `startFell`, `updateFallingTrees`, `updateFallingLogs`. |
-| `stages/17a-guns.js` | Firearm gameplay: Rifle semi-auto 16 / Uzi automatic 30 magazines, 128-stack inventory reserve consumption/instant reload/dry auto-reload, trigger/cooldown, eased accumulating camera recoil, view recoil spring, muzzle flash/smoke sprites, world brass casing physics and vanish-on-ground, hitscan fire request/obstruction cap, diagnostics API. | `GUN_SPECS`, `GUN`, `GUN_FX`, `gunAPI` (`window.__island.guns`), `startGunTrigger`, `tryFireGun`, `reloadGun`, `updateGun`, `updateGunEffects`. |
+| `stages/17a-guns.js` | Firearm gameplay: Rifle semi-auto 16 / Uzi automatic 30 magazines, 128-stack inventory reserve consumption/manual one-second timed reload/dry click (no auto-reload), trigger/cooldown, eased accumulating camera recoil, view recoil spring, muzzle flash/smoke sprites, world brass casing physics and vanish-on-ground, hitscan fire request/obstruction cap, diagnostics API. | `GUN_SPECS`, `GUN`, `GUN_FX`, `gunAPI` (`window.__island.guns`), `startGunTrigger`, `tryFireGun`, `reloadGun`, `updateGun`, `updateGunEffects`. |
 | `stages/17-loop-multiplayer.js` | Deferred hotbar init, WebSocket room client/reconciliation/publish hooks, `window.__island` facade and `animate` loop; gun request publisher, authoritative gun/blood hit result adoption, overlay render pass after the world. | `createGameMultiplayer`, `MP`, `publishGunFire`, `animate`, `window.__island` (including `guns`, `GUN_VIEW_POSES`, `vmGunPose`). |
 
 ## Where to make common changes
@@ -129,6 +129,24 @@ small, cohesive stages under `client/stages/`.
   blueprint, furnace) and both studio-overlay guns; HUD/sprites/tracers are
   not tinted. `window.__island.viewmodelLighting` reports the live amount,
   effective RGB, current weapon, studio flag and world lights.
+- Hotbar ammunition badges / timed reloads: stage 08 `buildSlots` no longer
+  creates the old1–6 `.num` labels; `renderSlots` asks
+  `window.gunMagazineForSlot(id)` (installed by stage17a) for each hotbar
+  firearm and writes the plain loaded-round number to `.count.ammo-count`
+  (`empty` class for red0). Every shot/completion calls `renderSlots`.
+  Stage17a `GUN.reloading` holds nullable per-gun entries `{weapon, startedAt,
+  durationMs:1000, remainingMs, progress}`; `GUN_RELOAD_MS=1000`.
+  `tryReloadGun()` (R or `gunAPI.reload()`) only starts a timer when holding a
+  gun, not full and matching reserve exists. `updateGunReloads(dt)` subtracts
+  game-dt each `updateGun`; firing is blocked while an entry exists and dry
+  firing never calls a reload. `finishGunReload` transfers real reserve rounds
+  at completion. `cancelGunActions` cancels via `cancelGunReloads`;
+  `updateGunReloadUI` toggles `.slot.reloading .reload-pie` and sets
+  `--reload-gone = progress×360deg` (conic-gradient gold remaining wedge starts
+  at full360° and is removed clockwise over1s), plus dataset/aria values.
+  `guns.state.reloading/reload/reloads` and stats started/completed/cancelled
+  diagnostics are live. Updated `dbg/task42_guns.js` and UI tests assert the
+  new manual semantics; `dbg/task50_manual_reload_hotbar.js` is dedicated.
 - Server messages and debug API additions: stage 17 plus `server/room.js`.
 
 ## Verification
