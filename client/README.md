@@ -215,6 +215,17 @@ small, cohesive stages under `client/stages/`.
   diagnostics are live. Updated `dbg/task42_guns.js` and UI tests assert the
   new manual semantics; `dbg/task50_manual_reload_hotbar.js` is dedicated.
 - Server messages and debug API additions: stage 17 plus `server/room.js`.
+- Persistent reconnect/profile: `multiplayer.js` stores the server-issued
+  opaque token in localStorage `dust.playerToken` and per-tab sessionStorage
+  `dust.playerToken.session`, sends it as `?player=` on reconnects and adopts
+  `welcome.you.token`. Stage17 on welcome applies the restored own snapshot
+  records and raises local build/deploy/sequence counters past them; it
+  restores character position/vitals/inventory/hotbar/guns/bow or clears
+  stale local state when the server has no `restored` profile (e.g. deleted
+  state file). It streams `player:loadout` on change and after welcome, and
+  preserves existing reconnect/late-join behavior for other players. Detailed
+  server schema/lifecycle is in root README "Persistent world state" and
+  `server/README.md`.
 
 ## Verification
 
