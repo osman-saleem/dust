@@ -816,3 +816,22 @@ node dbg/task13_multiplayer.js         exit=0  ALL PASS 40/40
 node dbg/task3_resource_distribution.js exit=0 ALL PASS (10/10 checks)
 node dbg/task17_prop_tops.js           exit=0  ALL PASS 11/11
 ```
+
+## Current backlog round 2 — shard outward burst (item 3)
+
+| # | Task | Commit | Check command | Result |
+|---|---|---|---|---|
+| 3 | Broken building shards should be forced outward so each flies off in its own direction and tumbles, rather than jolting then staying put | `f15716f` | `SHOT=1 node dbg/task30_building_shards.js` | PASS (10/10), exit 0, zero page errors; three further no-SHOT runs also 10/10. Root cause: initial kicks were only 1.1–1.9 m/s horizontal and ~1–2 m/s lift with mild spin; bottom strips hit the ground almost immediately and friction killed the tiny bounce. New `BUILD_SHARD_BURST` gives each strip a distinct fanned outward direction (positive outward dot product), 4.4–6.8 m/s horizontal, 6.0–8.5 m/s lift, 7–11.5 rad/s guaranteed random-axis spin; bounce raised 0.24→0.32 and ground friction/spin damping eased to 0.76/0.82. Strengthened task30 with a new check that failed on old physics (observed horizontal 1.13–1.92 m/s, rise 0–0.025 m, travel 0.56–0.95 m, spin 1.08–4.08 rad/s, rest age 0.98 s). After fix three runs: horizontal 4.65–6.76 m/s, rise 0.49–1.06 m, travel 5.06–11.81 m, spin 7.04–11.29 rad/s, all five shards move/turn/lift, rest by 2.42 s, TTL removal still ~10 s. Regenerated `dbg/task30_building_shards.png` inspected: strips separated and tumbling in the air above the still-standing foundation. |
+
+### Feature-branch verification after syncing primary (shard burst)
+
+Commits `f15716f` (physics, probe and screenshot) and the following README/todo/ledger docs commit on `fix/building-shard-outward-burst`. `git fetch origin`, `git pull --ff-only origin master` on master and `git merge master` on the branch were already up to date at primary `9cce44e`; `git merge-base --is-ancestor master HEAD` exited 0. Real-browser probes against the project server:
+
+```
+node dbg/task1_hq_metal.js             exit=0  ALL PASS 14/14
+node dbg/task2_item_models.js          exit=0  ALL PASS 37/37
+node dbg/task3_furnace.js              exit=0  ALL PASS 66/66
+node dbg/task13_multiplayer.js         exit=0  ALL PASS 40/40
+node dbg/task30_building_shards.js     exit=0  ALL PASS 10/10
+node dbg/task31_building_stability.js  (recorded below after rerun)
+```
