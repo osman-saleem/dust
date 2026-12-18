@@ -1156,3 +1156,26 @@ dbg/task49_remote_recoil_flash.js         ALL PASS 7/7 (SHOT=1 pass; remote capt
 `task48`: actual same-clock old-vs-new shot runtime Rifle spring peak .653813→1.961439, Uzi .403759→1.211277 (3.000x), peak velocity and camera applied rise3x; actual spawned Rifle core .315883 (base.290×random), Uzi .203307 (base.224×random), sprite scale matches,3 sprites/smoke5&4/life unchanged. Material audit day ratios exactly1 for all12; night every cloned material color/emissive channel matches .24/.28/.38 with max error<1e-6, mean material luminance ratios .2685–.2801; bow overlay10 materials tinted same; return day restores exact. `task49`: remote world flash arrival core sizes .64/.47 and live scales `[.64,.3328,.2688]`/`[.47,.2444,.1974]`; first8ms world recoil old→new Rifle .473088→1.419264, Uzi .305536→.916608 (exact3x); full peaks2.322485 Rifle/1.499938 Uzi, settle exactly to rest; at8ms expanded sprite scales rifle`[.57458,.29878,.24132]`,uzi`[.4324,.22485,.18161]`, no errors. Evidence: `dbg/task48_viewmodels_day_night.png` (four representative models top day/bottom deep night), `dbg/task49_remote_rifle_recoil_flash.png`, `dbg/task49_remote_uzi_recoil_flash.png`, refreshed `task42_rifle_firing.png`/`task42_uzi_firing.png`.
 
 Residual: stronger camera climb is intentionally tripled per shot (Rifle+.036 rad, Uzi+.018 rad) with original easing tau and persistent accumulation; no new stabilization/ADS was requested. Night tint uses the existing sunlight geometry smoothstep, so twilight interpolates continuously and day exactly restores; muzzle flash/tracer additive effects intentionally stay bright against darkness. No server process was left running after branch verification.
+
+### Final merged-primary verification — 3x recoil / 2x flash / night viewmodels
+
+Refreshed `master` matched `origin/master` (`cf0acd7`); feature branch was zero commits behind. `git merge --no-ff feature/recoil-flash-night-viewmodels -m "Merge branch 'feature/recoil-flash-night-viewmodels'"` produced **`a5dd8eb`** (implementation `3feced7`, branch ledger `8e084d6`). Pushed successfully (`cf0acd7..a5dd8eb master -> master`). Fresh managed server per probe, no SHOT overrides, all exit0/no page errors on merged primary:
+
+```
+dbg/task1_hq_metal.js                     ALL PASS 14/14
+dbg/task2_item_models.js                  ALL PASS 37/37
+dbg/task3_furnace.js                      ALL PASS 66/66
+dbg/task13_multiplayer.js                 ALL PASS 40/40
+MERGED_REQUIRED_SUITE                      157/157
+dbg/task48_recoil_flash_night_viewmodels.js ALL PASS 16/16
+dbg/task49_remote_recoil_flash.js         ALL PASS 7/7
+dbg/task42_guns.js                        ALL PASS 43/43
+dbg/task43_gun_combat.js                  ALL PASS 25/25
+dbg/task44_gun_audio_tracers.js           ALL PASS 15/15
+dbg/task45_remote_gun_feedback.js         ALL PASS 20/20
+dbg/task46_gun_tuning_impact_sparks.js    ALL PASS 15/15
+dbg/task47_bullet_impact_sparks_multiplayer.js ALL PASS 7/7
+MERGED_RECOIL_FLASH_NIGHT_AND_REGRESSIONS  148/148 plus required157
+```
+
+Port8021 verified clear and every managed probe stopped. Working tree clean after this verification-history-only docs commit. Direct owner follow-up complete; `todo.txt` unchanged.
