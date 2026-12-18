@@ -140,7 +140,7 @@ function stopServer(child, signal = 'SIGTERM') {
       let w = fl.ok ? B.placeAt('wall', { type: 'wall', fid: fl.piece.id, e: 1 }) : { ok: false };
       if (!w.ok) w = B.placeAt('wall', { type: 'wall', fid: f.piece.id, e: 1 });
       await sleep(120);
-      let door = null, furnace = null;
+      let door = null, furnace = null, chest = null;
       if (wd.ok && wd.piece && wd.piece.d && Array.isArray(wd.piece.d.mid)) {
         const d = wd.piece.d;
         door = placeDoor({ hostId: wd.piece.id, x: d.mid[0], z: d.mid[1], base: d.base, yaw: d.yaw });
@@ -160,6 +160,15 @@ function stopServer(child, signal = 'SIGTERM') {
           D.tickFurnace(furnace, 6);
           await sleep(150);
         }
+        // A large chest with dynamic contents stored in its deployable state.
+        chest = placeChest({ type: 'chest', hostId: fl.piece.id, supportId: fl.piece.id, x: 1.05, z: 1.05, base: fl.piece.maxY, yaw: 0.3 });
+        if (chest) {
+          chest.items[0] = { id: 'stone', count: 12 };
+          chest.items[1] = { id: 'wood', count: 77 };
+          chest.items[47] = { id: '9mm_bullets', count: 128 };
+          MP.publishChest(chest);
+          await sleep(180);
+        }
       }
       // Tree + resource damage directly on the authoritative server path.
       const tr = isl.trees.find((t) => t && t.state === 'alive' && Number.isFinite(t.netIndex));
@@ -177,7 +186,7 @@ function stopServer(child, signal = 'SIGTERM') {
         sleeping: true, stuck: true, arrow: true, supportKind: 'terrain', supportPoint: ap } });
       await sleep(220);
       // Inventory / hotbar / gun magazines / bow chamber / vitals / pose / chat / clock.
-      isl.addItem('wood', 13); isl.addItem('stone', 5);
+      const woodSlot = isl.addItem('wood', 13); const stoneSlot = isl.addItem('stone', 5);
       isl.inventory.slots[27].count = 33; // hotbar 4: arrows 40 -> 33
       GUN.magazines.rifle = 7; GUN.magazines.uzi = 21; BOW.chambered = 1;
       isl.damagePlayer(18, 'persistence-probe');
@@ -194,25 +203,30 @@ function stopServer(child, signal = 'SIGTERM') {
       MP.client.op('arrow:launch', { uid: flyingUid, dropUid: flyingDropUid });
       await sleep(250);
       return {
-        ok: { f: f.ok, fl: fl.ok, wd: wd.ok, w: w.ok, door: !!door, furnace: !!furnace },
+        ok: { f: f.ok, fl: fl.ok, wd: wd.ok, w: w.ok, door: !!door, furnace: !!furnace, chest: !!chest },
+        chest: chest ? { uid: chest.netUid, type: chest.type, items: chest.items.map((s) => s ? s.id + 'x' + s.count : null), owner: chest.netOwner } : null,
         pieceTypes: B.pieces.map((p) => p.type), pieceUids: B.pieces.map((p) => p.netUid),
         door: door ? { uid: door.netUid, locked: !!(door.lock && door.lock.locked), code: door.lock && door.lock.code, hasModel: !!door.lockModel, lockSide: door.lock && door.lock.side } : null,
         furnace: furnace ? { uid: furnace.netUid, on: furnace.on, fuel: furnace.fuel.count, ore: furnace.ore[0] && furnace.ore[0].count,
           output: furnace.output.map((s) => s ? s.id + 'x' + s.count : null), smelt: { ...furnace.smeltProgress }, produced: furnace.produced.metal || 0 } : null,
         tree: { i: tr.netIndex, health: tr.health }, resource: { id: res.id, health: res.health },
         dropUid: dp.netUid, arrowDropUid, arrowDropInList: isl.inventory.dropped.some((d) => d.netUid === arrowDropUid), flyingUid,
+        woodSlot, stoneSlot,
         inv: isl.inventory.slots.map((s) => s ? { id: s.id, count: s.count } : null),
         selected: isl.inventory.selected, vm: isl.vm, mags: { rifle: GUN.magazines.rifle, uzi: GUN.magazines.uzi }, bow: BOW.chambered,
         health: isl.vitals.health, alive: isl.vitals.alive, pos: isl.player.pos.toArray(), yaw: isl.yaw,
       };
     });
     check('B3 the real page can author buildings, a locked door, a smelting furnace, tree/node damage, a resting drop, a stuck arrow, an in-flight arrow and a customized character',
-      created.ok.f && created.ok.fl && created.ok.wd && created.ok.w && created.ok.door && created.ok.furnace &&
+      created.ok.f && created.ok.fl && created.ok.wd && created.ok.w && created.ok.door && created.ok.furnace && created.ok.chest &&
+      !!created.chest.uid && created.chest.owner === a0.id && created.chest.type === 'chest' &&
+      created.chest.items.length === 48 && created.chest.items[0] === 'stonex12' && created.chest.items[1] === 'woodx77' && created.chest.items[47] === '9mm_bulletsx128' &&
       created.pieceTypes.includes('foundation_sq') && created.pieceTypes.includes('floor_sq') && created.pieceTypes.includes('wall_doorway') &&
       created.door.locked === true && created.door.code === '2468' && created.door.lockSide === 1 && created.door.hasModel === true &&
       created.furnace.on === true && created.furnace.fuel < 40 && created.furnace.ore >= 1 && created.furnace.fuel > 20 &&
       created.tree.health === 17 && created.resource.health === 12 && !!created.dropUid && created.arrowDropInList === true &&
-      created.inv[7].id === 'wood' && created.inv[7].count === 13 && created.inv[8].id === 'stone' && created.inv[8].count === 5 &&
+      created.woodSlot >= 9 && created.stoneSlot >= 9 && created.inv[created.woodSlot].id === 'wood' && created.inv[created.woodSlot].count === 13 &&
+      created.inv[created.stoneSlot].id === 'stone' && created.inv[created.stoneSlot].count === 5 &&
       created.inv[27].count === 33 && created.selected === 4 && created.vm === 'pickaxe' && created.mags.rifle === 7 && created.mags.uzi === 21 &&
       created.bow === 1 && created.health === 82 && Math.abs(created.yaw - 0.7) < 0.05, created);
 
@@ -234,19 +248,22 @@ function stopServer(child, signal = 'SIGTERM') {
     const aliceSaved = sr.profiles.find((p) => p.token === a0.token), bobSaved = sr.profiles.find((p) => p.token === b0.token);
     check('B5 SIGTERM on the real server process exits 0 after a final save; the state file holds all authored world and player state, including the dead player\'s backpack',
       signalExit.code === 0 && doc.format === 'dust-state' && doc.version === 1 &&
-      sr.builds.length === 4 && sr.deployables.length === 2 && sr.trees.length === 1 && sr.trees[0].health === 17 && sr.resources.length === 1 && sr.resources[0].health === 12 &&
+      sr.builds.length === 4 && sr.deployables.length === 3 && sr.trees.length === 1 && sr.trees[0].health === 17 && sr.resources.length === 1 && sr.resources[0].health === 12 &&
       sr.drops.length === 2 && sr.drops.some((d) => d.uid === created.dropUid && d.id === 'stone' && d.count === 7) &&
       sr.drops.some((d) => d.uid === created.arrowDropUid && d.arrow === true && d.stuck === true) &&
       sr.arrows.some((a) => a.uid === created.flyingUid) && sr.backpacks.length === 1 && sr.backpacks[0].ownerName === 'Bob' &&
       sr.deployables.some((d) => d.type === 'door' && d.data.lock.locked === true && d.data.lock.code === '2468' && d.data.lock.side === 1) &&
       sr.deployables.some((d) => d.type === 'furnace' && d.state.on === true && d.state.fuel.count < 40 && d.state.ore[0].count >= 1) &&
+      sr.deployables.some((d) => d.type === 'chest' && d.uid === created.chest.uid && Array.isArray(d.state.items) && d.state.items.length === 48 &&
+        d.state.items[0].id === 'stone' && d.state.items[0].count === 12 && d.state.items[1].id === 'wood' && d.state.items[1].count === 77 &&
+        d.state.items[47].id === '9mm_bullets' && d.state.items[47].count === 128) &&
       aliceSaved && aliceSaved.player.health === 82 && aliceSaved.player.name === 'Alice' && aliceSaved.selected === 4 &&
-      aliceSaved.inventory[7].id === 'wood' && aliceSaved.inventory[7].count === 13 && aliceSaved.inventory[8].count === 5 && aliceSaved.inventory[27].count === 33 &&
+      aliceSaved.inventory[created.woodSlot].id === 'wood' && aliceSaved.inventory[created.woodSlot].count === 13 && aliceSaved.inventory[created.stoneSlot].count === 5 && aliceSaved.inventory[27].count === 33 &&
       aliceSaved.guns.magazines.rifle === 7 && aliceSaved.guns.magazines.uzi === 21 && aliceSaved.bow.chambered === 1 &&
       bobSaved && bobSaved.player.alive === false && bobSaved.player.health === 0 &&
       sr.chat.log.some((m) => m.text === 'persisted chat before restart') && sr.clock.timeOfDay >= 0.4123 && sr.clock.timeOfDay < 0.46,
       { exit: signalExit, counts: { builds: sr.builds.length, deploys: sr.deployables.length, trees: sr.trees.length, resources: sr.resources.length, drops: sr.drops.length, arrows: sr.arrows.length, backpacks: sr.backpacks.length },
-        alice: aliceSaved && { health: aliceSaved.player.health, inv7: aliceSaved.inventory[7], inv27: aliceSaved.inventory[27], selected: aliceSaved.selected, guns: aliceSaved.guns, bow: aliceSaved.bow },
+        alice: aliceSaved && { health: aliceSaved.player.health, invWood: aliceSaved.inventory[created.woodSlot], inv27: aliceSaved.inventory[27], selected: aliceSaved.selected, guns: aliceSaved.guns, bow: aliceSaved.bow },
         bob: bobSaved && { alive: bobSaved.player.alive, health: bobSaved.player.health, inv: bobSaved.inventory }, clock: sr.clock });
 
     // ---------------- Restart: same pages auto-reconnect --------------------
@@ -263,7 +280,8 @@ function stopServer(child, signal = 'SIGTERM') {
         deploys: D.placed.map((d) => ({ type: d.type, uid: d.netUid, owner: d.netOwner, hostExists: B.pieces.some((p) => p.id === d.hostId),
           open: d.open, lock: d.lock ? { locked: d.lock.locked, code: d.lock.code, side: d.lock.side, model: !!d.lockModel } : null,
           on: d.on, fuel: d.fuel && d.fuel.count, ore: d.ore && d.ore[0] && { id: d.ore[0].id, count: d.ore[0].count },
-          output: d.output && d.output.map((s) => s ? s.id + 'x' + s.count : null), smelt: d.smeltProgress && { ...d.smeltProgress } })),
+          output: d.output && d.output.map((s) => s ? s.id + 'x' + s.count : null), smelt: d.smeltProgress && { ...d.smeltProgress },
+          items: Array.isArray(d.items) ? d.items.map((s) => s ? s.id + 'x' + s.count : null) : null, chestLid: !!d.lidPivot })),
         dropped: isl.inventory.dropped.map((d) => ({ id: d.id, count: d.count, uid: d.netUid, remote: !!d.remote, sleeping: !!d.sleeping, arrow: !!d.arrow, inScene: !!d.mesh.parent, x: d.mesh.position.x })),
         remoteArrows: m.remoteArrows.map((a) => a.uid),
         backpacks: isl.backpacks.all.map((b) => ({ uid: b.uid, ownerName: b.ownerName, stacks: b.items.filter(Boolean).length,
@@ -277,12 +295,14 @@ function stopServer(child, signal = 'SIGTERM') {
         bob: (() => { const r = m.remotePlayers.find((p) => p.name === 'Bob'); return r ? { alive: r.alive, health: r.health } : null; })(),
       };
     }, created);
-    const a1Door = a1.deploys.find((d) => d.type === 'door'), a1Furnace = a1.deploys.find((d) => d.type === 'furnace');
+    const a1Door = a1.deploys.find((d) => d.type === 'door'), a1Furnace = a1.deploys.find((d) => d.type === 'furnace'), a1Chest = a1.deploys.find((d) => d.type === 'chest');
     const a1Drop = a1.dropped.find((d) => d.uid === created.dropUid), a1ArrowDrop = a1.dropped.find((d) => d.uid === created.arrowDropUid);
     check('B6 the already-open page auto-reconnects after restart with the same id/token/name and renders every restored building, locked door, furnace, tree/node health, drop and stuck arrow',
       a1.online === true && a1.id === a0.id && a1.token === a0.token && a1.name === 'Alice' &&
       a1.pieces.length === 4 && ['foundation_sq', 'floor_sq', 'wall_doorway', 'wall'].every((t) => a1.pieces.some((p) => p.type === t && p.uid && p.owner === a0.id && p.children > 0 && p.inScene)) &&
-      a1.deploys.length === 2 && a1Door && a1Door.hostExists && a1Door.lock && a1Door.lock.locked === true && a1Door.lock.code === '2468' && a1Door.lock.side === 1 && a1Door.lock.model === true && a1Door.uid === created.door.uid &&
+      a1.deploys.length === 3 && a1Door && a1Door.hostExists && a1Door.lock && a1Door.lock.locked === true && a1Door.lock.code === '2468' && a1Door.lock.side === 1 && a1Door.lock.model === true && a1Door.uid === created.door.uid &&
+      a1Chest && a1Chest.uid === created.chest.uid && a1Chest.hostExists === true && a1Chest.chestLid === true && a1Chest.items &&
+      a1Chest.items.length === 48 && a1Chest.items[0] === 'stonex12' && a1Chest.items[1] === 'woodx77' && a1Chest.items[47] === '9mm_bulletsx128' &&
       a1Furnace && a1Furnace.hostExists && a1Furnace.on === true && a1Furnace.fuel < created.furnace.fuel && a1Furnace.fuel > 15 &&
       (!a1Furnace.ore || a1Furnace.ore.id === 'metal_ore') && Array.isArray(a1Furnace.output) && a1Furnace.output.some((s) => s && s.startsWith('metalx')) && !!a1Furnace.smelt &&
       a1.tree.health === 17 && a1.resource.health === 12 && a1.resource.alive === true &&
@@ -292,8 +312,8 @@ function stopServer(child, signal = 'SIGTERM') {
       { a1: { ...a1, inv: undefined, chat: undefined }, door: created.door, furnace: created.furnace, dropUid: created.dropUid, arrowDropUid: created.arrowDropUid });
 
     check('B7 after restart the restored character has the exact saved inventory, selected hotbar slot/tool, gun magazines, chambered bow, position/yaw, health, chat and clock',
-      a1.inv[0].id === 'ladder' && a1.inv[0].count === 5 && a1.inv[7].id === 'wood' && a1.inv[7].count === 13 &&
-      a1.inv[8].id === 'stone' && a1.inv[8].count === 5 && a1.inv[27].count === 33 && a1.inv[24].id === 'axe' && a1.inv[29].id === 'door' &&
+      a1.inv[0].id === 'ladder' && a1.inv[0].count === 5 && a1.inv[created.woodSlot].id === 'wood' && a1.inv[created.woodSlot].count === 13 &&
+      a1.inv[created.stoneSlot].id === 'stone' && a1.inv[created.stoneSlot].count === 5 && a1.inv[27].count === 33 && a1.inv[24].id === 'axe' && a1.inv[29].id === 'door' &&
       a1.selected === 4 && a1.vm === 'pickaxe' && a1.mags.rifle === 7 && a1.mags.uzi === 21 && a1.bow === 1 &&
       a1.health === 82 && a1.alive === true && Math.abs(a1.pos[0] - created.pos[0]) < 0.05 && Math.abs(a1.pos[2] - created.pos[2]) < 0.05 &&
       Math.abs(a1.yaw - created.yaw) < 0.05 && Math.abs(a1.timeOfDay - sr.clock.timeOfDay) < 0.02 &&
@@ -323,7 +343,7 @@ function stopServer(child, signal = 'SIGTERM') {
     const a2Bob = await ev(A, () => { const r = window.__island.multiplayer.remotePlayers.find((p) => p.name === 'Bob'); return r ? { alive: r.alive, health: r.health } : null; });
     check('B9 clicking RESPAWN on the restored B page gives a fresh default character synced to Alice, while Bob\'s saved backpack is still present',
       b2.health === 100 && b2.alive === true && b2.deadClass === false && b2.deathOpen === false && b2.selected === 0 &&
-      b2.slots[24] === 'axex1' && b2.slots[0] === 'ladderx5' && b2.slots[7] === null && b2.slots[27] === 'arrowx40' &&
+      b2.slots[24] === 'axex1' && b2.slots[0] === 'ladderx5' && b2.slots[7] === 'chestx3' && b2.slots[8] === 'small_chestx3' && b2.slots[27] === 'arrowx40' &&
       a2Bob && a2Bob.alive === true && a2Bob.health === 100, { b2, a2Bob });
 
     // Place one more building piece AFTER restore: own network ids must not collide with restored own nids.
@@ -348,7 +368,9 @@ function stopServer(child, signal = 'SIGTERM') {
     const a3 = await ev(A, (created) => {
       const isl = window.__island, m = isl.multiplayer;
       return { online: m.online, id: m.id, token: m.playerToken, name: m.name, stored: localStorage.getItem('dust.playerToken'),
-        pieces: isl.build.pieces.map((p) => ({ type: p.type, uid: p.netUid, owner: p.netOwner })), deploys: isl.deploy.placed.map((d) => ({ type: d.type, lock: d.lock && { locked: d.lock.locked, code: d.lock.code } })),
+        pieces: isl.build.pieces.map((p) => ({ type: p.type, uid: p.netUid, owner: p.netOwner })),
+        deploys: isl.deploy.placed.map((d) => ({ type: d.type, uid: d.netUid, lock: d.lock && { locked: d.lock.locked, code: d.lock.code },
+          items: Array.isArray(d.items) ? d.items.map((s) => s ? s.id + 'x' + s.count : null) : null })),
         dropped: isl.inventory.dropped.map((d) => ({ id: d.id, count: d.count, uid: d.netUid, remote: !!d.remote, arrow: !!d.arrow })),
         remoteArrows: m.remoteArrows.map((a) => a.uid), backpacks: isl.backpacks.all.length,
         inv: isl.inventory.slots.map((s) => s ? { id: s.id, count: s.count } : null), selected: isl.inventory.selected, vm: isl.vm,
@@ -358,11 +380,13 @@ function stopServer(child, signal = 'SIGTERM') {
     check('B11 a full page reload reconnects with the stored token and restores everything again, including the post-restore building, locked door, backpack, drops, in-flight arrow and character',
       a3.online === true && a3.id === a0.id && a3.token === a0.token && a3.stored === a0.token && a3.name === 'Alice' &&
       a3.pieces.length === 5 && a3.pieces.some((p) => p.type === 'foundation_sq' && p.uid === newPiece.uid) &&
-      a3.deploys.length === 2 && a3.deploys.some((d) => d.lock && d.lock.locked === true && d.lock.code === '2468') &&
+      a3.deploys.length === 3 && a3.deploys.some((d) => d.lock && d.lock.locked === true && d.lock.code === '2468') &&
+      a3.deploys.some((d) => d.type === 'chest' && d.uid === created.chest.uid && Array.isArray(d.items) && d.items.length === 48 &&
+        d.items[0] === 'stonex12' && d.items[1] === 'woodx77' && d.items[47] === '9mm_bulletsx128') &&
       a3.dropped.some((d) => d.uid === created.dropUid && d.count === 7 && d.remote === false) &&
       a3.dropped.some((d) => d.uid === created.arrowDropUid && d.arrow === true) &&
       a3.remoteArrows.includes(created.flyingUid) && a3.backpacks === 1 &&
-      a3.inv[7].id === 'wood' && a3.inv[7].count === 13 && a3.inv[8].count === 5 && a3.inv[27].count === 33 &&
+      a3.inv[created.woodSlot].id === 'wood' && a3.inv[created.woodSlot].count === 13 && a3.inv[created.stoneSlot].count === 5 && a3.inv[27].count === 33 &&
       a3.selected === 4 && a3.vm === 'pickaxe' && a3.mags.rifle === 7 && a3.mags.uzi === 21 && a3.bow === 1 &&
       a3.health === 82 && Math.abs(a3.pos[0] - created.pos[0]) < 0.05 && Math.abs(a3.pos[2] - created.pos[2]) < 0.05 &&
       Math.abs(a3.yaw - created.yaw) < 0.05 && Math.abs(a3.timeOfDay - sr.clock.timeOfDay) < 0.04 && a3.treeHealth === 17 &&
@@ -389,7 +413,8 @@ function stopServer(child, signal = 'SIGTERM') {
     check('B12 deleting the state file and restarting wipes every tracked dynamic thing even in the still-open auto-reconnecting page: no buildings/deployables/drops/backpacks/arrows/tree damage, default inventory, hotbar, guns/bow, health, position and fresh identity/clock',
       a4.online === true && a4.id !== preWipeId && a4.name === 'Alice' && a4.pieces === 0 && a4.deploys === 0 && a4.dropped === 0 && a4.backpacks === 0 &&
       a4.arrows === 0 && a4.selected === 0 && a4.vm === 'axe' && a4.mags.rifle === 16 && a4.mags.uzi === 30 && a4.bow === 0 &&
-      a4.health === 100 && a4.alive === true && a4.deadClass === false && a4.inv[7] === null && a4.inv[8] === null &&
+      a4.health === 100 && a4.alive === true && a4.deadClass === false && a4.inv[created.woodSlot] === null && a4.inv[created.stoneSlot] === null &&
+      a4.inv[7] === 'chestx3' && a4.inv[8] === 'small_chestx3' &&
       a4.inv[24] === 'axex1' && a4.inv[27] === 'arrowx40' && a4.inv[0] === 'ladderx5' && a4.treeHealth === 20 && a4.treeState === 'alive' &&
       a4.chat === 0 && a4.timeOfDay < 0.45 && Math.hypot(a4.pos[0] - created.pos[0], a4.pos[2] - created.pos[2]) > 20,
       a4);
@@ -403,7 +428,7 @@ function stopServer(child, signal = 'SIGTERM') {
       health: window.__island.vitals.health, stored: localStorage.getItem('dust.playerToken') }));
     const errors = pages.flatMap((p) => p.errs.map((e) => p.name + ': ' + e));
     check('B13 the freshly reset world persists as a new clean profile across reload and the whole browser run logged zero console/page errors',
-      a5.pieces === 0 && a5.inv7 === null && a5.selected === 0 && a5.health === 100 && a5.token === a4.token && a5.stored === a4.token && errors.length === 0,
+      a5.pieces === 0 && a5.inv7 && a5.inv7.id === 'chest' && a5.inv7.count === 3 && a5.selected === 0 && a5.health === 100 && a5.token === a4.token && a5.stored === a4.token && errors.length === 0,
       { a5, a4Token: a4.token, a4Id: a4.id, errors: errors.slice(0, 8) });
 
     await stopServer(server, 'SIGTERM');

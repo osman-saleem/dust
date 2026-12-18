@@ -19,6 +19,8 @@ const ITEMS = {
   door: { name: 'Door', stack: MAX_STACK, category: 'deployable' },
   ladder: { name: 'Ladder', stack: MAX_STACK, category: 'deployable' },
   furnace: { name: 'Furnace', stack: MAX_STACK, category: 'deployable' },
+  chest: { name: 'Chest', stack: MAX_STACK, category: 'deployable' },
+  small_chest: { name: 'Small Chest', stack: MAX_STACK, category: 'deployable' },
   code_lock: { name: 'Code Lock', stack: MAX_STACK, category: 'deployable' },
   stone: { name: 'Stone', stack: MAX_STACK },
   metal_ore: { name: 'Metal Ore', stack: MAX_STACK },
@@ -29,6 +31,7 @@ const ITEMS = {
   high_quality_metal: { name: 'High Quality Metal', stack: MAX_STACK, refined: true },
   sulfur: { name: 'Sulfur', stack: MAX_STACK, refined: true },
   charcoal: { name: 'Charcoal', stack: MAX_STACK, refined: true },
+  gunpowder: { name: 'Gunpowder', stack: MAX_STACK },
   // Authored firearm items, their transparent model-render icons and the two
   // dedicated reserve ammunition stacks (stack limit 128, not MAX_STACK).
   rifle: { name: 'Rifle', stack: 1, gun: true },
@@ -785,6 +788,33 @@ ITEMS.high_quality_metal.iconUrl = makeRefinedIconUrl('high_quality_metal');
 ITEMS.sulfur.iconUrl = makeRefinedIconUrl('sulfur');
 ITEMS.charcoal.iconUrl = makeRefinedIconUrl('charcoal');
 
+// Gunpowder (a crafted ammunition ingredient, no authored 3D model yet): a
+// small heap of dark charcoal-black powder with sulfur-yellow crystals.
+function makeGunpowderIconUrl() {
+  const cv = document.createElement('canvas'); cv.width = cv.height = 128;
+  const c = cv.getContext('2d');
+  c.lineJoin = 'round'; c.lineCap = 'round';
+  const mound = (pts, fill, stroke) => {
+    c.beginPath(); pts.forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y)); c.closePath();
+    c.fillStyle = fill; c.fill(); c.strokeStyle = stroke; c.lineWidth = 3; c.stroke();
+  };
+  mound([[11, 94], [26, 75], [39, 62], [54, 55], [67, 46], [83, 51], [96, 64], [108, 77], [119, 96], [104, 108], [76, 114], [46, 112], [24, 104]], '#30343a', '#16191d');
+  mound([[27, 82], [44, 64], [60, 55], [73, 47], [86, 55], [76, 71], [61, 87], [41, 98]], '#4b5158', '#262a2f');
+  mound([[65, 89], [83, 73], [99, 76], [112, 91], [103, 104], [81, 108], [61, 103]], '#393e45', '#1d2125');
+  const grains = [];
+  let seed = 0x9e3779b9; const rnd = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
+  for (let i = 0; i < 31; i++) {
+    const t = rnd(), row = Math.floor(rnd() * 4);
+    const x = 22 + t * 86, y = 67 + row * 9 + Math.sin(t * 3.1) * 12;
+    const col = i % 5 === 0 ? '#e1bb45' : (i % 3 === 0 ? '#9ba4aa' : '#20242a');
+    c.fillStyle = col; c.beginPath(); c.arc(x, y + (rnd() - .5) * 8, 1.2 + rnd() * 1.8, 0, Math.PI * 2); c.fill();
+  }
+  // A few loose grains around the heap edge.
+  for (const [x, y, r, col] of [[17, 108, 2.3, '#25292e'], [111, 109, 2.1, '#d2b44c'], [125, 100, 1.7, '#25292e'], [8, 98, 1.5, '#aab2b7'], [67, 112, 1.8, '#c7a43e'], [93, 116, 2.2, '#25292e']]) { c.fillStyle = col; c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2); c.fill(); }
+  return cv.toDataURL();
+}
+ITEMS.gunpowder.iconUrl = makeGunpowderIconUrl();
+
 // Firearm icons are genuine renders of the supplied GLBs on transparent
 // backgrounds (generated with gun-studio.html). They are intentionally static
 // assets rather than the procedural canvas sprites used by older items.
@@ -796,7 +826,7 @@ ITEMS.uzi.iconUrl = './icons/uzi.png';
 // data:image/png slot contract and load synchronously before the first frame).
 // Items without a model (ammunition, metal/sulfur/charcoal) keep drawn icons.
 const RENDERED_MODEL_ICON_IDS = ['axe', 'wood', 'build_plan', 'bow', 'arrow', 'pickaxe',
-  'door', 'ladder', 'furnace', 'code_lock', 'stone', 'metal_ore',
+  'door', 'ladder', 'furnace', 'chest', 'small_chest', 'code_lock', 'stone', 'metal_ore',
   'high_quality_metal_ore', 'sulfur_ore'];
 for (const id of RENDERED_MODEL_ICON_IDS) {
   const renderedUrl = ITEM_RENDERED_ICON_URLS[id];
@@ -853,3 +883,12 @@ for (const [id, def] of Object.entries(ITEM_VIEWMODEL_BUILDERS)) {
 ITEM_VIEWMODEL_BUILDERS.furnace = { kind: 'furnace', scale: 0.20 };
 ITEM_VIEWMODEL_POSES.furnace = { rest: { p: [0.29, -0.255, -0.585], r: [0.075, 0.20, 0.018] } };
 ITEMS.furnace.viewmodel = { kind: 'furnace', scale: 0.20 };
+// Chests are held as the same full world model at a smaller uniform scale,
+// low in the right hand, while their placement ghost previews the full-size
+// footprint in the world.
+ITEM_VIEWMODEL_BUILDERS.chest = { kind: 'chest', scale: 0.18 };
+ITEM_VIEWMODEL_POSES.chest = { rest: { p: [0.30, -0.245, -0.635], r: [0.09, 0.34, 0.018] } };
+ITEMS.chest.viewmodel = { kind: 'chest', scale: 0.18 };
+ITEM_VIEWMODEL_BUILDERS.small_chest = { kind: 'chest', chestKind: 'small_chest', scale: 0.23 };
+ITEM_VIEWMODEL_POSES.small_chest = { rest: { p: [0.30, -0.245, -0.615], r: [0.09, -0.30, 0.018] } };
+ITEMS.small_chest.viewmodel = { kind: 'chest', chestKind: 'small_chest', scale: 0.23 };

@@ -314,6 +314,10 @@ function equipViewmodel(id) {
     else if (def.kind === 'wood') vmMesh = buildWoodBundleMesh(def.scale);
     else if (def.kind === 'blueprint') vmMesh = buildBlueprintMesh(def.scale);
     else if (def.kind === 'furnace') vmMesh = buildFurnaceModel({ scale: def.scale }).root;
+    else if (def.kind === 'chest') {
+      vmMesh = buildChestModel(def.chestKind || id, {}).root;
+      vmMesh.scale.setScalar(def.scale);
+    }
   }
   prepareViewmodelObj(vmMesh, 10);
   if (isGunViewId(id)) {
@@ -492,6 +496,7 @@ function endDragVisuals() {
   for (const el of slotEls) el.classList.remove('drag-src', 'drag-over');
   for (const el of document.querySelectorAll('.furnace-slot')) el.classList.remove('drag-src', 'drag-over', 'accepts', 'reject');
   for (const el of document.querySelectorAll('.backpack-slot')) el.classList.remove('drag-src', 'drag-over');
+  for (const el of document.querySelectorAll('.chest-slot')) el.classList.remove('drag-src', 'drag-over');
   ghostEl.style.display = 'none';
   dragOverEl = null;
 }
@@ -503,7 +508,8 @@ document.addEventListener('mousemove', (e) => {
   const under = document.elementFromPoint(e.clientX, e.clientY);
   const fEl = under && under.closest ? under.closest('[data-furnace-slot]') : null;
   const bEl = under && under.closest ? under.closest('[data-backpack-slot]') : null;
-  const el = fEl || bEl || (under && under.closest ? under.closest('[data-slot]') : null);
+  const cEl = under && under.closest ? under.closest('[data-chest-slot]') : null;
+  const el = fEl || bEl || cEl || (under && under.closest ? under.closest('[data-slot]') : null);
   if (el !== dragOverEl) {
     if (dragOverEl) dragOverEl.classList.remove('drag-over');
     dragOverEl = el;
@@ -528,6 +534,7 @@ document.addEventListener('mouseup', (e) => {
   const under = document.elementFromPoint(e.clientX, e.clientY);
   const fEl = under && under.closest ? under.closest('[data-furnace-slot]') : null;
   const bEl = under && under.closest ? under.closest('[data-backpack-slot]') : null;
+  const cEl = under && under.closest ? under.closest('[data-chest-slot]') : null;
   const el = under && under.closest ? under.closest('[data-slot]') : null;
   endDragVisuals();
   drag = null;
@@ -542,6 +549,13 @@ document.addEventListener('mouseup', (e) => {
     if (el) withdrawBackpackToInventory(src.backpack, src.slot, Number(el.dataset.slot));
     return;
   }
+  if (src.chest) {
+    // Chest stacks return to the inventory (merge with the same item or move
+    // into an empty slot) and can also be rearranged inside the same grid.
+    if (el) withdrawChestStack(src, Number(el.dataset.slot));
+    else if (cEl && chestOpen && chestOpenRec === src.chest) moveChestStack(src.chest, src.slot, Number(cEl.dataset.chestSlot));
+    return;
+  }
   const srcSlot = src.slot;
   if (fEl) {
     depositInventorySlotToFurnace(srcSlot, fEl);
@@ -549,6 +563,10 @@ document.addEventListener('mouseup', (e) => {
   }
   if (bEl && backpackOpen && backpackOpenRec) {
     depositInventorySlotToBackpack(srcSlot, backpackOpenRec, Number(bEl.dataset.backpackSlot));
+    return;
+  }
+  if (cEl && chestOpen && chestOpenRec) {
+    depositInventorySlotToChest(srcSlot, Number(cEl.dataset.chestSlot));
     return;
   }
   if (el) {

@@ -33,6 +33,26 @@ const BACKPACK_SLOTS = 30;
 // are pruned first once the cap is exceeded.
 const MAX_PLAYER_PROFILES = 500;
 const MAX_STACK = 1000;
+// Chest storage grids (columns x rows). Large chests hold 6x8 = 48 stacks and
+// small chests 6x3 = 18. The fixed-size list is stored in the deployable's
+// `state.items` alongside its `data` position, so snapshots, welcome and any
+// persistence layer serialize it without special cases.
+const CHEST_GRIDS = {
+  chest: { cols: 6, rows: 8 },
+  small_chest: { cols: 6, rows: 3 },
+};
+// Server-side copy of the client ITEMS catalog stack caps. Container contents
+// arrive from clients, so normalizeChestState() drops unknown ids, floors
+// counts, caps each stack to its real item limit and enforces the slot count.
+// Keep in sync with ITEMS in client/stages/07-items-visuals-icons.js.
+const ITEM_STACK_LIMITS = {
+  axe: 1, wood: MAX_STACK, build_plan: 1, bow: 1, arrow: MAX_STACK, pickaxe: 1,
+  door: MAX_STACK, ladder: MAX_STACK, furnace: MAX_STACK, code_lock: MAX_STACK,
+  chest: MAX_STACK, small_chest: MAX_STACK, stone: MAX_STACK, metal_ore: MAX_STACK,
+  high_quality_metal_ore: MAX_STACK, sulfur_ore: MAX_STACK, metal: MAX_STACK,
+  high_quality_metal: MAX_STACK, sulfur: MAX_STACK, charcoal: MAX_STACK,
+  rifle: 1, uzi: 1, rifle_bullets: 128, '9mm_bullets': 128,
+};
 const CHAT_MAX_LENGTH = 300;
 const CHAT_HISTORY_LIMIT = 100;
 const FURNACE_WOOD_CAPACITY = 1000;
@@ -57,4 +77,4 @@ const MIME = {
   '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8', '.wav': 'audio/wav',
 };
 
-module.exports = { ROOT, DEFAULT_PORT, WS_GUID, DAY_LENGTH, CHOP_HITS, LOG_HITS, RESOURCE_HITS, ARROW_SPEED, ARROW_GRAVITY, ARROW_LEN, ARROW_EMBED, ARROW_MAX_AGE, ARROW_STEP_METERS, ARROW_EYE_HEIGHT, ARROW_DAMAGE_BODY, ARROW_DAMAGE_HEADSHOT, GUN_SPECS, BACKPACK_LIFETIME_MS, BACKPACK_SLOTS, MAX_PLAYER_PROFILES, MAX_STACK, CHAT_MAX_LENGTH, CHAT_HISTORY_LIMIT, FURNACE_WOOD_CAPACITY, FURNACE_WOOD_PER_SECOND, FURNACE_CHARCOAL_PER_WOOD, FURNACE_SIM_STEP, FURNACE_ORE_KINDS, FURNACE_OUTPUT_KINDS, FURNACE_RECIPES, PLAYER_COLORS, MIME };
+module.exports = { ROOT, DEFAULT_PORT, WS_GUID, DAY_LENGTH, CHOP_HITS, LOG_HITS, RESOURCE_HITS, ARROW_SPEED, ARROW_GRAVITY, ARROW_LEN, ARROW_EMBED, ARROW_MAX_AGE, ARROW_STEP_METERS, ARROW_EYE_HEIGHT, ARROW_DAMAGE_BODY, ARROW_DAMAGE_HEADSHOT, GUN_SPECS, BACKPACK_LIFETIME_MS, BACKPACK_SLOTS, MAX_PLAYER_PROFILES, MAX_STACK, CHEST_GRIDS, ITEM_STACK_LIMITS, CHAT_MAX_LENGTH, CHAT_HISTORY_LIMIT, FURNACE_WOOD_CAPACITY, FURNACE_WOOD_PER_SECOND, FURNACE_CHARCOAL_PER_WOOD, FURNACE_SIM_STEP, FURNACE_ORE_KINDS, FURNACE_OUTPUT_KINDS, FURNACE_RECIPES, PLAYER_COLORS, MIME };

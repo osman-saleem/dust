@@ -224,6 +224,11 @@ function fakeClient(room, opts = {}) {
       state: { on: true, fuel: { id: 'wood', count: 30 }, ore: [{ id: 'metal_ore', count: 3 }, null], output: [{ id: 'metal', count: 2 }, null, null],
         burnedWood: 1.5, burnTime: 2.25, charcoalProgress: 0.4, smeltProgress: { metal_ore: 0.75, sulfur_ore: 0, high_quality_metal_ore: 0 },
         produced: { metal: 2, high_quality_metal: 0, sulfur: 0, charcoal: 0 }, blocked: false, stopReason: null } });
+    // Chest storage (state.items) is dynamic deployable state and must round trip too.
+    const chestUid = c1.id + ':e3';
+    room.onClientMessage(c1, { t: 'op', op: 'deploy:add', nid: 3, type: 'chest', data: { hostNid: 1, x: 5.5, z: 6.5, base: 0.5, yaw: 0.3, supportType: 'floor' },
+      state: { items: [{ id: 'wood', count: 777.7 }, { id: 'nope', count: 9 }, null, { id: '9mm_bullets', count: 500 }] } });
+    room.onClientMessage(c1, { t: 'op', op: 'chest:set', uid: chestUid, items: [{ id: 'stone', count: 12 }, { id: 'wood', count: 77 }, null, { id: '9mm_bullets', count: 500 }] });
     room.onClientMessage(c1, { t: 'op', op: 'drop:add', uid: c1.id + ':d1', id: 'stone', count: 3, pos: [2, 3, 4], quat: [0, 0, 0, 1], sleeping: true });
     room.onClientMessage(c1, { t: 'op', op: 'drop:add', uid: c1.id + ':d2', id: 'wood', count: 5, pos: [1, 2, 3], quat: [0, 0, 0, 1], sleeping: false, futureDropField: 'keep' });
     room.onClientMessage(c1, { t: 'op', op: 'arrow:launch', uid: c1.id + ':a1', dropUid: c1.id + ':d3' });
@@ -235,7 +240,7 @@ function fakeClient(room, opts = {}) {
     const afterOps = { profiles: room.profiles.size, builds: room.world.builds.size, deploys: room.world.deployables.size, drops: room.world.drops.size, arrows: room.world.arrows.size, backpacks: room.world.backpacks.size, online: room.world.players.size, chat: room.chatLog.length, trees: room.world.trees.size, logs: room.world.logs.size, resources: room.world.resources.size };
     check('B1 fresh join assigns a persistent token/profile and records every dynamic world collection plus online/offline players',
       w1.you.token === 'UNIT_TOKEN_ALICE_00001' && w1.you.restored === false && w2.you.restored === false && w1.you.inventory === null &&
-      room.profiles.size === 2 && afterOps.builds === 3 && afterOps.deploys === 2 && afterOps.drops === 2 && afterOps.arrows === 1 && afterOps.backpacks === 1 &&
+      room.profiles.size === 2 && afterOps.builds === 3 && afterOps.deploys === 3 && afterOps.drops === 2 && afterOps.arrows === 1 && afterOps.backpacks === 1 &&
       afterOps.online === 1 && afterOps.chat === 1 && afterOps.trees === 2 && afterOps.logs === 2 && afterOps.resources === 2 &&
       Array.isArray(room.profiles.get('UNIT_TOKEN_BOB_000002').inventory) && room.profiles.get('UNIT_TOKEN_BOB_000002').inventory.length === 30 && room.profiles.get('UNIT_TOKEN_BOB_000002').inventory.every((s) => s === null) &&
       room.profiles.get('UNIT_TOKEN_ALICE_00001').inventory[0].count === 7 &&
@@ -274,6 +279,7 @@ function fakeClient(room, opts = {}) {
       { snapEqual, snapDiff, t1: room2.world.timeOfDay, t0: room.world.timeOfDay });
 
     const restoredDoor = room2.world.deployables.get(doorUid), restoredFurnace = room2.world.deployables.get(furnaceUid);
+    const restoredChest = room2.world.deployables.get(chestUid);
     const restoredBob = room2.profiles.get('UNIT_TOKEN_BOB_000002'), restoredAlice = room2.profiles.get('UNIT_TOKEN_ALICE_00001');
     const restoredTree43 = room2.world.trees.get(43), restoredLog10 = room2.world.logs.get(10), restoredRes = room2.world.resources.get('metal-2');
     check('B3 restored records keep their detail: door open + 4-digit lock/authorized ids, furnace on/ore/output/progress, tree gone/fallDir, dead offline profile, backpack items',
@@ -281,6 +287,10 @@ function fakeClient(room, opts = {}) {
       restoredDoor.data.lock.authorized.includes(c2.id) && restoredDoor.data.futureDoorField.a === 1 &&
       restoredFurnace.state.on === true && restoredFurnace.state.fuel.count === 30 && restoredFurnace.state.ore[0].count === 3 && restoredFurnace.state.output[0].id === 'metal' &&
       restoredFurnace.state.smeltProgress.metal_ore === 0.75 && restoredFurnace.lastSetBy === null && restoredFurnace.lastSetSeq === 0 &&
+      restoredChest && restoredChest.type === 'chest' && restoredChest.data.x === 5.5 && restoredChest.data.z === 6.5 && restoredChest.data.yaw === 0.3 &&
+      Array.isArray(restoredChest.state.items) && restoredChest.state.items.length === 48 && restoredChest.state.items[0].id === 'stone' && restoredChest.state.items[0].count === 12 &&
+      restoredChest.state.items[1].id === 'wood' && restoredChest.state.items[1].count === 77 && restoredChest.state.items[2] === null &&
+      restoredChest.state.items[3].id === '9mm_bullets' && restoredChest.state.items[3].count === 128 && restoredChest.state.items[4] === null &&
       restoredTree43.state === 'gone' && restoredTree43.health === 0 && Array.isArray(restoredTree43.fallDir) &&
       restoredLog10.gone === true && restoredLog10.alive === false && restoredRes.alive === false && restoredRes.hitsTaken === RESOURCE_HITS &&
       restoredBob.player.health === 0 && restoredBob.player.alive === false && Array.isArray(restoredBob.inventory) && restoredBob.inventory.every((s) => s === null) && restoredBob.player.name === 'Bob' &&

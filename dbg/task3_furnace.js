@@ -1,9 +1,9 @@
 // Task 3 probe: clay furnace deployable, GUI/smelting, hold-E radial, pickup.
-// Run: SHOT=1 node dbg/task3_furnace.js   (expects http://localhost:8021)
+// Run: SHOT=1 node dbg/task3_furnace.js   (BASE_URL, default http://localhost:8021)
 const path = require('path');
 const puppeteer = require('./virtual_input');
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
-const URL = 'http://localhost:8021/index.html';
+const URL = (process.env.BASE_URL || 'http://localhost:8021') + '/index.html?room=task3furnace_' + Date.now();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 (async () => {
   const browser = await puppeteer.launch({ executablePath: EDGE, headless: 'shell', args: ['--no-sandbox', '--enable-unsafe-swiftshader', '--disable-dev-shm-usage'] });
@@ -34,7 +34,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   });
   check('default inventory contains exactly six furnaces', init.furn === 6 && init.furnaceStacks >= 1, { furn: init.furn, stacks: init.furnaceStacks });
   check('furnace is an equipped-able deployable item', init.item.name === 'Furnace' && init.item.category === 'deployable' && init.item.iconUrl && init.item.iconUrl.startsWith('data:image/png'), { name: init.item.name, category: init.item.category });
-  check('width is one third of a 3 m wall (1.00 m) and lattice fits 3x3 = 9', init.cfg.width === 1 && init.cfg.width * 3 === 3 && init.cfg.grid === 1, { width: init.cfg.width, grid: init.cfg.grid });
+  check('furnace is still 1.00 m wide (one third of a 3 m wall) but placement is now free: no lattice, R rotates in 90-degree steps', init.cfg.width === 1 && init.cfg.width * 3 === 3 && init.cfg.freePlacement === true && init.cfg.rotationStep === Math.PI / 2 && init.cfg.shape === 'circle' && init.cfg.colliderRadius === 0.46, { width: init.cfg.width, freePlacement: init.cfg.freePlacement, rotationStep: init.cfg.rotationStep, shape: init.cfg.shape });
   check('config durations: 1000 wood burns 1800 s; 1200 sulfur / 200 HQ / 600 metal; 800 charcoal', init.cfg.burnSecondsForFullStack === 1800 && init.cfg.woodCapacity === 1000 && init.cfg.charcoalFromFullStack === 800 && init.cfg.recipes.sulfur_ore.perFullFuel === 1200 && init.cfg.recipes.high_quality_metal_ore.perFullFuel === 200 && init.cfg.recipes.metal_ore.perFullFuel === 600, init.cfg.recipes);
   check('per-item times are 1.5 s sulfur, 3 s metal, 9 s high-quality metal', init.cfg.smeltSecondsPerItem.sulfur_ore === 1.5 && init.cfg.smeltSecondsPerItem.metal_ore === 3 && init.cfg.smeltSecondsPerItem.high_quality_metal_ore === 9, init.cfg.smeltSecondsPerItem);
   check('GUI has 1 wood slot, 2 ore slots and 3 output slots in that order', JSON.stringify(init.domSlots) === JSON.stringify(['fuel', 'ore', 'ore', 'output', 'output', 'output']), init.domSlots);
@@ -92,7 +92,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   check('thrown furnace is a real clay world model, not a box', world.id === 'furnace' && world.count === 1 && world.sleeping && world.furnaceModel && !world.boxPlaceholder && world.meshCount === 37, world);
   check('dropped furnace stands upright on its base at full size', world.upright && Math.abs(world.rotX) < 1e-6 && world.w >= 1 && world.w <= 1.45 && Math.abs(world.h - 1.405) < 0.06 && Math.abs(world.bottom) < 0.04, { rotX: world.rotX, w: world.w, h: world.h, bottom: world.bottom });
 
-  // ---------- 4. Placement: terrain invalid, foundation only, nine fit ----------
+  // ---------- 4. Placement: terrain invalid; free aim, R rotation, collision-aware validity ----------
   const pre = await ev(async () => {
     const isl = window.__island; isl.setPitch(-1.1); await new Promise((r) => setTimeout(r, 180));
     isl.deploy.update(0); const prev = isl.deploy.preview; const before = isl.inventory.slots[29].count; const ok = isl.deploy.place();
@@ -122,42 +122,74 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   });
   check('set up foundation plus an adjacent observer foundation', setup.main && setup.obs, setup);
   if (!setup.main || !setup.obs) { console.log('SETUP FAILED'); await browser.close(); process.exit(1); }
-  const lattice = [[0, 0], [0, -1], [0, 1], [-1, 0], [1, 0], [-1, -1], [1, -1], [-1, 1], [1, 1]];
-  const placedSteps = [];
-  for (let n = 0; n < lattice.length; n++) {
-    const [u, v] = lattice[n];
-    const step = await ev(async ({ tx, tz, ty }) => {
-      const isl = window.__island; const eye = isl.camera.position;
-      const dx = tx - eye.x, dy = ty - eye.y, dz = tz - eye.z;
-      isl.setYaw(Math.atan2(-dx, -dz)); isl.setPitch(Math.atan2(dy, Math.hypot(dx, dz)));
-      await new Promise((r) => setTimeout(r, 110));
-      isl.deploy.update(0);
-      const pv = isl.deploy.preview; const ghost = isl.deploy.ghost; const ghostColor = ghost ? ghost.material && ghost.material.color ? ghost.material.color.getHexString() : null : null;
-      let occupied = null;
-      const before = isl.deploy.furnaces.length;
-      if (pv && pv.valid) {
-        // Before committing, verify aiming at this now-occupied spot refuses it.
-        const r = isl.deploy.place(); const after = isl.deploy.furnaces.length;
-        return { pv: { type: pv.type, valid: pv.valid, x: pv.x, z: pv.z, base: pv.base, supportType: pv.supportType, hostId: pv.hostId }, placed: r, before, after, ghostVisible: isl.deploy.ghostVisible };
-      }
-      return { pv: pv && { type: pv.type, valid: pv.valid, reason: pv.reason, x: pv.x, z: pv.z, base: pv.base }, placed: false, before, after: isl.deploy.furnaces.length, ghostVisible: isl.deploy.ghostVisible };
-    }, { tx: setup.main.x + u, tz: setup.main.z + v, ty: setup.main.top + 0.012 });
-    placedSteps.push(step);
+  // Free aim: preview sits exactly on the aimed floor point, with no lattice
+  // snap, and R turns the intended placement angle in 90-degree steps.
+  const aimFurnace = (tx, ty, tz) => ev(async ({ tx, ty, tz }) => {
+    const isl = window.__island; const eye = isl.camera.position;
+    const dx = tx - eye.x, dy = ty - eye.y, dz = tz - eye.z;
+    isl.setYaw(Math.atan2(-dx, -dz)); isl.setPitch(Math.atan2(dy, Math.hypot(dx, dz)));
+    await new Promise((r) => setTimeout(r, 120));
+    isl.deploy.update(0);
+    const pv = isl.deploy.preview;
+    return pv ? { type: pv.type, valid: pv.valid, reason: pv.reason || null, x: pv.x, z: pv.z, base: pv.base, yaw: pv.yaw, top: pv.top, width: pv.width, height: pv.height, radius: pv.radius || null, shape: pv.shape, free: !!pv.free, snapped: !!pv.snapped, supportType: pv.supportType, hostId: pv.hostId, rotationQuarter: pv.rotationQuarter, ghostVisible: isl.deploy.ghostVisible } : null;
+  }, { tx, ty, tz });
+  const pressR = async () => { await page.keyboard.press('KeyR'); await sleep(130); await ev(() => __island.deploy.update(0)); };
+  const topY = setup.main.top + 0.012;
+  const freeTarget = { x: setup.main.x + 0.37, z: setup.main.z - 0.23 };
+  const pFree0 = await aimFurnace(freeTarget.x, topY, freeTarget.z);
+  check('preview sits freely at the aimed floor point (no third-of-tile lattice snap)', pFree0 && pFree0.type === 'furnace' && pFree0.valid && Math.abs(pFree0.x - freeTarget.x) < 0.035 && Math.abs(pFree0.z - freeTarget.z) < 0.035 && pFree0.free === true && pFree0.snapped === false && pFree0.shape === 'circle' && pFree0.supportType === 'foundation_sq' && pFree0.base === setup.main.top && pFree0.width === 1 && pFree0.radius === 0.46 && pFree0.ghostVisible, pFree0);
+  const yaw0 = pFree0 && pFree0.yaw;
+  const turns = [];
+  for (let k = 1; k <= 4; k++) {
+    await pressR();
+    turns.push(await ev(() => { const p = window.__island.deploy.preview; return { q: window.__island.deploy.rotationQuarter, yaw: p && p.yaw, valid: p && p.valid }; }));
   }
-  const placedGood = placedSteps.filter((s) => s.pv && s.pv.type === 'furnace' && s.pv.valid && s.placed && s.after === s.before + 1 && s.pv.supportType === 'foundation_sq');
-  check('all nine lattice positions on one foundation accept a furnace', placedGood.length === 9 && (await ev(() => window.__island.deploy.furnaces.length)) === 9, placedSteps.map((s) => s.pv && [s.pv.type, s.pv.valid, s.pv.supportType, s.after]));
-  const gridPos = await ev(() => window.__island.deploy.furnaces.map((f) => ({ x: +f.x.toFixed(4), z: +f.z.toFixed(4), base: +f.base.toFixed(4), support: f.supportType, width: f.width, on: f.on, fuel: f.fuel.count })));
-  const ux = [...new Set(gridPos.map((p) => p.x.toFixed(4)))], uz = [...new Set(gridPos.map((p) => p.z.toFixed(4)))];
-  check('nine placements form a unique 3x3 lattice at exact 1 m spacing on the foundation top', ux.length === 3 && uz.length === 3 && gridPos.every((p) => p.width === 1 && p.base === +setup.main.top.toFixed(4) && p.support === 'foundation_sq'), { xs: ux, zs: uz, count: gridPos.length });
-  check('all nine consumed from the held furnace stack', await ev(() => !window.__island.inventory.slots[29]), await ev(() => window.__island.inventory.slots[29]));
+  const angleDelta = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
+  check('R rotates the furnace placement angle by 90 degrees per press and cycles through four quarter turns back to the start',
+    turns.map((t) => t.q).join(',') === '1,2,3,0' && Math.abs(angleDelta(turns[0].yaw, yaw0) - Math.PI / 2) < 1e-3 && Math.abs(angleDelta(turns[1].yaw, turns[0].yaw) - Math.PI / 2) < 1e-3 && Math.abs(angleDelta(turns[2].yaw, turns[1].yaw) - Math.PI / 2) < 1e-3 && Math.abs(angleDelta(turns[3].yaw, turns[2].yaw) - Math.PI / 2) < 1e-3 && Math.abs(angleDelta(turns[3].yaw, yaw0)) < 1e-3,
+    { yaw0, turns });
+  const placedFree = await ev(() => {
+    const isl = window.__island; const before = isl.deploy.furnaces.length; const slotBefore = isl.inventory.slots[29].count;
+    const ok = isl.deploy.place(); const f = isl.deploy.furnaces[isl.deploy.furnaces.length - 1];
+    return { ok, before, after: isl.deploy.furnaces.length, slotBefore, slotAfter: isl.inventory.slots[29] && isl.inventory.slots[29].count,
+      rec: f && { id: f.id, x: f.x, z: f.z, base: f.base, yaw: f.yaw, width: f.width, supportType: f.supportType, hostId: f.hostId, colliderActive: f.colliderActive, radius: f.collider && f.collider.r, baseY: f.collider && f.collider.baseY, topY: f.collider && f.collider.topY, inColliders: isl.colliders.includes(f.collider) } };
+  });
+  check('placing commits the furnace at the free aim point (not on the old 1 m lattice), consumes one item and registers its collider',
+    placedFree.ok && placedFree.after === placedFree.before + 1 && placedFree.slotAfter === placedFree.slotBefore - 1 && Math.abs(placedFree.rec.x - pFree0.x) < 1e-9 && Math.abs(placedFree.rec.z - pFree0.z) < 1e-9 && Math.abs((placedFree.rec.x - setup.main.x) - Math.round(placedFree.rec.x - setup.main.x)) > 0.2 && placedFree.rec.supportType === 'foundation_sq' && placedFree.rec.colliderActive && placedFree.rec.radius === 0.46 && placedFree.rec.inColliders && placedFree.rec.baseY === setup.main.top && Math.abs(placedFree.rec.topY - (setup.main.top + 1.405)) < 1e-6, placedFree);
+
+  // A second furnace aimed 0.55 m from the first overlaps its solid body.
+  const overlapPrev = await aimFurnace(placedFree.rec.x + 0.55, topY, placedFree.rec.z);
+  const overlapPlace = await ev(() => { const isl = window.__island; const n = isl.deploy.furnaces.length; const s = isl.inventory.slots[29].count; const ok = isl.deploy.place(); return { ok, n, n2: isl.deploy.furnaces.length, s, s2: isl.inventory.slots[29].count }; });
+  check('a furnace whose body would overlap an existing furnace is invalid and cannot be placed', overlapPrev && overlapPrev.type === 'furnace' && overlapPrev.valid === false && overlapPrev.reason === 'blocked' && overlapPlace.ok === false && overlapPlace.n2 === overlapPlace.n && overlapPlace.s2 === overlapPlace.s && overlapPrev.ghostVisible, { overlapPrev, overlapPlace });
+
+  // Aiming down at your own feet would put the kiln inside the player body.
+  const selfPrev = await ev(async () => { const isl = window.__island; isl.setPitch(-1.45); await new Promise((r) => setTimeout(r, 140)); isl.deploy.update(0); const p = isl.deploy.preview; return p ? { type: p.type, valid: p.valid, reason: p.reason, supportType: p.supportType, x: p.x, z: p.z } : null; });
+  const selfPlace = await ev(() => { const isl = window.__island; const n = isl.deploy.furnaces.length; const ok = isl.deploy.place(); return { ok, n, n2: isl.deploy.furnaces.length }; });
+  check('a furnace aimed so it would clip the player is rejected (not placed inside a body)', selfPrev && selfPrev.type === 'furnace' && selfPrev.supportType === 'foundation_sq' && selfPrev.valid === false && selfPrev.reason === 'blocked by player' && selfPlace.ok === false && selfPlace.n2 === selfPlace.n, { selfPrev, selfPlace });
+
+  // A real wall on the right edge of the main foundation: aim near that wall
+  // (fully on the slab, but the 1 m body would cut into the wall).
+  const wallRes = await ev((fid) => { const isl = window.__island; const r = isl.build.placeAt('wall', { type: 'wall', fid, e: 1 }); return { ok: r.ok, type: r.piece && r.piece.type, id: r.piece && r.piece.id }; }, setup.main.id);
+  const wallPrev = await aimFurnace(setup.main.x + 0.99, topY, setup.main.z + 0.62);
+  const atWall = await aimFurnace(setup.main.x + 1.5, setup.main.top + 1.2, setup.main.z + 0.62);
+  const wallPlace = await ev(() => { const isl = window.__island; const n = isl.deploy.furnaces.length; const s = isl.inventory.slots[29].count; const ok = isl.deploy.place(); return { ok, n, n2: isl.deploy.furnaces.length, s, s2: isl.inventory.slots[29].count }; });
+  check('furnace previews reject a spot whose footprint would clip a wall, and aiming at the wall itself places nothing', wallRes.ok && wallPrev && wallPrev.valid === false && wallPrev.reason === 'blocked' && atWall === null && wallPlace.ok === false && wallPlace.n2 === wallPlace.n && wallPlace.s2 === wallPlace.s, { wallRes, wallPrev, atWall, wallPlace });
+
+  // The rejection is specific: another free spot on the same foundation is valid.
+  const secondPrev = await aimFurnace(setup.main.x - 0.62, topY, setup.main.z + 0.74);
+  const secondPlace = await ev(() => { const isl = window.__island; const before = isl.deploy.furnaces.length; const ok = isl.deploy.place(); const f = isl.deploy.furnaces[isl.deploy.furnaces.length - 1]; return { ok, before, after: isl.deploy.furnaces.length, rec: f && { id: f.id, x: f.x, z: f.z, base: f.base, supportType: f.supportType } }; });
+  check('a second valid free-aim spot on the same foundation still accepts a furnace after the rejected attempts', secondPrev && secondPrev.valid === true && secondPlace.ok && secondPlace.after === secondPlace.before + 1 && Math.abs(secondPlace.rec.x - secondPrev.x) < 1e-9 && Math.abs(secondPlace.rec.z - secondPrev.z) < 1e-9 && secondPlace.rec.supportType === 'foundation_sq', { secondPrev, secondPlace });
+  const twoFurnacePos = await ev(() => window.__island.deploy.furnaces.map((f) => ({ x: +f.x.toFixed(3), z: +f.z.toFixed(3), base: +f.base.toFixed(3), support: f.supportType, width: f.width, yaw: +f.yaw.toFixed(3) })));
+  check('the two placed furnaces stand at two arbitrary non-lattice aim points, both on the main foundation top', twoFurnacePos.length === 2 && twoFurnacePos.every((p) => p.width === 1 && p.base === +setup.main.top.toFixed(3) && p.support === 'foundation_sq') && twoFurnacePos.some((p) => Math.abs(p.x - setup.main.x - 0.37) < 0.04) && twoFurnacePos.some((p) => Math.abs(p.x - setup.main.x + 0.62) < 0.04), twoFurnacePos);
   if (process.env.SHOT) {
-    await ev(async ({ mx, my, mz }) => { const isl = window.__island; isl.inventory.selectHotbar(5); const eye = isl.camera.position; const dx = mx - eye.x, dz = mz - eye.z; isl.setYaw(Math.atan2(-dx, -dz)); isl.setPitch(Math.atan2((my + 0.55) - eye.y, Math.hypot(dx, dz))); document.getElementById('overlay').style.display = 'none'; await new Promise((r) => setTimeout(r, 350)); }, { mx: setup.main.x, my: setup.main.top, mz: setup.main.z });
-    await page.screenshot({ path: path.join(__dirname, 'task3_nine_furnaces.png') });
+    await ev(async ({ mx, my, mz }) => { const isl = window.__island; isl.inventory.setLocked(true); const eye = isl.camera.position; const dx = mx - eye.x, dz = mz - eye.z; isl.setYaw(Math.atan2(-dx, -dz)); isl.setPitch(Math.atan2((my + 0.55) - eye.y, Math.hypot(dx, dz))); document.getElementById('overlay').style.display = 'none'; await new Promise((r) => setTimeout(r, 350)); }, { mx: setup.main.x, my: setup.main.top, mz: setup.main.z });
+    await page.screenshot({ path: path.join(__dirname, 'task3_free_furnaces.png') });
   }
 
   // ---------- 5. Furnace on a floor, view/model/GUI tests use this lone one ----------
   const floorInfo = await ev(async () => {
     const isl = window.__island; const p = isl.player.pos;
+    const countBefore = isl.deploy.furnaces.length;
     let base = null;
     for (const [dx, dz] of [[8, 0], [-8, 0], [0, 8], [0, -8], [7, 4], [-7, 4], [7, -4], [-7, -4], [5, 6], [-5, 6], [10, 3], [-10, 3]]) {
       let x = p.x + dx, z = p.z + dz;
@@ -167,8 +199,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     }
     if (!base) return { base: null };
     const fl = isl.build.placeAt('floor_sq', { type: 'floor_sq', fid: base.id });
-    if (!fl.ok) return { base: { id: base.id, x: base.x, z: base.z }, fl: fl.reason };
-    isl.warp(base.x, base.z); await new Promise((r) => setTimeout(r, 250));
+    if (!fl.ok) return { base: { id: base.id, x: base.x, z: base.z }, fl: fl.reason, countBefore };
+    // Stand clear of the aimed footprint: free placement now includes the
+    // placer's own body in its collision-aware validity (no kiln inside you).
+    isl.warp(base.x + 1.05, base.z + 0.95); await new Promise((r) => setTimeout(r, 250));
     isl.addItem('furnace', 3); isl.inventory.selectHotbar(5); isl.inventory.setLocked(true); document.getElementById('overlay').style.display = 'none';
     await new Promise((r) => setTimeout(r, 200));
     const eye = isl.camera.position; const ty = fl.piece.maxY + 0.012;
@@ -176,10 +210,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     isl.setYaw(Math.atan2(-dx, -dz)); isl.setPitch(Math.atan2(dy, Math.hypot(dx, dz)));
     await new Promise((r) => setTimeout(r, 160)); isl.deploy.update(0);
     const pv = isl.deploy.preview; const ok = pv && pv.valid ? isl.deploy.place() : false;
-    return { base: { id: base.id, x: base.x, z: base.z, top: base.maxY }, floor: { id: fl.piece.id, top: fl.piece.maxY }, eye: eye.toArray(), pv: pv && { type: pv.type, valid: pv.valid, base: pv.base, supportType: pv.supportType, hostId: pv.hostId }, ok, count: isl.deploy.furnaces.length };
+    return { base: { id: base.id, x: base.x, z: base.z, top: base.maxY }, floor: { id: fl.piece.id, top: fl.piece.maxY }, eye: eye.toArray(), pv: pv && { type: pv.type, valid: pv.valid, reason: pv.reason || null, x: pv.x, z: pv.z, base: pv.base, supportType: pv.supportType, hostId: pv.hostId, free: pv.free }, ok, countBefore, count: isl.deploy.furnaces.length, furnaceId: isl.deploy.furnaces[isl.deploy.furnaces.length - 1].id };
   });
-  check('furnace can be placed on a floor_sq piece (not only foundations)', floorInfo.floor && floorInfo.pv && floorInfo.pv.valid && floorInfo.pv.supportType === 'floor_sq' && floorInfo.ok && floorInfo.count === 10, floorInfo);
-  if (!floorInfo.floor || floorInfo.count !== 10) { console.log('FLOOR SETUP FAILED'); await browser.close(); process.exit(1); }
+  check('furnace can be placed freely on a floor_sq piece (not only foundations)', !!floorInfo.floor && floorInfo.pv && floorInfo.pv.valid && floorInfo.pv.supportType === 'floor_sq' && floorInfo.ok && floorInfo.count === floorInfo.countBefore + 1, floorInfo);
+  if (!floorInfo.floor || floorInfo.count !== floorInfo.countBefore + 1) { console.log('FLOOR SETUP FAILED'); await browser.close(); process.exit(1); }
 
   // Screenshot-only helper: temporarily deselect the held furnace so its green
   // placement ghost and viewmodel do not photobomb the clean beauty shots.
@@ -204,7 +238,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   });
   await page.keyboard.down('KeyE'); await sleep(55); await page.keyboard.up('KeyE'); await sleep(220);
   const gui = await ev(() => { const isl = window.__island; const el = document.getElementById('furnace-ui'); return { open: isl.deploy.open, id: isl.deploy.openFurnaceId, cls: el.classList.contains('open'), aria: el.getAttribute('aria-hidden'), display: getComputedStyle(el).display, invShown: document.getElementById('inv-upper').classList.contains('open'), body: document.body.classList.contains('furnace-open'), state: document.getElementById('furnace-state').textContent, toggleDisabled: document.getElementById('furnace-toggle').disabled, toggleLabel: document.getElementById('furnace-toggle').textContent, radial: isl.deploy.radialOpen }; });
-  check('tapping E while looking at a furnace opens its GUI (and reveals player inventory)', gui.open && gui.cls && gui.aria === 'false' && gui.display !== 'none' && gui.invShown && gui.body && gui.id === 10, gui);
+  check('tapping E while looking at a furnace opens its GUI (and reveals player inventory)', gui.open && gui.cls && gui.aria === 'false' && gui.display !== 'none' && gui.invShown && gui.body && gui.id === floorInfo.furnaceId, gui);
   check('empty furnace starts OFF with disabled Turn On button', gui.state === 'OFF' && gui.toggleDisabled === true && gui.toggleLabel === 'Turn On', gui);
 
   // ---------- 6. Real mouse drags through DOM slots ----------
@@ -325,9 +359,14 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const afterTake = await ev(() => { const isl = window.__island; const f = isl.deploy.furnaces[isl.deploy.furnaces.length - 1]; const c = (id) => isl.inventory.slots.reduce((a, s) => a + (s && s.id === id ? s.count : 0), 0); return { out: f.output.map((s) => s && ({ id: s.id, count: s.count })), charcoal: c('charcoal'), sulfur: c('sulfur'), metal: c('metal'), takeExists: !!document.getElementById('furnace-take') }; });
   check('with no Take Outputs button, real mouse drags withdraw every remaining output stack into the inventory (charcoal +800, sulfur +600, metal +300; all three output slots empty)', afterMetalDrag.remaining.length === 2 && afterTake.takeExists === false && afterTake.out.every((s) => s === null) && afterTake.charcoal === invBeforeTake.charcoal + 800 && afterTake.sulfur === invBeforeTake.sulfur + 600 && afterTake.metal === invBeforeTake.metal + 300, { afterTake, invBeforeTake, afterMetalDrag });
 
-  // Close the furnace dialog with Escape.
+  // Escape closes the furnace UI AND brings up OPTIONS; leaving OPTIONS
+  // returns straight to normal aiming (no previous menu restored).
   await page.keyboard.press('Escape'); await sleep(220);
-  check('Escape closes the furnace GUI and the inventory grid', await ev(() => !window.__island.deploy.open && !document.getElementById('furnace-ui').classList.contains('open') && !document.getElementById('inv-upper').classList.contains('open') && !document.body.classList.contains('furnace-open')));
+  const escapeFurnace = await ev(() => ({ furnace: __island.deploy.open, inv: __island.inventory.open, options: __island.optionsOpen, openCls: document.getElementById('furnace-ui').classList.contains('open'), invCls: document.getElementById('inv-upper').classList.contains('open'), body: document.body.classList.contains('furnace-open'), optDisplay: getComputedStyle(document.getElementById('options')).display }));
+  check('Escape closes the furnace GUI and inventory grid and opens the OPTIONS dialog', !escapeFurnace.furnace && !escapeFurnace.inv && !escapeFurnace.openCls && !escapeFurnace.invCls && !escapeFurnace.body && escapeFurnace.options && escapeFurnace.optDisplay === 'flex', escapeFurnace);
+  await page.keyboard.press('Escape'); await sleep(220);
+  const leaveFurnaceOptions = await ev(() => ({ options: __island.optionsOpen, furnace: __island.deploy.open, invOpen: __island.inventory.open, locked: !!document.pointerLockElement }));
+  check('leaving OPTIONS returns directly to normal aiming with the furnace UI closed', !leaveFurnaceOptions.options && !leaveFurnaceOptions.furnace && !leaveFurnaceOptions.invOpen && leaveFurnaceOptions.locked, leaveFurnaceOptions);
 
   // ---------- 9. Burning visuals: visible flame + real warm point light ----------
   const flameState = await ev(async () => {

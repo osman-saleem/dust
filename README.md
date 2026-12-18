@@ -33,7 +33,7 @@ shows **Offline · solo** and the single-player game remains playable.
 ## Source layout
 
 - `main.js` is now only the browser entry module importing `client/boot.js`.
-  The client implementation is split into 18 documented stages under
+  The client implementation is split into 19 documented stages under
   `client/stages/` (foundation/config, world scene, terrain/foliage, collision,
   resources/particles/ocean, player physics, item visuals/icons, inventory/UI,
   viewmodel/drag-drop, building placement, building visuals, building aim/UI,
@@ -682,8 +682,8 @@ different skin.
 
 **WASD** move, **Shift** sprint, **Space** jump, **mouse** look, **LMB**
 use/swing/fire (hold on Uzi for automatic fire), **RMB** aim bow, **R**
-manually reload the held firearm over one second, **Tab** inventory, **1–6**
-hotbar, **E**
+manually reload the held firearm over one second, **Tab** inventory, **Q**
+crafting, **1–6** hotbar, **E**
 interact/pick up (hold on a furnace for its radial), **Esc** options. Drag
 items out of the inventory to throw them.
 
@@ -738,7 +738,8 @@ items out of the inventory to throw them.
   native range controls, 100% / 200% / 50% readouts, real relative-look
   amounts and independent FOV (`dbg/task52_mouse_sensitivity_*.png`).
 - A clay furnace workbench is opened with **E** and closed with **Tab** (or
-  **Esc**/**E**), returning straight to camera control. **E** on a furnace
+  **E**) back to camera control; **Esc** closes it and opens OPTIONS instead.
+  **E** on a furnace
   still picks up/operates other aimed objects first as before. Its left
   sidebar has only the **Furnace** heading and the bottom **Turn On** /
   **Turn Off** button visibly; drag fuel/ore in and drag outputs out (there is
@@ -754,6 +755,84 @@ items out of the inventory to throw them.
   drag immediately decays it on following ticks instead of sustaining a high
   speed. If that short jolt carries the feet out of the ladder zone, normal
   gravity takes over with exactly the residual velocity at the boundary.
+
+## Crafting
+
+Press **Q** in normal gameplay to open the crafting menu. It uses the shared
+inventory UI language (neutral translucent dark sheets, white sans-serif
+headings, plain brighter translucent zero-radius squares; see the item-panel
+design note above). The layout follows `crafting_menu.webp`: a vertical
+category bar on the left, the selected category's recipe cards in the main
+area, and a wide **Crafting Queue** bar at the bottom. Cards show the
+inventory icon of the real item model, recipe name, yield when above one,
+ingredient chips (missing ingredients tinted pale red), and its per-item time.
+
+| Category | Recipe | Cost | Output | Time |
+|---|---|---|---|---|
+| Items | Furnace | 200 stone + 100 wood | 1 furnace | 5 s |
+| Tools | Axe | 100 wood + 75 metal | 1 axe | 5 s |
+| Tools | Pickaxe | 100 wood + 125 metal | 1 pickaxe | 5 s |
+| Construction | Building Plan | 20 wood | 1 plan | 5 s |
+| Construction | Ladder | 300 wood | 1 ladder | 5 s |
+| Construction | Code Lock | 100 metal | 1 code lock | 5 s |
+| Ammo | Gunpowder | 20 sulfur + 30 charcoal | 1 gunpowder | 5 s |
+| Ammo | 9mm | 5 gunpowder + 10 metal | **4** × 9mm bullets | 5 s |
+| Ammo | Rifle Ammo | 5 gunpowder + 10 metal | **3** × rifle bullets | 5 s |
+| Weapons | Rifle | 475 metal + 5 high-quality metal | 1 rifle | 5 s |
+| Weapons | Uzi | 200 metal + 10 high-quality metal | 1 Uzi | 5 s |
+
+Clothing, Medical and Miscellaneous are present, selectable categories with
+nothing craftable yet (an unobtrusive empty-state line is shown). Gunpowder is
+a new stackable inventory item (`ITEMS.gunpowder`, 1000 cap) with a drawn
+powder-heap PNG icon because it has no authored 3D model; ammo yields use the
+existing physical 9mm/Rifle bullet item stacks (128 cap).
+
+- **Queue rules.** Clicking an affordable recipe consumes its exact listed
+  inventory ingredients immediately and appends one job per click to a FIFO
+  queue. Only the first job advances; each uses `recipe.timeMs` (every recipe
+  starts at `CRAFT_DEFAULT_TIME_MS = 5000`, editable independently in the
+  `CRAFT_RECIPES` table, e.g. Axe 1234 ms is honoured by its next job).
+  At completion the output (including 4×/3× ammo yields) is added through the
+  normal stacking inventory; if genuinely full, only the excess is dropped at
+  the player's feet through the ordinary shared drop path. Unaffordable
+  clicks are harmless denials and consume nothing.
+- **Queue bar.** Each job is a plain square icon tile using that output's
+  inventory icon, with a translucent fill rising as game time elapses and a
+  remaining-seconds readout. Tiles are real buttons; clicking **any** tile
+  cancels it immediately and refunds its full ingredient cost (including a
+  partially completed active job; work done is lost, no output is granted).
+  The bar stays visible while the menu is open and shows an empty placeholder
+  when idle; completed/cancelled jobs leave the queue. The queue continues
+  through normal play even while the menu is closed.
+- **Menu keys.** From normal gameplay **Q** opens crafting. While crafting,
+  **Q or Tab swaps to the normal inventory** (crafting hidden). While the
+  inventory is open, **Q swaps to crafting**; **Tab** closes inventory back to
+  normal aiming. The crafting menu never shows the inventory grid/title/hotbar
+  or status bars. **Esc from crafting, inventory, furnace, backpack or a
+  code-lock keypad closes that UI and opens OPTIONS; closing OPTIONS always
+  returns directly to normal aiming** (never restores the old UI). Esc in bare
+  gameplay still toggles OPTIONS as before. The owner's wording says Q can
+  both close crafting and swap to inventory; the explicit swap rule is
+  implemented: Q from crafting → inventory, then Q from inventory → crafting;
+  use Tab from inventory to return to normal play.
+- **Movement stays live.** The crafting menu, inventory and furnace sidebar
+  are non-modal workbenches: real **W/A/S/D**, **Shift** sprint and **Space**
+  jump continue driving the player while they are open (even with the cursor
+  released for clicking, and even mid-craft-queue). Opening a furnace no
+  longer clears held movement keys and Space is no longer disabled in
+  inventory; OPTIONS/death/chat/keypad still pause input as before.
+- **Diagnostics.** `window.__island.crafting` exposes `{ open, activeCategory,
+  categories, recipes, queue, stats, config, openMenu, close, toggle,
+  swapToInventory, swapToCrafting, setCategory, enqueue/craft, cancel,
+  tick(seconds), canAfford, count, recipe, render }`. Queue snapshots include
+  `recipeId/outId/outCount/elapsedMs/durationMs/remainingMs/progress/active`;
+  stats track enqueued/completed/cancelled/itemsCompleted and last events.
+  `SHOT=1 node dbg/task57_crafting_queue.js` covers the catalog, every category
+  click, real Q/Tab/Esc routing, live WASD+sprint+jump in all three
+  workbenches, all 11 costs/yields/time, real-time 5 s completion, real queue
+  tile cancellation/refunds, per-item editability and FIFO sequencing. Images:
+  `dbg/task57_crafting_items.png`, `task57_crafting_ammo_ready.png`,
+  `task57_crafting_ammo_queue.png`.
 
 ## Verification
 

@@ -24,11 +24,14 @@ function makeDefaultInventory() {
   fresh[4] = { id: 'uzi', count: 1 }; // upper row: automatic Uzi (30-round magazine)
   fresh[5] = { id: 'rifle_bullets', count: 128 }; // one full Rifle ammunition stack
   fresh[6] = { id: '9mm_bullets', count: 128 }; // one full 9mm ammunition stack
+  fresh[7] = { id: 'chest', count: 3 }; // deployable 6x8 storage
+  fresh[8] = { id: 'small_chest', count: 3 }; // deployable 6x3 storage
   return fresh;
 }
 const inv = makeDefaultInventory();
 let selected = 0; // selected hotbar index, 0..5
 let invOpen = false;
+let craftOpen = false; // Q crafting menu (stage 08a); movement keys stay live while it is open
 let furnaceOpen = false;   // clay furnace workbench dialog is open
 let furnaceOpenRec = null; // the placed furnace record its slots edit
 let furnaceRadialOpen = false; // hold-E two-choice radial on a furnace
@@ -47,6 +50,8 @@ let codeLockRadialLayout = [];   // active { action, angle, el } choices for thi
 let codeLockHold = null;         // { door, t, active, down } while E is held on a lock
 let backpackOpen = false; // dead player's lootable storage dialog is open
 let backpackOpenRec = null;
+let chestOpen = false; // deployable chest/small-chest storage grid is open
+let chestOpenRec = null; // the placed chest record whose slots are shown
 
 const upperEl = document.getElementById('inv-upper');
 const hotbarEl = document.getElementById('hotbar');
@@ -77,7 +82,7 @@ function buildSlots() {
       if (e.button !== 0) return;
       e.preventDefault();
       if (i >= HOTBAR_START) selectHotbar(i - HOTBAR_START);
-      if ((invOpen || furnaceOpen || backpackOpen) && inv[i]) startDrag(i);
+      if ((invOpen || furnaceOpen || backpackOpen || chestOpen) && inv[i]) startDrag(i);
     });
     (i < HOTBAR_START ? upperEl : hotbarEl).appendChild(el);
     slotEls.push(el);
@@ -199,7 +204,7 @@ function resetChatHistory(history) {
 }
 
 function openChat() {
-  if (playerDead || chatOpen || optionsOpen || invOpen || furnaceOpen || furnaceRadialOpen || backpackOpen || BUILD.radialOpen || codePadOpen || codeLockRadialOpen || !hasPointerControl()) return false;
+  if (playerDead || chatOpen || optionsOpen || invOpen || craftOpen || furnaceOpen || furnaceRadialOpen || backpackOpen || chestOpen || BUILD.radialOpen || codePadOpen || codeLockRadialOpen || !hasPointerControl()) return false;
   chatOpen = true;
   for (const k in keys) keys[k] = false; // no movement key stays latched while typing
   setSoftLock(false);
@@ -243,8 +248,8 @@ function syncOverlay() {
   // The start title/prompt exists only until the first successful lock. After
   // that Escape/options (or any other pointer-lock release) only ever shows the
   // relevant game UI: there is no controls/pause screen to pop back up.
-  overlay.style.display = (!started && !playerDead && !invOpen && !BUILD.radialOpen && !optionsOpen && !furnaceOpen && !furnaceRadialOpen && !backpackOpen && !chatOpen && !codePadOpen && !codeLockRadialOpen) ? 'flex' : 'none';
-  const reticle = (locked || softLocked) && !playerDead && !optionsOpen && !furnaceOpen && !furnaceRadialOpen && !backpackOpen && !chatOpen && !codePadOpen && !codeLockRadialOpen;
+  overlay.style.display = (!started && !playerDead && !invOpen && !craftOpen && !BUILD.radialOpen && !optionsOpen && !furnaceOpen && !furnaceRadialOpen && !backpackOpen && !chestOpen && !chatOpen && !codePadOpen && !codeLockRadialOpen) ? 'flex' : 'none';
+  const reticle = (locked || softLocked) && !playerDead && !optionsOpen && !invOpen && !craftOpen && !furnaceOpen && !furnaceRadialOpen && !backpackOpen && !chestOpen && !chatOpen && !codePadOpen && !codeLockRadialOpen;
   const heldGun = vmId === 'rifle' || vmId === 'uzi';
   crosshair.style.display = reticle && !heldGun ? 'block' : 'none';
   const gunCross = document.getElementById('gun-crosshair');
@@ -361,7 +366,9 @@ function enterDeath(cause) {
   if (codePadOpen) closeCodePad(false);
   if (furnaceOpen) closeFurnace(false);
   if (backpackOpen) closeBackpack(false);
+  if (chestOpen) closeChest(false);
   if (invOpen) toggleInventory(false, false);
+  if (craftOpen) closeCrafting(false);
   if (chatOpen) closeChat(false);
   if (optionsOpen) closeOptions(false);
   setSoftLock(false);
@@ -449,17 +456,17 @@ renderVitals();
 // keyup is a harmless extra chance to acquire the lock.
 window.addEventListener('keydown', (e) => {
   if (!softLocked || locked || e.code === 'Escape') return;
-  if (optionsOpen || invOpen || furnaceOpen || furnaceRadialOpen || backpackOpen || BUILD.radialOpen || codePadOpen || codeLockRadialOpen) return;
+  if (optionsOpen || invOpen || craftOpen || furnaceOpen || furnaceRadialOpen || backpackOpen || chestOpen || BUILD.radialOpen || codePadOpen || codeLockRadialOpen) return;
   requestLock();
 }, true);
 window.addEventListener('keyup', (e) => {
   if (e.code !== 'Escape' || !softLocked || locked) return;
-  if (optionsOpen || invOpen || furnaceOpen || furnaceRadialOpen || backpackOpen || BUILD.radialOpen || codePadOpen || codeLockRadialOpen) return;
+  if (optionsOpen || invOpen || craftOpen || furnaceOpen || furnaceRadialOpen || backpackOpen || chestOpen || BUILD.radialOpen || codePadOpen || codeLockRadialOpen) return;
   requestLock();
 }, true);
 window.addEventListener('pointerdown', (e) => {
   if (!softLocked || locked) return;
-  if (optionsOpen || invOpen || furnaceOpen || furnaceRadialOpen || backpackOpen || BUILD.radialOpen || codePadOpen || codeLockRadialOpen) return;
+  if (optionsOpen || invOpen || craftOpen || furnaceOpen || furnaceRadialOpen || backpackOpen || chestOpen || BUILD.radialOpen || codePadOpen || codeLockRadialOpen) return;
   requestLock();
 }, true);
 
@@ -476,7 +483,7 @@ function applyFov(value) {
 }
 
 function openOptions() {
-  if (playerDead || optionsOpen || invOpen || backpackOpen || BUILD.mode === 'build' || chatOpen || codePadOpen || codeLockRadialOpen) return;
+  if (playerDead || optionsOpen || invOpen || craftOpen || furnaceOpen || chestOpen || backpackOpen || BUILD.mode === 'build' || chatOpen || codePadOpen || codeLockRadialOpen) return;
   setSoftLock(false);
   optionsOpen = true;
   optionsEl.classList.add('open');
@@ -495,7 +502,7 @@ function closeOptions(relock = true) {
   optionsOpen = false;
   optionsEl.classList.remove('open');
   try { fovSliderEl.blur(); } catch (e) { /* ignore */ }
-  if (relock && !invOpen && !backpackOpen && !BUILD.radialOpen && !codePadOpen && !codeLockRadialOpen) requestLock();
+  if (relock && !invOpen && !craftOpen && !backpackOpen && !furnaceOpen && !chestOpen && !BUILD.radialOpen && !codePadOpen && !codeLockRadialOpen) requestLock();
   syncOverlay();
 }
 
@@ -558,29 +565,50 @@ document.addEventListener('keydown', (e) => {
     }
     return;
   }
+  if (craftOpen) {
+    // Q or Tab swaps straight to the inventory without relocking. Escape
+    // closes crafting and brings up OPTIONS (leaving OPTIONS always returns
+    // to plain aiming, never back into a menu). Other gameplay keys were
+    // already recorded by stage06, so WASD/Shift/Space keep working.
+    if (e.code === 'Escape' && !e.repeat) { e.preventDefault(); closeCrafting(false); openOptions(); return; }
+    if ((e.code === 'Tab' || e.code === 'KeyQ') && !e.repeat) { e.preventDefault(); swapCraftingToInventory(); return; }
+    if (e.code === 'Tab' || e.code === 'KeyQ' || e.code === 'Space') e.preventDefault();
+    return;
+  }
   if (furnaceOpen) {
     // Tab is the furnace workbench's close/cancel key and must win over the
     // normal hotbar inventory toggle below. E/Esc remain accepted recovery
     // keys for existing habits. closeFurnace() requests pointer lock again,
     // so closing with Tab returns straight to hidden-cursor camera control
     // instead of leaving a free cursor that needs a click to recapture.
-    if ((e.code === 'Tab' || e.code === 'Escape' || e.code === 'KeyE') && !e.repeat) closeFurnace();
+    if (e.code === 'Escape' && !e.repeat) { closeFurnace(false); openOptions(); e.preventDefault(); return; }
+    if ((e.code === 'Tab' || e.code === 'KeyE') && !e.repeat) closeFurnace();
     e.preventDefault();
     return;
   }
   if (backpackOpen) {
     // A looted backpack uses the same close conventions as the workbench:
     // Tab/E/Escape discard any drag and return straight to camera control.
-    if ((e.code === 'Tab' || e.code === 'Escape' || e.code === 'KeyE') && !e.repeat) closeBackpack();
+    if (e.code === 'Escape' && !e.repeat) { closeBackpack(false); openOptions(); e.preventDefault(); return; }
+    if ((e.code === 'Tab' || e.code === 'KeyE') && !e.repeat) closeBackpack();
+    e.preventDefault();
+    return;
+  }
+  if (chestOpen) {
+    // The chest grid is a non-modal left sidebar beside the same fixed
+    // inventory. Tab/E close it back to camera control; Escape closes it and
+    // brings up OPTIONS (leaving OPTIONS returns to normal aiming).
+    if (e.code === 'Escape' && !e.repeat) { closeChest(false); openOptions(); e.preventDefault(); return; }
+    if ((e.code === 'Tab' || e.code === 'KeyE') && !e.repeat) closeChest();
     e.preventDefault();
     return;
   }
   if (furnaceRadialOpen) {
-    if (e.code === 'Escape') { closeFurnaceRadial(); furnaceHold = null; }
+    if (e.code === 'Escape') { closeFurnaceRadial(false); furnaceHold = null; openOptions(); e.preventDefault(); return; }
     e.preventDefault(); return;
   }
   if (codeLockRadialOpen) {
-    if (e.code === 'Escape') { closeCodeLockRadial(); codeLockHold = null; }
+    if (e.code === 'Escape') { closeCodeLockRadial(false); codeLockHold = null; openOptions(); e.preventDefault(); return; }
     e.preventDefault(); return;
   }
   if (e.code === 'Tab') {
@@ -588,12 +616,19 @@ document.addEventListener('keydown', (e) => {
     if (!e.repeat && (locked || softLocked || invOpen)) toggleInventory();
     return;
   }
+  if (e.code === 'KeyQ' && !e.repeat) {
+    if (BUILD.mode === 'build') return;
+    e.preventDefault();
+    if (invOpen) swapInventoryToCrafting();
+    else if (locked || softLocked) openCrafting();
+    return;
+  }
   if (e.code === 'KeyT' && !e.repeat) {
     if (!invOpen && hasPointerControl()) { e.preventDefault(); openChat(); }
     return;
   }
   if (e.code === 'Escape') {
-    if (invOpen) { toggleInventory(false); return; }
+    if (invOpen) { e.preventDefault(); toggleInventory(false, false); openOptions(); return; }
     // In build mode the build-system handler below consumes Esc to leave the
     // build first; otherwise Esc is the options-menu toggle.
     if (BUILD.mode !== 'build') { e.preventDefault(); openOptions(); }
@@ -614,6 +649,10 @@ document.addEventListener('keydown', (e) => {
       if (!tryToggleDoor()) {
         const backpack = !e.repeat ? backpackUnderCrosshair() : null;
         if (backpack) { openBackpack(backpack); return; }
+        if (!e.repeat) {
+          const chest = chestUnderCrosshair();
+          if (chest) { openChest(chest); return; }
+        }
         const furn = !e.repeat ? furnaceUnderCrosshair() : null;
         if (furn && !furnaceHold) furnaceHold = { rec: furn, t: 0, active: false, down: true };
       }
@@ -625,7 +664,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 renderer.domElement.addEventListener('mousedown', (e) => {
-  if (playerDead || furnaceOpen || furnaceRadialOpen || backpackOpen || chatOpen || codePadOpen || codeLockRadialOpen) return; // death/dialogs own the pointer
+  if (playerDead || craftOpen || furnaceOpen || furnaceRadialOpen || backpackOpen || chestOpen || chatOpen || codePadOpen || codeLockRadialOpen) return; // death/dialogs own the pointer
   // Clicking the world with the inventory open closes it.
   if (invOpen && e.button === 0) { toggleInventory(false); return; }
   // After the one-time start title is gone, losing the pointer lock (for
