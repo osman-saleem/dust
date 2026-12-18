@@ -123,7 +123,7 @@ const near = (a, b, tol) => typeof a === 'number' && typeof b === 'number' && Ma
   const beforeMissA = await getState(A), beforeMissB = await getState(B);
   await A.page.mouse.down({ button: 'left' }); await sleep(26); await A.page.mouse.up({ button: 'left' }); await sleep(500);
   const missA = await getState(A), missB = await getState(B), missC = await getState(C);
-  check('a perfectly accurate centre ray that misses Bob deals no damage/blood but still uses a bullet and its 0.5 s cooldown', missA.stats.rifleShots === 2 && missA.gun.magazines.rifle === 14 && missA.stats.hits === 1 && missA.stats.confirmedHits === 1 && missB.vitals.health === 80 && missB.blood.events === 0 && missA.blood.events === 1 && missC.blood.events === 1, { shooter: statsBrief(missA), bobHealth: missB.vitals.health, observerBlood: missC.blood.events });
+  check('a perfectly accurate centre ray that misses Bob deals no damage/blood but still uses a bullet and its 0.3 s cooldown', missA.stats.rifleShots === 2 && missA.gun.magazines.rifle === 14 && missA.stats.hits === 1 && missA.stats.confirmedHits === 1 && missB.vitals.health === 80 && missB.blood.events === 0 && missA.blood.events === 1 && missC.blood.events === 1, { shooter: statsBrief(missA), bobHealth: missB.vitals.health, observerBlood: missC.blood.events });
 
   const r2 = await fireAt('head-cube');
   a = r2.afterA; b = r2.afterB; c = r2.afterC;

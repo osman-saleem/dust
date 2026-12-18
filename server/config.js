@@ -24,8 +24,8 @@ const ARROW_DAMAGE_HEADSHOT = 80;
 // Hitscan firearm rules. The room owns these damage values, the cadence and
 // the target/head-vs-body decision; clients only ask to fire their held gun.
 const GUN_SPECS = {
-  rifle: { magazine: 16, intervalMs: 500, automatic: false, damage: { body: 20, headshot: 50 }, range: 180 },
-  uzi: { magazine: 30, intervalMs: 200, automatic: true, damage: { body: 14, headshot: 25 }, range: 180 },
+  rifle: { magazine: 16, intervalMs: 300, automatic: false, damage: { body: 20, headshot: 50 }, range: 180 },
+  uzi: { magazine: 30, intervalMs: 100, automatic: true, damage: { body: 14, headshot: 25 }, range: 180 },
 };
 const BACKPACK_LIFETIME_MS = 60 * 60 * 1000;
 const BACKPACK_SLOTS = 30;

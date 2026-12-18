@@ -817,8 +817,18 @@ function createGameMultiplayer() {
   // the shooter's third-person GLB recoil, flash at its real muzzle, fire the
   // proper audio with thresholded distance mixing, and launch a white tracer.
   function applyRemoteGunShot(msg) {
-    if (!msg || msg.attacker === S.id) return false;
+    if (!msg) return false;
     const weapon = msg.weapon === 'rifle' || msg.weapon === 'uzi' ? msg.weapon : null;
+    if (msg.attacker === S.id) {
+      // Our own public echo is not remote feedback (no second sound, recoil or
+      // tracer), but it authoritatively confirms where this local bullet
+      // landed. A player hit sparks at hitPoint; a solid miss at its world end.
+      // A range/sky miss (worldHit:false) produces no mid-air sparks.
+      if (!weapon) return false;
+      if (msg.hit && Array.isArray(msg.hitPoint)) spawnGunImpactSparks(msg.hitPoint, msg.dir, weapon, 'local');
+      else if (msg.worldHit && Array.isArray(msg.end)) spawnGunImpactSparks(msg.end, msg.dir, weapon, 'local');
+      return false;
+    }
     const r = S.players.get(String(msg.attacker));
     if (!weapon || !r || !r.avatar || !r.hasState) return false;
     if (!GUN_AUDIO.buffers[weapon]) GUN_AUDIO.preload();
@@ -840,6 +850,7 @@ function createGameMultiplayer() {
     S.lastRemoteGunShot = { attacker: r.id, weapon, shotId: msg.shotId ?? null, at: performance.now(), muzzle: muzzle.toArray(), end };
     gunAPI.receiveRemoteShot({ attacker: r.id, weapon, shotId: msg.shotId ?? null, muzzle: muzzle.toArray(),
       end, direction: dir, shotOrigin: Array.isArray(msg.origin) ? msg.origin : null });
+    if (msg.hit || msg.worldHit) spawnGunImpactSparks(end, dir, weapon, 'remote');
     return true;
   }
 

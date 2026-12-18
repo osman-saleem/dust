@@ -19,6 +19,7 @@ const GUN_VIEW_POSES = {
     rest: { p: [0.171027223, -0.1365692405, -0.6127444975], r: [-0.009748137, 1.668825226, 0.082286848] },
     start: { p: [0.225, -0.47, -0.49], r: [-0.12, 1.668825226, 0.082286848] },
     scale: 0.25, fov: 42.36879, reference: 'rifle-viewmodel.png',
+    sway: { walkSprint: 0.38, look: 0.32 },
     // Recoil is a real damped spring in viewmodel space: back toward the eye,
     // up, and muzzle rise. Values are metres / radians at kick == 1.
     view: { kickBack: 0.038, kickUp: 0.010, kickRight: 0.004, kickRotX: 0.115, kickRotZ: -0.028,
@@ -27,9 +28,12 @@ const GUN_VIEW_POSES = {
   },
   uzi: {
     // Camera-relative native asset placement fitted against uzi-viewmodel.png.
-    rest: { p: [0.188842605, -0.11021852, -0.5760097075], r: [0.0842309, -1.5068515578, -0.1100114771] },
+    // The owner asked for the Uzi carry pose a little lower after the initial
+    // reference fit: 2.8 cm down in camera-local Y (~43 px at 720p).
+    rest: { p: [0.188842605, -0.13821852, -0.5760097075], r: [0.0842309, -1.5068515578, -0.1100114771] },
     start: { p: [0.235, -0.42, -0.48], r: [0.04, -1.5068515578, -0.1100114771] },
     scale: 0.25, fov: 44.40595, reference: 'uzi-viewmodel.png',
+    sway: { walkSprint: 0.38, look: 0.32 },
     view: { kickBack: 0.022, kickUp: 0.006, kickRight: 0.003, kickRotX: 0.063, kickRotZ: -0.016,
       stiffness: 1950, damping: 51, impulse: 54 },
     eject: [0.25, 0.15, 0.25],
@@ -384,12 +388,17 @@ function updateViewmodel(dt) {
     vmGroup.rotation.set(pose.r[0], pose.r[1], pose.r[2]);
     vmGroup.scale.set(pose.s[0], pose.s[1], pose.s[2]);
   }
-  vmGroup.position.x += VM_SWAY.offset.x + VM_LOOK.x;
-  vmGroup.position.y += VM_SWAY.offset.y + VM_LOOK.y;
-  vmGroup.position.z += VM_SWAY.offset.z;
-  vmGroup.rotation.x += VM_SWAY.offset.rx;
-  vmGroup.rotation.y += VM_SWAY.offset.ry;
-  vmGroup.rotation.z += VM_SWAY.offset.rz;
+  // Firearms are held tighter than tools/bows: their locomotion/sprint sway
+  // and look-lag offsets use the per-gun damping multipliers below. Other
+  // held items keep the full original sway unchanged.
+  const swayScale = gunPose ? gunPose.sway.walkSprint : 1;
+  const lookScale = gunPose ? gunPose.sway.look : 1;
+  vmGroup.position.x += VM_SWAY.offset.x * swayScale + VM_LOOK.x * lookScale;
+  vmGroup.position.y += VM_SWAY.offset.y * swayScale + VM_LOOK.y * lookScale;
+  vmGroup.position.z += VM_SWAY.offset.z * swayScale;
+  vmGroup.rotation.x += VM_SWAY.offset.rx * swayScale;
+  vmGroup.rotation.y += VM_SWAY.offset.ry * swayScale;
+  vmGroup.rotation.z += VM_SWAY.offset.rz * swayScale;
   // Alt free-look turns only the head; the arm holding the item belongs to the
   // body. vmGroup is parented to the camera for screen-space rendering, so
   // when the head is turned away from the body counter-rotate the viewmodel

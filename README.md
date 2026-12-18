@@ -353,17 +353,24 @@ from near spawn out past 2.6 km. Broken nodes still do not respawn.
     `[0.171027223, -0.1365692405, -0.6127444975]`, YXZ Euler
     `[-0.009748137, 1.668825226, 0.082286848]`.
   - Uzi — lens **44.40595°** vertical (at 16:9), position
-    `[0.188842605, -0.11021852, -0.5760097075]`, YXZ Euler
+    `[0.188842605, -0.13821852, -0.5760097075]`, YXZ Euler
     `[0.0842309, -1.5068515578, -0.1100114771]`.
   Both viewpoints look from behind/above the receiver toward the muzzle, with
-  the stock low-right and the textured rear/side electronics readable, and
-  fill the same normalized screen region as their reference photos. There is
+  the stock low-right and the textured rear/side electronics readable. The
+  Rifle keeps its reference photo fit; the Uzi carry pose is deliberately
+  **2.8 cm lower** in camera-local Y than the original fit (moved from
+  `-0.11021852` to `-0.13821852`, about 43 px down at 720p) at the owner's
+  request, with X/depth/rotation/scale unchanged. Firearm sway is also held
+  tighter than tools: actual walking/sprint position **and** rotation offsets
+  are scaled to **38%** of the original sway, and look-around lag is scaled
+  to **32%**, for both Rifle and Uzi (`GUN_VIEW_POSES[id].sway`). Other held
+  items keep their full original sway. There is
   no aim-down-sights state and **RMB** does nothing for guns.
 - **Ammunition and firing.** Both magazines start full (and reset to full on a
   fresh respawn). **Rifle** is semi-automatic: one shot per real click,
-  fixed **0.5 s** minimum spacing, **16-round** magazine. Holding the button
+  fixed **0.3 s** minimum spacing, **16-round** magazine. Holding the button
   does not auto-repeat, and a click during cooldown is not queued. **Uzi** is
-  fully automatic while LMB is held at **5 rounds/second** (200 ms absolute
+  fully automatic while LMB is held at **10 rounds/second** (100 ms absolute
   cadence), **30-round** magazine. **R** reloads instantly with no animation:
   only the missing rounds are removed from the matching inventory stack.
   Pulling a dry trigger also reloads instantly if reserve exists (the dry
@@ -418,7 +425,7 @@ from near spawn out past 2.6 km. Broken nodes still do not respawn.
   `1.0 ± 5.5%` (about ±0.93 semitone); adjacent shots are guaranteed to
   differ by at least 0.6 percentage points. It is a small irregular up/down
   shift, not a fixed pitch and not a new random sample. A Uzi burst therefore
-  has the same 200 ms loudness envelope but each report is slightly distinct.
+  plays each report at the faster cadence with a slightly distinct pitch.
 - **Other players visibly carry and fire guns.** A remote `tool: 'rifle'` or
   `'uzi'` lazily creates the matching real authored GLB (496-part Rifle or
   340-part Uzi, 0.27 uniform scale) on that avatar's upper-body gun anchor.
@@ -467,6 +474,26 @@ from near spawn out past 2.6 km. Broken nodes still do not respawn.
   Thus hit detection is instant while the visible line still streaks away so
   quickly it is difficult to perceive any lag. `guns.tracers` exposes live
   head/tail/progress/distance/speed/opacity/colour records.
+- **Bullet-impact sparks.** A fired round that lands on solid world geometry
+  or a player now emits a visible additive yellow-white/orange spark burst at
+  that exact landing point. The existing shared world spark pool is reused
+  (`spawnToolSparks(..., 'gun-impact')` with `SPARK_STATS.lastTarget ===
+  'gun-impact'`): hexahedral hot flecks spray from the surface with random
+  cone velocity and upward kick, gravity, shrinking scale and a 0.24–0.54 s
+  lifetime, then are removed. Rifle impacts spawn **16** sparks; the lighter
+  Uzi impact spawns **10**. World ray marching now bisects the first blocked
+  22 cm sample to within ~1 mm, so tracers and sparks sit on the visible
+  surface instead of inside it. In single-player the local world landing is
+  known immediately. Online, the room's public `gun:fire` echo authoritatively
+  confirms each landing: a hit sparks at `hitPoint` (alongside the existing
+  damage/blood animation); a solid-world miss (`worldHit:true`) sparks at
+  its replicated endpoint; a range/sky miss (`worldHit:false`) never invents
+  sparks in mid-air. Every observer spawns its own local world spark burst at
+  that endpoint in `applyRemoteGunShot`; the shooter's echo only confirms
+  landing sparks and never duplicates audio/recoil/tracer. `guns.stats`
+  exposes `sparkBursts`, `sparksSpawned`, `lastSparkPoint`, `lastSparkWeapon`,
+  `lastSparkSource`, `lastSparkAt`; `window.__island.sparkStats.active`
+  reports the live shared particle count.
 
 ## Inventory-style UI
 
@@ -847,3 +874,22 @@ Additional gameplay regressions:
   gain farther away. `SHOT=1` writes inspected third-person captures
   `task45_remote_rifle_fire.png` and `task45_remote_uzi_fire.png` (visible
   held gun, world flash and white tracer).
+- `SHOT=1 node dbg/task46_gun_tuning_impact_sparks.js` — tuning and local
+  impact-spark regression (15 checks): client/server Rifle300 ms and Uzi100 ms
+  tables; a real Rifle ground shot emits16 sparks, real scene children moving
+  above the server-confirmed landing; they burn out and are removed; a sky
+  miss makes none; the actual Uzi pose is0.028 m lower and emits10 sparks at
+  its own landing; real walking, real sprinting and real relative mouse
+  movement for both guns confirm actual viewmodel position/rotation offsets
+  equal38% locomotion sway and32% look-lag response rather than merely a
+  changed idle pose. `SHOT=1` writes inspected
+  `task46_rifle_ground_sparks.png` and `task46_uzi_lower_viewmodel.png`.
+- `SHOT=1 node dbg/task47_bullet_impact_sparks_multiplayer.js` — two-client
+  replicated-sparks regression (7 checks): observer Bob spawns a16-particle
+  burst at Alice's replicated solid-world landing endpoint; shooter and
+  observer landings coincide within server rounding and each pool clears
+  naturally; a player hit still applies normal damage/blood and sparks once
+  per client at the exact server hitPoint (no player:hit or self-echo
+  duplication). `SHOT=1` writes inspected
+  `task47_observer_impact_sparks.png` (Bob sees sparks on the ground where
+  Alice's round landed).

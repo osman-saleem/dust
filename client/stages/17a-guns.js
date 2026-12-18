@@ -6,7 +6,7 @@
 const GUN_SPECS = {
   rifle: {
     id: 'rifle', name: 'Rifle', ammoId: 'rifle_bullets', ammoName: 'Rifle Bullets',
-    magazine: 16, intervalMs: 500, automatic: false, automaticName: 'semi-automatic',
+    magazine: 16, intervalMs: 300, automatic: false, automaticName: 'semi-automatic',
     damage: { body: 20, headshot: 50 }, range: 180,
     // The camera settles onto its accumulated recoil target quickly but never
     // snaps: ~95% of a shot's movement is applied in about three time constants.
@@ -18,7 +18,7 @@ const GUN_SPECS = {
   },
   uzi: {
     id: 'uzi', name: 'Uzi', ammoId: '9mm_bullets', ammoName: '9mm Bullets',
-    magazine: 30, intervalMs: 200, automatic: true, automaticName: 'fully automatic',
+    magazine: 30, intervalMs: 100, automatic: true, automaticName: 'fully automatic',
     damage: { body: 14, headshot: 25 }, range: 180,
     cameraRecoil: { rise: 0.006, horizontal: 0.0025, tau: 0.027 },
     view: GUN_VIEW_POSES.uzi.view,
@@ -54,6 +54,8 @@ const GUN = {
     tracersSpawned: 0, localTracers: 0, remoteTracers: 0, remoteFlashes: 0,
     remoteShotsReceived: 0, lastTracerId: null, lastRemoteFlashAt: null, lastRemoteShotAt: null,
     lastRemote: null,
+    sparkBursts: 0, sparksSpawned: 0, lastSparkAt: null, lastSparkPoint: null,
+    lastSparkWeapon: null, lastSparkSource: null,
   },
 };
 
@@ -390,6 +392,25 @@ function clearWorldGunFlashes() {
   GUN_FX.worldFlashes.length = 0;
 }
 
+// Bright impact sparks at the actual landing point of a bullet. Reuses the
+// existing particle pool/animation (stage 05) so they inherit gravity, random
+// cone velocity, shrinking lifetime and "sparkStats" diagnostics. The cone is
+// aimed back toward the shooter plus an upward kick, which reads correctly on
+// ground, tree trunks, buildings and player hits from either direction.
+function spawnGunImpactSparks(point, direction, weapon, source = 'local') {
+  if (!point || !direction) return false;
+  const p = point.isVector3 ? point.clone() : new THREE.Vector3().fromArray(point);
+  const d = direction.isVector3 ? direction.clone().normalize() : new THREE.Vector3().fromArray(direction).normalize();
+  if (![p.x, p.y, p.z, d.x, d.y, d.z].every(Number.isFinite) || d.lengthSq() < .5) return false;
+  const normal = d.clone().negate();
+  const count = weapon === 'rifle' ? 16 : 10;
+  spawnToolSparks(p, normal, weapon === 'rifle' || weapon === 'uzi' ? weapon : 'gun', 'gun-impact', count);
+  GUN.stats.sparkBursts++; GUN.stats.sparksSpawned += count;
+  GUN.stats.lastSparkAt = performance.now(); GUN.stats.lastSparkPoint = p.toArray();
+  GUN.stats.lastSparkWeapon = weapon; GUN.stats.lastSparkSource = source;
+  return true;
+}
+
 function gunRecordShot(weapon) {
   const spec = GUN_SPECS[weapon];
   const now = performance.now();
@@ -432,10 +453,16 @@ function gunRecordShot(weapon) {
     attacker: MP && MP.id ? MP.id : 'local', shotId: GUN.stats.shots });
   GUN.lastShotRay = { origin: origin.toArray(), dir: dir.toArray(), muzzle: muzzleWorld.toArray(),
     end: tracerEnd.toArray(), blockedAt: Number.isFinite(blockedAt) ? blockedAt : null };
+  const online = !!(MP && MP.online);
+  // Offline/single-player has no authoritative echo below, so its local world
+  // landing is known now. Online local sparks wait for our own gun:fire echo
+  // (hit point for a player, otherwise the confirmed world landing endpoint);
+  // that avoids showing sparks behind a target before the hit is resolved.
+  if (!online && Number.isFinite(blockedAt)) spawnGunImpactSparks(tracerEnd, dir, weapon, 'offline');
   // Publish after a fresh authoritative state so the room derives this exact
   // camera ray from our current position, head yaw and pitch. The server picks
   // target/zone/damage itself; the client sends no hit target or damage.
-  if (MP && MP.online) {
+  if (online) {
     MP.syncNow();
     if (typeof MP.publishGunFire === 'function') MP.publishGunFire(weapon, GUN.stats.shots, blockedAt);
   }
@@ -453,8 +480,19 @@ function gunWorldHitDistance(origin, dir, range) {
     // Only surfaces below the preceding sample count. That makes upward shots
     // under an overhanging floor/roof safe while still stopping at ground.
     const g = groundSupportBelowArrow(x, z, py);
-    if (y <= g.y) return t;
-    if (arrowPointHitsSolid(x, y, z)) return t;
+    if (y <= g.y || arrowPointHitsSolid(x, y, z)) {
+      // Refine the first blocked sample back to the measured surface so the
+      // tracer endpoint and impact sparks sit ON the wall/ground, not up to a
+      // 22 cm sample step inside it (where they could be hidden by depth).
+      let lo = Math.max(0, t - STEP), hi = t;
+      for (let k = 0; k < 8; k++) {
+        const mid = (lo + hi) * .5;
+        const mx = origin.x + dir.x * mid, my = origin.y + dir.y * mid, mz = origin.z + dir.z * mid;
+        const gm = groundSupportBelowArrow(mx, mz, py);
+        if (my <= gm.y || arrowPointHitsSolid(mx, my, mz)) hi = mid; else lo = mid;
+      }
+      return lo; // last clear sample, within ~0.9 mm of the surface
+    }
     px = x; py = y; pz = z;
   }
   return Infinity;
