@@ -577,13 +577,47 @@ The inventory is the visual reference for the game's functional menus, after
 `inventory-styling.webp`: neutral translucent dark sheets with white sans-serif
 headings, flat square controls, and transparent square slots that are only a
 little brighter than what lies behind them. Inventory/hotbar slots, the clay
-furnace workbench (all six fuel/ore/output slots and buttons), the code-lock
+furnace sidebar (six unlabelled fuel/ore/output slots and its one bottom Turn button), the code-lock
 keypad (64 px square digits, number keys and a plain translucent ENTER),
 death-backpack looting and the options/death dialogs all use this language.
 The old brown/teal/orange material skins, rounded bevels, colourful glow
 gradients and serif display titles are gone. The green/blue/orange health,
 water and hunger bars are deliberately unchanged. Radial menus instead keep
 the shared building-wheel style described below.
+
+### Item-panel design language — READ THIS BEFORE ADDING ANY FUTURE UI
+
+All current and future item UIs share one layout language. The centered
+inventory never moves in **any** scenario in which it is shown: its
+`#inv-upper` grid, `INVENTORY` title and hotbar keep their default centered
+rectangles. Do not add a `body.<panel>-open #inv-upper` left/bottom/transform
+override. Opening a panel only raises z-index for the inventory/cursor and
+builds the new UI in the free area to the **left of the inventory**, using the
+same neutral translucent dark sheet (`rgba(23,26,29,.82)`), white sans-serif
+title, plain square zero-radius slots (`rgba(225,228,228,.20)`, same as
+inventory slots), and flat square translucent buttons. Secondary panels are
+compact sidebars (furnace 250 px; loot bag 260 px at ≥1280 px wide) with
+responsive shrinking below 1280 px; keep their right edge clear of the fixed
+inventory. Show only a short title and necessary controls — no decorative
+slot labels, status/readout sentences or hint paragraphs. Future chests,
+crafting and any other item/storage menu must follow this same note and the
+marked CSS block at the end of `index.html`. 
+
+The **Furnace** sidebar now follows that language. It appears at the far left
+beside the unchanged centered inventory; its only visible heading is
+`Furnace` and its only button is the bottom `Turn On` / `Turn Off` control.
+The old slot labels/tags, state badge, wood/burn readout, hint paragraph and
+**Take Outputs** button are gone (the underlying text nodes are kept hidden
+only for backward-compatible diagnostics). Six unlabelled squares hold one
+wood fuel, two ore inputs and three outputs, with their stack counts. Output
+stacks are taken solely by dragging them to the inventory. All smelting,
+drag/drop, replication and radial behavior is unchanged.
+`SHOT=1 node dbg/task56_furnace_sidebar_ui.js` compares real inventory
+rectangles for plain inventory vs open furnace, checks sidebar position/styles
+and visible text, tests responsive widths and the real Turn On/Off button.
+`node dbg/task39_inventory_ui_language.js`, `task3_furnace.js` and
+`task16_furnace_tab.js` cover the related styling, output dragging and focus
+return.
 
 ### Model-rendered inventory icons and dropped items
 
@@ -705,7 +739,10 @@ items out of the inventory to throw them.
   amounts and independent FOV (`dbg/task52_mouse_sensitivity_*.png`).
 - A clay furnace workbench is opened with **E** and closed with **Tab** (or
   **Esc**/**E**), returning straight to camera control. **E** on a furnace
-  still picks up/operates other aimed objects first as before.
+  still picks up/operates other aimed objects first as before. Its left
+  sidebar has only the **Furnace** heading and the bottom **Turn On** /
+  **Turn Off** button visibly; drag fuel/ore in and drag outputs out (there is
+  no Take Outputs button). The centered inventory stays exactly where it is.
 - Vertically stacked ladders form one continuous climb: at the small overlap
   between two ladders the higher ladder owns the movement zone, so the lower
   ladder can never pin the player to the upper ladder's underside. Ordinary

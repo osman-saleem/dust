@@ -303,8 +303,9 @@
     .furnace-btn:disabled { cursor: not-allowed; opacity: .45; filter: saturate(.42); }
     .furnace-btn.secondary { color: #e9d2bd; background: linear-gradient(180deg, #50392f, #33241f); border-color: #795746; }
     #furnace-hint { margin: 10px 0 0; text-align: center; font: 500 11px/1.45 ui-monospace, Consolas, monospace; color: #a88f7e; letter-spacing: .15px; }
-    body.furnace-open #inv-upper { left: 24px; right: auto; transform: none; bottom: 146px; z-index: 46; }
-    body.furnace-open #inv-title { left: 28px; transform: none; bottom: 603px; z-index: 46; font-size: 24px; text-align: left; }
+    /* Opening a side panel only raises the inventory/cursor above its sidebar.
+       It never changes the inventory's left/right/bottom/transform/size. */
+    body.furnace-open #inv-upper { z-index: 46; }
     body.furnace-open #hotbar { z-index: 46; }
     body.furnace-open #drag-ghost { z-index: 60; }
     /* ---- Lootable death backpack: its 30 storage slots alongside inventory ---- */
@@ -334,12 +335,10 @@
       background: linear-gradient(180deg, #ffc36e 0%, #e98a42 100%); box-shadow: 0 4px 14px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.4); }
     #backpack-take-all:disabled { cursor: not-allowed; opacity: .45; filter: saturate(.42); }
     #backpack-hint { flex: 1 1 auto; text-align: right; font: 500 10px/1.4 ui-monospace, Consolas, monospace; color: #ad9883; }
-    body.backpack-open #inv-upper { left: 24px; right: auto; transform: none; bottom: 146px; z-index: 46; }
-    body.backpack-open #inv-title { left: 28px; transform: none; bottom: 603px; z-index: 46; font-size: 24px; text-align: left; }
+    body.backpack-open #inv-upper { z-index: 46; }
     body.backpack-open #hotbar { z-index: 46; }
     body.backpack-open #drag-ghost { z-index: 60; }
     @media (max-width: 1120px) {
-      body.backpack-open #inv-upper { left: 12px; bottom: 118px; gap: 6px; }
       .backpack-panel { right: 12px; top: 18px; width: 388px; }
       #backpack-grid { grid-template-columns: repeat(6, 46px); gap: 6px; }
       .backpack-slot { width: 46px; height: 46px; }
@@ -382,7 +381,6 @@
       background: rgba(18,13,12,.82); border: 1px solid rgba(255,214,171,.20); color: #ead4bd;
       font: 600 14px/1 ui-monospace, Consolas, monospace; letter-spacing: .25px; white-space: nowrap; }
     @media (max-width: 1120px) {
-      body.furnace-open #inv-upper { left: 12px; bottom: 118px; gap: 6px; }
       .furnace-panel { right: 12px; top: 16px; width: 472px; }
     }
     /* ---- Shared-world HUD (top right, click-through) ---- */
@@ -837,6 +835,79 @@
     #respawn-btn:active { transform: none; }
 
     @media (max-width: 1120px) { #code-pad { padding: 12px; } }
+
+    /* ---- Fixed centre inventory + left-side item panels -------------------
+       DESIGN LANGUAGE FOR ALL FUTURE ITEM UIs (furnace, chests, crafting, ...):
+       keep the inventory absolutely fixed at its default centred position and
+       build extra panels in the free space to its LEFT. Never reposition the
+       inventory or its title when another UI opens. Panels use the same
+       neutral translucent dark sheet, white sans-serif headings, plain square
+       slots a little brighter than the sheet and flat square buttons. Avoid
+       extra labels/readouts: a short title and the necessary controls only.
+       Side slots are compact enough (6 columns in <=260px) to clear the
+       centred inventory at 1280x720 and wider. */
+    body.furnace-open #inv-title, body.backpack-open #inv-title { z-index: 46; }
+    #furnace-ui .furnace-panel {
+      position: absolute; top: 74px; right: auto; left: max(12px, calc(50vw - 620px));
+      width: min(250px, calc(50vw - 371px)); box-sizing: border-box;
+      padding: 18px 18px 16px; border-radius: 0;
+      background: rgba(23, 26, 29, 0.82); border: 1px solid rgba(255, 255, 255, 0.10);
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.38);
+      -webkit-backdrop-filter: blur(9px); backdrop-filter: blur(9px);
+      pointer-events: auto;
+    }
+    #furnace-ui .furnace-heading { display: block; margin: 0 0 10px; }
+    #furnace-ui .furnace-title { font: 700 26px/1.1 system-ui, -apple-system, "Segoe UI", sans-serif; letter-spacing: 2px; color: #fff; text-shadow: none; }
+    #furnace-ui .furnace-state, #furnace-ui .furnace-readout,
+    #furnace-ui .furnace-label, #furnace-ui .f-tag, #furnace-hint { display: none !important; }
+    #furnace-ui .furnace-group { margin-top: 10px; }
+    #furnace-ui .furnace-row { display: flex; justify-content: center; gap: 8px; }
+    #furnace-ui .furnace-slot, #furnace-ui .furnace-slot[data-kind="fuel"], #furnace-ui .furnace-slot[data-kind="output"] {
+      width: 62px; height: 62px; border-radius: 0; box-sizing: border-box; position: relative;
+      background: rgba(225, 228, 228, 0.20); border: 1px solid rgba(255, 255, 255, 0.08); box-shadow: none;
+    }
+    #furnace-ui .furnace-slot .f-icon { position: absolute; inset: 5px; background-size: contain; background-repeat: no-repeat; background-position: center; }
+    #furnace-ui .furnace-slot .f-count { position: absolute; right: 4px; bottom: 2px; font: 700 15px/1 ui-monospace, Consolas, monospace; color: #fff; text-shadow: 0 1px 3px rgba(0,0,0,.9); pointer-events: none; }
+    #furnace-ui .furnace-controls { display: block; margin-top: 14px; }
+    #furnace-ui .furnace-btn {
+      display: block; width: 100%; box-sizing: border-box; margin: 0; padding: 12px 14px;
+      font: 700 14px/1 system-ui, -apple-system, "Segoe UI", sans-serif; letter-spacing: .8px;
+      border-radius: 0; color: #fff; background: rgba(255, 255, 255, 0.16);
+      border: 1px solid rgba(255, 255, 255, 0.14); box-shadow: none;
+    }
+    #furnace-ui .furnace-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.24); }
+    #furnace-ui .furnace-btn:disabled { opacity: .38; }
+
+    /* The looted backpack also sits left of the unmoved inventory. Its 6x5
+       grid uses the same compact square side slots as the other side panels. */
+    #backpack-ui .backpack-panel {
+      position: absolute; top: 74px; right: auto; left: max(12px, calc(50vw - 629px));
+      width: min(260px, calc(50vw - 371px)); box-sizing: border-box;
+      padding: 18px 16px 16px; border-radius: 0;
+      background: rgba(23, 26, 29, 0.82); border: 1px solid rgba(255, 255, 255, 0.10);
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.38);
+      -webkit-backdrop-filter: blur(9px); backdrop-filter: blur(9px); pointer-events: auto;
+    }
+    #backpack-ui .backpack-heading { display: block; margin-bottom: 10px; }
+    #backpack-ui .backpack-title { font: 700 26px/1.1 system-ui, -apple-system, "Segoe UI", sans-serif; letter-spacing: 2px; color: #fff; text-shadow: none; }
+    #backpack-ui #backpack-owner { font: 500 11px/1.3 system-ui, -apple-system, "Segoe UI", sans-serif; color: rgba(255, 255, 255, 0.62); text-align: left; }
+    #backpack-ui #backpack-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; justify-content: stretch; }
+    #backpack-ui .backpack-slot { width: 33px; height: 33px; border-radius: 0; background: rgba(225, 228, 228, 0.20); border: 1px solid rgba(255,255,255,.08); box-shadow: none; }
+    #backpack-ui .backpack-slot .bp-count { right: 2px; bottom: 1px; font-size: 11px; }
+    #backpack-ui .backpack-controls { margin-top: 12px; gap: 8px; }
+    #backpack-ui #backpack-take-all { padding: 10px 12px; border-radius: 0; background: rgba(255, 255, 255, .16); border: 1px solid rgba(255,255,255,.14); box-shadow: none; color: #fff; }
+    #backpack-ui #backpack-take-all:hover:not(:disabled) { background: rgba(255,255,255,.24); }
+    #backpack-ui #backpack-hint { display: none; }
+
+    @media (max-width: 1279px) {
+      #furnace-ui .furnace-panel { left: 12px; top: 70px; width: min(250px, calc(50vw - 371px)); padding: 16px 12px 14px; }
+      #furnace-ui .furnace-row { gap: 6px; }
+      #furnace-ui .furnace-slot { width: max(30px, calc((50vw - 407px) / 3)); height: max(30px, calc((50vw - 407px) / 3)); }
+      #furnace-ui .furnace-title { font-size: 24px; }
+      #backpack-ui .backpack-panel { left: 12px; top: 70px; width: min(260px, calc(50vw - 371px)); padding: 16px 12px 14px; }
+      #backpack-ui #backpack-grid { gap: 5px; }
+      #backpack-ui .backpack-slot { width: max(15px, calc((50vw - 420px) / 6)); height: max(15px, calc((50vw - 420px) / 6)); }
+    }
   </style>
   <script type="importmap">
     { "imports": { "three": "./three.module.js" } }
@@ -919,7 +990,7 @@
   <div id="furnace-ui" role="dialog" aria-label="Clay Furnace" aria-hidden="true">
     <div class="furnace-panel">
       <div class="furnace-heading">
-        <div class="furnace-title">CLAY FURNACE</div>
+        <div class="furnace-title">Furnace</div>
         <div id="furnace-state" class="furnace-state">OFF</div>
       </div>
       <div class="furnace-readout">
@@ -961,7 +1032,6 @@
       </div>
       <div class="furnace-controls">
         <button id="furnace-toggle" class="furnace-btn" type="button" disabled>Turn On</button>
-        <button id="furnace-take" class="furnace-btn secondary" type="button">Take Outputs</button>
       </div>
       <div id="furnace-hint">Drag wood or ore from your inventory into the matching row · outputs can only be taken out · Tab closes</div>
     </div>
