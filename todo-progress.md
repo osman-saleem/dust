@@ -893,3 +893,11 @@ Task23 initially exposed two emulation details while building H2: `MouseEventIni
 Note: `616367d` on this branch is a test-harness follow-up discovered while verifying the UI: seven remaining Puppeteer `page.click(selector)` calls in task3/task19/task21/task26/task28 were routed through `puppeteer.clickSelector(page, selector)`, which computes the centre in-page and uses the synthetic `page.mouse` wrapper. No trackable `page.click` native path remains in `dbg/*.js`.
 
 ### Feature-branch verification after syncing primary (inventory UI) — pending final sync run
+
+## Current backlog round 2 — wall-top floors and reticle-nearest triangle/square snapping (item 4)
+
+| # | Task | Commit | Check command | Result |
+|---|---|---|---|---|
+| 4 | Fix triangle/floor snapping: aligned triangle edges, nearest valid edge to the reticle, floors attachable to upper-storey wall tops | `997f7a5` | `node dbg/task40_floor_walltop_snapping.js` | PASS (6/6), exit 0, zero page errors. `floorJoinAnchors` now returns wall pieces; floor candidate generation asks each nearby wall's world rectangle for the same edge-flush square/triangle slots as a slab (two long sides and two ends, seated at wall.maxY). validateSlot accepts a wall as snapFloor anchor. Removed horizontal-heading-only exclusion and ranking that left `_floorAimDist=0` for upward aims; reticle ray now projects onto every candidate's own top plane (up or down), scored by inside/nearest-polygon distance. Actual: aimed east triangular seat x=2.366,z=0 selected with aimDist0 vs 1.74/1.74/3.88 siblings; committed triangle poly shares exact two boundary vertices with square slab. Wall-only upper storey offered four square seats (0,-.125),(-3,1.5),(3,1.5),(0,3.125) at wall top 165.529987, shared boundary length3m sides/.25m ends; aimed exterior seat committed real floor_sq anchored to wall at same top. Updated task32's obsolete expectation (which asserted old ground projection favoured wrong tile) to new aimed-nearer result. |
+
+Branch `fix/floor-edge-snap-wall-tops` verification after sync: required suite 157/157; task29 8/8, task32 6/6, task40 6/6, task31 8/8.
