@@ -5,7 +5,7 @@
 // ---------------- Scene ----------------
 const scene = new THREE.Scene();
 // Distance fog: three.js fades every fragment by its view-space depth (the
-// same info a depth map carries), smoothly between near and far â€” a gradient,
+// same info a depth map carries), smoothly between near and far — a gradient,
 // not a cutoff. Near is almost at the player so the island's own terrain,
 // not just the open water, sits inside the visible part of the gradient.
 scene.fog = new THREE.Fog(0xffffff, 10, 1000);
@@ -372,7 +372,7 @@ scene.add(terrain);
 // Height lookup for physics, matching the rendered mesh exactly.
 // After rotateX(-PI/2), PlaneGeometry rows run from z = -W/2 up to +W/2
 // (row iy is at z = -W/2 + iy*cell), and each cell is split by the
-// index buffer into triangles (h00,h01,h10) and (h01,h11,h10) â€” the
+// index buffer into triangles (h00,h01,h10) and (h01,h11,h10) — the
 // barycentric formulas below reproduce the GPU's linear interpolation.
 function sampleTerrain(x, z) {
   const gx = THREE.MathUtils.clamp((x + WORLD_SIZE / 2) / WORLD_SIZE * SEGMENTS, 0, SEGMENTS);
@@ -424,7 +424,7 @@ function isGreenGround(x, z, slopeLimit = 0.45) {
 // Four species share one instanced pipeline: each owns a trunk and a canopy
 // geometry, its own pair of InstancedMeshes, its own baked billboard sprite
 // and its own zone weights in the spawn lattice. Chop/fall state, colliders
-// and the tip-lie-shrink animation are identical for all of them â€” a felled
+// and the tip-lie-shrink animation are identical for all of them — a felled
 // tree falls the same way no matter what grew on it.
 // Placement: a jittered lattice (never a visible grid) whose per-cell
 // acceptance is gated by the zone weights, so forests arrive in patches

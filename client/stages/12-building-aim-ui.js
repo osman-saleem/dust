@@ -4,7 +4,7 @@
 // the same global lexical environment. See client/README.md before editing.
 // ---- candidate generation -------------------------------------------
 // Every slot of the given type within reach of the aim, validated and sorted
-// nearest-first â€” except a valid edge-flush join near the aim, which outranks
+// nearest-first — except a valid edge-flush join near the aim, which outranks
 // everything else so a foundation placed beside an existing one snaps instead
 // of drifting free at the raw aim point. Each entry:
 // { slot, d, ok, reason, snap }.
@@ -59,7 +59,7 @@ function candidatesFor(type, aim) {
       }
     }
     // Floor edges (upper storeys): the same edge sockets a foundation gives,
-    // seated on the slab top â€” this is what lets a building grow past one
+    // seated on the slab top — this is what lets a building grow past one
     // storey instead of being stuck with walls only on foundations.
     for (const p of BUILD.pieces) {
       if (!IS_FLOOR(p.type) || !p.d) continue;
@@ -106,7 +106,7 @@ function candidatesFor(type, aim) {
     }
   } else if (type === 'l_stairs' || type === 'u_stairs') {
     // L/U stairs seat on the walking surface of a square foundation or square
-    // floor only â€” never a triangular tile or bare ground. Aim inside a
+    // floor only — never a triangular tile or bare ground. Aim inside a
     // support top and the slot snaps to that tile: the piece centres itself on
     // the support centre in computePlacement, and the yaw is the support's own
     // yaw offset by the quarter turns cycled with R. Stacked supports (a floor
@@ -523,7 +523,7 @@ function buildRadial() {
     const w = document.createElement('div');
     w.className = 'wedge';
     w.dataset.idx = String(k);
-    // 0 at top, clockwise. The box centre lands at atan2 angle (36k - 90)Â°,
+    // 0 at top, clockwise. The box centre lands at atan2 angle (36k - 90)°,
     // which is exactly what radialWedge() maps a free cursor onto. The icon
     // counter-rotates to stay upright; the selection plate keeps the wedge's
     // rotated frame so it flares outward like a ring sector.
@@ -670,8 +670,8 @@ function updateBuildBar(cand) {
   if (BUILD.mode !== 'build') { buildbarEl.style.display = 'none'; return; }
   buildbarEl.style.display = 'block';
   let html = '<b>' + pieceName(BUILD.piece) + '</b>';
-  if (cand) html += cand.ok ? ' <span class="ok">âœ“ valid</span>' : ' <span class="no">âœ— ' + cand.reason + '</span>';
-  html += ' <span class="hint">hold RMB: pieces (release to pick) Â· R rotate stairs Â· LMB place Â· X remove Â· Esc exit</span>';
+  if (cand) html += cand.ok ? ' <span class="ok">✓ valid</span>' : ' <span class="no">✗ ' + cand.reason + '</span>';
+  html += ' <span class="hint">hold RMB: pieces (release to pick) · R rotate stairs · LMB place · X remove · Esc exit</span>';
   buildbarEl.innerHTML = html;
 }
 

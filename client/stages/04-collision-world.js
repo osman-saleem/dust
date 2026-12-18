@@ -352,7 +352,7 @@ function boulderLevels(geo, mtx, cx, cz) {
 }
 
 // Footprint of a fallen log: the horizontal projection of a tilted cylinder.
-// That is a tapered rectangle with elliptical end caps, not a capsule â€” a
+// That is a tapered rectangle with elliptical end caps, not a capsule — a
 // capsule rounds the flat cut ends and blocks up to a full radius past them,
 // which on a 36 m trunk with a 6 m girth is metres of invisible wall.
 function logFootprint(cx, cz, hx, hz, slope, hl, r0, r1) {
@@ -519,7 +519,7 @@ const logColliders = []; // instanceId -> collider record, for chop targeting
   const scale = new THREE.Vector3();
 
   // A cylinder rests ON the ground, so its centreline must sit at roughly
-  // ground level plus its own radius â€” centering it on the mean height
+  // ground level plus its own radius — centering it on the mean height
   // buries half of every trunk. The trunk rides a least-squares slope line
   // through the terrain under it; candidates whose ground deviates too much
   // from that line (lumpy terrain, bench steps) are rerolled, so trunks only

@@ -572,6 +572,22 @@ gradients and serif display titles are gone. The green/blue/orange health,
 water and hunger bars are deliberately unchanged. Radial menus instead keep
 the shared building-wheel style described below.
 
+### Text encoding and UI glyphs
+
+All served source and markup are UTF-8, and the UI draws its punctuation as
+real Unicode: degrees in the OPTIONS Field of View readout (`72°`, U+00B0),
+the building bar's valid/cross marks (`✓` U+2713 / `✗` U+2717) and middle-dot
+hints (`·` U+00B7), and the pickup stack count (`×3`, U+00D7). A Windows
+PowerShell rewrite had decoded UTF-8 as Windows-1252 and re-saved it, producing
+double-encoded sequences such as `Â°`, `âœ“`, `Â·` and `Ã—`; these showed up in
+the live FOV value, building-piece description/hints and pickup counts, and
+also corrupted punctuation in source comments. The runtime text was repaired
+to the intended glyphs. `node dbg/task53_mojibake_text.js` guards the complete
+served JavaScript/HTML corpus against those lead characters/replacement
+glyphs and checks the real building, OPTIONS and pickup text. When editing on
+Windows, write these files as UTF-8 (not the ANSI/cp1252 default); the
+regression scanner fails before merging if this returns.
+
 ## One radial-menu style
 
 The building-piece wheel is the visual reference for every radial menu in

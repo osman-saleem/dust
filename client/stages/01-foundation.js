@@ -26,7 +26,7 @@ const PLAYER_RADIUS = 0.6;   // horizontal pushout radius for the walking body
 const PLAYER_HEIGHT = 1.8;   // body height; boulders only collide in this band
 const JUMP_HEIGHT = (JUMP_VELOCITY * JUMP_VELOCITY) / (2 * GRAVITY); // ~2.51 m
 const AIR_MOVE = 0.2; // mid-air WASD steering only adds up to a fifth of grounded move speed
-const AIR_CONTROL = WALK_SPEED * AIR_MOVE * 10; // m/sÂ² of gentle mid-air steering acceleration
+const AIR_CONTROL = WALK_SPEED * AIR_MOVE * 10; // m/s² of gentle mid-air steering acceleration
 const STEP_OVER = 0.55;      // deadwood whose top stays under this is stepped over
 const MAX_CLIMB = 1.0;       // |grad h| within which slopes are walkable floor
                              // (45 degrees, the standard walkable-floor angle;
@@ -34,7 +34,7 @@ const MAX_CLIMB = 1.0;       // |grad h| within which slopes are walkable floor
                              // like walls: only the climbing component is
                              // blocked, contour and downhill travel stay free.
 const SNAP_DIST = 0.6;       // how far the feet may leave the surface while
-                             // grounded â€” the step-up/step-down limit (cf.
+                             // grounded — the step-up/step-down limit (cf.
                              // Godot's floor_snap_length, Unity's Step Offset)
 
 // ---------------- Seeded Perlin noise ----------------
@@ -131,7 +131,7 @@ const mix = (a, b, t) => a + (b - a) * t;
 // ---------------- Island height field ----------------
 // Organic island: a lobed coast from a noise-corrected shore distance, wide
 // flat coastal lowlands, several mountain ranges clustered inland (ridged
-// crests â€” no single central cone), and flat benches carved onto the slopes
+// crests — no single central cone), and flat benches carved onto the slopes
 // and summits by snapping terrain to contour steps inside slow mask blobs.
 // Every noise runs at low-to-medium frequency only, so nothing reads as
 // fine-scale jaggedness.

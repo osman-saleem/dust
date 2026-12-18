@@ -30,12 +30,12 @@ const WIN_W = 1.2, WIN_H = 1.2, WIN_SILL = 1.0;
 const ST_W = 1.2;              // stair width
 const ST_TREAD = 0.5;          // stair tread depth per step
 const ST_RISE_MAX = 0.5;       // max riser height (walkable step)
-// L/U ladders mirror the reference photos: treads on 45Â° stringers (tread
+// L/U ladders mirror the reference photos: treads on 45° stringers (tread
 // depth = riser height), nine risers per flight over the full wall height.
 const LADDER_RISERS = 18;      // ladder riser count, 9 per flight
 const MAX_SLOPE = 0.9;         // steeper ground never takes the shared level
 const MAX_ABOVE_GROUND = 1.5;  // a snapped top this far above the ground is a
-                               // pillar, not a foundation â€” refuse the placement
+                               // pillar, not a foundation — refuse the placement
 const FOUND_SINK = 0.6;        // how far the slab buries under its lowest point
 
 // Shared palette (same colours as the cabin, fog-capped like every other mat).
@@ -105,7 +105,7 @@ function bdBoardPanel(parent, x0, x1, y0, y1, z, mats, boards) {
 
 // Equilateral triangle footprint: side length equals BUILD_CELL, the same as
 // the square foundation, so tiles sit flush side by side. Vertices lie on a
-// circle of radius s/âˆš3 around the centroid. Foundations carry a continuous
+// circle of radius s/√3 around the centroid. Foundations carry a continuous
 // yaw (not fixed grid steps): the preview rotates with the camera so a
 // triangle always points away from the player and a square stays aligned with
 // the view.
@@ -150,8 +150,8 @@ function polyCentroid(poly) {
 }
 
 // World footprint of a foundation centred at (x, z), rotated by a continuous
-// yaw. Square edge normals sit at -yaw + 90Â° steps; triangle edge normals at
-// yaw + 30Â° + 120Â° steps.
+// yaw. Square edge normals sit at -yaw + 90° steps; triangle edge normals at
+// yaw + 30° + 120° steps.
 function foundationPoly(type, x, z, yaw) {
   if (type === 'foundation_sq') {
     const h = BUILD_CELL / 2;
@@ -596,7 +596,7 @@ function computePlacement(slot) {
     // seat-side face sits flush with the support tile's edge on the climbing
     // side (the stairs start right on the edge, not inset) while the
     // perpendicular extent stays centred on the tile; the yaw is the support's
-    // own yaw offset by quarter turns, cycled with R. The slope is 45Â°: the
+    // own yaw offset by quarter turns, cycled with R. The slope is 45°: the
     // tread depth equals the riser height.
     const sup = slot.sup != null ? pieceById(slot.sup) : null;
     if (!sup || !IS_SUPPORT_TOP(sup.type) || !sup.d) return null;
@@ -642,9 +642,9 @@ function computePlacement(slot) {
   if (slot.fid != null && !f) return null;
   if (f) d.fid = f.id;
 
-  // Walls snap to three kinds of support â€” the top of an existing wall (the
+  // Walls snap to three kinds of support — the top of an existing wall (the
   // next storey stacks straight up), an edge of a floor slab, or an edge of a
-  // foundation â€” and never land free: every wall placement must find one.
+  // foundation — and never land free: every wall placement must find one.
   if (IS_WALL(t)) {
     const sup = slot.sup != null ? pieceById(slot.sup) : null;
     if (slot.sup != null && (!sup || !sup.d)) return null;
@@ -769,7 +769,7 @@ const IS_WALL = (t) => t === 'wall' || t === 'wall_window' || t === 'wall_doorwa
 const IS_FLOOR = (t) => t === 'floor_sq' || t === 'floor_tri';
 const IS_FOUND = (t) => t === 'foundation_sq' || t === 'foundation_tri';
 // Tops an L/U piece can seat on: the walking surface of a square foundation
-// or a square floor only â€” triangular tiles and bare ground are not supports.
+// or a square floor only — triangular tiles and bare ground are not supports.
 const IS_SUPPORT_TOP = (t) => t === 'foundation_sq' || t === 'floor_sq';
 
 // Existing walkable slabs that a new floor can join edge-to-edge. `underfoot`
@@ -838,7 +838,7 @@ function conflictReason(d) {
     if (stairD && IS_WALL(p.type) && p.d && Math.abs(p.d.base - d.base) < 1e-3) continue;
     if (stairP && IS_WALL(d.type) && p.d && Math.abs(p.d.base - d.base) < 1e-3) continue;
     // Floor slabs seat on the wall tops, so their footprints necessarily cross
-    // the walls' top edge band â€” that is structural contact, not a conflict.
+    // the walls' top edge band — that is structural contact, not a conflict.
     if ((IS_FLOOR(d.type) && IS_WALL(p.type)) || (IS_FLOOR(p.type) && IS_WALL(d.type))) continue;
     // Perpendicular walls meeting at a cell corner each overhang the corner
     // line by half their thickness; that joint is real carpentry, not a
