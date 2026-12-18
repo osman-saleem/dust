@@ -244,6 +244,18 @@ colour gradient and wind shader; tall-grass blade geometry uses soft upward
 normals and its baked distance billboard uses the same soft-normal material so
 the LOD matches up close.
 
+## Island-wide ore nodes
+
+Stone, metal, sulfur and the rare shiny high-quality metal all grow across the
+whole island, not just in the spawn clearing. Their deterministic terrain seed
+places them on a jittered 120 m lattice over the full island, with the same
+green-ground, slope, cabin-clearance and scenery-clearance checks for every
+kind. Accepted cells draw from shuffled kind quotas, keeping the three common
+kinds balanced and high-quality metal at roughly one node in twenty. The
+current seed produces 246 nodes (78 stone, 79 metal, 76 sulfur and 13
+high-quality) spanning every world quadrant and every 500 m distance band,
+from near spawn out past 2.6 km. Broken nodes still do not respawn.
+
 ## Door code locks
 
 - **Code Lock** is a stackable deployable item with its own PNG icon. New
@@ -368,6 +380,11 @@ The earlier single-player regression probes remain under `dbg/`:
 
 Additional gameplay regressions:
 
+- `node dbg/task3_resource_distribution.js` — checks the island-wide ore field:
+  all four kinds are alive with the shared 14-hit health, clearances and
+  textured geometry; every kind occurs in every quadrant; common counts are
+  balanced, high-quality stays rare, and the field reaches every 500 m radial
+  band without putting nodes on beach or steep ground.
 - `node dbg/task14_furnace_lag.js` — checks that equipping or placing a clay
   furnace does not stall the frame. It samples real animation-frame gaps and
   the renderer's shader-program/rendered-light counts around the first equip,

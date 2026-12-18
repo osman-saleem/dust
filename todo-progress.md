@@ -797,3 +797,22 @@ MERGED_CODE_LOCK_CHECKS                     exit=0  207/207
 ## Whole-request completion snapshot — every unfinished todo.txt item done
 
 All four owner items in the working snapshot were implemented on their own branches from synced primary, committed with tests/docs/evidence, verified on the synced branch, merged with `--no-ff` merge commits, retested on merged primary, and pushed to `origin/master`. Final merged-primary commits in order: item1 floor snapping `d35d8f2` (feature `b5629f6`), item2 bow/viewmodel `48fd6e8` (feature `fdfc11c`, probe stability `ac65cf8`), item3 grass shading `f292c25` (fix `a607f71`), item4 code lock `1cb23d2` (feature `1b4559b`). Each item also has its own docs/ledger merge on primary and was already recorded above; `todo.txt` carries a DONE note for each. Required suite totals remained157/157 on each merged primary, and per-item new/fixed regression totals were task32 6/6, task33 10/10, task34 6/6, task35 40/40. No Dust server remains running on port8021 (all managed/probe servers stopped; final port check closed) and the tracked worktree is clean. Remaining risks/not-verified limitations are listed in each item's final subsection above.
+
+## Current backlog round 2 — island-wide ore nodes (item 2)
+
+| # | Task | Commit | Check command | Result |
+|---|---|---|---|---|
+| 2 | Spawn all four ore-node kinds all over the island like trees, without adding respawn | `588dc7a` | `node dbg/task3_resource_distribution.js` | PASS (all 10 checks), exit 0, zero page errors. Replaced the 63-node, near-spawn-seeded/farthest-point scatter with a deterministic jittered 120 m island lattice over the full island (`RESOURCE_LATTICE_SPACING=120`, `RESOURCE_LATTICE_CHANCE=0.42`), using the same green-ground/slope/cabin/scenery clearance checks as before and shuffled kind quotas (12 of each common + 2 high-quality per 38) so high-quality stays ~5% but appears island-wide. Actual seed: 246 nodes = 78 stone, 79 metal, 76 sulfur, 13 high-quality; all four kinds appear in all four world quadrants; every 500 m band 0–2500 m occupied; mean radius 1425.5 m, max 2657.8 m. Updated task1/task3 expectations to assert the new distribution without dropping any material, health, reward or collider checks. No respawn mechanic added. |
+
+### Feature-branch verification after syncing primary (ore scatter)
+
+Commit `588dc7a` plus docs commit `4bbf05d` on `feature/island-wide-ore-nodes`; `git fetch origin`, `git pull --ff-only origin master` on master and `git merge master` on the branch were already up to date at primary `2c44486`; `git merge-base --is-ancestor master HEAD` exited 0. Fresh real-browser probes against the running project server, exit codes and actual totals:
+
+```
+node dbg/task1_hq_metal.js             exit=0  ALL PASS 14/14
+node dbg/task2_item_models.js          exit=0  ALL PASS 37/37
+node dbg/task3_furnace.js              exit=0  ALL PASS 66/66
+node dbg/task13_multiplayer.js         exit=0  ALL PASS 40/40
+node dbg/task3_resource_distribution.js exit=0 ALL PASS (10/10 checks)
+node dbg/task17_prop_tops.js           exit=0  ALL PASS 11/11
+```
