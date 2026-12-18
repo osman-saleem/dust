@@ -188,7 +188,7 @@ function updatePickupUI() {
   target = best;
   targetBackpack = null;
   if (target) {
-    const n = target.count > 1 ? ' Ã—' + target.count : '';
+    const n = target.count > 1 ? ' ×' + target.count : '';
     pickupEl.innerHTML = 'Press <b>E</b> to pick up ' + ITEMS[target.id].name + n;
     pickupEl.style.display = 'block';
   } else {

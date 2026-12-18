@@ -472,7 +472,7 @@ function applyFov(value) {
   camera.fov = fov;
   camera.updateProjectionMatrix();
   if (fovSliderEl) fovSliderEl.value = String(fov);
-  if (fovValueEl) fovValueEl.textContent = Math.round(fov) + 'Â°';
+  if (fovValueEl) fovValueEl.textContent = Math.round(fov) + '°';
 }
 
 function openOptions() {

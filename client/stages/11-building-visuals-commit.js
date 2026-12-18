@@ -238,7 +238,7 @@ function buildPieceInto(d, group, colliders, floors, ghost) {
 
   if (t === 'l_stairs' || t === 'u_stairs') {
     // Plank-and-rail ladder: thin treads carried on two inclined stringer
-    // rails per flight over an open gap underneath, plus the landing slab â€”
+    // rails per flight over an open gap underneath, plus the landing slab —
     // the old solid box from the seat up to each tread is gone.
     const RAIL_T = 0.14, RAIL_H = 0.16, TREAD_T = 0.09;
     for (const tr of d.treads) {

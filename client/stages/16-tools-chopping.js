@@ -160,7 +160,7 @@ function updateSwing(dt) {
   if (primaryHeld && tool && swingT < 0 && swingCooldown <= 0) startSwing();
 }
 
-// The cut mark: an irregular gouge â€” dark shadowed rim around lighter fresh
+// The cut mark: an irregular gouge — dark shadowed rim around lighter fresh
 // wood, grain scratches inside, a couple of splinters at the lip.
 function makeChopMarkTexture() {
   const cv = document.createElement('canvas');
@@ -413,8 +413,8 @@ function chopHit() {
 // Pickaxe contact: only the harvestable rock kinds. Each of the 14 hits
 // immediately deposits that hit's share into the inventory. Rewards use floor
 // cumulative shares so integer counts add up exactly to the node's totals:
-// stone1000 â†’ mostly71/72 per hit; metal600 â†’43/42 + rare high-quality at hits
-// 7 and14 (2 total); sulfur300 â†’22/21 per hit; high-quality metal gives 400
+// stone1000 → mostly71/72 per hit; metal600 →43/42 + rare high-quality at hits
+// 7 and14 (2 total); sulfur300 →22/21 per hit; high-quality metal gives 400
 // metal ore + 20 high-quality metal ore over its 14 hits. The 14th breaks it.
 function pickaxeHit() {
   chopRay.setFromCamera(CENTER_NDC, camera);
@@ -501,7 +501,7 @@ function updateFallingTrees(dt) {
         continue;
       }
     }
-    // M = T(pivot) Â· R(axis, Î¸) Â· T(-pivot) Â· M0, with a uniform shrink
+    // M = T(pivot) · R(axis, θ) · T(-pivot) · M0, with a uniform shrink
     // centred on the pivot layered on top (uniform scale commutes with
     // rotation, so folding it into the rotation matrix is exact).
     _tm.makeRotationAxis(tree.axis, f.theta);

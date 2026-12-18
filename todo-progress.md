@@ -1240,11 +1240,11 @@ MERGED_RELOAD_HUD_AND_GUN_REGRESSIONS     163/163 plus required157
 
 Port8021 was verified clear and every managed probe stopped. Working tree clean after this verification-history-only docs commit. The owner's manual reload/HUD request is complete; `todo.txt` was not changed.
 
-## Current backlog round � gun smoke depth ordering (todo item 1)
+## Current backlog round - gun smoke depth ordering (todo item 1)
 
 | # | Task | Commit | Check command | Result |
 |---|---|---|---|---|
-| 1 | First-person gun smoke must look down-range behind the nearer held gun instead of always drawing over it | `e7d8e18` | `SHOT=1 node dbg/task51_gun_smoke_depth.js` | PASS (7/7), exit 0, zero console/page errors. Root cause: every first-person `gun-shot-smoke` sprite had `depthTest:false`, `renderOrder:850+i`, and a camera-local +Z (toward the eye) offset/velocity. It therefore painted over all opaque GLB surfaces in the gun overlay. Fix: smoke uses `depthTest:true`, `depthWrite:false` in the transparent pass of the same gunViewScene; puffs spawn at the real muzzle socket minus z=1.2�3.6 cm and drift camera -Z with slight rise/outward spread. The additive muzzle flash is intentionally unchanged. Both Rifle (5 puffs) and Uzi (4) pass runtime material/drift checks. Actual GPU readPixels with smoke shown vs hidden: Rifle silhouette bleed-through 3,232 ? 137 pixels (1.7% fringe vs over 25% before), Uzi 3,634 ? 92 (1.5% vs over 42%); smoke still contributes 8,052 / 6,001 pixels outside the silhouette. Inspected `dbg/task51_smoke_rifle.png` and `dbg/task51_smoke_uzi.png`: smoke plume emerges beyond the barrel tip, occluded where it meets the gun. Pre-fix version of the same probe failed the smoke checks (1/7). |
+| 1 | First-person gun smoke must look down-range behind the nearer held gun instead of always drawing over it | `e7d8e18` | `SHOT=1 node dbg/task51_gun_smoke_depth.js` | PASS (7/7), exit 0, zero console/page errors. Root cause: every first-person `gun-shot-smoke` sprite had `depthTest:false`, `renderOrder:850+i`, and a camera-local +Z (toward the eye) offset/velocity. It therefore painted over all opaque GLB surfaces in the gun overlay. Fix: smoke uses `depthTest:true`, `depthWrite:false` in the transparent pass of the same gunViewScene; puffs spawn at the real muzzle socket minus z=1.2-3.6 cm and drift camera -Z with slight rise/outward spread. The additive muzzle flash is intentionally unchanged. Both Rifle (5 puffs) and Uzi (4) pass runtime material/drift checks. Actual GPU readPixels with smoke shown vs hidden: Rifle silhouette bleed-through 3,232 ? 137 pixels (1.7% fringe vs over 25% before), Uzi 3,634 ? 92 (1.5% vs over 42%); smoke still contributes 8,052 / 6,001 pixels outside the silhouette. Inspected `dbg/task51_smoke_rifle.png` and `dbg/task51_smoke_uzi.png`: smoke plume emerges beyond the barrel tip, occluded where it meets the gun. Pre-fix version of the same probe failed the smoke checks (1/7). |
 
 ### Feature-branch verification after syncing primary
 
@@ -1285,3 +1285,28 @@ node dbg/task18_text_chat.js        exit=0  ALL PASS 28/28
 node dbg/task39_inventory_ui_language.js exit=0 ALL PASS 10/10
 AFFECTED_ADDITIONAL                 exit=0  79/79
 ```
+
+## Current backlog round - glitched UTF-8 UI text (todo item 3)
+
+| # | Task | Commit | Check command | Result |
+|---|---|---|---|---|
+| 3 | Find why UI text shows weird characters (building piece description, FOV number) and fix every glitched occurrence | `654b52e` | `SHOT=1 node dbg/task53_mojibake_text.js` | PASS (7/7), exit 0, zero console/page errors. Root cause: UTF-8 glyphs had been decoded as Windows-1252 and re-saved, double-encoding them; `read` showed `Â°` for the FOV suffix in stage08, `âœ“ valid` / `âœ—` and `Â·` in stage12's selected-piece status and hint, and `Ã—` for the pickup stack count in stage15. The same corruption affected 40 comment punctuation sequences. Decoder restored all 53 mojibake sequences on 44 lines in 13 runtime stage files to the intended Unicode (° U+00B0, ✓ U+2713, ✗ U+2717, · U+00B7, × U+00D7, ±, ², —, –, …, π, √, →, θ). Probe scans every served JS/HTML file (37 files) for mojibake lead/C1/replacement characters and checks live UI: building mode shows `Square Foundation ✓ valid` and clean `· R rotate stairs · LMB place · X remove · Esc exit`; every BUILD_PIECES entry shows `✗ blocked by wall` with clean dots; OPTIONS readout is exactly `72°` code points 55,50,176 and live 85 gives `85°` code points 56,53,176; pickup formatter for Wood x3 gives `Press E to pick up Wood ×3` (U+00D7). Pre-fix same probe failed 6/7 (53 static hits, mojibake in every live string); after fix 7/7. Inspected `dbg/task53_buildbar.png` and `dbg/task53_options_fov.png`; regenerated `dbg/task52_mouse_sensitivity_*.png` so prior sensitivity evidence now shows the correct 72° too. |
+
+### Feature-branch verification after syncing primary
+
+Feature commit `654b52e` on `fix/mojibake-ui-text`; fetch/pull/merge master all up to date at primary `4eda1db`; `git merge-base --is-ancestor master HEAD` exit 0. Fresh project `node server.js 8021` per probe; SHOT only for recorded screenshots; stopped after each:
+
+```
+node dbg/task1_hq_metal.js           exit=0  ALL PASS 14/14
+node dbg/task2_item_models.js        exit=0  ALL PASS 37/37
+node dbg/task3_furnace.js            exit=0  ALL PASS 66/66
+node dbg/task13_multiplayer.js       exit=0  ALL PASS 40/40
+REQUIRED_SUITE                       exit=0  157/157
+node dbg/task52_mouse_sensitivity.js exit=0  ALL PASS 10/10
+node dbg/task53_mojibake_text.js     exit=0  ALL PASS 7/7
+node dbg/task15_escape_lock.js       exit=0  ALL PASS 17/17
+node dbg/task39_inventory_ui_language.js exit=0 ALL PASS 10/10
+AFFECTED_ADDITIONAL                  exit=0  44/44
+```
+
+Legacy `node dbg/task10_options_fov.js` is not in README's required list: now 13 PASS, including all corrected degree readouts, but its two native range mouse-drag checks still fail because this repository's synthetic DOM mouse events are untrusted and cannot start a native slider drag (the same limitation handled by task52's real keyboard range path). It was already listed as stale in the ledger; not a regression from text repair and not made green.

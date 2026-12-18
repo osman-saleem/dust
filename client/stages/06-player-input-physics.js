@@ -28,12 +28,12 @@ let playerDead = false;
 let lastDamage = null;
 let deathCause = '';
 // While Alt is held, the head (camera) looks around independently of the
-// body's facing direction, up to Â±150Â° in yaw.
+// body's facing direction, up to ±150° in yaw.
 let altHeld = false;
 const HEAD_TURN_LIMIT = (Math.PI * 150) / 180;
 // Releasing Alt eases the head back to the direction the body faced before the
 // key went down (the body yaw never changes while Alt is held, so that is the
-// target) over ALT_SNAP_TIME seconds â€” a quick return, not an instant snap.
+// target) over ALT_SNAP_TIME seconds — a quick return, not an instant snap.
 const ALT_SNAP_TIME = 0.2;
 let altSnapT = 0;      // seconds left on the return tween (0 = idle)
 let altSnapFrom = 0;   // headYaw when the release started
@@ -165,7 +165,7 @@ document.addEventListener('mousemove', (e) => {
   if (altHeld) {
     // Head turns freely while the body keeps its facing direction.
     // Clamp the offset after adding this event's delta, without reducing the
-    // result modulo 2Ï€ first: a fast flick past the boundary must saturate
+    // result modulo 2π first: a fast flick past the boundary must saturate
     // there, not wrap a full turn back to the inside of the allowed arc.
     const turn = -e.movementX * mouseLookScale;
     const off = wrapPi(headYaw - yaw);
@@ -380,12 +380,12 @@ function updatePlayer(dt) {
   // the ground snap below carries the player up and down the surface. Beyond
   // it the slope acts like a wall: only the component of motion that would
   // climb it is removed, so contour travel and downhill travel stay available.
-  // Airborne movement is never restricted â€” a jump plus forward input is how
+  // Airborne movement is never restricted — a jump plus forward input is how
   // you clear anything steeper than the walkable limit.
   if (onGround) {
     // The climb limit is a terrain rule, and floor building pieces are flat
     // by construction. Sampling +-2 m around the feet would straddle a slab
-    // edge onto terrain metres below â€” a fabricated cliff whose "uphill"
+    // edge onto terrain metres below — a fabricated cliff whose "uphill"
     // component cancels legitimate walking whenever the surface underfoot
     // is a piece (foundations rise only FOUND_RISE, floors sit WALL_H up).
     const groundHere = playerGroundAt(pos.x, pos.z, pos.y);
@@ -458,7 +458,7 @@ function updatePlayer(dt) {
   const ground = playerGroundAt(pos.x, pos.z, pos.y);
   if (onGround) {
     // Stick to the ground the way floor snapping does in Godot and Unity:
-    // while the surface stays within one step of the feet, follow it â€” down
+    // while the surface stays within one step of the feet, follow it — down
     // over dips and down slopes without hopping, up over bumps and small
     // steps. Ground falling away by more than one step means an edge was
     // walked off, which becomes a fall.

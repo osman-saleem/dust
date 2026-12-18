@@ -81,17 +81,17 @@ const VM_SWAY = {
 // Camera-look sway. Turning the view lags the held item behind the head:
 // looking right translates it left on screen, and looking left translates it
 // right. The steady offset is proportional to camera angular velocity, from
-// zero up to Â±max at the 90Â°/s reference; faster turns clamp at the maximum.
+// zero up to ±max at the 90°/s reference; faster turns clamp at the maximum.
 // Vertical pitch gets the matching opposite-direction Y response. Both the
 // measured angular velocity and the offset are low-pass filtered so a quick
 // turn ramps in smoothly and the item eases back to its default pose on stop.
 const VM_LOOK = {
   ref: Math.PI / 2,      // 90 degrees per second = full reference sway
-  maxX: 0.075,           // camera-local metres at 90Â°/s (moving right => -X)
-  maxY: 0.045,           // camera-local metres for pitch at 90Â°/s
+  maxX: 0.075,           // camera-local metres at 90°/s (moving right => -X)
+  maxY: 0.045,           // camera-local metres for pitch at 90°/s
   velTau: 0.035,         // seconds: angular-velocity smoothing
   offsetTau: 0.05,       // seconds: viewmodel sway easing
-  maxMeasured: Math.PI * 4, // ignore absurd single-frame teleport spikes beyond 720Â°/s
+  maxMeasured: Math.PI * 4, // ignore absurd single-frame teleport spikes beyond 720°/s
   yawVel: 0, pitchVel: 0, rawYawVel: 0, rawPitchVel: 0,
   targetX: 0, targetY: 0, x: 0, y: 0,
   prevYaw: null, prevPitch: null,
@@ -574,7 +574,7 @@ function screenToGround(clientX, clientY) {
   );
   const raycaster = new THREE.Raycaster();
   // setFromCamera reads camera.matrixWorld as-is, but the renderer only
-  // refreshes it at the end of the frame â€” without this, a camera moved
+  // refreshes it at the end of the frame — without this, a camera moved
   // earlier in the same tick would cast against the previous frame's matrix.
   camera.updateMatrixWorld();
   raycaster.setFromCamera(ndc, camera);

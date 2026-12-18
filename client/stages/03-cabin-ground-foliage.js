@@ -584,7 +584,7 @@ const treeRng = mulberry32(20251210);
   // camera-facing sprite. The sprite is not an approximation: the real tree
   // model is rendered once into a render target with the same lights and
   // materials, so the silhouette, shading and fog match the 3D mesh as
-  // closely as a flat image can. The swap happens entirely on the GPU â€”
+  // closely as a flat image can. The swap happens entirely on the GPU —
   // every tree mesh's vertex shader compares its instance origin to the
   // camera and either draws or collapses onto a single point (zero-area
   // triangles rasterize nothing), so walking costs no CPU bookkeeping.

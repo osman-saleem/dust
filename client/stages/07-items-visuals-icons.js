@@ -447,7 +447,7 @@ function makeAxeIconUrl() {
 }
 ITEMS.axe.iconUrl = makeAxeIconUrl();
 
-// Wood: a cut log seen slightly from the side â€” bark body with a ringed end
+// Wood: a cut log seen slightly from the side — bark body with a ringed end
 // face, drawn in the same flat style as the axe icon.
 function makeWoodIconUrl() {
   const cv = document.createElement('canvas');
