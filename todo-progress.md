@@ -835,3 +835,9 @@ node dbg/task13_multiplayer.js         exit=0  ALL PASS 40/40
 node dbg/task30_building_shards.js     exit=0  ALL PASS 10/10
 node dbg/task31_building_stability.js  (recorded below after rerun)
 ```
+
+## Test-harness interruption fix — no real desktop mouse input
+
+| # | Task | Commit | Check command | Result |
+|---|---|---|---|---|
+| H1 | Pause feature work and stop every test probe from controlling the owner's actual mouse | `dcd737e` | static launch audit + required real-browser suite | Changed all 130 `dbg/*.js` files that launched Puppeteer from `headless: 'new'` to `headless: 'shell'` (130 launch lines, UTF-8 content preserved). Every probe that uses Puppeteer now runs in the isolated headless-shell binary; its `page.mouse` moves/clicks are CDP events against the throwaway virtual browser, with no headed window, desktop cursor movement, foreground focus or real pointer lock. Audit: 0 probe files retain `headless:'new'` or `headless:false`; 0 use native robot/nut/ffi input. README tells future probe authors to keep `headless:'shell'`. Verified on this branch with the virtual-input build: `task1_hq_metal.js` exit0 ALL PASS 14/14; `task2_item_models.js` exit0 ALL PASS 37/37; `task3_furnace.js` exit0 ALL PASS 66/66; `task13_multiplayer.js` exit0 ALL PASS 40/40 (required suite 157/157); `task30_building_shards.js` exit0 ALL PASS 10/10; `task23_radial_cursor_repeat.js` exit0 ALL PASS 13/13; `task35_code_lock.js` exit0 ALL DONE 40/40 pass, 0 failures. Zero page errors. `task37_radial_style_consistency.js` is not yet on master (it belongs to the paused `fix/unified-radial-menu-style` branch) so it was intentionally not staged in this harness-only commit. |
