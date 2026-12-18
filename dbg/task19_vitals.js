@@ -265,7 +265,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   // ---------- real RESPAWN button click ----------
   await front(A);
-  await A.page.click('#respawn-btn');
+  await puppeteer.clickSelector(A.page, '#respawn-btn');
   await sleep(900);
   sa = await state(A);
   const respawnDist = Math.hypot(sa.pos[0] - spawn0[0], sa.pos[1] - spawn0[1], sa.pos[2] - spawn0[2]);

@@ -75,7 +75,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   check('Alice dies and leaves the customized loadout in a lootable backpack while the death screen is open',
     died1.ok && died1.dead && dead1.deathOpen && !dead1.vitals.alive && dead1.vitals.health === 0 && !!bag1 && same(bag1.items, customNow.items) && bag1.items[27].count === 6 && bag1.items[25].id === 'stone',
     { died: died1, bag: bag1 && { uid: bag1.uid, nonempty: bag1.items.filter(Boolean).length, arrow: bag1.items[27], stone: bag1.items[25] } });
-  await page.click('#respawn-btn');
+  await puppeteer.clickSelector(page, '#respawn-btn');
   await sleep(800);
   const after1 = await state();
   check('after a REAL RESPAWN click every one of the 30 slots is reset to a fresh copy of the default inventory (custom stone/metal/wood vanish)',
@@ -104,7 +104,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     { defaultsAfterMutation: secondPrep.defaultsStill.map((v, i) => v ? [i, v.id, v.count] : null).filter(Boolean), liveChangedSlots: secondPrep.items.map((v, i) => v ? [i, v.id, v.count] : null).filter(Boolean) });
   const died2 = await ev(() => window.__island.damagePlayer(100, 'arrow'));
   await sleep(350);
-  await page.click('#respawn-btn');
+  await puppeteer.clickSelector(page, '#respawn-btn');
   await sleep(800);
   const after2 = await state();
   check('a second death + real RESPAWN click again returns exactly the full default loadout (no depletion, deleted defaults, or added stone carried across lives)',
