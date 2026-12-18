@@ -50,9 +50,17 @@ const VM_LOOK = {
 // Task 6: the resting carry pose sits slightly lower on screen (Y lowered
 // from -0.215 to -0.25, about 31 px down at the default FOV). Aim/start poses
 // are unchanged.
-const VM_BOW_REST = { p: [0.25, -0.25, -0.56], r: [0.16, -0.30, -1.12] };
+// Rest: keep the same screen-space handle axis as before, roll a little around
+// that axis so the string rises and the bow lies flatter, then drop the whole
+// viewmodel lower so it blocks less of the scene.
+const VM_BOW_REST = { p: [0.25, -0.34, -0.56], r: [-0.1871, -0.4338, -1.2459] };
 const VM_BOW_START = { p: [0.34, -0.78, -0.42], r: [0.05, -0.35, -1.08] };
-const VM_BOW_AIM = { p: [0.065, -0.235, -0.56], r: [0.10, -0.12, -0.52] };
+// Aim: the bow plane is almost broadside to the eye and closer (z -0.357),
+// rotated so local +Z points back along the arrow. Its mid-handle projects to
+// (0.155, -0.17, -0.34) camera-local; the drawn string nock is 0.1495 m behind
+// it and both lie exactly on the ray from the bow to the fixed aiming tip.
+const VM_BOW_AIM = { p: [0.16722, -0.14418, -0.36737], r: [0.2228, 0.19557, -0.02195] };
+const VM_BOW_AIM_SCALE = 0.23;
 const BOW_AIM_TIP_Z = 1.0; // camera-local aim tip: straight through screen centre
 // Bow gameplay state. `chambered` is the imaginary size-one magazine; taking
 // an arrow out of the inventory happens when RMB starts a pull, and firing
@@ -176,7 +184,7 @@ function prepareViewmodelObj(obj, baseOrder) {
 function bowAimNockCameraLocal() {
   const q = new THREE.Quaternion().setFromEuler(
     new THREE.Euler(VM_BOW_AIM.r[0], VM_BOW_AIM.r[1], VM_BOW_AIM.r[2], 'XYZ'));
-  return new THREE.Vector3(BOW_TIP_X, 0, BOW_NOCK_DRAWN_Z).applyQuaternion(q).add(new THREE.Vector3(VM_BOW_AIM.p[0], VM_BOW_AIM.p[1], VM_BOW_AIM.p[2]));
+  return new THREE.Vector3(BOW_BELLY_X, 0, BOW_NOCK_DRAWN_Z).multiplyScalar(VM_BOW_AIM_SCALE).applyQuaternion(q).add(new THREE.Vector3(VM_BOW_AIM.p[0], VM_BOW_AIM.p[1], VM_BOW_AIM.p[2]));
 }
 
 function equipViewmodel(id) {
@@ -280,7 +288,7 @@ function updateViewmodel(dt) {
         // Ideal (unswayed) camera-local nock of the string, then point the
         // fixed-length arrow from it along the ray toward the screen-centre
         // aim tip. At full draw that ray is exactly |arrow| long, so tip = T.
-        const nockCam = bowData.nockLocal.clone().applyQuaternion(vmGroup.quaternion).add(vmGroup.position);
+        const nockCam = bowData.nockLocal.clone().multiplyScalar(vmGroup.scale.x).applyQuaternion(vmGroup.quaternion).add(vmGroup.position);
         const aimTip = new THREE.Vector3(0, 0, -BOW_AIM_TIP_Z);
         const dir = aimTip.clone().sub(nockCam);
         if (dir.lengthSq() < 1e-10) dir.set(0, 0, -1);
@@ -290,8 +298,12 @@ function updateViewmodel(dt) {
         vmBowArrow.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), dir);
       }
     }
+    // Scale the whole bow about its posed origin only as it comes up on aim;
+    // the arrow overlay is already sized independently so its tip stays fixed.
+    const bowScale = THREE.MathUtils.lerp(1, VM_BOW_AIM_SCALE, ep);
+    vmGroup.scale.setScalar(bowScale);
   }
-  vmGroup.scale.set(1, 1, 1);
+  if (!isBow) vmGroup.scale.set(1, 1, 1);
   if (swingT >= 0 && SWING_ANIM[swingTool]) {
     // Task 6: the whole held tool lunges from the right through screen centre
     // with its head right on the crosshair at the hit frame (see swingPose).

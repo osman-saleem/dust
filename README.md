@@ -225,6 +225,17 @@ consumes support and lowers the percentage. The resulting raw percentage is
   the aiming plane while the bow raises into the existing aim pose. The five
   binding bands follow the curved leather sleeve, and the arrow/rest dimensions
   use the same arc constants as the aiming overlay.
+- The carried bow is rolled around its handle axis so the string rises and the
+  bow lies flatter, then lowered to y=-0.34 so it stays below the reticle and
+  blocks less of the view. At full draw the bow is rolled broadside and moved
+  closer to the eye (z=-0.367) with a compact 0.23 viewmodel scale. Its local
+  plane normal is parallel to the arrow axis (dot -1), and the middle of the
+  leather handle lies exactly on the arrow axis between fletching and tip. The
+  full-draw string nock is centred behind the grip at the handle's x=-0.165
+  centreline instead of at the right-hand tips (-0.165 vs old 0.115). The
+  separate aiming-arrow overlay keeps its camera-local tip fixed at (0,0,-1):
+  drawing changes the bow around the arrow, never the arrow's centred aim
+  position. `node dbg/task41_bow_handle_aligned.js` checks these invariants.
 - Held axe, pickaxe and bow meshes are real solid depth-tested, depth-writing
   geometry in the viewmodel. Rear-facing parts (the bow bands/string, axe head
   faces/bands and pickaxe blades/socket/haft) are therefore hidden by nearer
@@ -425,6 +436,14 @@ The earlier single-player regression probes remain under `dbg/`:
 
 Additional gameplay regressions:
 
+- `node dbg/task41_bow_handle_aligned.js` — checks the lowered/rolled resting
+  pose, real RMB full draw (pose/scale/string), mid-handle point lying on the
+  arrow axis with zero perpendicular offset, bow plane normal antiparallel to
+  arrow direction, centered handle nock and unchanged fixed arrow tip at
+  camera-local (0,0,-1) / zero NDC. `SHOT=1 node dbg/task33_bow_viewmodel_depth.js`
+  passes 10/10 and writes inspected `dbg/task33_bow_rest.png` and
+  `dbg/task33_bow_aim.png` (compact broadside bow, arrow running from centered
+  tip through the leather grip).
 - `node dbg/task40_floor_walltop_snapping.js` — checks triangle-floor snapping
   to the actual aimed side of a square slab with an exact shared edge and
   committed geometry, plus square floors anchored to both long sides and both

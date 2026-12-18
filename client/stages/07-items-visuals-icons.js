@@ -390,7 +390,10 @@ function buildBowMesh(scale = 1) {
   g.userData.bow = {
     S, stringUpper, stringLower, tipUpper, tipLower,
     nockRest: new THREE.Vector3(BOW_TIP_X * S, 0, BOW_NOCK_REST_Z * S),
-    nockDrawn: new THREE.Vector3(BOW_TIP_X * S, 0, BOW_NOCK_DRAWN_Z * S),
+    // At full draw the nock tracks the centre of the leather grip, not the
+    // rest chord by the tips. The arrow therefore lies along the handle's
+    // centreline and is visibly supported by the middle of the bow.
+    nockDrawn: new THREE.Vector3(BOW_BELLY_X * S, 0, BOW_NOCK_DRAWN_Z * S),
     nockLocal: new THREE.Vector3(BOW_TIP_X * S, 0, BOW_NOCK_REST_Z * S),
   };
   setBowString(g, 0);
