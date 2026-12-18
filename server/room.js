@@ -4,8 +4,10 @@ const config = require('./config');
 const util = require('./util');
 const furnace = require('./furnace');
 const combat = require('./combat');
-const { ROOT, DEFAULT_PORT, WS_GUID, DAY_LENGTH, CHOP_HITS, LOG_HITS, RESOURCE_HITS, ARROW_SPEED, ARROW_GRAVITY, ARROW_LEN, ARROW_EMBED, ARROW_MAX_AGE, ARROW_STEP_METERS, ARROW_EYE_HEIGHT, ARROW_DAMAGE_BODY, ARROW_DAMAGE_HEADSHOT, GUN_SPECS, BACKPACK_LIFETIME_MS, BACKPACK_SLOTS, MAX_STACK, CHAT_MAX_LENGTH, CHAT_HISTORY_LIMIT, FURNACE_WOOD_CAPACITY, FURNACE_WOOD_PER_SECOND, FURNACE_CHARCOAL_PER_WOOD, FURNACE_SIM_STEP, FURNACE_ORE_KINDS, FURNACE_OUTPUT_KINDS, FURNACE_RECIPES, PLAYER_COLORS, MIME } = config;
-const { clampNum, vec3, vec4, cleanText, sanitizeHit, sanitizeRoom, normalizeStack, sanitizeInventory, cloneStacks, zeroMap } = util;
+const { ROOT, DEFAULT_PORT, WS_GUID, DAY_LENGTH, CHOP_HITS, LOG_HITS, RESOURCE_HITS, ARROW_SPEED, ARROW_GRAVITY, ARROW_LEN, ARROW_EMBED, ARROW_MAX_AGE, ARROW_STEP_METERS, ARROW_EYE_HEIGHT, ARROW_DAMAGE_BODY, ARROW_DAMAGE_HEADSHOT, GUN_SPECS, BACKPACK_LIFETIME_MS, BACKPACK_SLOTS, MAX_STACK, CHEST_GRIDS, CHAT_MAX_LENGTH, CHAT_HISTORY_LIMIT, FURNACE_WOOD_CAPACITY, FURNACE_WOOD_PER_SECOND, FURNACE_CHARCOAL_PER_WOOD, FURNACE_SIM_STEP, FURNACE_ORE_KINDS, FURNACE_OUTPUT_KINDS, FURNACE_RECIPES, PLAYER_COLORS, MIME } = config;
+const { clampNum, vec3, vec4, cleanText, sanitizeHit, sanitizeRoom, normalizeStack, sanitizeInventory, cloneStacks, zeroMap, normalizeChestState, cloneChestState } = util;
+const DEPLOY_TYPES = ['door', 'ladder', 'furnace', 'chest', 'small_chest'];
+function isChestType(type) { return Object.prototype.hasOwnProperty.call(CHEST_GRIDS, type); }
 const { normalizeFurnaceState, cloneFurnaceState, furnaceOreCount, furnaceOutputFree, furnaceOutputCanAccept, addFurnaceOutput, takeFurnaceOre, furnaceSecondsOfFuel, simulateFurnace } = furnace;
 const { unitVec3, quatFromZTo, rotateY, quatMul, arrowPlayerZone, sweepArrowAgainstPlayers, simulateArrowOnServer, sweepGunRayAgainstPlayers } = combat;
 
@@ -45,6 +47,7 @@ class Room {
       deployables: [...w.deployables.values()].map((rec) => ({
         uid: rec.uid, owner: rec.owner, nid: rec.nid, type: rec.type, data: rec.data,
         ...(rec.type === 'furnace' ? { state: cloneFurnaceState(rec.state) } : {}),
+        ...(isChestType(rec.type) ? { state: cloneChestState(rec.state) } : {}),
       })),
       drops: [...w.drops.values()],
       arrows: [...w.arrows.values()].map((a) => {
@@ -316,19 +319,46 @@ class Room {
       }
       case 'deploy:add': {
         const nid = Number(msg.nid), type = cleanText(msg.type, 16, '');
-        if (!Number.isSafeInteger(nid) || nid < 1 || !['door', 'ladder', 'furnace'].includes(type)) return;
+        if (!Number.isSafeInteger(nid) || nid < 1 || !DEPLOY_TYPES.includes(type)) return;
         const uid = `${c.id}:e${nid}`;
         if (w.deployables.has(uid) || w.deployables.size >= 2000) return;
-        const data = msg.data && typeof msg.data === 'object' ? msg.data : {};
-        if (type === 'door') { data.open = !!data.open; delete data.lock; }
+        const raw = msg.data && typeof msg.data === 'object' ? msg.data : {};
+        let data;
+        if (isChestType(type)) {
+          // Free-placed furniture only needs its placement transform and host
+          // build reference; rebuild the record instead of trusting raw fields.
+          data = {
+            hostNid: Number.isSafeInteger(Number(raw.hostNid)) ? Number(raw.hostNid) : null,
+            x: clampNum(raw.x, -10000, 10000, 0), z: clampNum(raw.z, -10000, 10000, 0),
+            base: clampNum(raw.base, -1000, 5000, 0), yaw: clampNum(raw.yaw, -1e6, 1e6, 0),
+          };
+          if (typeof raw.supportType === 'string') data.supportType = cleanText(raw.supportType, 32, '');
+        } else {
+          data = raw;
+          if (type === 'door') { data.open = !!data.open; delete data.lock; }
+        }
         const rec = { uid, owner: c.id, nid, type, data };
         if (type === 'furnace') {
           rec.state = normalizeFurnaceState(msg.state); rec.lastTick = Date.now();
           rec.lastSetBy = null; rec.lastSetSeq = 0;
+        } else if (isChestType(type)) {
+          rec.state = normalizeChestState(type, msg.state);
         }
         w.deployables.set(uid, rec);
-        this.broadcast({ t: 'deploy:add', uid, owner: rec.owner, nid, type, data,
-          ...(type === 'furnace' ? { state: cloneFurnaceState(rec.state) } : {}) });
+        this.broadcast({ t: 'deploy:add', uid, owner: rec.owner, nid, type, data: rec.data,
+          ...(type === 'furnace' ? { state: cloneFurnaceState(rec.state) } : {}),
+          ...(isChestType(type) ? { state: cloneChestState(rec.state) } : {}) });
+        return;
+      }
+      case 'chest:set': {
+        // Whole-chest item list, sanitized by the room. Latest accepted write
+        // wins and is echoed to every client (including its author, so all
+        // views converge on the room's copy and ordering).
+        const rec = w.deployables.get(cleanText(msg.uid, 96, ''));
+        if (!rec || !isChestType(rec.type)) return;
+        rec.state = normalizeChestState(rec.type, { items: msg.items });
+        rec.updatedAt = Date.now(); rec.lastSetBy = c.id;
+        this.broadcast({ t: 'chest:set', uid: rec.uid, items: cloneStacks(rec.state.items), by: c.id });
         return;
       }
       case 'deploy:remove': {

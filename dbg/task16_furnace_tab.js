@@ -8,7 +8,7 @@ const path = require('path');
 const puppeteer = require('./virtual_input');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
-const URL = 'http://localhost:8021/index.html';
+const URL = (process.env.BASE_URL || 'http://localhost:8021') + '/index.html?room=furnacetab_' + Date.now();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 (async () => {
@@ -63,7 +63,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       if (r.ok) { main = r.piece; break; }
     }
     if (!main) return { ok: false, stage: 'foundation' };
-    isl.warp(main.x, main.z);
+    // Free furnace placement is collision-aware, including the placer's own
+    // body: stand clear of the aim point instead of on top of it.
+    isl.warp(main.x + 1.05, main.z + 0.95);
     const slots = isl.inventory.slots;
     slots[29] = slots[1]; slots[1] = null; // six furnaces into hotbar slot 6
     isl.inventory.selectHotbar(5);

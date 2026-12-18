@@ -56,6 +56,14 @@ function buildItemMesh(id) {
   if (id === 'arrow') return buildArrowMesh(1);
   if (id === 'door' || id === 'ladder') return buildDroppedDeployable(id);
   if (id === 'code_lock') return buildCodeLockModel({ ghost: false }).root;
+  if (id === 'chest' || id === 'small_chest') {
+    // A dropped chest is the exact same procedural wooden trunk model that is
+    // placed in the world: upright on its base, full design size, lid closed.
+    const chest = buildChestModel(id, { ghost: false }).root;
+    const c = CHEST_SPECS[id];
+    chest.userData.pickupCenter = { x: 0, y: c.height * 0.5, z: 0 };
+    return chest;
+  }
   if (id === 'furnace') {
     const root = buildFurnaceModel({ scale: 1, withLight: false }).root;
     root.userData.pickupCenter = { x: 0, y: 0.68, z: 0 };
