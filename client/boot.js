@@ -8,10 +8,16 @@ import { createItemModels } from '../item-models.js';
 import { buildFurnaceModel, updateFurnaceFire, FURNACE_BODY_PROFILE } from '../furnace-model.js';
 import { BlockyPlayer } from '../player-models.js';
 import { MultiplayerClient } from '../multiplayer.js';
+import { loadGunModels, makeGunStudioEnvironment } from '../gun-models.js';
+
+// The authored Rifle/Uzi GLBs are loaded before any stage executes so their
+// synchronous viewmodel/world-model builders never show a placeholder.
+const gunModels = await loadGunModels();
 
 Object.assign(globalThis, {
   THREE, createItemModels, buildFurnaceModel, updateFurnaceFire,
   FURNACE_BODY_PROFILE, BlockyPlayer, MultiplayerClient,
+  gunModels, makeGunStudioEnvironment,
 });
 
 // Order is the architecture: foundation -> world -> input -> inventory -> build
@@ -33,6 +39,7 @@ export const CLIENT_STAGE_FILES = [
   './stages/14-death-backpack.js',
   './stages/15-drops-thrown-bow.js',
   './stages/16-tools-chopping.js',
+  './stages/17a-guns.js',
   './stages/17-loop-multiplayer.js',
 ];
 

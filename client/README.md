@@ -8,10 +8,15 @@ small, cohesive stages under `client/stages/`.
 
 1. The browser loads `main.js` as a module.
 2. `client/boot.js` imports the reusable ES libraries (`three.module.js`,
-   `item-models.js`, `furnace-model.js`, `player-models.js`, `multiplayer.js`)
-   and exposes their exports as globals: `THREE`, `createItemModels`,
-   `buildFurnaceModel`, `updateFurnaceFire`, `FURNACE_BODY_PROFILE`,
-   `BlockyPlayer`, `MultiplayerClient`.
+   `item-models.js`, `furnace-model.js`, `player-models.js`, `multiplayer.js`,
+   `gun-models.js`) and exposes their exports as globals: `THREE`,
+   `createItemModels`, `buildFurnaceModel`, `updateFurnaceFire`,
+   `FURNACE_BODY_PROFILE`, `BlockyPlayer`, `MultiplayerClient`. It awaits
+   `loadGunModels()` before any stage runs, so the authored Rifle/Uzi geometry,
+   PBR materials and embedded textures are available to the synchronous
+   viewmodel/drop builders from the first equip. `makeGunStudioEnvironment`
+   supplies their neutral reflection map; the root `gun-studio.html` is the
+   transparent-icon renderer using the same loader.
 3. Boot appends the stage files in `CLIENT_STAGE_FILES` order as strict classic
    scripts, awaiting each `load` event. Classic scripts share the browser's
    global lexical environment, so one stage's top-level `const`/`let`/function
@@ -51,17 +56,18 @@ small, cohesive stages under `client/stages/`.
 | `stages/04-collision-world.js` | Short-grass carpet, collision footprints/hulls, fallen wood, cell-bucketed collision grid, shared add/remove collider + floor registration. | `cells`, `addCollider`, `removeCollider`, `addFloor`, `removeFloor`, `resolvePolygon`, `pushOutBox`. |
 | `stages/05-resources-sparks-ocean.js` | Harvestable ore nodes/models/distribution, tool sparks, blood droplets/update, ocean mesh/waves. | `resourceNodes`, `RESOURCE_TYPES`, `spawnToolSparks`, `spawnBloodSplatter`, `water`, `updateWater`. |
 | `stages/06-player-input-physics.js` | Player position/velocity/vitals variables, pointer-lock/mouse/keyboard, ladder-zone math and `updatePlayer`. | `pos`, `vel`, `keys`, `BUILD` state shell, `updatePlayer`, `ladderZoneAt`, `damagePlayer` inputs. |
-| `stages/07-items-visuals-icons.js` | Item catalog/stacks, tool/bow/resource/deployable mesh builders, generated PNG icon URLs. | `ITEMS`, `MAX_STACK`, `buildAxeMesh`, `buildBowMesh`, `buildArrowMesh`, icon URL helpers. |
+| `stages/07-items-visuals-icons.js` | Item catalog/stacks, tool/bow/resource/deployable mesh builders, generated PNG icon URLs; Rifle/Uzi catalog entries, 128-stack reserve ammo, rendered transparent `icons/*.png` URLs, brass bullet icons and gun studio lighting. | `ITEMS`, `MAX_STACK`, `buildAxeMesh`, `buildBowMesh`, `buildArrowMesh`, icon URL helpers, `GUN_STUDIO_ENV`. |
 | `stages/08-inventory-vitals-ui.js` | Spawn-default inventory factory, inventory grid state, chat, vitals HUD, damage/death/respawn dialog and Escape options. | `inv`, `makeDefaultInventory`, `renderVitals`, `enterDeath`, `respawnPlayer`, chat helpers. |
-| `stages/09-viewmodel-dragdrop.js` | Held-item viewmodel pose/sway/swing-aware rendering, weapon equip/hotbar selection, inventory drag/drop, screen-to-ground ray march. | `vmGroup`, `equipViewmodel`, `selectHotbar`, `startDrag`, `screenToGround`. |
+| `stages/09-viewmodel-dragdrop.js` | Held-item viewmodel pose/sway/swing-aware rendering, weapon equip/hotbar selection, inventory drag/drop, screen-to-ground ray march; `GUN_VIEW_POSES` fitted photo poses, separate fixed-lens `gunViewScene`/`gunViewCamera` overlay pass, studio fill, camera-local gun effects group and spring-driven view recoil offsets. | `vmGroup`, `GUN_VIEW_POSES`, `gunViewCamera`, `gunViewScene`, `gunFxGroup`, `equipViewmodel`, `selectHotbar`, `startDrag`, `screenToGround`. |
 | `stages/10-building-placement.js` | Building piece catalog/materials, polygon/edge geometry helpers and `computePlacement` for foundations/walls/floors/stairs. | `BUILD_PIECES`, build materials, `foundationPoly`, `polyEdges`, `computePlacement`. |
 | `stages/11-building-visuals-commit.js` | Builds piece meshes/details/colliders/floors from descriptors; commits/removes pieces; solves foundation-rooted stability percentages and cascading collapse; shatters removed pieces into physical exact-triangle shard meshes and updates/cleans them. | `buildPieceInto`, `describeBuildPiece`, `commitSlot`, `removePiece`, `computeBuildingStabilityReport`, `recalculateBuildingStability`, `spawnBuildingShards`, `updateBuildingShards`, `buildingShardsAPI`. |
 | `stages/12-building-aim-ui.js` | Candidate generation/ranking, gaze-only aim candidates, ground aim, ghost preview cache, radial menu, build HUD/input/debug API. | `candidatesFor`, `lookCandidatesFor`, `updateGhost`, `buildAPI` (`window.__island.build`). |
 | `stages/13-deployables.js` | Doors, ladders, clay-furnace placements/models, furnace simulation/UI/drag-drop/hold-E radial, door-mounted code-lock model/lights/keypad modal/hold-E radial/knock/zap, deployment removal and deploy API. | `DEPLOY`, `deployAPI` (`window.__island.deploy`), `deployAPI.codeLock`, `placeDoor`, `placeLadder`, `placeFurnace`, `placeCodeLock`, `applyCodeLockState`, `openCodePad`, `openCodeLockRadial`, `removeDeployable`, `tryPlaceDeployable`. |
 | `stages/14-death-backpack.js` | Detached physical ragdoll limbs, shared lootable canvas backpack model/storage UI/drag-drop, debug APIs. | `corpseLimbs`, `spawnCorpseFromAvatar`, `updateCorpses`, `backpacks`, `openBackpack`, `backpackAPI`, `corpseAPI`. |
-| `stages/15-drops-thrown-bow.js` | Dropped-item pickup target/prompt, thrown-item physics, bow draw/fire state and arrow flight/stick logic. | `dropped`, `buildItemMesh`, `updateThrown`, `updatePickupUI`, `BOW`, `flyingArrows`, `updateArrows`, `tryFireBow`. |
+| `stages/15-drops-thrown-bow.js` | Dropped-item pickup target/prompt, thrown-item physics, bow draw/fire state and arrow flight/stick logic; real GLB world models/ground-contact lift for dropped guns and clearing a firearm when the carried one is thrown. | `dropped`, `buildItemMesh`, `updateThrown`, `updatePickupUI`, `BOW`, `flyingArrows`, `updateArrows`, `tryFireBow`. |
 | `stages/16-tools-chopping.js` | Swing timers/poses/tool impacts, procedural chop-mark decals, tree felling and log decay animations. | `updateSwing`, `chopHit`, `pickaxeHit`, `startFell`, `updateFallingTrees`, `updateFallingLogs`. |
-| `stages/17-loop-multiplayer.js` | Deferred hotbar init, WebSocket room client/reconciliation/publish hooks, `window.__island` facade and `animate` loop. | `createGameMultiplayer`, `MP`, `animate`, `window.__island`. |
+| `stages/17a-guns.js` | Firearm gameplay: Rifle semi-auto 16 / Uzi automatic 30 magazines, 128-stack inventory reserve consumption/instant reload/dry auto-reload, trigger/cooldown, eased accumulating camera recoil, view recoil spring, muzzle flash/smoke sprites, world brass casing physics and vanish-on-ground, hitscan fire request/obstruction cap, diagnostics API. | `GUN_SPECS`, `GUN`, `GUN_FX`, `gunAPI` (`window.__island.guns`), `startGunTrigger`, `tryFireGun`, `reloadGun`, `updateGun`, `updateGunEffects`. |
+| `stages/17-loop-multiplayer.js` | Deferred hotbar init, WebSocket room client/reconciliation/publish hooks, `window.__island` facade and `animate` loop; gun request publisher, authoritative gun/blood hit result adoption, overlay render pass after the world. | `createGameMultiplayer`, `MP`, `publishGunFire`, `animate`, `window.__island` (including `guns`, `GUN_VIEW_POSES`, `vmGunPose`). |
 
 ## Where to make common changes
 
@@ -73,6 +79,9 @@ small, cohesive stages under `client/stages/`.
   stability graph solver/collapse and break-shard debris.
 - Furnace/ladder/door/code-lock deployment, furnace UI, code-lock keypad/radial/lights: stage 13 (default inventory in stage 08, item icon in stage 07, network handlers/publishers in stage 17 and `server/room.js`).
 - Arrows/throwing/pickups: stage 15; swing/tool hits/felling: stage 16.
+- Firearms/models: `gun-models.js` (GLB parser/cloner/studio env), stage 07
+  catalog/icons, stage 09 held overlay poses, stage 15 world drops and stage
+  17a gameplay; network handlers are in stage 17 and `server/room.js`.
 - Server messages and debug API additions: stage 17 plus `server/room.js`.
 
 ## Verification

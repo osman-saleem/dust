@@ -192,15 +192,16 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const domSlots = await ev(A, () => [...document.querySelectorAll('.backpack-slot')].map((el) => ({ i: Number(el.dataset.backpackSlot), bg: !!el.style.backgroundImage, count: el.querySelector('.bp-count').textContent, title: el.title })));
   check('real E opens Bob\'s backpack as a loot dialog with the player inventory alongside and painted storage slots',
     opened.bpOpen === true && opened.bpOpenId === bagA.uid && opened.bpUiOpen && opened.bpBackdrop === 'block' && opened.upperOpen && opened.cursor !== 'none' && opened.locked === false &&
-    domSlots.length === 30 && domSlots[2].bg && domSlots[2].count === 'x137' && domSlots[2].title.includes('Stone') && domSlots[5].bg === false && domSlots[24].bg === true,
+    domSlots.length === 30 && domSlots[2].bg && domSlots[2].count === 'x137' && domSlots[2].title.includes('Stone') && domSlots[5].bg && domSlots[5].count === 'x128' && domSlots[5].title.includes('Rifle Bullets') && domSlots[7].bg === false && domSlots[24].bg === true,
     { opened: { bpOpen: opened.bpOpen, bpOpenId: opened.bpOpenId, bpUiOpen: opened.bpUiOpen, backdrop: opened.bpBackdrop, upperOpen: opened.upperOpen, cursor: opened.cursor, locked: opened.locked }, domSlots: domSlots.filter((s) => s.bg) });
   if (process.env.SHOT) await A.page.screenshot({ path: path.join(__dirname, 'task26_backpack_loot_open.png') });
 
   // Real mouse drag: backpack slot 2 (stone x137) -> Alice's first empty
-  // upper inventory slot 3 (slot 2 now holds the default three code locks).
+  // upper inventory slot 7. Slots 0-6 now hold the starting supplies,
+  // including Rifle, Uzi and their 128-round ammunition stacks.
   const rects = await ev(A, () => {
     const s = document.querySelector('.backpack-slot[data-backpack-slot="2"]').getBoundingClientRect();
-    const d = document.querySelector('.slot[data-slot="3"]').getBoundingClientRect();
+    const d = document.querySelector('.slot[data-slot="7"]').getBoundingClientRect();
     return { from: [s.left + s.width / 2, s.top + s.height / 2], to: [d.left + d.width / 2, d.top + d.height / 2], s: [s.left, s.top, s.width, s.height], d: [d.left, d.top, d.width, d.height] };
   });
   await A.page.mouse.move(rects.from[0], rects.from[1]); await sleep(70);
@@ -209,9 +210,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await A.page.mouse.up({ button: 'left' }); await sleep(250);
   const afterWithdraw = await getState(A);
   const bagAfterWithdraw = afterWithdraw.backpacks.find((b) => b.uid === bagA.uid);
-  check('dragging a stack from the storage grid into Alice\'s inventory moves all 137 stone into her empty slot 3 and out of the bag',
-    afterWithdraw.items[3] && afterWithdraw.items[3].id === 'stone' && afterWithdraw.items[3].count === 137 && afterWithdraw.items[2] && afterWithdraw.items[2].id === 'code_lock' && bagAfterWithdraw && bagAfterWithdraw.items[2] === null && afterWithdraw.bpOpen,
-    { aliceSlot3: afterWithdraw.items[3], aliceSlot2: afterWithdraw.items[2], backpack2: bagAfterWithdraw && bagAfterWithdraw.items[2], stillOpen: afterWithdraw.bpOpen });
+  check('dragging a stack from the storage grid into Alice\'s inventory moves all 137 stone into her empty slot 7 and out of the bag, leaving her default gear untouched',
+    afterWithdraw.items[7] && afterWithdraw.items[7].id === 'stone' && afterWithdraw.items[7].count === 137 && afterWithdraw.items[2] && afterWithdraw.items[2].id === 'code_lock' && afterWithdraw.items[3].id === 'rifle' && afterWithdraw.items[5].id === 'rifle_bullets' && bagAfterWithdraw && bagAfterWithdraw.items[2] === null && afterWithdraw.bpOpen,
+    { aliceSlot7: afterWithdraw.items[7], aliceSlot2: afterWithdraw.items[2], aliceSlot3: afterWithdraw.items[3], backpack2: bagAfterWithdraw && bagAfterWithdraw.items[2], stillOpen: afterWithdraw.bpOpen });
   const bobSawLoot = await B.page.waitForFunction(({ uid }) => { const b = window.__island.backpacks.all.find((q) => q.uid === uid); return b ? { stone: b.items[2], items: b.items.filter(Boolean).length } : false; }, { timeout: 3000 }, { uid: bagA.uid }).then((h) => h.jsonValue()).catch(() => null);
   check('the looted stone stack disappears live from Bob\'s own copy and every client shares the server\'s updated storage',
     !!bobSawLoot && bobSawLoot.stone === null && (await getState(B)).backpacks.find((b) => b.uid === bagA.uid).items[2] === null,

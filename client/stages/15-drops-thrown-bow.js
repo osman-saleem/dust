@@ -12,6 +12,20 @@ const pickupTmp = new THREE.Vector3();
 // building plan each have their real model; unknown future items keep the
 // old small wooden stand-in.
 function buildItemMesh(id) {
+  if (id === 'rifle' || id === 'uzi') {
+    // Dropped firearms are the real authored GLB model, at the same compact
+    // 0.25 scale as the held viewmodel (so the visible gun is the same object),
+    // with a measured ground-contact lift for the generic lying-rest pose.
+    const gun = gunModels.create(id);
+    gun.scale.setScalar(0.25);
+    gun.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(gun);
+    // restItem() puts the gun on its side with rotation.x = +PI/2, which maps
+    // original +Z to world -Y, so the original max Z is the half-thickness.
+    gun.userData.restLift = Math.max(0.02, box.max.z);
+    gun.userData.pickupCenter = { x: 0, y: 0, z: 0 };
+    return gun;
+  }
   if (id === 'axe') return buildAxeMesh(1);
   if (id === 'pickaxe') return buildPickaxeMesh(1);
   if (id === 'bow') return buildBowMesh(1);
@@ -46,6 +60,14 @@ function throwItem(slot) {
   const item = inv[slot];
   if (!item) return;
   inv[slot] = null;
+  const droppedHeldGun = slot >= HOTBAR_START && slot - HOTBAR_START === selected && isGunViewId(item.id);
+  if (droppedHeldGun) {
+    // A dragged-out carried gun leaves the hand with the world object; it
+    // must not leave an invisible-to-inventory ghost viewmodel still firing.
+    cancelGunActions();
+    equipViewmodel(null);
+    syncOverlay();
+  }
   camera.getWorldDirection(_throwDir);
   const mesh = buildItemMesh(item.id);
   mesh.position.copy(pos);
@@ -187,7 +209,7 @@ function tryPickup() {
   dropped.splice(dropped.indexOf(target), 1);
   // Ammo picked back up stays in its inventory stack; it should not yank the
   // bow out of the player's hands just because the stack lives on the hotbar.
-  if (slot >= HOTBAR_START && target.id !== 'arrow') selectHotbar(slot - HOTBAR_START);
+  if (slot >= HOTBAR_START && target.id !== 'arrow' && target.id !== 'rifle_bullets' && target.id !== '9mm_bullets') selectHotbar(slot - HOTBAR_START);
   return true;
 }
 

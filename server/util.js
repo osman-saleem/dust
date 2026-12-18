@@ -40,7 +40,7 @@ function sanitizeInventory(input) {
   if (!Array.isArray(input)) return out;
   for (let i = 0; i < Math.min(input.length, BACKPACK_SLOTS); i++) {
     const s = input[i];
-    if (!s || typeof s !== 'object' || typeof s.id !== 'string' || !/^[a-z_]{1,40}$/.test(s.id)) continue;
+    if (!s || typeof s !== 'object' || typeof s.id !== 'string' || !/^[a-z0-9_]{1,40}$/.test(s.id)) continue;
     const count = Math.floor(clampNum(s.count, 0, MAX_STACK, 0));
     if (count > 0) out[i] = { id: s.id, count };
   }
