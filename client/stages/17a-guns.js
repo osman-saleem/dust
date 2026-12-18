@@ -51,6 +51,9 @@ const GUN = {
     lastCasingLanding: null,
     lastFlashAt: null, lastSmokeAt: null, lastCasingAt: null,
     camPitchAdded: 0, camYawAdded: 0, lastYawKick: 0,
+    tracersSpawned: 0, localTracers: 0, remoteTracers: 0, remoteFlashes: 0,
+    remoteShotsReceived: 0, lastTracerId: null, lastRemoteFlashAt: null, lastRemoteShotAt: null,
+    lastRemote: null,
   },
 };
 
@@ -103,7 +106,16 @@ function gunFxTextures() {
   return GUN_FX_TEXTURES;
 }
 
-const GUN_FX = { flashes: [], smoke: [], casings: [], nextCasingId: 1 };
+const GUN_FX = { flashes: [], smoke: [], casings: [], worldFlashes: [], nextCasingId: 1 };
+// Owner-supplied audio is decoded once. Local shots bypass all distance
+// processing; remote shots use the thresholded gain/low-pass curve. Decoding
+// starts lazily when a firearm is equipped or a remote firearm state arrives,
+// so archery/building-only sessions do not pay for an extra AudioContext.
+const GUN_AUDIO = new GunAudioEngine();
+// Hitscan damage is immediate, but its visible tracer is a luminous white
+// ribbon that races from the actual muzzle to the endpoint at 720 m/s. A short
+// trailing segment remains behind the head, then fades away in ~0.085 s.
+const GUN_TRACERS = { items: [], nextId: 1, speed: 720, lingerSeconds: 0.085 };
 let GUN_CASING_MATERIALS = null;
 function gunCasingMaterials() {
   if (GUN_CASING_MATERIALS) return GUN_CASING_MATERIALS;
@@ -231,6 +243,153 @@ function spawnGunCasing(weapon) {
   GUN.stats.casingsSpawned++; GUN.stats.lastCasingAt = now;
 }
 
+// ---- Fast white tracer streaks ------------------------------------------
+// World-space camera-facing quads make a crisp 1-3 px white line independent
+// of WebGL's platform-dependent gl.LINES width limit. Every shot—hit, miss,
+// local or remote—gets one. The head is the only moving point and advances at
+// GUN_TRACERS.speed; hitscan damage has already landed on the server.
+function spawnGunTracer({ weapon, start, end, source = 'local', attacker = null, shotId = null }) {
+  if (!start || !end) return null;
+  const a = start.isVector3 ? start.clone() : new THREE.Vector3().fromArray(start);
+  const b = end.isVector3 ? end.clone() : new THREE.Vector3().fromArray(end);
+  const fullDistance = a.distanceTo(b);
+  if (!(fullDistance > 1e-4)) return null;
+  const dir = b.clone().sub(a).normalize();
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(12), 3).setUsage(THREE.DynamicDrawUsage));
+  geometry.setIndex([0, 1, 2, 2, 1, 3]);
+  const material = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 1,
+    depthTest: false, depthWrite: false, side: THREE.DoubleSide, toneMapped: false, fog: false,
+    blending: THREE.NormalBlending, name: 'gun-tracer-white' });
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.name = 'gun-tracer-line'; mesh.frustumCulled = false; mesh.renderOrder = 1200;
+  mesh.userData.tracer = true; mesh.userData.gunTracer = true;
+  scene.add(mesh);
+  const trailLength = Math.min(fullDistance, Math.max(4, fullDistance * .5), 24);
+  const rec = {
+    id: GUN_TRACERS.nextId++, weapon, source, attacker, shotId, mesh, geometry, material,
+    start: a, end: b, dir, fullDistance, distance: fullDistance, trailLength,
+    speed: GUN_TRACERS.speed, linger: GUN_TRACERS.lingerSeconds,
+    flightTime: fullDistance / GUN_TRACERS.speed, age: 0, head: a.clone(), tail: a.clone(),
+    opacity: 1, visible: true, width: .02,
+  };
+  GUN_TRACERS.items.push(rec);
+  GUN.stats.tracersSpawned++;
+  if (source === 'local') GUN.stats.localTracers++; else GUN.stats.remoteTracers++;
+  GUN.stats.lastTracerId = rec.id;
+  updateOneGunTracer(rec, 0);
+  return rec;
+}
+
+const _tracerSide = new THREE.Vector3(), _tracerView = new THREE.Vector3(), _tracerCam = new THREE.Vector3();
+function updateOneGunTracer(rec, dt) {
+  rec.age += dt;
+  const flight = Math.min(rec.age, rec.flightTime);
+  const headDistance = Math.min(rec.distance, rec.age * rec.speed);
+  rec.head.copy(rec.start).addScaledVector(rec.dir, Math.min(headDistance, rec.distance));
+  const tailDistance = Math.max(0, Math.min(headDistance, rec.distance) - rec.trailLength);
+  if (headDistance >= rec.flightTime * rec.speed) {
+    // Head is pinned at the endpoint; the last few metres of the trail remain
+    // behind the impact point and fade out over the short linger window.
+    rec.head.copy(rec.start).addScaledVector(rec.dir, rec.distance);
+    const tail = Math.max(0, Math.min(rec.distance, rec.trailLength));
+    rec.tail.copy(rec.end).addScaledVector(rec.dir, -tail);
+  } else rec.tail.copy(rec.start).addScaledVector(rec.dir, tailDistance);
+  rec.progress = Math.min(1, headDistance / rec.distance);
+  const after = rec.age - rec.flightTime;
+  rec.opacity = after <= 0 ? 1 : Math.max(0, 1 - after / rec.linger);
+  rec.visible = after < rec.linger && rec.opacity > 0;
+  rec.material.opacity = rec.opacity;
+  rec.mesh.visible = rec.visible;
+  // Camera-facing width scaled with view distance keeps the line readable at
+  // both close range and over long sight lines.
+  camera.getWorldPosition(_tracerCam);
+  _tracerView.copy(_tracerCam).sub(rec.head);
+  const camDist = Math.max(.25, _tracerView.length());
+  rec.width = Math.min(.55, Math.max(.022, camDist * .0034));
+  _tracerSide.crossVectors(rec.dir, _tracerView);
+  if (_tracerSide.lengthSq() < 1e-10) _tracerSide.crossVectors(rec.dir, camera.up);
+  _tracerSide.normalize().multiplyScalar(rec.width * .5);
+  const pos = rec.geometry.attributes.position.array;
+  pos[0] = rec.tail.x + _tracerSide.x; pos[1] = rec.tail.y + _tracerSide.y; pos[2] = rec.tail.z + _tracerSide.z;
+  pos[3] = rec.tail.x - _tracerSide.x; pos[4] = rec.tail.y - _tracerSide.y; pos[5] = rec.tail.z - _tracerSide.z;
+  pos[6] = rec.head.x + _tracerSide.x; pos[7] = rec.head.y + _tracerSide.y; pos[8] = rec.head.z + _tracerSide.z;
+  pos[9] = rec.head.x - _tracerSide.x; pos[10] = rec.head.y - _tracerSide.y; pos[11] = rec.head.z - _tracerSide.z;
+  rec.geometry.attributes.position.needsUpdate = true;
+  rec.geometry.computeBoundingSphere();
+}
+
+function updateGunTracers(dt) {
+  for (let i = GUN_TRACERS.items.length - 1; i >= 0; i--) {
+    const rec = GUN_TRACERS.items[i];
+    updateOneGunTracer(rec, dt);
+    if (!rec.visible) {
+      scene.remove(rec.mesh); rec.geometry.dispose(); rec.material.dispose();
+      GUN_TRACERS.items.splice(i, 1);
+    }
+  }
+}
+function clearGunTracers() {
+  for (const rec of GUN_TRACERS.items) { scene.remove(rec.mesh); rec.geometry.dispose(); rec.material.dispose(); }
+  GUN_TRACERS.items.length = 0;
+}
+// When the room confirms a local hit, pull the still-living tracer's endpoint
+// back from its obstruction/range endpoint to the actual server impact point.
+function shortenLocalGunTracer(point) {
+  if (!Array.isArray(point)) return false;
+  for (let i = GUN_TRACERS.items.length - 1; i >= 0; i--) {
+    const rec = GUN_TRACERS.items[i];
+    if (rec.source !== 'local' || !rec.visible) continue;
+    const end = new THREE.Vector3().fromArray(point);
+    const dir = end.clone().sub(rec.start); const distance = dir.length();
+    if (!(distance > 1e-4)) return false;
+    rec.dir.copy(dir.normalize()); rec.end.copy(end); rec.distance = rec.fullDistance = distance;
+    rec.flightTime = distance / rec.speed;
+    rec.trailLength = Math.min(distance, Math.max(4, distance * .5), 24);
+    rec.result = 'hit';
+    updateOneGunTracer(rec, 0);
+    return true;
+  }
+  return false;
+}
+
+// ---- Third-person/remote muzzle flashes ---------------------------------
+function spawnWorldMuzzleFlash(position, direction, weapon) {
+  if (!position) return null;
+  const at = position.isVector3 ? position.clone() : new THREE.Vector3().fromArray(position);
+  const dir = direction ? (direction.isVector3 ? direction.clone().normalize() : new THREE.Vector3().fromArray(direction).normalize()) : null;
+  if (dir && dir.lengthSq() > 0) at.addScaledVector(dir, .055);
+  const tex = gunFxTextures();
+  const root = new THREE.Group(); root.name = 'remote-gun-muzzle-flash'; root.position.copy(at);
+  const base = weapon === 'rifle' ? .32 : .235;
+  const life = weapon === 'rifle' ? .072 : .056;
+  const sprites = [];
+  const defs = [[1, 0, 0, 0], [.52, .12, .04, .8], [.42, -.12, -.035, -.6]];
+  for (let i = 0; i < defs.length; i++) {
+    const [scale, ox, oy, rot] = defs[i];
+    const mat = new THREE.SpriteMaterial({ map: tex.flash, color: 0xfff1c8, transparent: true,
+      depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 1, toneMapped: false,
+      rotation: rot, fog: false, name: 'remote-gun-muzzle-flash' });
+    const sprite = new THREE.Sprite(mat); sprite.name = 'remote-gun-muzzle-flash-sprite';
+    sprite.position.set(ox * base, oy * base, 0);
+    const size = base * scale; sprite.scale.set(size, size, 1); sprite.renderOrder = 1100;
+    root.add(sprite); sprites.push({ sprite, material: mat, baseSize: size });
+  }
+  scene.add(root);
+  const rec = { root, sprites, age: 0, life, at: at.clone(), weapon };
+  GUN_FX.worldFlashes.push(rec);
+  GUN.stats.remoteFlashes++;
+  GUN.stats.lastRemoteFlashAt = performance.now();
+  return rec;
+}
+function clearWorldGunFlashes() {
+  for (const rec of GUN_FX.worldFlashes) {
+    scene.remove(rec.root);
+    for (const s of rec.sprites) s.material.dispose();
+  }
+  GUN_FX.worldFlashes.length = 0;
+}
+
 function gunRecordShot(weapon) {
   const spec = GUN_SPECS[weapon];
   const now = performance.now();
@@ -255,15 +414,28 @@ function gunRecordShot(weapon) {
   if (GUN.shotLog.length > 300) GUN.shotLog.splice(0, GUN.shotLog.length - 300);
   spawnGunMuzzleFx(weapon);
   spawnGunCasing(weapon);
+  // Each shot plays its authored WAV with a slight per-shot pitch change. The
+  // locally-carried gun is full-range/direct (no remote muffle).
+  GUN_AUDIO.playShot(weapon, { remote: false, shotId: GUN.stats.shots });
+  // Every shot also leaves a white world-space tracer, whether it hits, misses,
+  // or happens offline. Start at the real muzzle of the first-person GLB.
+  const dir = new THREE.Vector3(0, 0, -1).applyEuler(new THREE.Euler(pitch, headYaw, 0, 'YXZ')).normalize();
+  const origin = new THREE.Vector3(pos.x, pos.y + EYE_HEIGHT, pos.z);
+  // A hitscan stops at the first solid world surface. The client reports only
+  // that obstruction distance; the room still owns target/zone/damage.
+  const blockedAt = gunWorldHitDistance(origin, dir, spec.range);
+  camera.updateMatrixWorld(true);
+  const muzzleWorld = camera.localToWorld(gunMuzzleLocalNow());
+  const endDistance = Math.min(spec.range, Number.isFinite(blockedAt) ? blockedAt : spec.range);
+  const tracerEnd = origin.clone().addScaledVector(dir, endDistance);
+  spawnGunTracer({ weapon, start: muzzleWorld, end: tracerEnd, source: 'local',
+    attacker: MP && MP.id ? MP.id : 'local', shotId: GUN.stats.shots });
+  GUN.lastShotRay = { origin: origin.toArray(), dir: dir.toArray(), muzzle: muzzleWorld.toArray(),
+    end: tracerEnd.toArray(), blockedAt: Number.isFinite(blockedAt) ? blockedAt : null };
   // Publish after a fresh authoritative state so the room derives this exact
   // camera ray from our current position, head yaw and pitch. The server picks
   // target/zone/damage itself; the client sends no hit target or damage.
   if (MP && MP.online) {
-    // A hitscan stops at the first solid world surface. The client reports
-    // only that obstruction distance; the room still owns target/zone/damage.
-    const dir = new THREE.Vector3(0, 0, -1).applyEuler(new THREE.Euler(pitch, headYaw, 0, 'YXZ')).normalize();
-    const origin = new THREE.Vector3(pos.x, pos.y + EYE_HEIGHT, pos.z);
-    const blockedAt = gunWorldHitDistance(origin, dir, spec.range);
     MP.syncNow();
     if (typeof MP.publishGunFire === 'function') MP.publishGunFire(weapon, GUN.stats.shots, blockedAt);
   }
@@ -362,6 +534,8 @@ function resetGunState() {
   GUN.camTargetPitch = 0; GUN.camAppliedPitch = 0; GUN.camTargetYaw = 0; GUN.camAppliedYaw = 0;
   GUN.lastYawKick = 0;
   clearGunCasings();
+  clearGunTracers();
+  clearWorldGunFlashes();
 }
 
 // Called every animation frame BEFORE updatePlayer so the camera is built
@@ -398,6 +572,21 @@ function updateGun(dt) {
 }
 
 function updateGunEffects(dt) {
+  // Remote players' third-person muzzle flashes are world sprites attached to
+  // no viewmodel: they appear at the remote avatar's real authored muzzle.
+  for (let i = GUN_FX.worldFlashes.length - 1; i >= 0; i--) {
+    const rec = GUN_FX.worldFlashes[i]; rec.age += dt;
+    if (rec.age >= rec.life) {
+      scene.remove(rec.root);
+      for (const s of rec.sprites) s.material.dispose();
+      GUN_FX.worldFlashes.splice(i, 1); continue;
+    }
+    const t = rec.age / rec.life;
+    for (const s of rec.sprites) {
+      s.material.opacity = Math.pow(1 - t, 1.35);
+      const k = s.baseSize * (.82 + t * .70); s.sprite.scale.set(k, k, 1);
+    }
+  }
   // Muzzle flash is very brief, then fades/shrinks to nothing.
   for (let i = GUN_FX.flashes.length - 1; i >= 0; i--) {
     const rec = GUN_FX.flashes[i]; rec.age += dt;
@@ -465,6 +654,9 @@ const gunAPI = {
       lastYawKick: GUN.lastYawKick, lastWeapon: GUN.lastWeapon,
       reserve: { rifle: gunAmmoCount('rifle_bullets'), '9mm': gunAmmoCount('9mm_bullets') },
       activeCasings: GUN_FX.casings.length, activeFlashes: GUN_FX.flashes.length, activeSmoke: GUN_FX.smoke.length,
+      activeTracers: GUN_TRACERS.items.length, activeWorldFlashes: GUN_FX.worldFlashes.length,
+      lastShotRay: GUN.lastShotRay ? { ...GUN.lastShotRay } : null,
+      lastRemote: GUN.stats.lastRemote ? { ...GUN.stats.lastRemote, muzzle: GUN.stats.lastRemote.muzzle.slice(), end: GUN.stats.lastRemote.end.slice() } : null,
     };
   },
   get stats() { return { ...GUN.stats, ...(GUN.stats.lastReload ? { lastReload: { ...GUN.stats.lastReload } } : {}) }; },
@@ -472,6 +664,35 @@ const gunAPI = {
   get flashes() { return GUN_FX.flashes.map((r) => ({ age: r.age, life: r.life, size: r.size })); },
   get smokePuffs() { return GUN_FX.smoke.map((r) => ({ age: r.age, life: r.life, size: r.sprite.scale.x, opacity: r.sprite.material.opacity, visible: r.sprite.visible, position: r.sprite.position.toArray() })); },
   get casings() { return GUN_FX.casings.map((r) => ({ id: r.id, age: r.age, position: r.mesh.position.toArray(), velocity: r.vel.toArray(), angular: r.angular.toArray(), visible: !!r.mesh.parent })); },
+  get tracers() { return GUN_TRACERS.items.map((r) => ({ id: r.id, weapon: r.weapon, source: r.source, attacker: r.attacker, shotId: r.shotId,
+    age: r.age, flightTime: r.flightTime, linger: r.linger, speed: r.speed, distance: r.distance, progress: r.progress,
+    start: r.start.toArray(), end: r.end.toArray(), dir: r.dir.toArray(), head: r.head.toArray(), tail: r.tail.toArray(),
+    trailLength: r.tail.distanceTo(r.head), width: r.width, opacity: r.opacity, visible: r.visible,
+    color: '#' + r.material.color.getHexString(), geometryType: r.geometry.type, opacityMaterial: r.material.type,
+    result: r.result || null })); },
+  get worldFlashes() { return GUN_FX.worldFlashes.map((r) => ({ weapon: r.weapon, age: r.age, life: r.life, at: r.at.toArray(),
+    spriteCount: r.sprites.length, maxOpacity: Math.max(...r.sprites.map((s) => s.material.opacity)),
+    size: r.sprites[0].baseSize })); },
+  get audio() { return GUN_AUDIO.snapshot(); },
+  audioEngine: GUN_AUDIO,
+  mixForDistance: gunAudioMixForDistance,
+  tracerConfig: GUN_TRACERS,
+  /** Called by the multiplayer room-event handler on an observer client. */
+  receiveRemoteShot({ attacker, weapon, shotId, muzzle, end, direction, shotOrigin }) {
+    if (!muzzle || !end) return null;
+    const start = new THREE.Vector3().fromArray(muzzle);
+    const finish = new THREE.Vector3().fromArray(end);
+    GUN.stats.remoteShotsReceived++; GUN.stats.lastRemoteShotAt = performance.now();
+    spawnWorldMuzzleFlash(start, direction, weapon);
+    const tracer = spawnGunTracer({ weapon, start, end: finish, source: 'remote', attacker, shotId });
+    let distance = start.distanceTo(camera.position);
+    if (shotOrigin) distance = camera.position.distanceTo(new THREE.Vector3().fromArray(shotOrigin));
+    const sound = GUN_AUDIO.playShot(weapon, { remote: true, distance, sourceId: attacker, shotId });
+    GUN.stats.lastRemote = { attacker, weapon, shotId, distance, gain: sound && sound.gain,
+      cutoffHz: sound && sound.cutoffHz, filtered: sound && sound.filtered, rate: sound && sound.rate,
+      tracerId: tracer ? tracer.id : null, muzzle: muzzle.slice(), end: end.slice() };
+    return { sound, tracer };
+  },
   reload: tryReloadGun, startTrigger: startGunTrigger, releaseTrigger: releaseGunTrigger,
   fire: () => tryFireGun(vmId, false),
   countAmmo: gunAmmoCount,
@@ -489,3 +710,8 @@ document.addEventListener('keydown', (e) => {
     if (tryReloadGun() > 0) e.preventDefault();
   }
 });
+// Real user gestures let browsers resume the WebAudio clock after autoplay
+// policy suspends a freshly created context. Synthetic test events are harmless.
+for (const type of ['pointerdown', 'keydown']) {
+  window.addEventListener(type, () => GUN_AUDIO.unlock(), { capture: true, passive: true });
+}

@@ -9,14 +9,17 @@ small, cohesive stages under `client/stages/`.
 1. The browser loads `main.js` as a module.
 2. `client/boot.js` imports the reusable ES libraries (`three.module.js`,
    `item-models.js`, `furnace-model.js`, `player-models.js`, `multiplayer.js`,
-   `gun-models.js`) and exposes their exports as globals: `THREE`,
+   `gun-models.js`, `gun-audio.js`) and exposes their exports as globals: `THREE`,
    `createItemModels`, `buildFurnaceModel`, `updateFurnaceFire`,
    `FURNACE_BODY_PROFILE`, `BlockyPlayer`, `MultiplayerClient`. It awaits
    `loadGunModels()` before any stage runs, so the authored Rifle/Uzi geometry,
    PBR materials and embedded textures are available to the synchronous
    viewmodel/drop builders from the first equip. `makeGunStudioEnvironment`
    supplies their neutral reflection map; the root `gun-studio.html` is the
-   transparent-icon renderer using the same loader.
+   transparent-icon renderer using the same loader. `gun-audio.js` exports
+   `GunAudioEngine`, `gunAudioMixForDistance` and `GUN_AUDIO_CONFIG`: the
+   per-shot pitched WAV playback graph and the remote distance gain/low-pass
+   curve (no filter ≤100 m, real lowpass BiquadFilter beyond).
 3. Boot appends the stage files in `CLIENT_STAGE_FILES` order as strict classic
    scripts, awaiting each `load` event. Classic scripts share the browser's
    global lexical environment, so one stage's top-level `const`/`let`/function
@@ -82,6 +85,20 @@ small, cohesive stages under `client/stages/`.
 - Firearms/models: `gun-models.js` (GLB parser/cloner/studio env), stage 07
   catalog/icons, stage 09 held overlay poses, stage 15 world drops and stage
   17a gameplay; network handlers are in stage 17 and `server/room.js`.
+- Gun audio: `gun-audio.js` owns `GunAudioEngine` (WAV decode, per-shot pitch
+  rates, local/remote node graph, gain/lowpass curve, event diagnostics).
+  Stage 17a calls it for local shots and `receiveRemoteShot` handles replicated
+  shots; stage 17's `applyRemoteGunShot` supplies observer distance and the
+  attacker id.
+- Other players holding/firing guns: `player-models.js` `BlockyPlayer` lazily
+  builds `remote-held-rifle` / `remote-held-uzi` GLBs under `gunAnchor`, poses
+  both arms for them, exposes the authored `gun-muzzle-world` marker, and owns
+  the damped `fireGun` spring plus `root.userData.animation.gunKick/gunShots`.
+- Tracers and world flashes: stage 17a `spawnGunTracer` / `updateGunTracers`
+  (white camera-facing ribbon at 720 m/s with fading tail) and
+  `spawnWorldMuzzleFlash` (main-scene sprites for remote shots); stage 17 calls
+  `gunAPI.receiveRemoteShot` for `gun:fire` observers and updates tracers after
+  the multiplayer update every frame.
 - Server messages and debug API additions: stage 17 plus `server/room.js`.
 
 ## Verification

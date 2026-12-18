@@ -199,6 +199,12 @@ class Room {
         const obstruction = Number(msg.blockedAt);
         const maxRange = Number.isFinite(obstruction) ? Math.min(spec.range, Math.max(0, obstruction)) : spec.range;
         const hit = sweepGunRayAgainstPlayers(w, c.id, origin, dir, maxRange);
+        // Every accepted shot is replicated, including clean misses: observers
+        // need the live shooter, muzzle flash, sound and white tracer. The end
+        // is the authoritative player contact or the obstruction/range point.
+        const end = hit ? hit.point : [origin[0] + dir[0] * maxRange, origin[1] + dir[1] * maxRange, origin[2] + dir[2] * maxRange];
+        this.broadcast({ t: 'gun:fire', attacker: c.id, weapon, shotId: seq, origin, dir, maxRange, end,
+          hit: !!hit, hitPoint: hit ? hit.point : null, at: now });
         if (!hit) return; // a clean miss has no authoritative damage event
         const target = hit.target, zone = hit.zone === 'headshot' ? 'headshot' : 'body';
         const requested = spec.damage[zone];

@@ -94,6 +94,21 @@ There are no circular dependencies. `config.js` and `util.js` are leaves.
   survives death backpacks, looting and throwing. Ammunition still uses the
   generic MAX_STACK inventory sanitizer bound; the stricter 128 per UI stack is
   enforced by the client `ITEMS` catalog.
+- `gun:fire` is also broadcast to every client (including the shooter echo,
+  which the owner ignores) after the cadence/sequence checks and before any
+  `player:hit`. Clean misses therefore generate the same replicated event as
+  hits. Public fields are `attacker`, `weapon`, `shotId`, authoritative eye
+  `origin`, unit `dir`, `maxRange`, `end` (hit point when a player is hit,
+  otherwise origin + dir × usable range), `hit`, `hitPoint` and `at`. Target
+  health, zone and damage are still only changed/sent for a real ray hit.
+  Observers use this event for the remote avatar's world recoil, muzzle flash,
+  WAV playback/distance filtering and white tracer; late joiners only need
+  the existing `tool` field in player state to see a gun held.
+- The supplied `rifle.wav` and `uzi.wav` are ordinary static files
+  (`MIME['.wav'] = 'audio/wav'`), tracked at the project root and fetched by the
+  client audio engine; the server performs no audio processing. Audio
+  distance calculation is done by each observer from its camera position to
+  the authoritative shot origin broadcast in `gun:fire`.
 
 ## Verification
 

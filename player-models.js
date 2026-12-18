@@ -9,6 +9,14 @@ const SKIN_TONES = ['#e6b58c', '#c98d64', '#9a6a4e', '#f0c39d', '#b77c55'];
 const HAIR_TONES = ['#3b2a20', '#5a3a22', '#26242a', '#7a5735', '#a17a45'];
 const BOW_DRAW_TIME = 1.0;
 const WALK_REF = 3.64;
+const REMOTE_GUN_SCALE = 0.27;
+// The authored native gun points down +X (Rifle) or -X (Uzi). These yaws map
+// the muzzle to the avatar's forward -Z axis and the receiver sits between the
+// two hands in front of the chest. The anchor is a child of the upper body.
+const REMOTE_GUN_VIEWS = {
+  rifle: { pos: [0.155, 0.325, -0.43], yaw: Math.PI / 2 },
+  uzi: { pos: [0.155, 0.345, -0.40], yaw: -Math.PI / 2 },
+};
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const smooth = (t) => t * t * (3 - 2 * t);
 const easeOut = (t) => 1 - Math.pow(1 - t, 3);
@@ -41,6 +49,10 @@ export class BlockyPlayer {
     this._move = 0;
     this._sprint = 0;
     this._bowDraw = 0;
+    this._gunKick = 0;
+    this._gunKickVel = 0;
+    this._gunShots = 0;
+    this._gunLastShot = null;
     this._tool = '';
     this._name = '';
     this.nameSprite = null;
@@ -179,6 +191,16 @@ export class BlockyPlayer {
     this.bow.visible = false;
     this._setString(0);
 
+    // ---- Third-person firearm hold ---------------------------------------
+    // The authored GLBs are cloned lazily only for an avatar that actually
+    // equips one. The anchor belongs to the upper torso; both arms reach for
+    // its grip/fore-end and the whole rig recoils as a damped spring per shot.
+    this.gunAnchor = new THREE.Group();
+    this.gunAnchor.name = 'gun-hold-anchor';
+    this.gunAnchor.visible = false;
+    this.upper.add(this.gunAnchor);
+    this.guns = {};
+
     this.setName(name);
     this.setTool('');
     this._updateMeshes = true;
@@ -249,14 +271,69 @@ export class BlockyPlayer {
     this.nameSprite = sprite;
   }
 
+  _makeGunModel(id) {
+    const library = globalThis.gunModels;
+    const view = REMOTE_GUN_VIEWS[id];
+    if (!view || !library || typeof library.create !== 'function') return null;
+    try {
+      const model = library.create(id);
+      model.name = 'remote-held-' + id;
+      model.scale.setScalar(REMOTE_GUN_SCALE);
+      model.rotation.set(0, view.yaw, 0);
+      model.userData.remoteHeldGun = true;
+      model.userData.remoteWeapon = id;
+      // A cheap empty marker keeps remote muzzle effects at the true authored
+      // muzzle socket even while the held gun recoils/pitches with its owner.
+      const marker = new THREE.Object3D();
+      marker.name = 'gun-muzzle-world';
+      marker.position.copy(library.info(id).sockets.muzzle);
+      model.add(marker);
+      this.gunAnchor.add(model);
+      this.guns[id] = model;
+      return model;
+    } catch (e) { return null; }
+  }
+
+  // Called from the replicated gun:fire event. Starts one damped world-model
+  // recoil spring kick; repeated Uzi events accumulate naturally.
+  fireGun(weapon, event = {}) {
+    const id = weapon === 'rifle' || weapon === 'uzi' ? weapon : null;
+    if (!id) return false;
+    if (!this.guns[id]) this._makeGunModel(id);
+    if (!this.guns[id]) return false;
+    if (this._tool !== id) this.setTool(id);
+    this._gunKickVel += id === 'rifle' ? 96 : 62;
+    this._gunShots++;
+    this._gunLastShot = { weapon: id, shotId: event.shotId == null ? null : event.shotId, at: performance.now() };
+    return true;
+  }
+
+  getHeldGunMuzzleWorld(target = new THREE.Vector3()) {
+    const id = this._tool === 'rifle' || this._tool === 'uzi' ? this._tool : null;
+    const model = id ? this.guns[id] : null;
+    const marker = model ? model.getObjectByName('gun-muzzle-world') : null;
+    if (!marker) return null;
+    return marker.getWorldPosition(target);
+  }
+
   setTool(tool) {
-    const id = tool === 'axe' || tool === 'pickaxe' || tool === 'bow' ? tool : '';
+    let id = tool === 'axe' || tool === 'pickaxe' || tool === 'bow' || tool === 'rifle' || tool === 'uzi' ? tool : '';
+    if ((id === 'rifle' || id === 'uzi') && !this.guns[id]) this._makeGunModel(id);
+    if ((id === 'rifle' || id === 'uzi') && !this.guns[id]) id = '';
     this._tool = id;
     this.root.userData.tool = id || null;
     this.tools.axe.visible = id === 'axe';
     this.tools.pickaxe.visible = id === 'pickaxe';
     this.bow.visible = id === 'bow';
     if (id !== 'bow') this.bowArrow.visible = false;
+    for (const [name, model] of Object.entries(this.guns)) model.visible = name === id;
+    const gunActive = id === 'rifle' || id === 'uzi';
+    this.gunAnchor.visible = gunActive;
+    if (gunActive) {
+      const view = REMOTE_GUN_VIEWS[id];
+      this.gunAnchor.position.fromArray(view.pos);
+      this.gunAnchor.rotation.set(0, 0, 0);
+    }
   }
 
   _setString(draw) {
@@ -271,6 +348,19 @@ export class BlockyPlayer {
   update(dt, state = {}) {
     dt = clamp(finite(dt, 0), 0, 0.1);
     this._time += dt;
+    // World-model firearm spring. It runs whenever a gun is held; the two
+    // weapons share stiffness/damping but Rifle's impulse is noticeably larger.
+    let gunKick = 0;
+    if (this._tool === 'rifle' || this._tool === 'uzi') {
+      let remain = dt;
+      while (remain > 1e-9) {
+        const h = Math.min(remain, 0.008); remain -= h;
+        this._gunKickVel += (-1800 * this._gunKick - 48 * this._gunKickVel) * h;
+        this._gunKick += this._gunKickVel * h;
+      }
+      if (Math.abs(this._gunKick) < 1e-5 && Math.abs(this._gunKickVel) < 1e-5) { this._gunKick = 0; this._gunKickVel = 0; }
+      gunKick = this._gunKick;
+    } else { this._gunKick = 0; this._gunKickVel = 0; }
     if (Number.isFinite(state.x) && Number.isFinite(state.y) && Number.isFinite(state.z)) {
       this.root.position.set(state.x, state.y, state.z);
     }
@@ -342,6 +432,21 @@ export class BlockyPlayer {
       this.bow.rotation.x = 0; this.bow.rotation.z = 0; this.bow.rotation.y = 0;
     }
 
+    const gunHeld = (this._tool === 'rifle' || this._tool === 'uzi') && !!this.guns[this._tool];
+    if (gunHeld) {
+      // Both arms present the gun from the chest. Right hand supports the grip,
+      // left arm crosses slightly to the fore-end. Recoil travels back through
+      // the shoulders while the anchor pitches muzzle-up below.
+      const aimPitch = clamp(finite(state.pitch, 0), -1.35, 1.35);
+      armRx = 1.035 + aimPitch * 0.48 + stride * 0.045 + gunKick * 0.105;
+      armRz = -0.52;
+      armRrotY = 0.02;
+      armLx = 1.065 + aimPitch * 0.46 - stride * 0.035 + gunKick * 0.090;
+      armLz = 0.64;
+      armLrotY = -0.04;
+      upperX -= aimPitch * 0.065;
+    }
+
     const swing = state.swing;
     if (swing && (swing.tool === 'axe' || swing.tool === 'pickaxe') && swing.t > 0) {
       const u = clamp(finite(swing.t, 0), 0, 1);
@@ -373,6 +478,19 @@ export class BlockyPlayer {
     // readable (handle near-upright, head outward) through windup and strike.
     this.toolAnchorR.rotation.set(-0.22 - armRx * 0.72, 0.08, -0.40);
     this.upper.rotation.set(upperX, upperY, upperZ);
+    if (gunHeld) {
+      const view = REMOTE_GUN_VIEWS[this._tool];
+      const look = clamp(wrapPi(finite(state.headYaw, bodyYaw) - bodyYaw), -2.6, 2.6);
+      this.gunAnchor.position.set(view.pos[0], view.pos[1] + gunKick * 0.011, view.pos[2] + gunKick * 0.060);
+      this.gunAnchor.rotation.x = clamp(finite(state.pitch, 0), -1.35, 1.35) + gunKick * 0.135;
+      this.gunAnchor.rotation.y = look;
+      this.gunAnchor.rotation.z = gunKick * -0.030;
+      this.root.userData.gunInHand = this._tool;
+      this.root.userData.gunKick = gunKick;
+    } else {
+      this.root.userData.gunInHand = null;
+      this.root.userData.gunKick = 0;
+    }
     this.visual.position.y = bob;
     // Small shoulder pads follow arm swing a little, selling the blocky toy look.
     this.shoulderPadL.position.z = Math.sin(this.armL.rotation.x) * 0.055;
@@ -386,6 +504,8 @@ export class BlockyPlayer {
       moving, movingBlend: this._move, sprintBlend: this._sprint,
       phase: this._phase, legLeft: this.legL.rotation.x, legRight: this.legR.rotation.x,
       armLeft: this.armL.rotation.x, armRight: this.armR.rotation.x,
+      tool: this._tool || null, gunInHand: gunHeld ? this._tool : null, gunKick: gunHeld ? gunKick : 0,
+      gunShots: this._gunShots, gunLastShot: this._gunLastShot ? { ...this._gunLastShot } : null,
       swing: swing ? { tool: swing.tool, t: swing.t } : null,
       bowDraw: this._bowDraw, airborne: state.onGround === false,
     };

@@ -265,6 +265,7 @@ function equipViewmodel(id) {
     vmBowArrow.visible = false;
   } else if (isGunViewId(id)) {
     vmMesh = gunModels.create(id);
+    GUN_AUDIO.preload(); // fetch/decode the matching authored WAV while the raise animation plays
   } else {
     const def = ITEM_VIEWMODEL_BUILDERS[id];
     if (def.kind === 'resource') vmMesh = buildResourceItemMesh(id, def.scale);
