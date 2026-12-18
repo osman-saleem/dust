@@ -737,7 +737,7 @@ function computePlacement(slot) {
       // The anchor may be a floor slab or (when standing on a foundation) the
       // foundation's walking top.
       const anchor = pieceById(slot.snapFloor);
-      if (!anchor || !anchor.d || !(IS_FLOOR(anchor.type) || IS_FOUND(anchor.type))) return null;
+      if (!anchor || !anchor.d || !(IS_FLOOR(anchor.type) || IS_FOUND(anchor.type) || IS_WALL(anchor.type))) return null;
       d.x = slot.x; d.z = slot.z;
       d.yaw = slot.yaw || 0;
       d.top = anchor.maxY;
@@ -777,17 +777,24 @@ const IS_SUPPORT_TOP = (t) => t === 'foundation_sq' || t === 'floor_sq';
 // placed in front of); `others` are other built floor slabs, used to continue
 // a platform's frontier when the adjacent tile is already occupied.
 function floorJoinAnchors() {
-  const underfoot = [], others = [];
+  const underfoot = [], others = [], wallTops = [];
   for (const p of BUILD.pieces) {
     if (!p.d || !p.d.poly) continue;
     const walkTop = IS_FLOOR(p.type) || IS_FOUND(p.type);
-    if (!walkTop) continue;
+    if (!walkTop) {
+      // A wall is a narrow top course too. Its rectangular world footprint
+      // supplies the same edge-and-normal geometry as a slab, so a floor can
+      // seat flush on the wall-top side face instead of falling back to a
+      // ground floor or hovering. Both long sides and both wall ends qualify.
+      if (IS_WALL(p.type) && p.d.poly) wallTops.push(p);
+      continue;
+    }
     const under = Math.abs(pos.y - p.maxY) <= 0.1 &&
       pointInPoly([pos.x, pos.z], p.d.poly);
     if (under) underfoot.push(p);
     else if (IS_FLOOR(p.type)) others.push(p);
   }
-  return { underfoot, others };
+  return { underfoot, others, wallTops };
 }
 
 // The four/three edge-flush neighbour slots for a new floor of `type` around

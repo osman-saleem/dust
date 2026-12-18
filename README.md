@@ -366,6 +366,13 @@ items out of the inventory to throw them.
   including tiles attached to other slabs of the same platform. The ghost is
   rebuilt whenever the chosen tile/position changes, so it always previews
   the slab that a click would actually place.
+- Wall tops are floor anchors on every storey: square and triangular floors
+  can attach edge-flush to either long side or end of a wall without any
+  floor already existing at that height. The same ray/top-plane distance
+  ranks all valid square or triangular seats, including upward aims at
+  elevated slabs, so the reticle-nearest aligned tile wins rather than a
+  merely forward-heading selection. `node dbg/task40_floor_walltop_snapping.js`
+  covers triangle alignment and wall-top attachment.
 - **T** opens the shared text chat. Type a message and press **Enter** to send
   it to everyone in the room; sending closes the chat and immediately returns
   the hidden cursor to camera control. **Tab** closes/discards the chat the
@@ -418,6 +425,11 @@ The earlier single-player regression probes remain under `dbg/`:
 
 Additional gameplay regressions:
 
+- `node dbg/task40_floor_walltop_snapping.js` — checks triangle-floor snapping
+  to the actual aimed side of a square slab with an exact shared edge and
+  committed geometry, plus square floors anchored to both long sides and both
+  ends of an upper-storey wall only (wall-top height, flush boundary, selected
+  ghost and committed snapshot).
 - `node dbg/task39_inventory_ui_language.js` — checks computed styling of the
   inventory/hotbar, furnace workbench, backpack, code-lock keypad, options,
   death/respawn dialogs and the untouched vitals bars. `SHOT=1` also writes
