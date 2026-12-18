@@ -235,7 +235,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     { aliceSlot27: afterDeposit.items[27], backpack2: bagAfterDeposit && bagAfterDeposit.items[2], backpackStacks: bagAfterDeposit && bagAfterDeposit.items.filter(Boolean).length });
 
   // Real click Take All: all remaining Bob loot + Alice's stored arrows transfer, bag empties and vanishes.
-  await A.page.click('#backpack-take-all');
+  await puppeteer.clickSelector(A.page, '#backpack-take-all');
   const emptied = await A.page.waitForFunction((uid) => { const isl = window.__island; return !isl.backpacks.all.some((b) => b.uid === uid) && !isl.backpacks.open ? { open: isl.backpacks.open, remaining: isl.backpacks.all.length } : false; }, { timeout: 4000 }, bagA.uid).then((h) => h.jsonValue()).catch(() => null);
   await sleep(220);
   const afterTake = await getState(A), bobAfterTake = await getState(B);

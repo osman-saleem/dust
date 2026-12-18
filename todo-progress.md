@@ -883,3 +883,13 @@ node dbg/task8_bow_arrows.js           ALL PASS (25/25)
 ```
 
 Task23 initially exposed two emulation details while building H2: `MouseEventInit` truncated fractional movement deltas, and hit-testing an off-viewport virtual pointer returned HTML instead of the locked canvas. Fixed both in the wrapper (integer cumulative movementX/Y; locked element target). Task23 then passed 13/13; the other listed probes also passed on the synthetic path. No production/client/server code changed in H2.
+
+## Current backlog round 2 — inventory-style UI language (item 6)
+
+| # | Task | Commit | Check command | Result |
+|---|---|---|---|---|
+| 6 | Make furnace and code-lock UI (and all functional UIs) use inventory styling: plain square transparent slots only slightly brighter than the background; leave the healthbar alone | `a627cc3` | `SHOT=1 node dbg/task39_inventory_ui_language.js` | PASS (10/10), exit 0, zero page errors. Inventory/hotbar `.slot`: 104×104, radius 0, neutral translucent `rgba(225,228,228,.20)` fill replacing opaque warm-brown rounded bevel/glow; selected slot flattened translucent blue. Furnace workbench, all six fuel/ore/output slots (78×78), death backpack (52×52), and code-lock digits/keys (64×64) are perfect square flat translucent neutral tiles; buttons flat square-edged translucent. Removed brown/teal/orange gradients, colored borders/glows, rounded pill radii and serif titles. Shared neutral dark translucent sheet `rgba(23,26,29,.82–.84)` + white system-ui headings for furnace, backpack, code keypad, options and death/respawn; blur backdrop remains for readability. Health/water/hunger gradient bars explicitly unchanged and asserted. Radials untouched (task37 still PASS). Regenerated screenshots inspected: `dbg/task3_furnace_gui.png`, `dbg/task35_codepad_set.png`, `dbg/task26_backpack_loot_open.png`, `dbg/task39_inventory_ui.png`; unrelated captures restored. Additional regressions on branch: task3_furnace 66/66, task35_code_lock 40/40, task26_death_backpack 17/17, task37 10/10. |
+
+Note: `616367d` on this branch is a test-harness follow-up discovered while verifying the UI: seven remaining Puppeteer `page.click(selector)` calls in task3/task19/task21/task26/task28 were routed through `puppeteer.clickSelector(page, selector)`, which computes the centre in-page and uses the synthetic `page.mouse` wrapper. No trackable `page.click` native path remains in `dbg/*.js`.
+
+### Feature-branch verification after syncing primary (inventory UI) — pending final sync run

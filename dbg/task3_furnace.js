@@ -245,10 +245,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   check('output slots reject player deposits (charcoal cannot be put in)', s12.inv[15] && s12.inv[15].id === 'charcoal' && s12.out.every((x) => x === null), { out: s12.out, inv15: s12.inv[15] });
 
   // Button toggles only with fuel.
-  await page.click('#furnace-toggle'); await sleep(140);
+  await puppeteer.clickSelector(page, '#furnace-toggle'); await sleep(140);
   let on1 = await ev(() => { const isl = window.__island; const f = isl.deploy.furnaces[isl.deploy.furnaces.length - 1]; return { on: f.on, state: document.getElementById('furnace-state').textContent, label: document.getElementById('furnace-toggle').textContent, hot: document.getElementById('furnace-state').classList.contains('on'), disabled: document.getElementById('furnace-toggle').disabled }; });
   check('GUI Turn On button turns the fueled furnace on and reflects ON state', on1.on && on1.state === 'ON' && on1.label === 'Turn Off' && on1.hot && !on1.disabled, on1);
-  await page.click('#furnace-toggle'); await sleep(160);
+  await puppeteer.clickSelector(page, '#furnace-toggle'); await sleep(160);
   let off1 = await ev(() => { const isl = window.__island; const f = isl.deploy.furnaces[isl.deploy.furnaces.length - 1]; return { on: f.on, state: document.getElementById('furnace-state').textContent, label: document.getElementById('furnace-toggle').textContent }; });
   check('same button turns it back off', !off1.on && off1.state === 'OFF' && off1.label === 'Turn On', off1);
   await drag(F.fuel, inv(22)); let emptyFuel = await fs();
@@ -318,7 +318,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await drag(F['out' + firstIdx], inv(21)); await sleep(100);
   const afterDragOut = await ev((idx) => { const isl = window.__island; const f = isl.deploy.furnaces[isl.deploy.furnaces.length - 1]; const c = (id) => isl.inventory.slots.reduce((a, s) => a + (s && s.id === id ? s.count : 0), 0); return { slot: f.output[idx], inv21: isl.inventory.slots[21], metalTotal: c('metal'), invIcon: isl.inventory.slots[21] && isl.items[isl.inventory.slots[21].id].iconUrl.startsWith('data:image/png') }; }, firstIdx);
   check('refined metal output can be dragged out into inventory; slot becomes empty', afterDragOut.slot === null && afterDragOut.inv21 && afterDragOut.inv21.id === 'metal' && afterDragOut.inv21.count === 300 && afterDragOut.metalTotal === 300 && afterDragOut.invIcon, afterDragOut);
-  await page.click('#furnace-take'); await sleep(200);
+  await puppeteer.clickSelector(page, '#furnace-take'); await sleep(200);
   const afterTake = await ev(() => { const isl = window.__island; const f = isl.deploy.furnaces[isl.deploy.furnaces.length - 1]; const c = (id) => isl.inventory.slots.reduce((a, s) => a + (s && s.id === id ? s.count : 0), 0); return { out: f.output.map((s) => s && ({ id: s.id, count: s.count })), charcoal: c('charcoal'), sulfur: c('sulfur'), metal: c('metal'), disabled: document.getElementById('furnace-take').disabled }; });
   check('Take Outputs moves all remaining charcoal/sulfur/metal into player inventory', afterTake.out.every((s) => s === null) && afterTake.charcoal === invBeforeTake.charcoal + 800 && afterTake.sulfur === invBeforeTake.sulfur + 600 && afterTake.metal === invBeforeTake.metal + 300 && afterTake.disabled, { afterTake, invBeforeTake });
 

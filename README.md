@@ -310,6 +310,20 @@ from near spawn out past 2.6 km. Broken nodes still do not respawn.
   replicate to every client. The room unions successful authorizations rather
   than replacing them and is authoritative for wrong-code damage/death state.
 
+## Inventory-style UI
+
+The inventory is the visual reference for the game's functional menus, after
+`inventory-styling.webp`: neutral translucent dark sheets with white sans-serif
+headings, flat square controls, and transparent square slots that are only a
+little brighter than what lies behind them. Inventory/hotbar slots, the clay
+furnace workbench (all six fuel/ore/output slots and buttons), the code-lock
+keypad (64 px square digits, number keys and a plain translucent ENTER),
+death-backpack looting and the options/death dialogs all use this language.
+The old brown/teal/orange material skins, rounded bevels, colourful glow
+gradients and serif display titles are gone. The green/blue/orange health,
+water and hunger bars are deliberately unchanged. Radial menus instead keep
+the shared building-wheel style described below.
+
 ## One radial-menu style
 
 The building-piece wheel is the visual reference for every radial menu in
@@ -404,6 +418,10 @@ The earlier single-player regression probes remain under `dbg/`:
 
 Additional gameplay regressions:
 
+- `node dbg/task39_inventory_ui_language.js` — checks computed styling of the
+  inventory/hotbar, furnace workbench, backpack, code-lock keypad, options,
+  death/respawn dialogs and the untouched vitals bars. `SHOT=1` also writes
+  `dbg/task39_inventory_ui.png` (open transparent inventory squares).
 - `node dbg/task37_radial_style_consistency.js` — verifies the shared radial
   design: building, furnace and code-lock rings/hubs have identical computed
   backgrounds and shadows; glyphs use the same reds; selected choices use the

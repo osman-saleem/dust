@@ -256,7 +256,7 @@ const near = (a, b, tol) => typeof a === 'number' && typeof b === 'number' && Ma
 
   // ---------- real death screen -> RESPAWN button -> server resets health to 100 ----------
   await front(B, 280);
-  await B.page.click('#respawn-btn');
+  await puppeteer.clickSelector(B.page, '#respawn-btn');
   await sleep(900);
   let br = await getState(B);
   sc = await getState(C);

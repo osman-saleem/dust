@@ -205,6 +205,18 @@ async function installOnPage(page) {
   Object.defineProperty(page, 'mouse', { configurable: true, enumerable: true, value: mouse });
 }
 
+// Selector clicks also stay synthetic: find the element's centre in the page
+// and feed it to VirtualMouse instead of Puppeteer's native Page.click path.
+async function clickSelector(page, selector) {
+  const point = await page.evaluate((sel) => {
+    const el = document.querySelector(sel);
+    if (!el) throw new Error('clickSelector: no element for ' + sel);
+    const r = el.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  }, selector);
+  await page.mouse.click(point.x, point.y);
+}
+
 const wrapped = Object.create(realPuppeteer);
 wrapped.launch = async function launch(options = {}) {
   // Still keep Chromium off the desktop. Mouse events themselves never use
@@ -221,3 +233,4 @@ wrapped.launch = async function launch(options = {}) {
 module.exports = wrapped;
 module.exports.installOnPage = installOnPage;
 module.exports.installVirtualInput = installVirtualInput;
+module.exports.clickSelector = clickSelector;
