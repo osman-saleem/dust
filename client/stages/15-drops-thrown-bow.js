@@ -7,6 +7,21 @@ const dropped = []; // { id, mesh, vel, sleeping }
 const PICKUP_DIST = 2.6;
 let target = null;
 const pickupTmp = new THREE.Vector3();
+const TOOL_DROP_SCALE = 0.245; // a 0.64 m axe / 0.60 m pickaxe, not the ~2.6 m modelling units
+
+function buildDroppedDeployable(id) {
+  const built = id === 'door' ? buildDoorModel(false) : buildLadderModel(false);
+  const root = built.root;
+  root.name = id + '-dropped-model';
+  root.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(root);
+  // restItem() lays a dropped prop on rotation.x=+PI/2: local +Z becomes
+  // world down, so its max local Z is exactly the ground-contact lift.
+  root.userData.restLift = Math.max(0.02, box.max.z);
+  root.userData.pickupCenter = { x: (box.min.x + box.max.x) / 2, y: 0, z: 0 };
+  root.userData.droppedFromModel = id + '-model';
+  return root;
+}
 
 // World mesh for a dropped item. Tools, every resource chunk, wood and the
 // building plan each have their real model; unknown future items keep the
@@ -26,10 +41,20 @@ function buildItemMesh(id) {
     gun.userData.pickupCenter = { x: 0, y: 0, z: 0 };
     return gun;
   }
-  if (id === 'axe') return buildAxeMesh(1);
-  if (id === 'pickaxe') return buildPickaxeMesh(1);
+  if (id === 'axe' || id === 'pickaxe') {
+    const tool = id === 'axe' ? buildAxeMesh(TOOL_DROP_SCALE) : buildPickaxeMesh(TOOL_DROP_SCALE);
+    tool.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(tool);
+    // Tools have real thickness now that they are at human scale: rest on the
+    // lowest actual face (rotation.x=+PI/2 => original max Z points down).
+    tool.userData.restLift = Math.max(0.02, box.max.z);
+    tool.userData.pickupCenter = { x: (box.min.x + box.max.x) / 2, y: 0, z: 0 };
+    tool.userData.toolDropScale = TOOL_DROP_SCALE;
+    return tool;
+  }
   if (id === 'bow') return buildBowMesh(1);
   if (id === 'arrow') return buildArrowMesh(1);
+  if (id === 'door' || id === 'ladder') return buildDroppedDeployable(id);
   if (id === 'code_lock') return buildCodeLockModel({ ghost: false }).root;
   if (id === 'furnace') {
     const root = buildFurnaceModel({ scale: 1, withLight: false }).root;

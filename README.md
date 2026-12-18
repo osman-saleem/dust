@@ -585,6 +585,36 @@ gradients and serif display titles are gone. The green/blue/orange health,
 water and hunger bars are deliberately unchanged. Radial menus instead keep
 the shared building-wheel style described below.
 
+### Model-rendered inventory icons and dropped items
+
+Every item that has a real 3D model uses a transparent screenshot of that
+model as its inventory icon. The fourteen rendered icons are `axe`, `wood`,
+`build_plan`, `bow`, `arrow`, `pickaxe`, `door`, `ladder`, `furnace`,
+`code_lock`, `stone`, `metal_ore`, `high_quality_metal_ore` and `sulfur_ore`;
+the authored Rifle/Uzi PNG renders are unchanged. Each is a 256×256 RGBA
+cutout under `icons/`, generated from the game's own `buildItemMesh` result in
+a lit transparent studio by `node dbg/render_item_icons.js` (server running on
+8021). The script also embeds the PNG bytes as data URLs in `item-icons.js`,
+imported before the stages and assigned in stage07 so existing synchronous
+`data:image/png` slot rendering still works. `ITEMS[id].iconModel` points at
+the source render file. Ammunition and refined furnace outputs have no authored
+3D model and keep their drawn icons. `SHOT=1 node
+dbg/task55_model_icons_world_models.js` checks all fourteen PNGs, alpha/cutout
+coverage, catalog/file byte identity and the real inventory display.
+- **Dropped Door and Ladder are their real world models.** Dragging either out
+  now builds the same multi-part wooden door (boards, braces, hinges, brass
+  knobs) or rail/rung ladder used by deployment, at full upright design size;
+  `restItem` lays it on its side with the measured ground-contact lift so its
+  lowest face rests on the terrain. Both remain ordinary stack drops that can
+  be picked back up. `window.__island.inventory.dropped` records show
+  `mesh.name === 'door-dropped-model'/'ladder-dropped-model'` and
+  `droppedFromModel`.
+- **Dropped Axe and Pickaxe are compact, grounded tools.** Their world drops
+  now use `TOOL_DROP_SCALE = 0.245` of the modelling frame — about **0.64 m**
+  for the axe and **0.60 m** for the pickaxe instead of the old ~2.6 m giants.
+  `restLift` is measured from each model's real thickness (no default-radius
+  gap or penetration). The held viewmodels and their poses are unchanged.
+
 ### Text encoding and UI glyphs
 
 All served source and markup are UTF-8, and the UI draws its punctuation as

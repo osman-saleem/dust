@@ -83,6 +83,18 @@ small, cohesive stages under `client/stages/`.
   and clamping; `__island.mouseSensitivity` exposes it to probes. Option widget
   markup/styling is in root `index.html` beside the FOV slider.
 - Add/edit an item or inventory icon: stage 07 (`ITEMS`, builder helpers).
+- Model-rendered icons: `dbg/render_item_icons.js` builds each real world model
+  via `buildItemMesh`, renders in its own transparent studio and writes
+  `icons/<id>.png` plus root `item-icons.js` (`ITEM_RENDERED_ICON_URLS` data
+  URLs). `client/boot.js` imports it before stage07, which assigns the images
+  to the fourteen `RENDERED_MODEL_ICON_IDS` and tags `iconModel`/`iconKind`.
+  Re-run the script with the server up after changing a model or its pose
+  (studio orientation map `ORIENT` only presents the existing mesh).
+- Dropped item models: stage15 `buildItemMesh` uses `TOOL_DROP_SCALE=.245`
+  for axe/pickaxe and measured `restLift` (box.max.z for the +PI/2 lying
+  rotation) and `buildDroppedDeployable` reuses stage13
+  `buildDoorModel(false)`/`buildLadderModel(false).root` for door/ladder
+  drops. Probe: `dbg/task55_model_icons_world_models.js`.
 - Death, ragdoll limbs, backpacks: stage 14 (respawn defaults in 08).
 - Building rules/snapping/stability: stage 10 for placement rules, stage 12 for
   aimed ranking/ghost and stability debug queries, stage 11 for visuals/commit,
