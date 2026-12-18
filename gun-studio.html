@@ -1,0 +1,55 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Dust gun model studio</title>
+<style>html,body{margin:0;background:#303338}canvas{display:block}</style>
+<script type="importmap">{"imports":{"three":"./three.module.js"}}</script>
+<script type="module">
+  import * as THREE from 'three';
+  import { loadGunModels, makeGunStudioEnvironment } from './gun-models.js';
+  // Small verification/generation studio for the two authored GLBs. It uses
+  // the same loader as the game; probes can inspect real geometry or render
+  // transparent icon PNGs from it without touching the game's WebGL canvas.
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.setClearColor(0x000000, 0);
+  renderer.setPixelRatio(1);
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(40, 1, 0.01, 100);
+  camera.rotation.order = 'YXZ';
+  const hemi = new THREE.HemisphereLight(0xdde8ff, 0x57514a, 1.15);
+  scene.add(hemi);
+  const key = new THREE.DirectionalLight(0xfff3e0, 1.8);
+  key.position.set(2.5, 4, 3.5); scene.add(key);
+  const fill = new THREE.DirectionalLight(0xcbdcff, 0.7);
+  fill.position.set(-3, 1, 1.5); scene.add(fill);
+  const lib = await loadGunModels();
+  const env = makeGunStudioEnvironment(renderer);
+  lib.setEnvironment(env);
+  scene.environment = env;
+  let current = null;
+  function frame(id, opts = {}) {
+    if (current) scene.remove(current);
+    const w = opts.width || 512, h = opts.height || 512;
+    renderer.setSize(w, h, false);
+    renderer.domElement.style.width = w + 'px'; renderer.domElement.style.height = h + 'px';
+    if (!document.body.contains(renderer.domElement)) document.body.appendChild(renderer.domElement);
+    renderer.setClearColor(0x000000, opts.alpha === false ? 1 : 0);
+    scene.background = opts.background || null;
+    camera.fov = opts.fov || 40; camera.aspect = w / h; camera.near = opts.near || 0.01; camera.far = 100;
+    camera.position.fromArray(opts.camera || [0, 0, 3]);
+    camera.up.set(0, 1, 0);
+    camera.lookAt(new THREE.Vector3().fromArray(opts.target || [0, 0, 0]));
+    camera.updateProjectionMatrix();
+    const g = lib.create(id);
+    g.position.fromArray(opts.pos || [0, 0, 0]);
+    g.scale.setScalar(opts.scale || 1);
+    if (opts.euler) g.rotation.set(opts.euler[0], opts.euler[1], opts.euler[2], opts.order || 'XYZ');
+    if (opts.quat) g.quaternion.fromArray(opts.quat);
+    g.updateMatrixWorld(true);
+    scene.add(g); current = g;
+    renderer.render(scene, camera);
+    return { bounds: new THREE.Box3().setFromObject(g).toArray ? undefined : undefined };
+  }
+  window.gunStudio = { THREE, lib, renderer, scene, camera, frame, info: (id) => lib.info(id) };
+  window.gunStudioReady = true;
+</script>

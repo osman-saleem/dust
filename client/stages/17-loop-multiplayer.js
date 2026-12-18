@@ -755,10 +755,12 @@ function createGameMultiplayer() {
     let incoming = Array.isArray(msg.dir) && msg.dir.length === 3 && msg.dir.every(Number.isFinite)
       ? new THREE.Vector3(Number(msg.dir[0]), Number(msg.dir[1]), Number(msg.dir[2])) : null;
     if (incoming && incoming.lengthSq() < 1e-12) incoming = null;
+    const gunWeapon = msg.weapon === 'rifle' || msg.weapon === 'uzi' ? msg.weapon : null;
+    const gunSpec = gunWeapon ? GUN_SPECS[gunWeapon] : null;
     if (msg.rec) adoptServerArrowDrop(msg);
     if (targetId === S.id) {
       const delta = health - newHealth;
-      if (delta > 0) damagePlayer(delta, zone === 'headshot' ? 'headshot' : 'arrow');
+      if (delta > 0) damagePlayer(delta, gunWeapon || (zone === 'headshot' ? 'headshot' : 'arrow'));
       return;
     }
     const r = S.players.get(targetId);
@@ -776,6 +778,20 @@ function createGameMultiplayer() {
       }
     }
     if (msg.attacker === S.id) {
+      if (gunSpec) {
+        // Gun hits share the arrow blood pipeline, but keep their own shot
+        // statistics so the bow's diagnostics stay bow-only.
+        const gs = GUN.stats;
+        gs.hits++;
+        if (zone === 'headshot') gs.headshotHits++; else gs.bodyHits++;
+        gs.confirmedHits++;
+        gs.lastTarget = targetId; gs.lastTargetName = r ? r.name : null; gs.lastZone = zone;
+        gs.lastDamage = Number(msg.damage) || gunSpec.damage[zone === 'headshot' ? 'headshot' : 'body'];
+        gs.lastPoint = Array.isArray(msg.point) ? msg.point.map((n) => +Number(n).toFixed(3)) : null;
+        gs.lastWeapon = gunWeapon; gs.lastShotId = msg.shotId ?? null;
+        if (point) spawnBloodSplatter(point, incoming, zone, targetId);
+        return;
+      }
       ARROW_HIT_STATS.hits++;
       if (zone === 'headshot') ARROW_HIT_STATS.headshotHits++; else ARROW_HIT_STATS.bodyHits++;
       ARROW_HIT_STATS.lastTarget = targetId;
@@ -1016,6 +1032,12 @@ function createGameMultiplayer() {
       uid: String(hit.uid), point, dir,
     });
   }
+  function publishGunFire(weapon, seq, blockedAt) {
+    if (!client.online) return false;
+    const payload = { weapon: String(weapon), seq: Number(seq) || 0 };
+    if (Number.isFinite(blockedAt)) payload.blockedAt = Math.max(0, Math.ceil(blockedAt * 100) / 100);
+    return client.op('gun:fire', payload);
+  }
   function notifyRespawn() {
     if (!client.online) return false;
     return client.op('player:respawn', {});
@@ -1135,7 +1157,7 @@ function createGameMultiplayer() {
     client,
     update,
     syncNow: sendPlayerStateNow,
-    publishPlayerHit, notifyRespawn, publishDeath, publishBackpackSet,
+    publishPlayerHit, publishGunFire, notifyRespawn, publishDeath, publishBackpackSet,
     playerCanCarryArrow, isPlayerPresent, capturePlayerEmbed,
     publishBuildAdd, publishBuildRemove, publishDeployAdd, publishDeployRemove, publishDoor, publishFurnace,
     publishLockPlace, publishLockSetCode, publishLockAuthorize, publishLockUnlock, publishLockRemove, publishLockKnock,
@@ -1160,7 +1182,7 @@ MP.start();
 animate();
 
 // Debug hook for browser console inspection.
-window.__island = { scene, camera, renderer, terrain, water, sampleTerrain, groundAt, playerGroundAt, cabin, floorRegions, addItem, items: ITEMS, itemModels: ITEM_MODELS, player: { pos, vel }, keys, get walkSpeed() { return WALK_SPEED; }, get runSpeed() { return RUN_SPEED; }, get airMove() { return AIR_MOVE; }, get airControl() { return AIR_CONTROL; }, get jumpVelocity() { return JUMP_VELOCITY; }, get jumpHeight() { return JUMP_HEIGHT; }, get wallTopMargin() { return WALL_TOP_MARGIN; }, setYaw: (v) => { yaw = v; headYaw = v; }, setPitch: (v) => { pitch = v; }, get yaw() { return yaw; }, get headYaw() { return headYaw; }, get altHeld() { return altHeld; }, get optionsOpen() { return optionsOpen; }, get started() { return started; }, warp: (x, z) => { pos.set(x, groundAt(x, z), z); vel.set(0, 0, 0); onGround = true; }, tick: updatePlayer, get onGround() { return onGround; }, get landPause() { return landPause; }, colliderCount: colliders.length, colliders, treeCount, trees, CHOP_HITS, TREE_WOOD_PER_HIT, RESOURCE_NODE_HITS, resourceNodes, resourceTypes: RESOURCE_TYPES, get sparkStats() { return { ...SPARK_STATS, active: sparks.length }; }, get swingState() { const pose = swingT >= 0 && swingTool && SWING_ANIM[swingTool] ? swingPose(swingTool, THREE.MathUtils.clamp(swingT, 0, 1)) : null; return { t: swingT, tool: swingTool, cooldown: swingCooldown, primaryHeld, pose }; }, swing: startSwing, pickaxeHit, chopHit, get swingCfg() { return { axe: { ...SWING_CFG.axe }, pickaxe: { ...SWING_CFG.pickaxe } }; }, swingPoseAt: (tool, u) => swingPose(tool, u), get swingAnimKeys() { return SWING_ANIM; }, get swinging() { return swingT >= 0; }, get vm() { return vmId; }, get vmGroup() { return vmGroup; }, get vmBowRest() { return { p: VM_BOW_REST.p.slice(), r: VM_BOW_REST.r.slice() }; }, get vmBowAim() { return { p: VM_BOW_AIM.p.slice(), r: VM_BOW_AIM.r.slice() }; }, get vmSway() { return { phase: VM_SWAY.phase, blend: VM_SWAY.blend, sprintMix: VM_SWAY.sprintMix, rate: VM_SWAY.rate, offset: { ...VM_SWAY.offset } }; }, get sprintingNow() { return playerSprinting; }, get bow() { return { drawTime: BOW.drawTime, chambered: BOW.chambered, magazineSize: BOW.magazineSize, drawing: BOW.drawing, drawT: BOW.drawT, drawProgress: BOW.drawing ? BOW.drawT / BOW.drawTime : 0, ready: BOW.ready, rmbHeld: BOW.rmbHeld, shots: BOW.shots, ammo: countArrows(), returnT: BOW.returnT, returnTime: BOW.returnTime }; }, get bowArrowView() { return vmBowArrow; }, get bowTipNdc() { return bowTipNdcNow(); }, get arrowProjectiles() { return flyingArrows; }, get arrowSpeed() { return ARROW_SPEED; }, bowStart: startBowDraw, bowRelease: releaseBowDraw, bowFire: tryFireBow, get vmLookSway() { return { yawVel: VM_LOOK.yawVel, pitchVel: VM_LOOK.pitchVel, rawYawVel: VM_LOOK.rawYawVel, rawPitchVel: VM_LOOK.rawPitchVel, targetX: VM_LOOK.targetX, targetY: VM_LOOK.targetY, x: VM_LOOK.x, y: VM_LOOK.y, maxX: VM_LOOK.maxX, maxY: VM_LOOK.maxY, ref: VM_LOOK.ref, velTau: VM_LOOK.velTau, offsetTau: VM_LOOK.offsetTau }; }, treeDebug, treePositions, treeBillboards, get treeSpCounts() { return SPECIES.map((s) => s.trees.length); }, species: SPECIES.map((s) => ({ id: s.id, trunkColor: s.trunkColor, canopyColor: s.canopyColor })), boulderCount, boulderPositions, logCount, branchCount, logPositions, branchPositions, woodDiag, setDayTime: (t) => { timeOfDay = ((t % 1) + 1) % 1; if (MP && MP.online) MP.setClock(timeOfDay); }, dayLength: DAY_LENGTH, get timeOfDay() { return timeOfDay; }, chat: { get open() { return chatOpen; }, get messages() { return chatMessages; }, get input() { return chatInputEl.value; }, openChat, closeChat, sendChatMessage }, inventory: { slots: inv, dropped, defaults: () => makeDefaultInventory(), get open() { return invOpen; }, get selected() { return selected; }, get target() { return target; }, toggle: toggleInventory, selectHotbar, throwItem, tryPickup, setLocked: (v) => { locked = v; syncOverlay(); } }, build: buildAPI, deploy: deployAPI, furnace: deployAPI, foliage: foliageAPI, treeModels: treeModelAPI, buildModels: buildModelsAPI, shortGrass: shortGrassAPI, grass: shortGrassAPI, multiplayer: MP, damagePlayer, respawnPlayer, get vitals() { return vitalsSnapshot(); }, get bloodStats() { return { ...BLOOD_STATS, active: bloodDrops.length, config: BLOOD_CONFIG }; }, get arrowHitStats() { return { ...ARROW_HIT_STATS }; }, spawnBloodSplatter, get billboardDist() { return BILLBOARD_DIST; }, backpacks: backpackAPI, corpses: corpseAPI, buildingShards: buildingShardsAPI };
+window.__island = { scene, camera, renderer, terrain, water, sampleTerrain, groundAt, playerGroundAt, cabin, floorRegions, addItem, items: ITEMS, itemModels: ITEM_MODELS, player: { pos, vel }, keys, get walkSpeed() { return WALK_SPEED; }, get runSpeed() { return RUN_SPEED; }, get airMove() { return AIR_MOVE; }, get airControl() { return AIR_CONTROL; }, get jumpVelocity() { return JUMP_VELOCITY; }, get jumpHeight() { return JUMP_HEIGHT; }, get wallTopMargin() { return WALL_TOP_MARGIN; }, setYaw: (v) => { yaw = v; headYaw = v; }, setPitch: (v) => { pitch = v; }, get yaw() { return yaw; }, get headYaw() { return headYaw; }, get altHeld() { return altHeld; }, get optionsOpen() { return optionsOpen; }, get started() { return started; }, warp: (x, z) => { pos.set(x, groundAt(x, z), z); vel.set(0, 0, 0); onGround = true; }, tick: updatePlayer, get onGround() { return onGround; }, get landPause() { return landPause; }, colliderCount: colliders.length, colliders, treeCount, trees, CHOP_HITS, TREE_WOOD_PER_HIT, RESOURCE_NODE_HITS, resourceNodes, resourceTypes: RESOURCE_TYPES, get sparkStats() { return { ...SPARK_STATS, active: sparks.length }; }, get swingState() { const pose = swingT >= 0 && swingTool && SWING_ANIM[swingTool] ? swingPose(swingTool, THREE.MathUtils.clamp(swingT, 0, 1)) : null; return { t: swingT, tool: swingTool, cooldown: swingCooldown, primaryHeld, pose }; }, swing: startSwing, pickaxeHit, chopHit, get swingCfg() { return { axe: { ...SWING_CFG.axe }, pickaxe: { ...SWING_CFG.pickaxe } }; }, swingPoseAt: (tool, u) => swingPose(tool, u), get swingAnimKeys() { return SWING_ANIM; }, get swinging() { return swingT >= 0; }, get vm() { return vmId; }, get vmGroup() { return vmGroup; }, get vmBowRest() { return { p: VM_BOW_REST.p.slice(), r: VM_BOW_REST.r.slice() }; }, get vmBowAim() { return { p: VM_BOW_AIM.p.slice(), r: VM_BOW_AIM.r.slice() }; }, get vmSway() { return { phase: VM_SWAY.phase, blend: VM_SWAY.blend, sprintMix: VM_SWAY.sprintMix, rate: VM_SWAY.rate, offset: { ...VM_SWAY.offset } }; }, get sprintingNow() { return playerSprinting; }, get bow() { return { drawTime: BOW.drawTime, chambered: BOW.chambered, magazineSize: BOW.magazineSize, drawing: BOW.drawing, drawT: BOW.drawT, drawProgress: BOW.drawing ? BOW.drawT / BOW.drawTime : 0, ready: BOW.ready, rmbHeld: BOW.rmbHeld, shots: BOW.shots, ammo: countArrows(), returnT: BOW.returnT, returnTime: BOW.returnTime }; }, get bowArrowView() { return vmBowArrow; }, get bowTipNdc() { return bowTipNdcNow(); }, get arrowProjectiles() { return flyingArrows; }, get arrowSpeed() { return ARROW_SPEED; }, bowStart: startBowDraw, bowRelease: releaseBowDraw, bowFire: tryFireBow, get vmLookSway() { return { yawVel: VM_LOOK.yawVel, pitchVel: VM_LOOK.pitchVel, rawYawVel: VM_LOOK.rawYawVel, rawPitchVel: VM_LOOK.rawPitchVel, targetX: VM_LOOK.targetX, targetY: VM_LOOK.targetY, x: VM_LOOK.x, y: VM_LOOK.y, maxX: VM_LOOK.maxX, maxY: VM_LOOK.maxY, ref: VM_LOOK.ref, velTau: VM_LOOK.velTau, offsetTau: VM_LOOK.offsetTau }; }, treeDebug, treePositions, treeBillboards, get treeSpCounts() { return SPECIES.map((s) => s.trees.length); }, species: SPECIES.map((s) => ({ id: s.id, trunkColor: s.trunkColor, canopyColor: s.canopyColor })), boulderCount, boulderPositions, logCount, branchCount, logPositions, branchPositions, woodDiag, setDayTime: (t) => { timeOfDay = ((t % 1) + 1) % 1; if (MP && MP.online) MP.setClock(timeOfDay); }, dayLength: DAY_LENGTH, get timeOfDay() { return timeOfDay; }, chat: { get open() { return chatOpen; }, get messages() { return chatMessages; }, get input() { return chatInputEl.value; }, openChat, closeChat, sendChatMessage }, inventory: { slots: inv, dropped, defaults: () => makeDefaultInventory(), get open() { return invOpen; }, get selected() { return selected; }, get target() { return target; }, toggle: toggleInventory, selectHotbar, throwItem, tryPickup, setLocked: (v) => { locked = v; syncOverlay(); } }, build: buildAPI, deploy: deployAPI, furnace: deployAPI, foliage: foliageAPI, treeModels: treeModelAPI, buildModels: buildModelsAPI, shortGrass: shortGrassAPI, grass: shortGrassAPI, multiplayer: MP, damagePlayer, respawnPlayer, get vitals() { return vitalsSnapshot(); }, get bloodStats() { return { ...BLOOD_STATS, active: bloodDrops.length, config: BLOOD_CONFIG }; }, get arrowHitStats() { return { ...ARROW_HIT_STATS }; }, spawnBloodSplatter, get billboardDist() { return BILLBOARD_DIST; }, backpacks: backpackAPI, corpses: corpseAPI, buildingShards: buildingShardsAPI, guns: gunAPI, GUN_VIEW_POSES, gunViewCamera, gunViewScene, get vmGunPose() { return isGunViewId(vmId) ? { id: vmId, reference: GUN_VIEW_POSES[vmId].reference, rest: GUN_VIEW_POSES[vmId].rest, position: vmGroup.position.toArray(), rotation: vmGroup.rotation.toArray().slice(0, 3), quaternion: vmGroup.quaternion.toArray(), groupScale: vmGroup.scale.toArray(), modelScale: GUN_VIEW_POSES[vmId].scale, cameraFov: gunViewCamera.fov, overlayPass: vmGroup.parent === gunViewCamera, children: vmMesh ? vmMesh.children.length : 0 } : null; } };
 
 function animate() {
   requestAnimationFrame(animate);
@@ -1169,7 +1191,9 @@ function animate() {
     const t = clock.elapsedTime;
     cabin.fireLight.intensity = 2.4 + Math.sin(t * 9.3) * 0.35 + Math.sin(t * 23.7) * 0.2;
   }
+  updateGun(dt);
   updatePlayer(dt);
+  updateGunEffects(dt);
   updateDeploy(dt);
   updateFurnaceHold(dt);
   updateCodeLockHold(dt);
@@ -1192,4 +1216,15 @@ function animate() {
   updateShortGrass(dt);
   MP.update(dt);
   renderer.render(scene, camera);
+  // Firearms use the dedicated reference-matched lens and fixed studio fill.
+  // The overlay shares the depth buffer with the world only until clearDepth:
+  // opaque gun surfaces occlude each other, while world geometry behind stays.
+  if (vmGroup.parent === gunViewCamera) {
+    const aspect = window.innerWidth / window.innerHeight;
+    if (gunViewCamera.aspect !== aspect) { gunViewCamera.aspect = aspect; gunViewCamera.updateProjectionMatrix(); }
+    renderer.autoClear = false;
+    renderer.clearDepth();
+    renderer.render(gunViewScene, gunViewCamera);
+    renderer.autoClear = true;
+  }
 }

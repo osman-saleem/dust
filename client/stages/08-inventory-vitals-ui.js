@@ -20,6 +20,10 @@ function makeDefaultInventory() {
   fresh[0] = { id: 'ladder', count: 5 }; // first upper slot
   fresh[1] = { id: 'furnace', count: 6 }; // second upper slot
   fresh[2] = { id: 'code_lock', count: 3 }; // third upper slot: door code locks
+  fresh[3] = { id: 'rifle', count: 1 }; // upper row: semi-auto Rifle (16-round magazine)
+  fresh[4] = { id: 'uzi', count: 1 }; // upper row: automatic Uzi (30-round magazine)
+  fresh[5] = { id: 'rifle_bullets', count: 128 }; // one full Rifle ammunition stack
+  fresh[6] = { id: '9mm_bullets', count: 128 }; // one full 9mm ammunition stack
   return fresh;
 }
 const inv = makeDefaultInventory();
@@ -225,7 +229,11 @@ function syncOverlay() {
   // that Escape/options (or any other pointer-lock release) only ever shows the
   // relevant game UI: there is no controls/pause screen to pop back up.
   overlay.style.display = (!started && !playerDead && !invOpen && !BUILD.radialOpen && !optionsOpen && !furnaceOpen && !furnaceRadialOpen && !backpackOpen && !chatOpen && !codePadOpen && !codeLockRadialOpen) ? 'flex' : 'none';
-  crosshair.style.display = ((locked || softLocked) && !playerDead && !optionsOpen && !furnaceOpen && !furnaceRadialOpen && !backpackOpen && !chatOpen && !codePadOpen && !codeLockRadialOpen) ? 'block' : 'none';
+  const reticle = (locked || softLocked) && !playerDead && !optionsOpen && !furnaceOpen && !furnaceRadialOpen && !backpackOpen && !chatOpen && !codePadOpen && !codeLockRadialOpen;
+  const heldGun = vmId === 'rifle' || vmId === 'uzi';
+  crosshair.style.display = reticle && !heldGun ? 'block' : 'none';
+  const gunCross = document.getElementById('gun-crosshair');
+  if (gunCross) gunCross.style.display = reticle && heldGun ? 'block' : 'none';
 }
 
 function requestLock() {
@@ -289,6 +297,7 @@ function deathMessageFor(cause) {
   switch (String(cause || '').toLowerCase()) {
     case 'fall': case 'fall_damage': return 'The fall was too much.';
     case 'arrow': return 'An arrow found its mark.';
+    case 'rifle': case 'uzi': case 'gunshot': return 'A shot found its mark.';
     case 'headshot': return 'A shot found its mark.';
     case 'code_lock': case 'code lock': return 'The lock bit back.';
     default: return 'The island claimed you.';
@@ -325,6 +334,7 @@ function enterDeath(cause) {
   altHeld = false; altSnapT = 0; playerSprinting = false;
   ladderLaunch = false; ladderJumpLatch = false; ladderJumpTicks = 0;
   primaryHeld = false;
+  cancelGunActions();
   if (BOW.drawing || BOW.rmbHeld) releaseBowDraw();
   furnaceHold = null;
   codeLockHold = null;
@@ -391,6 +401,7 @@ function respawnPlayer() {
   const freshInventory = makeDefaultInventory();
   for (let i = 0; i < inv.length; i++) inv[i] = freshInventory[i];
   BOW.chambered = 0; BOW.drawing = false; BOW.ready = false; BOW.rmbHeld = false; BOW.drawT = 0; BOW.returnT = 0;
+  resetGunState();
   if (vmBowArrow) vmBowArrow.visible = false;
   selected = 0;
   renderSlots();
@@ -597,6 +608,7 @@ renderer.domElement.addEventListener('mousedown', (e) => {
   if (BUILD.mode === 'build') return;
   if (e.button === 0) {
     if (vmId === 'bow') tryFireBow(); // only fires when RMB holds a fully drawn bow
+    else if (vmId === 'rifle' || vmId === 'uzi') startGunTrigger();
     else if (ITEMS[vmId] && ITEMS[vmId].category === 'deployable') tryPlaceDeployable();
     else if (SWING_CFG[vmId]) {
       primaryHeld = true; // holding LMB keeps swinging axe/pickaxe at its cadence

@@ -6,6 +6,54 @@
 scene.add(camera); // required so the camera's children (the viewmodel) render
 const vmGroup = new THREE.Group();
 camera.add(vmGroup);
+// ---- Held firearm viewmodels: authored GLBs, matched to the reference photos ----------
+// The Rifle/Uzi photos are perspective viewport captures at a much narrower
+// lens than Dust's adjustable world FOV. Rendering carried firearms in their
+// own depth-cleared overlay pass lets their lens (fitted to the pixels of the
+// reference shots) stay fixed while the world FOV slider remains free.
+const GUN_VIEW_POSES = {
+  rifle: {
+    // Camera-relative native asset placement fitted against rifle-viewmodel.png.
+    // The fit used the models at unit scale; held copies use the same uniform
+    // 0.25 scale on both translation and geometry so projection is identical.
+    rest: { p: [0.171027223, -0.1365692405, -0.6127444975], r: [-0.009748137, 1.668825226, 0.082286848] },
+    start: { p: [0.225, -0.47, -0.49], r: [-0.12, 1.668825226, 0.082286848] },
+    scale: 0.25, fov: 42.36879, reference: 'rifle-viewmodel.png',
+    // Recoil is a real damped spring in viewmodel space: back toward the eye,
+    // up, and muzzle rise. Values are metres / radians at kick == 1.
+    view: { kickBack: 0.038, kickUp: 0.010, kickRight: 0.004, kickRotX: 0.115, kickRotZ: -0.028,
+      stiffness: 1800, damping: 48, impulse: 80 },
+    eject: [0.025, 0.155, 0.205],
+  },
+  uzi: {
+    // Camera-relative native asset placement fitted against uzi-viewmodel.png.
+    rest: { p: [0.188842605, -0.11021852, -0.5760097075], r: [0.0842309, -1.5068515578, -0.1100114771] },
+    start: { p: [0.235, -0.42, -0.48], r: [0.04, -1.5068515578, -0.1100114771] },
+    scale: 0.25, fov: 44.40595, reference: 'uzi-viewmodel.png',
+    view: { kickBack: 0.022, kickUp: 0.006, kickRight: 0.003, kickRotX: 0.063, kickRotZ: -0.016,
+      stiffness: 1950, damping: 51, impulse: 54 },
+    eject: [0.25, 0.15, 0.25],
+  },
+};
+const gunViewScene = new THREE.Scene();
+const gunViewCamera = new THREE.PerspectiveCamera(GUN_VIEW_POSES.rifle.fov, window.innerWidth / window.innerHeight, 0.01, 10);
+gunViewScene.add(gunViewCamera);
+// Fixed neutral studio fill, independent of the island's clock. This keeps
+// the dark authored metals and coloured wiring readable like the reference.
+gunViewScene.add(new THREE.HemisphereLight(0xf2f5ff, 0xa89a8b, 1.85));
+const gunViewAmbient = new THREE.AmbientLight(0xffffff, 0.55);
+gunViewScene.add(gunViewAmbient);
+const gunViewKey = new THREE.DirectionalLight(0xfff4e2, 2.0);
+gunViewKey.position.set(-1.1, 1.5, 1.8);
+gunViewScene.add(gunViewKey);
+const gunViewFill = new THREE.DirectionalLight(0xcddbff, 0.85);
+gunViewFill.position.set(1.8, 0.4, 0.8);
+gunViewScene.add(gunViewFill);
+// Transient muzzle smoke lives in camera-local overlay space; ejected brass is
+// a real world-space mesh and therefore lives in the main scene.
+const gunFxGroup = new THREE.Group();
+gunViewCamera.add(gunFxGroup);
+function isGunViewId(id) { return id === 'rifle' || id === 'uzi'; }
 const VM_REST = { p: [0.312, -0.085, -0.55], r: [0.13, -1.53, 0.075] };
 const VM_START = { p: [0.36, -0.95, -0.32], r: [-1.2, -1.53, 0.05] };
 let vmMesh = null;
@@ -194,11 +242,12 @@ function equipViewmodel(id) {
     // imaginary size-one magazine until it is actually fired.
     BOW.drawing = false; BOW.drawT = 0; BOW.ready = false; BOW.rmbHeld = false;
   }
+  if (isGunViewId(vmId) && id !== vmId) cancelGunActions();
   if (id === 'bow') BOW.returnT = 0; // a freshly equipped bow raises from its normal start pose
   vmId = id;
   if (vmMesh) { vmGroup.remove(vmMesh); vmMesh = null; }
   if (vmBowArrow) vmBowArrow.visible = false;
-  if (!id || (id !== 'axe' && id !== 'bow' && id !== 'pickaxe' && !ITEM_VIEWMODEL_BUILDERS[id])) { vmGroup.visible = false; return; }
+  if (!id || (id !== 'axe' && id !== 'bow' && id !== 'pickaxe' && !isGunViewId(id) && !ITEM_VIEWMODEL_BUILDERS[id])) { vmGroup.visible = false; return; }
   if (id === 'axe') {
     vmMesh = buildAxeMesh(0.187);
   } else if (id === 'pickaxe') {
@@ -214,6 +263,8 @@ function equipViewmodel(id) {
     const arrowLen = new THREE.Vector3(0, 0, -BOW_AIM_TIP_Z).sub(n1).length();
     vmBowArrow.scale.setScalar(arrowLen / 1.1);
     vmBowArrow.visible = false;
+  } else if (isGunViewId(id)) {
+    vmMesh = gunModels.create(id);
   } else {
     const def = ITEM_VIEWMODEL_BUILDERS[id];
     if (def.kind === 'resource') vmMesh = buildResourceItemMesh(id, def.scale);
@@ -222,9 +273,20 @@ function equipViewmodel(id) {
     else if (def.kind === 'furnace') vmMesh = buildFurnaceModel({ scale: def.scale }).root;
   }
   prepareViewmodelObj(vmMesh, 10);
+  if (isGunViewId(id)) {
+    gunViewCamera.add(vmGroup); // keep vmGroup's local pose; only the projection camera changes
+    gunViewCamera.fov = GUN_VIEW_POSES[id].fov;
+    gunViewCamera.aspect = window.innerWidth / window.innerHeight;
+    gunViewCamera.updateProjectionMatrix();
+  } else if (vmGroup.parent !== camera) {
+    camera.add(vmGroup);
+  }
   vmGroup.add(vmMesh);
   vmGroup.visible = true;
   vmT = 0; // play the raise-into-view animation
+  // The dedicated four-tick gun reticle swaps in as soon as the firearm is
+  // equipped, without waiting for an unrelated pointer-lock/overlay change.
+  syncOverlay();
 }
 
 function updateViewmodel(dt) {
@@ -234,9 +296,10 @@ function updateViewmodel(dt) {
   updateViewmodelSway(dt);
   if (!vmMesh) return;
   const isBow = vmId === 'bow';
+  const gunPose = isGunViewId(vmId) ? GUN_VIEW_POSES[vmId] : null;
   const customPose = ITEM_VIEWMODEL_POSES[vmId];
-  const rest = isBow ? VM_BOW_REST : customPose ? customPose.rest : VM_REST;
-  const start = isBow ? VM_BOW_START : customPose ? (customPose.start || VM_START) : VM_START;
+  const rest = isBow ? VM_BOW_REST : gunPose ? gunPose.rest : customPose ? customPose.rest : VM_REST;
+  const start = isBow ? VM_BOW_START : gunPose ? gunPose.start : customPose ? (customPose.start || VM_START) : VM_START;
   if (vmT < 1) {
     vmT = Math.min(1, vmT + dt / 0.22);
     const e = 1 - Math.pow(1 - vmT, 3); // ease-out
@@ -303,8 +366,16 @@ function updateViewmodel(dt) {
     const bowScale = THREE.MathUtils.lerp(1, VM_BOW_AIM_SCALE, ep);
     vmGroup.scale.setScalar(bowScale);
   }
-  if (!isBow) vmGroup.scale.set(1, 1, 1);
-  if (swingT >= 0 && SWING_ANIM[swingTool]) {
+  if (gunPose) {
+    vmGroup.scale.setScalar(gunPose.scale);
+    const k = Number(GUN.viewKick) || 0; // spring position updated by updateGun()
+    vmGroup.position.x += k * gunPose.view.kickRight;
+    vmGroup.position.y += k * gunPose.view.kickUp;
+    vmGroup.position.z += k * gunPose.view.kickBack; // toward the eye
+    vmGroup.rotation.x += k * gunPose.view.kickRotX; // muzzle flips upward
+    vmGroup.rotation.z += k * gunPose.view.kickRotZ;
+  } else if (!isBow) vmGroup.scale.set(1, 1, 1);
+  if (!gunPose && swingT >= 0 && SWING_ANIM[swingTool]) {
     // Task 6: the whole held tool lunges from the right through screen centre
     // with its head right on the crosshair at the hit frame (see swingPose).
     const pose = swingPose(swingTool, THREE.MathUtils.clamp(swingT, 0, 1));

@@ -4,10 +4,10 @@ const config = require('./config');
 const util = require('./util');
 const furnace = require('./furnace');
 const combat = require('./combat');
-const { ROOT, DEFAULT_PORT, WS_GUID, DAY_LENGTH, CHOP_HITS, LOG_HITS, RESOURCE_HITS, ARROW_SPEED, ARROW_GRAVITY, ARROW_LEN, ARROW_EMBED, ARROW_MAX_AGE, ARROW_STEP_METERS, ARROW_EYE_HEIGHT, ARROW_DAMAGE_BODY, ARROW_DAMAGE_HEADSHOT, BACKPACK_LIFETIME_MS, BACKPACK_SLOTS, MAX_STACK, CHAT_MAX_LENGTH, CHAT_HISTORY_LIMIT, FURNACE_WOOD_CAPACITY, FURNACE_WOOD_PER_SECOND, FURNACE_CHARCOAL_PER_WOOD, FURNACE_SIM_STEP, FURNACE_ORE_KINDS, FURNACE_OUTPUT_KINDS, FURNACE_RECIPES, PLAYER_COLORS, MIME } = config;
+const { ROOT, DEFAULT_PORT, WS_GUID, DAY_LENGTH, CHOP_HITS, LOG_HITS, RESOURCE_HITS, ARROW_SPEED, ARROW_GRAVITY, ARROW_LEN, ARROW_EMBED, ARROW_MAX_AGE, ARROW_STEP_METERS, ARROW_EYE_HEIGHT, ARROW_DAMAGE_BODY, ARROW_DAMAGE_HEADSHOT, GUN_SPECS, BACKPACK_LIFETIME_MS, BACKPACK_SLOTS, MAX_STACK, CHAT_MAX_LENGTH, CHAT_HISTORY_LIMIT, FURNACE_WOOD_CAPACITY, FURNACE_WOOD_PER_SECOND, FURNACE_CHARCOAL_PER_WOOD, FURNACE_SIM_STEP, FURNACE_ORE_KINDS, FURNACE_OUTPUT_KINDS, FURNACE_RECIPES, PLAYER_COLORS, MIME } = config;
 const { clampNum, vec3, vec4, cleanText, sanitizeHit, sanitizeRoom, normalizeStack, sanitizeInventory, cloneStacks, zeroMap } = util;
 const { normalizeFurnaceState, cloneFurnaceState, furnaceOreCount, furnaceOutputFree, furnaceOutputCanAccept, addFurnaceOutput, takeFurnaceOre, furnaceSecondsOfFuel, simulateFurnace } = furnace;
-const { unitVec3, quatFromZTo, rotateY, quatMul, arrowPlayerZone, sweepArrowAgainstPlayers, simulateArrowOnServer } = combat;
+const { unitVec3, quatFromZTo, rotateY, quatMul, arrowPlayerZone, sweepArrowAgainstPlayers, simulateArrowOnServer, sweepGunRayAgainstPlayers } = combat;
 
 function cloneLock(lock) {
   if (!lock) return null;
@@ -176,6 +176,41 @@ class Room {
         // all decided by simulateArrowOnServer()/tick() from server-owned
         // arrow and player state. Keep the op silent so old clients neither
         // crash nor gain any authority.
+        return;
+      }
+      case 'gun:fire': {
+        // Hitscan request: the client only asks its held, alive player to fire.
+        // Origin and ray are derived from the authoritative state packet that
+        // was just sent, damage/zone/target come from the room's own ray test.
+        const p = c.player, weapon = typeof msg.weapon === 'string' ? msg.weapon : '';
+        const spec = Object.prototype.hasOwnProperty.call(GUN_SPECS, weapon) ? GUN_SPECS[weapon] : null;
+        if (!spec || !p.ready || !p.alive || !(p.health > 0) || p.tool !== weapon) return;
+        const seq = Number(msg.seq);
+        if (!Number.isSafeInteger(seq) || seq < 1 || (c.lastGunSeq && seq <= c.lastGunSeq)) return;
+        const now = Date.now();
+        if (c.gunLastFireAt && now - c.gunLastFireAt < spec.intervalMs * 0.72) return;
+        c.gunLastFireAt = now; c.lastGunSeq = seq; c.gunShots = (c.gunShots || 0) + 1;
+        const cp = Math.cos(p.pitch), sp = Math.sin(p.pitch);
+        const sy = Math.sin(p.headYaw), cy = Math.cos(p.headYaw);
+        const dir = unitVec3([-sy * cp, sp, -cy * cp]);
+        const origin = [p.x, p.y + ARROW_EYE_HEIGHT, p.z];
+        // The shooter may report where its ray met a wall/ground; it can only
+        // shorten this shot's range, never name a player or add damage.
+        const obstruction = Number(msg.blockedAt);
+        const maxRange = Number.isFinite(obstruction) ? Math.min(spec.range, Math.max(0, obstruction)) : spec.range;
+        const hit = sweepGunRayAgainstPlayers(w, c.id, origin, dir, maxRange);
+        if (!hit) return; // a clean miss has no authoritative damage event
+        const target = hit.target, zone = hit.zone === 'headshot' ? 'headshot' : 'body';
+        const requested = spec.damage[zone];
+        const applied = Math.min(target.health, requested);
+        target.health = Math.max(0, target.health - requested);
+        target.alive = target.health > 0;
+        if (!target.alive) target.diedAt = now;
+        this.broadcast({
+          t: 'player:hit', attacker: c.id, target: target.id, zone, damage: requested, applied,
+          health: target.health, alive: target.alive, point: hit.point, dir, weapon, shotId: seq,
+          serverHit: true, diedAt: target.diedAt || null,
+        });
         return;
       }
       case 'clock:set': {
@@ -452,7 +487,7 @@ class Room {
 
   cleanDrop(msg, owner, uid) {
     const id = cleanText(msg.id, 40, '');
-    if (!id || !/^[a-z_]+$/.test(id)) return null;
+    if (!id || !/^[a-z0-9_]+$/.test(id)) return null;
     const count = Math.floor(clampNum(msg.count, 1, 1e6, 1));
     const rec = {
       uid, owner, id, count, pos: vec3(msg.pos), quat: vec4(msg.quat),

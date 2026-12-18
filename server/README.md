@@ -71,6 +71,30 @@ There are no circular dependencies. `config.js` and `util.js` are leaves.
 - `createDustServer` returns a plain Node server with `.dustRooms` for tests.
   The root server exits with a clear message on EADDRINUSE.
 
+## Firearm server notes
+
+- `server/config.js` exports `GUN_SPECS`: Rifle magazine16, 500 ms spacing,
+  semi-automatic, body20/headshot50; Uzi magazine30, 200 ms spacing, automatic,
+  body14/headshot25. Both use an authoritative 180 m range.
+- `server/combat.js` adds exact ray/cylinder entry math
+  (`rayCylinderEntry`, `rayGunHitPlayer`, `sweepGunRayAgainstPlayers`) using the
+  same broad lower body, narrow neck and separate upper head volumes as arrows.
+- `Room.handleOp` handles `gun:fire`. Only the fire request and sequence are
+  accepted: the owner must be alive, the authoritative `tool` must equal the
+  requested gun, the sequence must increase and the weapon cadence is
+  rate-limited. The room derives its own eye ray from the owner's just-synced
+  position, `headYaw` and `pitch`, picks the nearest living other player and
+  zone itself, applies the configured fixed damage (clamped at zero) and
+  broadcasts `player:hit` with `weapon`, `shotId`, `point` and `dir`. Named
+  targets/zones/damage in a client payload are ignored. A client world-contact
+  estimate (`blockedAt`) may only cap the ray's range, never invent a hit or add
+  damage. Gun hits reuse the arrow blood-event shape; the bow-only
+  `ARROW_HIT_STATS` are not touched.
+- `sanitizeInventory` / `cleanDrop` accept digits in item ids so `9mm_bullets`
+  survives death backpacks, looting and throwing. Ammunition still uses the
+  generic MAX_STACK inventory sanitizer bound; the stricter 128 per UI stack is
+  enforced by the client `ITEMS` catalog.
+
 ## Verification
 
 Start `node server.js` (default8021) and run probes from root `README.md`.

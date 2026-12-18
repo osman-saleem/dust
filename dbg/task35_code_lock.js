@@ -79,7 +79,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   check('code lock is a stackable deployable item with a drawn icon; defaults include exactly 3 in upper slot 3',
     initial.item && initial.item.name === 'Code Lock' && initial.item.category === 'deployable' && initial.item.stack > 3 &&
       initial.item.icon.startsWith('data:image/png') && initial.item.iconLen > 1000 &&
-      initial.slot2 && initial.slot2.id === 'code_lock' && initial.slot2.count === 3 && initial.totalLocks === 3 && initial.filled === 9 &&
+      initial.slot2 && initial.slot2.id === 'code_lock' && initial.slot2.count === 3 && initial.totalLocks === 3 && initial.filled === 13 &&
       initial.countText === 'x3' && initial.bg.startsWith('url("data:image/png'),
     initial);
   check('default hotbar is unchanged (axe, plan, bow, arrows, pickaxe, door)',

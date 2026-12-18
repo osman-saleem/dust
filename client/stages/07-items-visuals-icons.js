@@ -29,6 +29,12 @@ const ITEMS = {
   high_quality_metal: { name: 'High Quality Metal', stack: MAX_STACK, refined: true },
   sulfur: { name: 'Sulfur', stack: MAX_STACK, refined: true },
   charcoal: { name: 'Charcoal', stack: MAX_STACK, refined: true },
+  // Authored firearm items, their transparent model-render icons and the two
+  // dedicated reserve ammunition stacks (stack limit 128, not MAX_STACK).
+  rifle: { name: 'Rifle', stack: 1, gun: true },
+  uzi: { name: 'Uzi', stack: 1, gun: true },
+  rifle_bullets: { name: 'Rifle Bullets', stack: 128 },
+  '9mm_bullets': { name: '9mm Bullets', stack: 128 },
 };
 
 // The held axe, rebuilt from correct-axe.jpeg.  Proportions are in "head
@@ -778,6 +784,44 @@ ITEMS.metal.iconUrl = makeRefinedIconUrl('metal');
 ITEMS.high_quality_metal.iconUrl = makeRefinedIconUrl('high_quality_metal');
 ITEMS.sulfur.iconUrl = makeRefinedIconUrl('sulfur');
 ITEMS.charcoal.iconUrl = makeRefinedIconUrl('charcoal');
+
+// Firearm icons are genuine renders of the supplied GLBs on transparent
+// backgrounds (generated with gun-studio.html). They are intentionally static
+// assets rather than the procedural canvas sprites used by older items.
+ITEMS.rifle.iconUrl = './icons/rifle.png';
+ITEMS.uzi.iconUrl = './icons/uzi.png';
+// Ammunition has no world model yet; its inventory icons are drawn brass.
+function makeBulletIconUrl(kind) {
+  const cv = document.createElement('canvas'); cv.width = cv.height = 128;
+  const c = cv.getContext('2d'); c.lineCap = 'round';
+  const long = kind === 'rifle';
+  const paint = (x, rot, full) => {
+    c.save(); c.translate(x, 66); c.rotate(rot);
+    const len = full ? 68 : 48, w = full ? 11 : 10;
+    const brass = c.createLinearGradient(-w, 0, w, 0);
+    brass.addColorStop(0, '#805322'); brass.addColorStop(.42, '#f4cd76'); brass.addColorStop(.62, '#bd8a42'); brass.addColorStop(1, '#694017');
+    c.fillStyle = brass; c.beginPath(); c.roundRect(-w, -len / 2, w * 2, len * .73, 3); c.fill();
+    c.fillStyle = '#c39149'; c.beginPath(); c.roundRect(-w * 1.12, len * .19, w * 2.24, len * .07, 2); c.fill();
+    const copper = c.createLinearGradient(-w, 0, w, 0);
+    copper.addColorStop(0, '#713723'); copper.addColorStop(.45, '#e79759'); copper.addColorStop(1, '#8a4424');
+    c.fillStyle = copper; c.beginPath(); c.moveTo(-w * .94, -len * .2); c.quadraticCurveTo(-w * .88, -len * .36, 0, -len * .54);
+    c.quadraticCurveTo(w * .88, -len * .36, w * .94, -len * .2); c.closePath(); c.fill();
+    c.fillStyle = 'rgba(255,231,172,.32)'; c.fillRect(-w * .7, -len * .18, w * .48, len * .5);
+    c.restore();
+  };
+  paint(46, long ? -.25 : -.22, true);
+  paint(79, long ? .2 : .17, false);
+  return cv.toDataURL();
+}
+ITEMS.rifle_bullets.iconUrl = makeBulletIconUrl('rifle');
+ITEMS['9mm_bullets'].iconUrl = makeBulletIconUrl('9mm');
+
+// Authored PBR firearms act like solid multi-part held/world props. The
+// loader lives in gun-models.js and is awaited from boot before this stage.
+const GUN_STUDIO_ENV = makeGunStudioEnvironment(renderer);
+gunModels.setEnvironment(GUN_STUDIO_ENV);
+gunModels.assets.rifle.template.userData.viewmodelScale = 0.25;
+gunModels.assets.uzi.template.userData.viewmodelScale = 0.25;
 
 // Builders for the carried/dropped resource chunks, tied log bundle and the
 // rolled blueprint. Shared by the viewmodel and buildItemMesh (world drops).
