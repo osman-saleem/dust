@@ -45,7 +45,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       hotbar: { gap: px(cs(document.getElementById('hotbar')).gap), bottom: px(cs(document.getElementById('hotbar')).bottom), display: cs(document.getElementById('hotbar')).display },
       upper: { display: cs(document.getElementById('inv-upper')).display, bottom: px(cs(document.getElementById('inv-upper')).bottom) },
       title: { display: cs(document.getElementById('inv-title')).display, font: px(cs(document.getElementById('inv-title')).fontSize), bottom: px(cs(document.getElementById('inv-title')).bottom) },
-      countFont: px(cs(hslot.querySelector('.count')).fontSize), numFont: px(cs(hslot.querySelector('.num')).fontSize),
+      countFont: px(cs(hslot.querySelector('.count')).fontSize), numElements: hslot.querySelectorAll('.num').length,
     };
   });
 
@@ -192,7 +192,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     ['live ring is centred on the 1280x720 viewport at 760x760', near(Lv.ring.w, 760, 0.6) && near(Lv.ring.h, 760, 0.6) && near((Lv.ring.l + Lv.ring.r) / 2, 640, 0.6) && near((Lv.ring.t + Lv.ring.b) / 2, 360, 0.6)],
     ['inventory opens with Tab and releases pointer lock', I.open === true && I.pointerLocked === false && I.upperDisplay === 'grid' && I.titleDisplay === 'block'],
     ['inventory has all 24 upper slots plus 6 hotbar slots at doubled 104px size', I.upperSlots === 24 && I.hotbarSlots === 6 && I.samples.every((s) => near(parseFloat(s.w), 104, 0.2) && near(parseFloat(s.h), 104, 0.2) && near(s.rectW, 108, 0.4) && s.bg === '80px 80px')],
-    ['inventory/hotbar gaps, title and count fonts are doubled', near(parseFloat(I.gap), 10, 0.1) && near(C.countFont, 22, 0.1) && near(C.numFont, 20, 0.1) && near(C.title.font, 30, 0.1) && I.samples.filter((s) => s.count).every((s) => near(parseFloat(s.count), 22, 0.1)) && I.samples.filter((s) => s.num).every((s) => near(parseFloat(s.num), 20, 0.1))],
+    ['inventory/hotbar gaps, title and count fonts are doubled; obsolete printed slot numbers are removed', near(parseFloat(I.gap), 10, 0.1) && near(C.countFont, 22, 0.1) && C.numElements === 0 && near(C.title.font, 30, 0.1) && I.samples.filter((s) => s.count).every((s) => near(parseFloat(s.count), 22, 0.1)) && I.samples.every((s) => s.num === null)],
     ['the doubled inventory and hotbar fit on-screen with no overlap at 1280x720', near(I.upper.w, 698, 1) && near(I.upper.h, 462, 1) && near(I.hotbar.w, 698, 1) && near(I.hotbar.h, 108, 1) && I.upper.l >= 0 && I.upper.r <= 1280 && I.upper.t >= 0 && I.upper.b <= I.hotbar.t && I.hotbar.t >= 0 && I.hotbar.b <= 720 && I.title.t >= 0 && I.title.b <= I.upper.t + 0.6],
     ['inventory closes and game re-locks for play', r.relockAfterInventory === true && r.buildMode.mode === 'build' && r.buildMode.locked === true],
     ['holding RMB opens radial and really releases pointer lock', O.open === true && O.pointerLocked === false && O.bodyClass && O.radialDisplay === 'flex' && O.fxDisplay !== 'none'],

@@ -45,11 +45,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       title: overlay.querySelector('h1').textContent,
     };
     const slot = document.querySelector('#hotbar .slot');
-    const count = slot.querySelector('.count'), num = slot.querySelector('.num');
+    const count = slot.querySelector('.count');
     out.inventory = {
       slotW: cs(slot).width, slotH: cs(slot).height,
       slotIcon: cs(slot).backgroundSize, slotRadius: cs(slot).borderRadius,
-      countFont: cs(count).fontSize, numFont: cs(num).fontSize,
+      countFont: cs(count).fontSize, numNodes: slot.querySelectorAll('.num').length,
       hotbarGap: cs(document.getElementById('hotbar')).gap,
       hotbarBottom: cs(document.getElementById('hotbar')).bottom,
       upperBottom: cs(document.getElementById('inv-upper')).bottom,
@@ -176,7 +176,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const I = r.inventory;
   checks.push(['hotbar slots doubled from 52px to 104px with 10px gaps', I.slotW === '104px' && I.slotH === '104px' && I.hotbarGap === '10px' && I.hotbarSlots === 6]);
   checks.push(['slot icons doubled 40px to 80px; slot radius doubled', I.slotIcon === '80px 80px' && I.slotRadius === '6px']);
-  checks.push(['stack-count and slot-number fonts doubled to 22px and 20px', I.countFont === '22px' && I.numFont === '20px']);
+  checks.push(['stack-count font doubled to 22px; obsolete printed slot numbers removed', I.countFont === '22px' && I.numNodes === 0]);
   checks.push(['inventory upper grid hidden at rest, title doubled, offsets doubled (upper bottom192, hotbar bottom28, title bottom654)', I.upperDisplay === 'none' && I.upperSlots === 24 && I.upperBottom === '192px' && I.hotbarBottom === '28px' && I.titleFont === '30px' && I.titleBottom === '654px']);
   checks.push(['drag ghost doubled (112px, icon88px) and crosshair doubled to 8px', I.ghostW === '112px' && I.ghostH === '112px' && I.ghostIcon === '88px 88px' && I.crosshairW === '8px' && I.crosshairH === '8px']);
   const O = r.other;

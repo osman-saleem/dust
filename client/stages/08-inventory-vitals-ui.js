@@ -56,6 +56,7 @@ const ghostEl = document.getElementById('drag-ghost');
 const slotEls = [];
 
 const countEls = [];
+const reloadPieEls = []; // six home-slot radial reload indicators, indexed by hotbar position
 
 function buildSlots() {
   for (let i = 0; i < INV_COLS * INV_ROWS; i++) {
@@ -66,10 +67,11 @@ function buildSlots() {
     cnt.className = 'count';
     el.appendChild(cnt);
     if (i >= HOTBAR_START) {
-      const num = document.createElement('span');
-      num.className = 'num';
-      num.textContent = String(i - HOTBAR_START + 1);
-      el.appendChild(num);
+      // Home slots no longer print their 1–6 key number. During a reload this
+      // slot instead hosts the remaining-time pie on top of the held gun.
+      const pie = document.createElement('span');
+      pie.className = 'reload-pie'; pie.setAttribute('aria-hidden', 'true');
+      el.appendChild(pie); reloadPieEls.push(pie);
     }
     el.addEventListener('mousedown', (e) => {
       if (e.button !== 0) return;
@@ -89,7 +91,20 @@ function renderSlots() {
     const el = slotEls[i];
     const item = inv[i];
     el.style.backgroundImage = item ? 'url("' + ITEMS[item.id].iconUrl + '")' : '';
-    countEls[i].textContent = item && item.count > 1 ? 'x' + item.count : '';
+    // Firearms show loaded rounds (not stack count) beside their hotbar icon.
+    // The provider is installed by stage17a after the gun state exists; early
+    // inventory-only renders before that simply have no ammunition badge.
+    const loaded = item && i >= HOTBAR_START && typeof window.gunMagazineForSlot === 'function' ? window.gunMagazineForSlot(item.id) : null;
+    if (loaded !== null && loaded !== undefined) {
+      countEls[i].textContent = String(loaded);
+      countEls[i].classList.add('ammo-count');
+      countEls[i].classList.toggle('empty', loaded === 0);
+      el.classList.add('ammo-slot'); el.dataset.ammo = String(loaded);
+    } else {
+      countEls[i].textContent = item && item.count > 1 ? 'x' + item.count : '';
+      countEls[i].classList.remove('ammo-count', 'empty');
+      el.classList.remove('ammo-slot'); delete el.dataset.ammo;
+    }
     el.classList.toggle('sel', i >= HOTBAR_START && i - HOTBAR_START === selected);
   }
 }

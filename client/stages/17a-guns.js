@@ -29,10 +29,11 @@ const GUN_SPECS = {
 };
 
 const GUN = {
-  // Both carried guns start with a full chambered magazine. Reloading (R, or
-  // the automatic reload when a dry trigger is pressed) moves physical rounds
-  // out of the ordinary inventory ammunition stacks into the magazine.
+  // Both carried guns start with a full chambered magazine. Empty guns never
+  // self-reload: R starts a one-second manual reload for the held gun, after
+  // which physical rounds move out of inventory ammunition into the magazine.
   magazines: { rifle: GUN_SPECS.rifle.magazine, uzi: GUN_SPECS.uzi.magazine },
+  reloading: { rifle: null, uzi: null },
   nextFireAt: { rifle: 0, uzi: 0 },
   triggerHeld: false, triggerWeapon: null,
   viewKick: 0, viewVel: 0,
@@ -47,7 +48,9 @@ const GUN = {
     lastPoint: null, lastWeapon: null, lastShotId: null,
     flashes: 0, smokePuffs: 0, casingsSpawned: 0, casingsLanded: 0,
     reloads: 0, roundsReloaded: 0, dryFires: 0, autoReloads: 0,
-    lastReload: null, lastCasingGroundY: null, lastCasingLandedAt: null,
+    reloadsStarted: 0, reloadsCompleted: 0, reloadsCancelled: 0,
+    lastReload: null, lastReloadStart: null, lastReloadCancelled: null,
+    lastCasingGroundY: null, lastCasingLandedAt: null,
     lastCasingLanding: null,
     lastFlashAt: null, lastSmokeAt: null, lastCasingAt: null,
     camPitchAdded: 0, camYawAdded: 0, lastYawKick: 0,
@@ -58,6 +61,9 @@ const GUN = {
     lastSparkWeapon: null, lastSparkSource: null,
   },
 };
+
+// Hotbar renderer (stage 08) asks for the loaded-round number by item id.
+window.gunMagazineForSlot = (id) => GUN_SPECS[id] && Object.prototype.hasOwnProperty.call(GUN.magazines, id) ? GUN.magazines[id] : null;
 
 // ---- Firearm transient effects ------------------------------------------
 let GUN_FX_TEXTURES = null;
@@ -433,6 +439,7 @@ function gunRecordShot(weapon) {
   GUN.shotLog.push({ at: +now.toFixed(2), weapon, magazine: GUN.magazines[weapon],
     yawKick: horizontal, camTargetPitch: GUN.camTargetPitch, camTargetYaw: GUN.camTargetYaw });
   if (GUN.shotLog.length > 300) GUN.shotLog.splice(0, GUN.shotLog.length - 300);
+  renderSlots(); // the hotbar gun icon shows this magazine's new loaded-round number immediately
   spawnGunMuzzleFx(weapon);
   spawnGunCasing(weapon);
   // Each shot plays its authored WAV with a slight per-shot pitch change. The
@@ -498,14 +505,44 @@ function gunWorldHitDistance(origin, dir, range) {
   return Infinity;
 }
 
-// Instantly refill the current gun's magazine from real inventory stacks.
-// Returns the number of rounds moved (0 when full or out of reserve).
-function reloadGun(weapon = vmId, automatic = false) {
-  const spec = GUN_SPECS[weapon];
-  if (!spec) return 0;
-  let need = spec.magazine - GUN.magazines[weapon];
-  if (need <= 0) return 0;
-  let moved = 0;
+// ---- Manual, one-second reloads and radial hotbar countdown ---------------
+const GUN_RELOAD_MS = 1000;
+function gunReloadSnapshot(weapon) {
+  const r = GUN.reloading[weapon]; if (!r) return null;
+  return { weapon, active: true, remainingMs: r.remainingMs, durationMs: r.durationMs,
+    progress: r.progress, startedAt: r.startedAt };
+}
+function updateGunReloadUI() {
+  if (typeof slotEls === 'undefined' || !slotEls.length) return;
+  for (let k = 0; k < 6; k++) {
+    const slot = slotEls[HOTBAR_START + k], pie = slot && slot.querySelector('.reload-pie');
+    if (!slot || !pie) continue;
+    const item = inv[HOTBAR_START + k], r = item && GUN.reloading[item.id];
+    slot.classList.toggle('reloading', !!r);
+    if (r) {
+      // Remaining gold wedge starts as the full circle (elapsed=0deg at
+      // start); the transparent removed sector grows clockwise until the
+      // boundary reaches 360deg and the pie disappears at completion.
+      const gone = r.progress * 360;
+      pie.style.setProperty('--reload-gone', gone.toFixed(2) + 'deg');
+      pie.dataset.progress = r.progress.toFixed(5);
+      pie.dataset.remainingMs = r.remainingMs.toFixed(2);
+      pie.dataset.weapon = r.weapon;
+      slot.dataset.reloading = r.weapon;
+      slot.setAttribute('aria-label', `Reloading ${GUN_SPECS[r.weapon].name}: ${Math.round(r.progress * 100)}% complete`);
+    } else if (slot.dataset.reloading || (slot.getAttribute('aria-label') || '').startsWith('Reloading ')) {
+      pie.style.removeProperty('--reload-gone'); delete pie.dataset.progress; delete pie.dataset.remainingMs; delete pie.dataset.weapon;
+      delete slot.dataset.reloading; slot.removeAttribute('aria-label');
+    }
+  }
+}
+// Complete the transfer only when the one-second timer reaches zero. Rounds
+// are moved out of real reserve inventory stacks; no ammo is created.
+function finishGunReload(weapon) {
+  const r = GUN.reloading[weapon], spec = GUN_SPECS[weapon];
+  if (!r || !spec) return 0;
+  GUN.reloading[weapon] = null;
+  let need = spec.magazine - GUN.magazines[weapon], moved = 0;
   for (let i = 0; i < inv.length && need > 0; i++) {
     const it = inv[i];
     if (!it || it.id !== spec.ammoId || it.count <= 0) continue;
@@ -515,16 +552,49 @@ function reloadGun(weapon = vmId, automatic = false) {
   }
   if (moved > 0) {
     GUN.magazines[weapon] += moved;
-    GUN.stats.reloads++; GUN.stats.roundsReloaded += moved;
-    GUN.stats.lastReload = { weapon, rounds: moved, at: performance.now(), automatic: !!automatic };
-    if (automatic) GUN.stats.autoReloads++;
-    renderSlots();
+    GUN.stats.reloads++; GUN.stats.reloadsCompleted++; GUN.stats.roundsReloaded += moved;
+    const completedAt = performance.now();
+    GUN.stats.lastReload = { weapon, rounds: moved, at: completedAt, startedAt: r.startedAt, completedAt,
+      durationMs: r.durationMs, automatic: false };
   }
+  renderSlots(); updateGunReloadUI();
   return moved;
 }
+function updateGunReloads(dt) {
+  let active = false;
+  for (const weapon of ['rifle', 'uzi']) {
+    const r = GUN.reloading[weapon]; if (!r) continue;
+    r.remainingMs = Math.max(0, r.remainingMs - dt * 1000);
+    r.progress = THREE.MathUtils.clamp(1 - r.remainingMs / r.durationMs, 0, 1);
+    if (r.remainingMs <= 1e-7) finishGunReload(weapon); else active = true;
+  }
+  if (active) updateGunReloadUI();
+}
+function cancelGunReloads(reason = 'cancelled') {
+  let count = 0;
+  for (const weapon of ['rifle', 'uzi']) {
+    const r = GUN.reloading[weapon]; if (!r) continue;
+    GUN.reloading[weapon] = null; count++;
+    GUN.stats.reloadsCancelled++;
+    GUN.stats.lastReloadCancelled = { weapon, remainingMs: r.remainingMs, progress: r.progress, reason, at: performance.now() };
+  }
+  if (count) updateGunReloadUI();
+  return count;
+}
+// R / gunAPI.reload(): start the countdown. Returns true (1) when this call
+// starts a reload, 0 if full, out of reserve, already busy or not in control.
+// Repeated presses cannot restart, extend or stack a reload.
 function tryReloadGun() {
   if (!gunControlAllowed()) return 0;
-  return reloadGun(vmId, false);
+  const weapon = vmId, spec = GUN_SPECS[weapon];
+  if (!spec || GUN.reloading[weapon]) return 0;
+  if (GUN.magazines[weapon] >= spec.magazine || gunAmmoCount(spec.ammoId) <= 0) return 0;
+  const now = performance.now();
+  GUN.reloading[weapon] = { weapon, startedAt: now, durationMs: GUN_RELOAD_MS, remainingMs: GUN_RELOAD_MS, progress: 0 };
+  GUN.triggerHeld = false; GUN.triggerWeapon = null;
+  GUN.stats.reloadsStarted++; GUN.stats.lastReloadStart = { weapon, at: now, durationMs: GUN_RELOAD_MS };
+  renderSlots(); updateGunReloadUI();
+  return true;
 }
 
 function startGunTrigger() {
@@ -539,17 +609,19 @@ function releaseGunTrigger() { GUN.triggerHeld = false; GUN.triggerWeapon = null
 function tryFireGun(weapon = vmId, fromUpdate = false) {
   const spec = GUN_SPECS[weapon];
   if (!spec || weapon !== vmId || !gunControlAllowed()) return false;
+  // Trigger pulls during the manual reload countdown are inert. In particular
+  // they must not restart the timer, spend reserve, or quietly refill the gun.
+  if (GUN.reloading[weapon]) return false;
   const now = performance.now();
   if (now < GUN.nextFireAt[weapon]) return false;
   if (!spec.automatic && fromUpdate) return false;
   if (GUN.magazines[weapon] <= 0) {
-    const loaded = reloadGun(weapon, true);
-    if (loaded <= 0) {
-      if (!fromUpdate) GUN.stats.dryFires++;
-      // Debounce a held dry trigger so diagnostics do not spin.
-      GUN.nextFireAt[weapon] = now + 120;
-      return false;
-    }
+    // An empty magazine is a dry click only. Reloading is exclusively the
+    // player's explicit R action (tryReloadGun above), never automatic.
+    if (!fromUpdate) GUN.stats.dryFires++;
+    // Debounce a held dry trigger so diagnostics/tracers do not spin.
+    GUN.nextFireAt[weapon] = now + 120;
+    return false;
   }
   gunRecordShot(weapon);
   return true;
@@ -559,6 +631,7 @@ function tryFireGun(weapon = vmId, fromUpdate = false) {
 // dying or opening other game modes. Already-ejected casings keep falling.
 function cancelGunActions() {
   GUN.triggerHeld = false; GUN.triggerWeapon = null;
+  cancelGunReloads('holstered-or-dead');
   clearGunMuzzleFx();
 }
 
@@ -574,11 +647,15 @@ function resetGunState() {
   clearGunCasings();
   clearGunTracers();
   clearWorldGunFlashes();
+  renderSlots(); updateGunReloadUI();
 }
 
 // Called every animation frame BEFORE updatePlayer so the camera is built
 // from the already-eased recoil-adjusted angles on the same frame.
 function updateGun(dt) {
+  // Manual reload timers run on game time, even if the trigger is held dry,
+  // and finish before any auto-fire check on this same frame.
+  updateGunReloads(dt);
   // The viewmodel spring runs even after holstering so a recent shot recovers
   // to exactly zero rather than freezing mid-kick.
   const activeSpec = GUN_SPECS[vmId] || GUN_SPECS.rifle;
@@ -681,9 +758,14 @@ const gunAPI = {
   get weapon() { return isGunViewId(vmId) ? vmId : null; },
   get state() {
     const now = performance.now();
+    const reloads = { rifle: gunReloadSnapshot('rifle'), uzi: gunReloadSnapshot('uzi') };
     return {
       weapon: isGunViewId(vmId) ? vmId : null, magazines: { ...GUN.magazines },
       capacity: { rifle: GUN_SPECS.rifle.magazine, uzi: GUN_SPECS.uzi.magazine },
+      reloadDurationMs: GUN_RELOAD_MS,
+      reloading: !!(isGunViewId(vmId) && reloads[vmId]),
+      reload: isGunViewId(vmId) ? reloads[vmId] : null,
+      reloads,
       cooldownMs: { rifle: Math.max(0, GUN.nextFireAt.rifle - now), uzi: Math.max(0, GUN.nextFireAt.uzi - now) },
       triggerHeld: GUN.triggerHeld, triggerWeapon: GUN.triggerWeapon,
       viewKick: GUN.viewKick, viewVel: GUN.viewVel,
@@ -697,7 +779,10 @@ const gunAPI = {
       lastRemote: GUN.stats.lastRemote ? { ...GUN.stats.lastRemote, muzzle: GUN.stats.lastRemote.muzzle.slice(), end: GUN.stats.lastRemote.end.slice() } : null,
     };
   },
-  get stats() { return { ...GUN.stats, ...(GUN.stats.lastReload ? { lastReload: { ...GUN.stats.lastReload } } : {}) }; },
+  get stats() { return { ...GUN.stats,
+    ...(GUN.stats.lastReload ? { lastReload: { ...GUN.stats.lastReload } } : {}),
+    ...(GUN.stats.lastReloadStart ? { lastReloadStart: { ...GUN.stats.lastReloadStart } } : {}),
+    ...(GUN.stats.lastReloadCancelled ? { lastReloadCancelled: { ...GUN.stats.lastReloadCancelled } } : {}) }; },
   get shotLog() { return GUN.shotLog.map((r) => ({ ...r })); },
   get flashes() { return GUN_FX.flashes.map((r) => ({ age: r.age, life: r.life, size: r.size })); },
   get smokePuffs() { return GUN_FX.smoke.map((r) => ({ age: r.age, life: r.life, size: r.sprite.scale.x, opacity: r.sprite.material.opacity, visible: r.sprite.visible, position: r.sprite.position.toArray() })); },
@@ -732,6 +817,7 @@ const gunAPI = {
     return { sound, tracer };
   },
   reload: tryReloadGun, startTrigger: startGunTrigger, releaseTrigger: releaseGunTrigger,
+  reloadDurationMs: GUN_RELOAD_MS,
   fire: () => tryFireGun(vmId, false),
   countAmmo: gunAmmoCount,
   reset: resetGunState,

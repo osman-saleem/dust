@@ -51,15 +51,14 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       slotRadius: getComputedStyle(document.querySelector('.slot')).borderRadius,
       selBg: getComputedStyle(document.querySelector('.slot.sel')).backgroundColor,
       selBorder: getComputedStyle(document.querySelector('.slot.sel')).borderTopColor,
-      numText: document.querySelector('.slot[data-slot="24"] .num').textContent,
-      numOfFirstSlot: document.querySelector('.slot[data-slot="24"] .num').getBoundingClientRect().left,
+      numNodes: document.querySelectorAll('.slot .num').length,
       slot24Rect: document.querySelector('.slot[data-slot="24"]').getBoundingClientRect().toJSON(),
     };
   });
   check('hotbar has no container panel', s.hotbarBg === 'rgba(0, 0, 0, 0)' && s.hotbarBorder === '0px' && s.hotbarShadow === 'none');
   check('slots are warm-grey squares', /rgba\(62, 58, 52/.test(s.slotBg) && s.slotRadius === '3px');
   check('selected slot is the reference blue', /rgba\(39, 100, 146/.test(s.selBg) && /rgb\(91, 147, 189\)/.test(s.selBorder));
-  check('hotbar key number shows on slot 1', s.numText === '1');
+  check('obsolete printed hotbar key numbers are removed', s.numNodes === 0);
 
   // ---- B. counts: white, bold, bottom-right -----------------------------
   s = await page.evaluate(() => {
@@ -82,13 +81,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   check('count sits bottom-right of the slot', s.pos === 'absolute' && s.bottomRight);
   check('single-count slots show no count', s.axeCount === '');
 
-  // ---- C. key numbers live top-left, clear of counts --------------------
-  s = await page.evaluate(() => {
-    const n = document.querySelector('.slot[data-slot="24"] .num').getBoundingClientRect();
-    const sr = document.querySelector('.slot[data-slot="24"]').getBoundingClientRect();
-    return n.left - sr.left < sr.width / 2 && n.top - sr.top < sr.height / 2;
-  });
-  check('key number sits top-left of the slot', s);
+  // ---- C. removed key numbers leave the icon area clean ----------------
+  s = await page.evaluate(() => document.querySelectorAll('#hotbar .num').length);
+  check('no key number occupies the top-left of hotbar slots', s === 0);
 
   // ---- D. inventory open: header + grid, styled like the reference ------
   await page.keyboard.press('Tab');
