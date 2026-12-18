@@ -302,7 +302,7 @@ export class BlockyPlayer {
     if (!this.guns[id]) this._makeGunModel(id);
     if (!this.guns[id]) return false;
     if (this._tool !== id) this.setTool(id);
-    this._gunKickVel += id === 'rifle' ? 96 : 62;
+    this._gunKickVel += id === 'rifle' ? 288 : 186;
     this._gunShots++;
     this._gunLastShot = { weapon: id, shotId: event.shotId == null ? null : event.shotId, at: performance.now() };
     return true;

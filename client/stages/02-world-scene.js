@@ -54,6 +54,9 @@ scene.add(moonLight);
 // opposite side, and a point-sphere of stars fades in once the sun is down.
 const DAY_LENGTH = 600; // seconds per full cycle: 5 min day + 5 min night
 let timeOfDay = 0.30; // start in morning light
+// 0 = daylight, 1 = deep night. Viewmodels sample this same outside darkness
+// (tools/bow are in the world-lit camera rig; firearms use an overlay studio).
+let worldNightAmount = 0;
 const ORBIT_TILT = 0.5; // leans the orbit off the X axis so it isn't flat-on
 const ORBIT_DIST = 6200; // well inside the camera far plane, outside everything else
 
@@ -128,6 +131,7 @@ function updateSky(dt) {
   // jumping straight to star-level darkness.
   const dayT = smoothstep(-0.06, 0.30, el);
   const nightT = smoothstep(-0.05, -0.35, el);
+  worldNightAmount = nightT;
   const duskT = smoothstep(-0.30, -0.03, el) * (1 - smoothstep(0.06, 0.35, el));
 
   sun.intensity = 2.4 * smoothstep(-0.10, 0.12, el);
@@ -933,4 +937,3 @@ function boulderEligibility(x, z) {
 // (horizontal cross-sections at a series of world heights), t 4 = oriented
 // box (cabin walls, fireplace mass, table).
 const colliders = [];
-
