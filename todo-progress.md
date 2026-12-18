@@ -835,3 +835,13 @@ node dbg/task13_multiplayer.js         exit=0  ALL PASS 40/40
 node dbg/task30_building_shards.js     exit=0  ALL PASS 10/10
 node dbg/task31_building_stability.js  (recorded below after rerun)
 ```
+
+## Current backlog round 2 — unified radial menu style (item 5)
+
+| # | Task | Commit | Check command | Result |
+|---|---|---|---|---|
+| 5 | Make every radial menu, now and in future, use the building menu's style instead of separate code-lock/furnace skins | `2bbc642` | `node dbg/task37_radial_style_consistency.js` | PASS (10/10), exit 0, zero page errors. Added one documented radial design block after the legacy rules: furnace/code-lock rings now have exactly the building ring's cream radial gradient, 760 px circle, inset rim and shadow; hubs match its 400 px `rgba(20,27,35,.78)` dark glass, inset ring and shadow; glyphs/choices share building reds, transparent unselected choices on the ring, and the red gradient tab + white glyphs + identical trapezoid clip/radius/shadow when selected. Removed lock/furnace pill gradients, colored glass hubs, dashed inner borders and hint plaques. Code-lock option orbit moved 224→290 px so four choices sit around the large hub (hit-testing stays angle-based); furnace top/bottom moves to radius290. No code-lock/furnace behavior changed. Visual: task3 SHOT run 66/66; task35 SHOT run 40/40 then no-SHOT 40/40 (`ALL DONE: 40/40 pass, 0 failures`); inspected regenerated task3_radial, task3_radial_nowood, task35_lock_radial_locked and task35_lock_radial_unlocked (four choices on paper ring, Knock red selected tab, disabled Needs Wood muted, hub typography readable). Unrelated regenerated captures restored; only the four radial images committed. |
+
+### Feature-branch verification after syncing primary (unified radials)
+
+Commits `2bbc642` implementation/probe/screenshots + following README/todo/ledger docs commit on `fix/unified-radial-menu-style`. `git fetch origin`, `git pull --ff-only origin master` on master and `git merge master` on the branch were already up to date at primary `2a07763`; `git merge-base --is-ancestor master HEAD` exited 0. Real-browser probes:
