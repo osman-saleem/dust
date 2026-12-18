@@ -909,3 +909,29 @@ Branch `fix/floor-edge-snap-wall-tops` verification after sync: required suite 1
 | 1 | Fix bow viewmodel: roll along handle axis at rest so string rises and bow lies flatter, lower it; on aim bring its flat plane closer/broadside so the arrow rests on the middle of the handle without moving the arrow | `4b77ed6` | `node dbg/task41_bow_handle_aligned.js` | PASS (6/6), exit 0, zero page errors. Rest: `VM_BOW_REST` now p [0.25,-0.34,-0.56] (whole bow 9cm lower than prior -0.25), rotation [-0.1871,-0.4338,-1.2459] obtained by rolling old rest about its local handle Y axis, flattening/horizontally orienting bow. Aim: `VM_BOW_AIM` p [0.16722,-0.14418,-0.36737], r [0.2228,0.19557,-0.02195], uniform scale0.23, computed as minimal rotation mapping local +Z to backward arrow direction from desired handle point; actual camera-local mid-grip (0.13,-0.145,-0.36) lies on arrow axis, perpendicular offset0.000000m, 0.07475m along from tail toward tip. Bow plane normal dot arrow dir = -0.99999999998. `buildBowMesh` drawn nock now interpolates from rest tip chord to grip centreline x=-0.165 at z0.325 (was tip x0.115), so arrow passes through middle leather handle; string vertices/nock match. Arrow overlay still aims from computed nock to FIXED camera-local aim tip (0,0,-1): actual tip local [0,0,-1], NDC (0,~0), so its centred aiming position/axis was not moved. Equip arrow length now derives from scaled aim nock. Real RMB full draw verified. Screenshots task33_bow_rest.png/task33_bow_aim.png regenerated/inspected: rest lies flatter low across bottom; aim compact bow near lower-right with arrow shaft through red grip. Old task8_bow_arrows pose/partial-tip thresholds updated to new intentional pose; all 25/25 gameplay checks pass including full draw/fire/wall hit/pickup. task21 arrow hit combat 26/26 pass on branch. |
 
 Branch `fix/bow-viewmodel-handle-aligned` required suite: pending synced verification.
+
+## Whole-request final verification — all six round-2 todo items merged and pushed
+
+Final primary `58d5397` (`Merge branch 'fix/bow-viewmodel-handle-aligned'`) contains all six todo.txt implementations and the isolated synthetic test harness, pushed to `origin/master`. Each item had its own branch, synced with primary, passed required + affected probes, merged with `--no-ff`, was retested on merged primary and pushed. Nothing in todo.txt remains unfinished.
+
+Merged-primary required suite at `58d5397` using `dbg/virtual_input.js` (pure synthetic DOM mouse + emulated page-local pointer lock, headless-shell, no native pointer input), project `node server.js 8021`, zero page/console errors:
+
+```
+node dbg/task1_hq_metal.js                    exit=0 ALL PASS 14/14
+node dbg/task2_item_models.js                 exit=0 ALL PASS 37/37
+node dbg/task3_furnace.js                     exit=0 ALL PASS 66/66
+node dbg/task13_multiplayer.js                exit=0 ALL PASS 40/40
+REQUIRED_SUITE                                exit=0 157/157
+
+node dbg/task41_bow_handle_aligned.js         exit=0 ALL PASS 6/6
+node dbg/task33_bow_viewmodel_depth.js        exit=0 ALL PASS 10/10
+node dbg/task8_bow_arrows.js                  exit=0 ALL PASS 25/25
+node dbg/task39_inventory_ui_language.js      exit=0 ALL PASS 10/10
+node dbg/task40_floor_walltop_snapping.js     exit=0 ALL PASS 6/6
+```
+
+Additional merged/branch verification already recorded above: task29 8/8, task32 6/6, task31 8/8, task30 10/10, task37 10/10, task35 40/40, task26 17/17, task23 13/13, task21 26/26, task3_resource_distribution all pass. Visual captures inspected: bow rest/aim (`task33_bow_rest.png`,`task33_bow_aim.png`), shard burst (`task30_building_shards.png`), radial locked/unlocked and furnace radial/no-wood, furnace workbench, code keypad, inventory UI, backpack loot. Intentional changed screenshots were committed; incidental test-regenerated captures were restored.
+
+Test input correction (H1→H2): final master uses only `dbg/virtual_input.js`; static audit shows 0 direct `puppeteer-core` imports outside that helper, 0 `headless:'new'`/`headless:false`, and 0 native `page.click/hover/tap` calls in dbg tests. `616367d` routed seven remaining selector clicks through `puppeteer.clickSelector`, and `c880068` updated the last probe launch literal. Task9_ui_scale is an older optional probe not in README's required suite and was already stale against later markup (it fails on a missing computed-style element); it was not weakened or used as a passing check here.
+
+Known follow-ups / unverified: no long play-session soak, no physical-host mouse verification needed because input is deliberately synthetic; bow rest visual was inspected at 1280×720 only, aim pose numerically invariant and screenshot inspected at same viewport; snapping probe covers axial square/triangle joins and walls at one upper storey, not every possible rotated combination. These are residual coverage notes, not known failing requirements.
