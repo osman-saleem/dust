@@ -89,6 +89,16 @@ small, cohesive stages under `client/stages/`.
   stability graph solver/collapse and break-shard debris.
 - Furnace/ladder/door/code-lock deployment, furnace UI, code-lock keypad/radial/lights: stage 13 (default inventory in stage 08, item icon in stage 07, network handlers/publishers in stage 17 and `server/room.js`).
 - Arrows/throwing/pickups: stage 15; swing/tool hits/felling: stage 16.
+- Building shard rest physics: stage11 `buildingShardGroundGap` transforms every
+  local mesh vertex by the current rigid quaternion and compares its world Y to
+  terrain at its actual X/Z. After burst bounces, `beginShardSettle` selects
+  `buildingShardFlatTarget` (smallest local bounding extent = thin axis aligned
+  with the local terrain normal, keeping the nearer hemisphere) and
+  `updateBuildingShards` eases to it over `BUILD_SHARD_SETTLE_TAU`, re-seats
+  the real support vertex each frame, then sleeps flat. Do not revive the old
+  rotated-AABB `extentY` rest test. Diagnostics: `stats.settled`, rec fields
+  `support`, `thinAxis`, `settling`, `restGap`, `restNormalDot`,
+  `settledAge`; probe `dbg/task54_shard_rest_quality.js`.
 - Firearms/models: `gun-models.js` (GLB parser/cloner/studio env), stage 07
   catalog/icons, stage 09 held overlay poses, stage 15 world drops and stage
   17a gameplay; network handlers are in stage 17 and `server/room.js`.

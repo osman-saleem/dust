@@ -656,13 +656,62 @@ const BUILD_SHARD_BURST = {
 };
 const BUILD_SHARD_GROUND_FRICTION = 0.76;
 const BUILD_SHARD_GROUND_SPIN_DAMPING = 0.82;
+// Once a shard has lost its launch energy, let it topple onto its broad flat
+// face instead of freezing on whatever corner happened to touch the terrain.
+// The orientation eases over this time constant while the *real* mesh vertices
+// (not a rotated bounding box) are kept on the ground.
+const BUILD_SHARD_SETTLE_TAU = 0.11;
+const BUILD_SHARD_BOUNCE_MIN_IMPACT = 1.35;
 const buildingShards = [];
-const BUILD_SHARD_STATS = { events: 0, spawned: 0, removed: 0, lastType: null, lastPieceId: null, lastCount: 0, lastTriangles: 0 };
+const BUILD_SHARD_STATS = { events: 0, spawned: 0, settled: 0, removed: 0, lastType: null, lastPieceId: null, lastCount: 0, lastTriangles: 0 };
 const _bsMatrix = new THREE.Matrix4();
 const _bsNormal = new THREE.Matrix3();
 const _bsVec = new THREE.Vector3();
 const _bsAxis = new THREE.Vector3();
 const _bsSpin = new THREE.Quaternion();
+const _bsP = new THREE.Vector3();
+const _bsThin = new THREE.Vector3();
+const _bsUp = new THREE.Vector3();
+const _bsTarget = new THREE.Quaternion();
+
+// Lowest real rendered point relative to the local terrain. Using every local
+// vertex (rather than the enclosing oriented box) means a wedge's empty box
+// corner can never hold the visible piece in mid-air.
+function buildingShardGroundGap(r) {
+  const p = r.holder.position, pts = r.support, q = r.holder.quaternion;
+  let gap = Infinity;
+  for (let i = 0; i < pts.length; i += 3) {
+    _bsP.set(pts[i], pts[i + 1], pts[i + 2]).applyQuaternion(q);
+    const d = p.y + _bsP.y - groundAt(p.x + _bsP.x, p.z + _bsP.z);
+    if (d < gap) gap = d;
+  }
+  return gap;
+}
+
+// Pick the nearest stable flat pose: the thinnest local axis becomes the
+// terrain normal (keeping its current hemisphere). A wall strip's thin axis
+// is Z so it falls onto its broad face; flat floor bands already point Y up.
+function buildingShardFlatTarget(r) {
+  const p = r.holder.position, e = 0.14;
+  _bsUp.set(groundAt(p.x - e, p.z) - groundAt(p.x + e, p.z), 2 * e,
+    groundAt(p.x, p.z - e) - groundAt(p.x, p.z + e)).normalize();
+  _bsThin.copy(r.thinAxis).applyQuaternion(r.holder.quaternion);
+  if (_bsThin.dot(_bsUp) < 0) _bsUp.negate();
+  const dot = THREE.MathUtils.clamp(_bsThin.dot(_bsUp), -1, 1);
+  _bsAxis.crossVectors(_bsThin, _bsUp);
+  if (_bsAxis.lengthSq() < 1e-12) return r.holder.quaternion.clone();
+  _bsAxis.normalize();
+  _bsTarget.setFromAxisAngle(_bsAxis, Math.acos(dot));
+  return _bsTarget.clone().multiply(r.holder.quaternion).normalize();
+}
+
+function beginShardSettle(r) {
+  if (r.settling) return;
+  r.settling = true;
+  r.settleTarget = buildingShardFlatTarget(r);
+  r.vel.set(0, 0, 0);
+  r.angVel.set(0, 0, 0);
+}
 
 function spawnBuildingShards(piece) {
   if (!piece || !piece.group) return [];
@@ -779,8 +828,14 @@ function spawnBuildingShards(piece) {
       (Math.random() - 0.5) * 2 + ((s % 3) - 1) * 0.45,
       (Math.random() - 0.5) * 2 + ((s % 2) ? -0.5 : 0.5));
     angVel.normalize().multiplyScalar(BUILD_SHARD_BURST.spinSpeedMin + Math.random() * BUILD_SHARD_BURST.spinSpeedRange);
+    // Thin axis = smallest local bounding extent. Prefer Y on a cube, otherwise
+    // the shortest direction (wall thickness Z for these x-sliced wall bands).
+    const thinIndex = half[1] <= half[0] && half[1] <= half[2] ? 1 : (half[0] <= half[2] ? 0 : 2);
+    const thinAxis = new THREE.Vector3(thinIndex === 0 ? 1 : 0, thinIndex === 1 ? 1 : 0, thinIndex === 2 ? 1 : 0);
+    const supportPts = [];
+    for (const b of entries) for (let i = 0; i < b.p.length; i += 3) supportPts.push(b.p[i] - cx, b.p[i + 1] - cy, b.p[i + 2] - cz);
     scene.add(holder);
-    const rec = { pieceId: piece.id, type: piece.type, index: s, holder, meshes: holder.children.slice(), half, vel, angVel, age: 0, ttl: BUILD_SHARD_DURATION, sleeping: false, rest: false, triangleCount: entries.reduce((n, b) => n + b.p.length / 9, 0) };
+    const rec = { pieceId: piece.id, type: piece.type, index: s, holder, meshes: holder.children.slice(), half, support: new Float32Array(supportPts), thinAxis, vel, angVel, age: 0, ttl: BUILD_SHARD_DURATION, sleeping: false, rest: false, settling: false, settleTarget: null, restGap: null, restNormalDot: null, settledAge: null, triangleCount: entries.reduce((n, b) => n + b.p.length / 9, 0) };
     buildingShards.push(rec); made.push(rec);
     BUILD_SHARD_STATS.spawned++;
   }
@@ -812,22 +867,51 @@ function updateBuildingShards(dt) {
       continue;
     }
     if (r.sleeping) continue;
+    if (r.settling) {
+      // Second half of the settle: rotation eases onto the broad face while
+      // the actual lowest vertex is re-sampled and re-seated on the terrain.
+      const k = 1 - Math.exp(-dt / BUILD_SHARD_SETTLE_TAU);
+      r.holder.quaternion.slerp(r.settleTarget, k).normalize();
+      r.holder.position.x += r.vel.x * dt; r.holder.position.z += r.vel.z * dt;
+      r.vel.x *= Math.exp(-dt * 9); r.vel.z *= Math.exp(-dt * 9);
+      r.holder.position.y -= buildingShardGroundGap(r);
+      // Use the exact flat target quaternion for the final snap: the loop
+      // above converges asymptotically, and a visible residual tilt is what
+      // previously got frozen into the resting rigid body.
+      const targetDot = Math.min(1, Math.abs(r.holder.quaternion.dot(r.settleTarget)));
+      const nearlyFlat = targetDot > 0.99995;
+      if (nearlyFlat || r.age > 3.0) {
+        r.holder.quaternion.copy(r.settleTarget).normalize();
+        r.holder.position.y -= buildingShardGroundGap(r);
+        r.vel.set(0, 0, 0); r.angVel.set(0, 0, 0);
+        r.sleeping = true; r.rest = true; r.settling = false; r.settledAge = r.age;
+        r.restGap = buildingShardGroundGap(r);
+        // Terrain normal at the final resting spot; flat shards should have
+        // their thin axis aligned with it.
+        const fp = r.holder.position, fe = 0.14;
+        _bsUp.set(groundAt(fp.x - fe, fp.z) - groundAt(fp.x + fe, fp.z), 2 * fe, groundAt(fp.x, fp.z - fe) - groundAt(fp.x, fp.z + fe)).normalize();
+        r.restNormalDot = Math.abs(r.thinAxis.clone().applyQuaternion(r.holder.quaternion).dot(_bsUp));
+        BUILD_SHARD_STATS.settled++;
+      }
+      continue;
+    }
     r.vel.y -= BUILD_SHARD_GRAVITY * dt;
     r.holder.position.addScaledVector(r.vel, dt);
     const spin = r.angVel.length();
     if (spin > 1e-6) { _bsAxis.copy(r.angVel).multiplyScalar(1 / spin); _bsSpin.setFromAxisAngle(_bsAxis, spin * dt); r.holder.quaternion.premultiply(_bsSpin).normalize(); }
-    _bsMatrix.makeRotationFromQuaternion(r.holder.quaternion);
-    const m = _bsMatrix.elements;
-    const extentY = Math.abs(m[1]) * r.half[0] + Math.abs(m[5]) * r.half[1] + Math.abs(m[9]) * r.half[2];
     const p = r.holder.position;
-    const ground = groundAt(p.x, p.z);
-    if (r.vel.y <= 0 && p.y - extentY <= ground) {
-      p.y = ground + extentY;
-      if (r.vel.y < 0) r.vel.y = -r.vel.y * BUILD_SHARD_BOUNCE;
-      r.vel.x *= BUILD_SHARD_GROUND_FRICTION; r.vel.z *= BUILD_SHARD_GROUND_FRICTION; r.angVel.multiplyScalar(BUILD_SHARD_GROUND_SPIN_DAMPING);
-      if (r.age > 2.2) { r.vel.x *= 0.45; r.vel.z *= 0.45; r.angVel.multiplyScalar(0.55); }
-      if (r.age > 0.9 && r.vel.length() < 0.38 && r.angVel.length() < 0.5) { r.vel.set(0, 0, 0); r.angVel.set(0, 0, 0); r.sleeping = true; r.rest = true; }
-      if (r.age > 3.6) { r.vel.set(0, 0, 0); r.angVel.set(0, 0, 0); r.sleeping = true; r.rest = true; }
+    const gap = buildingShardGroundGap(r);
+    if (r.vel.y <= 0 && gap <= 0) {
+      p.y -= gap; // exact lowest rendered vertex meets the terrain
+      const impact = -r.vel.y;
+      if (impact > BUILD_SHARD_BOUNCE_MIN_IMPACT && r.age < 1.45) {
+        r.vel.y = impact * BUILD_SHARD_BOUNCE;
+        r.vel.x *= BUILD_SHARD_GROUND_FRICTION; r.vel.z *= BUILD_SHARD_GROUND_FRICTION; r.angVel.multiplyScalar(BUILD_SHARD_GROUND_SPIN_DAMPING);
+      } else {
+        // Low residual bounce: stop bouncing and let gravity's torque-like
+        // topple the slab onto its broad face. No arbitrary-angle sleep.
+        beginShardSettle(r);
+      }
     }
     const lim = WORLD_SIZE / 2 - 2;
     if (Math.abs(p.x) > lim || Math.abs(p.z) > lim) { p.x = THREE.MathUtils.clamp(p.x, -lim, lim); p.z = THREE.MathUtils.clamp(p.z, -lim, lim); r.vel.x = 0; r.vel.z = 0; }
