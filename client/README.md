@@ -75,6 +75,13 @@ small, cohesive stages under `client/stages/`.
 ## Where to make common changes
 
 - Movement/ladders/vitals: stage 06 (render HUD in 08; network state in 17).
+- Escape options/mouse look: stage06 holds `MOUSE_LOOK_BASE=0.0022`,
+  `MOUSE_SENSITIVITY {min:.2,max:3,step:.05,default:1}` and live
+  `mouseSensitivity`; its mousemove handler multiplies normal yaw/pitch and
+  Alt free-look deltas. Stage08 `applyMouseSensitivity` drives the
+  `#mouse-sensitivity-slider` / `#mouse-sensitivity-value` percentage readout
+  and clamping; `__island.mouseSensitivity` exposes it to probes. Option widget
+  markup/styling is in root `index.html` beside the FOV slider.
 - Add/edit an item or inventory icon: stage 07 (`ITEMS`, builder helpers).
 - Death, ragdoll limbs, backpacks: stage 14 (respawn defaults in 08).
 - Building rules/snapping/stability: stage 10 for placement rules, stage 12 for
