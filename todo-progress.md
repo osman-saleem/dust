@@ -1215,3 +1215,27 @@ dbg/task50_manual_reload_hotbar.js        ALL PASS 15/15 (SHOT=1 also15/15; insp
 `task50` proves: no `.num` nodes; badges16/30→Uzi29 immediately after a shot→red0 after30-round hold; real trigger held360ms past empty yields no shot/reload/reserve change/auto count; R starts reloading progress0/remaining1000 with mag/reserve0/128, full gold disc76px centered z2 count z3 red0; deterministic game dt.025s: frame1 prog.025 gone9°,10frames prog.25 gone90° remaining750ms still0/128; trigger click returnsfalse/R repeat preserves same start timestamp, remaining750ms and angle90°;35frames prog.875 gone315° remaining125ms only45° gold;40frames exactly1s completion hides pie, badge0→30 red off, reserve128→98, lastReload rounds30 duration1000 automaticfalse. Real Rifle16 pulls empty it, reserve untouched; R real rAF measured `completedAt-startedAt` about987.5ms, wall after probe~920.6ms, fills16 from reserve128→112 and hides icon; full-gun R no-op.
 
 Known non-green legacy probes: task6_ui_radial/task9_inventory/task9_ui_scale were already outside the maintained required/affected green list and still fail unrelated stale expectations (old border-radius3px/warm-grey colors, inventory widths, missing old overlay/radial selectors). They were only adjusted to stop querying the removed `.num` nodes; not counted as passes here. task28_respawn_inventory passed10/10 in an ad-hoc run but was not rerun on fresh final branch server. No production failures occurred in maintained tests. Evidence tracked: `dbg/task50_ammo_badges.png` (hotbar16 and30 plain numerals, no key labels), `dbg/task50_reload_start.png` (full gold disc over Uzi with red0), `task50_reload_quarter.png` (90° removed), `task50_reload_almost.png` (315° removed), `task50_reload_complete.png` (icon gone, badge30).
+
+### Final merged-primary verification — manual timed reloads / ammo badges / radial pie
+
+Refreshed `master` matched `origin/master` (`75895c2`); feature branch `feature/manual-reload-hotbar-ammo` was zero commits behind. `git merge --no-ff feature/manual-reload-hotbar-ammo -m "Merge branch 'feature/manual-reload-hotbar-ammo'"` produced **`ee2aaa9`** (implementation `653b82c`, branch ledger `d6eaa59`). Pushed successfully (`75895c2..ee2aaa9 master -> master`). Fresh managed server per probe, no SHOT overrides, all exit0/no page errors on merged primary:
+
+```
+dbg/task1_hq_metal.js                     ALL PASS 14/14
+dbg/task2_item_models.js                  ALL PASS 37/37
+dbg/task3_furnace.js                      ALL PASS 66/66
+dbg/task13_multiplayer.js                 ALL PASS 40/40
+MERGED_REQUIRED_SUITE                      157/157
+dbg/task50_manual_reload_hotbar.js        ALL PASS 15/15
+dbg/task42_guns.js                        ALL PASS 43/43
+dbg/task43_gun_combat.js                  ALL PASS 25/25
+dbg/task44_gun_audio_tracers.js           ALL PASS 15/15
+dbg/task45_remote_gun_feedback.js         ALL PASS 20/20
+dbg/task46_gun_tuning_impact_sparks.js    ALL PASS 15/15
+dbg/task47_bullet_impact_sparks_multiplayer.js ALL PASS 7/7
+dbg/task48_recoil_flash_night_viewmodels.js ALL PASS 16/16
+dbg/task49_remote_recoil_flash.js         ALL PASS 7/7
+MERGED_RELOAD_HUD_AND_GUN_REGRESSIONS     163/163 plus required157
+```
+
+Port8021 was verified clear and every managed probe stopped. Working tree clean after this verification-history-only docs commit. The owner's manual reload/HUD request is complete; `todo.txt` was not changed.
