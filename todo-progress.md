@@ -1310,3 +1310,25 @@ AFFECTED_ADDITIONAL                  exit=0  44/44
 ```
 
 Legacy `node dbg/task10_options_fov.js` is not in README's required list: now 13 PASS, including all corrected degree readouts, but its two native range mouse-drag checks still fail because this repository's synthetic DOM mouse events are untrusted and cannot start a native slider drag (the same limitation handled by task52's real keyboard range path). It was already listed as stale in the ledger; not a regression from text repair and not made green.
+
+## Current backlog round - grounded flat resting for building shards (todo item 6)
+
+| # | Task | Commit | Check command | Result |
+|---|---|---|---|---|
+| 6 | Broken building shards look stuck/floating at impossible resting angles | `332d12e` | `SHOT=1 node dbg/task54_shard_rest_quality.js` | PASS (12/12 with SHOT; 11/11 normal), exit 0, zero console/page errors. Root cause: after tumbling, updateBuildingShards used a rotated bounding-box half-extent as the sole ground support. Empty AABB corners overestimated support (floating visible vertices up to 217 mm at stair rest, 74 mm floor), and fast spin could also leave real corners below terrain (up to -334 mm); at age past the threshold it slept at whatever angle it happened to have (thin-axis tilt 21-89 degrees for floor/wall bands). Fix: exact actual-vertex terrain gap (each local point rotated by the holder quaternion, local groundAt sampled at its world X/Z) drives contact; positive-energy impacts retaining the strong burst bounce/friction, then a brief easing to the nearest broad-face stable pose with the thinnest axis aligned to local terrain normal, re-grounded each frame and final exact snap. No geometry/UV/material, piece count, velocities, TTL or colliders changed. Deterministic 1/60s measurements after fix: wall/floor_sq/l_stairs all 5 shards each settled at ages 1.3-2.13 s, worst vertex gap 0.000 mm, worst thin-axis tilt <0.000001 deg, all rest records agree; min travel 4.79 m and 13/15 rotated visibly. Pre-fix same probe: 1/11 PASS then (one static travel check and no screenshot check); failed all 9 quality checks across types with gap/tilt values above. Existing `node dbg/task30_building_shards.js` 10/10 unchanged and `node dbg/task31_building_stability.js` 8/8. Inspected `dbg/task54_shards_at_rest.png`: collapsed wall-pile pieces visibly lie broad-side on grass, no upright balanced strips or hovering clusters. `buildingShards.stats.settled` and each record restGap/restNormalDot/settledAge added; task30/31 still pass. |
+
+### Feature-branch verification after syncing primary
+
+Feature commit `332d12e` on `fix/building-shard-rest`; fetch/pull/merge master all up to date at primary `3aebc0c`; `git merge-base --is-ancestor master HEAD` exit 0. Fresh project `node server.js 8021` per probe, stopped after each; no SHOT overrides for the run below:
+
+```
+node dbg/task1_hq_metal.js        exit=0  ALL PASS 14/14
+node dbg/task2_item_models.js     exit=0  ALL PASS 37/37
+node dbg/task3_furnace.js         exit=0  ALL PASS 66/66
+node dbg/task13_multiplayer.js    exit=0  ALL PASS 40/40
+REQUIRED_SUITE                    exit=0  157/157
+node dbg/task30_building_shards.js exit=0 ALL PASS 10/10
+node dbg/task31_building_stability.js exit=0 ALL PASS 8/8
+node dbg/task54_shard_rest_quality.js exit=0 ALL PASS 11/11 (12/12 with SHOT)
+AFFECTED_ADDITIONAL               exit=0  29/29
+```
