@@ -595,6 +595,74 @@
     #lock-radial .lr-hint { position: absolute; left: 50%; bottom: 28px; transform: translateX(-50%); padding: 10px 20px; border-radius: 999px;
       background: rgba(11,20,25,.84); border: 1px solid rgba(185,225,235,.22); color: #d3e6e9;
       font: 600 14px/1 ui-monospace, Consolas, monospace; letter-spacing: .2px; white-space: nowrap; }
+    /* ---- ONE radial design language -------------------------------------
+       The building-piece wheel is the reference for every radial in the game.
+       Furnace and code-lock actions reuse its exact cream ring, dark glass hub,
+       red picture glyphs and red selected tab with white glyphs. New radials
+       must use these same tokens/materials instead of inventing another skin.
+       Only layout (which directions the choices sit in) stays menu-specific. */
+    #furnace-radial .fr-shade, #lock-radial .lr-shade { inset: 0; background: transparent; }
+    #furnace-radial .fr-ring, #lock-radial .lr-ring,
+    #lock-radial.locked .lr-ring, #lock-radial.unlocked .lr-ring {
+      position: absolute; left: 50%; top: 50%; width: 760px; height: 760px;
+      transform: translate(-50%,-50%); border-radius: 50%; border: 0;
+      background: radial-gradient(circle at 50% 40%, #f7f0e3 0%, #f0e8d7 60%, #e6dcc6 100%);
+      box-shadow: 0 32px 88px rgba(0, 0, 0, 0.5), inset 0 0 0 2px rgba(255, 255, 255, 0.5);
+    }
+    #furnace-radial .fr-ring::before, #lock-radial .lr-ring::before { display: none; }
+    #furnace-radial .fr-hub, #lock-radial .lr-hub, #lock-radial.locked .lr-hub, #lock-radial.unlocked .lr-hub {
+      position: absolute; left: 50%; top: 50%; width: 400px; height: 400px;
+      transform: translate(-50%,-50%); border-radius: 50%; box-sizing: border-box;
+      padding: 28px; display: flex; flex-direction: column; align-items: center; justify-content: center;
+      gap: 10px; text-align: center; overflow: hidden; color: #fff;
+      background: rgba(20, 27, 35, 0.78);
+      box-shadow: inset 0 0 0 4px rgba(255, 255, 255, 0.10), 0 16px 48px rgba(0, 0, 0, 0.35);
+    }
+    #furnace-radial .fr-hub svg, #lock-radial .lr-hub svg { width: 110px; height: 110px; color: #e2574b; }
+    #furnace-radial .fr-hub .fr-kicker, #lock-radial .lr-kicker {
+      font: 700 24px/1.1 system-ui, -apple-system, "Segoe UI", sans-serif;
+      letter-spacing: 2px; color: #fff; opacity: 1;
+    }
+    #furnace-radial .fr-hub .fr-sub, #lock-radial .lr-sub {
+      font: 400 22px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif;
+      letter-spacing: 0.3px; color: rgba(255, 255, 255, 0.8);
+    }
+    #furnace-radial .fr-option, #lock-radial .lr-option {
+      border: 0; border-radius: 10px; box-shadow: none; color: #c9403a;
+      background: transparent; transition: transform .08s, color .08s, opacity .08s;
+    }
+    #furnace-radial .fr-option { width: 220px; height: 132px; margin-left: -110px; gap: 8px; padding: 0; }
+    #furnace-radial .fr-option .fr-ic { display: flex; align-items: center; justify-content: center; width: 74px; height: 74px; }
+    #furnace-radial .fr-option .fr-ic svg { width: 74px; height: 74px; stroke: currentColor; fill: none; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
+    #furnace-radial .fr-option .fr-label, #lock-radial .lr-option .lr-label {
+      font: 700 24px/1 system-ui, -apple-system, "Segoe UI", sans-serif;
+      letter-spacing: 0.3px; color: currentColor;
+    }
+    #furnace-radial-fr-action { top: 50%; transform: translateY(-346px); }
+    #furnace-radial-fr-action.hi { transform: translateY(-346px) scale(1.045); }
+    #furnace-radial-fr-pickup { top: 50%; transform: translateY(214px); }
+    #furnace-radial-fr-pickup.hi { transform: translateY(214px) scale(1.045); }
+    #furnace-radial .fr-option.hi {
+      color: #fff; background: linear-gradient(180deg, #e2574b 0%, #c2392e 100%);
+      clip-path: polygon(10% 0, 90% 0, 78% 100%, 22% 100%);
+      border-radius: 10px; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.4);
+    }
+    #furnace-radial .fr-option.disabled { opacity: 0.42; filter: none; }
+    #furnace-radial .fr-option.disabled.hi {
+      color: #fff; background: rgba(20, 27, 35, 0.78); clip-path: none; opacity: 0.55;
+    }
+    #furnace-radial .fr-hint, #lock-radial .lr-hint { display: none; }
+    #lock-radial .lr-option { width: 220px; height: 124px; gap: 8px; }
+    #lock-radial .lr-option .lr-ic { display: flex; align-items: center; justify-content: center; width: 72px; height: 72px; }
+    #lock-radial .lr-option .lr-ic svg { width: 72px; height: 72px; stroke: currentColor; fill: none; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
+    #lock-radial .lr-option .lr-label { font-size: 22px; }
+    #lock-radial .lr-option.hi, #lock-radial.locked .lr-option.hi,
+    #lock-radial .lr-option[data-lock-action="remove"].hi {
+      color: #fff; background: linear-gradient(180deg, #e2574b 0%, #c2392e 100%);
+      border: 0; border-radius: 10px;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.4); clip-path: polygon(10% 0, 90% 0, 78% 100%, 22% 100%);
+      transform: translate(calc(-50% + var(--dx)), calc(-50% + var(--dy))) scale(1.045);
+    }
     @media (max-width: 1120px) { #code-pad { padding: 12px; } }
   </style>
   <script type="importmap">

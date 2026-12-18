@@ -1616,7 +1616,8 @@ function updateCodeLockRadialUI() {
   lockRadialEl.classList.toggle('locked', locked); lockRadialEl.classList.toggle('unlocked', !locked);
   lockRadialSub.textContent = locked ? 'LOCKED · RED' : 'UNLOCKED · GREEN';
   const choices = codeLockRadialChoices(door);
-  const R = 224;
+  // Choices orbit on the cream ring outside the large shared radial hub.
+  const R = 290;
   for (const el of lockRadialOptionEls) el.style.display = 'none';
   codeLockRadialLayout = choices.map((ch, i) => {
     const el = lockRadialOptionEls.find((x) => x.dataset.lockAction === ch.action);

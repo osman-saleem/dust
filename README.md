@@ -310,6 +310,19 @@ from near spawn out past 2.6 km. Broken nodes still do not respawn.
   replicate to every client. The room unions successful authorizations rather
   than replacing them and is authoritative for wrong-code damage/death state.
 
+## One radial-menu style
+
+The building-piece wheel is the visual reference for every radial menu in
+Dust. The clay-furnace and code-lock radials use the exact same cream paper
+ring (760 px), translucent dark hub (400 px) with inset rim and shadow, red
+picture glyphs, and red gradient selected tab with white glyphs and the same
+clipped trapezoid shape (10 px rounded corners, soft shadow). Their choices
+sit on the paper ring around the large hub with no pill buttons, coloured
+glass or glowing gradients; only each menu's choice directions and glyphs
+differ. `node dbg/task37_radial_style_consistency.js` compares their computed
+materials against the building wheel so future radials cannot drift into a
+different skin.
+
 ## Controls
 
 **WASD** move, **Shift** sprint, **Space** jump, **mouse** look, **LMB**
@@ -389,6 +402,13 @@ The earlier single-player regression probes remain under `dbg/`:
 
 Additional gameplay regressions:
 
+- `node dbg/task37_radial_style_consistency.js` — verifies the shared radial
+  design: building, furnace and code-lock rings/hubs have identical computed
+  backgrounds and shadows; glyphs use the same reds; selected choices use the
+  same red tab, white glyphs, clip polygon and shadow. Furnace and code-lock
+  screenshots (`dbg/task3_radial.png`, `dbg/task3_radial_nowood.png`,
+  `dbg/task35_lock_radial_locked.png`, `dbg/task35_lock_radial_unlocked.png`)
+  were regenerated and inspected.
 - `node dbg/task3_resource_distribution.js` — checks the island-wide ore field:
   all four kinds are alive with the shared 14-hit health, clearances and
   textured geometry; every kind occurs in every quadrant; common counts are
