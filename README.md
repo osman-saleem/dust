@@ -376,23 +376,51 @@ from near spawn out past 2.6 km. Broken nodes still do not respawn.
   Pulling a dry trigger also reloads instantly if reserve exists (the dry
   pull is not counted as a shot); with no reserve it is just a dry click.
   Bullets are never chambered directly out of inventory until a reload.
-- **Recoil.** Each Rifle shot adds a fixed **+0.012 rad** upward camera recoil
-  and an independent random horizontal kick up to **±0.0045 rad**. Uzi is
-  deliberately lighter: **+0.006 rad** up and **±0.0025 rad** sideways per
-  shot. The camera eases toward its accumulated target very quickly
+- **Recoil.** Gun recoil is deliberately intense at the owner's request:
+  every previous camera and viewmodel kick is now **3x** its earlier value.
+  Each Rifle shot adds a fixed **+0.036 rad** upward camera recoil and an
+  independent random horizontal kick up to **±0.0135 rad**. Uzi remains
+  lighter than Rifle but is also tripled: **+0.018 rad** up and
+  **±0.0075 rad** sideways per shot. The camera eases toward its accumulated
+  target very quickly
   (exponential time constants 0.032 s Rifle / 0.027 s Uzi) rather than
   snapping; applied recoil remains after the shot, so repeated shots climb.
-  A damped viewmodel spring kicks the gun back toward the eye, up/right and
-  muzzle-up: the Rifle spring is visibly stronger than the Uzi's. Both
-  settle back to the exact resting reference pose.
+  The first-person damped spring drive triples from80→**240** (Rifle) and
+  54→**162** (Uzi) with the same stiffness/damping and displacement-per-kick
+  coefficients, so actual pose displacement and rotation peak at3x but return
+  at the original timing. Remote avatars also kick three times harder
+  (world-model impulse96→**288** Rifle,62→**186** Uzi) with the same spring.
+  Both settle back to the exact resting hold pose.
 - **Shot feedback.** Every accepted shot spawns a multi-layer additive
   white-gold muzzle flash plus grey smoke puffs that stagger, expand, drift
-  and fade, and ejects a real brass casing model from the receiver port. The
+  and fade, and ejects a real brass casing model from the receiver port.
+  The muzzle flash is now **2x bigger**: local core base sizes grow
+  .145→**.290** (Rifle) and .112→**.224** (Uzi), with both side tongues and
+  their spacing scaling proportionally; observers' remote world flash core
+  bases likewise grow .32→**.64** / .235→**.47**. Flash lifetime, opacity
+  fade, smoke puffs and casing physics are unchanged. The
   casing has gravity, initial right/up velocity and tumbling spin in world
   space, and is removed on the exact frame it first reaches the ground
   (no bounce, resting state or linger). A dedicated four-tick crosshair with
   an exact centre dot appears only while a gun is carried; dialogs/death hide
   it and every other held item keeps the original round reticle.
+- **All held viewmodels darken when it is dark outside.** The sky update
+  publishes its existing `nightT` as global `worldNightAmount` (0 daylight,
+  0→1 twilight/night,1 deep night). Every frame after `updateSky` and on each
+  equip, `applyViewmodelNightLighting` scales each held model's own cloned
+  albedo and emissive material colours from white toward a cool moonlit tint:
+  **24% red / 28% green / 38% blue** at deep night (weighted albedo is about
+  0.279 of daylight). This covers all twelve supported held models — axe,
+  pickaxe, bow (plus its nocked-arrow overlay), Rifle, Uzi, stone, sulfur ore,
+  metal ore, high-quality metal ore, tied wood bundle, build blueprint and
+  clay furnace. Tools/resources were still world-lit but read too bright at
+  midnight under their camera rig; guns use a dedicated fixed studio overlay,
+  so this explicit tint synchronizes both paths. Only viewmodel materials are
+  touched: the HUD, additive muzzle flash/smoke sprites, tracers and world
+  objects keep their own brightness. Original material colours are stored
+  once and recomputed from that baseline, so daytime restores exact day
+  colours with no cumulative darkening. `VIEWMODEL_NIGHT_TINT` and
+  `window.__island.viewmodelLighting` expose the active factor.
 - **Hitscan combat.** LMB sends a perfectly accurate centre-ray hit scan, not
   a projectile or spread cone. Aim uses the real camera direction (position,
   head yaw, pitch). Firearms deal **Rifle 20 body / 50 headshot**, **Uzi 14
@@ -893,3 +921,23 @@ Additional gameplay regressions:
   duplication). `SHOT=1` writes inspected
   `task47_observer_impact_sparks.png` (Bob sees sparks on the ground where
   Alice's round landed).
+- `SHOT=1 node dbg/task48_recoil_flash_night_viewmodels.js` — recoil, flash
+  and viewmodel darkness regression (16 checks): exact3x client camera/view
+  spring constants and unchanged timing; runtime same-clock old-vs-new shot
+  measures viewmodel peak kick/velocity and applied camera rise at3.00x;
+  actual spawned local core/tongue sprite scales show doubled base sizes and
+  unchanged life/count/smoke; all12 supported held models plus bow overlay
+  have every cloned material tinted at deep night to24/28/38% channels with
+  mean luminance around0.27–0.28x day, then restored exactly at daytime.
+  `SHOT=1` writes `task48_day_*.png` / `task48_night_*.png` for axe, bow,
+  Rifle, Uzi; committed inspected comparison is
+  `task48_viewmodels_day_night.png`.
+- `SHOT=1 node dbg/task49_remote_recoil_flash.js` — two-client observer
+  intensity regression (7 checks): actual replicated shots produce world
+  flash cores at exactly doubled .64/.47 base sizes with larger animated
+  tongues; remote first8ms spring kick is exactly triple the old value
+  (rifle .473088→1.419264; Uzi .305536→.916608), full peaks rise to
+  ~2.322 Rifle/~1.50 Uzi, anchors kick back/up and muzzle pitches up, then
+  settle exactly to rest. `SHOT=1` writes inspected
+  `task49_remote_rifle_recoil_flash.png` and
+  `task49_remote_uzi_recoil_flash.png`.

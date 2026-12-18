@@ -10,20 +10,20 @@ const GUN_SPECS = {
     damage: { body: 20, headshot: 50 }, range: 180,
     // The camera settles onto its accumulated recoil target quickly but never
     // snaps: ~95% of a shot's movement is applied in about three time constants.
-    cameraRecoil: { rise: 0.012, horizontal: 0.0045, tau: 0.032 },
+    cameraRecoil: { rise: 0.036, horizontal: 0.0135, tau: 0.032 },
     view: GUN_VIEW_POSES.rifle.view,
     eject: GUN_VIEW_POSES.rifle.eject,
-    flashSize: 0.145, flashLife: 0.060, smokePuffs: 5, casingLife: 4.5,
+    flashSize: 0.290, flashLife: 0.060, smokePuffs: 5, casingLife: 4.5,
     ejectVelocity: [2.45, 1.65, 0.32],
   },
   uzi: {
     id: 'uzi', name: 'Uzi', ammoId: '9mm_bullets', ammoName: '9mm Bullets',
     magazine: 30, intervalMs: 100, automatic: true, automaticName: 'fully automatic',
     damage: { body: 14, headshot: 25 }, range: 180,
-    cameraRecoil: { rise: 0.006, horizontal: 0.0025, tau: 0.027 },
+    cameraRecoil: { rise: 0.018, horizontal: 0.0075, tau: 0.027 },
     view: GUN_VIEW_POSES.uzi.view,
     eject: GUN_VIEW_POSES.uzi.eject,
-    flashSize: 0.112, flashLife: 0.048, smokePuffs: 4, casingLife: 4.5,
+    flashSize: 0.224, flashLife: 0.048, smokePuffs: 4, casingLife: 4.5,
     ejectVelocity: [2.15, 1.5, 0.30],
   },
 };
@@ -363,7 +363,7 @@ function spawnWorldMuzzleFlash(position, direction, weapon) {
   if (dir && dir.lengthSq() > 0) at.addScaledVector(dir, .055);
   const tex = gunFxTextures();
   const root = new THREE.Group(); root.name = 'remote-gun-muzzle-flash'; root.position.copy(at);
-  const base = weapon === 'rifle' ? .32 : .235;
+  const base = weapon === 'rifle' ? .64 : .47;
   const life = weapon === 'rifle' ? .072 : .056;
   const sprites = [];
   const defs = [[1, 0, 0, 0], [.52, .12, .04, .8], [.42, -.12, -.035, -.6]];

@@ -23,7 +23,7 @@ const GUN_VIEW_POSES = {
     // Recoil is a real damped spring in viewmodel space: back toward the eye,
     // up, and muzzle rise. Values are metres / radians at kick == 1.
     view: { kickBack: 0.038, kickUp: 0.010, kickRight: 0.004, kickRotX: 0.115, kickRotZ: -0.028,
-      stiffness: 1800, damping: 48, impulse: 80 },
+      stiffness: 1800, damping: 48, impulse: 240 },
     eject: [0.025, 0.155, 0.205],
   },
   uzi: {
@@ -35,7 +35,7 @@ const GUN_VIEW_POSES = {
     scale: 0.25, fov: 44.40595, reference: 'uzi-viewmodel.png',
     sway: { walkSprint: 0.38, look: 0.32 },
     view: { kickBack: 0.022, kickUp: 0.006, kickRight: 0.003, kickRotX: 0.063, kickRotZ: -0.016,
-      stiffness: 1950, damping: 51, impulse: 54 },
+      stiffness: 1950, damping: 51, impulse: 162 },
     eject: [0.25, 0.15, 0.25],
   },
 };
@@ -230,6 +230,44 @@ function prepareViewmodelObj(obj, baseOrder) {
   });
 }
 
+// ---- Outside darkness for every held viewmodel ---------------------------
+// Tools and the bow live under the world's day/night lights, but their close
+// camera framing can still read bright at midnight. Firearms are rendered in
+// a separate fixed-studio overlay, so they need explicit synchronization.
+// Scale each viewmodel's own cloned albedo/emissive (never shared world
+// materials) toward a cool moonlit value as worldNightAmount rises. Sprites
+// (muzzle flash, smoke), tracers and HUD are deliberately not part of this.
+const VIEWMODEL_NIGHT_TINT = Object.freeze({ r: .24, g: .28, b: .38 });
+function tintViewmodelObject(root, r, g, b) {
+  if (!root) return;
+  root.traverse((o) => {
+    if (!o.isMesh || !o.material) return;
+    const mats = Array.isArray(o.material) ? o.material : [o.material];
+    for (const mat of mats) {
+      if (!mat || !mat.color) continue;
+      if (!mat.userData.vmNightBase) {
+        mat.userData.vmNightBase = { color: mat.color.clone(),
+          emissive: mat.emissive ? mat.emissive.clone() : null, emissiveIntensity: mat.emissiveIntensity };
+      }
+      const base = mat.userData.vmNightBase;
+      mat.color.setRGB(base.color.r * r, base.color.g * g, base.color.b * b);
+      if (mat.emissive && base.emissive) {
+        mat.emissive.setRGB(base.emissive.r * r, base.emissive.g * g, base.emissive.b * b);
+        if (Number.isFinite(base.emissiveIntensity)) mat.emissiveIntensity = base.emissiveIntensity;
+      }
+      mat.needsUpdate = false; // only uniform/color data changed; no shader recompile
+    }
+  });
+}
+function applyViewmodelNightLighting() {
+  const n = THREE.MathUtils.clamp(Number(worldNightAmount) || 0, 0, 1);
+  const r = 1 - (1 - VIEWMODEL_NIGHT_TINT.r) * n;
+  const g = 1 - (1 - VIEWMODEL_NIGHT_TINT.g) * n;
+  const b = 1 - (1 - VIEWMODEL_NIGHT_TINT.b) * n;
+  tintViewmodelObject(vmMesh, r, g, b);
+  tintViewmodelObject(vmBowArrow, r, g, b);
+}
+
 // Camera-local position of the string nock at the full-draw aim pose. The
 // nocked-arrow overlay is sized so its point lands exactly at screen centre
 // when the bow reaches this pose.
@@ -289,6 +327,7 @@ function equipViewmodel(id) {
   vmGroup.add(vmMesh);
   vmGroup.visible = true;
   vmT = 0; // play the raise-into-view animation
+  applyViewmodelNightLighting(); // equip can happen between frames; never show a daytime-bright item at night
   // The dedicated four-tick gun reticle swaps in as soon as the firearm is
   // equipped, without waiting for an unrelated pointer-lock/overlay change.
   syncOverlay();

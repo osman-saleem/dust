@@ -1122,3 +1122,37 @@ MERGED_TUNING_SPARKS_AND_GUN_CHECKS         125/125 plus required157
 ```
 
 Port8021 was verified clear and all managed probes stopped. Working tree clean after this verification-history-only docs commit. The direct owner follow-up is complete; `todo.txt` was intentionally not changed.
+
+## Owner follow-up — 3x gun recoil, 2x muzzle flash, all viewmodels darken with outside night
+
+Direct chat request (no `todo.txt` change): gun recoil3x more intense, muzzle flash2x bigger, and every viewmodel in the game must become dark when it is dark outside. Implemented on feature branch `feature/recoil-flash-night-viewmodels`, implementation commit **`3feced7`** from primary `cf0acd7`.
+
+### Implemented
+
+- **Recoil x3, local camera + first-person spring (`17a-guns.js`, `09-viewmodel-dragdrop.js`).** `GUN_SPECS.rifle.cameraRecoil`: rise`.012→.036` rad, horizontal range`.0045→.0135` rad; `uzi`: rise`.006→.018`, horizontal`.0025→.0075`; tau unchanged `.032/.027` s so timing feels the same. First-person view drive `impulse` `80→240` Rifle / `54→162` Uzi (same stiffness1800/1950, damping48/51, kickBack/Up/Right/RotX/RotZ coefficients), so the linear spring's actual displacement, muzzle rotation and velocity peak at3x and still settle exactly at the same time. Camera applied pitch/yaw and persistent accumulated climb also triple because each shot's target increment tripled.
+- **Remote recoil x3 (`player-models.js`).** `BlockyPlayer.fireGun` first-person-observer world-model impulses `96→288` Rifle and `62→186` Uzi, same spring stiffness1800/damping48/anchor pose coefficients. Actual remote first8ms kick exactly3x old measurement; remote hero flashes also tuned below. All local/remote recoil changes apply to both guns; smoke/life/reload/damage values unchanged.
+- **Muzzle flash x2.** Local first-person `GUN_SPECS.flashSize`: Rifle`.145→.290`, Uzi`.112→.224`; core sprite size is still random factor(.90–1.12)× base, both side tongues/spacing derive from the doubled fs. Remote main-scene `spawnWorldMuzzleFlash` core bases `.32→.64` Rifle / `.235→.47` Uzi; its three sprites are all scaled from base. Flash lifetime, fade curve, particle counts, smoke, casing and audio unchanged; new screenshots show bright enlarged flash on real fire. `task42` old .006/.018 Uzi recoil assertions and firing evidence refreshed for new intensities.
+- **Outside darkness on every held viewmodel (`02-world-scene.js`, `09-viewmodel-dragdrop.js`, `17-loop-multiplayer.js`).** `updateSky` already computes smooth `nightT` from sun elevation; it now publishes top-level `worldNightAmount` (0 day, partial dusk,1 deep night). `prepareViewmodelObj` clones each held model's materials; new `tintViewmodelObject(root,r,g,b)` records original albedo/emissive once under `mat.userData.vmNightBase` and recomputes colour from that baseline each update (no drift). `applyViewmodelNightLighting` runs immediately after `updateSky` each animation frame AND at equip; it interpolates from white to cool moonlit `VIEWMODEL_NIGHT_TINT={r:.24,g:.28,b:.38}` by `worldNightAmount`, scaling `color` plus `emissive` channels (same intensity). At deep night weighted material luminance averages~.27–.28× daylight, across **all12 supported held models**: axe(7 materials), pickaxe(10), bow(12), rifle(496), uzi(340), stone, sulfur_ore, metal_ore, high_quality_metal_ore, wood bundle(37), blueprint(13), furnace(37), plus bow's separate nocked-arrow overlay(10 materials). Tools/resources were still camera-close bright under world-lit night; guns are separate studio-overlay scene, so unified tint fixes both. HUD, floating damage/UI, muzzle flash/smoke sprites, tracers and world meshes remain bright. Daytime restores exact original colours. `VIEWMODEL_NIGHT_TINT` and `window.__island.viewmodelLighting` expose night amount/effective RGB/current weapon/overlay/lights. Deep-night screenshot row inspected: all held models dim cool/dark but remain readable.
+
+### Feature branch verification (`3feced7`)
+
+Fresh managed `node server.js` per probe, final pass/fail without SHOT overrides; all exit0/no page errors:
+
+```
+dbg/task1_hq_metal.js                     ALL PASS 14/14
+dbg/task2_item_models.js                  ALL PASS 37/37
+dbg/task3_furnace.js                      ALL PASS 66/66
+dbg/task13_multiplayer.js                 ALL PASS 40/40  → required157/157
+dbg/task42_guns.js                        ALL PASS 43/43  (SHOT=1 also43/43; refreshed firing PNGs inspected)
+dbg/task43_gun_combat.js                  ALL PASS 25/25
+dbg/task44_gun_audio_tracers.js           ALL PASS 15/15
+dbg/task45_remote_gun_feedback.js         ALL PASS 20/20
+dbg/task46_gun_tuning_impact_sparks.js    ALL PASS 15/15
+dbg/task47_bullet_impact_sparks_multiplayer.js ALL PASS 7/7
+dbg/task48_recoil_flash_night_viewmodels.js ALL PASS 16/16 (SHOT=1 pass; day/night captures inspected)
+dbg/task49_remote_recoil_flash.js         ALL PASS 7/7 (SHOT=1 pass; remote captures inspected)
+```
+
+`task48`: actual same-clock old-vs-new shot runtime Rifle spring peak .653813→1.961439, Uzi .403759→1.211277 (3.000x), peak velocity and camera applied rise3x; actual spawned Rifle core .315883 (base.290×random), Uzi .203307 (base.224×random), sprite scale matches,3 sprites/smoke5&4/life unchanged. Material audit day ratios exactly1 for all12; night every cloned material color/emissive channel matches .24/.28/.38 with max error<1e-6, mean material luminance ratios .2685–.2801; bow overlay10 materials tinted same; return day restores exact. `task49`: remote world flash arrival core sizes .64/.47 and live scales `[.64,.3328,.2688]`/`[.47,.2444,.1974]`; first8ms world recoil old→new Rifle .473088→1.419264, Uzi .305536→.916608 (exact3x); full peaks2.322485 Rifle/1.499938 Uzi, settle exactly to rest; at8ms expanded sprite scales rifle`[.57458,.29878,.24132]`,uzi`[.4324,.22485,.18161]`, no errors. Evidence: `dbg/task48_viewmodels_day_night.png` (four representative models top day/bottom deep night), `dbg/task49_remote_rifle_recoil_flash.png`, `dbg/task49_remote_uzi_recoil_flash.png`, refreshed `task42_rifle_firing.png`/`task42_uzi_firing.png`.
+
+Residual: stronger camera climb is intentionally tripled per shot (Rifle+.036 rad, Uzi+.018 rad) with original easing tau and persistent accumulation; no new stabilization/ADS was requested. Night tint uses the existing sunlight geometry smoothstep, so twilight interpolates continuously and day exactly restores; muzzle flash/tracer additive effects intentionally stay bright against darkness. No server process was left running after branch verification.

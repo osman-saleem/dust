@@ -111,6 +111,24 @@ small, cohesive stages under `client/stages/`.
   held tools/bows remain at the original full sway. `guns.stats.spark*`,
   `guns.stats.lastSparkPoint`, `window.__island.sparkStats.active` and
   `GUN_VIEW_POSES[id].sway` are the live diagnostics.
+- Intense recoil / larger flash: `GUN_SPECS` cameraRecoil is now Rifle
+  rise`.036` / horizontal`.0135`, Uzi`.018` / `.0075` (3x previous), with
+  original tau. First-person `GUN_VIEW_POSES[*].view.impulse` is240 Rifle /
+  162 Uzi (3x80/54), same spring stiffness/damping/pose coefficients;
+  `BlockyPlayer.fireGun` remote impulses are288/186 (3x96/62). Local
+  `GUN_SPECS.flashSize` is.290/.224 and remote world `spawnWorldMuzzleFlash`
+  core base is.64/.47 (all exactly2x); tongue sizes/spacing derive from those
+  bases, while flash life/count/opacity and smoke/casings remain unchanged.
+- Outside darkness on all held models: `02-world-scene.js` publishes
+  `worldNightAmount` from sky `nightT`; stage09
+  `tintViewmodelObject`/`applyViewmodelNightLighting` stores each cloned
+  material's original `color`/`emissive` in `userData.vmNightBase` and scales
+  it each frame toward `VIEWMODEL_NIGHT_TINT = {r:.24,g:.28,b:.38}` at deep
+  night. Called after `updateSky` in `animate` and after equip. Covers every
+  `prepareViewmodelObj` model (tools, bow + overlay, resource chunks, wood,
+  blueprint, furnace) and both studio-overlay guns; HUD/sprites/tracers are
+  not tinted. `window.__island.viewmodelLighting` reports the live amount,
+  effective RGB, current weapon, studio flag and world lights.
 - Server messages and debug API additions: stage 17 plus `server/room.js`.
 
 ## Verification
