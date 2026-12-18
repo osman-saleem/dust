@@ -3,7 +3,7 @@
 const path = require('path');
 const puppeteer = require('./virtual_input');
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
-const URL = 'http://localhost:8021/index.html';
+const URL = (process.env.BASE_URL || 'http://localhost:8021') + '/index.html?room=task2models_' + Date.now();
 const IDS = ['wood', 'stone', 'sulfur_ore', 'metal_ore', 'high_quality_metal_ore', 'build_plan'];
 (async () => {
   const browser = await puppeteer.launch({ executablePath: EDGE, headless: 'shell', args: ['--no-sandbox', '--enable-unsafe-swiftshader', '--disable-dev-shm-usage'] });
