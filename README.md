@@ -365,6 +365,13 @@ items out of the inventory to throw them.
 
 ## Verification
 
+All `dbg/` probes launch Microsoft Edge through Puppeteer's isolated
+`headless: 'shell'` mode. Their mouse/keyboard actions are delivered to that
+throwaway virtual browser only, so running tests does not move or click the
+host computer's actual mouse or require foreground focus. Keep every new or
+edited probe on `headless: 'shell'`; do not switch it to `'new'` or a headed
+launch.
+
 With the server running on port 8021:
 
 ```powershell
