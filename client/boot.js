@@ -10,6 +10,7 @@ import { BlockyPlayer } from '../player-models.js';
 import { MultiplayerClient } from '../multiplayer.js';
 import { loadGunModels, makeGunStudioEnvironment } from '../gun-models.js';
 import { GunAudioEngine, gunAudioMixForDistance, GUN_AUDIO_CONFIG } from '../gun-audio.js';
+import { ITEM_RENDERED_ICON_URLS } from '../item-icons.js';
 
 // The authored Rifle/Uzi GLBs are loaded before any stage executes so their
 // synchronous viewmodel/world-model builders never show a placeholder.
@@ -20,6 +21,7 @@ Object.assign(globalThis, {
   FURNACE_BODY_PROFILE, BlockyPlayer, MultiplayerClient,
   gunModels, makeGunStudioEnvironment,
   GunAudioEngine, gunAudioMixForDistance, GUN_AUDIO_CONFIG,
+  ITEM_RENDERED_ICON_URLS,
 });
 
 // Order is the architecture: foundation -> world -> input -> inventory -> build

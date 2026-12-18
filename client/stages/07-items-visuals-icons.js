@@ -790,6 +790,20 @@ ITEMS.charcoal.iconUrl = makeRefinedIconUrl('charcoal');
 // assets rather than the procedural canvas sprites used by older items.
 ITEMS.rifle.iconUrl = './icons/rifle.png';
 ITEMS.uzi.iconUrl = './icons/uzi.png';
+// Every item with an authored/in-game 3D model now uses a transparent rendered
+// screenshot of that exact model. dbg/render_item_icons.js writes the PNGs
+// under icons/ and item-icons.js (the PNG data URLs keep the existing
+// data:image/png slot contract and load synchronously before the first frame).
+// Items without a model (ammunition, metal/sulfur/charcoal) keep drawn icons.
+const RENDERED_MODEL_ICON_IDS = ['axe', 'wood', 'build_plan', 'bow', 'arrow', 'pickaxe',
+  'door', 'ladder', 'furnace', 'code_lock', 'stone', 'metal_ore',
+  'high_quality_metal_ore', 'sulfur_ore'];
+for (const id of RENDERED_MODEL_ICON_IDS) {
+  const renderedUrl = ITEM_RENDERED_ICON_URLS[id];
+  if (renderedUrl) ITEMS[id].iconUrl = renderedUrl;
+  ITEMS[id].iconModel = 'icons/' + id + '.png';
+  ITEMS[id].iconKind = 'rendered-model';
+}
 // Ammunition has no world model yet; its inventory icons are drawn brass.
 function makeBulletIconUrl(kind) {
   const cv = document.createElement('canvas'); cv.width = cv.height = 128;
