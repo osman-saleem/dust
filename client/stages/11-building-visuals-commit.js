@@ -644,7 +644,18 @@ function commitSlot(slot) {
 const BUILD_SHARD_COUNT = 5;
 const BUILD_SHARD_DURATION = 10;
 const BUILD_SHARD_GRAVITY = 25;
-const BUILD_SHARD_BOUNCE = 0.24;
+const BUILD_SHARD_BOUNCE = 0.32;
+// A break is a burst, not a wobble. Every shard gets its own outward radial
+// launch, strong lift off the surface and a fast tumble so even the bottom
+// strip visibly flies clear instead of dropping straight back onto its origin.
+const BUILD_SHARD_BURST = {
+  outwardSpeedMin: 4.4, outwardSpeedRange: 2.4,
+  liftSpeedMin: 6.0, liftSpeedRange: 2.5,
+  spinSpeedMin: 7.0, spinSpeedRange: 4.5,
+  fanHalfAngle: 0.34, sideJitter: 0.45,
+};
+const BUILD_SHARD_GROUND_FRICTION = 0.76;
+const BUILD_SHARD_GROUND_SPIN_DAMPING = 0.82;
 const buildingShards = [];
 const BUILD_SHARD_STATS = { events: 0, spawned: 0, removed: 0, lastType: null, lastPieceId: null, lastCount: 0, lastTriangles: 0 };
 const _bsMatrix = new THREE.Matrix4();
@@ -744,17 +755,30 @@ function spawnBuildingShards(piece) {
       holder.add(mesh);
     }
     const half = [Math.max(0.03, (bx1 - bx0) / 2), Math.max(0.03, (by1 - by0) / 2), Math.max(0.03, (bz1 - bz0) / 2)];
+    // Outward is measured from the shard's real offset from the broken piece's
+    // centre. A centre strip has no useful radial vector, so it gets a
+    // deterministic diagonal direction. Fanning the order with s gives each
+    // strip a distinct direction while keeping its horizontal velocity
+    // outward (positive dot with its own radial) rather than parallel copies.
     const radial = new THREE.Vector3(cx - pieceCenter.x, 0, cz - pieceCenter.z);
-    if (radial.lengthSq() < 1e-4) radial.set(Math.cos(s * 2.1), 0, Math.sin(s * 2.1));
-    radial.normalize();
-    const kick = 1.15 + (s % 3) * 0.38;
-    const vel = new THREE.Vector3(radial.x * kick + (Math.random() - 0.5) * 0.45, 0.95 + Math.random() * 1.55 + Math.max(0, cy - pieceCenter.y) * 0.22, radial.z * kick + (Math.random() - 0.5) * 0.45);
-    const angVel = new THREE.Vector3((Math.random() - 0.5) * 5.5, (Math.random() - 0.5) * 4.5, (Math.random() - 0.5) * 5.5);
-    // Definite per-shard tumble so even a centre/bottom fragment visibly
-    // rotates and falls apart instead of settling in its original pose.
-    angVel.x += (s % 2 ? 1 : -1) * (1.25 + s * 0.22);
-    angVel.z += ((s % 3) - 1) * 1.35;
-    angVel.y += ((s % 2) ? 0.8 : -0.8);
+    const angle = radial.lengthSq() > 1e-4 ? Math.atan2(radial.z, radial.x) : (s * 2.399963229728653);
+    const fan = (s - (BUILD_SHARD_COUNT - 1) / 2) * BUILD_SHARD_BURST.fanHalfAngle;
+    const burstAngle = angle + fan;
+    const sideJitter = (Math.random() - 0.5) * 2 * BUILD_SHARD_BURST.sideJitter;
+    const burstDirX = Math.cos(burstAngle), burstDirZ = Math.sin(burstAngle);
+    const outwardSpeed = BUILD_SHARD_BURST.outwardSpeedMin + Math.random() * BUILD_SHARD_BURST.outwardSpeedRange;
+    const liftSpeed = BUILD_SHARD_BURST.liftSpeedMin + Math.random() * BUILD_SHARD_BURST.liftSpeedRange;
+    const vel = new THREE.Vector3(
+      burstDirX * outwardSpeed - burstDirZ * sideJitter,
+      liftSpeed,
+      burstDirZ * outwardSpeed + burstDirX * sideJitter);
+    // Random-axis tumble with a guaranteed speed floor: no shard can merely
+    // translate or freeze in its old pose.
+    const angVel = new THREE.Vector3(
+      (Math.random() - 0.5) * 2 + ((s % 2) ? 0.6 : -0.6),
+      (Math.random() - 0.5) * 2 + ((s % 3) - 1) * 0.45,
+      (Math.random() - 0.5) * 2 + ((s % 2) ? -0.5 : 0.5));
+    angVel.normalize().multiplyScalar(BUILD_SHARD_BURST.spinSpeedMin + Math.random() * BUILD_SHARD_BURST.spinSpeedRange);
     scene.add(holder);
     const rec = { pieceId: piece.id, type: piece.type, index: s, holder, meshes: holder.children.slice(), half, vel, angVel, age: 0, ttl: BUILD_SHARD_DURATION, sleeping: false, rest: false, triangleCount: entries.reduce((n, b) => n + b.p.length / 9, 0) };
     buildingShards.push(rec); made.push(rec);
@@ -800,7 +824,7 @@ function updateBuildingShards(dt) {
     if (r.vel.y <= 0 && p.y - extentY <= ground) {
       p.y = ground + extentY;
       if (r.vel.y < 0) r.vel.y = -r.vel.y * BUILD_SHARD_BOUNCE;
-      r.vel.x *= 0.64; r.vel.z *= 0.64; r.angVel.multiplyScalar(0.62);
+      r.vel.x *= BUILD_SHARD_GROUND_FRICTION; r.vel.z *= BUILD_SHARD_GROUND_FRICTION; r.angVel.multiplyScalar(BUILD_SHARD_GROUND_SPIN_DAMPING);
       if (r.age > 2.2) { r.vel.x *= 0.45; r.vel.z *= 0.45; r.angVel.multiplyScalar(0.55); }
       if (r.age > 0.9 && r.vel.length() < 0.38 && r.angVel.length() < 0.5) { r.vel.set(0, 0, 0); r.angVel.set(0, 0, 0); r.sleeping = true; r.rest = true; }
       if (r.age > 3.6) { r.vel.set(0, 0, 0); r.angVel.set(0, 0, 0); r.sleeping = true; r.rest = true; }
@@ -813,7 +837,7 @@ function updateBuildingShards(dt) {
 const buildingShardsAPI = {
   get active() { return buildingShards; },
   get stats() { return { ...BUILD_SHARD_STATS, active: buildingShards.length }; },
-  get config() { return { piecesPerBreak: BUILD_SHARD_COUNT, lifetimeSeconds: BUILD_SHARD_DURATION, gravity: BUILD_SHARD_GRAVITY }; },
+  get config() { return { piecesPerBreak: BUILD_SHARD_COUNT, lifetimeSeconds: BUILD_SHARD_DURATION, gravity: BUILD_SHARD_GRAVITY, burst: { ...BUILD_SHARD_BURST } }; },
   breakById: (id) => { const p = BUILD.pieces.find((q) => q.id === id); if (!p) return false; removePiece(p); return true; },
 };
 

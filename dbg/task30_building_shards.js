@@ -117,11 +117,16 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const isl = window.__island, parts = window.__t30.wall || [];
     const snap = () => parts.map((r) => ({ y: r.holder.position.y, x: r.holder.position.x, z: r.holder.position.z, q: r.holder.quaternion.toArray(), sleeping: r.sleeping, rest: !!r.rest, age: r.age, ground: isl.groundAt(r.holder.position.x, r.holder.position.z) }));
     const t0 = snap();
+    const peakY = t0.map((p) => p.y);
+    for (let i = 0; i < 8; i++) {
+      await new Promise((r) => setTimeout(r, 25));
+      snap().forEach((p, k) => { if (p.y > peakY[k]) peakY[k] = p.y; });
+    }
     await new Promise((r) => setTimeout(r, 450));
     const t1 = snap();
     for (let i = 0; i < 100 && !parts.every((r) => r.sleeping); i++) await new Promise((r) => setTimeout(r, 60));
     const end = snap();
-    return { t0, t1, end, stats: isl.buildingShards.stats };
+    return { t0, t1, end, peakY, stats: isl.buildingShards.stats };
   });
   const moved = motion.t1.filter((p, i) => Math.hypot(p.x - motion.t0[i].x, p.y - motion.t0[i].y, p.z - motion.t0[i].z) > 0.025).length;
   const rotated = motion.end.filter((p, i) => Math.abs(p.q.reduce((s, v, k) => s + v * motion.t0[i].q[k], 0)) < 0.995).length;
@@ -129,6 +134,24 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   check('the five wall shards actually move, rotate/tumble, and fall under gravity to rest as physical bits (not static decals or particles)',
     moved >= 4 && rotated >= 4 && fell >= 2 && motion.end.every((p) => p.sleeping && p.rest) && motion.end.every((p, i) => p.age <= 4.2),
     { movedAt450ms: moved, rotated, fell, end: motion.end.map((p, i) => ({ dy: +(p.y - motion.t0[i].y).toFixed(3), dx: +(p.x - motion.t0[i].x).toFixed(3), dz: +(p.z - motion.t0[i].z).toFixed(3), sleep: p.sleeping, age: +p.age.toFixed(2) })) });
+  // Strong outward launch: the old barely-above-resting velocities dropped
+  // the bottom shards back onto their starting footprint after a tiny jolt.
+  const burstVel = W.initialVel || [];
+  const burstSpin = W.initialAngVel || [];
+  const burstDirs = burstVel.map((v) => Math.atan2(v[2], v[0]));
+  let minDirGap = Infinity;
+  for (let a = 0; a < burstDirs.length; a++) for (let b = a + 1; b < burstDirs.length; b++) {
+    let d = Math.abs(burstDirs[a] - burstDirs[b]); if (d > Math.PI) d = Math.PI * 2 - d;
+    minDirGap = Math.min(minDirGap, d);
+  }
+  const horizontal = W.initialVel ? W.initialVel.map((v) => Math.hypot(v[0], v[2])) : [];
+  const travel = motion.end.map((p, i) => Math.hypot(p.x - motion.t0[i].x, p.z - motion.t0[i].z));
+  const rise = motion.peakY.map((y, i) => y - motion.t0[i].y);
+  check('every broken shard is launched by a strong outward force in its own direction, visibly lifts off, and travels well clear of the break instead of jolting in place',
+    burstVel.length === 5 && horizontal.every((v) => v >= 3.2) && burstVel.every((v) => v[1] >= 4.2) &&
+    burstSpin.every((v) => Math.hypot(...v) >= 6) && minDirGap >= 0.25 &&
+    travel.every((d) => d >= 1.5) && rise.every((d) => d >= 0.4),
+    { horizontal, vertical: burstVel.map((v) => v[1]), spin: burstSpin.map((v) => +Math.hypot(...v).toFixed(2)), minDirGapDeg: +(minDirGap * 180 / Math.PI).toFixed(1), travel: travel.map((v) => +v.toFixed(3)), rise: rise.map((v) => +v.toFixed(3)), restAges: motion.end.map((p) => +p.age.toFixed(2)) });
 
   // Screenshot while another set is falling: break a fresh wall in a clean
   // scene and capture it from a close third-person-like ground view.

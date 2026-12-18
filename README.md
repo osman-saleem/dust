@@ -146,9 +146,11 @@ When a building piece breaks or is removed, the intact mesh is replaced on
 the very next frame by **five** independently moving shard meshes. They are
 not generic particles: each shard owns an exact subset of the original
 rendered triangles with the original normals, UVs and materials, so all five
-together reconstruct the source wall/floor/foundation/stairs design. Shards
-start exactly in the broken piece's world-space geometry with outward/upward
-velocity and tumble spin, bounce/rest under gravity, are purely aesthetic
+together reconstruct the source wall/floor/foundation/stairs design. Each
+shard is launched in its own fanned outward direction with a strong impulse
+(4.4–6.8 m/s radial, 6.0–8.5 m/s lift) and fast tumble spin (7–11.5 rad/s),
+so even the bottom strip visibly lifts and flies clear of the break instead
+of jolting in place. Shards bounce/rest under gravity, are purely aesthetic
 (they register no colliders or walkable floors), and disappear with their
 geometries ten seconds after breaking. Cascade and multiplayer removals shatter
 on every observing client; internal room resets and the debug `clearAll`
