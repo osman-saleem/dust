@@ -1435,3 +1435,35 @@ node dbg/task55_model_icons_world_models.js exit=0 ALL PASS 9/9
 node dbg/task39_inventory_ui_language.js  exit=0  ALL PASS 10/10
 MERGED_AFFECTED                           exit=0  101/101
 ```
+
+## Current backlog round - persistent dynamic server state (todo item 4)
+
+| # | Task | Commit | Check command | Result |
+|---|---|---|---|---|
+| 4 | Persistent server state: save every dynamic thing on closing/shutdown and recreate on boot (buildings, players/inventories/positions, broken trees/nodes, etc); future-feature friendly schema; deleting state file wipes tracked dynamic state, separate from static map | `a88a0eb` feat + `467bebd` probes + `b471864` legacy key + `f3a4ebb` merged chest sync; integrated on primary by `73c8966` | `node dbg/persistence_unit.js`; `node dbg/persistence_browser.js` | PASS unit 25/25 and browser 13/13 on merged primary, exit0, zero browser errors. Added server/persistence.js StatePersistence format dust-state STATE_VERSION1 forward MIGRATIONS0->1, tolerant migrateState, atomicWriteJson temp+fsync+rename, default ignored .dust/state.json (dot-dir blocked static), env DUST_STATE_FILE/alias DUST_STATE_PATH/DUST_STATE_DISABLED, autosave interval (default15s)/debounce(500ms). Room.exportState/restoreState cover dynamic world: clock; trees with damage/felled/fall direction; logs; resource nodes; all builds stable uid/owner/nid/full descriptor; deployables incl. door open+code lock state, ladder, furnace full state and chest/small-chest sanitized state.items after master merge; drops; stuck and in-flight arrows; backpacks+absolute expiry; chat; sequence counters; token-keyed persistent player profiles (position/yaw/pitch, health/vitals/death, inventory30, selected hotbar, gun magazines, bow chamber, pose). Browser token in localStorage dust.playerToken, per-tab sessionStorage token, optional ?player= override not stored; second tab online same token gets own id; returning token same character. Dead player restores death screen, RESPAWN fresh defaults while old backpack stays. When last player leaves live Room evicted but snapshot stashed+flushed, next join hydrates (main included, no reset-on-empty wipe); clock/furnace resume saved not downtime. Client welcome restores own buildings/deployables/drops/arrows and raises counters; player:loadout sync; reconnect after file deletion wipes stale client character rather than re-uploading. Debounced/periodic/leave immediate/server.close/dustShutdown final saves; CLI SIGINT/SIGTERM/SIGBREAK saves then exit0. Missing state=fresh; corrupt logged+ignored no backups; future-version read-only untouched. Unknown fields preserved top/room/record/descriptor/profile/gun/bow; defaults/skips invalid. Unit passed env/schema/migration/future/corrupt/disabled/atomic, complete room roundtrip equality incl chest contents/door lock/furnace/drops/arrows/backpacks/chat/clock/profiles, unknown fields, restore tolerance, token resume/duplicate-tab, WS restart, empty-room rehydrate, server.close, deletion reset, SIGINT exit0, SIGKILL autosave recovery. Browser probe self-hosts isolated server8157 temp state: two real pages author buildings, locked door, smelting furnace, chest contents, tree/node damage, drop, stuck/in-flight arrow, customized loadout, Bob real death backpack; SIGTERM restart auto-reconnect restores all + exact inventory/hotbar/gun mags/bow/position/health/chat/clock; dead restores dead, real RESPAWN works; post-restore build gets fresh id; full reload restores again incl new chest; delete state + restart wipes all tracked world/character data even in live page; reload clean; zero errors. Risks/not verified: real OS Ctrl+C/SIGTERM delivery on Windows exercised via actual process.emit SIGINT/SIGTERM listener and exit0 rather than OS console signal; transient cosmetics/midair drop velocity/active reload countdown not persisted by design; state file holds bearer tokens/plaintext lock codes in ignored local file; >500 offline profiles pruned; no huge-state stress. |
+
+### Integration verification after merging primary (lead)
+
+Persistence branch final tip `f3a4ebb` (already merged master ea3583c with chest-aware restore) merged --no-ff onto master `b70a9eb` as `73c8966`, clean no conflicts. `git status` clean before docs. Ran on merged tree:
+
+```
+node dbg/persistence_unit.js       exit=0  ALL PASS 25/25
+node dbg/persistence_browser.js    exit=0  ALL PASS 13/13
+```
+
+Required suite + new task57 probes on merged primary `73c8966`, with fresh temp DUST_STATE_FILE `.qwen/logs/final-merged-state.json` (removed before run), project server8021 per probe stopped afterwards:
+
+```
+node dbg/task1_hq_metal.js                exit=0  ALL PASS 14/14
+node dbg/task2_item_models.js             exit=0  ALL PASS 37/37
+node dbg/task3_furnace.js                 exit=0  ALL PASS 72/72
+node dbg/task13_multiplayer.js            exit=0  ALL PASS 40/40
+REQUIRED_SUITE                            exit=0  163/163
+node dbg/task57_chests_free_deployables.js exit=0 ALL PASS 47/47
+node dbg/task57_crafting_queue.js         exit=0  ALL PASS 27/27
+node dbg/task56_furnace_sidebar_ui.js     exit=0  ALL PASS 8/8
+node dbg/task55_model_icons_world_models.js exit=0 ALL PASS 9/9
+MERGED_ADDITIONAL                         exit=0  91/91
+```
+
+Fresh-state note: persistence is on by default; suite probes now use unique timestamps/rooms or fresh temp DUST_STATE_FILE. `DUST_STATE_DISABLED=1` remains available for regression-only runs. Documentation added in root README Persistent world state, server/README persistence section, client/README persistent reconnect bullet. Crafting queue is client-side transient UI state; its consumed/produced inventory is ordinary server-synced inventory and is persisted once granted. Chest contents are included in export/restore and both persistence probes.

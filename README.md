@@ -42,7 +42,7 @@ shows **Offline · solo** and the single-player game remains playable.
   load-order contract, per-stage map and “where to edit what” guide.
 - `server.js` is the small CLI/entry point. Its dependency-free HTTP/WebSocket
   implementation lives in `server/`: `config`, `util`, `combat`, `furnace`,
-  `room`, `transport`, and `app`. See [`server/README.md`](server/README.md)
+  `room`, `transport`, `persistence`, and `app`. See [`server/README.md`](server/README.md)
   for the dependency graph, protocol responsibilities and extension guide.
 - Both guides explain the key initialization invariant: client stages load in
   order as strict classic scripts sharing global lexical bindings, while the
@@ -905,6 +905,85 @@ prop, held viewmodel, ground drop and icon render.
   `task57_chest_ui_shared.png`. `dbg/task3_furnace.js` migrated its old
   nine-lattice assertions to free aim/rotation/collision placement and keeps
   all smelting/GUI/output coverage (72 checks in the merged tree).
+
+## Persistent world state
+
+`node server.js` persists every room's dynamic world to
+`.dust/state.json` (git-ignored; override with `DUST_STATE_FILE`, alias
+`DUST_STATE_PATH`, resolved from the process working directory). The static
+map (terrain/scenery generation) is not stored in the state document; it is
+re-created deterministically by the client. Saved dynamic data includes:
+placed building pieces (full descriptors and stable ids), tree/log/resource
+damage and felled/broken state, deployables (doors with lock/open state,
+ladders, furnaces with full smelting state, and chest/small-chest contents),
+shared grounded drops, stuck/in-flight arrows, death backpacks and their
+absolute expiry, chat history, the day/night clock and each player's
+identity/name/position/yaw/pitch/vitals/death state, inventory, selected
+hotbar slot, gun magazines and bow chambered arrow. Transient cosmetic effects
+(shards, detached limbs, casings, muzzle effects) and an active reload
+countdown are not persisted; partial reloads cancel with their reserve
+intact. Mid-air thrown drops have no saved velocity and restore at the saved
+transform (owner reconnect lets them settle).
+
+- **Rooms and profiles.** State is partitioned by room name. When the last
+  player leaves, the live room is evicted but its snapshot is kept in the
+  store (no reset-on-empty wipe); the next join — same process or after a
+  restart — hydrates it. This applies to `main` too. The room owns token-keyed
+  persistent player profiles (max 500 offline profiles/room; oldest offline
+  pruned first). The browser remembers its opaque token in `localStorage`
+  `dust.playerToken` and a per-tab `sessionStorage` `dust.playerToken.session`
+  (optional `?player=<token>` override is never stored). A second live tab
+  presenting an already-online token gets its own fresh identity; a returning
+  token restores the same player id/name/loadout/position. Restored dead
+  players see the death screen; RESPAWN gives a fresh default loadout while
+  their old backpack remains lootable. `?name=` still overrides a saved name.
+  Clock/furnaces resume from saved values (downtime is not simulated).
+- **When it saves.** Mutations schedule a debounced atomic snapshot
+  (`DUST_SAVE_DEBOUNCE_MS`, default 500 ms); live room/player ticking is
+  covered by a periodic autosave (`DUST_SAVE_INTERVAL_MS`, default 15000 ms);
+  player leave is urgent and last-leave flushes immediately.
+  `server.close()` flushes synchronously before closing; `server.dustShutdown()`
+  saves, closes clients and does a final flush. The `node server.js` CLI
+  handles SIGINT, SIGTERM and Windows SIGBREAK by calling `dustShutdown()` and
+  exiting 0. Writes go to a same-directory temporary file, are fsynced and
+  atomically renamed. `DUST_STATE_DISABLED=1` (or `createDustServer({
+  persistence:false })`) keeps an in-memory-only world for test isolation.
+- **Delete the state file to wipe everything dynamic.** Missing state starts
+  fresh; a corrupt file is logged and ignored, then replaced by the next valid
+  save. There are no backups or fallback resurrection. Deleting the file while
+  a page is open resets the world on restart and the auto-reconnecting client
+  clears its own old character instead of re-uploading it. `savedAt` and
+  `format:'dust-state'` identify the document; the state contains bearer
+  player tokens and plaintext door-lock codes, so keep `.dust/` private.
+- **Schema designed for future features.** `server/persistence.js` owns
+  `STATE_VERSION` (currently 1), `MIGRATIONS` (forward-only `0→1`), tolerant
+  `migrateState`, and `StatePersistence`. The JSON envelope is
+  `{format:'dust-state', version, savedAt, rooms:{name:{clock,trees,logs,
+  resources,builds,deployables,drops,arrows,backpacks,chat,profiles,...}}}`.
+  `Room.exportState()` snapshots all dynamic collections; `Room.restoreState()`
+  fills field defaults, skips invalid entries and preserves unknown fields at
+  top-level, room, record, nested descriptor, profile, gun and bow levels.
+  The loader refuses to overwrite a file written by a newer version
+  (in-memory-only read-only mode). When adding a future dynamic feature,
+  extend export/restore, bump `STATE_VERSION` and add the next migration step;
+  do not reset/widen-wipe existing state or store static map data there.
+- **Verification.** `node dbg/persistence_unit.js` — 25 checks: env/path,
+  migrations/future/corrupt/missing/disabled files, atomic writes, complete
+  Room export/restore equality incl. builds/deployables/door lock/furnace/
+  chest items/drops/arrows/backpacks/chat/clock/profiles, unknown-field
+  preservation, token resume/duplicate-tab, debounced save, graceful shutdown,
+  WebSocket restart, empty-room stash/rehydrate, `server.close()`,
+  deletion-reset, SIGINT exit0 and SIGKILL crash recovery after autosave.
+  `node dbg/persistence_browser.js` — 13 checks, self-hosts an isolated server
+  on port 8157 with a temporary state file: two real browsers author world
+  state/chest contents and a death backpack, SIGTERM restart auto-reconnects
+  and restores everything, full reload again, real RESPAWN, post-restore new
+  placements get fresh ids, then deleting the file + restart wipes all
+  tracked dynamic data even in the open reconnecting page. Both probes pass on
+  merged primary (25/25, 13/13). Tests that run against the default port with
+  the shared `main` room should use a fresh temporary `DUST_STATE_FILE` per
+  run (or disable persistence for regression-only runs) so prior test runs do
+  not leak into the next one.
 
 ## Verification
 
