@@ -9,7 +9,7 @@ const OUT = path.join(__dirname, '..');
 (async () => {
   const browser = await puppeteer.launch({
     executablePath: EDGE,
-    headless: 'new',
+    headless: 'shell',
     args: ['--no-sandbox', '--enable-unsafe-swiftshader', '--disable-dev-shm-usage'],
   });
   const page = await browser.newPage();

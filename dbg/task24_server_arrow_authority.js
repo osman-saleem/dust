@@ -13,7 +13,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 (async () => {
   const browser = await puppeteer.launch({
-    executablePath: EDGE, headless: 'new',
+    executablePath: EDGE, headless: 'shell',
     args: ['--no-sandbox', '--enable-unsafe-swiftshader', '--disable-dev-shm-usage'],
   });
   const room = 'arrowauthority_' + Date.now();

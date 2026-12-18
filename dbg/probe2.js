@@ -7,7 +7,7 @@ const URL = 'http://localhost:8021/index.html';
   console.log('launching...');
   const browser = await puppeteer.launch({
     executablePath: EDGE,
-    headless: 'new',
+    headless: 'shell',
     args: ['--no-sandbox', '--enable-unsafe-swiftshader', '--disable-dev-shm-usage'],
   });
   console.log('launched');

@@ -13,7 +13,7 @@ const SHOT = path.join(__dirname, 'task3_tree_decal.png');
 (async () => {
   const browser = await puppeteer.launch({
     executablePath: EDGE,
-    headless: 'new',
+    headless: 'shell',
     args: ['--no-sandbox', '--enable-unsafe-swiftshader', '--disable-dev-shm-usage'],
   });
   const page = await browser.newPage();

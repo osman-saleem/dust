@@ -7,7 +7,7 @@ const near = (a, b, tol) => typeof a === 'number' && Math.abs(a - b) <= tol;
 
 (async () => {
   const browser = await puppeteer.launch({
-    executablePath: EDGE, headless: 'new',
+    executablePath: EDGE, headless: 'shell',
     args: ['--no-sandbox', '--enable-unsafe-swiftshader', '--disable-dev-shm-usage'],
   });
   const page = await browser.newPage();

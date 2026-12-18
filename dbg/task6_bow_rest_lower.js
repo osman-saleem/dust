@@ -12,7 +12,7 @@ const near = (a, b, tol) => typeof a === 'number' && typeof b === 'number' && Ma
 (async () => {
   const browser = await puppeteer.launch({
     executablePath: EDGE,
-    headless: 'new',
+    headless: 'shell',
     args: ['--no-sandbox', '--enable-unsafe-swiftshader', '--disable-dev-shm-usage'],
   });
   const page = await browser.newPage();
