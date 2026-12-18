@@ -157,6 +157,19 @@ on every observing client; internal room resets and the debug `clearAll`
 cleanup are silent. `window.__island.buildingShards` exposes `{ active, stats,
 config, breakById }` for diagnostics.
 
+- **Believable resting, not frozen mid-air.** Each shard now collides using its
+  actual rendered vertices against the local terrain, never an enclosing rotated
+  box whose empty corners could hold it above the ground or let it penetrate.
+  After the strong burst and damped bounces, a shard eases onto its broad flat
+  face aligned with the terrain normal (the thin axis of a wall band lies down,
+  floors stay broad-side down) while staying vertex-grounded, then sleeps.
+  Shards remain exact subsets of the original piece and still settle well inside
+  the existing ≤4.2 s window / 10 s lifetime. `buildingShards.stats.settled`
+  counts the completed rest transitions; each active record reports
+  `restGap`/`restNormalDot`/`settledAge`. `node dbg/task54_shard_rest_quality.js`
+  measures wall/floor/L-stairs rest gaps and tilt angles and writes
+  `dbg/task54_shards_at_rest.png` in `SHOT=1` mode.
+
 ## Building stability
 
 Every building piece has a live **stability percentage** (`piece.stability`,
