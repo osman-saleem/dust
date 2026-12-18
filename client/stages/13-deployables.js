@@ -868,7 +868,9 @@ function renderFurnaceUI() {
   furnaceToggleBtn.textContent = f.on ? 'Turn Off' : 'Turn On';
   furnaceToggleBtn.disabled = !f.on && !(f.fuel.id === 'wood' && f.fuel.count > 0);
   furnaceToggleBtn.title = furnaceToggleBtn.disabled ? 'Add wood first' : '';
-  furnaceTakeBtn.disabled = !f.output.some((s) => s && s.count > 0);
+  // Output is withdrawn by dragging from its slot. The old Take Outputs
+  // button/labels/readouts/hint were removed by owner request: the furnace
+  // sidebar visibly shows only its title, square slots and Turn On/Off.
   for (const el of furnaceSlotEls) {
     const kind = el.dataset.furnaceSlot, i = Number(el.dataset.index);
     const stack = kind === 'fuel' ? f.fuel : kind === 'ore' ? f.ore[i] : f.output[i];
@@ -978,7 +980,9 @@ furnaceToggleBtn.addEventListener('click', () => {
   furnaceToggle(f);
   renderFurnaceUI();
 });
-furnaceTakeBtn.addEventListener('click', () => { collectFurnaceOutputs(furnaceOpenRec); });
+// There is deliberately no Take Outputs button anymore. Drag output stacks
+// from their slots; collectFurnaceOutputs remains available as a plain helper
+// for existing automation/diagnostic callers.
 
 function furnaceUnderCrosshair(maxDist = 5.5) {
   camera.updateMatrixWorld(true);

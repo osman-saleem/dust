@@ -82,6 +82,15 @@ small, cohesive stages under `client/stages/`.
   `#mouse-sensitivity-slider` / `#mouse-sensitivity-value` percentage readout
   and clamping; `__island.mouseSensitivity` exposes it to probes. Option widget
   markup/styling is in root `index.html` beside the FOV slider.
+- Item-panel UI language (required reading before future menus): root README
+  "Item-panel design language" plus the marked CSS block at the end of
+  `index.html`. Inventory geometry is immutable; all secondary panels go in
+  the left sidebar with compact square `rgba(225,228,228,.20)` slots, neutral
+  translucent sheet, white sans-serif heading and only essential controls.
+  Stage13 furnace UI keeps its hidden legacy readout nodes for compatible
+  diagnostics but visibly renders only `Furnace`, six icon/count slots and
+  `#furnace-toggle`; there is no `#furnace-take` button. `openFurnace` adds
+  `furnace-open` class only for z-index, never inventory positioning.
 - Add/edit an item or inventory icon: stage 07 (`ITEMS`, builder helpers).
 - Model-rendered icons: `dbg/render_item_icons.js` builds each real world model
   via `buildItemMesh`, renders in its own transparent studio and writes
