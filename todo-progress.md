@@ -1067,3 +1067,37 @@ MERGED_FOLLOWUP_AND_GUN_CHECKS          103/103 plus required157
 ```
 
 Port8021 was verified clear and no project Node/Edge process remained. Working tree clean after this verification-history-only docs commit. The direct owner request is complete; `todo.txt` was intentionally not changed.
+
+## Owner follow-up — landing sparks, faster fire, lower Uzi pose, steadier gun sway
+
+Direct chat request (no todo.txt change): add a sparks effect wherever bullets land; Rifle fires once per0.3s and Uzi once per0.1s; lower the Uzi viewmodel a little; tone down walking/sprinting sway and look-around sway for these guns. Implemented on feature branch `feature/gun-tuning-impact-sparks`, implementation commit **`cbb640d`** from primary `16670cb`.
+
+### Implemented
+
+- **Bullet-impact sparks (`17a-guns.js`, `17-loop-multiplayer.js`, `server/room.js`).** `gunWorldHitDistance` now bisects its first blocked 22cm march sample to the measured surface (8 iterations, ~0.9mm) so visual endpoints sit on ground/walls/trunks rather than inside geometry. `spawnGunImpactSparks(point,dir,weapon,source)` reuses the shared stage05 additive spark geometry/material/pool through `spawnToolSparks(..., 'gun-impact', count)`: gravity, random cone velocity/upward kick, hot gold/white/orange shrinking flecks, lifetime0.24–0.54s, removed by existing `updateSparks`. Rifle emits16, Uzi10. New `GUN.stats` diagnostics: `sparkBursts`, `sparksSpawned`, `lastSparkAt/Point/Weapon/Source`; existing `window.__island.sparkStats.active` is live pool count. Offline local solid hits spark immediately. Online local shots defer to their own public `gun:fire` echo: hit→`hitPoint` (alongside existing damage/blood), solid miss→confirmed world `end`; the shooter echo never replays audio/recoil/tracer. Server adds `worldHit: !hit && Number.isFinite(obstruction)`; sky/range misses (`blockedAt` absent/nonfinite) never spark in mid-air. Each observer calls the same burst at `hitPoint`/`end` when `hit || worldHit`; no sparks were added inside `player:hit`, so hit causes exactly one burst per client. World and player landings both covered on shooter and observer/victim.
+- **Cadence.** Client `GUN_SPECS` and server `GUN_SPECS`: Rifle `intervalMs 500→300` (still semi-auto one-per-click,16-round mag); Uzi `200→100` (still full-auto hold,30-round mag,10 rounds/sec). Absolute scheduling uses the new intervals, and server cadence rate-limit uses the same updated replica table. Camera/view recoil per shot, damage, range, magazines/ammo/reload logic unchanged.
+- **Uzi viewmodel lower.** `GUN_VIEW_POSES.uzi.rest.p` changed from `[0.188842605,-0.11021852,-0.5760097075]` to `[0.188842605,-0.13821852,-0.5760097075]`: -0.028m camera-local Y (about43px lower at720p); X/depth/rotation/scale unchanged. Refreshed tracked `task42_uzi_viewmodel.png`/`task42_uzi_firing.png` and new`task46_uzi_lower_viewmodel.png` inspected.
+- **Reduced gun sway.** Each `GUN_VIEW_POSES.rifle/uzi.sway = {walkSprint:.38, look:.32}`. `updateViewmodel` multiplies the actual `VM_SWAY.offset` position/rotation contributions by`.38` and `VM_LOOK.x/y` contributions by`.32` only when `gunPose` exists; axe/tools/bow keep full original values. This scales the live motion, not merely the idle pose. Real movement/mouse probe measured raw→actual ordinary walk position vector norm ~.0200→.0076 (ratio.38), sprint ~.0338→.0128 (ratio.38), rotation ratio.38; real look-lag rawx~.0746→actual~.02387 (ratio.32). Rifle and Uzi both covered.
+
+### Verification on feature branch (`cbb640d`)
+
+Fresh managed `node server.js` child per probe, final pass/fail runs without SHOT overrides; all exit0/no page errors:
+
+```
+node dbg/task1_hq_metal.js              ALL PASS 14/14
+node dbg/task2_item_models.js           ALL PASS 37/37
+node dbg/task3_furnace.js               ALL PASS 66/66
+node dbg/task13_multiplayer.js          ALL PASS 40/40  → required157/157
+node dbg/task42_guns.js                 ALL PASS 43/43  (updated old 0.5s/200ms assertions; SHOT=1 also43/43)
+node dbg/task43_gun_combat.js           ALL PASS 25/25
+node dbg/task44_gun_audio_tracers.js    ALL PASS 15/15
+node dbg/task45_remote_gun_feedback.js  ALL PASS 20/20
+node dbg/task46_gun_tuning_impact_sparks.js ALL PASS 15/15 (SHOT=1 also15/15)
+node dbg/task47_bullet_impact_sparks_multiplayer.js ALL PASS 7/7 (SHOT=1 also7/7)
+node dbg/task33_bow_viewmodel_depth.js  ALL PASS 10/10
+node dbg/task41_bow_handle_aligned.js   ALL PASS 6/6
+```
+
+`task46` covers client/server cadence tables, real Rifle ground-shot sparks16 with server-confirmed landing/ray error~.002m and all16 real scene particles, natural burnout/removal, no sparks on sky miss, Uzi lower pose numeric and actual idle pose, actual Uzi shot sparks10, actual walking/sprinting for both firearms matching exactly38% scale for position and rotation, actual relative mouse look for both matching32% scale. `task47` covers Alice shooter/Bob observer: replicated world landing spawns Bob’s own16-particle world burst at same server endpoint (Alice local endpoint within~.004m pre-rounding), both pools drain; a player hit still does20 damage/blood on shooter and spawns exactly one16-burst on shooter and victim at server hitPoint [133,120.588,69.43], no duplicate from `player:hit`/echo. Inspected captured evidence: `dbg/task46_rifle_ground_sparks.png` (bright flecks at crosshair ground landing), `dbg/task46_uzi_lower_viewmodel.png`, `dbg/task47_observer_impact_sparks.png` (observer sees the remote landing spark burst in the grass). Additive sparks appear white/yellow on bright grass and warm gold/orange flecks on lower-luminance backgrounds.
+
+Residual: tuning multipliers and2.8cm lower displacement are deliberate owner-tuned values, not physical simulation; impact normal is approximated by the reverse shot direction plus shared upward kick. There is no separate wall-decal/scorch mark (request was sparks). No real human listening or high-latency soak was needed for this geometry/input tuning; all captured views inspected at1280×720. No server was left running at end of branch verification.
