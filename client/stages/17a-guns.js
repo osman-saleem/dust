@@ -205,15 +205,20 @@ function spawnGunMuzzleFx(weapon) {
     GUN.stats.flashes++;
   }
   for (let i = 0; i < spec.smokePuffs; i++) {
+    // Smoke belongs to the world beyond the muzzle, not to a HUD layer in
+    // front of the held gun. Depth-test it against the opaque gun surfaces in
+    // the same overlay scene, and emit/drift it down-range (camera -Z). A puff
+    // that the barrel or receiver hides must stay hidden; only the part that
+    // has cleared the gun is visible. (The flash remains an additive overlay.)
     const sm = new THREE.SpriteMaterial({ map: tex.smoke, color: 0xd4d4d2, transparent: true,
-      depthTest: false, depthWrite: false, blending: THREE.NormalBlending, opacity: 0, toneMapped: false, name: 'gun-shot-smoke' });
+      depthTest: true, depthWrite: false, blending: THREE.NormalBlending, opacity: 0, toneMapped: false, name: 'gun-shot-smoke' });
     sm.rotation = Math.random() * Math.PI * 2;
     const puff = new THREE.Sprite(sm);
     puff.name = 'gun-shot-smoke'; puff.renderOrder = 850 + i; puff.frustumCulled = false;
-    puff.position.copy(at).add(new THREE.Vector3((Math.random() - .5) * .025, (Math.random() - .5) * .022, .008 + Math.random() * .02));
+    puff.position.copy(at).add(new THREE.Vector3((Math.random() - .5) * .025, (Math.random() - .5) * .022, -(.012 + Math.random() * .024)));
     const size = .035 + Math.random() * .025;
     puff.scale.set(size, size, 1); puff.visible = false; gunFxGroup.add(puff);
-    const v = new THREE.Vector3((Math.random() - .35) * .13, .09 + Math.random() * .11, .035 + Math.random() * .05);
+    const v = new THREE.Vector3((Math.random() - .5) * .12, .055 + Math.random() * .09, -(.28 + Math.random() * .24));
     GUN_FX.smoke.push({ sprite: puff, age: -i * .023, life: .48 + Math.random() * .33, size, grow: .19 + Math.random() * .12,
       vel: v, spin: (Math.random() - .5) * 1.8, peak: spec.id === 'rifle' ? .48 : .37 });
     GUN.stats.smokePuffs++;
@@ -785,7 +790,7 @@ const gunAPI = {
     ...(GUN.stats.lastReloadCancelled ? { lastReloadCancelled: { ...GUN.stats.lastReloadCancelled } } : {}) }; },
   get shotLog() { return GUN.shotLog.map((r) => ({ ...r })); },
   get flashes() { return GUN_FX.flashes.map((r) => ({ age: r.age, life: r.life, size: r.size })); },
-  get smokePuffs() { return GUN_FX.smoke.map((r) => ({ age: r.age, life: r.life, size: r.sprite.scale.x, opacity: r.sprite.material.opacity, visible: r.sprite.visible, position: r.sprite.position.toArray() })); },
+  get smokePuffs() { return GUN_FX.smoke.map((r) => ({ age: r.age, life: r.life, size: r.sprite.scale.x, opacity: r.sprite.material.opacity, visible: r.sprite.visible, position: r.sprite.position.toArray(), depthTest: r.sprite.material.depthTest, depthWrite: r.sprite.material.depthWrite, renderOrder: r.sprite.renderOrder })); },
   get casings() { return GUN_FX.casings.map((r) => ({ id: r.id, age: r.age, position: r.mesh.position.toArray(), velocity: r.vel.toArray(), angular: r.angular.toArray(), visible: !!r.mesh.parent })); },
   get tracers() { return GUN_TRACERS.items.map((r) => ({ id: r.id, weapon: r.weapon, source: r.source, attacker: r.attacker, shotId: r.shotId,
     age: r.age, flightTime: r.flightTime, linger: r.linger, speed: r.speed, distance: r.distance, progress: r.progress,
