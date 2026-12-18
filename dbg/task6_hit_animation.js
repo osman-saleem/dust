@@ -11,7 +11,7 @@ const dist2 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 
 (async () => {
   const browser = await puppeteer.launch({
-    executablePath: EDGE, headless: 'new',
+    executablePath: EDGE, headless: 'shell',
     args: ['--no-sandbox', '--enable-unsafe-swiftshader', '--disable-dev-shm-usage'],
   });
   const page = await browser.newPage();
