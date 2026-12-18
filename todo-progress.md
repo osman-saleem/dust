@@ -1005,3 +1005,46 @@ MERGED_FIREARM_CHECKS                   exit=0  225/225 total (157 required + 68
 ```
 
 After the last probe port8021 was verified clear, no project `node server.js`, `start-server.bat` or Edge probe process remained, and the working tree was clean after final docs commit. This final section changes only verification history; runtime source/tests at `a764317` are the exact green tree tested above. No remaining unfinished todo.txt items: item1 is marked DONE `12f4018` (merged `a764317`).
+
+## Follow-up owner request (direct chat, not written into todo.txt) — gunshot audio, visible armed players, and white tracers
+
+The owner supplied `rifle.wav` and `uzi.wav` (restored after the earlier cleanup mistake, now preserved in `5d92de1`) and asked directly for respective slightly pitch-varied shots, remote players visibly holding/shooting animated GLB guns with visible remote muzzle flashes and audible shots that quiet/muffle beyond a distance threshold, and extremely fast white tracer lines behind hitscan bullets. They explicitly said not to edit todo.txt; no todo.txt change was made.
+
+| Request | Commit | Check commands | Result |
+|---|---|---|---|
+| Authored gunshot sounds with slight per-shot pitch variation; remote audible shots with distance gain and >100 m lowpass | `ffdbdb0` | `SHOT=1 node dbg/task44_gun_audio_tracers.js`; `SHOT=1 node dbg/task45_remote_gun_feedback.js` | PASS. `task44` **15/15**, `task45` **20/20**, exit0, no page errors. |
+| Third-person GLB gun in other players' hands, per-shot world recoil animation, remote muzzle flash in main scene; white fast-moving tracer for every local/remote shot | `ffdbdb0` | same two probes, plus required suite and prior gun probes | PASS. Required **157/157** on final branch (fresh server per probe; `task3` passed twice in a row after lazy audio init), prior `task42` **43/43**, `task43` **25/25**, affected list below rechecked. |
+
+### Implementation
+
+- **Audio engine (`gun-audio.js`).** `GUN_AUDIO_CONFIG` maps `./rifle.wav`/`./uzi.wav`; real WebAudio `AudioContext` fetches + decodes both actual PCM files into distinct `AudioBuffer`s (each 3 s/stereo after decode, hash verified against tracked owner files). Decoding starts lazily when a firearm is equipped or a remote state/event first carries a gun, so the existing timing-sensitive furnace probe passes consistently without an idle extra audio context. Each local or remote shot schedules a new `AudioBufferSourceNode → GainNode` from the correct buffer. Playback rate is newly drawn from `1 ± .055` with guaranteed adjacent rate difference ≥.006: measured local actual Uzi burst rates all distinct within `.945–1.055`; Bob's observed remote rates `[1.031097,.957422,.991617,1.027411,.945934]` all distinct. Local gain .62, cutoff20 kHz, no filter node. Remote gain `remoteNearGain / (1 + max(0,d−8)/70)` (near .68 at4m; .339 at78m) plus additional muffle attenuation beyond100m. Lowpass is a real `BiquadFilterNode` type`lowpass`, Q=.7071, inserted only beyond100m; cutoff `20000 × .02^((d−100)/(420−100))`, far silent beyond420m. Actual Bob observer events: close Rifle d4.124, gain.68, cutoff20000, filter null; near placement d78.26, gain.33936, cutoff20000, filter null; mid d169.71, gain.14386, cutoff8529.5Hz, filter lowpassQ.7071; far d270.46, gain.04751, cutoff2489.0Hz, same real filter. No missed/queued/decode errors. `guns.audio`, `guns.audioEngine`, `guns.mixForDistance(d)`, `GUN_AUDIO_CONFIG` expose stats/nodes/config for diagnostics.
+- **Remote players hold and fire real GLBs (`player-models.js` + stage17).** On replicated `tool:'rifle'/'uzi'`, `BlockyPlayer` lazily clones that authored GLB at .27 scale (Rifle496 parts/73,720tris yaw+π/2; Uzi340/63,324 yaw−π/2) onto an upper-body `gun-hold-anchor`, moves both blocky arms into a forward two-handed presentation, hides old tools/guns on switch, and adds a real authored-socket `gun-muzzle-world` marker. Damped spring impulse96/62: observer screenshot/test frame after replicated shot showed Rifle kick≈.65 (anchor backs/up, muzzle pitches up, arms jolt), Uzi≈.42 (weaker), both settle exactly to rest at canonical anchors. `fireGun`/animation metadata exposed through `MP.remotePlayers[].animation`/`root.userData`. Both weapons visually inspected in third-person from Bob's foreground view; no armed remote model existed before this work.
+- **Server public shot replication.** Room broadcasts `gun:fire` for every accepted shot including misses, with attacker/weapon/shotId/authoritative origin,dir,maxRange,hit,hitPoint,end,at; shooter gets echo but ignores it (already local). Existing authoritative `player:hit` damage/blood remains separate and unchanged. Client `applyRemoteGunShot` triggers avatar recoil, spawns world muzzle flash at actual remote muzzle, schedules white tracer to server endpoint, and calls `guns.receiveRemoteShot` for observer-distance audio. Two-client task45 confirms replicated miss produced all effects/audio; prior three-client task43 still passes25/25.
+- **World muzzle flash.** `spawnWorldMuzzleFlash` adds a short-lived (Rifle72ms/Uzi56ms) gold-white additive 3-sprite effect directly to the main `scene` at remote avatar muzzle (+ small forward offset), not the local viewmodel overlay; fades with the shot, disposed. `task45_remote_rifle_fire.png`/`task45_remote_uzi_fire.png` inspected: Bob sees armed Alice in profile, bright muzzle flash at her gun tip and white tracer streaking away; Bob's own viewmodel remains separate.
+- **Fast white tracers (stage17a).** `GUN_TRACERS.speed=720m/s`, `linger=.085s`. Each local/remote accepted shot creates a dynamic camera-facing white ribbon `Mesh` named`gun-tracer-line` (`MeshBasicMaterial` color`#ffffff`, opacity1→0, depthTestfalse for clarity) at real world muzzle; head advances exactly720×dt, trail length `min(distance,max(4,distance*.5),24)`, tail stays behind moving head. Local shot starts at actual first-person GLB muzzle (camera.localToWorld, not centre), runs to obstruction/range; server-confirmed local hit shortens active tracer endpoint to authoritative hit point. Remote starts at remote avatar's `gun-muzzle-world`, ends at server hit point or origin+dir×usableRange. At deterministic240Hz local test: age0 head=tail=start, then +3.004m/+6.008m/+9.012m per1/240s frames, fixed-length trail detaches after growing; reaches endpoint in3 frames (~12ms) then fades/disposes within<45 frames; screenshot`task44_rifle_tracer.png` shows clear white streak from real muzzle through flash toward crosshair. Remote deterministic120Hz frame: after8ms head+5.76m toward endpoint, trail behind, flash bright; after effects expire tracer/world flash arrays empty and avatar gun exact rest. Hitscan damage timing unchanged (already instant at server hit); tracers are only visual streaks.
+- **Verification/docs.** Added `dbg/task44_gun_audio_tracers.js`15 checks and `dbg/task45_remote_gun_feedback.js`20 checks (with inspected PNG evidence); updated README/client README/server README with actual rates/cutoffs/thresholds/model details and new diagnostics. Server config now serves `.wav` as `audio/wav`.
+
+### Final follow-up branch verification (`ffdbdb0`)
+
+Fresh managed `node server.js` child per probe on port8021, no SHOT overrides for pass/fail; all exit0 and zero page errors:
+
+```
+node dbg/task1_hq_metal.js                   ALL PASS 14/14
+node dbg/task2_item_models.js                ALL PASS 37/37
+node dbg/task3_furnace.js                    ALL PASS 66/66  (passed twice consecutively after lazy audio init)
+node dbg/task13_multiplayer.js               ALL PASS 40/40
+REQUIRED_SUITE                               157/157
+node dbg/task42_guns.js                      ALL PASS 43/43
+node dbg/task43_gun_combat.js                ALL PASS 25/25
+node dbg/task44_gun_audio_tracers.js         ALL PASS 15/15  (SHOT=1 run also pass; task44_rifle_tracer.png inspected)
+node dbg/task45_remote_gun_feedback.js       ALL PASS 20/20  (SHOT=1 run also pass; both remote-fire PNGs inspected)
+node dbg/task21_arrow_hits.js                ALL PASS 26/26
+node dbg/task19_vitals.js                    ALL PASS 28/28
+node dbg/task28_respawn_inventory.js         ALL PASS 10/10
+node dbg/task26_death_backpack.js            ALL PASS 17/17
+node dbg/task35_code_lock.js                 ALL DONE 40/40
+node dbg/task33_bow_viewmodel_depth.js       ALL PASS 10/10
+node dbg/task41_bow_handle_aligned.js        ALL PASS 6/6
+```
+
+Residual notes for this follow-up: audio output was verified through real WebAudio decode/scheduling/node parameters and deterministic engine state, not with physical speakers/human listening on this headless host; visual captures inspected at1280×720; no high-latency/network-jitter soak. Distance is measured from observer camera to the shooter's replicated eye origin; remote sound is intentionally not scheduled past420m. The initial eager audio preload was changed to lazy because an idle extra AudioContext made the unrelated timing-sensitive furnace probe intermittently miss inputs; final clean runs above are with lazy loading. No server left running after final round.
