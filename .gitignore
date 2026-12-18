@@ -7,6 +7,9 @@ node_modules/
 .env.*
 !.env.example
 
+# Dynamic world snapshots written by the server (override with DUST_STATE_FILE).
+.dust/
+
 # Logs and diagnostic output.
 *.log
 npm-debug.log*

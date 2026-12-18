@@ -1,11 +1,12 @@
 'use strict';
 // One shared-world room: authoritative player vitals, world mutations, projectiles, furnaces, backpacks and tick timers.
+const crypto = require('crypto');
 const config = require('./config');
 const util = require('./util');
 const furnace = require('./furnace');
 const combat = require('./combat');
-const { ROOT, DEFAULT_PORT, WS_GUID, DAY_LENGTH, CHOP_HITS, LOG_HITS, RESOURCE_HITS, ARROW_SPEED, ARROW_GRAVITY, ARROW_LEN, ARROW_EMBED, ARROW_MAX_AGE, ARROW_STEP_METERS, ARROW_EYE_HEIGHT, ARROW_DAMAGE_BODY, ARROW_DAMAGE_HEADSHOT, GUN_SPECS, BACKPACK_LIFETIME_MS, BACKPACK_SLOTS, MAX_STACK, CHAT_MAX_LENGTH, CHAT_HISTORY_LIMIT, FURNACE_WOOD_CAPACITY, FURNACE_WOOD_PER_SECOND, FURNACE_CHARCOAL_PER_WOOD, FURNACE_SIM_STEP, FURNACE_ORE_KINDS, FURNACE_OUTPUT_KINDS, FURNACE_RECIPES, PLAYER_COLORS, MIME } = config;
-const { clampNum, vec3, vec4, cleanText, sanitizeHit, sanitizeRoom, normalizeStack, sanitizeInventory, cloneStacks, zeroMap } = util;
+const { ROOT, DEFAULT_PORT, WS_GUID, DAY_LENGTH, CHOP_HITS, LOG_HITS, RESOURCE_HITS, ARROW_SPEED, ARROW_GRAVITY, ARROW_LEN, ARROW_EMBED, ARROW_MAX_AGE, ARROW_STEP_METERS, ARROW_EYE_HEIGHT, ARROW_DAMAGE_BODY, ARROW_DAMAGE_HEADSHOT, GUN_SPECS, BACKPACK_LIFETIME_MS, BACKPACK_SLOTS, MAX_PLAYER_PROFILES, MAX_STACK, CHAT_MAX_LENGTH, CHAT_HISTORY_LIMIT, FURNACE_WOOD_CAPACITY, FURNACE_WOOD_PER_SECOND, FURNACE_CHARCOAL_PER_WOOD, FURNACE_SIM_STEP, FURNACE_ORE_KINDS, FURNACE_OUTPUT_KINDS, FURNACE_RECIPES, PLAYER_COLORS, MIME } = config;
+const { clampNum, vec3, vec4, cleanText, sanitizeHit, sanitizeRoom, sanitizePlayerToken, normalizeStack, sanitizeInventory, cloneStacks, zeroMap } = util;
 const { normalizeFurnaceState, cloneFurnaceState, furnaceOreCount, furnaceOutputFree, furnaceOutputCanAccept, addFurnaceOutput, takeFurnaceOre, furnaceSecondsOfFuel, simulateFurnace } = furnace;
 const { unitVec3, quatFromZTo, rotateY, quatMul, arrowPlayerZone, sweepArrowAgainstPlayers, simulateArrowOnServer, sweepGunRayAgainstPlayers } = combat;
 
@@ -14,14 +15,45 @@ function cloneLock(lock) {
   return { locked: !!lock.locked, code: lock.locked ? String(lock.code) : null, authorized: Array.isArray(lock.authorized) ? lock.authorized.slice() : [], side: lock.side === -1 ? -1 : 1 };
 }
 
+// Lock data embedded in a restored door: same shape the live lock operations
+// maintain, with unknown future fields kept by spreading the raw record.
+function restoreLock(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const code = typeof raw.code === 'string' || typeof raw.code === 'number' ? String(raw.code) : '';
+  const locked = !!raw.locked && /^\d{4}$/.test(code);
+  const authorized = [];
+  if (Array.isArray(raw.authorized)) for (const id of raw.authorized) {
+    if (typeof id === 'string' && id && id.length <= 64 && !authorized.includes(id)) authorized.push(id);
+  }
+  return { ...raw, locked, code: locked ? code : null, authorized: locked ? authorized : [], side: raw.side === -1 ? -1 : 1 };
+}
+
+const ROOM_STATE_KEYS = new Set(['name', 'savedAt', 'clock', 'timeOfDay', 'trees', 'logs', 'resources', 'builds', 'deployables', 'drops', 'arrows', 'backpacks', 'chat', 'chatSeq', 'backpackSeq', 'profiles']);
+// Ops that do not change persistent room state on their own. Everything else
+// goes through handleOp as a durable mutation and schedules a quick save.
+const QUIET_OPS = new Set(['player:state', 'player:hit', 'arrow:update', 'lock:knock']);
+const PROFILE_STATE_KEYS = new Set(['token', 'player', 'inventory', 'selected', 'guns', 'bow', 'lastSeenAt']);
+const PLAYER_COLORS_SET = new Set(PLAYER_COLORS);
+
+function freshPlayer(id, name, color) {
+  return { id, name, color, x: 0, y: 0, z: 0, yaw: 0, headYaw: 0, pitch: 0, ready: false,
+    health: 100, hunger: 100, water: 100, alive: true, diedAt: null };
+}
+
 class Room {
-  constructor(name) {
+  constructor(name, options = {}) {
     this.name = name;
+    this.onChange = typeof options.onChange === 'function' ? options.onChange : null;
     this.clients = new Map();
     this.nextSpawn = 0;
     this.chatLog = [];
     this.chatSeq = 0;
     this.backpackSeq = 0;
+    // token -> persistent player profile. Profiles outlive connections: one is
+    // created on first join, updated live while its player is online, and kept
+    // (offline) so the same browser token resumes the character after restart.
+    this.profiles = new Map();
+    this._extra = {}; // unknown saved room-level fields, kept across saves
     this.world = {
       timeOfDay: 0.30, trees: new Map(), logs: new Map(), resources: new Map(),
       builds: new Map(), deployables: new Map(), drops: new Map(), arrows: new Map(),
@@ -33,6 +65,14 @@ class Room {
     // fractional fuel/ore clocks feel continuous on every client.
     this.timer = setInterval(() => this.tick(), 50);
     if (this.timer.unref) this.timer.unref();
+  }
+
+  // Tell the owning app/persistence layer that something changed. `urgent`
+  // mutations (builds, items, inventories, leaves, chat…) trigger a debounced
+  // save quickly; movement/furnace ticks only need the periodic snapshot.
+  changed(urgent = false) {
+    if (!this.onChange) return;
+    try { this.onChange(!!urgent); } catch (e) { /* persistence must never break gameplay */ }
   }
 
   snapshot() {
@@ -55,7 +95,88 @@ class Room {
     };
   }
 
+  newToken() { return 'pt_' + crypto.randomBytes(18).toString('base64url'); }
+
+  // Token-bearing browser connections resume their saved character profile.
+  // A token that is currently online in this room (second tab) or that points
+  // at an already-online player id gets a fresh identity instead, so two live
+  // sessions can never fight over one player record.
+  attachProfile(client) {
+    const now = Date.now();
+    const requested = sanitizePlayerToken(client.tokenRequested || '');
+    let token = '';
+    let profile = null;
+    let restored = false;
+    if (requested) {
+      let inUse = false;
+      for (const other of this.clients.values()) if (other.playerToken === requested) { inUse = true; break; }
+      if (!inUse) {
+        const existing = this.profiles.get(requested);
+        if (existing) {
+          if (!this.clients.has(existing.player.id) && !this.world.players.has(existing.player.id)) {
+            token = requested; profile = existing; restored = true;
+          }
+        } else token = requested;
+      }
+    }
+    if (!profile) {
+      if (!token) {
+        let attempts = 0;
+        do { token = this.newToken(); } while (this.profiles.has(token) && ++attempts < 20);
+      }
+      let id = client.guestId || client.id;
+      if (!id || this.clients.has(id) || this.world.players.has(id) || this.profileById(id)) id = 'p' + crypto.randomBytes(5).toString('hex');
+      let name = cleanText(client.requestedName || client.name || '', 18, 'Wanderer');
+      const color = PLAYER_COLORS_SET.has(client.guestColor) ? client.guestColor : PLAYER_COLORS[0];
+      profile = { token, player: freshPlayer(id, name, color), inventory: null, selected: 0, guns: null, bow: null,
+        lastSeenAt: now, _extra: {} };
+      this.profiles.set(token, profile);
+    } else if (client.requestedName) {
+      // An explicit ?name= in a returning browser's URL still wins, matching
+      // the old behaviour where the URL always chose the display name.
+      profile.player.name = client.requestedName;
+    }
+    const p = profile.player;
+    client.profile = profile;
+    client.player = p;
+    client.id = p.id; client.name = p.name; client.color = p.color;
+    client.playerToken = token;
+    client.identityRestored = restored;
+    profile.lastSeenAt = now;
+    this.pruneProfiles();
+    return profile;
+  }
+
+  profileById(id) {
+    for (const pr of this.profiles.values()) if (pr.player.id === id) return pr;
+    return null;
+  }
+
+  pruneProfiles() {
+    if (this.profiles.size <= MAX_PLAYER_PROFILES) return;
+    const active = new Set();
+    for (const c of this.clients.values()) if (c.playerToken) active.add(c.playerToken);
+    const offline = [...this.profiles.values()].filter((pr) => !active.has(pr.token))
+      .sort((a, b) => (a.lastSeenAt || 0) - (b.lastSeenAt || 0));
+    while (this.profiles.size > MAX_PLAYER_PROFILES && offline.length) this.profiles.delete(offline.shift().token);
+  }
+
+  youPayload(client) {
+    const pr = client.profile;
+    const restored = !!client.identityRestored;
+    if (!pr) return null;
+    return {
+      token: client.playerToken, restored,
+      player: restored ? { ...pr.player } : null,
+      inventory: restored && Array.isArray(pr.inventory) ? cloneStacks(pr.inventory) : null,
+      selected: restored ? pr.selected : 0,
+      guns: restored && pr.guns ? { ...pr.guns, magazines: { ...pr.guns.magazines } } : null,
+      bow: restored && pr.bow ? { ...pr.bow, chambered: pr.bow.chambered ? 1 : 0 } : null,
+    };
+  }
+
   join(client) {
+    this.attachProfile(client);
     client.room = this;
     this.clients.set(client.id, client);
     this.world.players.set(client.id, client.player);
@@ -65,18 +186,24 @@ class Room {
       chat: this.chatLog.map((m) => ({ ...m })),
       players: [...this.world.players.values()].map((p) => ({ ...p })),
       snapshot: this.snapshot(),
+      you: this.youPayload(client),
     });
     this.broadcast({ t: 'player:join', player: { ...client.player } }, client.id);
+    this.changed(true);
   }
 
   leave(client) {
     if (!this.clients.has(client.id)) return;
     this.clients.delete(client.id);
     this.world.players.delete(client.id);
+    if (client.profile) client.profile.lastSeenAt = Date.now();
     this.broadcast({ t: 'player:leave', id: client.id });
+    // Persist the final player state promptly even when other players remain.
+    this.changed(true);
     if (this.clients.size === 0) {
       clearInterval(this.timer);
-      // The owning transport/app layer removes this room from its room Map.
+      // The owning transport/app layer removes this room from its room Map and
+      // stashes its snapshot: leaving must never wipe the saved world.
       if (this.onEmpty) this.onEmpty(this);
     }
   }
@@ -120,6 +247,10 @@ class Room {
   onClientMessage(client, msg) {
     if (msg.t === 'op' && typeof msg.op === 'string') {
       try { this.handleOp(client, msg); } catch (e) { console.error('[room] bad op', msg.op, e.message); }
+      // Persistence only observes successfully delivered ops. Movement/pose
+      // packets just mark the periodic snapshot dirty; authored mutations
+      // schedule the quick debounced save.
+      this.changed(!QUIET_OPS.has(msg.op));
     }
   }
 
@@ -127,6 +258,28 @@ class Room {
     const w = this.world;
     switch (msg.op) {
       case 'player:state': this.playerState(c, msg); return;
+      case 'player:loadout': {
+        // The owner is authoritative for its carried inventory, selected
+        // hotbar slot and tiny weapon magazines (client stage 17 snapshots
+        // these whenever they change). The room validates and stores the
+        // loadout in the persistent profile; every field is optional so older
+        // or partial clients keep their previous/default values.
+        const pr = c.profile;
+        if (!pr) return;
+        if (Array.isArray(msg.inventory)) pr.inventory = sanitizeInventory(msg.inventory);
+        if (Number.isFinite(Number(msg.selected))) pr.selected = Math.max(0, Math.min(5, Math.floor(Number(msg.selected))));
+        if (msg.guns && typeof msg.guns === 'object' && msg.guns.magazines && typeof msg.guns.magazines === 'object') {
+          const prev = pr.guns && pr.guns.magazines ? pr.guns.magazines : {};
+          const m = msg.guns.magazines;
+          pr.guns = { ...(pr.guns && typeof pr.guns === 'object' ? pr.guns : {}), magazines: {
+            rifle: Math.floor(clampNum(m.rifle, 0, GUN_SPECS.rifle.magazine, clampNum(prev.rifle, 0, GUN_SPECS.rifle.magazine, GUN_SPECS.rifle.magazine))),
+            uzi: Math.floor(clampNum(m.uzi, 0, GUN_SPECS.uzi.magazine, clampNum(prev.uzi, 0, GUN_SPECS.uzi.magazine, GUN_SPECS.uzi.magazine))),
+          } };
+        }
+        if (msg.bow && typeof msg.bow === 'object') pr.bow = { ...(pr.bow && typeof pr.bow === 'object' ? pr.bow : {}), chambered: msg.bow.chambered ? 1 : 0 };
+        pr.lastSeenAt = Date.now();
+        return;
+      }
       case 'player:respawn': {
         // Explicit death-screen respawn resets the server-owned health. The
         // resulting full state goes to everyone (including the target's other
@@ -134,6 +287,11 @@ class Room {
         const p = c.player;
         p.health = 100; p.hunger = 100; p.water = 100; p.alive = true;
         p.diedAt = null; c.deathBackpackId = null;
+        // A respawn is a fresh character. Clear the saved loadout to "use
+        // client defaults" so a crash in the brief window before the client's
+        // first post-respawn loadout sync can never restore the old empty
+        // death inventory onto the reborn player.
+        if (c.profile) { c.profile.inventory = null; c.profile.selected = 0; c.profile.guns = null; c.profile.bow = null; }
         this.broadcast({ t: 'player:state', state: { ...p } });
         return;
       }
@@ -145,6 +303,9 @@ class Room {
         if (p.alive || p.health > 0) return;
         if (c.deathBackpackId && w.backpacks.has(c.deathBackpackId)) return;
         const items = sanitizeInventory(msg.items);
+        // A dead character carries nothing: everything is in the backpack (if
+        // any). Saving the old inventory here would duplicate it on reload.
+        if (c.profile) c.profile.inventory = new Array(BACKPACK_SLOTS).fill(null);
         if (!items.some(Boolean)) { c.deathBackpackId = null; return; }
         const now = Date.now();
         const uid = `${c.id}:bp${++this.backpackSeq}`;
@@ -614,6 +775,266 @@ class Room {
       this.lastClockSent = now;
       this.broadcast({ t: 'clock', timeOfDay: this.world.timeOfDay });
     }
+    // Clock, furnace progress, arrows and backpack expiry all change on ticks.
+    // With anyone online this marks the periodic snapshot dirty (not urgent).
+    if (this.clients.size) this.changed(false);
+  }
+
+  // ---- Persistent state ---------------------------------------------------
+  // The snapshot below is the complete dynamic world for this room. It is
+  // versioned at the document level by server/persistence.js; record-level
+  // loading in restoreState is deliberately tolerant (field defaults for
+  // missing/new fields, unknown fields kept) so adding a feature does not
+  // discard the rest of the saved world.
+  exportState() {
+    const w = this.world;
+    const drops = [...w.drops.values()];
+    const arrows = [];
+    for (const a of w.arrows.values()) {
+      if (a._worldStick && a._worldStick.rec) {
+        // A client already reported a world contact that the next tick would
+        // commit; save the resulting stuck drop rather than dropping both.
+        drops.push(a._worldStick.rec);
+        continue;
+      }
+      const { _worldStick, ...pub } = a;
+      arrows.push(pub);
+    }
+    const profiles = [];
+    for (const pr of this.profiles.values()) {
+      profiles.push({
+        ...(pr._extra || {}), token: pr.token, player: { ...pr.player },
+        inventory: Array.isArray(pr.inventory) ? cloneStacks(pr.inventory) : null,
+        selected: pr.selected, guns: pr.guns ? { ...pr.guns, magazines: { ...pr.guns.magazines } } : null,
+        bow: pr.bow ? { ...pr.bow, chambered: pr.bow.chambered ? 1 : 0 } : null,
+        lastSeenAt: pr.lastSeenAt || 0,
+      });
+    }
+    const deployables = [];
+    for (const rec of w.deployables.values()) {
+      const out = { ...rec };
+      delete out.lastTick; delete out.lastSetBy; delete out.lastSetSeq;
+      if (rec.type === 'furnace') out.state = cloneFurnaceState(rec.state); else delete out.state;
+      deployables.push(out);
+    }
+    const data = {
+      ...this._extra,
+      name: this.name,
+      savedAt: new Date().toISOString(),
+      clock: { timeOfDay: w.timeOfDay },
+      trees: [...w.trees.entries()].map(([i, t]) => ({ ...t, i })),
+      logs: [...w.logs.entries()].map(([i, t]) => ({ ...t, i })),
+      resources: [...w.resources.entries()].map(([id, t]) => ({ ...t, id })),
+      builds: [...w.builds.values()].map((b) => ({ ...b })),
+      deployables,
+      drops,
+      arrows,
+      backpacks: [...w.backpacks.values()].map((b) => ({ ...b, items: cloneStacks(b.items) })),
+      chat: { seq: this.chatSeq, log: this.chatLog.map((m) => ({ ...m })) },
+      backpackSeq: this.backpackSeq,
+      profiles,
+    };
+    // JSON round-trip gives a detached snapshot safe to keep in the store and
+    // strips anything non-serialisable (all live values should already be JSON).
+    return JSON.parse(JSON.stringify(data));
+  }
+
+  // Rebuild this (freshly constructed) room from a stored record. Every
+  // collection is validated field by field; invalid entries are skipped and
+  // missing fields receive the same defaults a new game would use. Existing
+  // online players are never present when a room is hydrated (app creates a
+  // fresh Room, restores it, then lets the first client join).
+  restoreState(saved) {
+    if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return false;
+    const w = this.world;
+    const now = Date.now();
+    this._extra = {};
+    for (const [key, value] of Object.entries(saved)) if (!ROOM_STATE_KEYS.has(key)) this._extra[key] = value;
+
+    let tod = saved.clock && saved.clock.timeOfDay;
+    if (!Number.isFinite(Number(tod)) && Number.isFinite(Number(saved.timeOfDay))) tod = saved.timeOfDay;
+    w.timeOfDay = Number.isFinite(Number(tod)) ? ((Number(tod) % 1) + 1) % 1 : 0.30;
+
+    for (const raw of Array.isArray(saved.trees) ? saved.trees : []) {
+      if (!raw || typeof raw !== 'object') continue;
+      const i = Number(raw.i);
+      if (!Number.isSafeInteger(i) || i < 0 || i > 200000) continue;
+      let health = Math.floor(clampNum(raw.health, 0, CHOP_HITS, CHOP_HITS));
+      let state = raw.state === 'alive' || raw.state === 'falling' || raw.state === 'gone' ? raw.state : (health <= 0 ? 'falling' : 'alive');
+      if (state === 'alive' && health <= 0) state = 'falling';
+      if (state === 'gone') health = 0;
+      const t = { ...raw, health, state };
+      if (state !== 'alive' && Array.isArray(raw.fallDir) && raw.fallDir.length === 2 && raw.fallDir.every((n) => Number.isFinite(Number(n)))) {
+        t.fallDir = raw.fallDir.map(Number);
+      } else delete t.fallDir;
+      w.trees.set(i, t);
+    }
+
+    for (const raw of Array.isArray(saved.logs) ? saved.logs : []) {
+      if (!raw || typeof raw !== 'object') continue;
+      const i = Number(raw.i);
+      if (!Number.isSafeInteger(i) || i < 0 || i > 200000) continue;
+      const gone = !!raw.gone;
+      let health = gone ? 0 : Math.floor(clampNum(raw.health, 0, LOG_HITS, LOG_HITS));
+      const alive = !gone && raw.alive !== false && health > 0;
+      if (!alive) health = 0;
+      w.logs.set(i, { ...raw, health, alive, gone });
+    }
+
+    for (const raw of Array.isArray(saved.resources) ? saved.resources : []) {
+      if (!raw || typeof raw !== 'object' || typeof raw.id !== 'string' || !/^[a-z_]+-\d+$/.test(raw.id)) continue;
+      let health = Math.floor(clampNum(raw.health, 0, RESOURCE_HITS, RESOURCE_HITS));
+      const alive = raw.alive !== false && health > 0;
+      if (!alive) health = 0;
+      const hitsTaken = Math.max(alive ? 0 : 1, Math.floor(clampNum(raw.hitsTaken, 0, 1e9, RESOURCE_HITS - health)));
+      w.resources.set(raw.id, { ...raw, health, hitsTaken, alive });
+    }
+
+    for (const raw of Array.isArray(saved.builds) ? saved.builds : []) {
+      if (!raw || typeof raw !== 'object') continue;
+      const uid = typeof raw.uid === 'string' ? raw.uid.slice(0, 96) : '';
+      const nid = Number(raw.nid);
+      const type = typeof raw.type === 'string' ? raw.type.slice(0, 32) : '';
+      if (!uid || !Number.isSafeInteger(nid) || nid < 1 || !type || !raw.d || typeof raw.d !== 'object' || Array.isArray(raw.d)) continue;
+      w.builds.set(uid, { ...raw, uid, owner: typeof raw.owner === 'string' ? raw.owner.slice(0, 64) : '', nid, type, d: raw.d });
+    }
+
+    for (const raw of Array.isArray(saved.deployables) ? saved.deployables : []) {
+      if (!raw || typeof raw !== 'object') continue;
+      const uid = typeof raw.uid === 'string' ? raw.uid.slice(0, 96) : '';
+      const nid = Number(raw.nid);
+      const type = raw.type === 'door' || raw.type === 'ladder' || raw.type === 'furnace' ? raw.type : '';
+      if (!uid || !Number.isSafeInteger(nid) || nid < 1 || !type) continue;
+      let data = {};
+      if (raw.data && typeof raw.data === 'object' && !Array.isArray(raw.data)) data = JSON.parse(JSON.stringify(raw.data));
+      const rec = { ...raw, uid, owner: typeof raw.owner === 'string' ? raw.owner.slice(0, 64) : '', nid, type, data };
+      delete rec.lastSetBy; delete rec.lastSetSeq;
+      if (type === 'door') {
+        data.open = !!data.open;
+        const lock = restoreLock(data.lock);
+        if (lock) data.lock = lock; else delete data.lock;
+        delete rec.state; rec.lastTick = now;
+      } else if (type === 'ladder') {
+        delete rec.state; rec.lastTick = now;
+      } else {
+        rec.state = normalizeFurnaceState(raw.state);
+        rec.lastTick = now; rec.lastSetBy = null; rec.lastSetSeq = 0;
+      }
+      w.deployables.set(uid, rec);
+    }
+
+    for (const raw of Array.isArray(saved.drops) ? saved.drops : []) {
+      const rec = this.restoreDrop(raw);
+      if (rec) w.drops.set(rec.uid, rec);
+    }
+
+    for (const raw of Array.isArray(saved.arrows) ? saved.arrows : []) {
+      if (!raw || typeof raw !== 'object') continue;
+      const uid = typeof raw.uid === 'string' ? raw.uid.slice(0, 96) : '';
+      const dropUid = typeof raw.dropUid === 'string' ? raw.dropUid.slice(0, 96) : '';
+      const owner = typeof raw.owner === 'string' ? raw.owner.slice(0, 64) : '';
+      if (!uid || !dropUid || !owner) continue;
+      const dir = unitVec3(vec3(raw.dir, [0, 0, -1]), [0, 0, -1]);
+      const a = {
+        ...raw, uid, dropUid, owner, tip: vec3(raw.tip), vel: vec3(raw.vel), dir,
+        age: clampNum(raw.age, 0, ARROW_MAX_AGE, 0),
+        updatedAt: now, launchedAt: Number.isFinite(Number(raw.launchedAt)) ? Number(raw.launchedAt) : now, lastSim: now,
+      };
+      delete a._worldStick;
+      w.arrows.set(uid, a);
+    }
+
+    for (const raw of Array.isArray(saved.backpacks) ? saved.backpacks : []) {
+      if (!raw || typeof raw !== 'object') continue;
+      const uid = typeof raw.uid === 'string' ? raw.uid.slice(0, 96) : '';
+      if (!uid) continue;
+      const createdAt = Number.isFinite(Number(raw.createdAt)) ? Number(raw.createdAt) : now;
+      const expiresAt = Number.isFinite(Number(raw.expiresAt)) ? Number(raw.expiresAt) : createdAt + BACKPACK_LIFETIME_MS;
+      w.backpacks.set(uid, {
+        ...raw, uid, owner: typeof raw.owner === 'string' ? raw.owner.slice(0, 64) : '',
+        ownerName: cleanText(raw.ownerName, 18, 'Wanderer'),
+        x: clampNum(raw.x, -10000, 10000, 0), y: clampNum(raw.y, -1000, 5000, 0), z: clampNum(raw.z, -10000, 10000, 0),
+        yaw: clampNum(raw.yaw, -1e6, 1e6, 0), items: sanitizeInventory(raw.items), createdAt, expiresAt,
+      });
+    }
+
+    const chatRaw = saved.chat && typeof saved.chat === 'object' ? saved.chat : {};
+    const rawLog = Array.isArray(chatRaw.log) ? chatRaw.log : (Array.isArray(saved.chatLog) ? saved.chatLog : []);
+    this.chatLog = [];
+    let maxId = 0;
+    for (const raw of rawLog) {
+      if (!raw || typeof raw !== 'object') continue;
+      const text = cleanText(raw.text, CHAT_MAX_LENGTH, '');
+      if (!text) continue;
+      const id = Math.max(0, Math.floor(clampNum(raw.id, 0, 1e12, 0)));
+      maxId = Math.max(maxId, id);
+      this.chatLog.push({ ...raw, id, from: typeof raw.from === 'string' ? raw.from.slice(0, 64) : '', name: cleanText(raw.name, 18, 'Player'),
+        color: typeof raw.color === 'string' ? raw.color.slice(0, 32) : '#aaa', text, at: Number.isFinite(Number(raw.at)) ? Number(raw.at) : now });
+    }
+    if (this.chatLog.length > CHAT_HISTORY_LIMIT) this.chatLog.splice(0, this.chatLog.length - CHAT_HISTORY_LIMIT);
+    this.chatSeq = Math.max(maxId, Math.floor(clampNum(chatRaw.seq, 0, 1e12, 0)), Math.floor(clampNum(saved.chatSeq, 0, 1e12, 0)));
+    this.backpackSeq = Math.max(0, Math.floor(clampNum(saved.backpackSeq, 0, 1e12, 0)));
+
+    const seenIds = new Set();
+    for (const raw of Array.isArray(saved.profiles) ? saved.profiles : []) {
+      if (!raw || typeof raw !== 'object') continue;
+      const token = sanitizePlayerToken(raw.token);
+      if (!token || this.profiles.has(token)) continue;
+      const rp = raw.player && typeof raw.player === 'object' && !Array.isArray(raw.player) ? raw.player : {};
+      const id = typeof rp.id === 'string' && /^[A-Za-z0-9_-]{4,40}$/.test(rp.id) ? rp.id : '';
+      if (!id || seenIds.has(id) || this.world.players.has(id)) continue;
+      let health = Math.round(clampNum(rp.health, 0, 100, 100) * 10) / 10;
+      const alive = rp.alive !== false && health > 0;
+      if (!alive) health = 0;
+      const rawName = typeof rp.name === 'string' ? rp.name : '';
+      const name = cleanText(rawName, 18, 'Wanderer');
+      const color = PLAYER_COLORS_SET.has(rp.color) ? rp.color : PLAYER_COLORS[0];
+      const player = {
+        ...rp, id, name, color,
+        x: clampNum(rp.x, -10000, 10000, 0), y: clampNum(rp.y, -1000, 5000, 0), z: clampNum(rp.z, -10000, 10000, 0),
+        yaw: clampNum(rp.yaw, -1e6, 1e6, 0), headYaw: clampNum(rp.headYaw, -1e6, 1e6, 0), pitch: clampNum(rp.pitch, -1.6, 1.6, 0),
+        ready: rp.ready === true, health, hunger: 100, water: 100, alive,
+        diedAt: alive ? null : (Number.isFinite(Number(rp.diedAt)) ? Number(rp.diedAt) : null),
+        tool: typeof rp.tool === 'string' ? rp.tool.slice(0, 24) : '',
+      };
+      const extra = {};
+      for (const [key, value] of Object.entries(raw)) if (!PROFILE_STATE_KEYS.has(key)) extra[key] = value;
+      let inventory = null;
+      if (Array.isArray(raw.inventory)) inventory = sanitizeInventory(raw.inventory);
+      const rawGuns = raw.guns && typeof raw.guns === 'object' && !Array.isArray(raw.guns) ? raw.guns : null;
+      const gm = rawGuns && rawGuns.magazines && typeof rawGuns.magazines === 'object' ? rawGuns.magazines : {};
+      const guns = rawGuns ? { ...rawGuns, magazines: {
+        rifle: Math.floor(clampNum(gm.rifle, 0, GUN_SPECS.rifle.magazine, GUN_SPECS.rifle.magazine)),
+        uzi: Math.floor(clampNum(gm.uzi, 0, GUN_SPECS.uzi.magazine, GUN_SPECS.uzi.magazine)),
+      } } : null;
+      const bow = raw.bow && typeof raw.bow === 'object' && !Array.isArray(raw.bow) ? { ...raw.bow, chambered: raw.bow.chambered ? 1 : 0 } : null;
+      this.profiles.set(token, { _extra: extra, token, player, inventory, selected: Math.max(0, Math.min(5, Math.floor(clampNum(raw.selected, 0, 5, 0)))),
+        guns, bow, lastSeenAt: Number.isFinite(Number(raw.lastSeenAt)) ? Number(raw.lastSeenAt) : 0 });
+      seenIds.add(id);
+    }
+    return true;
+  }
+
+  restoreDrop(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const uid = typeof raw.uid === 'string' ? raw.uid.slice(0, 96) : '';
+    const id = typeof raw.id === 'string' && /^[a-z0-9_]+$/.test(raw.id) ? raw.id : '';
+    if (!uid || !id) return null;
+    const rec = {
+      ...raw, uid, owner: typeof raw.owner === 'string' ? raw.owner.slice(0, 64) : '', id,
+      count: Math.floor(clampNum(raw.count, 1, 1e6, 1)), pos: vec3(raw.pos), quat: vec4(raw.quat),
+      sleeping: !!raw.sleeping, stuck: !!raw.stuck, arrow: !!raw.arrow,
+    };
+    if (rec.arrow) {
+      if (Array.isArray(raw.supportPoint)) rec.supportPoint = vec3(raw.supportPoint); else delete rec.supportPoint;
+      if (['collider', 'floor', 'terrain'].includes(raw.supportKind)) rec.supportKind = raw.supportKind; else delete rec.supportKind;
+    } else { delete rec.supportPoint; delete rec.supportKind; }
+    if (typeof raw.stuckTo === 'string' && raw.stuckTo) rec.stuckTo = raw.stuckTo.slice(0, 64); else delete rec.stuckTo;
+    if (Array.isArray(raw.embedPos)) rec.embedPos = vec3(raw.embedPos); else delete rec.embedPos;
+    if (Array.isArray(raw.embedQuat)) rec.embedQuat = vec4(raw.embedQuat); else delete rec.embedQuat;
+    if (raw.detached) rec.detached = true; else delete rec.detached;
+    if (raw.playerHit) rec.playerHit = true; else delete rec.playerHit;
+    return rec;
   }
 }
 

@@ -4,8 +4,11 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const { ROOT, MIME } = require('./config');
+const { Room } = require('./room');
 const { attachWebSocket } = require('./transport');
-const rooms = new Map();
+const { StatePersistence } = require('./persistence');
+
+let lastRooms = new Map();
 
 function handleHttp(req, res) {
   if (req.method !== 'GET' && req.method !== 'HEAD') {
@@ -35,14 +38,114 @@ function handleHttp(req, res) {
   });
 }
 
-function createDustServer() {
+// Builds the HTTP server, its live rooms and the persistent-state store.
+// Options (all optional):
+//   persistence: false disables disk state; an existing StatePersistence to share
+//   stateFile / statePath: snapshot file (else DUST_STATE_FILE / DUST_STATE_PATH)
+//   autosaveMs, debounceMs: snapshot timing overrides (else env / defaults)
+// Rooms are restored lazily on first WebSocket join and stashed again when the
+// last player leaves, so an empty room keeps its saved world for next time.
+function createDustServer(options = {}) {
+  const rooms = new Map();
+  let persistence = null;
+  if (options.persistence === false) persistence = null;
+  else if (options.persistence && typeof options.persistence.flush === 'function') persistence = options.persistence;
+  else {
+    persistence = new StatePersistence({
+      file: options.stateFile || options.statePath,
+      autosaveMs: options.autosaveMs, debounceMs: options.debounceMs, env: options.env || process.env,
+    });
+  }
+  function getOrCreateRoom(roomName) {
+    let room = rooms.get(roomName);
+    if (room) return room;
+    const saved = persistence ? persistence.getRoom(roomName) : null;
+    room = new Room(roomName, { onChange: (urgent) => { if (persistence) persistence.markDirty(urgent); } });
+    if (saved) {
+      try { room.restoreState(saved); }
+      catch (e) { console.error('[persistence] could not restore room "' + roomName + '":', e && e.message); }
+    }
+    room.onEmpty = (emptyRoom) => {
+      if (rooms.get(emptyRoom.name) !== emptyRoom) return;
+      if (persistence) {
+        persistence.stashRoom(emptyRoom);
+        if (!persistence.stopped) { try { persistence.flush(); } catch (e) { /* reported by store */ } }
+      }
+      rooms.delete(emptyRoom.name);
+    };
+    rooms.set(roomName, room);
+    return room;
+  }
+  if (persistence) {
+    persistence.getActiveRooms = () => [...rooms.values()];
+    persistence.startAutosave();
+  }
+
   const server = http.createServer(handleHttp);
   server.on('upgrade', (req, socket, head) => {
-    try { attachWebSocket(req, socket, head, rooms); }
+    try { attachWebSocket(req, socket, head, rooms, { getOrCreateRoom }); }
     catch (e) { try { socket.destroy(); } catch (_) { /* ignore */ } }
   });
   server.dustRooms = rooms;
+  server.dustPersistence = persistence;
+  server.dustStateFile = persistence ? persistence.file : null;
+  server.dustSave = () => (persistence ? persistence.flush() : false);
+
+  const originalClose = server.close.bind(server);
+  // Every existing close path (tests, embedders, wrappers) saves first. Active
+  // game sockets are ended too so http.Server.close() can actually complete.
+  server.close = function dustClose(cb) {
+    if (persistence) {
+      if (server.listening) { try { persistence.flush(); } catch (e) { console.error('[persistence] final save failed:', e && e.message); } }
+      persistence.stop();
+    }
+    for (const room of rooms.values()) {
+      for (const client of [...room.clients.values()]) {
+        try { if (client.socket && !client.socket.destroyed) client.socket.destroy(); } catch (e) { /* ignore */ }
+      }
+    }
+    try { if (typeof server.closeAllConnections === 'function') server.closeAllConnections(); } catch (e) { /* ignore */ }
+    return originalClose(cb);
+  };
+
+  // Graceful CLI shutdown: save once up front, close clients/HTTP server, then
+  // flush any room stashes produced by the leaving clients before resolving.
+  let shutdownPromise = null;
+  server.dustShutdown = function dustShutdown() {
+    if (shutdownPromise) return shutdownPromise;
+    shutdownPromise = new Promise((resolve) => {
+      let finished = false;
+      let safety = null;
+      let forceTimer = null;
+      const finish = () => {
+        if (forceTimer) clearTimeout(forceTimer);
+        if (finished) return; finished = true;
+        if (safety) clearTimeout(safety);
+        if (persistence) {
+          try { persistence.flush(); } catch (e) { console.error('[persistence] final save failed:', e && e.message); }
+          persistence.stop();
+        }
+        resolve();
+      };
+      if (persistence) { try { persistence.flush(); } catch (e) { console.error('[persistence] final save failed:', e && e.message); } }
+      const sockets = [];
+      for (const room of rooms.values()) for (const client of [...room.clients.values()]) {
+        sockets.push(client.socket);
+        try { client.close(1001, 'Server shutting down'); } catch (e) { /* ignore */ }
+      }
+      const hardClose = () => { for (const s of sockets) { try { if (s && !s.destroyed) s.destroy(); } catch (e) { /* ignore */ } } };
+      forceTimer = setTimeout(hardClose, 120);
+      if (!server.listening) { hardClose(); finish(); return; }
+      safety = setTimeout(() => { hardClose(); finish(); }, 900);
+      try { originalClose(() => setTimeout(() => finish(), 30)); }
+      catch (e) { clearTimeout(forceTimer); hardClose(); finish(); return; }
+      try { if (typeof server.closeAllConnections === 'function') server.closeAllConnections(); } catch (e) { /* ignore */ }
+    });
+    return shutdownPromise;
+  };
+
+  lastRooms = rooms;
   return server;
 }
 
-module.exports = { createDustServer, rooms };
+module.exports = { createDustServer, get rooms() { return lastRooms; } };

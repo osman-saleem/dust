@@ -30,6 +30,13 @@ function sanitizeRoom(value) {
   const s = cleanText(value, 40, 'main').replace(/[^A-Za-z0-9_-]/g, '');
   return s || 'main';
 }
+// A persistent player token is an opaque bearer id chosen by the server
+// (base64url) and echoed back by the browser. Caller-supplied values only need
+// to be well-formed; unknown-but-valid tokens simply create a fresh profile.
+function sanitizePlayerToken(value) {
+  if (typeof value !== 'string') return '';
+  return /^[A-Za-z0-9_-]{8,64}$/.test(value) ? value : '';
+}
 function normalizeStack(s, allowed) {
   if (!s || typeof s !== 'object' || !allowed.includes(s.id)) return null;
   const count = clampNum(s.count, 0, MAX_STACK, 0);
@@ -49,4 +56,4 @@ function sanitizeInventory(input) {
 function cloneStacks(items) { return items.map((s) => s ? { ...s } : null); }
 function zeroMap(keys) { return Object.fromEntries(keys.map((k) => [k, 0])); }
 
-module.exports = { clampNum, vec3, vec4, cleanText, sanitizeHit, sanitizeRoom, normalizeStack, sanitizeInventory, cloneStacks, zeroMap };
+module.exports = { clampNum, vec3, vec4, cleanText, sanitizeHit, sanitizeRoom, sanitizePlayerToken, normalizeStack, sanitizeInventory, cloneStacks, zeroMap };
