@@ -1048,3 +1048,22 @@ node dbg/task41_bow_handle_aligned.js        ALL PASS 6/6
 ```
 
 Residual notes for this follow-up: audio output was verified through real WebAudio decode/scheduling/node parameters and deterministic engine state, not with physical speakers/human listening on this headless host; visual captures inspected at1280×720; no high-latency/network-jitter soak. Distance is measured from observer camera to the shooter's replicated eye origin; remote sound is intentionally not scheduled past420m. The initial eager audio preload was changed to lazy because an idle extra AudioContext made the unrelated timing-sensitive furnace probe intermittently miss inputs; final clean runs above are with lazy loading. No server left running after final round.
+
+### Final merged-primary verification — follow-up gun audio / world animation / tracers
+
+Feature branch `feature/gun-audio-world-anim-tracers` (head `436db7c`, implementation `ffdbdb0`, owner WAV preservation `5d92de1`) was synced against refreshed `master` (`git pull --ff-only origin master`: up to date), then merged with `git merge --no-ff feature/gun-audio-world-anim-tracers -m "Merge branch 'feature/gun-audio-world-anim-tracers'"` producing **`2db2bc5`**. Pushed successfully (`4b84d3d..2db2bc5 master -> master`). Retests on that merged primary, each with its own fresh managed `node server.js` child and no SHOT overrides, all exit0:
+
+```
+node dbg/task1_hq_metal.js              ALL PASS 14/14
+node dbg/task2_item_models.js           ALL PASS 37/37
+node dbg/task3_furnace.js               ALL PASS 66/66
+node dbg/task13_multiplayer.js          ALL PASS 40/40
+MERGED_REQUIRED_SUITE                   157/157
+node dbg/task44_gun_audio_tracers.js    ALL PASS 15/15
+node dbg/task45_remote_gun_feedback.js  ALL PASS 20/20
+node dbg/task42_guns.js                 ALL PASS 43/43
+node dbg/task43_gun_combat.js           ALL PASS 25/25
+MERGED_FOLLOWUP_AND_GUN_CHECKS          103/103 plus required157
+```
+
+Port8021 was verified clear and no project Node/Edge process remained. Working tree clean after this verification-history-only docs commit. The direct owner request is complete; `todo.txt` was intentionally not changed.
