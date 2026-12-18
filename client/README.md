@@ -119,6 +119,14 @@ small, cohesive stages under `client/stages/`.
   `GUN_SPECS.flashSize` is.290/.224 and remote world `spawnWorldMuzzleFlash`
   core base is.64/.47 (all exactly2x); tongue sizes/spacing derive from those
   bases, while flash life/count/opacity and smoke/casings remain unchanged.
+- First-person smoke ordering: stage17a `spawnGunMuzzleFx` gives the smoke
+  sprites `depthTest:true`, `depthWrite:false` (transparent pass,
+  `renderOrder` 850+i) in the same `gunViewScene` as the opaque GLB so the
+  nearer gun occludes them. They spawn 1.2–3.6cm down-range of the real muzzle
+  socket (`z: -…`) and drift further along camera −Z with a gentle upward/outward
+  spread; the additive flash remains on top. `guns.smokePuffs` reports the
+  material flags; `dbg/task51_gun_smoke_depth.js` checks both the drift vectors
+  and real GPU pixel occlusion for Rifle and Uzi.
 - Outside darkness on all held models: `02-world-scene.js` publishes
   `worldNightAmount` from sky `nightT`; stage09
   `tintViewmodelObject`/`applyViewmodelNightLighting` stores each cloned

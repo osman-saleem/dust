@@ -429,6 +429,16 @@ from near spawn out past 2.6 km. Broken nodes still do not respawn.
   (no bounce, resting state or linger). A dedicated four-tick crosshair with
   an exact centre dot appears only while a gun is carried; dialogs/death hide
   it and every other held item keeps the original round reticle.
+- **Gun smoke sits beyond the muzzle, behind the gun when they overlap.**
+  First-person shot smoke is depth-tested against the opaque parts of the
+  authored gun in the overlay scene and never writes depth itself. Puffs start
+  slightly down-range (camera −Z) and drift farther from the eye as they grow,
+  so the barrel/receiver hide the smoke that is behind them instead of smoke
+  painting over the metal. The separate additive muzzle flash and world-space
+  third-person flashes retain their on-top / normal world rendering.
+  `window.__island.guns.smokePuffs` includes `depthTest`, `depthWrite` and
+  `renderOrder`; `node dbg/task51_gun_smoke_depth.js` captures actual GPU
+  pixels with the puffs shown/hidden to guard the occlusion.
 - **All held viewmodels darken when it is dark outside.** The sky update
   publishes its existing `nightT` as global `worldNightAmount` (0 daylight,
   0→1 twilight/night,1 deep night). Every frame after `updateSky` and on each
