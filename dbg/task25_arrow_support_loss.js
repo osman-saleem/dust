@@ -5,7 +5,7 @@
 // the room. Each arrow must detach, descend under gravity, settle as a normal
 // pick-up-able drop, and remain landed for an observer/late joiner.
 // Run: node dbg/task25_arrow_support_loss.js  (expects http://localhost:8021)
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const BASE = process.env.BASE_URL || 'http://localhost:8021';

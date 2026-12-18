@@ -2,7 +2,7 @@
 // Run: node dbg/task13_multiplayer.js   (expects the Dust server on :8021)
 // Optional: SHOT=1 node dbg/task13_multiplayer.js
 const path = require('path');
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const BASE = process.env.BASE_URL || 'http://localhost:8021';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

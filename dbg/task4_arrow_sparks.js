@@ -2,7 +2,7 @@
 // burst as axe/pickaxe contacts. Real RMB draw + LMB shot at ground and a wall.
 // Run: SHOT=1 node dbg/task4_arrow_sparks.js   (expects http://localhost:8021 serving)
 const path = require('path');
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const URL = 'http://localhost:8021/index.html';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

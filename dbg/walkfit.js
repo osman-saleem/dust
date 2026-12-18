@@ -5,7 +5,7 @@
 // A good hitbox leaves gap ~0 (body just touching); gap > 0 = invisible wall,
 // gap < 0 = body sunk into the mesh.
 // Run: node dbg/walkfit.js [rocks] [logs] [dirsPerObject]
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const URL = 'http://localhost:8021/index.html';

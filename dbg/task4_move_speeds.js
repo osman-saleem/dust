@@ -1,7 +1,7 @@
 // Task 4 probe: walking is 80% of the previous 4.55 m/s (3.64 m/s), and
 // sprinting is 30% faster than that resulting walk speed (4.732 m/s).
 // Run: node dbg/task4_move_speeds.js   (expects http://localhost:8021 serving)
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const URL = 'http://localhost:8021/index.html';

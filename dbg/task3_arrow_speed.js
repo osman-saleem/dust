@@ -1,7 +1,7 @@
 // Task 3 probe: a really fired arrow starts at triple the previous 46 m/s speed.
 // Run: node dbg/task3_arrow_speed.js   (expects http://localhost:8021 serving)
 const path = require('path');
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const URL = 'http://localhost:8021/index.html';

@@ -2,7 +2,7 @@
 // viewport 1463x704 CSS at DPR 2 => 2926x1408 px, same as correct-axe.jpeg
 // (aspect 2.078, vertical FOV 72).  Morning light + look-up matches the ref.
 // Usage: node dbg/axe_probe.js [out.png] [--swing]
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 const path = require('path');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';

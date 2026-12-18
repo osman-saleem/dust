@@ -4,7 +4,7 @@
 // unrelated lower-scoring tile was chosen by ground projection/tier preference.
 // Run: node dbg/task32_floor_snap_elevated.js  (expects http://localhost:8021)
 // SHOT=1 writes dbg/task32_floor_snap_elevated.png.
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const BASE = process.env.BASE_URL || 'http://localhost:8021';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

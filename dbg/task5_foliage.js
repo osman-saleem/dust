@@ -1,7 +1,7 @@
 // Task 5 probe: bush, fern and tall grass ground foliage, 3 shape/size variants
 // each, instanced 3D + billboard LOD at the tree distance, scattered over all
 // green ground. Run: node dbg/task5_foliage.js   (expects http://localhost:8021 serving)
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const URL = 'http://localhost:8021/index.html';
 

@@ -1,7 +1,7 @@
 // Task 2 probe: resource/wood/blueprint viewmodels + identical world models.
 // Run: SHOT=1 node dbg/task2_item_models.js   (expects http://localhost:8021)
 const path = require('path');
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const URL = 'http://localhost:8021/index.html';
 const IDS = ['wood', 'stone', 'sulfur_ore', 'metal_ore', 'high_quality_metal_ore', 'build_plan'];

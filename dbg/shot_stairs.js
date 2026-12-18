@@ -4,7 +4,7 @@
 // the top-step-to-floor gap can be measured and eyeballed.
 // Run: node dbg/shot_stairs.js <l|lf|u|uf>   (l/u = stairs only, f = floor on top)
 //      expects http://localhost:8021 already serving
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const URL = 'http://localhost:8021/index.html';

@@ -9,7 +9,7 @@
 //  - Space alone mid-ladder peaks at 7.5 m/s for one tick then decays rapidly
 //    (never a sustained constant-speed push); W+jump follows look direction.
 // Run: node dbg/task27_ladder_stack_jolt.js  (expects http://localhost:8021)
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const BASE = process.env.BASE_URL || 'http://localhost:8021';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

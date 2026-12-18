@@ -4,7 +4,7 @@
 // off-centre diagonal aiming and aiming at a forward tile belonging to another
 // floor slab of the same platform.
 // Run: node dbg/task29_floor_snap_aim.js  (expects http://localhost:8021)
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const BASE = process.env.BASE_URL || 'http://localhost:8021';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

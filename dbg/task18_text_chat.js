@@ -7,7 +7,7 @@
 // fallback keeps mouse look immediate).
 // Run: SHOT=1 node dbg/task18_text_chat.js   (expects http://localhost:8021)
 const path = require('path');
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const BASE = process.env.BASE_URL || 'http://localhost:8021';

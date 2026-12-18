@@ -2,7 +2,7 @@
 // The furnace and code-lock radials must reuse its cream ring, dark glass hub,
 // red picture glyphs and red selected tab with white glyphs. Run:
 // node dbg/task37_radial_style_consistency.js (expects http://localhost:8021).
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const BASE = process.env.BASE_URL || 'http://localhost:8021';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

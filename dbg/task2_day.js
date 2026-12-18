@@ -1,6 +1,6 @@
 // Task 2 probe: one full day/night cycle is 600 s (5 min day + 5 min night).
 // Run: node dbg/task2_day.js   (expects http://localhost:8021 already serving)
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const URL = 'http://localhost:8021/index.html';

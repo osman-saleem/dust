@@ -6,7 +6,7 @@
 //   * on a steep rock surface, grounded uphill input is blocked exactly like
 //     terrain steeper than MAX_CLIMB (no sliding down under idle gravity).
 // Run: node dbg/task7_object_surfaces.js   (expects http://localhost:8021 serving)
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const URL = 'http://localhost:8021/index.html';

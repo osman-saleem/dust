@@ -9,7 +9,7 @@
 //   err < 0 : collider lets the body sink into the visible mesh
 //
 // Run: node dbg/hitfit.js [rockLimit] [logLimit] [dirs]
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const URL = 'http://localhost:8021/index.html';

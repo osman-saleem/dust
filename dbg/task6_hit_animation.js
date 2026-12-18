@@ -2,7 +2,7 @@
 // rest/wind-up pose through screen centre on the hit frame, with the toolhead
 // on the crosshair, impact hit-stop/scale pop, follow-through and elastic
 // recovery. Run: node dbg/task6_hit_animation.js (expects http://localhost:8021 serving)
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const URL = 'http://localhost:8021/index.html';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

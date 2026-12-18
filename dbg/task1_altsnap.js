@@ -12,7 +12,7 @@
 //   * re-pressing Alt mid-tween cancels the return; a later release still
 //     settles back to the pre-Alt direction
 // Run: node dbg/task1_altsnap.js   (expects http://localhost:8021 already serving)
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const URL = 'http://localhost:8021/index.html';

@@ -9,7 +9,7 @@
 //   * regression: spawn/downhill walking stays on real terrain — distant ore
 //     nodes must NOT create invisible top-supported platforms around them.
 // Run: node dbg/task17_prop_tops.js   (expects http://localhost:8021)
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const URL = 'http://localhost:8021/index.html';

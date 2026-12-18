@@ -1,6 +1,6 @@
 // Task 3 probe: after landing from a jump/fall, jumping is blocked for 0.4 s.
 // Run: node dbg/task3_jump.js   (expects http://localhost:8021 already serving)
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const URL = 'http://localhost:8021/index.html';

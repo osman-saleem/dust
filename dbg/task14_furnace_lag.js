@@ -6,7 +6,7 @@
 // measures real requestAnimationFrame gaps and the renderer's program/light
 // counts around the player-visible actions.
 // Run: node dbg/task14_furnace_lag.js   (expects http://localhost:8021)
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const URL = 'http://localhost:8021/index.html';

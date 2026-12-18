@@ -378,12 +378,14 @@ items out of the inventory to throw them.
 
 ## Verification
 
-All `dbg/` probes launch Microsoft Edge through Puppeteer's isolated
-`headless: 'shell'` mode. Their mouse/keyboard actions are delivered to that
-throwaway virtual browser only, so running tests does not move or click the
-host computer's actual mouse or require foreground focus. Keep every new or
-edited probe on `headless: 'shell'`; do not switch it to `'new'` or a headed
-launch.
+All `dbg/` probes import `dbg/virtual_input.js` instead of `puppeteer-core`
+directly. It launches the isolated `headless: 'shell'` browser and replaces
+`page.mouse` with a page-local synthetic mouse: pointer/mouse move, button,
+click, drag and wheel events are dispatched as DOM events inside the page.
+Pointer Lock is emulated in that page too, so the native browser lock and the
+host computer's actual cursor are never touched. Running tests therefore does
+not move or click the real mouse or require foreground focus. Keep new probes
+on this wrapper; never call native `page.mouse`/CDP pointer input directly.
 
 With the server running on port 8021:
 

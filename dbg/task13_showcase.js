@@ -2,7 +2,7 @@
 //   node dbg/task13_showcase.js
 // It opens two real clients in a private room, places one in front of the
 // other, and saves idle / axe-swing / bow-draw screenshots next to this file.
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 const path = require('path');
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const BASE = process.env.BASE_URL || 'http://localhost:8021';

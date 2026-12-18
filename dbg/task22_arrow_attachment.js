@@ -6,7 +6,7 @@
 // be able to pick up the arrow while it is embedded. Run: node dbg/task22_arrow_attachment.js
 // Optional SHOT=1 saves dbg/task22_arrow_stuck_to_moved_player.png.
 const path = require('path');
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const BASE = process.env.BASE_URL || 'http://localhost:8021';

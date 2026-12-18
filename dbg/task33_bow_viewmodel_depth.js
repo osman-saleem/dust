@@ -3,7 +3,7 @@
 // Run: node dbg/task33_bow_viewmodel_depth.js  (expects http://localhost:8021)
 // SHOT=1 writes dbg/task33_bow_rest.png, task33_bow_aim.png,
 // task33_axe.png and task33_pickaxe.png.
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const BASE = process.env.BASE_URL || 'http://localhost:8021';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

@@ -2,7 +2,7 @@
 // 14 hits, 400 metal ore + 20 high-quality metal ore).
 // Run: SHOT=1 node dbg/task1_hq_metal.js   (expects http://localhost:8021)
 const path = require('path');
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const URL = 'http://localhost:8021/index.html';
 (async () => {

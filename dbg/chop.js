@@ -2,7 +2,7 @@
 // leaves a cut-mark decal on the trunk and deposits one wood into the
 // inventory, the tree tips away from the chopper and vanishes, and its
 // collider + billboard sprite are removed.
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const URL = 'http://localhost:8021/index.html';

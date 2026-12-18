@@ -850,3 +850,36 @@ Commits `2bbc642` implementation/probe/screenshots + following README/todo/ledge
 | # | Task | Commit | Check command | Result |
 |---|---|---|---|---|
 | H1 | Pause feature work and stop every test probe from controlling the owner's actual mouse | `dcd737e` | static launch audit + required real-browser suite | Changed all 130 `dbg/*.js` files that launched Puppeteer from `headless: 'new'` to `headless: 'shell'` (130 launch lines, UTF-8 content preserved). Every probe that uses Puppeteer now runs in the isolated headless-shell binary; its `page.mouse` moves/clicks are CDP events against the throwaway virtual browser, with no headed window, desktop cursor movement, foreground focus or real pointer lock. Audit: 0 probe files retain `headless:'new'` or `headless:false`; 0 use native robot/nut/ffi input. README tells future probe authors to keep `headless:'shell'`. Verified on this branch with the virtual-input build: `task1_hq_metal.js` exit0 ALL PASS 14/14; `task2_item_models.js` exit0 ALL PASS 37/37; `task3_furnace.js` exit0 ALL PASS 66/66; `task13_multiplayer.js` exit0 ALL PASS 40/40 (required suite 157/157); `task30_building_shards.js` exit0 ALL PASS 10/10; `task23_radial_cursor_repeat.js` exit0 ALL PASS 13/13; `task35_code_lock.js` exit0 ALL DONE 40/40 pass, 0 failures. Zero page errors. `task37_radial_style_consistency.js` is not yet on master (it belongs to the paused `fix/unified-radial-menu-style` branch) so it was intentionally not staged in this harness-only commit. |
+
+## Test-harness correction — headless shell was still not isolated enough
+
+Owner reported the actual mouse was still being controlled after H1. Headless-shell alone was insufficient (its native Pointer Lock/input path could still disturb the desktop cursor). H2 supersedes H1's isolation method; all original behavior tests and records remain.
+
+| # | Task | Commit | Check command | Result |
+|---|---|---|---|---|
+| H2 | Stop probes controlling the real mouse by removing native browser mouse/pointer-lock input entirely | `778c9ba` | static import audit + synthetic-input browser regressions | Added `dbg/virtual_input.js`, a drop-in Puppeteer wrapper used by all 131 `dbg/*.js` probe/dev files (none imports `puppeteer-core` directly outside ignored `.qwen` scratch state). `page.mouse.move/down/up/click/wheel/reset` now dispatch ordinary DOM `PointerEvent`/`MouseEvent`/`WheelEvent` in `window.__virtualInput` inside the renderer via `page.evaluate`; no CDP `Input.dispatchMouseEvent` calls occur. Movement deltas are rounded as cumulative integer virtual travel (like a real mouse) so relative locking/radial tests land accurately; when locked, events target the locked element even if virtual tracking coordinates leave the viewport. Native `requestPointerLock`/`exitPointerLock`/`pointerLockElement` are replaced before game scripts load by page-local emulation (async pointerlockchange, Promise request, exit event, rejecting per-instance stubs still honored), so Chromium never acquires an OS pointer lock. `headless:'shell'` is also forced by the wrapper. README updated so future probes use the wrapper, never native `page.mouse`/CDP pointer input. |
+
+### Verification of H2 on feature branch `fix/tests-synthetic-virtual-input`
+
+All probes below ran through `dbg/virtual_input.js`; exit codes 0 and zero page errors:
+
+```
+node dbg/task1_hq_metal.js             ALL PASS 14/14
+node dbg/task2_item_models.js          ALL PASS 37/37
+node dbg/task3_furnace.js              ALL PASS 66/66
+node dbg/task13_multiplayer.js         ALL PASS 40/40   (required suite 157/157)
+node dbg/task30_building_shards.js     ALL PASS 10/10
+node dbg/task37_radial_style_consistency.js ALL PASS 10/10
+node dbg/task35_code_lock.js           ALL DONE 40/40 pass, 0 failures
+node dbg/task23_radial_cursor_repeat.js ALL PASS 13/13   (relative lock, edge-free 2500 px sweep, placement, zero lock churn)
+node dbg/task15_escape_lock.js         ALL PASS 17/17
+node dbg/task16_furnace_tab.js         ALL PASS 14/14
+node dbg/task18_text_chat.js           ALL PASS 28/28
+node dbg/task19_vitals.js              ALL PASS 28/28
+node dbg/task21_arrow_hits.js          ALL PASS 26/26
+node dbg/task26_death_backpack.js      ALL PASS 17/17
+node dbg/task33_bow_viewmodel_depth.js ALL PASS 10/10
+node dbg/task8_bow_arrows.js           ALL PASS (25/25)
+```
+
+Task23 initially exposed two emulation details while building H2: `MouseEventInit` truncated fractional movement deltas, and hit-testing an off-viewport virtual pointer returned HTML instead of the locked canvas. Fixed both in the wrapper (integer cumulative movementX/Y; locked element target). Task23 then passed 13/13; the other listed probes also passed on the synthetic path. No production/client/server code changed in H2.

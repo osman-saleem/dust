@@ -2,7 +2,7 @@
 // sprint (Shift + pure forward) stays at RUN_SPEED = 11; mid-air W stays
 // at the AIR_MOVE fraction of the new walk speed (4.55 * 0.2 = 0.91).
 // Run: node dbg/task3_walkspeed.js   (expects http://localhost:8021 already serving)
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const URL = 'http://localhost:8021/index.html';

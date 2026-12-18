@@ -1,7 +1,7 @@
 // Task 5 probe: Alt frees the head to look around (±150°) while the body
 // keeps moving forward; releasing Alt snaps the body back around.
 // Run: node dbg/task5_alt.js   (expects http://localhost:8021 already serving)
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const URL = 'http://localhost:8021/index.html';

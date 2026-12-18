@@ -9,7 +9,7 @@
 // Optional SHOT=1 writes dbg/task23_radial_cursor_center.png and
 // dbg/task23_radial_cursor_after_place.png.
 const path = require('path');
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const BASE = process.env.BASE_URL || 'http://localhost:8021';

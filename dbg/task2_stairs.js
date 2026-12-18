@@ -19,7 +19,7 @@
 //   * screenshots: dbg/shot_l.png and dbg/shot_u.png for visual comparison
 //     against the reference photos
 // Run: node dbg/task2_stairs.js   (expects http://localhost:8021 already serving)
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const URL = 'http://localhost:8021/index.html';
