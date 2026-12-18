@@ -162,7 +162,7 @@ const near = (a, b, tol) => typeof a === 'number' && typeof b === 'number' && Ma
   check('flash and smoke live only briefly; the spring returns exactly to the reference hip pose', lastedFrames.state.activeSmoke === 0 && lastedFrames.state.activeFlashes === 0 && lastedFrames.state.viewKick === 0 && lastedFrames.pose.position.every((v, i) => near(v, rifle.pose.rest.p[i], 2e-5)) && lastedFrames.pose.rotation.slice(0, 3).every((v, i) => near(v, rifle.pose.rest.r[i], 2e-5)), lastedFrames.pose);
   await thaw();
 
-  // ---------- real mouse: Rifle is strictly one-shot-per-click with 0.5 s spacing ----------
+  // ---------- real mouse: Rifle is strictly one-shot-per-click with 0.3 s spacing ----------
   await ev(() => __island.guns.reset()); await sleep(180);
   let rbase = await state();
   const rifleBefore = rbase.stats.rifleShots;
@@ -178,7 +178,7 @@ const near = (a, b, tol) => typeof a === 'number' && typeof b === 'number' && Ma
   let three = await state();
   const rifleLog = await ev(() => __island.guns.shotLog.filter((r) => r.weapon === 'rifle').slice(-3));
   const intervals = rifleLog.slice(1).map((r, i) => r.at - rifleLog[i].at);
-  check('a further click after cooldown fires shot 3: every accepted Rifle shot is spaced by at least 0.5 s', three.stats.rifleShots - rifleBefore === 3 && three.guns.magazines.rifle === 13 && intervals.length === 2 && intervals.every((d) => d >= 490), { intervals, log: rifleLog });
+  check('a further click after cooldown fires shot 3: every accepted Rifle shot is spaced by at least 0.3 s', three.stats.rifleShots - rifleBefore === 3 && three.guns.magazines.rifle === 13 && intervals.length === 2 && intervals.every((d) => d >= 290), { intervals, log: rifleLog });
   const rise = (await ev(() => __island.guns.specs.rifle.cameraRecoil.rise));
   const horiz = (await ev(() => __island.guns.specs.rifle.cameraRecoil.horizontal));
   check('each Rifle shot adds exactly the fixed upward camera recoil; the random left/right kick is independently bounded', three.guns.camTargetPitch === rise * 3 && rifleLog.every((r, i) => near(r.camTargetPitch, rise * (i + 1), 1e-12) && Math.abs(r.yawKick) <= horiz + 1e-12 && Math.abs(r.yawKick) > 1e-8) && new Set(rifleLog.map((r) => r.yawKick)).size > 1 && near(three.guns.camTargetYaw, rifleLog.reduce((a, r) => a + r.yawKick, 0), 1e-12), { rise, horiz, target: three.guns.camTargetPitch, yawKicks: rifleLog.map((r) => r.yawKick) });
@@ -222,7 +222,7 @@ const near = (a, b, tol) => typeof a === 'number' && typeof b === 'number' && Ma
   await ev((yaw) => { const I = __island; I.setPitch(0); I.setYaw(yaw); I.tick(.001); }, s0.yaw); await sleep(420);
   await page.keyboard.press('Digit5'); await sleep(1350);
   const uzi = await state();
-  check('real hotbar key 5 equips the GLB Uzi with its own reference-fit perspective (44.40595 deg) and hip pose', uzi.vm === 'uzi' && uzi.pose.id === 'uzi' && uzi.pose.overlay && uzi.pose.children === 29 && near(uzi.pose.fov, 44.40595, 1e-4) && near(uzi.worldFov, 72, 1e-6) && uzi.pose.scale.every((v) => near(v, .25, 1e-9)) && uzi.pose.pos.every((v, i) => near(v, [0.188842605, -0.11021852, -0.5760097075][i], 2e-5)) && uzi.pose.rot.every((v, i) => near(v, [0.0842309, -1.5068515578, -0.1100114771][i], 2e-5)) && uzi.cross.gun === 'block' && uzi.cross.dot === 'none', uzi.pose);
+  check('real hotbar key 5 equips the GLB Uzi with its own lower carry perspective (44.40595 deg) and hip pose', uzi.vm === 'uzi' && uzi.pose.id === 'uzi' && uzi.pose.overlay && uzi.pose.children === 29 && near(uzi.pose.fov, 44.40595, 1e-4) && near(uzi.worldFov, 72, 1e-6) && uzi.pose.scale.every((v) => near(v, .25, 1e-9)) && uzi.pose.pos.every((v, i) => near(v, [0.188842605, -0.13821852, -0.5760097075][i], 2e-5)) && uzi.pose.rot.every((v, i) => near(v, [0.0842309, -1.5068515578, -0.1100114771][i], 2e-5)) && uzi.cross.gun === 'block' && uzi.cross.dot === 'none', uzi.pose);
   await shot('task42_uzi_viewmodel.png');
   await page.mouse.down({ button: 'right' }); await sleep(320);
   const uziAds = await ev(() => ({ pose: __island.vmGunPose.position, bow: __island.bow }));
@@ -256,7 +256,7 @@ const near = (a, b, tol) => typeof a === 'number' && typeof b === 'number' && Ma
   const holdLog = await ev((start) => __island.guns.shotLog.slice(start), beforeHold.log);
   const gaps = holdLog.slice(1).map((r, i) => r.at - holdLog[i].at);
   const meanGap = gaps.reduce((a, b) => a + b, 0) / gaps.length;
-  check('holding real LMB on Uzi is full-auto at 5 rounds/second: 30 magazine rounds are spent at ~200 ms cadence, then one instant reload consumes 30 more 9mm rounds', reloadedAuto && afterHold.guns.triggerHeld === false && afterHold.stats.uziShots - beforeHold.shots >= 31 && afterHold.guns.magazines.uzi <= 29 && afterHold.guns.magazines.uzi >= 27 && afterHold.guns.reserve['9mm'] === 97 && afterHold.stats.lastReload.weapon === 'uzi' && afterHold.stats.lastReload.rounds === 30 && afterHold.stats.lastReload.automatic === true && meanGap > 185 && meanGap < 215, { shotsInHold: afterHold.stats.uziShots - beforeHold.shots, gaps: gaps.map((g) => +g.toFixed(1)), meanGap: +meanGap.toFixed(2), state: afterHold.guns, lastReload: afterHold.stats.lastReload });
+  check('holding real LMB on Uzi is full-auto at 10 rounds/second: 30 magazine rounds are spent at ~100 ms cadence, then one instant reload consumes 30 more 9mm rounds', reloadedAuto && afterHold.guns.triggerHeld === false && afterHold.stats.uziShots - beforeHold.shots >= 31 && afterHold.guns.magazines.uzi <= 29 && afterHold.guns.magazines.uzi >= 25 && afterHold.guns.reserve['9mm'] === 97 && afterHold.stats.lastReload.weapon === 'uzi' && afterHold.stats.lastReload.rounds === 30 && afterHold.stats.lastReload.automatic === true && meanGap > 87 && meanGap < 115, { shotsInHold: afterHold.stats.uziShots - beforeHold.shots, gaps: gaps.map((g) => +g.toFixed(1)), meanGap: +meanGap.toFixed(2), state: afterHold.guns, lastReload: afterHold.stats.lastReload });
   const shotCountAfterUp = afterHold.stats.uziShots; await sleep(380); const noRunOn = await state();
   check('releasing LMB stops Uzi immediately; it does not keep firing or leave the trigger latched', noRunOn.stats.uziShots === shotCountAfterUp && noRunOn.guns.triggerHeld === false && near(noRunOn.guns.magazines.uzi, afterHold.guns.magazines.uzi, 0), { before: shotCountAfterUp, after: noRunOn.stats.uziShots, mag: noRunOn.guns.magazines.uzi });
   const casingDrain = await page.waitForFunction((n) => { const s = __island.guns.stats, x = __island.guns.state; return s.casingsLanded >= n && x.activeCasings === 0; }, { timeout: 6000 }, afterHold.stats.casingsSpawned).then(() => true).catch(() => false);

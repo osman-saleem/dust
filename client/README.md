@@ -99,6 +99,18 @@ small, cohesive stages under `client/stages/`.
   `spawnWorldMuzzleFlash` (main-scene sprites for remote shots); stage 17 calls
   `gunAPI.receiveRemoteShot` for `gun:fire` observers and updates tracers after
   the multiplayer update every frame.
+- Impact sparks and tuning: stage 17a `gunWorldHitDistance` bisects the first
+  blocked march sample to the real surface; `spawnGunImpactSparks` reuses the
+  stage 05 additive spark pool (`gun-impact`, Rifle16/Uzi10 particles) and is
+  invoked on offline local impacts, on the local `gun:fire` echo for online
+  landings/hitPoints, and for observers with `worldHit` in stage 17. Firearm
+  cadence lives in both `GUN_SPECS` tables (Rifle300ms semi-auto, Uzi100ms
+  automatic). `GUN_VIEW_POSES.uzi.rest.p[1]` is `-0.13821852` (lowered2.8cm);
+  each gun pose's `sway.walkSprint`/`.sway.look` (`0.38`/`0.32`) scales the
+  actual `VM_SWAY` and `VM_LOOK` offsets in `updateViewmodel`, while other
+  held tools/bows remain at the original full sway. `guns.stats.spark*`,
+  `guns.stats.lastSparkPoint`, `window.__island.sparkStats.active` and
+  `GUN_VIEW_POSES[id].sway` are the live diagnostics.
 - Server messages and debug API additions: stage 17 plus `server/room.js`.
 
 ## Verification

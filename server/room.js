@@ -204,7 +204,10 @@ class Room {
         // is the authoritative player contact or the obstruction/range point.
         const end = hit ? hit.point : [origin[0] + dir[0] * maxRange, origin[1] + dir[1] * maxRange, origin[2] + dir[2] * maxRange];
         this.broadcast({ t: 'gun:fire', attacker: c.id, weapon, shotId: seq, origin, dir, maxRange, end,
-          hit: !!hit, hitPoint: hit ? hit.point : null, at: now });
+          hit: !!hit, hitPoint: hit ? hit.point : null,
+          // A miss with a finite client-measured obstruction landed on world
+          // geometry; a sky/range miss must not emit impact sparks mid-air.
+          worldHit: !hit && Number.isFinite(obstruction), at: now });
         if (!hit) return; // a clean miss has no authoritative damage event
         const target = hit.target, zone = hit.zone === 'headshot' ? 'headshot' : 'body';
         const requested = spec.damage[zone];
