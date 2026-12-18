@@ -60,7 +60,8 @@ small, cohesive stages under `client/stages/`.
 | `stages/05-resources-sparks-ocean.js` | Harvestable ore nodes/models/distribution, tool sparks, blood droplets/update, ocean mesh/waves. | `resourceNodes`, `RESOURCE_TYPES`, `spawnToolSparks`, `spawnBloodSplatter`, `water`, `updateWater`. |
 | `stages/06-player-input-physics.js` | Player position/velocity/vitals variables, pointer-lock/mouse/keyboard, ladder-zone math and `updatePlayer`. | `pos`, `vel`, `keys`, `BUILD` state shell, `updatePlayer`, `ladderZoneAt`, `damagePlayer` inputs. |
 | `stages/07-items-visuals-icons.js` | Item catalog/stacks, tool/bow/resource/deployable mesh builders, generated PNG icon URLs; Rifle/Uzi catalog entries, 128-stack reserve ammo, rendered transparent `icons/*.png` URLs, brass bullet icons and gun studio lighting. | `ITEMS`, `MAX_STACK`, `buildAxeMesh`, `buildBowMesh`, `buildArrowMesh`, icon URL helpers, `GUN_STUDIO_ENV`. |
-| `stages/08-inventory-vitals-ui.js` | Spawn-default inventory factory, inventory grid state, chat, vitals HUD, damage/death/respawn dialog and Escape options. | `inv`, `makeDefaultInventory`, `renderVitals`, `enterDeath`, `respawnPlayer`, chat helpers. |
+| `stages/08-inventory-vitals-ui.js` | Spawn-default inventory factory, inventory grid state, chat, vitals HUD, damage/death/respawn dialog, Escape options and Q/Tab/Escape menu routing. `craftOpen` is declared here so earlier input code can reference it. | `inv`, `makeDefaultInventory`, `renderVitals`, `enterDeath`, `respawnPlayer`, chat helpers. |
+| `stages/08a-crafting.js` | Crafting catalog (`CRAFT_CATEGORIES`, `CRAFT_RECIPES`, per-recipe `timeMs`, default5000), UI DOM render, exact ingredient consumption, FIFO timed queue, completion/overflow delivery, click cancellation/refunds, `updateCrafting(dt)`, `craftAPI` exposed at `__island.crafting`. | `CRAFT_RECIPES`, `CRAFT_CATEGORIES`, `craftEnqueue`, `craftCancel`, `updateCrafting`, `openCrafting`, `closeCrafting`, `craftAPI`. |
 | `stages/09-viewmodel-dragdrop.js` | Held-item viewmodel pose/sway/swing-aware rendering, weapon equip/hotbar selection, inventory drag/drop, screen-to-ground ray march; `GUN_VIEW_POSES` fitted photo poses, separate fixed-lens `gunViewScene`/`gunViewCamera` overlay pass, studio fill, camera-local gun effects group and spring-driven view recoil offsets. | `vmGroup`, `GUN_VIEW_POSES`, `gunViewCamera`, `gunViewScene`, `gunFxGroup`, `equipViewmodel`, `selectHotbar`, `startDrag`, `screenToGround`. |
 | `stages/10-building-placement.js` | Building piece catalog/materials, polygon/edge geometry helpers and `computePlacement` for foundations/walls/floors/stairs. | `BUILD_PIECES`, build materials, `foundationPoly`, `polyEdges`, `computePlacement`. |
 | `stages/11-building-visuals-commit.js` | Builds piece meshes/details/colliders/floors from descriptors; commits/removes pieces; solves foundation-rooted stability percentages and cascading collapse; shatters removed pieces into physical exact-triangle shard meshes and updates/cleans them. | `buildPieceInto`, `describeBuildPiece`, `commitSlot`, `removePiece`, `computeBuildingStabilityReport`, `recalculateBuildingStability`, `spawnBuildingShards`, `updateBuildingShards`, `buildingShardsAPI`. |
@@ -82,6 +83,17 @@ small, cohesive stages under `client/stages/`.
   `#mouse-sensitivity-slider` / `#mouse-sensitivity-value` percentage readout
   and clamping; `__island.mouseSensitivity` exposes it to probes. Option widget
   markup/styling is in root `index.html` beside the FOV slider.
+- Crafting: stage08 is the only owner of `let craftOpen`; stage08a adds catalog,
+  rendering and timed queue. `animate` in stage17 calls `updateCrafting(dt)`
+  before render. Q normal→crafting; Q from inventory→crafting; Q/Tab from
+  crafting→inventory; Tab inventory→normal. Esc from inventory/crafting/
+  furnace/backpack/keypad closes it then calls `openOptions()`; options close
+  requests pointer lock (normal). Inventory/crafting/furnace are non-modal for
+  movement in stage06: keydown excludes only modal dialogs/death/radials, the
+  ground fwd/strafe and Space jump gates no longer exclude invOpen/furnaceOpen,
+  and `openFurnace` no longer clears keys. Stage07 holds the new `gunpowder`
+  item + drawn icon; stage17 exposes `__island.crafting`. Probe:
+  `dbg/task57_crafting_queue.js`.
 - Item-panel UI language (required reading before future menus): root README
   "Item-panel design language" plus the marked CSS block at the end of
   `index.html`. Inventory geometry is immutable; all secondary panels go in

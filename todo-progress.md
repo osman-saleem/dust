@@ -1384,3 +1384,30 @@ AFFECTED_ADDITIONAL                    exit=0  77/77
 ```
 
 Note: task39's assertion was migrated because it hard-coded the old 78px/52px panels and old .16 furnace tint; it still checks flat squares/no gradients and now also requires equality with inventory slot fill. No coverage was dropped. Screenshot older task3 furnace GUI artifacts are historical; new task56 captures are the current UI evidence.
+
+## Current backlog round - crafting menu, recipes, timed queue and menu/movement semantics (todo item 8)
+
+| # | Task | Commit | Check command | Result |
+|---|---|---|---|---|
+| 8 | Add crafting with reference layout, 8 nav categories, exact listed recipes, Q/Tab/Esc behavior, timed FIFO icon queue with click-cancel, movement while UI/queue active | `3a91305` | `SHOT=1 node dbg/task57_crafting_queue.js` | PASS (27/27), exit0, zero console/page errors. New client/stages/08a-crafting.js + index markup/styles + boot manifest + stage17 animate/API. Q opens full menu: vertical left nav (Items, Tools, Construction, Clothing, Ammo, Medical, Weapons, Miscellaneous), recipe cards in main, wide bottom CRAFTING QUEUE bar; transparent dark neutral sheets/white sans/flat brighter square icons matching inventory/furnace. Default selected Items shows only Furnace 200 Stone +100 Wood; real click on unavailable recipe harmless denial. Catalog exactly 11 requested recipes with exact costs and 5000ms each: Furnace200stone100wood; Axe100wood75metal; Pickaxe100wood125metal; BuildingPlan20wood; Ladder300wood; CodeLock100metal; Gunpowder20sulfur30charcoal ->1; 9mm5gunpowder10metal ->4 9mm_bullets; RifleAmmo same cost ->3 rifle_bullets; Rifle475metal5high_quality_metal; Uzi200metal10high_quality_metal. Clothing/Medical/Misc empty with unobtrusive empty-state text. New stackable Gunpowder item (1000 cap) with drawn powder+grains PNG icon; ammo outputs use existing physical bullet stacks/icons. Cards use actual inventory icon (incl rendered model screenshots), missing costs tinted, time label, yield text. Click consumes exact costs immediately, enqueue FIFO; only active job advances using recipe.timeMs (CRAFT_DEFAULT_TIME_MS=5000 editable per recipe; Axe 1234ms test updates label 1.234s, job duration1234, still active.6s, complete after total1234). Completion grants specified item/yield to inventory, overflow only dropped; FIFO test Ladder then Building Plan: at2.5s ladder 2500 remaining/progress.5 plan waiting; at5s ladder+1 and plan starts0/5000; at9.9s plan pending;10s both outputs and exact wood680. Queue tiles are real BUTTONs with each output's inventory icon, remaining seconds, translucent progress fill, active highlight, yield badge; actual clicks of gunpowder,9mm,rifle_ammo queued3 with upfront counts gp90 metal980 sulfur980 charcoal970. Real click waiting tile index1 canceled only 9mm/refunded5gp10metal; first job completed on real game timing in >=4.9s (<7s) granting1 gunpowder; active remaining rifle job canceled by click at partial progress refunded full5gp10metal, output0. Deterministic API tick verified every recipe cost deduction, yield including4x/3x, stats enqueued14/completed12/cancelled2/items17 at that checkpoint, refund with queue empty. Movement: real Shift+W moved2.35m while crafting open and Space jumped (y up/airborne), inventory W moved.964m and jump while invOpen true, furnace Shift+W moved2.35m and jumped while furnace+inventory visible; no movement keys latched. Menu keys: real Q normal->craft open hiding inventory grid/title/hotbar/vitals/reticle; Tab craft->inventory; Q inventory->craft; Q craft->inventory; Tab inv->normal locked. Esc from furnace closes furnace+inventory and opens OPTIONS, Esc again returns normal; same crafting->OPTIONS->normal and inventory->OPTIONS->normal. Owner wording Q close vs Q swap was ambiguous; implemented explicit swap rule: Q/Tab craft->inventory, Q inventory->crafting; Tab inventory->normal; Esc options->normal. Inspected task57_crafting_items.png, task57_crafting_ammo_ready.png, task57_crafting_ammo_queue.png: left category bar, 3 ammo cards with gunpowder art/bullet icons/cost chips/time/yield, bottom queue tiles with icons/progress/time. Updated required task3_furnace probe Escape expectation to opens OPTIONS then second Escape normal, adding one check:67/67 (same all original coverage). |
+
+### Feature-branch verification after syncing primary
+
+Feature commit `3a91305` on `feature/crafting-queue`; fetch/pull/merge master up to date at primary `5019d90`; `git merge-base --is-ancestor master HEAD` exit0. Fresh project `node server.js 8021` per probe, stopped after each; no SHOT for final run:
+
+```
+node dbg/task1_hq_metal.js        exit=0  ALL PASS 14/14
+node dbg/task2_item_models.js     exit=0  ALL PASS 37/37
+node dbg/task3_furnace.js         exit=0  ALL PASS 67/67
+node dbg/task13_multiplayer.js    exit=0  ALL PASS 40/40
+REQUIRED_SUITE                    exit=0  158/158
+node dbg/task57_crafting_queue.js exit=0  ALL PASS 27/27
+node dbg/task53_mojibake_text.js  exit=0  ALL PASS 7/7
+node dbg/task56_furnace_sidebar_ui.js exit=0 ALL PASS 8/8
+node dbg/task39_inventory_ui_language.js exit=0 ALL PASS 10/10
+node dbg/task15_escape_lock.js    exit=0  ALL PASS 17/17
+node dbg/task19_vitals.js         exit=0  ALL PASS 28/28
+AFFECTED_ADDITIONAL               exit=0  97/97
+```
+
+Also run on the pre-sync feature commit after implementing: task16_furnace_tab 14/14, task18_text_chat 28/28, task26_death_backpack 17/17 all exit0. One required task3 run on the branch was intermittently interrupted by a drag failure while another worker's probe was using port8021; after that worker switched ports, the synced rerun above passed clean67/67. No known crafting gap. Optional legacy probes with old Escape semantics may need updating like required task3 did; not counted as required suite.
