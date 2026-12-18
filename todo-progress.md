@@ -1357,3 +1357,30 @@ node dbg/task42_guns.js              exit=0  ALL PASS 43/43
 node dbg/task39_inventory_ui_language.js exit=0 ALL PASS 10/10
 AFFECTED_ADDITIONAL                 exit=0  145/145
 ```
+
+## Current backlog round - minimal left furnace sidebar and fixed inventory (todo item 9)
+
+| # | Task | Commit | Check command | Result |
+|---|---|---|---|---|
+| 9 | Inventory must not move when furnace UI opens; furnace on left with inventory styling; remove Take Outputs and slot labels; only Furnace title and Turn On/Off button | `25a4a87` | `SHOT=1 node dbg/task56_furnace_sidebar_ui.js` | PASS (8/8), exit0, zero console/page errors. Root cause: body.furnace-open and body.backpack-open CSS explicitly overrode #inv-upper/#inv-title left/right/transform/bottom/font-size, moving the centered inventory to x24/12px to make room. Removed those geometry overrides; opening now only raises z-index. Both panels moved into the free left gutter: furnace 250px wide at top74 left=max(12px,50vw-620px) with 62px square slots, responsive shrink below1280; backpack 260px with compact33px six-column grid. All use neutral rgba(23,26,29,.82) sheet, white sans title, zero radius, slots exactly rgba(225,228,228,.20) same as inventory. Real DOM measurements: inventory grid/title/hotbar rectangles and first slot were pixel-identical (to .001px) plain Tab vs furnace open at1280, and identical across1366/1440/1920/1120 too; panel.right<inventory.left and panel.right<viewhalfwidth at all tested widths. Furnace title now `Furnace`; empty visible innerText exactly Furnace + Turn On. Old slot labels/tags/state badge/readouts/hint are display:none (hidden legacy nodes kept for diagnostic compatibility); Take Outputs button removed from markup/listener. Six square slots show icons+counts; real deposit of wood/metal_ore/sulfur_ore and real button click turned it on (label Turn Off) and 120s smelt showed charcoal/sulfur/metal icons+counts, with innerText only Furnace/xN/Turn Off. Take outputs now only real dragging. Long-term note is in README `Item-panel design language - READ THIS BEFORE ADDING ANY FUTURE UI`, client README and marked CSS block at end of index.html. Inspected task56_furnace_sidebar.png and task56_inventory_default.png: left sidebar clear of centered grid/title, neutral translucent squares, no labels/buttons beyond Turn Off. Updated required task3 probe expectations for new UI: 66/66 still (output drag replaces removed button; reads via API/DOM slots). task39 style probe now verifies relative compact style equality instead of old fixed78/52px:10/10. |
+
+### Feature-branch verification after syncing primary
+
+Feature commit `25a4a87` on `feature/furnace-sidebar-ui`; fetch/pull/merge master up to date at primary `f6d01c5`; `git merge-base --is-ancestor master HEAD` exit0. Fresh project `node server.js 8021` per probe, stopped after each:
+
+```
+node dbg/task1_hq_metal.js             exit=0  ALL PASS 14/14
+node dbg/task2_item_models.js          exit=0  ALL PASS 37/37
+node dbg/task3_furnace.js              exit=0  ALL PASS 66/66
+node dbg/task13_multiplayer.js         exit=0  ALL PASS 40/40
+REQUIRED_SUITE                         exit=0  157/157
+node dbg/task56_furnace_sidebar_ui.js  exit=0  ALL PASS 8/8
+node dbg/task39_inventory_ui_language.js exit=0 ALL PASS 10/10
+node dbg/task16_furnace_tab.js         exit=0  ALL PASS 14/14
+node dbg/task26_death_backpack.js      exit=0  ALL PASS 17/17
+node dbg/task37_radial_style_consistency.js exit=0 ALL PASS 10/10
+node dbg/task14_furnace_lag.js         exit=0  ALL PASS 18/18
+AFFECTED_ADDITIONAL                    exit=0  77/77
+```
+
+Note: task39's assertion was migrated because it hard-coded the old 78px/52px panels and old .16 furnace tint; it still checks flat squares/no gradients and now also requires equality with inventory slot fill. No coverage was dropped. Screenshot older task3 furnace GUI artifacts are historical; new task56 captures are the current UI evidence.
