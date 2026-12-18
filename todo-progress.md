@@ -1261,3 +1261,27 @@ node dbg/task48_recoil_flash_night_viewmodels.js exit=0 ALL PASS 16/16
 node dbg/task50_manual_reload_hotbar.js exit=0 ALL PASS 15/15
 AFFECTED_ADDITIONAL               exit=0  74/74
 ```
+
+## Current backlog round - mouse sensitivity slider (todo item 2)
+
+| # | Task | Commit | Check command | Result |
+|---|---|---|---|---|
+| 2 | Add a mouse sensitivity slider to the Escape menu | `279b066` | `SHOT=1 node dbg/task52_mouse_sensitivity.js` | PASS (10/10), exit 0, zero console/page errors. OPTIONS now has an independent second labelled native range input: Mouse Sensitivity, min 0.2 max 3.0 step 0.05 default 1.0, readout 100%. The multiplier scales the original 0.0022 rad/px on all camera-look deltas: normal yaw, pitch, and Alt independent head look; UI pointer/radial motion is unchanged. `window.__island.mouseSensitivity` gets/sets clamped live multiplier. Tests: real Escape open keeps FOV focused first; native End/Home on focused slider hit 3.0/300% and 0.2/20%; input/change exact 2.0/200%, diagnostic out-of-range clamps, NaN ignored; Escape restores lock and retains value; real +100/+50px relative mouse at 2x gives yaw -0.440 and pitch -0.220 (exactly twice original), Alt head look at 2x gives -0.220 with body yaw 0, at 0.5x gives yaw -0.110 pitch -0.055 and FOV still 72. `SHOT=1` wrote `dbg/task52_mouse_sensitivity_default.png` (100%) and `dbg/task52_mouse_sensitivity_options.png` (200%); both inspected: both sliders aligned inside the neutral translucent OPTIONS panel and clearly interactive. Native range drag itself was not emulated by untrusted synthetic mouse events; the probe uses the real native keyboard range path plus DOM input/change for exact values. |
+
+### Feature-branch verification after syncing primary
+
+Feature commit `279b066` on `feature/mouse-sensitivity-slider`; fetch/pull/merge master all reported up to date at primary `71e6f2f`; `git merge-base --is-ancestor master HEAD` exited 0. Fresh project `node server.js 8021` per probe, no SHOT overrides except the screenshots already recorded; server stopped after each probe and port verified closed:
+
+```
+node dbg/task1_hq_metal.js          exit=0  ALL PASS 14/14
+node dbg/task2_item_models.js       exit=0  ALL PASS 37/37
+node dbg/task3_furnace.js           exit=0  ALL PASS 66/66
+node dbg/task13_multiplayer.js      exit=0  ALL PASS 40/40
+REQUIRED_SUITE                      exit=0  157/157
+node dbg/task52_mouse_sensitivity.js exit=0 ALL PASS 10/10
+node dbg/task15_escape_lock.js      exit=0  ALL PASS 17/17
+node dbg/task16_furnace_tab.js      exit=0  ALL PASS 14/14
+node dbg/task18_text_chat.js        exit=0  ALL PASS 28/28
+node dbg/task39_inventory_ui_language.js exit=0 ALL PASS 10/10
+AFFECTED_ADDITIONAL                 exit=0  79/79
+```

@@ -2,6 +2,7 @@
    DONE e7d8e18 - First-person Rifle/Uzi smoke is depth-tested against the opaque authored gun in gunViewScene (depthTest true, depthWrite false, transparent pass); puffs spawn just down-range of the real muzzle socket and drift farther along camera -Z. dbg/task51_gun_smoke_depth.js 7/7; screenshots inspected. Details in todo-progress.md.
 
 2. add a mouse sensitivity option to the escape menu, make it a slider
+   DONE 279b066 - OPTIONS has a second Mouse Sensitivity range slider (0.2-3.0x, 0.05 steps, default 100%), live on all camera-look mouse deltas including Alt free-look, clamped and retained across dialog opens. dbg/task52_mouse_sensitivity.js 10/10; screenshots inspected. Details in todo-progress.md.
 
 3. some text elements have weird characters, like the description of the building piece i have selected, the current number of fov in the escape menu, find out why that is and fix every occurance of glitched text in the game
 
