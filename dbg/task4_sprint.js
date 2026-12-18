@@ -1,6 +1,6 @@
 // Task 4 probe: Shift sprints only while moving straight forward.
 // Run: node dbg/task4_sprint.js   (expects http://localhost:8021 already serving)
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const URL = 'http://localhost:8021/index.html';

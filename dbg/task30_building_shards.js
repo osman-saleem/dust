@@ -5,7 +5,7 @@
 // the ground, and disappear ten seconds after breaking. Purely aesthetic: no
 // colliders/floors are registered by shards.
 // Run: SHOT=1 node dbg/task30_building_shards.js  (expects http://localhost:8021)
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const BASE = process.env.BASE_URL || 'http://localhost:8021';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

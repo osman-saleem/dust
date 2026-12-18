@@ -3,7 +3,7 @@
 // Run: node dbg/task35_code_lock.js  (expects http://localhost:8021)
 // SHOT=1 writes inspected PNG evidence under dbg/task35_*.png.
 const path = require('path');
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const BASE = process.env.BASE_URL || 'http://localhost:8021';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

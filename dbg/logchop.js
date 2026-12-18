@@ -1,7 +1,7 @@
 // Verifies the fallen-log system: 10 axe swings grind a log away, every hit
 // leaves a cut-mark decal and deposits one wood into the inventory, the log
 // shrinks out of existence, and its collider stops blocking the player.
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const URL = 'http://localhost:8021/index.html';

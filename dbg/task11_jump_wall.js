@@ -3,7 +3,7 @@
 // player lands and stays standing on top. Tuned jump height remains unable to
 // hop straight onto a wall from its base.
 // Run: node dbg/task11_jump_wall.js   (expects http://localhost:8021 serving)
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const URL = 'http://localhost:8021/index.html';

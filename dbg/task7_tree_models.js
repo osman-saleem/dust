@@ -1,7 +1,7 @@
 // Task 7 probe: the four tree species now have richer multi-part 3D models
 // and real procedural surface textures (bark + foliage maps, bark bump).
 // Run: node dbg/task7_tree_models.js   (expects http://localhost:8021 serving)
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const URL = 'http://localhost:8021/index.html';
 

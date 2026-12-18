@@ -4,7 +4,7 @@
 // description — while keeping the probe contract intact (10 .wedge children
 // of #radial, textContent = piece name, centres 140 px out, click-through
 // ring/hub).
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const URL = 'http://localhost:8021/index.html';

@@ -9,7 +9,7 @@
 // dbg/task1_lu_stairs.js, which verifies the current design end to end.
 // This file keeps only the wheel/UI checks that are still valid.
 // Screenshots: none (UI-only checks).
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const URL = 'http://localhost:8021/index.html';

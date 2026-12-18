@@ -1,7 +1,7 @@
 // Renders one boulder from above and from eye height, with its current
 // collider polygon drawn in red.  Usage: node dbg/hitview.js <colliderIndex> [tag]
 const fs = require('fs');
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const URL = 'http://localhost:8021/index.html';

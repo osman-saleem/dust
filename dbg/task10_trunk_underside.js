@@ -1,7 +1,7 @@
 // Task 10 probe: every tree species' main trunk has a solid closed bottom
 // face, so a felled tree tipping over never reveals a see-through underside.
 // Run: node dbg/task10_trunk_underside.js   (expects http://localhost:8021 serving)
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const URL = 'http://localhost:8021/index.html';
 

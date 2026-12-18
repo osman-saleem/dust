@@ -2,7 +2,7 @@
 // Run: SHOT=1 node dbg/task1_remove_toasts.js   (expects http://localhost:8021 serving)
 const path = require('path');
 const fs = require('fs');
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const URL = 'http://localhost:8021/index.html';

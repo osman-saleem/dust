@@ -34,7 +34,7 @@
 // reproduce bug B — and say so.
 //
 // Run: node dbg/task3_walk.js   (needs the static server on :8021)
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 
 const URL = 'http://localhost:8021/index.html';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

@@ -9,7 +9,7 @@
 //   * nothing behind the camera is offered, and simply looking elsewhere
 //     changes the outline without any key press.
 // Run: node dbg/task6_look_placement.js   (expects http://localhost:8021 serving)
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const URL = 'http://localhost:8021/index.html';

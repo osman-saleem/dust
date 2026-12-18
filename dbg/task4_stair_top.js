@@ -1,7 +1,7 @@
 // Task 4 probe: walking up L or U stairs onto the floor that meets the top
 // must not be stopped by an invisible barrier at the last step.
 // Run: node dbg/task4_stair_top.js   (expects http://localhost:8021 serving)
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const URL = 'http://localhost:8021/index.html';

@@ -1,6 +1,6 @@
 // Task 1 probe: a thrown stack must come back with its full count.
 // Run: node dbg/task1_stack.js   (expects http://localhost:8021 already serving)
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const URL = 'http://localhost:8021/index.html';

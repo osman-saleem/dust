@@ -3,7 +3,7 @@
 // items from before death). Also verifies hotbar equipment, bow chamber state,
 // UI paint, repeated deaths, and that the template cannot be mutated by play.
 // Run: node dbg/task28_respawn_inventory.js  (expects http://localhost:8021)
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const BASE = process.env.BASE_URL || 'http://localhost:8021';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

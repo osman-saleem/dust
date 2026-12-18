@@ -2,7 +2,7 @@
 // The pickup cone now measures the item offset from the eye (same origin as
 // the view direction), so aiming the crosshair at the item always targets it,
 // while a flat stare past the item's feet still misses.
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const URL = 'http://localhost:8021/index.html';

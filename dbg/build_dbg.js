@@ -1,6 +1,6 @@
 // Debug helper: rebuild at a fixed site and dump, for each failing wall,
 // which existing pieces it is reported to overlap and why.
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const URL = 'http://localhost:8021/index.html';

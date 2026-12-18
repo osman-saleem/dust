@@ -4,7 +4,7 @@
 // climbable to wall-top height.
 // Run: SHOT=1 node dbg/task7_stair_mirror.js   (expects http://localhost:8021 serving)
 const path = require('path');
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const URL = 'http://localhost:8021/index.html';

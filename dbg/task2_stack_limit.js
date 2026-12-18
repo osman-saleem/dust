@@ -1,7 +1,7 @@
 // Task 2 probe: stackable inventory items hold up to 1000 per slot.
 // Run: SHOT=1 node dbg/task2_stack_limit.js   (expects http://localhost:8021 serving)
 const path = require('path');
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const URL = 'http://localhost:8021/index.html';

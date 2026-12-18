@@ -5,7 +5,7 @@
 // Bob. Before server authority that report wounded Bob; now the room ignores the
 // report and only its own swept player-volume test can produce damage.
 // Run: node dbg/task24_server_arrow_authority.js  (expects http://localhost:8021)
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const BASE = process.env.BASE_URL || 'http://localhost:8021';

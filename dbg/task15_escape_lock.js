@@ -5,7 +5,7 @@
 // soft-lock fallback keeps the cursor hidden and mouse-look immediate, then
 // upgrades to real pointer lock on the next allowed gesture.
 // Run: node dbg/task15_escape_lock.js   (expects http://localhost:8021)
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const URL = 'http://localhost:8021/index.html';

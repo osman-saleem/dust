@@ -3,7 +3,7 @@
 // remains walkable. The collider list is also matched against the visible
 // rungs, landing and four inclined stringers.
 // Run: node dbg/task5_ceiling_stairs.js   (expects http://localhost:8021 serving)
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const URL = 'http://localhost:8021/index.html';

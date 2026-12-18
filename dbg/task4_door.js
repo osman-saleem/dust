@@ -3,7 +3,7 @@
 // and closing over 0.5 seconds.
 // Run: SHOT=1 node dbg/task4_door.js   (expects http://localhost:8021 serving)
 const path = require('path');
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const URL = 'http://localhost:8021/index.html';

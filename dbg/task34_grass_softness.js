@@ -4,7 +4,7 @@
 // normal and receive soft fill; verify the compiled materials and real pixels.
 // Run: node dbg/task34_grass_softness.js  (expects http://localhost:8021)
 // SHOT=1 writes dbg/task34_short_grass.png and dbg/task34_tall_grass.png.
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const BASE = process.env.BASE_URL || 'http://localhost:8021';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

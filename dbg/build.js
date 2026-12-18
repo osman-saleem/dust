@@ -14,7 +14,7 @@
 //     the doorway, against a wall, up the stairs, and off the edge (fall)
 //   - foundation removal cascades to everything attached to it
 // Screenshots: build_house.png, build_inside.png
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const URL = 'http://localhost:8021/index.html';

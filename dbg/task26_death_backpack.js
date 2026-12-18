@@ -7,7 +7,7 @@
 // clicks Take All; server records and every observer update, then empty-remove.
 // Run: SHOT=1 node dbg/task26_death_backpack.js  (expects http://localhost:8021)
 const path = require('path');
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const BASE = process.env.BASE_URL || 'http://localhost:8021';

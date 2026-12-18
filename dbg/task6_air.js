@@ -1,6 +1,6 @@
 // Task 6 probe: mid-air movement input is 1/5 of the grounded amount.
 // Run: node dbg/task6_air.js   (expects http://localhost:8021 already serving)
-const puppeteer = require('puppeteer-core');
+const puppeteer = require('./virtual_input');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const URL = 'http://localhost:8021/index.html';
