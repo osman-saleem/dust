@@ -1332,3 +1332,28 @@ node dbg/task31_building_stability.js exit=0 ALL PASS 8/8
 node dbg/task54_shard_rest_quality.js exit=0 ALL PASS 11/11 (12/12 with SHOT)
 AFFECTED_ADDITIONAL               exit=0  29/29
 ```
+
+## Current backlog round - model-rendered inventory icons and fixed dropped props (todo item 5)
+
+| # | Task | Commit | Check command | Result |
+|---|---|---|---|---|
+| 5 | Every item with a 3D model uses a screenshot of it as its inventory icon; door/ladder need dropped world models; dropped axe/pickaxe are too large | `44b611a` | `SHOT=1 node dbg/task55_model_icons_world_models.js` | PASS (9/9), exit0, zero page/console errors. Added root item-icons.js (data URLs imported in client/boot.js before stages) and 14 tracked PNGs under icons/: axe, wood, build_plan, bow, arrow, pickaxe, door, ladder, furnace, code_lock, stone, metal_ore, high_quality_metal_ore, sulfur_ore. Each 256x256 RGBA PNG is a transparent render of the exact model returned by buildItemMesh (real lights/environment; no geometry or material replacement); `dbg/render_item_icons.js` reproduces them, and stage07 assigns the data URL plus `iconModel='icons/<id>.png'`, `iconKind='rendered-model'`. Catalog/data URL bytes equal tracked PNG bytes; browser canvas checks every icon has zero-alpha corners, alpha antialiasing, rich colour and inset nonempty bounds. Rifle/Uzi keep their 512px authored renders. Ammo/refined outputs have no authored 3D model and keep drawn icons. Real open-inventory screenshot `dbg/task55_model_icon_inventory.png` shows rendered model icons in hotbar/upper storage. Dropped door and ladder now call the actual `buildDoorModel(false)` / `buildLadderModel(false)` and lie grounded by measured thickness; real throws produced 15-part door (492 triangles) and 14-part ladder, same geometry/material signature as deployment builders, resting min gap 0.0mm. Axe/pickaxe world drops use TOOL_DROP_SCALE .245: measured largest world dimensions fell from pre-fix 2.606/2.582 m to roughly .64/.60 m and rest on actual face (ground gap ~0 instead of pre-fix small default-lift penetration/gap inconsistency). Pre-fix same probe failed 6/9 (all icons old 64px drawn; door/ladder fallback 12-triangle boxes; giant tools). Inspected the generated contact sheet and both SHOT screenshots: axe/pickaxe/wood/blueprint/bow/arrow/door/ladder/furnace/code lock/resources all visually match their real meshes. |
+
+### Feature-branch verification after syncing primary
+
+Feature commit `44b611a` on `feature/model-render-inventory-icons`; fetch/pull/merge master up to date at primary `7d569b1`; `git merge-base --is-ancestor master HEAD` exit 0. Fresh project `node server.js 8021` per probe; no SHOT overrides in final run (screenshots regenerated earlier with SHOT=1 and inspected); stopped after each:
+
+```
+node dbg/task1_hq_metal.js          exit=0  ALL PASS 14/14
+node dbg/task2_item_models.js       exit=0  ALL PASS 37/37
+node dbg/task3_furnace.js           exit=0  ALL PASS 66/66
+node dbg/task13_multiplayer.js      exit=0  ALL PASS 40/40
+REQUIRED_SUITE                      exit=0  157/157
+node dbg/task55_model_icons_world_models.js exit=0 ALL PASS 9/9
+node dbg/task35_code_lock.js        exit=0  ALL PASS 40/40
+node dbg/task8_ladder.js             exit=0  ALL PASS 23/23
+node dbg/task4_door.js               exit=0  ALL PASS 20/20
+node dbg/task42_guns.js              exit=0  ALL PASS 43/43
+node dbg/task39_inventory_ui_language.js exit=0 ALL PASS 10/10
+AFFECTED_ADDITIONAL                 exit=0  145/145
+```
