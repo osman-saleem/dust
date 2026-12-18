@@ -94,6 +94,15 @@ small, cohesive stages under `client/stages/`.
   and `openFurnace` no longer clears keys. Stage07 holds the new `gunpowder`
   item + drawn icon; stage17 exposes `__island.crafting`. Probe:
   `dbg/task57_crafting_queue.js`.
+- Chests/free placement: stage13 owns `buildChestModel`, chest/small-chest
+  models, free furniture ray validation, R quarter-turn rotation and the chest
+  sidebar/grid/drag transfers. `chestOpen` lives in stage08 with all modal
+  guards; chest is another non-modal workbench (movement allowed) and Escape
+  closes it then calls `openOptions()`. Stage09 handles inventory->chest,
+  chest->inventory and chest->chest drops; stage15 builds the upright dropped
+  model; stage17 handles `deploy:add` chest state and `chest:set`; server
+  sanitizes the fixed 48/18 lists. Probe:
+  `dbg/task57_chests_free_deployables.js`.
 - Item-panel UI language (required reading before future menus): root README
   "Item-panel design language" plus the marked CSS block at the end of
   `index.html`. Inventory geometry is immutable; all secondary panels go in

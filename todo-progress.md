@@ -1411,3 +1411,27 @@ AFFECTED_ADDITIONAL               exit=0  97/97
 ```
 
 Also run on the pre-sync feature commit after implementing: task16_furnace_tab 14/14, task18_text_chat 28/28, task26_death_backpack 17/17 all exit0. One required task3 run on the branch was intermittently interrupted by a drag failure while another worker's probe was using port8021; after that worker switched ports, the synced rerun above passed clean67/67. No known crafting gap. Optional legacy probes with old Escape semantics may need updating like required task3 did; not counted as required suite.
+
+## Current backlog round - chests, storage grid and free collision-aware furniture placement (todo item 7)
+
+| # | Task | Commit | Check command | Result |
+|---|---|---|---|---|
+| 7 | Add Chest and Small Chest deployables with 6x8 / 6x3 storage and fixed inventory UI; free non-snapping rotation-aware placement for chests and furnaces with collision blocking; size for 1x1 room; references large_box/small_box | `99c8591` + `a863de6`, merged `ea3583c` | `SHOT=1 node dbg/task57_chests_free_deployables.js` | PASS (47/47 normal and SHOT), zero errors on Alice/Bob/Cara. Added ITEMS.chest/small_chest deployable stack1000, default inventory 3 each in upper slots7/8 (default filled stacks13->15), model-rendered 256px icons icons/chest.png/small_chest.png generated from actual buildChestModel via updated dbg/render_item_icons.js (16 rendered icon IDs); warm textured procedural wood trunks with dark iron bands/rope handles (large,57 meshes) and banded board-top crate (small,35 meshes), same builder for held/placed/drop. Chests config 6x8=48 and small6x3=18 fixed slots; E opens left sidebar beside unchanged centered inventory with neutral sheet/flat squares/only Chest or Small Chest title; real drag inventory->chest/deposit merge, chest->inventory withdraw, chest->chest move/swap, caps and occupied mismatch rejection; lid animation; Tab/E close, Escape now unified to close+OPTIONS in lead integration. Server CHEST_GRIDS + ITEM_STACK_LIMITS, sanitize/normalize/clone fixed lists via deploy:add state.items and chest:set broadcast; snapshot/welcome deep clones; late join + live two-client deposit/withdraw verified; malformed raw chest:set sanitized/clamped/truncated unknown ids and broadcast. No pickup/Take All UI (not requested); host removal deletes stored contents. Free placement removes furnace 3x3 lattice: held furniture ghost uses exact aim ray hit on foundation/floor top; R cycles 90-degree yaw for chest/small/chest furnace; validates full footprint contained on hit support, box/circle within slab, overlap against solid colliders incl real t4 chest boxes and walls/stairs/furnace etc y-band gated plus living players incl placer; ignores dropped items (stone drop verified no collider); ghost red/green consistent. Dimensions Chest1.50L x.84D x.84H: left-corner + rotated90 other fit room 2.75 usable with .41m slack; two unrotated would need3.0. Small1.00L x.56D x.58H: two unrotated along back wall2.0, third unrotated rejected (would need3.0), third rotated fits2.58 with .17m slack. Tests include actual aimed placement ghost rotation, real R key quarters, wall/stairs/self collision denial, placement success in gap, UI rects pixel identical inventory/title/hotbar/slot open vs plain across1280/1440/1920/1120, drag cases, second client and late joiner. Lead integration on master ea3583c merged with crafting: kept both craftOpen and chestOpen guards; made chest non-modal movement (removed key clear), Escape closes chest and opens OPTIONS. Verified merged tree: task57_chests 47/47, task57_crafting 27/27, task3_furnace72/72, task1 14/14, task2 37/37, task13 40/40, task56 8/8, task55 9/9, task39 10/10 all exit0. Inspected screenshots task57_large_chests_room.png, task57_chest_ui_inventory.png, task57_small_chest_ui.png, task57_chest_ui_shared.png per worker. Risks: whole-list chest updates last-write-wins under truly simultaneous edits; client-authoritative transform validation as other deployables; no chest pickup UI; footprint must lie on single aimed slab. |
+
+### Integration and verification (lead, merged primary)
+
+Source commits `99c8591` and `a863de6` on `feature/chests-free-deployables` based on `5019d90`; merged with `--no-ff` onto master `5670911` (crafting) resolving craftOpen/chestOpen conflicts in stages06/08/13/14, commit `ea3583c`. Worker verified pre-merge required suite162/162 on its branch at isolated port8097. After lead merge and fixes, fresh project server8021 per probe, stopped each:
+
+```
+node dbg/task1_hq_metal.js                exit=0  ALL PASS 14/14
+node dbg/task2_item_models.js             exit=0  ALL PASS 37/37
+node dbg/task3_furnace.js                 exit=0  ALL PASS 72/72
+node dbg/task13_multiplayer.js            exit=0  ALL PASS 40/40
+REQUIRED_SUITE (merged primary ea3583c)    exit=0  163/163
+node dbg/task57_chests_free_deployables.js exit=0 ALL PASS 47/47
+node dbg/task57_crafting_queue.js         exit=0  ALL PASS 27/27
+node dbg/task56_furnace_sidebar_ui.js     exit=0  ALL PASS 8/8
+node dbg/task55_model_icons_world_models.js exit=0 ALL PASS 9/9
+node dbg/task39_inventory_ui_language.js  exit=0  ALL PASS 10/10
+MERGED_AFFECTED                           exit=0  101/101
+```
