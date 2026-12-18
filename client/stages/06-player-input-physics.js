@@ -91,6 +91,14 @@ const crosshair = document.getElementById('crosshair');
 const optionsEl = document.getElementById('options');
 const fovSliderEl = document.getElementById('fov-slider');
 const fovValueEl = document.getElementById('fov-value');
+const mouseSensitivitySliderEl = document.getElementById('mouse-sensitivity-slider');
+const mouseSensitivityValueEl = document.getElementById('mouse-sensitivity-value');
+// Mouse-look sensitivity is a multiplier on the original 0.0022 rad/px.
+// 1.0 keeps the tuned default; the options slider changes it live (also while
+// holding Alt for independent head look). The limits are mirrored in the HTML.
+const MOUSE_LOOK_BASE = 0.0022;
+const MOUSE_SENSITIVITY = { min: 0.2, max: 3, step: 0.05, default: 1 };
+let mouseSensitivity = MOUSE_SENSITIVITY.default;
 let locked = false;
 // True between closing a gameplay dialog (usually with Escape) and actually
 // reacquiring pointer lock. Chrome/Edge may refuse requestPointerLock() from an
@@ -153,20 +161,21 @@ document.addEventListener('mousemove', (e) => {
   // still reported, so camera look works immediately after Escape closes the
   // menu instead of needing a click to re-lock first.
   if (!locked && !softLocked) return;
+  const mouseLookScale = MOUSE_LOOK_BASE * mouseSensitivity;
   if (altHeld) {
     // Head turns freely while the body keeps its facing direction.
     // Clamp the offset after adding this event's delta, without reducing the
     // result modulo 2Ï€ first: a fast flick past the boundary must saturate
     // there, not wrap a full turn back to the inside of the allowed arc.
-    const turn = -e.movementX * 0.0022;
+    const turn = -e.movementX * mouseLookScale;
     const off = wrapPi(headYaw - yaw);
     headYaw = yaw + THREE.MathUtils.clamp(off + turn, -HEAD_TURN_LIMIT, HEAD_TURN_LIMIT);
   } else {
-    yaw -= e.movementX * 0.0022;
+    yaw -= e.movementX * mouseLookScale;
     headYaw = yaw;
     altSnapT = 0; // mouse look cancels any in-flight snap-back tween
   }
-  pitch -= e.movementY * 0.0022;
+  pitch -= e.movementY * mouseLookScale;
   pitch = THREE.MathUtils.clamp(pitch, -1.45, 1.45);
 });
 

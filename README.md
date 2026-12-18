@@ -632,6 +632,18 @@ items out of the inventory to throw them.
 - **Esc** opens/closes the options dialog; closing it returns directly to
   hidden-cursor camera control (the browser-consumed Esc that exits pointer
   lock also opens the dialog on the first press).
+- The options dialog has two live sliders: **Field of View** (70–90°, default
+  72°, applied to the world camera projection) and **Mouse Sensitivity**
+  (0.2–3.0× in 0.05 steps, default 1.0 = original feel, displayed as
+  20–300%). The sensitivity multiplier scales every camera-look mouse delta —
+  horizontal yaw, vertical pitch and Alt free head-look — by the same amount;
+  it does not affect UI dragging or the virtual building-radial pointer. Its
+  value is retained while the page remains open and across Esc open/close,
+  and it is independent of FOV (both default to fresh values on reload, like
+  FOV). `window.__island.mouseSensitivity` reports/sets the clamped live
+  multiplier. `SHOT=1 node dbg/task52_mouse_sensitivity.js` exercises the
+  native range controls, 100% / 200% / 50% readouts, real relative-look
+  amounts and independent FOV (`dbg/task52_mouse_sensitivity_*.png`).
 - A clay furnace workbench is opened with **E** and closed with **Tab** (or
   **Esc**/**E**), returning straight to camera control. **E** on a furnace
   still picks up/operates other aimed objects first as before.

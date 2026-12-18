@@ -503,6 +503,23 @@ fovSliderEl.addEventListener('input', () => applyFov(fovSliderEl.value));
 fovSliderEl.addEventListener('change', () => applyFov(fovSliderEl.value));
 applyFov(camera.fov);
 
+// Mouse Sensitivity is also live. The slider stores a multiplier (0.2–3.0,
+// 0.05 steps, default 1.0); the readout is that multiplier as a percentage.
+// All camera-look deltas (normal look, pitch and Alt free-look) use it, while
+// UI pointers/drags and the radial selector keep pixel-for-pixel motion.
+function applyMouseSensitivity(value) {
+  const sensitivity = THREE.MathUtils.clamp(Number(value), MOUSE_SENSITIVITY.min, MOUSE_SENSITIVITY.max);
+  if (!Number.isFinite(sensitivity)) return;
+  mouseSensitivity = Math.round(sensitivity * 100) / 100;
+  if (mouseSensitivitySliderEl) mouseSensitivitySliderEl.value = String(mouseSensitivity);
+  if (mouseSensitivityValueEl) mouseSensitivityValueEl.textContent = Math.round(mouseSensitivity * 100) + '%';
+}
+if (mouseSensitivitySliderEl) {
+  mouseSensitivitySliderEl.addEventListener('input', () => applyMouseSensitivity(mouseSensitivitySliderEl.value));
+  mouseSensitivitySliderEl.addEventListener('change', () => applyMouseSensitivity(mouseSensitivitySliderEl.value));
+}
+applyMouseSensitivity(mouseSensitivity);
+
 function toggleInventory(open, relock = true) {
   const want = open !== undefined ? open : !invOpen;
   if (want === invOpen) return;

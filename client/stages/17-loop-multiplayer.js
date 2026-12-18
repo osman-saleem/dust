@@ -1241,6 +1241,14 @@ Object.defineProperty(window.__island, 'viewmodelLighting', {
   },
 });
 
+// Escape-menu mouse sensitivity, readable and writable for diagnostics and
+// browser probes. The actual look handler lives in stage 06.
+Object.defineProperty(window.__island, 'mouseSensitivity', {
+  enumerable: true,
+  get() { return mouseSensitivity; },
+  set(value) { applyMouseSensitivity(value); },
+});
+
 function animate() {
   requestAnimationFrame(animate);
   const dt = Math.min(clock.getDelta(), 0.05);

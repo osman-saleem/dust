@@ -47,12 +47,13 @@
       font-size: 20px; font-weight: 600; cursor: default;
     }
     #options .options-row .label { flex: 0 0 auto; }
-    #fov-slider {
+    #fov-slider, #mouse-sensitivity-slider {
       flex: 1 1 auto; width: 240px; height: 28px; margin: 0;
       accent-color: #e2574b; cursor: pointer;
     }
-    #fov-value {
-      flex: 0 0 58px; text-align: right; font: 700 20px ui-monospace, Consolas, monospace;
+    #options .options-row + .options-row { margin-top: 18px; }
+    #fov-value, #mouse-sensitivity-value {
+      flex: 0 0 70px; text-align: right; font: 700 20px ui-monospace, Consolas, monospace;
       color: #fff; font-variant-numeric: tabular-nums;
     }
     #options .options-hint {
@@ -820,7 +821,7 @@
     }
     #options h2 { font: 700 28px/1 system-ui, -apple-system, "Segoe UI", sans-serif; letter-spacing: 2px; color: #fff; text-shadow: none; }
     #options .options-hint { color: rgba(255, 255, 255, 0.58); }
-    #fov-slider { accent-color: #9ab9cf; }
+    #fov-slider, #mouse-sensitivity-slider { accent-color: #9ab9cf; }
     #death-screen { color: #fff; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background: rgba(8, 10, 12, 0.68); }
     #death-screen .death-kicker { font: 600 12px/1 system-ui, -apple-system, "Segoe UI", sans-serif; letter-spacing: 3px; color: rgba(255, 255, 255, 0.62); }
     #death-screen h2 { font: 700 clamp(48px, 8vw, 96px)/1 system-ui, -apple-system, "Segoe UI", sans-serif; letter-spacing: .08em; color: #fff; text-shadow: none; }
@@ -863,7 +864,12 @@
         <input id="fov-slider" type="range" min="70" max="90" step="1" value="72" aria-label="Field of view">
         <output id="fov-value" for="fov-slider">72°</output>
       </label>
-      <p class="options-hint">Drag the slider to change your field of view · Press Esc to close</p>
+      <label class="options-row" for="mouse-sensitivity-slider">
+        <span class="label">Mouse Sensitivity</span>
+        <input id="mouse-sensitivity-slider" type="range" min="0.2" max="3" step="0.05" value="1" aria-label="Mouse sensitivity">
+        <output id="mouse-sensitivity-value" for="mouse-sensitivity-slider">100%</output>
+      </label>
+      <p class="options-hint">Drag a slider to adjust your view · Press Esc to close</p>
     </div>
   </div>
   <div id="overlay">
