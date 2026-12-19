@@ -7,6 +7,7 @@ const { ROOT, MIME } = require('./config');
 const { Room } = require('./room');
 const { attachWebSocket } = require('./transport');
 const { StatePersistence } = require('./persistence');
+const { installDemoBots } = require('./agents/demo');
 
 let lastRooms = new Map();
 
@@ -43,6 +44,8 @@ function handleHttp(req, res) {
 //   persistence: false disables disk state; an existing StatePersistence to share
 //   stateFile / statePath: snapshot file (else DUST_STATE_FILE / DUST_STATE_PATH)
 //   autosaveMs, debounceMs: snapshot timing overrides (else env / defaults)
+//   demoBots: true seeds two opt-in demo patrol bots near the first living
+//             player in each room that has no bots yet (see agents/demo.js)
 // Rooms are restored lazily on first WebSocket join and stashed again when the
 // last player leaves, so an empty room keeps its saved world for next time.
 function createDustServer(options = {}) {
@@ -64,6 +67,9 @@ function createDustServer(options = {}) {
     if (saved) {
       try { room.restoreState(saved); }
       catch (e) { console.error('[persistence] could not restore room "' + roomName + '":', e && e.message); }
+    }
+    if (options.demoBots) {
+      try { installDemoBots(room); } catch (e) { console.error('[agents] could not install demo bots:', e && e.message); }
     }
     room.onEmpty = (emptyRoom) => {
       if (rooms.get(emptyRoom.name) !== emptyRoom) return;

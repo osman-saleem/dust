@@ -47,6 +47,9 @@ class Room {
   constructor(name, options = {}) {
     this.name = name;
     this.onChange = typeof options.onChange === 'function' ? options.onChange : null;
+    // Optional integration hook (for example the opt-in demo bot seeder). It
+    // runs after an owner's authoritative state is accepted and ready.
+    this.onPlayerReady = null;
     this.clients = new Map();
     this.nextSpawn = 0;
     this.chatLog = [];
@@ -310,6 +313,9 @@ class Room {
     else if (p.alive) p.diedAt = null;
     p.ready = true;
     this.broadcast({ t: 'player:state', state: { ...p } }, client.id);
+    if (typeof this.onPlayerReady === 'function') {
+      try { this.onPlayerReady(p); } catch (e) { console.error('[room] onPlayerReady failed:', e && e.message); }
+    }
   }
 
   // One authoritative hitscan implementation shared by human `gun:fire` ops

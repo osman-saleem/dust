@@ -30,6 +30,38 @@ Multiplayer is automatic when the page is served by `server.js`. If the
 WebSocket cannot be reached (for example, a plain static file server), the HUD
 shows **Offline · solo** and the single-player game remains playable.
 
+### See the demo bots
+
+Ordinary Dust launches have no bots. To preview the Phase 1 server-owned
+actors, stop any normal `node server.js` process (Ctrl+C), start Dust with the
+opt-in demo seed, and open or refresh the page:
+
+```powershell
+node server.js --demo-bots
+```
+
+As soon as the first living player joins a room with no bots, two real bot
+players appear on the slope directly in front of the default spawn: **Blue
+Scout** (`BOT · blue`, holding a rifle) walks a repeating loop 3–6 m ahead,
+and **Red Runner** (`BOT · red`, holding an axe) patrols a slower loop on the
+right. They are normal remote avatars with name tags, walk animation and roster
+rows; no console commands or client changes are needed. The controllers only
+stand or walk fixed points, so they do not decide to shoot by themselves; you
+can still shoot them with a normal Rifle. `--bots` and `DUST_DEMO_BOTS=1` are
+aliases, and the port remains optional (`node server.js 8123 --demo-bots`).
+The seed runs once per fresh room and is persisted like any other bot; a room
+that already contains a bot is left alone.
+
+To try it beside a server already running on 8021 without stopping it, give
+the demo its own port and state file (PowerShell):
+
+```powershell
+$env:PORT='8022'; $env:DUST_STATE_FILE=(Join-Path $env:TEMP 'dust-bot-demo.json'); node server.js --demo-bots
+```
+
+Then open <http://localhost:8022/>. The expected first-person view is
+`dbg/agents_demo_spawn.png`.
+
 ## Source layout
 
 - `main.js` is now only the browser entry module importing `client/boot.js`.
@@ -960,6 +992,17 @@ room.removeBot(bot.id); // normal player:leave; returns false if it did not exis
   This is intentionally only the roadmap's first phase: there is no resource
   gathering/crafting, job board, BaseManager, squad AI, cover or mission
   controller yet.
+- **Easy preview launcher.** `node server.js --demo-bots` (or
+  `createDustServer({demoBots:true})`) installs the opt-in
+  `server/agents/demo.js` hook. On the first living owner `player:state` in a
+  room with no bots it calls `room.spawnBot` twice for Blue Scout and Red
+  Runner. At the deterministic default spawn it uses terrain-sampled patrol
+  heights on the slope in front of the player; elsewhere the fallback places
+  both ahead along the player's facing at foot elevation, intended for
+  relatively level ground. Repeated state packets never duplicate them, and
+  restored rooms that already contain bots are untouched. Normal
+  `node server.js`, `start-server.bat`, and other programmatic use stay
+  bot-free unless they explicitly call the API or enable this option.
 
 ## Persistent world state
 
@@ -1087,6 +1130,14 @@ Additional gameplay regressions:
   `dbg/agents_patrol.png`, `dbg/agents_rifle_aim.png` and
   `dbg/agents_rifle_hit.png` for the bot roster tag, aimed shot, muzzle flash
   and wound splatter evidence.
+- `node dbg/agents_demo.js` — 15 checks for the opt-in preview launcher:
+  CLI/env switch parsing, first-living-player seeding, idempotence, dead-first
+  update handling, no duplicate seeding after restore, looping patrol with
+  smooth bounded ground-following steps, fallback ahead of an arbitrary
+  player, and a real self-hosted browser showing both visible, animated bots
+  in the forward view with `BOT · blue` / `BOT · red` roster rows. `SHOT=1`
+  also writes the inspected first-person evidence
+  `dbg/agents_demo_spawn.png`.
 - `node dbg/task41_bow_handle_aligned.js` — checks the lowered/rolled resting
   pose, real RMB full draw (pose/scale/string), mid-handle point lying on the
   arrow axis with zero perpendicular offset, bow plane normal antiparallel to
