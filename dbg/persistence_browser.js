@@ -247,7 +247,7 @@ function stopServer(child, signal = 'SIGTERM') {
     const sr = doc.rooms[room];
     const aliceSaved = sr.profiles.find((p) => p.token === a0.token), bobSaved = sr.profiles.find((p) => p.token === b0.token);
     check('B5 SIGTERM on the real server process exits 0 after a final save; the state file holds all authored world and player state, including the dead player\'s backpack',
-      signalExit.code === 0 && doc.format === 'dust-state' && doc.version === 1 &&
+      signalExit.code === 0 && doc.format === 'dust-state' && doc.version === 2 &&
       sr.builds.length === 4 && sr.deployables.length === 3 && sr.trees.length === 1 && sr.trees[0].health === 17 && sr.resources.length === 1 && sr.resources[0].health === 12 &&
       sr.drops.length === 2 && sr.drops.some((d) => d.uid === created.dropUid && d.id === 'stone' && d.count === 7) &&
       sr.drops.some((d) => d.uid === created.arrowDropUid && d.arrow === true && d.stuck === true) &&

@@ -5,6 +5,7 @@ const config = require('./config');
 const util = require('./util');
 const furnace = require('./furnace');
 const combat = require('./combat');
+const { AgentRuntime } = require('./agents/runtime');
 const { ROOT, DEFAULT_PORT, WS_GUID, DAY_LENGTH, CHOP_HITS, LOG_HITS, RESOURCE_HITS, ARROW_SPEED, ARROW_GRAVITY, ARROW_LEN, ARROW_EMBED, ARROW_MAX_AGE, ARROW_STEP_METERS, ARROW_EYE_HEIGHT, ARROW_DAMAGE_BODY, ARROW_DAMAGE_HEADSHOT, GUN_SPECS, BACKPACK_LIFETIME_MS, BACKPACK_SLOTS, MAX_PLAYER_PROFILES, MAX_STACK, CHEST_GRIDS, CHAT_MAX_LENGTH, CHAT_HISTORY_LIMIT, FURNACE_WOOD_CAPACITY, FURNACE_WOOD_PER_SECOND, FURNACE_CHARCOAL_PER_WOOD, FURNACE_SIM_STEP, FURNACE_ORE_KINDS, FURNACE_OUTPUT_KINDS, FURNACE_RECIPES, PLAYER_COLORS, MIME } = config;
 const { clampNum, vec3, vec4, cleanText, sanitizeHit, sanitizeRoom, sanitizePlayerToken, normalizeStack, sanitizeInventory, cloneStacks, zeroMap, normalizeChestState, cloneChestState } = util;
 const DEPLOY_TYPES = ['door', 'ladder', 'furnace', 'chest', 'small_chest'];
@@ -30,7 +31,7 @@ function restoreLock(raw) {
   return { ...raw, locked, code: locked ? code : null, authorized: locked ? authorized : [], side: raw.side === -1 ? -1 : 1 };
 }
 
-const ROOM_STATE_KEYS = new Set(['name', 'savedAt', 'clock', 'timeOfDay', 'trees', 'logs', 'resources', 'builds', 'deployables', 'drops', 'arrows', 'backpacks', 'chat', 'chatSeq', 'chatLog', 'backpackSeq', 'profiles']);
+const ROOM_STATE_KEYS = new Set(['name', 'savedAt', 'clock', 'timeOfDay', 'trees', 'logs', 'resources', 'builds', 'deployables', 'drops', 'arrows', 'backpacks', 'chat', 'chatSeq', 'chatLog', 'backpackSeq', 'profiles', 'agents']);
 // Ops that do not change persistent room state on their own. Everything else
 // goes through handleOp as a durable mutation and schedules a quick save.
 const QUIET_OPS = new Set(['player:state', 'player:hit', 'arrow:update', 'lock:knock']);
@@ -56,6 +57,7 @@ class Room {
     // (offline) so the same browser token resumes the character after restart.
     this.profiles = new Map();
     this._extra = {}; // unknown saved room-level fields, kept across saves
+    this.agents = new AgentRuntime(this);
     this.world = {
       timeOfDay: 0.30, trees: new Map(), logs: new Map(), resources: new Map(),
       builds: new Map(), deployables: new Map(), drops: new Map(), arrows: new Map(),
@@ -215,6 +217,69 @@ class Room {
     for (const c of this.clients.values()) if (c.id !== exceptId) c.send(obj);
   }
 
+  // ---- Server-owned AI actors ---------------------------------------------
+  // These are direct Room APIs for the server/runtime and test harnesses, not
+  // client ops. A bot is an ordinary world.players entry with no Client/socket;
+  // spawning one never goes through WebSocket/op parsing. See agents/runtime.js.
+  spawnBot(options = {}) {
+    const bot = this.agents.spawn(options);
+    if (bot) this.changed(true);
+    return bot;
+  }
+
+  removeBot(id) {
+    if (!this.agents.remove(id)) return false;
+    this.changed(true);
+    return true;
+  }
+
+  // A scripted controller asks the same room-owned gun action a human's
+  // `gun:fire` op uses. `options` may be {weapon, targetId, zone}; targetId is
+  // optional and only aims the bot's authoritative facing before it fires.
+  botFireGun(id, options = {}) {
+    const rec = this.agents.get(id);
+    if (!rec) return { accepted: false, reason: 'unknown_bot' };
+    const opts = typeof options === 'string' ? { targetId: options } : (options && typeof options === 'object' ? options : {});
+    const p = rec.player;
+    const weapon = typeof opts.weapon === 'string' ? opts.weapon : p.tool;
+    if (!p.ready || !p.alive || !(p.health > 0)) return { accepted: false, reason: 'dead' };
+    if (p.tool !== weapon) return { accepted: false, reason: 'wrong_tool' };
+    if (opts.targetId != null) {
+      const target = this.world.players.get(String(opts.targetId));
+      if (!target || target.id === p.id || !target.ready || !target.alive || !(target.health > 0)) return { accepted: false, reason: 'invalid_target' };
+      this.agents.aimGunAt(p, target, opts.zone === 'headshot' ? 'headshot' : 'body');
+      p.bow = null; p.swing = null;
+      this.broadcast({ t: 'player:state', state: { ...p } });
+    }
+    const result = this.fireGunFor(rec, { weapon, seq: (rec.lastGunSeq || 0) + 1 });
+    if (result.accepted) this.agents.record('gun:fire', { botId: id, weapon, shotId: result.shotId, hit: !!result.hit, target: result.target || null, zone: result.zone || null });
+    return result;
+  }
+
+  // Bots fire the bow through the same server-owned arrow simulation as a
+  // player. The returned arrow is the authoritative in-flight record (or null
+  // when dead, not holding a bow, or the arrow table is full).
+  botFireArrow(id, options = {}) {
+    const rec = this.agents.get(id);
+    if (!rec) return null;
+    const opts = typeof options === 'string' ? { targetId: options } : (options && typeof options === 'object' ? options : {});
+    const p = rec.player;
+    if (!p.ready || !p.alive || !(p.health > 0) || p.tool !== 'bow') return null;
+    if (opts.targetId != null) {
+      const target = this.world.players.get(String(opts.targetId));
+      if (!target || target.id === p.id || !target.ready || !target.alive || !(target.health > 0)) return null;
+      this.agents.aimBowAt(p, target);
+      this.broadcast({ t: 'player:state', state: { ...p } });
+    }
+    let seq = (rec.arrowSeq || 0) + 1;
+    let uid = `${rec.id}:a${seq}`, dropUid = `${rec.id}:d${seq}`;
+    while (this.world.arrows.has(uid)) { seq++; uid = `${rec.id}:a${seq}`; dropUid = `${rec.id}:d${seq}`; }
+    rec.arrowSeq = seq;
+    const arrow = this.launchArrow(rec, { uid, dropUid });
+    if (arrow) this.agents.record('arrow:launch', { botId: id, uid, dropUid });
+    return arrow;
+  }
+
   playerState(client, msg) {
     const s = msg.state;
     if (!s || typeof s !== 'object') return;
@@ -245,6 +310,77 @@ class Room {
     else if (p.alive) p.diedAt = null;
     p.ready = true;
     this.broadcast({ t: 'player:state', state: { ...p } }, client.id);
+  }
+
+  // One authoritative hitscan implementation shared by human `gun:fire` ops
+  // and the scripted bot API. The actor is either a transport Client or an
+  // AgentRuntime record; both expose {id, player} and own their own cadence
+  // counters. Nothing about the target, damage or zone is accepted from input.
+  fireGunFor(actor, msg) {
+    const p = actor.player, weapon = typeof msg.weapon === 'string' ? msg.weapon : '';
+    const spec = Object.prototype.hasOwnProperty.call(GUN_SPECS, weapon) ? GUN_SPECS[weapon] : null;
+    if (!spec) return { accepted: false, reason: 'unknown_weapon' };
+    if (!p.ready || !p.alive || !(p.health > 0) || p.tool !== weapon) return { accepted: false, reason: 'not_armed' };
+    const seq = Number(msg.seq);
+    if (!Number.isSafeInteger(seq) || seq < 1 || (actor.lastGunSeq && seq <= actor.lastGunSeq)) return { accepted: false, reason: 'bad_sequence' };
+    const now = Date.now();
+    if (actor.gunLastFireAt && now - actor.gunLastFireAt < spec.intervalMs * 0.72) return { accepted: false, reason: 'cadence' };
+    actor.gunLastFireAt = now; actor.lastGunSeq = seq; actor.gunShots = (actor.gunShots || 0) + 1;
+    const cp = Math.cos(p.pitch), sp = Math.sin(p.pitch);
+    const sy = Math.sin(p.headYaw), cy = Math.cos(p.headYaw);
+    const dir = unitVec3([-sy * cp, sp, -cy * cp]);
+    const origin = [p.x, p.y + ARROW_EYE_HEIGHT, p.z];
+    // The shooter may report where its ray met a wall/ground; it can only
+    // shorten this shot's range, never name a player or add damage.
+    const obstruction = Number(msg.blockedAt);
+    const maxRange = Number.isFinite(obstruction) ? Math.min(spec.range, Math.max(0, obstruction)) : spec.range;
+    const hit = sweepGunRayAgainstPlayers(this.world, actor.id, origin, dir, maxRange);
+    // Every accepted shot is replicated, including clean misses: observers
+    // need the live shooter, muzzle flash, sound and white tracer. The end is
+    // the authoritative player contact or the obstruction/range point.
+    const end = hit ? hit.point : [origin[0] + dir[0] * maxRange, origin[1] + dir[1] * maxRange, origin[2] + dir[2] * maxRange];
+    this.broadcast({ t: 'gun:fire', attacker: actor.id, weapon, shotId: seq, origin, dir, maxRange, end,
+      hit: !!hit, hitPoint: hit ? hit.point : null,
+      // A miss with a finite client-measured obstruction landed on world
+      // geometry; a sky/range miss must not emit impact sparks mid-air.
+      worldHit: !hit && Number.isFinite(obstruction), at: now });
+    if (!hit) return { accepted: true, shotId: seq, hit: false };
+    const target = hit.target, zone = hit.zone === 'headshot' ? 'headshot' : 'body';
+    const requested = spec.damage[zone];
+    const applied = Math.min(target.health, requested);
+    target.health = Math.max(0, target.health - requested);
+    target.alive = target.health > 0;
+    if (!target.alive) target.diedAt = now;
+    this.broadcast({
+      t: 'player:hit', attacker: actor.id, target: target.id, zone, damage: requested, applied,
+      health: target.health, alive: target.alive, point: hit.point, dir, weapon, shotId: seq,
+      serverHit: true, diedAt: target.diedAt || null,
+    });
+    return { accepted: true, shotId: seq, hit: true, target: target.id, zone, damage: requested, applied, health: target.health, alive: target.alive };
+  }
+
+  // Shared launch path for a human's `arrow:launch` op and the bot bow API.
+  // The flight is simulated only by tick(); its owner merely asks to start it.
+  launchArrow(actor, msg) {
+    const w = this.world;
+    const uid = cleanText(msg.uid, 96, ''), dropUid = cleanText(msg.dropUid, 96, '');
+    if (!uid.startsWith(actor.id + ':') || !dropUid.startsWith(actor.id + ':') || w.arrows.has(uid)) return null;
+    if (w.arrows.size >= 1000) return null;
+    // Derive origin, direction and speed from the owner's authoritative room
+    // state rather than accepting a client-supplied ray or velocity.
+    const p = actor.player;
+    if (!p.ready || !p.alive || !(p.health > 0)) return null;
+    const cp = Math.cos(p.pitch), sp = Math.sin(p.pitch);
+    const sy = Math.sin(p.headYaw), cy = Math.cos(p.headYaw);
+    const dir = unitVec3([-sy * cp, sp, -cy * cp]);
+    const now = Date.now();
+    const eye = [p.x, p.y + ARROW_EYE_HEIGHT, p.z];
+    const tip = eye.map((v, i) => v + dir[i] * 0.62);
+    const a = { uid, dropUid, owner: actor.id, tip, vel: dir.map((n) => n * ARROW_SPEED),
+      dir, age: 0, updatedAt: now, launchedAt: now, lastSim: now };
+    w.arrows.set(uid, a);
+    this.broadcast({ t: 'arrow:launch', arrow: { ...a } });
+    return { ...a };
   }
 
   onClientMessage(client, msg) {
@@ -346,44 +482,7 @@ class Room {
         // Hitscan request: the client only asks its held, alive player to fire.
         // Origin and ray are derived from the authoritative state packet that
         // was just sent, damage/zone/target come from the room's own ray test.
-        const p = c.player, weapon = typeof msg.weapon === 'string' ? msg.weapon : '';
-        const spec = Object.prototype.hasOwnProperty.call(GUN_SPECS, weapon) ? GUN_SPECS[weapon] : null;
-        if (!spec || !p.ready || !p.alive || !(p.health > 0) || p.tool !== weapon) return;
-        const seq = Number(msg.seq);
-        if (!Number.isSafeInteger(seq) || seq < 1 || (c.lastGunSeq && seq <= c.lastGunSeq)) return;
-        const now = Date.now();
-        if (c.gunLastFireAt && now - c.gunLastFireAt < spec.intervalMs * 0.72) return;
-        c.gunLastFireAt = now; c.lastGunSeq = seq; c.gunShots = (c.gunShots || 0) + 1;
-        const cp = Math.cos(p.pitch), sp = Math.sin(p.pitch);
-        const sy = Math.sin(p.headYaw), cy = Math.cos(p.headYaw);
-        const dir = unitVec3([-sy * cp, sp, -cy * cp]);
-        const origin = [p.x, p.y + ARROW_EYE_HEIGHT, p.z];
-        // The shooter may report where its ray met a wall/ground; it can only
-        // shorten this shot's range, never name a player or add damage.
-        const obstruction = Number(msg.blockedAt);
-        const maxRange = Number.isFinite(obstruction) ? Math.min(spec.range, Math.max(0, obstruction)) : spec.range;
-        const hit = sweepGunRayAgainstPlayers(w, c.id, origin, dir, maxRange);
-        // Every accepted shot is replicated, including clean misses: observers
-        // need the live shooter, muzzle flash, sound and white tracer. The end
-        // is the authoritative player contact or the obstruction/range point.
-        const end = hit ? hit.point : [origin[0] + dir[0] * maxRange, origin[1] + dir[1] * maxRange, origin[2] + dir[2] * maxRange];
-        this.broadcast({ t: 'gun:fire', attacker: c.id, weapon, shotId: seq, origin, dir, maxRange, end,
-          hit: !!hit, hitPoint: hit ? hit.point : null,
-          // A miss with a finite client-measured obstruction landed on world
-          // geometry; a sky/range miss must not emit impact sparks mid-air.
-          worldHit: !hit && Number.isFinite(obstruction), at: now });
-        if (!hit) return; // a clean miss has no authoritative damage event
-        const target = hit.target, zone = hit.zone === 'headshot' ? 'headshot' : 'body';
-        const requested = spec.damage[zone];
-        const applied = Math.min(target.health, requested);
-        target.health = Math.max(0, target.health - requested);
-        target.alive = target.health > 0;
-        if (!target.alive) target.diedAt = now;
-        this.broadcast({
-          t: 'player:hit', attacker: c.id, target: target.id, zone, damage: requested, applied,
-          health: target.health, alive: target.alive, point: hit.point, dir, weapon, shotId: seq,
-          serverHit: true, diedAt: target.diedAt || null,
-        });
+        this.fireGunFor(c, msg);
         return;
       }
       case 'clock:set': {
@@ -638,23 +737,7 @@ class Room {
         return;
       }
       case 'arrow:launch': {
-        const uid = cleanText(msg.uid, 96, ''), dropUid = cleanText(msg.dropUid, 96, '');
-        if (!uid.startsWith(c.id + ':') || !dropUid.startsWith(c.id + ':') || w.arrows.has(uid)) return;
-        if (w.arrows.size >= 1000) return;
-        // Derive origin, direction and speed from the owner's authoritative
-        // room state rather than accepting a client-supplied ray or velocity.
-        const p = c.player;
-        if (!p.ready || !p.alive || !(p.health > 0)) return;
-        const cp = Math.cos(p.pitch), sp = Math.sin(p.pitch);
-        const sy = Math.sin(p.headYaw), cy = Math.cos(p.headYaw);
-        const dir = unitVec3([-sy * cp, sp, -cy * cp]);
-        const now = Date.now();
-        const eye = [p.x, p.y + ARROW_EYE_HEIGHT, p.z];
-        const tip = eye.map((v, i) => v + dir[i] * 0.62);
-        const a = { uid, dropUid, owner: c.id, tip, vel: dir.map((n) => n * ARROW_SPEED),
-          dir, age: 0, updatedAt: now, launchedAt: now, lastSim: now };
-        w.arrows.set(uid, a);
-        this.broadcast({ t: 'arrow:launch', arrow: { ...a } });
+        this.launchArrow(c, msg);
         return;
       }
       case 'arrow:update': {
@@ -758,6 +841,9 @@ class Room {
     const dt = clampNum((now - this.lastTick) / 1000, 0, 1, 0);
     this.lastTick = now;
     this.world.timeOfDay = (this.world.timeOfDay + dt / DAY_LENGTH) % 1;
+    // Scripted bot controllers share the room clock but replicate through the
+    // normal player:state message; they never run their own timers or sockets.
+    this.agents.tick(now, dt);
     for (const rec of this.world.deployables.values()) {
       if (rec.type !== 'furnace') continue;
       const elapsed = clampNum((now - rec.lastTick) / 1000, 0, 1, 0);
@@ -865,6 +951,7 @@ class Room {
       chat: { seq: this.chatSeq, log: this.chatLog.map((m) => ({ ...m })) },
       backpackSeq: this.backpackSeq,
       profiles,
+      agents: this.agents.exportState(),
     };
     // JSON round-trip gives a detached snapshot safe to keep in the store and
     // strips anything non-serialisable (all live values should already be JSON).
@@ -1011,6 +1098,11 @@ class Room {
     if (this.chatLog.length > CHAT_HISTORY_LIMIT) this.chatLog.splice(0, this.chatLog.length - CHAT_HISTORY_LIMIT);
     this.chatSeq = Math.max(maxId, Math.floor(clampNum(chatRaw.seq, 0, 1e12, 0)), Math.floor(clampNum(saved.chatSeq, 0, 1e12, 0)));
     this.backpackSeq = Math.max(0, Math.floor(clampNum(saved.backpackSeq, 0, 1e12, 0)));
+
+    // Durable bot facts only (identity, loadout, authored route, waypoint and
+    // public pose/health). Recreate them before profiles so profile ids cannot
+    // collide with a restored bot's stable id.
+    this.agents.restoreState(saved.agents);
 
     const seenIds = new Set();
     for (const raw of Array.isArray(saved.profiles) ? saved.profiles : []) {

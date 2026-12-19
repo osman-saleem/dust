@@ -18,7 +18,8 @@ server.js (entry/CLI)
                  ├─ server/config.js
                  ├─ server/util.js
                  ├─ server/furnace.js .... normalization + deterministic smelting
-                 └─ server/combat.js ..... server-side arrow volume/sweep math
+                 ├─ server/combat.js ..... server-side arrow volume/sweep math
+                 └─ server/agents/runtime.js  server-owned bot actors + scripted controllers
 ```
 
 There are no circular dependencies. `config.js` and `util.js` are leaves.
@@ -31,10 +32,11 @@ There are no circular dependencies. `config.js` and `util.js` are leaves.
 | `server/config.js` | All shared constants: protocol/frame/config timings, hit counts, arrow physics/hitbox constants, backpack lifetime/slots, stack/chat limits, furnace chemistry/recipes, player colors, MIME types, project ROOT. | named constants |
 | `server/util.js` | Pure input validation/sanitization: numeric clamps, vec3/vec4, text/HTML/control stripping, room names, inventory stack normalization/clone, zero maps. | `clampNum`, `vec3`, `cleanText`, `normalizeStack`, `sanitizeInventory`, ... |
 | `server/combat.js` | Server-authoritative projectile hit registration: standing player body/neck/head volumes, swept segment sampling, ballistic arrow advance, quaternion helpers for embedded arrows. No client hit report is trusted. | `simulateArrowOnServer`, `arrowPlayerZone`, `sweepArrowAgainstPlayers`, `unitVec3`, quaternion helpers |
+| `server/agents/runtime.js` | Phase 1 bot actors and scripted controllers attached to one Room: `world.players` entries without a Client/socket, stand/fixed-point patrol movement, `player:*` replication through the room, durable bot state, and aim helpers used by the room's bot attack APIs. No pathfinding, jobs or tactical AI yet. | `AgentRuntime`, `normalizeLoadout`, `normalizeRoute`, `normalizePosition`, `teamIdOf` |
 | `server/furnace.js` | Normalizes/clones furnace state and deterministically advances fuel, charcoal, ore smelting, outputs, blocked states. Shared by Room ticks and exported for tests. | `simulateFurnace`, `normalizeFurnaceState`, `cloneFurnaceState`, furnace transfer helpers |
 | `server/transport.js` | Minimal RFC6455 frame parser (masked client frames, text/ping/pong/close/fragmentation; uncompressed), `sendFrame`, per-socket Client lifecycle, HTTP upgrade validation and room join. Maintains guest counter; rooms Map is injected by `app.js`. | `sendFrame`, `Client`, `attachWebSocket` |
-| `server/room.js` | One room: clients/chat history/world maps; join/leave/broadcast/snapshot; owner state + authoritative vitals/hits; mutation ops for trees/logs/resources/builds/deployables/furnace/door code locks (place/setCode/authorize/unlock/remove/knock)/drops/arrows/backpacks; 20 Hz tick for furnaces, projectile flight/hits, arrow cleanup, backpack expiry and clock. | `class Room` |
-| `server/persistence.js` | Versioned persistent-state document (`dust-state`, version 1), forward-only migrations, schema/corruption handling, atomic temp+fsync+rename writes, debounced/periodic flush store. Default `.dust/state.json` (ignored); env `DUST_STATE_FILE`/`DUST_STATE_PATH`, `DUST_STATE_DISABLED`, `DUST_SAVE_DEBOUNCE_MS`, `DUST_SAVE_INTERVAL_MS`. Newer-version files are read-only and never overwritten. | `StatePersistence`, `createStatePersistence`, `migrateState`, `atomicWriteJson`, `resolveStatePath`, `STATE_VERSION`, `MIGRATIONS` |
+| `server/room.js` | One room: clients/chat history/world maps; join/leave/broadcast/snapshot; owner state + authoritative vitals/hits; mutation ops for trees/logs/resources/builds/deployables/furnace/door code locks (place/setCode/authorize/unlock/remove/knock)/drops/arrows/backpacks; direct `spawnBot`/`removeBot`/`botFireGun`/`botFireArrow` APIs; shared `fireGunFor`/`launchArrow` paths; 20 Hz tick for bots, furnaces, projectile flight/hits, arrow cleanup, backpack expiry and clock. | `class Room` |
+| `server/persistence.js` | Versioned persistent-state document (`dust-state`, version 2), forward-only migrations, schema/corruption handling, atomic temp+fsync+rename writes, debounced/periodic flush store. Default `.dust/state.json` (ignored); env `DUST_STATE_FILE`/`DUST_STATE_PATH`, `DUST_STATE_DISABLED`, `DUST_SAVE_DEBOUNCE_MS`, `DUST_SAVE_INTERVAL_MS`. Newer-version files are read-only and never overwritten. | `StatePersistence`, `createStatePersistence`, `migrateState`, `atomicWriteJson`, `resolveStatePath`, `STATE_VERSION`, `MIGRATIONS` |
 | `server/app.js` | Static file GET/HEAD handler (blocks dotfiles/dbg/node_modules/Microsoft), owns rooms Map, creates HTTP server and upgrades to `transport.attachWebSocket`. Wires persistence: rooms restore lazily, last-leave stashes+flushes instead of wiping, autosave marks dirty, `server.close()` saves, `server.dustShutdown()` gracefully saves/closes. | `createDustServer`, `rooms`, `server.dustPersistence`, `dustStateFile`, `dustSave`, `dustShutdown` |
 
 ## Adding protocol behavior
@@ -71,6 +73,49 @@ There are no circular dependencies. `config.js` and `util.js` are leaves.
   transport state.
 - `createDustServer` returns a plain Node server with `.dustRooms` for tests.
   The root server exits with a clear message on EADDRINUSE.
+
+## Server-owned bot actors (AI roadmap Phase 1)
+
+- **Identity/replication.** `Room.spawnBot({id?,name,teamId,position,loadout,route?,color?,yaw?,pitch?})`
+  registers one `world.players` entry with `isBot:true`, `botId`/`id` (stable),
+  `teamId`, and normal public pose/vitals/held `tool`. It is **not** added to
+  `clients` and never calls `handleOp`; `room.removeBot(id)` deletes only bot
+  entries. Spawn/removal broadcast the ordinary `player:join` / `player:leave`.
+  `welcome.players` includes current bots (ready immediately); `snapshot()`
+  remains the environment/world-object snapshot as before. `AgentRuntime.tick`
+  is called by `Room.tick` and emits only normal `player:state` while a living
+  bot moves (or stops); clients need no special avatar path. The roster adds a
+  `BOT · team` tag from `isBot`/`teamId`.
+- **Scripted movement.** No route = stand at spawn. A route is up to 64 authored
+  `[x,y,z]`/`{x,y,z}` fixed points with optional `loop` (default true for
+  multi-point routes) and `speed` (default2.4, max12). A tick advances at most
+  `speed*min(dt,0.1)`, turns toward the current point, interpolates `y` and
+  stops at the last point when non-loop. This intentionally has no terrain
+  sampling, collision, doors or nav graph: Phase 1 only walks authored flat
+  lanes. Phase 3 navigation replaces/augments this controller.
+- **Authoritative combat.** Bots are ordinary targets in `sweepArrowAgainstPlayers`,
+  `simulateArrowOnServer`, and `sweepGunRayAgainstPlayers`; human arrows/guns
+  can damage/kill them and a bot hit with an arrow owns a real embedded drop.
+  Human `gun:fire` and `room.botFireGun(id,{targetId?,weapon?,zone?})` both call
+  `fireGunFor(actor,msg)`: one cadence/sequence check, eye ray, target/zone/damage
+  decision and `gun:fire`/`player:hit` broadcast. Human `arrow:launch` and
+  `room.botFireArrow(id,{targetId?})` both call `launchArrow`, then share the
+  Room tick's ballistic/contact simulation. `targetId` only aims at a living
+  opponent before firing; bad/missing targets, wrong held tool, dead attackers
+  and cadence rejection return clean failures. `room.agents.events` logs recent
+  bot spawn/remove/fire/launch activity for debugging.
+- **Durable facts.** `Room.exportState().agents` is
+  `{nextBotSeq,bots:[...]}`: per-bot stable identity/name/team/color, sanitized
+  physical loadout slots and tool, authored route/loop/speed, waypoint index,
+  arrow sequence and public player pose/health/death state. No client/socket,
+  timer, event log or derived controller cache is stored. Restore validates
+  each field, skips bad records and resumes a living walker. `STATE_VERSION`
+  is now2: migration `1→2` adds the empty `agents` roster to legacy rooms and
+  preserves all existing/unknown data.
+- **Verification.** `node dbg/agents_unit.js` (28/28, self-contained) and
+  `node dbg/agents_browser.js` (17/17, self-hosted ephemeral server + three
+  real Edge pages). Phase1 does not yet add gathering/crafting actions, world
+  views, jobs, BaseManager, squads, perception or missions.
 
 ## Firearm server notes
 
@@ -124,12 +169,13 @@ tests (see `dbg/task26_death_backpack.js` backpack expiry checks).
 ## Persistent dynamic state (todo item 4)
 
 - **Document/lifecycle.** `StatePersistence` loads `.dust/state.json` (or the
-  configured path) into `{format:'dust-state',version:1,savedAt,rooms}`. The
+  configured path) into `{format:'dust-state',version:2,savedAt,rooms}`. The
   static map is not stored. `Room.exportState()` collects every dynamic
   collection: clock, trees/logs/resources damage/felled state, builds,
   deployables (door lock/open, ladder data, furnace state, chest/small-chest
   `state.items`), drops, stuck/in-flight arrows, backpacks (absolute expiry),
-  chat and token-keyed profiles. `Room.restoreState()` accepts the saved shape
+  chat, token-keyed profiles and the durable `agents` bot roster (version2).
+  `Room.restoreState()` accepts the saved shape
   tolerantly, fills defaults, skips malformed entries and preserves unknown
   fields; chest state uses `normalizeChestState`/`cloneChestState`.
 - **Profiles.** `?player=<opaque token>` selects an identity. New tokens get a

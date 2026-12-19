@@ -1,9 +1,15 @@
 # Dust — AI Agents, Living World, and Implementation Handoff
 
 **Status:** Design handoff written from the planning conversation on 2026-12-19.
-No agent, squad, or faction code has been written yet. This document records the
-design direction and the implementation order agreed on before starting a fresh
-chat.
+The original design and roadmap are kept below. **Phase 1 (server-owned bot
+actors) is now implemented**: `server/agents/runtime.js` plus Room bot APIs,
+normal player replication, authoritative gun/bow targeting and attacks,
+persistent bot facts, roster tags, and unit/browser probes. See the root
+README section “Server-owned bot actors (AI roadmap Phase 1)” for the actual
+API and limits. Phases 2–8 (shared action primitives, navigation, world view,
+jobs/BaseManager, tactical squads, missions, hardening) are still design only.
+The “Dust today” and “First moves” notes below describe the state when this
+handoff was originally written; re-check the current code before acting on them.
 
 **Read these first in the new chat:** `instructions.txt`, `README.md`,
 `server/README.md`, `client/README.md`, then this file.
