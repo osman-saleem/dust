@@ -33,6 +33,7 @@ There are no circular dependencies. `config.js` and `util.js` are leaves.
 | `server/util.js` | Pure input validation/sanitization: numeric clamps, vec3/vec4, text/HTML/control stripping, room names, inventory stack normalization/clone, zero maps. | `clampNum`, `vec3`, `cleanText`, `normalizeStack`, `sanitizeInventory`, ... |
 | `server/combat.js` | Server-authoritative projectile hit registration: standing player body/neck/head volumes, swept segment sampling, ballistic arrow advance, quaternion helpers for embedded arrows. No client hit report is trusted. | `simulateArrowOnServer`, `arrowPlayerZone`, `sweepArrowAgainstPlayers`, `unitVec3`, quaternion helpers |
 | `server/agents/runtime.js` | Phase 1 bot actors and scripted controllers attached to one Room: `world.players` entries without a Client/socket, stand/fixed-point patrol movement, `player:*` replication through the room, durable bot state, and aim helpers used by the room's bot attack APIs. No pathfinding, jobs or tactical AI yet. | `AgentRuntime`, `normalizeLoadout`, `normalizeRoute`, `normalizePosition`, `teamIdOf` |
+| `server/agents/demo.js` | Opt-in `--demo-bots` preview seed: waits for the first living owner `player:state` in a bot-free room, then spawns Blue Scout and Red Runner through the ordinary `room.spawnBot` API. Default-spawn routes use sampled terrain heights; elsewhere uses a foot-elevation fallback ahead of the player. | `spawnDemoBots`, `installDemoBots`, `SPAWN_DEMO`, `nearDefaultSpawn`, `fallbackDemoDefinitions` |
 | `server/furnace.js` | Normalizes/clones furnace state and deterministically advances fuel, charcoal, ore smelting, outputs, blocked states. Shared by Room ticks and exported for tests. | `simulateFurnace`, `normalizeFurnaceState`, `cloneFurnaceState`, furnace transfer helpers |
 | `server/transport.js` | Minimal RFC6455 frame parser (masked client frames, text/ping/pong/close/fragmentation; uncompressed), `sendFrame`, per-socket Client lifecycle, HTTP upgrade validation and room join. Maintains guest counter; rooms Map is injected by `app.js`. | `sendFrame`, `Client`, `attachWebSocket` |
 | `server/room.js` | One room: clients/chat history/world maps; join/leave/broadcast/snapshot; owner state + authoritative vitals/hits; mutation ops for trees/logs/resources/builds/deployables/furnace/door code locks (place/setCode/authorize/unlock/remove/knock)/drops/arrows/backpacks; direct `spawnBot`/`removeBot`/`botFireGun`/`botFireArrow` APIs; shared `fireGunFor`/`launchArrow` paths; 20 Hz tick for bots, furnaces, projectile flight/hits, arrow cleanup, backpack expiry and clock. | `class Room` |
@@ -116,6 +117,19 @@ There are no circular dependencies. `config.js` and `util.js` are leaves.
   `node dbg/agents_browser.js` (17/17, self-hosted ephemeral server + three
   real Edge pages). Phase1 does not yet add gathering/crafting actions, world
   views, jobs, BaseManager, squads, perception or missions.
+- **See them without code.** `node server.js --demo-bots` (also `--bots`,
+  `DUST_DEMO_BOTS=1`, or `createDustServer({demoBots:true})`) attaches
+  `installDemoBots(room)` to each newly created/restored room. `Room` exposes
+  an optional `onPlayerReady(player)` hook called after accepted authoritative
+  owner state; the demo callback ignores dead/bot updates, seeds only once
+  while `room.agents.bots.size === 0`, and spawns `demo-blue-scout` (blue
+  rifle patrol, 3–6 m ahead) and `demo-red-runner` (red axe patrol, slower on
+  the right) at the fixed default-spawn lane with ground-fit y values. Any
+  first living human elsewhere gets both along their facing direction at
+  foot elevation (level-ground fallback, not general navigation). Seeded bots
+  are ordinary persistent bots; existing bot rooms are never augmented.
+  `node dbg/agents_demo.js` checks this launcher plus its browser rendering
+  (15/15). Normal launches remain bot-free.
 
 ## Firearm server notes
 
