@@ -42,7 +42,7 @@ shows **Offline · solo** and the single-player game remains playable.
   load-order contract, per-stage map and “where to edit what” guide.
 - `server.js` is the small CLI/entry point. Its dependency-free HTTP/WebSocket
   implementation lives in `server/`: `config`, `util`, `combat`, `furnace`,
-  `room`, `transport`, `persistence`, and `app`. See [`server/README.md`](server/README.md)
+  `room`, `transport`, `persistence`, `app`, and `agents/runtime`. See [`server/README.md`](server/README.md)
   for the dependency graph, protocol responsibilities and extension guide.
 - Both guides explain the key initialization invariant: client stages load in
   order as strict classic scripts sharing global lexical bindings, while the
@@ -906,6 +906,61 @@ prop, held viewmodel, ground drop and icon render.
   nine-lattice assertions to free aim/rotation/collision placement and keeps
   all smelting/GUI/output coverage (72 checks in the merged tree).
 
+## Server-owned bot actors (AI roadmap Phase 1)
+
+Phase 1 of [`AI_AGENT_HANDOFF.md`](AI_AGENT_HANDOFF.md) is implemented.
+`Room.spawnBot(options)` creates a server-owned actor directly in
+`room.world.players`; it is not a WebSocket client and owns no socket. Every
+client renders it through the existing remote-player avatar path. `welcome`
+lists living/dead bots in `players`, and the normal `player:join` /
+`player:state` / `player:hit` / `player:leave` messages replicate them at the
+same 20 Hz cadence as humans. Bot players carry stable `id`/`botId`,
+`isBot:true`, `teamId` and the ordinary pose/vitals/tool fields. The HUD roster
+marks them `BOT · <team>` in the same count as other occupants.
+
+```js
+// From the server process (or a test holding the Room returned by createDustServer):
+const bot = room.spawnBot({
+  id: 'bot-blue-scout', name: 'Blue Scout', teamId: 'blue',
+  position: { x: 10, y: 20, z: 10 },           // or [x,y,z]
+  loadout: { tool: 'rifle', items: [{ id: 'rifle', count: 1 }] },
+  route: { points: [[10, 20, 16], { x: 15, y: 20, z: 16 }], loop: true, speed: 2.4 },
+});
+room.removeBot(bot.id); // normal player:leave; returns false if it did not exist
+```
+
+- **Scripted movement only.** With no `route` the bot stands at its spawn. A
+  route is an authored list of fixed `[x,y,z]`/`{x,y,z}` points (omitted `y`
+  keeps the previous height), moving in a straight line at `speed` (default
+  2.4, capped 12; `loop` defaults true for multi-point routes). It broadcasts
+  ordinary walking `player:state` only while moving and stops at the final
+  point for a non-loop route. There is no terrain sampling, collision
+  avoidance, door logic, navmesh or local steering yet; Phase 1 is for a flat
+  authored lane/test arena, not general traversal.
+- **Real targets and attackers.** Bot entries participate in the unchanged
+  server gun ray and arrow sweep/ballistic rules, with ordinary headshot/body
+  zones, damage, death timestamps, corpse replication and embedded arrows.
+  Human gun/arrow ops needed no bot-specific branch. `room.botFireGun(id,
+  { targetId? })` uses the same `fireGunFor` implementation as human
+  `gun:fire`; `room.botFireArrow(id, { targetId? })` uses the same
+  `launchArrow` plus room-tick arrow simulation as a human bow shot. `targetId`
+  only lets the scripted controller aim first at a living opponent; weapon
+  ownership, cadence, line, zone and damage stay authoritative.
+  `loadout.tool` must be `rifle`/`uzi` to fire that gun and `bow` to launch an
+  arrow; dead or unarmed bots cannot attack.
+- **Debugging.** `room.agents.list()` returns bot copies with their route and
+  `room.agents.events` is a bounded recent log of spawn/remove/fire/launch
+  records. `window.__island.multiplayer.remotePlayers` includes
+  `isBot`,`botId`,`teamId` for diagnostics.
+- **Persistence and scope.** Durable bot records live under `room.agents` in
+  the saved state (see below): identity/team/appearance, physical loadout
+  slots, held tool, authored route, waypoint progress, arrow sequence and
+  public pose/health/death. Sockets, timers, logs and any derived controller
+  state are never persisted; a restored living walker resumes its route.
+  This is intentionally only the roadmap's first phase: there is no resource
+  gathering/crafting, job board, BaseManager, squad AI, cover or mission
+  controller yet.
+
 ## Persistent world state
 
 `node server.js` persists every room's dynamic world to
@@ -917,7 +972,8 @@ placed building pieces (full descriptors and stable ids), tree/log/resource
 damage and felled/broken state, deployables (doors with lock/open state,
 ladders, furnaces with full smelting state, and chest/small-chest contents),
 shared grounded drops, stuck/in-flight arrows, death backpacks and their
-absolute expiry, chat history, the day/night clock and each player's
+absolute expiry, chat history, the day/night clock, durable server-owned bot
+actors (under `agents`) and each player's
 identity/name/position/yaw/pitch/vitals/death state, inventory, selected
 hotbar slot, gun magazines and bow chambered arrow. Transient cosmetic effects
 (shards, detached limbs, casings, muzzle effects) and an active reload
@@ -956,10 +1012,12 @@ transform (owner reconnect lets them settle).
   `format:'dust-state'` identify the document; the state contains bearer
   player tokens and plaintext door-lock codes, so keep `.dust/` private.
 - **Schema designed for future features.** `server/persistence.js` owns
-  `STATE_VERSION` (currently 1), `MIGRATIONS` (forward-only `0→1`), tolerant
+  `STATE_VERSION` (currently 2), `MIGRATIONS` (forward-only `0→1→2`), tolerant
   `migrateState`, and `StatePersistence`. The JSON envelope is
   `{format:'dust-state', version, savedAt, rooms:{name:{clock,trees,logs,
-  resources,builds,deployables,drops,arrows,backpacks,chat,profiles,...}}}`.
+  resources,builds,deployables,drops,arrows,backpacks,chat,profiles,agents,...}}}`.
+  Version 2's `1→2` step gives older rooms an empty `agents` roster while
+  preserving all prior records and unknown fields.
   `Room.exportState()` snapshots all dynamic collections; `Room.restoreState()`
   fills field defaults, skips invalid entries and preserves unknown fields at
   top-level, room, record, nested descriptor, profile, gun and bow levels.
@@ -1013,6 +1071,22 @@ The earlier single-player regression probes remain under `dbg/`:
 
 Additional gameplay regressions:
 
+- `node dbg/agents_unit.js` — 28 server/protocol checks for Phase 1 actors:
+  `spawnBot`/`removeBot`, duplicate/malformed input, welcome/late-join
+  replication, bounded smooth fixed-point patrol and stopping, arrows/guns
+  hitting bots, authoritative bot gun/bow attacks and cadence/death rules,
+  durable export/restore round-trips and tolerant loading. Self-contained, no
+  game server required.
+- `node dbg/agents_browser.js` — 17 real-browser checks, self-hosting an
+  isolated persistence-free server on an ephemeral port. Two humans watch a
+  bot patrol with the existing avatar/walk/rifle animation, an observer
+  verifies smooth interpolation, a late joiner receives the same bot through
+  `welcome`, real Alice rifle clicks kill it on all three clients, a bot
+  gunshot drops Alice's HUD health through the normal hit path, and removal
+  clears every avatar/roster row with zero page errors. `SHOT=1` writes
+  `dbg/agents_patrol.png`, `dbg/agents_rifle_aim.png` and
+  `dbg/agents_rifle_hit.png` for the bot roster tag, aimed shot, muzzle flash
+  and wound splatter evidence.
 - `node dbg/task41_bow_handle_aligned.js` — checks the lowered/rolled resting
   pose, real RMB full draw (pose/scale/string), mid-handle point lying on the
   arrow axis with zero perpendicular offset, bow plane normal antiparallel to

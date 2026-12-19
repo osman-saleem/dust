@@ -11,7 +11,7 @@ const path = require('path');
 const { ROOT } = require('./config');
 
 const STATE_FORMAT = 'dust-state';
-const STATE_VERSION = 1;
+const STATE_VERSION = 2;
 const DEFAULT_STATE_FILE = path.join(ROOT, '.dust', 'state.json');
 const DEFAULT_AUTOSAVE_MS = 15000;
 const DEFAULT_DEBOUNCE_MS = 500;
@@ -52,6 +52,17 @@ const MIGRATIONS = {
     version: 1,
     rooms: isPlainObject(state.rooms) ? state.rooms : {},
   }),
+  // Version 1 -> 2 adds durable server-owned bots under each room's `agents`.
+  // Old rooms simply have no bots; every existing record is carried through.
+  1: (state) => {
+    const rooms = {};
+    for (const [name, room] of Object.entries(isPlainObject(state.rooms) ? state.rooms : {})) {
+      if (isPlainObject(room) && room.agents === undefined) {
+        rooms[name] = { ...room, agents: { nextBotSeq: 1, bots: [] } };
+      } else rooms[name] = room;
+    }
+    return { ...state, version: 2, rooms };
+  },
 };
 
 // Returns { ok, state, version, newer, reason }. `newer` means the file came

@@ -40,13 +40,14 @@ function createGameMultiplayer() {
     renderHud();
   }
 
-  function makeRow(name, color, suffix, distance) {
+  function makeRow(name, color, suffix, distance, extra = {}) {
     const row = document.createElement('div');
     row.className = 'mp-player';
+    if (extra.bot) { row.dataset.entity = 'bot'; if (extra.teamId) row.dataset.team = extra.teamId; }
     const sw = document.createElement('span'); sw.className = 'mp-swatch'; sw.style.background = color || '#aaa';
     const nm = document.createElement('span'); nm.className = 'mp-name'; nm.textContent = name || 'Player';
     row.appendChild(sw); row.appendChild(nm);
-    if (suffix) { const tag = document.createElement('span'); tag.className = 'mp-you'; tag.textContent = suffix; row.appendChild(tag); }
+    if (suffix) { const tag = document.createElement('span'); tag.className = 'mp-you' + (extra.bot ? ' mp-bot-tag' : ''); tag.textContent = suffix; row.appendChild(tag); }
     if (Number.isFinite(distance)) {
       const ds = document.createElement('span'); ds.className = 'mp-distance';
       ds.textContent = distance >= 1000 ? (distance / 1000).toFixed(1) + ' km' : Math.round(distance) + ' m';
@@ -77,7 +78,7 @@ function createGameMultiplayer() {
     for (const r of [...S.players.values()].sort((a, b) => (a.name || '').localeCompare(b.name || ''))) {
       let dist = NaN;
       if (r.hasState && r.display) dist = Math.hypot(r.display.x - pos.x, r.display.z - pos.z);
-      rows.push(makeRow(r.name, r.color, '', dist));
+      rows.push(makeRow(r.name, r.color, r.isBot ? 'BOT' + (r.teamId ? ' · ' + r.teamId : '') : '', dist, { bot: r.isBot, teamId: r.teamId }));
     }
     playersEl.replaceChildren(...rows);
   }
@@ -109,12 +110,15 @@ function createGameMultiplayer() {
       scene.add(avatar.root);
       const h = netVital(p.health, 100);
       r = { id: p.id, name: p.name || 'Wanderer', color, avatar, target: null, display: null, hasState: false, lastStateAt: 0,
+        isBot: p.isBot === true, botId: typeof p.botId === 'string' ? p.botId : null, teamId: typeof p.teamId === 'string' ? p.teamId : null,
         health: h, hunger: 100, water: 100, alive: p.alive !== false && h > 0,
         diedAt: Number.isFinite(Number(p.diedAt)) ? Number(p.diedAt) : null, corpseSpawned: false };
       S.players.set(p.id, r);
     } else {
       if (p.name && p.name !== r.name) { r.name = p.name; r.avatar.setName(p.name); }
       if (p.color && p.color !== r.color) { r.color = p.color; r.avatar.root.userData.playerColor = p.color; }
+      if (p.isBot === true) r.isBot = true;
+      if (typeof p.teamId === 'string') r.teamId = p.teamId;
     }
     S.hudDirty = true;
     renderHud();
@@ -148,6 +152,8 @@ function createGameMultiplayer() {
     if (!r) return;
     if (s.name && s.name !== r.name) { r.name = s.name; r.avatar.setName(s.name); S.hudDirty = true; }
     if (s.color && s.color !== r.color) { r.color = s.color; r.avatar.root.userData.playerColor = s.color; }
+    if (s.isBot === true) r.isBot = true;
+    if (typeof s.teamId === 'string') r.teamId = s.teamId;
     if (!s.ready) return;
     const t = cloneViewState(s);
     const wasAlive = r.alive;
@@ -1359,6 +1365,7 @@ function createGameMultiplayer() {
         yaw: r.display ? r.display.yaw : 0, model: r.avatar.root, animation: r.avatar.root.userData.animation,
         target: r.target, health: r.health, hunger: r.hunger, water: r.water, alive: r.alive,
         diedAt: r.diedAt, corpseSpawned: r.corpseSpawned, avatarVisible: r.avatar.root.visible,
+        isBot: r.isBot, botId: r.botId, teamId: r.teamId,
       }));
     },
     get remoteArrows() { return [...S.remoteArrows.values()]; },

@@ -1,0 +1,318 @@
+'use strict';
+// Server-owned AI actors (Phase 1). Bots are real entries in room.world.players
+// that happen to have no transport Client. They are replicated through the same
+// welcome / player:join / player:state / player:leave messages as people, and
+// their health is changed only by the room's existing authoritative combat code.
+//
+// The first controller is deliberately tiny: stand at a spawn point or walk
+// between authored fixed points. It understands no goals, recipes, terrain or
+// tactics. Later phases add world views, action runners and planners above it.
+const config = require('../config');
+const { clampNum, cleanText, cloneStacks, sanitizeStorageItems } = require('../util');
+const { PLAYER_COLORS, BACKPACK_SLOTS, ARROW_SPEED, ARROW_GRAVITY, ARROW_EYE_HEIGHT } = config;
+
+const MAX_BOTS = 64;
+const MAX_ROUTE_POINTS = 64;
+const MAX_EVENTS = 200;
+const DEFAULT_SPEED = 2.4;
+const BOT_ID_RE = /^[A-Za-z0-9_-]{3,40}$/;
+const BOT_TOOLS = new Set(['', 'axe', 'pickaxe', 'bow', 'rifle', 'uzi']);
+
+function teamIdOf(value) {
+  const s = typeof value === 'string' ? value : (typeof value === 'number' && Number.isFinite(value) ? String(value) : '');
+  const clean = cleanText(s, 32, '').replace(/[^A-Za-z0-9_-]/g, '');
+  return clean || 'neutral';
+}
+
+function colorForTeam(teamId) {
+  let h = 2166136261;
+  for (let i = 0; i < teamId.length; i++) { h ^= teamId.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return PLAYER_COLORS[(h >>> 0) % PLAYER_COLORS.length];
+}
+
+function normalizePosition(raw, fallback = [0, 0, 0]) {
+  const v = Array.isArray(raw) && raw.length === 3 ? raw
+    : (raw && typeof raw === 'object' && !Array.isArray(raw) ? [raw.x, raw.y, raw.z] : null);
+  if (!v) return fallback.slice();
+  return [
+    clampNum(v[0], -10000, 10000, fallback[0]),
+    clampNum(v[1], -1000, 5000, fallback[1]),
+    clampNum(v[2], -10000, 10000, fallback[2]),
+  ];
+}
+
+// loadout is either an inventory-slot array or { tool, items }. It is stored on
+// the runtime record for later action phases; only tool is also on the public
+// player pose because the existing avatar renderer already understands it.
+function normalizeLoadout(raw) {
+  let source = raw;
+  let tool = '';
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    source = Array.isArray(raw.items) ? raw.items : (Array.isArray(raw.inventory) ? raw.inventory : []);
+    tool = typeof raw.tool === 'string' ? raw.tool : '';
+  }
+  if (Array.isArray(source)) {
+    source = source.map((s) => (typeof s === 'string' ? { id: s, count: 1 } : s));
+  }
+  const items = sanitizeStorageItems(Array.isArray(source) ? source : [], BACKPACK_SLOTS);
+  if (!BOT_TOOLS.has(tool)) tool = '';
+  if (!tool) {
+    for (const weapon of ['rifle', 'uzi', 'bow']) {
+      if (items.some((s) => s && s.id === weapon)) { tool = weapon; break; }
+    }
+  }
+  return { tool, items };
+}
+
+// route input: [{x,y,z}|[x,y,z], ...] or {points, loop=true, speed=2.4}.
+// Points omit y to stay at the previous point's height (the terrain is flat at
+// the authored test sites). No pathfinding or terrain sampling happens here.
+function normalizeRoute(raw, baseY = 0) {
+  if (!raw) return null;
+  const list = Array.isArray(raw) ? raw : (Array.isArray(raw.points) ? raw.points : null);
+  if (!list) return null;
+  const points = [];
+  let lastY = clampNum(baseY, -1000, 5000, 0);
+  for (const entry of list) {
+    if (points.length >= MAX_ROUTE_POINTS) break;
+    const arr = Array.isArray(entry) ? entry : (entry && typeof entry === 'object' ? [entry.x, entry.y, entry.z] : null);
+    if (!arr) continue;
+    const x = Number(arr[0]), z = Number(arr[2]);
+    if (!Number.isFinite(x) || !Number.isFinite(z)) continue;
+    const y = Number.isFinite(Number(arr[1])) ? clampNum(arr[1], -1000, 5000, lastY) : lastY;
+    lastY = y;
+    points.push([clampNum(x, -10000, 10000, 0), y, clampNum(z, -10000, 10000, 0)]);
+  }
+  if (!points.length) return null;
+  const cfg = Array.isArray(raw) ? {} : raw;
+  return {
+    points,
+    // A single point is a stand-at-post route; cycling it would be pointless.
+    loop: points.length > 1 && cfg.loop !== false,
+    speed: clampNum(cfg.speed, 0, 12, DEFAULT_SPEED),
+  };
+}
+
+class AgentRuntime {
+  constructor(room) {
+    this.room = room;
+    this.bots = new Map();
+    this.nextBotSeq = 1;
+    this.events = [];
+  }
+
+  record(type, data = {}) {
+    this.events.push({ type, at: Date.now(), ...data });
+    if (this.events.length > MAX_EVENTS) this.events.splice(0, this.events.length - MAX_EVENTS);
+  }
+
+  _newId(requested) {
+    const raw = typeof requested === 'string' ? requested.trim() : '';
+    if (raw) return BOT_ID_RE.test(raw) ? raw : null;
+    let id;
+    do {
+      id = 'bot-' + this.nextBotSeq++;
+    } while (this.bots.has(id) || this.room.world.players.has(id));
+    return id;
+  }
+
+  _create(options, restored = null) {
+    const requestedId = restored ? restored.id : options.id;
+    const id = this._newId(requestedId);
+    if (!id) return null;
+    const fallbackName = 'Bot';
+    const name = cleanText(typeof (restored ? restored.name : options.name) === 'string' ? (restored ? restored.name : options.name) : '', 18, fallbackName);
+    const teamId = teamIdOf(restored ? restored.teamId : options.teamId);
+    const rawColor = restored ? restored.color : options.color;
+    const color = typeof rawColor === 'string' && PLAYER_COLORS.includes(rawColor) ? rawColor : colorForTeam(teamId);
+    const pos = normalizePosition(restored ? restored.player : options.position, [0, 0, 0]);
+    const loadout = normalizeLoadout(restored ? restored.loadout : options.loadout);
+    const route = normalizeRoute(restored ? restored.route : (options.route || (options.controller && options.controller.route)), pos[1]);
+    const rawYaw = options.yaw;
+    const yaw = Number.isFinite(Number(rawYaw)) ? Number(rawYaw) : 0;
+    const pitch = clampNum(options.pitch, -1.6, 1.6, 0);
+    const rp = restored && restored.player && typeof restored.player === 'object' ? restored.player : {};
+    let health = restored ? clampNum(rp.health, 0, 100, 100) : 100;
+    const alive = restored ? (rp.alive !== false && health > 0) : true;
+    if (!alive) health = 0;
+    const resumingWalk = restored ? (alive && !!route && route.speed > 0 && rp.moving === true) : false;
+    const player = {
+      id, botId: id, isBot: true, teamId, name, color,
+      x: pos[0], y: pos[1], z: pos[2],
+      yaw: restored ? clampNum(rp.yaw, -1e6, 1e6, yaw) : yaw,
+      headYaw: restored ? clampNum(rp.headYaw, -1e6, 1e6, yaw) : yaw,
+      pitch: restored ? clampNum(rp.pitch, -1.6, 1.6, pitch) : pitch,
+      ready: true, health, hunger: 100, water: 100, alive, diedAt: null,
+      moving: resumingWalk, sprinting: false, onGround: true, speed: resumingWalk ? route.speed : 0,
+      tool: loadout.tool, swing: null, bow: null,
+    };
+    if (!alive) player.diedAt = Number.isFinite(Number(rp.diedAt)) ? Number(rp.diedAt) : null;
+    const maxPoints = route ? route.points.length : 0;
+    const rawIndex = restored ? Math.floor(clampNum(restored.routeIndex, 0, Math.max(0, maxPoints - 1), 0)) : 0;
+    const rec = {
+      id, player, loadout, route, routeIndex: rawIndex, _extra: {},
+      lastGunSeq: 0, gunLastFireAt: 0, gunShots: 0,
+      arrowSeq: restored ? Math.max(0, Math.floor(clampNum(restored.arrowSeq, 0, 1e9, 0))) : 0,
+    };
+    if (restored && restored._extra && typeof restored._extra === 'object') rec._extra = { ...restored._extra };
+    this.bots.set(id, rec);
+    this.room.world.players.set(id, player);
+    return rec;
+  }
+
+  // Returns a detached public copy of the new player, or null for a bad or
+  // duplicate id / full roster. No client connection is fabricated.
+  spawn(options = {}) {
+    if (!options || typeof options !== 'object') return null;
+    if (this.bots.size >= MAX_BOTS) return null;
+    const requested = typeof options.id === 'string' ? options.id.trim() : '';
+    if (requested && (this.bots.has(requested) || this.room.world.players.has(requested))) return null;
+    const rec = this._create(options);
+    if (!rec) return null;
+    this.record('spawn', { botId: rec.id, teamId: rec.player.teamId, position: [rec.player.x, rec.player.y, rec.player.z] });
+    this.room.broadcast({ t: 'player:join', player: { ...rec.player } });
+    return { ...rec.player };
+  }
+
+  remove(id) {
+    const rec = this.bots.get(id);
+    if (!rec) return false;
+    this.bots.delete(id);
+    if (this.room.world.players.get(id) === rec.player) this.room.world.players.delete(id);
+    this.record('remove', { botId: id });
+    this.room.broadcast({ t: 'player:leave', id, reason: 'removed_bot' });
+    return true;
+  }
+
+  get(id) { return this.bots.get(String(id)) || null; }
+
+  list() { return [...this.bots.values()].map((rec) => ({ ...rec.player, tool: rec.player.tool, route: rec.route ? { ...rec.route, points: rec.route.points.map((p) => p.slice()) } : null })); }
+
+  _broadcastState(player) {
+    this.room.broadcast({ t: 'player:state', state: { ...player } });
+  }
+
+  tick(now, dt) {
+    if (!this.bots.size) return;
+    const world = this.room.world;
+    // Bound one server step so an event-loop stall cannot teleport a walker.
+    const elapsed = clampNum(dt, 0, 0.1, 0);
+    for (const rec of this.bots.values()) {
+      const p = rec.player;
+      if (world.players.get(rec.id) !== p) continue;
+      if (!p.alive || !(p.health > 0)) {
+        if (p.moving || p.speed) { p.moving = false; p.speed = 0; this._broadcastState(p); }
+        continue;
+      }
+      const route = rec.route;
+      if (!route || !route.points.length || !(route.speed > 0)) continue;
+      let remaining = Math.max(0, elapsed) * route.speed;
+      if (!(remaining > 0)) continue;
+      const wasMoving = !!p.moving;
+      let moved = false;
+      let heading = null;
+      let guard = 0;
+      while (remaining > 0 && guard++ < MAX_ROUTE_POINTS * 2) {
+        const target = route.points[rec.routeIndex];
+        const dx = target[0] - p.x, dz = target[2] - p.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist <= remaining) {
+          if (dist > 1e-9) { heading = Math.atan2(-dx, -dz); moved = true; }
+          p.x = target[0]; p.y = target[1]; p.z = target[2];
+          remaining = Math.max(0, remaining - dist);
+          if (rec.routeIndex < route.points.length - 1) rec.routeIndex++;
+          else if (route.loop) rec.routeIndex = 0;
+          else { rec.routeIndex = route.points.length - 1; remaining = 0; }
+        } else {
+          const f = remaining / dist;
+          p.x += dx * f; p.y += (target[1] - p.y) * f; p.z += dz * f;
+          heading = Math.atan2(-dx, -dz);
+          moved = true;
+          remaining = 0;
+        }
+      }
+      // A non-loop route that arrives at its last point stops there; a looping
+      // route is still walking toward its next point on the following tick.
+      const last = rec.routeIndex === route.points.length - 1;
+      const atEnd = Math.hypot(route.points[rec.routeIndex][0] - p.x, route.points[rec.routeIndex][2] - p.z) <= 1e-7;
+      const stillWalking = route.loop ? moved : !(last && atEnd);
+      if (heading !== null) { p.yaw = heading; p.headYaw = heading; p.pitch = 0; }
+      p.moving = !!stillWalking && moved;
+      p.speed = p.moving ? route.speed : 0;
+      p.sprinting = false; p.onGround = true;
+      if (moved || wasMoving !== p.moving) this._broadcastState(p);
+    }
+  }
+
+  // Authored facts only: identity, loadout, route and the controller's current
+  // waypoint. No sockets, derived paths or cached world-view state are stored.
+  exportState() {
+    const bots = [];
+    for (const rec of this.bots.values()) {
+      bots.push({
+        ...rec._extra,
+        id: rec.id, name: rec.player.name, teamId: rec.player.teamId, color: rec.player.color,
+        loadout: { tool: rec.loadout.tool, items: cloneStacks(rec.loadout.items) },
+        route: rec.route ? { points: rec.route.points.map((q) => q.slice()), loop: rec.route.loop, speed: rec.route.speed } : null,
+        routeIndex: rec.routeIndex, arrowSeq: rec.arrowSeq,
+        player: { ...rec.player },
+      });
+    }
+    return { nextBotSeq: this.nextBotSeq, bots };
+  }
+
+  restoreState(raw) {
+    const w = this.room.world;
+    for (const rec of this.bots.values()) if (w.players.get(rec.id) === rec.player) w.players.delete(rec.id);
+    this.bots.clear();
+    const saved = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    this.events = [];
+    this.nextBotSeq = Math.max(1, Math.floor(clampNum(saved.nextBotSeq, 1, 1e9, 1)));
+    const list = Array.isArray(saved.bots) ? saved.bots.slice(0, MAX_BOTS) : [];
+    for (const entry of list) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+      const id = typeof entry.id === 'string' ? entry.id : '';
+      if (!BOT_ID_RE.test(id) || this.bots.has(id) || w.players.has(id)) continue;
+      const known = new Set(['id', 'name', 'teamId', 'color', 'loadout', 'route', 'routeIndex', 'arrowSeq', 'player']);
+      const extra = {};
+      for (const [key, value] of Object.entries(entry)) if (!known.has(key)) extra[key] = value;
+      const before = this.nextBotSeq;
+      const rec = this._create({}, { ...entry, id, _extra: extra });
+      if (!rec) { this.nextBotSeq = before; continue; }
+      const suffix = /^bot-(\d+)$/.exec(id);
+      if (suffix) this.nextBotSeq = Math.max(this.nextBotSeq, Number(suffix[1]) + 1);
+    }
+    return true;
+  }
+
+  // The room uses these two small aim helpers before calling its ordinary
+  // authoritative fire / launch paths. Targets are supplied by the script, not
+  // by clients; the room still computes hit zones, damage and every miss.
+  aimGunAt(player, target, area = 'body') {
+    const origin = [player.x, player.y + ARROW_EYE_HEIGHT, player.z];
+    const ty = target.y + (area === 'headshot' ? 1.83 : 1.1);
+    const dx = target.x - origin[0], dy = ty - origin[1], dz = target.z - origin[2];
+    player.yaw = Math.atan2(-dx, -dz);
+    player.headYaw = player.yaw;
+    player.pitch = clampNum(Math.atan2(dy, Math.hypot(dx, dz)), -1.6, 1.6, 0);
+    return [dx, dy, dz];
+  }
+
+  aimBowAt(player, target) {
+    const origin = [player.x, player.y + ARROW_EYE_HEIGHT, player.z];
+    const dx = target.x - origin[0], dz = target.z - origin[2];
+    const horizontal = Math.hypot(dx, dz);
+    const dy = target.y + 1.1 - origin[1];
+    const v2 = ARROW_SPEED * ARROW_SPEED;
+    const disc = v2 * v2 - ARROW_GRAVITY * (ARROW_GRAVITY * horizontal * horizontal + 2 * dy * v2);
+    player.yaw = Math.atan2(-dx, -dz);
+    player.headYaw = player.yaw;
+    // Low ballistic arc that reaches the target; straight aim if out of range.
+    player.pitch = horizontal > 1e-6 && disc >= 0
+      ? Math.atan((v2 - Math.sqrt(disc)) / (ARROW_GRAVITY * horizontal))
+      : Math.atan2(dy, horizontal);
+    player.pitch = clampNum(player.pitch, -1.6, 1.6, 0);
+  }
+}
+
+module.exports = { AgentRuntime, normalizeLoadout, normalizeRoute, normalizePosition, teamIdOf, MAX_BOTS, MAX_ROUTE_POINTS, DEFAULT_SPEED };

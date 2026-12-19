@@ -152,9 +152,10 @@ function fakeClient(room, opts = {}) {
     const v0 = { version: 0, rooms: { legacy: { clock: { timeOfDay: 0.4 }, builds: [], futureTop: { keep: true } }, bad: 7 }, futureDocumentField: ['x'] };
     const migrated0 = persistence.migrateState(v0);
     const v1 = migrated0.state || {};
-    check('A2 migration v0→v1 normalises the envelope, keeps rooms and preserves unknown top-level/room fields',
-      migrated0.ok && v1.format === 'dust-state' && v1.version === 1 && v1.rooms.legacy.clock.timeOfDay === 0.4 &&
-      v1.rooms.legacy.futureTop.keep === true && Array.isArray(v1.futureDocumentField) && v1.rooms.bad === 7,
+    check('A2 migrations v0→v1→v2 normalise the envelope, add empty agent rosters, keep rooms and preserve unknown top-level/room fields',
+      migrated0.ok && v1.format === 'dust-state' && v1.version === persistence.STATE_VERSION && v1.version === 2 && v1.rooms.legacy.clock.timeOfDay === 0.4 &&
+      v1.rooms.legacy.futureTop.keep === true && Array.isArray(v1.futureDocumentField) && v1.rooms.bad === 7 &&
+      v1.rooms.legacy.agents.nextBotSeq === 1 && Array.isArray(v1.rooms.legacy.agents.bots) && v1.rooms.legacy.agents.bots.length === 0,
       migrated0);
     const newer = persistence.migrateState({ format: 'dust-state', version: persistence.STATE_VERSION + 5, rooms: { r: { keep: 1 } } });
     const badFormat = persistence.migrateState({ format: 'some-other-app', version: 1 });
