@@ -38,6 +38,13 @@ const ITEMS = {
   uzi: { name: 'Uzi', stack: 1, gun: true },
   rifle_bullets: { name: 'Rifle Bullets', stack: 128 },
   '9mm_bullets': { name: '9mm Bullets', stack: 128 },
+  // Modular clothing. These are carried/exchanged like any other item, but are
+  // equipped into the five paper-doll slots instead of the hotbar/viewmodel.
+  field_shirt: { name: 'Field Shirt', stack: 1, category: 'clothing', wearSlot: 'shirt', iconUrl: 'icons/field_shirt.png' },
+  field_jacket: { name: 'Field Jacket', stack: 1, category: 'clothing', wearSlot: 'jacket', iconUrl: 'icons/field_jacket.png' },
+  cargo_trousers: { name: 'Cargo Trousers', stack: 1, category: 'clothing', wearSlot: 'trousers', iconUrl: 'icons/cargo_trousers.png' },
+  field_boots: { name: 'Field Boots', stack: 1, category: 'clothing', wearSlot: 'boots', iconUrl: 'icons/field_boots.png' },
+  chest_rig: { name: 'Chest Rig', stack: 1, category: 'clothing', wearSlot: 'rig', iconUrl: 'icons/chest_rig.png' },
 };
 
 // The held axe, rebuilt from correct-axe.jpeg.  Proportions are in "head

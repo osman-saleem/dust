@@ -11,6 +11,13 @@ let onGround = false;
 // sway so it always matches the movement rules actually in force (including
 // later speed changes) instead of re-deriving sprint state from raw keys.
 let playerSprinting = false;
+// Crouch is a non-modal hold (C). Blend drives the lowered first-person eye
+// line, the rig crouch blends and the third-person camera height.
+let playerCrouching = false;
+let playerCrouchBlend = 0;
+const CROUCH_EYE_HEIGHT = 1.12;
+const CROUCH_SPEED = 1.75;
+const operatorEyeHeight = () => EYE_HEIGHT - (EYE_HEIGHT - CROUCH_EYE_HEIGHT) * playerCrouchBlend;
 // Seconds of jump cooldown left after landing from a jump or a fall.
 let landPause = 0;
 // ---- Player vitals ----
@@ -258,8 +265,10 @@ function updatePlayer(dt) {
   if (playerDead) {
     vel.set(0, 0, 0);
     playerSprinting = false;
+    playerCrouching = false;
+    playerCrouchBlend = Math.max(0, playerCrouchBlend - dt * 4);
     if (onGround) landPause = 0;
-    camera.position.set(pos.x, pos.y + EYE_HEIGHT, pos.z);
+    camera.position.set(pos.x, pos.y + operatorEyeHeight(), pos.z);
     camera.rotation.set(pitch, headYaw, 0);
     return;
   }
@@ -283,6 +292,9 @@ function updatePlayer(dt) {
   // the invisible box does normal gravity take over, starting with exactly
   // the velocity at the boundary. There is no sustained high-speed mode.
   const ladderRig = ladderZoneAt(pos.x, pos.y, pos.z);
+  const wantCrouch = !!keys['KeyC'] && !ladderRig;
+  playerCrouching = wantCrouch;
+  playerCrouchBlend += ((wantCrouch ? 1 : 0) - playerCrouchBlend) * (1 - Math.exp(-dt * 14));
   if (ladderRig) {
     playerSprinting = false;
     const dir = ladderMoveDirection(fwd, strafe);
@@ -341,7 +353,7 @@ function updatePlayer(dt) {
       const e2 = p * p * (3 - 2 * p);
       headYaw = altSnapFrom + wrapPi(altSnapTo - altSnapFrom) * e2;
     }
-    camera.position.set(pos.x, pos.y + EYE_HEIGHT, pos.z);
+    camera.position.set(pos.x, pos.y + operatorEyeHeight(), pos.z);
     camera.rotation.set(pitch, headYaw, 0);
     return;
   }
@@ -350,9 +362,9 @@ function updatePlayer(dt) {
 
   // Sprinting only applies while moving straight forward; any strafe or
   // backward input drops to walk speed.
-  const sprinting = (keys['ShiftLeft'] || keys['ShiftRight']) && fwd === 1 && strafe === 0;
+  const sprinting = (keys['ShiftLeft'] || keys['ShiftRight']) && fwd === 1 && strafe === 0 && !wantCrouch;
   playerSprinting = !!sprinting;
-  const speed = sprinting ? RUN_SPEED : WALK_SPEED;
+  const speed = wantCrouch ? CROUCH_SPEED : (sprinting ? RUN_SPEED : WALK_SPEED);
   const sin = Math.sin(yaw), cos = Math.cos(yaw);
   // forward = (-sin, 0, -cos), right = (cos, 0, -sin)
   const k = Math.min(1, dt * 10);
@@ -507,6 +519,6 @@ function updatePlayer(dt) {
     headYaw = altSnapFrom + wrapPi(altSnapTo - altSnapFrom) * e2;
   }
 
-  camera.position.set(pos.x, pos.y + EYE_HEIGHT, pos.z);
+  camera.position.set(pos.x, pos.y + operatorEyeHeight(), pos.z);
   camera.rotation.set(pitch, headYaw, 0);
 }

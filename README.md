@@ -679,6 +679,232 @@ differ. `node dbg/task37_radial_style_consistency.js` compares their computed
 materials against the building wheel so future radials cannot drift into a
 different skin.
 
+## Rigged operator, modular clothing, and preview
+
+The humanoid is now the rigged **Operator**: 53 bones, 13 skinned modules and
+34 clips exported from `blender_mcp_test/operator_rig/operator_rigged.glb`
+(see that folder's `README.md` for the source and rebuild scripts). The game
+copy is `assets/operator/operator_character.glb` with the matching
+`operator_character.json` manifest. Loading is awaited in `client/boot.js`
+before stages run; if it ever fails, `BlockyPlayer` remains the fallback.
+
+`operator-character.js` (ES module, imported by boot) provides
+`OperatorCharacter`: a cloned skeleton with layered pose sampling. A full-body
+locomotion clip is evaluated first, then the masked upper-body carry clip is
+slerped over its 40 arm/torso/finger bones, then an action clip is laid over
+the same mask. Locomotion picks idle, forward/back/left/right walk, sprint,
+crouch idle, crouch walk, and jump start/air/land from the authoritative
+motion state. `client/stages/17b-operator.js` maps the existing gameplay
+timers to `draw_*` on hotbar change, `fire_*`, `reload_*`, `swing_tool`, and
+`bow_draw`/`bow_release`; clips remain in-place and the controller moves
+`avatar.root`.
+
+**First-person viewmodel: items only, no hands.** Dust renders only the held
+item in first person. The earlier first-person arm rig — `viewmodel-arms.js`,
+`assets/operator/viewmodel_arms.glb`, the `ViewmodelArms` class, the Operator
+forearm fallback and every first-person palm target, grip style, hand
+rotation, forearm hint, finger-curl and arm-visibility control — has been
+removed from the project. No first-person hand or arm meshes or skeleton are
+loaded, created, shown or animated, and the pose editor has no hand controls.
+
+First-person viewmodels keep every holdable item and its own animation.
+`updateViewmodel()` still computes the resting pose, locomotion/look sway, gun
+recoil, bow draw/aim and tool swing pose. After it runs, stage 17b's
+`opUpdateViewmodelAnimation(dt)` resolves authored first-person item keyframes
+for the current clip/time (`opAnimResolve('view', id, clip, t)`) and layers
+their additive position/rotation offsets and keyed movable-part transforms on
+top of that motion. The previously missing 11 item ids are built by
+`operatorBuildFpModel` (`kind:'operator'` in `ITEM_VIEWMODEL_BUILDERS`), which
+clones the same calibrated master held models used by world avatars. Night
+tinting, sway, recoil, muzzle flashes, casings, the bow arrow overlay, ammo
+and HUD behaviour are unchanged.
+
+- **Clothes are equipment, not baked into the character.** The player starts
+  wearing only the drab boxer shorts. Shirt, jacket, trousers, boots and the
+  chest rig are ordinary inventory items (upper starter slots 9–13, stack 1).
+  Opening **Tab** shows an **EQUIPMENT** paper-doll to the left of the unchanged
+  centered inventory. Drag a garment into its slot to equip it; clicking a
+  worn slot returns it to the first free inventory slot. Coverage is geometric:
+  shirt hides the torso body, jacket hides the arms body mesh, trousers hide
+  legs + underwear, boots hide bare feet, and open-jacket/front gaps reveal the
+  body. Equipping/unequipping swaps the displaced item in place and updates the
+  local third-person avatar, remote viewers and respawn state.
+- **Persistence and multiplayer.** `operatorEquipmentSnapshot()` is part of the
+  `player:loadout` profile payload; the server validates only the five slot →
+  garment-id pairs, saves `equipment` in each profile, restores it on token
+  reconnect, and clears it on respawn. `player:state` now also carries
+  `crouching`, `crouchBlend`, compact world velocity (`vx`, `vz`) and the
+  current `anim: { action, t, weight }` for remote rigs. Remote peers are
+  `OperatorCharacter` instances with the same equipment/name tag; their
+  `multiplayer.remotePlayers` entry includes `operator: true`, `equipment` and
+  the avatar root for diagnostics.
+- **Hold C** crouches: eye height blends 1.70 → 1.12 m, walk target runs at
+  1.75 m/s instead of 3.64, and sprint is suppressed. The rig uses the crouch
+  idle / crouch walk clips while held and blends out on release. Jump, ladder,
+  movement/collision rules and the existing tuned walk/sprint values are
+  unchanged otherwise.
+- **Press V** to toggle a local third-person preview while pointer controls are
+  active. It shows the same local rig, equipment and held prop from an
+  over-the-shoulder camera; the first-person item viewmodel is hidden in
+  that mode. Press **V** again to return to the normal first-person view. This
+  is a local inspection preview (default remains first-person); remote avatars
+  are always third-person rigs. Their hands are world-avatar hands, separate
+  from the removed first-person hands, and are unchanged.
+- **Held-item models and world-avatar grips.** Every hotbar-holdable item has a
+  calibrated held model (used by the third-person/remote avatars and cloned for
+  the first-person item viewmodel). The 25 non-clothing items are covered:
+  Rifle, Uzi, Axe, Pickaxe, Bow, Wood, raw ores, Building Plan, Door, Ladder,
+  Furnace, Chest, Small Chest, Code Lock, Arrow, the two bullet boxes, Metal,
+  High Quality Metal, Sulfur, Charcoal and Gunpowder. Clothing is
+  equipment-only and is kept out of the hotbar rather than being treated as an
+  invisible held tool.
+  - `opBuildHeldMaster` in stage 17b builds one shared item model per id with
+    its origin at the actual grip: the Rifle/Uzi use their authored native
+    pistol-grip coordinates; Axe/Pickaxe use the wrapped haft below the head;
+    Bow uses the leather grip; one-handed items use a lower-right/front cradle
+    point on their real model. Furnace/chest/door/ladder/code-lock now use
+    hand-held model scales instead of their full world-drop size. Arrow, the
+    bullet boxes, two refined metals, sulfur, charcoal and gunpowder got small
+    authored 3D held models (no more box placeholder).
+  - World hands (local V preview and all remote Operator avatars only):
+    `OP_HAND_ORIENT` specifies each grip's knuckle direction and back-of-hand
+    direction in the root frame (`pistolR`, `supportL`, `verticalR`, `bowL`,
+    `bowLfp`, `stringR`, `cradleR`). `opHandAxes` converts these into world
+    quaternions; `solveArmIK` takes the hand's palm direction into account and
+    stage 17b writes the hand quaternion explicitly after the elbow solve.
+    Finger curls come from the carry/action clip. These world-avatar grip
+    tables remain runtime code for third-person avatars; they are no longer
+    exposed or editable in the pose editor.
+  - The world anchors the prop to the animated right palm before IK; for the
+    Bow it anchors to the left grip. The Rifle's left hand is re-solved onto
+    the fore-end and follows the authored magazine gesture during reload; the
+    Bow right hand is re-solved onto the moving string/nock as the string draws
+    and releases; tool swings use the swing arc. For one-handed items the
+    unused left arm is restored from the `carry_unarmed` clip each frame so it
+    hangs relaxed at the side for both the local preview and remote avatars.
+  - First person clones those items with `operatorBuildFpModel` and renders the
+    item alone. Its authored motion is item-level: the resting viewmodel pose
+    plus sway, recoil, bow and swing layers, and the optional additive item
+    keyframes authored in the Pose Editor below. There is no first-person IK,
+    no hand mesh and no arm-visibility state.
+- **Rigged corpse snapshot.** Death of an operator avatar now snapshots the
+  posed skeleton into one rigid full-body corpse (the legacy BlockyPlayer
+  detached-limb path is unchanged for that fallback), so no live unbound
+  SkinnedMesh is left behind.
+
+Diagnostics: `window.__island.operator` exposes `{ equipment, apply(eq),
+unequip(slot), setThirdPerson(bool), avatar, animation, equipState,
+viewmodel }`; `viewmodel` is `{ visible, state }` with
+`state = { carry, clip, action, time }` for the first-person held item.
+`__island.player.crouching`/`crouchBlend` and `__island.thirdPerson` are
+getters. Probes in `dbg/operator_*`: `operator_studio_shot.js` (asset/layer
+QA), `operator_holdable_probe.js` (deterministic per-item first-person item +
+four third-person-angle screenshots and action poses for all holdables; writes
+`dbg/operator_holdable_shots/`), `operator_fp_probe.js` (real-time first-person
+screenshots for axe, pickaxe, bow, rifle and uzi — items only, zero
+first-person arm nodes for each), `operator_wardrobe_probe.js` (server
+persistence + real DOM drag/drop + crouch/preview), `operator_multiplayer_probe.js`
+(two browsers: equipment and animation sync), `operator_action_probe.js`
+(gun fire/reload, swing, bow draw, corpse snapshot; uses
+`operator.viewmodel.state`). `operator-studio.html` is the standalone world-rig
+studio; `gun-studio.html` remains the gun/icon studio.
+
+### Pose Editor — default item poses and a keyframe editor
+
+Open **`http://localhost:8021/pose-tuner.html`** while the game server is
+running (same host/port as the game). The page embeds the real game runtime in
+an iframe with its animation loop frozen, so the preview is the real
+first-person held-item renderer: the actual viewmodel item with `updateViewmodel()`
+and `opUpdateViewmodelAnimation()` running, and no hands.
+
+The editor only touches first-person **item** data. It has two jobs:
+
+1. **Default item pose** — pick any of the **25 holdables** and drag the
+   **POSITION** (camera-local metres, +X right · +Y up · −Z forward) and
+   **ROTATION** (Euler XYZ degrees) sliders. These edit the resting pose the
+   item returns to with no key selected: `GUN_VIEW_POSES[id].rest` for
+   Rifle/Uzi, `VM_BOW_REST` for Bow, per-item `ITEM_VIEWMODEL_POSES[id].rest`
+   for everyone else (Axe and Pickaxe have their own copies instead of sharing
+   `VM_REST`). Gun recoil/sway, bow aim and tool swing layer on top of the
+   resting pose. The Default Item Pose card always edits this default, even
+   while a keyframe is selected.
+2. **Keyframe Editor** — choose an animation clip the selected item actually
+   has (carry cycle, draw, tool swing, bow draw/release, rifle/Uzi reload/fire),
+   scrub normalised clip time, **Play / Pause**, Loop and change Speed. Every
+   key is an **additive item offset** at a normalised clip time:
+   - **KEY POSITION OFFSET** (metres) and **KEY ROTATION OFFSET** (degrees
+     Euler XYZ), shown in the Keyframe Editor only while a ◆ key is selected.
+     The offset is added to the clip's own first-person item animation. A key
+     starts at zero, so adding it does not change the authored animation; move
+     the sliders to push/pull or turn the item at that moment. The game's
+     non-linear held-item motion (e.g. the tool swing arc or bow draw pose)
+     keeps playing underneath.
+   - Offsets are interpolated linearly between the surrounding keys and clamp
+     before the first/after the last key. Add another zero key later in the
+     clip to return the item to the authored animation. Use **+ Add key at
+     time**, click a ◆ chip to edit that key (the preview parks at its time),
+     **Zero this key's offset**, **Delete selected key** or **Clear clip keys**.
+   - **Keyframe Movable Parts** (visible only while a key is selected): pick any
+     named node prefix of the item's model (for example `SR_Mag` for the whole
+     rifle magazine family, a longer prefix for one piece, or
+     `BSR_Receiver_Bolt` on the Uzi). Its position/rotation offsets are
+     model-local; all matching nodes move rigidly around their shared pivot.
+     Part tracks are stored on that key only. The picker comes from the real
+     model node names. For the Bow, **Bow string nock — pull point**
+     (`@bow-nock`) is a special deforming part: its position offset reshapes
+     both string halves and moves the nock point; keyframe it in `bow_draw` /
+     `bow_release` to author the pull. Other uses: magazine during reload,
+     bolt/slide/barrel piece during fire, trigger, sight, any node group.
+   - Clip data is stored per item and per clip under `OP_ANIM.view[id][clip]`
+     as `{ t, pose: { viewOffset: { p, r }, parts } }`; the runtime samples it
+     in normal play, the Pose Editor preview and via the file/browser override
+     hooks. Keyframes only move the held item — they never create hands or
+     touch the third-person avatar. World-avatar animation tracks in imported
+     data remain runtime-only and are not exposed by the editor.
+
+How edits are saved:
+
+1. **Save in this browser** writes the live item tables to `localStorage`
+   (`dust.operator.poseOverrides.v1`). Every subsequent normal game load (and
+   other tabs on the same origin) applies it after the code defaults, so you
+   can tune and immediately play with the result. **Forget browser save**
+   removes it; the preview keeps its current values until this page is
+   reloaded.
+2. **Download overrides JSON** produces `operator_grip_overrides.json`
+   (version 2): `{ version, savedAt, viewPose, anim: { view }, parts: { view } }`.
+   Replace `assets/operator/operator_grip_overrides.json` with it; `boot.js`
+   fetches that file before stages and stage 17b applies it for everyone using
+   this build. Clear the browser save afterwards so it does not mask the file.
+   The shipped default is `{}` (no overrides). Legacy `hand`, `fp` and `world`
+   sections from the removed hand editor are ignored on import/boot; they
+   cannot change world-avatar hands either.
+3. **Reset this item / Reset everything** restores the code-default item poses
+   and clears the view keyframes and keyed part tracks. Reset everything does
+   not alter the saved browser override; click Save in this browser afterwards
+   if you want that reset to persist.
+4. **Import overrides JSON** loads an exported item-pose file into the live
+   preview.
+
+Every editable number is a range slider with a live numeric readout; there
+are no number spinners and no hand/world controls. Files: `pose-tuner.html`,
+`pose-tuner.js`, the item tuning + animation methods on
+`window.__operatorPoseTuner` at the end of stage 17b, the `opUpdateViewmodelAnimation`
+runtime pass, and the boot-time `operatorGripOverrides` hook in
+`client/boot.js`. Probes: `dbg/operator_pose_tuner_probe.js` (editor boots,
+only item pose + keyframe cards/sliders exist, no hand/arms API or scene nodes,
+default item pose moves the real viewmodel, item switching, slider audit,
+browser save/reload/forget, reset, item-only export and legacy-section ignore;
+19/19 checks), `dbg/operator_studio_probe.js` (clip preview, additive
+position/rotation keyframes unchanged at zero, non-linear authored swing kept
+under offsets, interpolation, playback, chip selection, delete/clear,
+persistence, bow draw offset layering; 24/24 checks),
+`dbg/operator_parts_probe.js` (keyframe-only part card, keyed bowstring nock
+pull, keyed magazine rigid move/rotation, persistence and replay; 13/13
+checks) and `dbg/operator_override_probe.js` (override file item poses and
+additive keyframe applied in the normal game loop, legacy hand sections
+ignored; 7/7 checks). Screenshots are under `dbg/operator_pose_tuner_shots/`
+and `dbg/operator_fp_shots/`.
+
 ## Controls
 
 **WASD** move, **Shift** sprint, **Space** jump, **mouse** look, **LMB**
@@ -686,7 +912,9 @@ use/swing/fire (hold on Uzi for automatic fire), **RMB** aim bow, **R**
 manually reload the held firearm over one second, **Tab** inventory, **Q**
 crafting, **1–6** hotbar, **E**
 interact/pick up (hold on a furnace for its radial), **Esc** options. Drag
-items out of the inventory to throw them.
+items out of the inventory to throw them. **Hold C** crouch, **V** local
+third-person preview. With inventory open, drag clothing into the EQUIPMENT
+panel or click a worn slot to remove it.
 
 - Selecting the **Building Plan** (hotbar slot 2) enters build mode and holds
   the blueprint low in the right hand. The whole held sheet sits below and to

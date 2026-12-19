@@ -34,12 +34,21 @@ const ROOM_STATE_KEYS = new Set(['name', 'savedAt', 'clock', 'timeOfDay', 'trees
 // Ops that do not change persistent room state on their own. Everything else
 // goes through handleOp as a durable mutation and schedules a quick save.
 const QUIET_OPS = new Set(['player:state', 'player:hit', 'arrow:update', 'lock:knock']);
-const PROFILE_STATE_KEYS = new Set(['token', 'player', 'inventory', 'selected', 'guns', 'bow', 'lastSeenAt']);
+const PROFILE_STATE_KEYS = new Set(['token', 'player', 'inventory', 'selected', 'guns', 'bow', 'equipment', 'lastSeenAt']);
 const PLAYER_COLORS_SET = new Set(PLAYER_COLORS);
+const EQUIPMENT_IDS = Object.freeze({ shirt: 'field_shirt', jacket: 'field_jacket', trousers: 'cargo_trousers', boots: 'field_boots', rig: 'chest_rig' });
+
+function sanitizeEquipment(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [slot, id] of Object.entries(EQUIPMENT_IDS)) if (raw[slot] === id) out[slot] = id;
+  return out;
+}
 
 function freshPlayer(id, name, color) {
   return { id, name, color, x: 0, y: 0, z: 0, yaw: 0, headYaw: 0, pitch: 0, ready: false,
-    health: 100, hunger: 100, water: 100, alive: true, diedAt: null };
+    health: 100, hunger: 100, water: 100, alive: true, diedAt: null,
+    vx: 0, vz: 0, crouching: false, crouchBlend: 0, anim: null, equipment: {} };
 }
 
 class Room {
@@ -131,7 +140,7 @@ class Room {
       if (!id || this.clients.has(id) || this.world.players.has(id) || this.profileById(id)) id = 'p' + crypto.randomBytes(5).toString('hex');
       let name = cleanText(client.requestedName || client.name || '', 18, 'Wanderer');
       const color = PLAYER_COLORS_SET.has(client.guestColor) ? client.guestColor : PLAYER_COLORS[0];
-      profile = { token, player: freshPlayer(id, name, color), inventory: null, selected: 0, guns: null, bow: null,
+      profile = { token, player: freshPlayer(id, name, color), inventory: null, selected: 0, guns: null, bow: null, equipment: {},
         lastSeenAt: now, _extra: {} };
       this.profiles.set(token, profile);
     } else if (client.requestedName) {
@@ -140,8 +149,10 @@ class Room {
       profile.player.name = client.requestedName;
     }
     const p = profile.player;
+    profile.equipment = sanitizeEquipment(profile.equipment);
     client.profile = profile;
     client.player = p;
+    p.equipment = { ...(profile.equipment || {}) };
     client.id = p.id; client.name = p.name; client.color = p.color;
     client.playerToken = token;
     client.identityRestored = restored;
@@ -175,6 +186,7 @@ class Room {
       selected: restored ? pr.selected : 0,
       guns: restored && pr.guns ? { ...pr.guns, magazines: { ...pr.guns.magazines } } : null,
       bow: restored && pr.bow ? { ...pr.bow, chambered: pr.bow.chambered ? 1 : 0 } : null,
+      equipment: restored ? sanitizeEquipment(pr.equipment) : {},
     };
   }
 
@@ -230,6 +242,12 @@ class Room {
       ? { tool: cleanText(s.swing.tool, 24, ''), t: clampNum(s.swing.t, 0, 1, 0) } : null;
     p.bow = s.bow && typeof s.bow === 'object'
       ? { drawing: !!s.bow.drawing, ready: !!s.bow.ready, drawT: clampNum(s.bow.drawT, 0, 2, 0) } : null;
+    p.vx = clampNum(s.vx, -100, 100, 0); p.vz = clampNum(s.vz, -100, 100, 0);
+    p.crouching = !!s.crouching; p.crouchBlend = clampNum(s.crouchBlend, 0, 1, 0);
+    p.anim = s.anim && typeof s.anim === 'object' && typeof s.anim.action === 'string'
+      ? { action: cleanText(s.anim.action, 40, ''), t: clampNum(s.anim.t, 0, 1, 0), weight: clampNum(s.anim.weight, 0, 1, 1) }
+      : null;
+    if (client.profile) p.equipment = sanitizeEquipment(client.profile.equipment);
     // Vitals are per-player and travel with the existing 20 Hz owner state.
     // Health is clamped to the real 0..100 range. Owner state may LOWER it
     // (normal local damage / legacy debug hooks) but never heal it here:
@@ -280,6 +298,10 @@ class Room {
           } };
         }
         if (msg.bow && typeof msg.bow === 'object') pr.bow = { ...(pr.bow && typeof pr.bow === 'object' ? pr.bow : {}), chambered: msg.bow.chambered ? 1 : 0 };
+        if (msg.equipment && typeof msg.equipment === 'object') {
+          pr.equipment = sanitizeEquipment(msg.equipment);
+          c.player.equipment = { ...pr.equipment };
+        }
         pr.lastSeenAt = Date.now();
         return;
       }
@@ -294,7 +316,9 @@ class Room {
         // client defaults" so a crash in the brief window before the client's
         // first post-respawn loadout sync can never restore the old empty
         // death inventory onto the reborn player.
-        if (c.profile) { c.profile.inventory = null; c.profile.selected = 0; c.profile.guns = null; c.profile.bow = null; }
+        p.vx = 0; p.vz = 0; p.crouching = false; p.crouchBlend = 0; p.anim = null;
+        if (c.profile) { c.profile.inventory = null; c.profile.selected = 0; c.profile.guns = null; c.profile.bow = null; c.profile.equipment = {}; }
+        p.equipment = {};
         this.broadcast({ t: 'player:state', state: { ...p } });
         return;
       }
@@ -837,6 +861,7 @@ class Room {
         inventory: Array.isArray(pr.inventory) ? cloneStacks(pr.inventory) : null,
         selected: pr.selected, guns: pr.guns ? { ...pr.guns, magazines: { ...pr.guns.magazines } } : null,
         bow: pr.bow ? { ...pr.bow, chambered: pr.bow.chambered ? 1 : 0 } : null,
+        equipment: sanitizeEquipment(pr.equipment),
         lastSeenAt: pr.lastSeenAt || 0,
       });
     }
@@ -1045,8 +1070,10 @@ class Room {
         uzi: Math.floor(clampNum(gm.uzi, 0, GUN_SPECS.uzi.magazine, GUN_SPECS.uzi.magazine)),
       } } : null;
       const bow = raw.bow && typeof raw.bow === 'object' && !Array.isArray(raw.bow) ? { ...raw.bow, chambered: raw.bow.chambered ? 1 : 0 } : null;
+      const equipment = sanitizeEquipment(raw.equipment);
+      player.equipment = { ...equipment };
       this.profiles.set(token, { _extra: extra, token, player, inventory, selected: Math.max(0, Math.min(5, Math.floor(clampNum(raw.selected, 0, 5, 0)))),
-        guns, bow, lastSeenAt: Number.isFinite(Number(raw.lastSeenAt)) ? Number(raw.lastSeenAt) : 0 });
+        guns, bow, equipment, lastSeenAt: Number.isFinite(Number(raw.lastSeenAt)) ? Number(raw.lastSeenAt) : 0 });
       seenIds.add(id);
     }
     return true;

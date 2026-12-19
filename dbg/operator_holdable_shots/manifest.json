@@ -1,0 +1,3242 @@
+{
+ "ids": [
+  "rifle",
+  "uzi",
+  "axe",
+  "pickaxe",
+  "bow",
+  "wood",
+  "stone",
+  "metal_ore",
+  "high_quality_metal_ore",
+  "sulfur_ore",
+  "build_plan",
+  "door",
+  "ladder",
+  "furnace",
+  "chest",
+  "small_chest",
+  "code_lock",
+  "arrow",
+  "rifle_bullets",
+  "9mm_bullets",
+  "metal",
+  "high_quality_metal",
+  "sulfur",
+  "charcoal",
+  "gunpowder",
+  "field_shirt",
+  "field_jacket",
+  "cargo_trousers",
+  "field_boots",
+  "chest_rig"
+ ],
+ "manifest": {
+  "rifle": {
+   "info": {
+    "vm": "rifle",
+    "viewmodelVisible": false,
+    "hasVmMesh": true,
+    "viewmodel": null,
+    "equip": {
+     "id": "rifle",
+     "kind": "rifle",
+     "prevKind": "tool",
+     "t": 0.42,
+     "dur": 0.42,
+     "active": false
+    },
+    "anim": {
+     "loco": "idle",
+     "carry": "rifle",
+     "action": null,
+     "cycle": 0.29999999999999993,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "fp": {
+    "viewmodel": {
+     "carry": "rifle",
+     "clip": "carry_rifle",
+     "action": null,
+     "time": 0.022727272234672368
+    },
+    "visible": true,
+    "anim": {
+     "loco": "idle",
+     "carry": "rifle",
+     "action": null,
+     "cycle": 0.29999999999999993,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "tp": {
+    "frontR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "rifle",
+      "action": null,
+      "cycle": 0.3222222222222221,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "rifle",
+     "heldHidden": false,
+     "propNames": [
+      "rifle"
+     ]
+    },
+    "frontL": {
+     "anim": {
+      "loco": "idle",
+      "carry": "rifle",
+      "action": null,
+      "cycle": 0.3444444444444442,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "rifle",
+     "heldHidden": false,
+     "propNames": [
+      "rifle"
+     ]
+    },
+    "sideR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "rifle",
+      "action": null,
+      "cycle": 0.36666666666666636,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "rifle",
+     "heldHidden": false,
+     "propNames": [
+      "rifle"
+     ]
+    },
+    "back": {
+     "anim": {
+      "loco": "idle",
+      "carry": "rifle",
+      "action": null,
+      "cycle": 0.3888888888888885,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "rifle",
+     "heldHidden": false,
+     "propNames": [
+      "rifle"
+     ]
+    }
+   }
+  },
+  "uzi": {
+   "info": {
+    "vm": "uzi",
+    "viewmodelVisible": false,
+    "hasVmMesh": true,
+    "viewmodel": null,
+    "equip": {
+     "id": "uzi",
+     "kind": "uzi",
+     "prevKind": "rifle",
+     "t": 0.32,
+     "dur": 0.32,
+     "active": false
+    },
+    "anim": {
+     "loco": "idle",
+     "carry": "uzi",
+     "action": null,
+     "cycle": 0.6888888888888874,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "fp": {
+    "viewmodel": {
+     "carry": "uzi",
+     "clip": "carry_uzi",
+     "action": null,
+     "time": 0.025
+    },
+    "visible": true,
+    "anim": {
+     "loco": "idle",
+     "carry": "uzi",
+     "action": null,
+     "cycle": 0.6888888888888874,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "tp": {
+    "frontR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "uzi",
+      "action": null,
+      "cycle": 0.7111111111111096,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "uzi",
+     "heldHidden": false,
+     "propNames": [
+      "uzi"
+     ]
+    },
+    "frontL": {
+     "anim": {
+      "loco": "idle",
+      "carry": "uzi",
+      "action": null,
+      "cycle": 0.7333333333333317,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "uzi",
+     "heldHidden": false,
+     "propNames": [
+      "uzi"
+     ]
+    },
+    "sideR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "uzi",
+      "action": null,
+      "cycle": 0.7555555555555539,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "uzi",
+     "heldHidden": false,
+     "propNames": [
+      "uzi"
+     ]
+    },
+    "back": {
+     "anim": {
+      "loco": "idle",
+      "carry": "uzi",
+      "action": null,
+      "cycle": 0.777777777777776,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "uzi",
+     "heldHidden": false,
+     "propNames": [
+      "uzi"
+     ]
+    }
+   }
+  },
+  "axe": {
+   "info": {
+    "vm": "axe",
+    "viewmodelVisible": false,
+    "hasVmMesh": true,
+    "viewmodel": null,
+    "equip": {
+     "id": "axe",
+     "kind": "tool",
+     "prevKind": "uzi",
+     "t": 0.3,
+     "dur": 0.3,
+     "active": false
+    },
+    "anim": {
+     "loco": "idle",
+     "carry": "tool",
+     "action": null,
+     "cycle": 0.07777777777777531,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "fp": {
+    "viewmodel": {
+     "carry": "tool",
+     "clip": "carry_tool",
+     "action": null,
+     "time": 0.025
+    },
+    "visible": true,
+    "anim": {
+     "loco": "idle",
+     "carry": "tool",
+     "action": null,
+     "cycle": 0.07777777777777531,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "tp": {
+    "frontR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "tool",
+      "action": null,
+      "cycle": 0.09999999999999751,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "axe",
+     "heldHidden": false,
+     "propNames": [
+      "axe"
+     ]
+    },
+    "frontL": {
+     "anim": {
+      "loco": "idle",
+      "carry": "tool",
+      "action": null,
+      "cycle": 0.1222222222222197,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "axe",
+     "heldHidden": false,
+     "propNames": [
+      "axe"
+     ]
+    },
+    "sideR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "tool",
+      "action": null,
+      "cycle": 0.14444444444444196,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "axe",
+     "heldHidden": false,
+     "propNames": [
+      "axe"
+     ]
+    },
+    "back": {
+     "anim": {
+      "loco": "idle",
+      "carry": "tool",
+      "action": null,
+      "cycle": 0.16666666666666421,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "axe",
+     "heldHidden": false,
+     "propNames": [
+      "axe"
+     ]
+    }
+   }
+  },
+  "pickaxe": {
+   "info": {
+    "vm": "pickaxe",
+    "viewmodelVisible": false,
+    "hasVmMesh": true,
+    "viewmodel": null,
+    "equip": {
+     "id": "pickaxe",
+     "kind": "tool",
+     "prevKind": "tool",
+     "t": 0.3,
+     "dur": 0.3,
+     "active": false
+    },
+    "anim": {
+     "loco": "idle",
+     "carry": "tool",
+     "action": null,
+     "cycle": 0.46666666666666357,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "fp": {
+    "viewmodel": {
+     "carry": "tool",
+     "clip": "carry_tool",
+     "action": null,
+     "time": 0.025
+    },
+    "visible": true,
+    "anim": {
+     "loco": "idle",
+     "carry": "tool",
+     "action": null,
+     "cycle": 0.46666666666666357,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "tp": {
+    "frontR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "tool",
+      "action": null,
+      "cycle": 0.4888888888888857,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "pickaxe",
+     "heldHidden": false,
+     "propNames": [
+      "pickaxe"
+     ]
+    },
+    "frontL": {
+     "anim": {
+      "loco": "idle",
+      "carry": "tool",
+      "action": null,
+      "cycle": 0.5111111111111079,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "pickaxe",
+     "heldHidden": false,
+     "propNames": [
+      "pickaxe"
+     ]
+    },
+    "sideR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "tool",
+      "action": null,
+      "cycle": 0.53333333333333,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "pickaxe",
+     "heldHidden": false,
+     "propNames": [
+      "pickaxe"
+     ]
+    },
+    "back": {
+     "anim": {
+      "loco": "idle",
+      "carry": "tool",
+      "action": null,
+      "cycle": 0.5555555555555521,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "pickaxe",
+     "heldHidden": false,
+     "propNames": [
+      "pickaxe"
+     ]
+    }
+   }
+  },
+  "bow": {
+   "info": {
+    "vm": "bow",
+    "viewmodelVisible": false,
+    "hasVmMesh": true,
+    "viewmodel": null,
+    "equip": {
+     "id": "bow",
+     "kind": "bow",
+     "prevKind": "tool",
+     "t": 0.38,
+     "dur": 0.38,
+     "active": false
+    },
+    "anim": {
+     "loco": "idle",
+     "carry": "bow",
+     "action": null,
+     "cycle": 0.8555555555555511,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "fp": {
+    "viewmodel": {
+     "carry": "bow",
+     "clip": "carry_bow",
+     "action": null,
+     "time": 0.025
+    },
+    "visible": true,
+    "anim": {
+     "loco": "idle",
+     "carry": "bow",
+     "action": null,
+     "cycle": 0.8555555555555511,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "tp": {
+    "frontR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "bow",
+      "action": null,
+      "cycle": 0.8777777777777732,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "bow",
+     "heldHidden": false,
+     "propNames": [
+      "bow"
+     ]
+    },
+    "frontL": {
+     "anim": {
+      "loco": "idle",
+      "carry": "bow",
+      "action": null,
+      "cycle": 0.8999999999999954,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "bow",
+     "heldHidden": false,
+     "propNames": [
+      "bow"
+     ]
+    },
+    "sideR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "bow",
+      "action": null,
+      "cycle": 0.9222222222222175,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "bow",
+     "heldHidden": false,
+     "propNames": [
+      "bow"
+     ]
+    },
+    "back": {
+     "anim": {
+      "loco": "idle",
+      "carry": "bow",
+      "action": null,
+      "cycle": 0.9444444444444396,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "bow",
+     "heldHidden": false,
+     "propNames": [
+      "bow"
+     ]
+    }
+   }
+  },
+  "wood": {
+   "info": {
+    "vm": "wood",
+    "viewmodelVisible": false,
+    "hasVmMesh": true,
+    "viewmodel": null,
+    "equip": {
+     "id": "wood",
+     "kind": "item",
+     "prevKind": "bow",
+     "t": 0.28,
+     "dur": 0.28,
+     "active": false
+    },
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.24444444444443966,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "fp": {
+    "viewmodel": {
+     "carry": "item",
+     "clip": "carry_item",
+     "action": null,
+     "time": 0.025
+    },
+    "visible": true,
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.24444444444443966,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "tp": {
+    "frontR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.26666666666666183,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "wood",
+     "heldHidden": false,
+     "propNames": [
+      "wood"
+     ]
+    },
+    "frontL": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.288888888888884,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "wood",
+     "heldHidden": false,
+     "propNames": [
+      "wood"
+     ]
+    },
+    "sideR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.3111111111111061,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "wood",
+     "heldHidden": false,
+     "propNames": [
+      "wood"
+     ]
+    },
+    "back": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.33333333333332826,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "wood",
+     "heldHidden": false,
+     "propNames": [
+      "wood"
+     ]
+    }
+   }
+  },
+  "stone": {
+   "info": {
+    "vm": "stone",
+    "viewmodelVisible": false,
+    "hasVmMesh": true,
+    "viewmodel": null,
+    "equip": {
+     "id": "stone",
+     "kind": "item",
+     "prevKind": "item",
+     "t": 0.28,
+     "dur": 0.28,
+     "active": false
+    },
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.6333333333333272,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "fp": {
+    "viewmodel": {
+     "carry": "item",
+     "clip": "carry_item",
+     "action": null,
+     "time": 0.025
+    },
+    "visible": true,
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.6333333333333272,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "tp": {
+    "frontR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.6555555555555493,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "stone",
+     "heldHidden": false,
+     "propNames": [
+      "stone"
+     ]
+    },
+    "frontL": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.6777777777777715,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "stone",
+     "heldHidden": false,
+     "propNames": [
+      "stone"
+     ]
+    },
+    "sideR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.6999999999999936,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "stone",
+     "heldHidden": false,
+     "propNames": [
+      "stone"
+     ]
+    },
+    "back": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.7222222222222158,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "stone",
+     "heldHidden": false,
+     "propNames": [
+      "stone"
+     ]
+    }
+   }
+  },
+  "metal_ore": {
+   "info": {
+    "vm": "metal_ore",
+    "viewmodelVisible": false,
+    "hasVmMesh": true,
+    "viewmodel": null,
+    "equip": {
+     "id": "metal_ore",
+     "kind": "item",
+     "prevKind": "item",
+     "t": 0.28,
+     "dur": 0.28,
+     "active": false
+    },
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.02222222222221487,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "fp": {
+    "viewmodel": {
+     "carry": "item",
+     "clip": "carry_item",
+     "action": null,
+     "time": 0.025
+    },
+    "visible": true,
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.02222222222221487,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "tp": {
+    "frontR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.0444444444444371,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "metal_ore",
+     "heldHidden": false,
+     "propNames": [
+      "metal_ore"
+     ]
+    },
+    "frontL": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.06666666666665932,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "metal_ore",
+     "heldHidden": false,
+     "propNames": [
+      "metal_ore"
+     ]
+    },
+    "sideR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.08888888888888152,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "metal_ore",
+     "heldHidden": false,
+     "propNames": [
+      "metal_ore"
+     ]
+    },
+    "back": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.11111111111110372,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "metal_ore",
+     "heldHidden": false,
+     "propNames": [
+      "metal_ore"
+     ]
+    }
+   }
+  },
+  "high_quality_metal_ore": {
+   "info": {
+    "vm": "high_quality_metal_ore",
+    "viewmodelVisible": false,
+    "hasVmMesh": true,
+    "viewmodel": null,
+    "equip": {
+     "id": "high_quality_metal_ore",
+     "kind": "item",
+     "prevKind": "item",
+     "t": 0.28,
+     "dur": 0.28,
+     "active": false
+    },
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.4111111111111033,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "fp": {
+    "viewmodel": {
+     "carry": "item",
+     "clip": "carry_item",
+     "action": null,
+     "time": 0.025
+    },
+    "visible": true,
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.4111111111111033,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "tp": {
+    "frontR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.43333333333332547,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "high_quality_metal_ore",
+     "heldHidden": false,
+     "propNames": [
+      "high_quality_metal_ore"
+     ]
+    },
+    "frontL": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.4555555555555476,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "high_quality_metal_ore",
+     "heldHidden": false,
+     "propNames": [
+      "high_quality_metal_ore"
+     ]
+    },
+    "sideR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.47777777777776975,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "high_quality_metal_ore",
+     "heldHidden": false,
+     "propNames": [
+      "high_quality_metal_ore"
+     ]
+    },
+    "back": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.4999999999999919,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "high_quality_metal_ore",
+     "heldHidden": false,
+     "propNames": [
+      "high_quality_metal_ore"
+     ]
+    }
+   }
+  },
+  "sulfur_ore": {
+   "info": {
+    "vm": "sulfur_ore",
+    "viewmodelVisible": false,
+    "hasVmMesh": true,
+    "viewmodel": null,
+    "equip": {
+     "id": "sulfur_ore",
+     "kind": "item",
+     "prevKind": "item",
+     "t": 0.28,
+     "dur": 0.28,
+     "active": false
+    },
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.7999999999999908,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "fp": {
+    "viewmodel": {
+     "carry": "item",
+     "clip": "carry_item",
+     "action": null,
+     "time": 0.025
+    },
+    "visible": true,
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.7999999999999908,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "tp": {
+    "frontR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.822222222222213,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "sulfur_ore",
+     "heldHidden": false,
+     "propNames": [
+      "sulfur_ore"
+     ]
+    },
+    "frontL": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.8444444444444351,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "sulfur_ore",
+     "heldHidden": false,
+     "propNames": [
+      "sulfur_ore"
+     ]
+    },
+    "sideR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.8666666666666573,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "sulfur_ore",
+     "heldHidden": false,
+     "propNames": [
+      "sulfur_ore"
+     ]
+    },
+    "back": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.8888888888888794,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "sulfur_ore",
+     "heldHidden": false,
+     "propNames": [
+      "sulfur_ore"
+     ]
+    }
+   }
+  },
+  "build_plan": {
+   "info": {
+    "vm": "build_plan",
+    "viewmodelVisible": false,
+    "hasVmMesh": true,
+    "viewmodel": null,
+    "equip": {
+     "id": "build_plan",
+     "kind": "item",
+     "prevKind": "item",
+     "t": 0.28,
+     "dur": 0.28,
+     "active": false
+    },
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.18888888888887914,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "fp": {
+    "viewmodel": {
+     "carry": "item",
+     "clip": "carry_item",
+     "action": null,
+     "time": 0.025
+    },
+    "visible": true,
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.18888888888887914,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "tp": {
+    "frontR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.2111111111111014,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "build_plan",
+     "heldHidden": false,
+     "propNames": [
+      "build_plan"
+     ]
+    },
+    "frontL": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.23333333333332365,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "build_plan",
+     "heldHidden": false,
+     "propNames": [
+      "build_plan"
+     ]
+    },
+    "sideR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.2555555555555459,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "build_plan",
+     "heldHidden": false,
+     "propNames": [
+      "build_plan"
+     ]
+    },
+    "back": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.277777777777768,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "build_plan",
+     "heldHidden": false,
+     "propNames": [
+      "build_plan"
+     ]
+    }
+   }
+  },
+  "door": {
+   "info": {
+    "vm": "door",
+    "viewmodelVisible": false,
+    "hasVmMesh": true,
+    "viewmodel": null,
+    "equip": {
+     "id": "door",
+     "kind": "item",
+     "prevKind": "item",
+     "t": 0.28,
+     "dur": 0.28,
+     "active": false
+    },
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.577777777777767,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "fp": {
+    "viewmodel": {
+     "carry": "item",
+     "clip": "carry_item",
+     "action": null,
+     "time": 0.025
+    },
+    "visible": true,
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.577777777777767,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "tp": {
+    "frontR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.5999999999999891,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "door",
+     "heldHidden": false,
+     "propNames": [
+      "door"
+     ]
+    },
+    "frontL": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.6222222222222112,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "door",
+     "heldHidden": false,
+     "propNames": [
+      "door"
+     ]
+    },
+    "sideR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.6444444444444334,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "door",
+     "heldHidden": false,
+     "propNames": [
+      "door"
+     ]
+    },
+    "back": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.6666666666666555,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "door",
+     "heldHidden": false,
+     "propNames": [
+      "door"
+     ]
+    }
+   }
+  },
+  "ladder": {
+   "info": {
+    "vm": "ladder",
+    "viewmodelVisible": false,
+    "hasVmMesh": true,
+    "viewmodel": null,
+    "equip": {
+     "id": "ladder",
+     "kind": "item",
+     "prevKind": "item",
+     "t": 0.28,
+     "dur": 0.28,
+     "active": false
+    },
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.9666666666666545,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "fp": {
+    "viewmodel": {
+     "carry": "item",
+     "clip": "carry_item",
+     "action": null,
+     "time": 0.025
+    },
+    "visible": true,
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.9666666666666545,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "tp": {
+    "frontR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.9888888888888766,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "ladder",
+     "heldHidden": false,
+     "propNames": [
+      "ladder"
+     ]
+    },
+    "frontL": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.011111111111098878,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "ladder",
+     "heldHidden": false,
+     "propNames": [
+      "ladder"
+     ]
+    },
+    "sideR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.0333333333333211,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "ladder",
+     "heldHidden": false,
+     "propNames": [
+      "ladder"
+     ]
+    },
+    "back": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.055555555555543326,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "ladder",
+     "heldHidden": false,
+     "propNames": [
+      "ladder"
+     ]
+    }
+   }
+  },
+  "furnace": {
+   "info": {
+    "vm": "furnace",
+    "viewmodelVisible": false,
+    "hasVmMesh": true,
+    "viewmodel": null,
+    "equip": {
+     "id": "furnace",
+     "kind": "item",
+     "prevKind": "item",
+     "t": 0.28,
+     "dur": 0.28,
+     "active": false
+    },
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.3555555555555431,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "fp": {
+    "viewmodel": {
+     "carry": "item",
+     "clip": "carry_item",
+     "action": null,
+     "time": 0.025
+    },
+    "visible": true,
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.3555555555555431,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "tp": {
+    "frontR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.3777777777777652,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "furnace",
+     "heldHidden": false,
+     "propNames": [
+      "furnace"
+     ]
+    },
+    "frontL": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.39999999999998737,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "furnace",
+     "heldHidden": false,
+     "propNames": [
+      "furnace"
+     ]
+    },
+    "sideR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.4222222222222095,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "furnace",
+     "heldHidden": false,
+     "propNames": [
+      "furnace"
+     ]
+    },
+    "back": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.44444444444443165,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "furnace",
+     "heldHidden": false,
+     "propNames": [
+      "furnace"
+     ]
+    }
+   }
+  },
+  "chest": {
+   "info": {
+    "vm": "chest",
+    "viewmodelVisible": false,
+    "hasVmMesh": true,
+    "viewmodel": null,
+    "equip": {
+     "id": "chest",
+     "kind": "item",
+     "prevKind": "item",
+     "t": 0.28,
+     "dur": 0.28,
+     "active": false
+    },
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.7444444444444306,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "fp": {
+    "viewmodel": {
+     "carry": "item",
+     "clip": "carry_item",
+     "action": null,
+     "time": 0.025
+    },
+    "visible": true,
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.7444444444444306,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "tp": {
+    "frontR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.7666666666666527,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "chest",
+     "heldHidden": false,
+     "propNames": [
+      "chest"
+     ]
+    },
+    "frontL": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.7888888888888749,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "chest",
+     "heldHidden": false,
+     "propNames": [
+      "chest"
+     ]
+    },
+    "sideR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.811111111111097,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "chest",
+     "heldHidden": false,
+     "propNames": [
+      "chest"
+     ]
+    },
+    "back": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.8333333333333192,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "chest",
+     "heldHidden": false,
+     "propNames": [
+      "chest"
+     ]
+    }
+   }
+  },
+  "small_chest": {
+   "info": {
+    "vm": "small_chest",
+    "viewmodelVisible": false,
+    "hasVmMesh": true,
+    "viewmodel": null,
+    "equip": {
+     "id": "small_chest",
+     "kind": "item",
+     "prevKind": "item",
+     "t": 0.28,
+     "dur": 0.28,
+     "active": false
+    },
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.13333333333331862,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "fp": {
+    "viewmodel": {
+     "carry": "item",
+     "clip": "carry_item",
+     "action": null,
+     "time": 0.025
+    },
+    "visible": true,
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.13333333333331862,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "tp": {
+    "frontR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.15555555555554088,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "small_chest",
+     "heldHidden": false,
+     "propNames": [
+      "small_chest"
+     ]
+    },
+    "frontL": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.17777777777776313,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "small_chest",
+     "heldHidden": false,
+     "propNames": [
+      "small_chest"
+     ]
+    },
+    "sideR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.19999999999998538,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "small_chest",
+     "heldHidden": false,
+     "propNames": [
+      "small_chest"
+     ]
+    },
+    "back": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.22222222222220764,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "small_chest",
+     "heldHidden": false,
+     "propNames": [
+      "small_chest"
+     ]
+    }
+   }
+  },
+  "code_lock": {
+   "info": {
+    "vm": "code_lock",
+    "viewmodelVisible": false,
+    "hasVmMesh": true,
+    "viewmodel": null,
+    "equip": {
+     "id": "code_lock",
+     "kind": "item",
+     "prevKind": "item",
+     "t": 0.28,
+     "dur": 0.28,
+     "active": false
+    },
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.5222222222222067,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "fp": {
+    "viewmodel": {
+     "carry": "item",
+     "clip": "carry_item",
+     "action": null,
+     "time": 0.025
+    },
+    "visible": true,
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.5222222222222067,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "tp": {
+    "frontR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.5444444444444289,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "code_lock",
+     "heldHidden": false,
+     "propNames": [
+      "code_lock"
+     ]
+    },
+    "frontL": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.566666666666651,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "code_lock",
+     "heldHidden": false,
+     "propNames": [
+      "code_lock"
+     ]
+    },
+    "sideR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.5888888888888731,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "code_lock",
+     "heldHidden": false,
+     "propNames": [
+      "code_lock"
+     ]
+    },
+    "back": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.6111111111110953,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "code_lock",
+     "heldHidden": false,
+     "propNames": [
+      "code_lock"
+     ]
+    }
+   }
+  },
+  "arrow": {
+   "info": {
+    "vm": "arrow",
+    "viewmodelVisible": false,
+    "hasVmMesh": true,
+    "viewmodel": null,
+    "equip": {
+     "id": "arrow",
+     "kind": "item",
+     "prevKind": "item",
+     "t": 0.28,
+     "dur": 0.28,
+     "active": false
+    },
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.9111111111110942,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "fp": {
+    "viewmodel": {
+     "carry": "item",
+     "clip": "carry_item",
+     "action": null,
+     "time": 0.025
+    },
+    "visible": true,
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.9111111111110942,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "tp": {
+    "frontR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.9333333333333164,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "arrow",
+     "heldHidden": false,
+     "propNames": [
+      "arrow"
+     ]
+    },
+    "frontL": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.9555555555555385,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "arrow",
+     "heldHidden": false,
+     "propNames": [
+      "arrow"
+     ]
+    },
+    "sideR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.9777777777777606,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "arrow",
+     "heldHidden": false,
+     "propNames": [
+      "arrow"
+     ]
+    },
+    "back": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.9999999999999828,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "arrow",
+     "heldHidden": false,
+     "propNames": [
+      "arrow"
+     ]
+    }
+   }
+  },
+  "rifle_bullets": {
+   "info": {
+    "vm": "rifle_bullets",
+    "viewmodelVisible": false,
+    "hasVmMesh": true,
+    "viewmodel": null,
+    "equip": {
+     "id": "rifle_bullets",
+     "kind": "item",
+     "prevKind": "item",
+     "t": 0.28,
+     "dur": 0.28,
+     "active": false
+    },
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.29999999999998284,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "fp": {
+    "viewmodel": {
+     "carry": "item",
+     "clip": "carry_item",
+     "action": null,
+     "time": 0.025
+    },
+    "visible": true,
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.29999999999998284,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "tp": {
+    "frontR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.322222222222205,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "rifle_bullets",
+     "heldHidden": false,
+     "propNames": [
+      "rifle_bullets"
+     ]
+    },
+    "frontL": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.3444444444444271,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "rifle_bullets",
+     "heldHidden": false,
+     "propNames": [
+      "rifle_bullets"
+     ]
+    },
+    "sideR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.36666666666664927,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "rifle_bullets",
+     "heldHidden": false,
+     "propNames": [
+      "rifle_bullets"
+     ]
+    },
+    "back": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.3888888888888714,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "rifle_bullets",
+     "heldHidden": false,
+     "propNames": [
+      "rifle_bullets"
+     ]
+    }
+   }
+  },
+  "9mm_bullets": {
+   "info": {
+    "vm": "9mm_bullets",
+    "viewmodelVisible": false,
+    "hasVmMesh": true,
+    "viewmodel": null,
+    "equip": {
+     "id": "9mm_bullets",
+     "kind": "item",
+     "prevKind": "item",
+     "t": 0.28,
+     "dur": 0.28,
+     "active": false
+    },
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.6888888888888703,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "fp": {
+    "viewmodel": {
+     "carry": "item",
+     "clip": "carry_item",
+     "action": null,
+     "time": 0.025
+    },
+    "visible": true,
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.6888888888888703,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "tp": {
+    "frontR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.7111111111110925,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "9mm_bullets",
+     "heldHidden": false,
+     "propNames": [
+      "9mm_bullets"
+     ]
+    },
+    "frontL": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.7333333333333146,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "9mm_bullets",
+     "heldHidden": false,
+     "propNames": [
+      "9mm_bullets"
+     ]
+    },
+    "sideR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.7555555555555368,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "9mm_bullets",
+     "heldHidden": false,
+     "propNames": [
+      "9mm_bullets"
+     ]
+    },
+    "back": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.7777777777777589,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "9mm_bullets",
+     "heldHidden": false,
+     "propNames": [
+      "9mm_bullets"
+     ]
+    }
+   }
+  },
+  "metal": {
+   "info": {
+    "vm": "metal",
+    "viewmodelVisible": false,
+    "hasVmMesh": true,
+    "viewmodel": null,
+    "equip": {
+     "id": "metal",
+     "kind": "item",
+     "prevKind": "item",
+     "t": 0.28,
+     "dur": 0.28,
+     "active": false
+    },
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.07777777777775821,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "fp": {
+    "viewmodel": {
+     "carry": "item",
+     "clip": "carry_item",
+     "action": null,
+     "time": 0.025
+    },
+    "visible": true,
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.07777777777775821,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "tp": {
+    "frontR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.09999999999998041,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "metal",
+     "heldHidden": false,
+     "propNames": [
+      "metal"
+     ]
+    },
+    "frontL": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.12222222222220261,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "metal",
+     "heldHidden": false,
+     "propNames": [
+      "metal"
+     ]
+    },
+    "sideR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.14444444444442486,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "metal",
+     "heldHidden": false,
+     "propNames": [
+      "metal"
+     ]
+    },
+    "back": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.16666666666664712,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "metal",
+     "heldHidden": false,
+     "propNames": [
+      "metal"
+     ]
+    }
+   }
+  },
+  "high_quality_metal": {
+   "info": {
+    "vm": "high_quality_metal",
+    "viewmodelVisible": false,
+    "hasVmMesh": true,
+    "viewmodel": null,
+    "equip": {
+     "id": "high_quality_metal",
+     "kind": "item",
+     "prevKind": "item",
+     "t": 0.28,
+     "dur": 0.28,
+     "active": false
+    },
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.46666666666664647,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "fp": {
+    "viewmodel": {
+     "carry": "item",
+     "clip": "carry_item",
+     "action": null,
+     "time": 0.025
+    },
+    "visible": true,
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.46666666666664647,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "tp": {
+    "frontR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.4888888888888686,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "high_quality_metal",
+     "heldHidden": false,
+     "propNames": [
+      "high_quality_metal"
+     ]
+    },
+    "frontL": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.5111111111110908,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "high_quality_metal",
+     "heldHidden": false,
+     "propNames": [
+      "high_quality_metal"
+     ]
+    },
+    "sideR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.5333333333333129,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "high_quality_metal",
+     "heldHidden": false,
+     "propNames": [
+      "high_quality_metal"
+     ]
+    },
+    "back": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.555555555555535,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "high_quality_metal",
+     "heldHidden": false,
+     "propNames": [
+      "high_quality_metal"
+     ]
+    }
+   }
+  },
+  "sulfur": {
+   "info": {
+    "vm": "sulfur",
+    "viewmodelVisible": false,
+    "hasVmMesh": true,
+    "viewmodel": null,
+    "equip": {
+     "id": "sulfur",
+     "kind": "item",
+     "prevKind": "item",
+     "t": 0.28,
+     "dur": 0.28,
+     "active": false
+    },
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.855555555555534,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "fp": {
+    "viewmodel": {
+     "carry": "item",
+     "clip": "carry_item",
+     "action": null,
+     "time": 0.025
+    },
+    "visible": true,
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.855555555555534,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "tp": {
+    "frontR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.8777777777777561,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "sulfur",
+     "heldHidden": false,
+     "propNames": [
+      "sulfur"
+     ]
+    },
+    "frontL": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.8999999999999783,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "sulfur",
+     "heldHidden": false,
+     "propNames": [
+      "sulfur"
+     ]
+    },
+    "sideR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.9222222222222004,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "sulfur",
+     "heldHidden": false,
+     "propNames": [
+      "sulfur"
+     ]
+    },
+    "back": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.9444444444444225,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "sulfur",
+     "heldHidden": false,
+     "propNames": [
+      "sulfur"
+     ]
+    }
+   }
+  },
+  "charcoal": {
+   "info": {
+    "vm": "charcoal",
+    "viewmodelVisible": false,
+    "hasVmMesh": true,
+    "viewmodel": null,
+    "equip": {
+     "id": "charcoal",
+     "kind": "item",
+     "prevKind": "item",
+     "t": 0.28,
+     "dur": 0.28,
+     "active": false
+    },
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.24444444444442257,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "fp": {
+    "viewmodel": {
+     "carry": "item",
+     "clip": "carry_item",
+     "action": null,
+     "time": 0.025
+    },
+    "visible": true,
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.24444444444442257,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "tp": {
+    "frontR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.26666666666664474,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "charcoal",
+     "heldHidden": false,
+     "propNames": [
+      "charcoal"
+     ]
+    },
+    "frontL": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.2888888888888669,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "charcoal",
+     "heldHidden": false,
+     "propNames": [
+      "charcoal"
+     ]
+    },
+    "sideR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.311111111111089,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "charcoal",
+     "heldHidden": false,
+     "propNames": [
+      "charcoal"
+     ]
+    },
+    "back": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.33333333333331117,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "charcoal",
+     "heldHidden": false,
+     "propNames": [
+      "charcoal"
+     ]
+    }
+   }
+  },
+  "gunpowder": {
+   "info": {
+    "vm": "gunpowder",
+    "viewmodelVisible": false,
+    "hasVmMesh": true,
+    "viewmodel": null,
+    "equip": {
+     "id": "gunpowder",
+     "kind": "item",
+     "prevKind": "item",
+     "t": 0.28,
+     "dur": 0.28,
+     "active": false
+    },
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.6333333333333101,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "fp": {
+    "viewmodel": {
+     "carry": "item",
+     "clip": "carry_item",
+     "action": null,
+     "time": 0.025
+    },
+    "visible": true,
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.6333333333333101,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "tp": {
+    "frontR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.6555555555555322,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "gunpowder",
+     "heldHidden": false,
+     "propNames": [
+      "gunpowder"
+     ]
+    },
+    "frontL": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.6777777777777544,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "gunpowder",
+     "heldHidden": false,
+     "propNames": [
+      "gunpowder"
+     ]
+    },
+    "sideR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.6999999999999765,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "gunpowder",
+     "heldHidden": false,
+     "propNames": [
+      "gunpowder"
+     ]
+    },
+    "back": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.7222222222221987,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "gunpowder",
+     "heldHidden": false,
+     "propNames": [
+      "gunpowder"
+     ]
+    }
+   }
+  },
+  "field_shirt": {
+   "info": {
+    "vm": "field_shirt",
+    "viewmodelVisible": false,
+    "hasVmMesh": false,
+    "viewmodel": null,
+    "equip": {
+     "id": "field_shirt",
+     "kind": "item",
+     "prevKind": "item",
+     "t": 0.28,
+     "dur": 0.28,
+     "active": false
+    },
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.022222222222197774,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "fp": {
+    "viewmodel": null,
+    "visible": false,
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.022222222222197774,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "tp": {
+    "frontR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.04444444444442,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "",
+     "heldHidden": null,
+     "propNames": []
+    },
+    "frontL": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.06666666666664223,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "",
+     "heldHidden": null,
+     "propNames": []
+    },
+    "sideR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.08888888888886443,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "",
+     "heldHidden": null,
+     "propNames": []
+    },
+    "back": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.11111111111108662,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "",
+     "heldHidden": null,
+     "propNames": []
+    }
+   }
+  },
+  "field_jacket": {
+   "info": {
+    "vm": "field_jacket",
+    "viewmodelVisible": false,
+    "hasVmMesh": false,
+    "viewmodel": null,
+    "equip": {
+     "id": "field_jacket",
+     "kind": "item",
+     "prevKind": "item",
+     "t": 0.28,
+     "dur": 0.28,
+     "active": false
+    },
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.4111111111110862,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "fp": {
+    "viewmodel": null,
+    "visible": false,
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.4111111111110862,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "tp": {
+    "frontR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.43333333333330837,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "",
+     "heldHidden": null,
+     "propNames": []
+    },
+    "frontL": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.4555555555555305,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "",
+     "heldHidden": null,
+     "propNames": []
+    },
+    "sideR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.47777777777775265,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "",
+     "heldHidden": null,
+     "propNames": []
+    },
+    "back": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.4999999999999748,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "",
+     "heldHidden": null,
+     "propNames": []
+    }
+   }
+  },
+  "cargo_trousers": {
+   "info": {
+    "vm": "cargo_trousers",
+    "viewmodelVisible": false,
+    "hasVmMesh": false,
+    "viewmodel": null,
+    "equip": {
+     "id": "cargo_trousers",
+     "kind": "item",
+     "prevKind": "item",
+     "t": 0.28,
+     "dur": 0.28,
+     "active": false
+    },
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.7999999999999737,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "fp": {
+    "viewmodel": null,
+    "visible": false,
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.7999999999999737,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "tp": {
+    "frontR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.8222222222221959,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "",
+     "heldHidden": null,
+     "propNames": []
+    },
+    "frontL": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.844444444444418,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "",
+     "heldHidden": null,
+     "propNames": []
+    },
+    "sideR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.8666666666666402,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "",
+     "heldHidden": null,
+     "propNames": []
+    },
+    "back": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.8888888888888623,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "",
+     "heldHidden": null,
+     "propNames": []
+    }
+   }
+  },
+  "field_boots": {
+   "info": {
+    "vm": "field_boots",
+    "viewmodelVisible": false,
+    "hasVmMesh": false,
+    "viewmodel": null,
+    "equip": {
+     "id": "field_boots",
+     "kind": "item",
+     "prevKind": "item",
+     "t": 0.28,
+     "dur": 0.28,
+     "active": false
+    },
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.18888888888886204,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "fp": {
+    "viewmodel": null,
+    "visible": false,
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.18888888888886204,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "tp": {
+    "frontR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.2111111111110843,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "",
+     "heldHidden": null,
+     "propNames": []
+    },
+    "frontL": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.23333333333330655,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "",
+     "heldHidden": null,
+     "propNames": []
+    },
+    "sideR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.2555555555555288,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "",
+     "heldHidden": null,
+     "propNames": []
+    },
+    "back": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.2777777777777509,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "",
+     "heldHidden": null,
+     "propNames": []
+    }
+   }
+  },
+  "chest_rig": {
+   "info": {
+    "vm": "chest_rig",
+    "viewmodelVisible": false,
+    "hasVmMesh": false,
+    "viewmodel": null,
+    "equip": {
+     "id": "chest_rig",
+     "kind": "item",
+     "prevKind": "item",
+     "t": 0.28,
+     "dur": 0.28,
+     "active": false
+    },
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.5777777777777499,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "fp": {
+    "viewmodel": null,
+    "visible": false,
+    "anim": {
+     "loco": "idle",
+     "carry": "item",
+     "action": null,
+     "cycle": 0.5777777777777499,
+     "crouching": false,
+     "moving": false,
+     "sprinting": false
+    }
+   },
+   "tp": {
+    "frontR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.599999999999972,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "",
+     "heldHidden": null,
+     "propNames": []
+    },
+    "frontL": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.6222222222221941,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "",
+     "heldHidden": null,
+     "propNames": []
+    },
+    "sideR": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.6444444444444163,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "",
+     "heldHidden": null,
+     "propNames": []
+    },
+    "back": {
+     "anim": {
+      "loco": "idle",
+      "carry": "item",
+      "action": null,
+      "cycle": 0.6666666666666384,
+      "crouching": false,
+      "moving": false,
+      "sprinting": false
+     },
+     "held": "",
+     "heldHidden": null,
+     "propNames": []
+    }
+   }
+  }
+ },
+ "errs": []
+}

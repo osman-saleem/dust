@@ -343,3 +343,117 @@ Whole-request completion gate (apply before every final response):
 - If any required rule above is missing for any in-scope item, or any check is red or
   unrun, the work is not done and must be continued or truthfully reported as
   incomplete or blocked.
+
+
+9. BLENDER MCP - FREE TO USE WHEN A TASK NEEDS IT
+
+The Blender MCP server is available to every contributor and AI assistant. Using it
+is FREE: you do not need special permission, approval, or owner sign-off when a task
+involves, or would benefit from, 3D work. It is optional for ordinary code-only
+tasks, but use it whenever the job requires inspecting, editing, rigging, animating,
+rendering, or exporting Blender assets. Do not avoid it just because it is an extra
+tool.
+
+Blender MCP is especially appropriate for:
+- inspecting or editing .blend files, armatures, bones, constraints, actions, meshes,
+  modifiers, materials, weights and packed textures;
+- rigging, baking animation, retargeting or cleaning up a character/weapon/arms asset;
+- producing .glb/.fbx exports, preview renders or screenshots for game integration;
+- checking why an imported model, animation or pose does not match the source file.
+
+HOW TO USE IT
+
+1. The Blender tools are on demand. Load only the ones you need with
+   mcp__blender__load_tools first (for example execute_blender_code,
+   get_objects_summary, get_object_detail_summary, get_screenshot_of_window_as_image,
+   render_viewport_to_path, search_api_docs, get_python_api_docs). After loading they
+   are available as mcp__blender__<tool>.
+
+2. Inspect before changing anything. Start with:
+   - mcp__blender__get_blendfile_summary_path_info - which file is actually open, and
+     whether it is dirty;
+   - mcp__blender__get_objects_summary - collections, objects, parents and types;
+   - mcp__blender__get_object_detail_summary for modifiers, constraints, materials,
+     data-blocks and transforms of the object you are about to touch;
+   - mcp__blender__get_screenshot_of_window_as_image or
+     get_screenshot_of_area_as_image to see the current state.
+   The connected Blender session may be holding a different dirty file. Never assume
+   it is the .blend named in the task. Check with get_blendfile_summary_path_info, and
+   do not close/discard someone else's unsaved work.
+
+3. For a specific .blend or a long/destructive operation, prefer a separate
+   background Blender process instead of the connected interactive session. Either
+   use mcp__blender__execute_blender_code_for_cli or run the Blender executable from
+   the repository/host:
+
+       "C:\Program Files\Blender Foundation\Blender 5.3\blender.exe" --background
+       "<path-to-file.blend>" --python "<script.py>"
+
+   Keep the script in the project (for example blender_mcp_test/operator_rig/) so
+   the extraction/export is reproducible. For procedural edits use bpy.ops for normal
+   operations and the data API for precise values; set the active object and mode
+   explicitly, link new objects to a collection, and update the view layer or
+   dependency graph before reading computed matrices, evaluated meshes or bounds.
+   execute_blender_code is the last resort when the dedicated MCP tool cannot do the
+   job.
+
+   DOES BLENDER NEED TO BE OPEN?
+   - No, not for scripted/headless work. The *_for_cli MCP tools and the
+     "blender.exe --background ..." command run their own background Blender process
+     and do NOT need the Blender GUI open. Interactive tools
+     (mcp__blender__execute_blender_code, get_objects_summary, screenshots, etc.) do
+     require a running Blender with the MCP add-on connected; if Blender is not open,
+     those interactive calls cannot be used.
+   - Check the current setup before relying on the MCP CLI wrapper. This machine has
+     Blender 5.3.1 at "C:\Program Files\Blender Foundation\Blender 5.3\blender.exe",
+     but BLENDER_PATH is not set in the environment, so
+     mcp__blender__get_blendfile_summary_path_info_for_cli currently fails with
+     "Blender executable not found at 'blender'. Set the BLENDER_PATH environment
+     variable to the correct path." Running that absolute blender.exe with
+     --background from the shell works without opening Blender (this is how the
+     operator rig extraction was done). To make the MCP *_for_cli wrappers work
+     headless too, set BLENDER_PATH to that absolute path in the environment/config
+     of the process that launches the Blender MCP server and restart it.
+
+4. Asset locations:
+   - blender_mcp_test/operator_rig/ - Operator rig, source Blender files, build/bake/
+     extraction scripts, manifests, pose-tuner/runtime export scripts and preview
+     renders.
+   - qwen4-local/test_qwen_proj/assets/operator/ - runtime copies of GLBs/manifests
+     (for example operator_character.glb, operator_character.json and override JSON).
+     There is no first-person hands/arms asset: first person renders held items only.
+   - C:\Users\Osman\Documents\blender stuff\rigged character test\ - the owner's old
+     source archive (rigged character/gun files, exported FBX references).
+     Treat it as read-only by default; do not overwrite those originals.
+
+5. Save safely. Unless the owner explicitly asks you to change an original source,
+   save editing work to a new file (for example operator_character_baked.blend), export
+   the runtime asset to its own .glb, and copy that final file into the game's
+   assets/operator/ folder. Keep the extraction/export script alongside it. Before
+   exporting: pack referenced textures, remove unused/extra actions or objects that
+   should not be in the runtime asset, and verify the export by re-importing or
+   inspecting it and, for visual changes, by rendering a still and inspecting it.
+   A passing numeric test alone is not enough for a rendering/rig change.
+
+6. Blender 5.3 notes learned from the Operator rig work:
+   - Actions are layered. action.fcurves is not directly available; inspect curves via
+     action.layers[*].strips[*].channelbags[*].fcurves (and bind the matching action
+     slot when switching actions for evaluation).
+   - When sampling a source rig that uses NLA/actions, you can set
+     animation_data.use_nla = False and assign the desired action (and its slot) so
+     the action is evaluated directly.
+   - glTF only understands normal hierarchical bone transforms. If a source rig uses
+     constraints, controller bones or use_inherit_rotation=False, bake the final
+     deform-bone local transforms onto a clean armature (inherit rotation True, no
+     constraints) and export that copy. Verify the baked mesh against the source.
+   - Blender API details change between versions. The bundled references data/api/
+     and data/manual/ are available in the workspace; search them with
+     mcp__blender__search_api_docs / search_manual_docs or get_python_api_docs before
+     guessing property names.
+
+7. Validate and clean up. For model/asset changes, run the game and inspect actual
+   screenshots of the affected viewmodel/world views and actions; run the relevant
+   dbg/operator_* and game probes, and add a regression probe when practical. Make sure
+   background Blender processes and Dust servers are stopped before finishing.
+   Blender MCP use is free whenever the task requires it - proceed with it as a
+   normal part of your toolset rather than asking for extra permission.
