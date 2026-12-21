@@ -11,6 +11,7 @@
    DONE a3fbada - All 57 Chest meshes and all 35 Small Chest meshes now carry the vmDepthTest contract; all 8 Bandage parts do too, and the bandage builder no longer double-scales positions (which had embedded its badge/ridges inside the roll). Every non-firearm held model (15 models) checked for depthTest+depthWrite; real WebGL frames change by 27,113/10,018/16,371 pixels when depth is removed, and the depth-correct red badge pixel is (82,21,21) vs painter-order (103,70,65). SHOT task70_held_item_depth.js 9/9, three screenshots inspected. Details in todo-progress.md.
 
 5. berries should equally restore water and food but right now its only food. fix that
+   DONE ea1c394 - Shared rules add BERRY_WATER_RESTORE=5 equal to hunger. Local eat completion restores +5 to both independently capped at100, stats separate restored/waterRestored, HUD updates both. Authoritative player:eat server raises both and player:fed now carries water; self/observer apply raises both. dbg/task71_berry_restore_equal.js8/8; updated task62_berries14/14 and task63_survival_rates12/12 green. Details in todo-progress.md.
 
 6. berries should not render in after the LOD cutoff distance, whatever distance that is that makes trees turn into billboards. 
 

@@ -862,9 +862,20 @@ function createGameMultiplayer() {
   function applyPlayerFed(msg) {
     if (!msg || !msg.target) return;
     const h = netVital(msg.hunger, hunger);
-    if (msg.target === S.id) { if (h > hunger) { hunger = h; renderVitals(); } return; }
+    const w = netVital(msg.water, waterLevel);
+    if (msg.target === S.id) {
+      const hChanged = h > hunger, wChanged = w > waterLevel;
+      if (hChanged) hunger = h;
+      if (wChanged) waterLevel = w;
+      if (hChanged || wChanged) renderVitals();
+      return;
+    }
     const r = S.players.get(String(msg.target));
-    if (r) { r.hunger = netVital(h, r.hunger); if (r.target) r.target.hunger = r.hunger; S.hudDirty = true; }
+    if (r) {
+      const nh = netVital(msg.hunger, r.hunger), nw = netVital(msg.water, r.water);
+      if (nh > r.hunger) { r.hunger = nh; if (r.target) r.target.hunger = r.hunger; S.hudDirty = true; }
+      if (nw > r.water) { r.water = nw; if (r.target) r.target.water = r.water; S.hudDirty = true; }
+    }
   }
 
   // ---- Persistent character restore / loadout sync -----------------------

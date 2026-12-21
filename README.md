@@ -326,14 +326,16 @@ work. `/work` creates the worker and starts its script.
   clockwise-clear `.reload-pie` over its hotbar inventory icon as firearm
   reloads and bandage application. Switching away/death cancels with no
   consumption. Only completion consumes exactly one Berries item and restores
-  up to **+5 hunger**, capped at 100. `window.__island.berries` exposes bush
+  up to **+5 hunger AND +5 water equally**, each independently capped at 100.
+  `window.__island.berries` exposes bush
   slices/stats/config (`regrowMs`, `durationMs`, `advance`) and
   `window.__island.berriesFood` exposes `active`, `stats`, `start`, `cancel`,
-  `tick`, `durationMs:1000`, `restore:5`. `SHOT=1 node dbg/task62_berries.js`
+  `tick`, `durationMs:1000`, `restore:5`, `waterRestore:5`. `SHOT=1 node dbg/task62_berries.js`
   passes **14/14**: room duplicate/forged rejection, persistence, no early
   ripen, exact five-minute ripe event, enlarged/fruited live world, real E
   pickup, late real client sees hidden matrix, held model, real LMB timer pie
-  over the icon, early no consumption and final 94→99 hunger. Screenshots
+  over the icon, early no consumption and final 94→~99 for both hunger and
+  water. Screenshots
   `dbg/task62_berry_bush.png`, `task62_berries_picked.png`,
   `task62_berries_holding.png`, `task62_berries_eating.png` inspected. The
   probe seeds hunger=94 for its arithmetic check; the later survival item
@@ -505,19 +507,19 @@ overlap.
   persistent profiles see the same values. The room accepts only decreases
   from the owner's state packets, preventing stale packets rolling back a
   drain; the explicit `player:eat` room action consumes a physical berry and
-  raises hunger by the shared +5. `window.__island.survival` exposes
+  raises BOTH hunger and water by the shared +5 each. `window.__island.survival` exposes
   `snapshot()`, `hunger`, `water`, `config`, `stats` and `advance(seconds,
   {sprinting})` for deterministic game-time checks. `node
   dbg/task63_survival_rates.js` passes 12/12: authoritative room monotonic
   sync/feeding/persistence, real stationary 2.2 s measured ~1.0004/min on
   both bars, real held Shift+W moved >11 m and measured ~9.5/min (~9.5×,
-  both bars), observer live updates, real held berry +5 feeding to observer,
+  both bars), observer live updates, real held berry +5 to both bars feeding to observer,
   integrated exact −1,−1,−10 per-minute deltas and clamp0. Updated
   `node dbg/task19_vitals.js` to expect draining near-full hunger/water while
   retaining all health/death assertions: PASS 28/28. `node
   dbg/task62_berries.js` again PASS 14/14. Not added: starvation/dehydration
-  damage, thirst drinking, or water restoration sources; these were not
-  requested here.
+  damage or separate thirst drinking. (The later owner-requested berry change
+  below does add +5 water restoration per berry, exactly equal to its +5 hunger.)
 
 The HUD provides the live damage/death/respawn path. Arrow hits use it too
 (see below); fall damage remains a separate backlog item.
@@ -2700,3 +2702,35 @@ pixels. Inspected captures: `dbg/task70_chest_held.png` (iron-banded trunk
 with front boards/latch cleanly in front), `dbg/task70_small_chest_held.png`
 (warm banded crate front unobstructed), and `dbg/task70_bandage_held.png`
 (gauze roll with intact front red cross and ridges behind it).
+
+## Berries restore water and food equally
+
+One completed berry eat restores **+5 hunger and +5 water**, using the equal
+`BERRY_HUNGER_RESTORE = 5` and `BERRY_WATER_RESTORE = 5` values in shared
+game rules. Each bar is applied independently and clamped at 100: with food 90
+and water 80, one berry at completion shows food about 95 and water about 85
+and both HUD bars move. At the cap, only the missing amount is actually added
+(for example 98 food/+2, 99 water/+1) while both still attempt the same +5.
+The timer, single physical berry consumption, early-cancel/no-consume rules
+and reload-pie animation are unchanged.
+
+Online, the authoritative `player:eat` room action consumes the stored berry,
+raises both `p.hunger` and `p.water`, and broadcasts `player:fed` with both
+values (plus `amount`/`appliedWater`) and updated player state. Both the owner
+and observers adopt increases to either bar from that event; normal owner state
+packets still cannot roll back a drain. Both vitals persist through
+export/restore. Client diagnostics:
+`window.__island.berriesFood` exposes `restore:5`, `waterRestore:5`,
+`stats.restored`, `stats.waterRestored`, and `lastResult` containing both
+`hunger`/`water` and both restored deltas.
+
+Verification: `node dbg/task71_berry_restore_equal.js` passes **8/8** (shared
+constants; authoritative Room +5/+5 from 87.6/91.4 to 92.6/96.4, exact one
+berry consumed, independent caps at 100, empty-stack refusal, export/restore;
+real Edge held-berry LMB: food about90→95 and water80→85 with both HUD bars and
+equal local stats; real second client observer sees both rises). The existing
+real pick/timer/visual checks in `node dbg/task62_berries.js` were updated to
+expect the new requested behavior and pass **14/14**; `node
+dbg/task63_survival_rates.js` now checks +5 to both online and passes
+**12/12**. No starvation/dehydration damage or separate drinking action was
+added.
