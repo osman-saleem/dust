@@ -12,14 +12,9 @@
 
 const CHOP_REACH = 4.0;    // metres from the eye to the struck surface
 // Tree total: 1000 wood, delivered as 50 per axe hit across the 20-hit chop.
-const TREE_WOOD_TOTAL = 1000;
-const TREE_WOOD_PER_HIT = TREE_WOOD_TOTAL / CHOP_HITS;
+const { TREE_WOOD_TOTAL, TREE_WOOD_PER_HIT, SWING_CFG } = globalThis.DustRules;
 // A tool can start one swing per interval. Holding LMB repeats at this rate;
 // the slash animation finishes earlier, leaving a short recovery beat.
-const SWING_CFG = {
-  axe: { interval: 1.0, duration: 0.40, impact: 0.50 },
-  pickaxe: { interval: 1.5, duration: 0.56, impact: 0.46 },
-};
 // Task 6 hit animation keys, in camera-local vmGroup space. The model's head
 // sits at the group origin, so `hit.p` is literally where the toolhead lands
 // on the screen: just left/above the exact centre and closer to the camera,
@@ -561,4 +556,3 @@ function updateFallingLogs(dt) {
     }
   }
 }
-

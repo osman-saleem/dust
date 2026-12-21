@@ -8,37 +8,9 @@
 // player opens the inventory with Tab. Opening the inventory drops pointer
 // lock so the mouse cursor can drag slots; closing it re-locks.
 
-const MAX_STACK = 1000; // maximum count of any stackable inventory item
-const ITEMS = {
-  axe: { name: 'Axe', stack: 1 },
-  wood: { name: 'Wood', stack: MAX_STACK },
-  build_plan: { name: 'Building Plan', stack: 1 },
-  bow: { name: 'Bow', stack: 1 },
-  arrow: { name: 'Arrow', stack: MAX_STACK },
-  pickaxe: { name: 'Pickaxe', stack: 1 },
-  door: { name: 'Door', stack: MAX_STACK, category: 'deployable' },
-  ladder: { name: 'Ladder', stack: MAX_STACK, category: 'deployable' },
-  furnace: { name: 'Furnace', stack: MAX_STACK, category: 'deployable' },
-  chest: { name: 'Chest', stack: MAX_STACK, category: 'deployable' },
-  small_chest: { name: 'Small Chest', stack: MAX_STACK, category: 'deployable' },
-  code_lock: { name: 'Code Lock', stack: MAX_STACK, category: 'deployable' },
-  stone: { name: 'Stone', stack: MAX_STACK },
-  metal_ore: { name: 'Metal Ore', stack: MAX_STACK },
-  high_quality_metal_ore: { name: 'High Quality Metal Ore', stack: MAX_STACK },
-  sulfur_ore: { name: 'Sulfur Ore', stack: MAX_STACK },
-  // Refined outputs produced only by the furnace.
-  metal: { name: 'Metal', stack: MAX_STACK, refined: true },
-  high_quality_metal: { name: 'High Quality Metal', stack: MAX_STACK, refined: true },
-  sulfur: { name: 'Sulfur', stack: MAX_STACK, refined: true },
-  charcoal: { name: 'Charcoal', stack: MAX_STACK, refined: true },
-  gunpowder: { name: 'Gunpowder', stack: MAX_STACK },
-  // Authored firearm items, their transparent model-render icons and the two
-  // dedicated reserve ammunition stacks (stack limit 128, not MAX_STACK).
-  rifle: { name: 'Rifle', stack: 1, gun: true },
-  uzi: { name: 'Uzi', stack: 1, gun: true },
-  rifle_bullets: { name: 'Rifle Bullets', stack: 128 },
-  '9mm_bullets': { name: '9mm Bullets', stack: 128 },
-};
+// Gameplay catalog values come from shared/game-rules.js so the authoritative
+// Node actions and the browser use identical ids, names and stack limits.
+const { MAX_STACK, ITEMS } = globalThis.DustRules;
 
 // The held axe, rebuilt from correct-axe.jpeg.  Proportions are in "head
 // width" units (W = 1) with the origin at the centre of the head's bounding

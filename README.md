@@ -74,7 +74,9 @@ Then open <http://localhost:8022/>. The expected first-person view is
   load-order contract, per-stage map and “where to edit what” guide.
 - `server.js` is the small CLI/entry point. Its dependency-free HTTP/WebSocket
   implementation lives in `server/`: `config`, `util`, `combat`, `furnace`,
-  `room`, `transport`, `persistence`, `app`, and `agents/runtime`. See [`server/README.md`](server/README.md)
+  `room`, `transport`, `persistence`, `app`, and `agents/runtime`/`actions`/`demo`.
+  `shared/game-rules.js` is the UMD gameplay-data module loaded by both Node and
+  the browser. See [`server/README.md`](server/README.md)
   for the dependency graph, protocol responsibilities and extension guide.
 - Both guides explain the key initialization invariant: client stages load in
   order as strict classic scripts sharing global lexical bindings, while the
@@ -938,9 +940,9 @@ prop, held viewmodel, ground drop and icon render.
   nine-lattice assertions to free aim/rotation/collision placement and keeps
   all smelting/GUI/output coverage (72 checks in the merged tree).
 
-## Server-owned bot actors (AI roadmap Phase 1)
+## Server-owned bot actors (AI roadmap Phases 1–2)
 
-Phase 1 of [`AI_AGENT_HANDOFF.md`](AI_AGENT_HANDOFF.md) is implemented.
+Phases 1 and 2 of [`AI_AGENT_HANDOFF.md`](AI_AGENT_HANDOFF.md) are implemented.
 `Room.spawnBot(options)` creates a server-owned actor directly in
 `room.world.players`; it is not a WebSocket client and owns no socket. Every
 client renders it through the existing remote-player avatar path. `welcome`
@@ -989,9 +991,9 @@ room.removeBot(bot.id); // normal player:leave; returns false if it did not exis
   slots, held tool, authored route, waypoint progress, arrow sequence and
   public pose/health/death. Sockets, timers, logs and any derived controller
   state are never persisted; a restored living walker resumes its route.
-  This is intentionally only the roadmap's first phase: there is no resource
-  gathering/crafting, job board, BaseManager, squad AI, cover or mission
-  controller yet.
+  Phase 1 itself supplied movement and combat only. Phase 2 below adds the
+  authoritative survival/work actions. There is still no job board,
+  BaseManager, squad AI, cover or mission controller.
 - **Easy preview launcher.** `node server.js --demo-bots` (or
   `createDustServer({demoBots:true})`) installs the opt-in
   `server/agents/demo.js` hook. On the first living owner `player:state` in a
@@ -1003,6 +1005,102 @@ room.removeBot(bot.id); // normal player:leave; returns false if it did not exis
   restored rooms that already contain bots are untouched. Normal
   `node server.js`, `start-server.bat`, and other programmatic use stay
   bot-free unless they explicitly call the API or enable this option.
+
+### Phase 2 — shared gameplay rules and authoritative actions
+
+`shared/game-rules.js` is now the single catalog for **items/stack limits,
+craft categories and all 11 recipes (cost, yield and `timeMs`), harvestable
+resource total yields, axe/log/pickaxe swing timing, and core gun specs**.
+The browser loads it before all stages (the existing globals `ITEMS`,
+`CRAFT_RECIPES`, `RESOURCE_TYPES`, `SWING_CFG`, `MAX_STACK`, etc. are the same
+objects/values); Node `config.js` and the action runtime require the same file.
+Presentation (Three materials, icons, DOM, effect fields) remains client-side.
+
+`server/agents/actions.js` is the authoritative action runtime attached to
+`room.agents.actions`. A scripted controller aims and asks for one concrete
+primitive through the Room API:
+
+```js
+room.botAimAt(botId, { x, y, z });       // scripted look direction for range/facing actions
+const started = room.botAct(botId, 'equip', { tool: 'axe' });
+// {ok:true,id:'act-…',botId,type,status:'in_progress'} or {ok:false,reason}
+room.botAction(botId);                    // last action snapshot: status elapseds/result/reason
+room.botCancelAction(botId, 'changed_plan'); // before impact: no effect; craft refunds inputs
+```
+
+- **One state machine at a time.** `in_progress → done | failed | cancelled`.
+  Every action validates preconditions against actual room state, runs on the
+  Room's 20 Hz clock with a wind-up, impact and recovery, and can fail cleanly
+  (`out_of_range`, `not_facing`, `wrong_tool`, `cooldown`, `busy`, `no_space`,
+  `insufficient_items`, `locked`, `invalid_support`, etc.). Another action or
+  bot gun/bow shot cannot start while one is active. Walking pauses during a
+  deliberate action. Bots still have no planner: a script chooses the action.
+- **Gather / equip / craft.** `equip {tool}` takes 200 ms and requires that
+  physical item in the bot's pack. `gather {kind:'tree'|'log',index,point,
+  normal?}` needs the held axe within 4 m/60° and gives +50 wood per real tree
+  hit or +1 per log hit. `gather {kind:'resource',id,nodeType,point}` needs the
+  held pickaxe and gives the same per-hit cumulative-floor yields as a human
+  (stone 1000, metal 600 ore +2 rare ore, sulfur 300, high-quality 400+20 over
+  14 hits). It emits the existing `player:state.swing`, `tree:hit`, `log:hit`
+  and `resource:hit` messages, so observers see swings, chopped-trunk decals,
+  sparks and node health changes. Swings use the shared axe/pickaxe
+  wind-up/impact/recovery and 1 s/1.5 s cooldowns.
+  `craft {recipe}` takes the shared per-recipe `timeMs` (5000 ms now), consumes
+  the exact ingredients at start, reserves stack/slot capacity, grants the real
+  output on completion, and refunds every ingredient if cancelled before then.
+- **Physical inventory and storage.** A bot's 30-slot `rec.inventory` is the
+  same array previously called `loadout.items`; it is not an abstract stock.
+  `deposit {uid,itemId,count?,slot?}` and `withdraw {uid,itemId,count?,slot?}`
+  move actual stacks between that pack and a real chest/small-chest
+  `state.items` grid, including partial splits, with range/facing checks and
+  ordinary `chest:set` replication. `pickup {uid}` takes a whole real ground
+  drop into the pack and broadcasts `drop:remove`. No item duplication or
+  partial-loss path is used when a requested transfer does not fit.
+- **Real structures and furniture.** `build {piece:'foundation_sq'|
+  'foundation_tri',x,z,yaw}` requires the physical `build_plan` and creates a
+  normal `build:add` descriptor (stable `uid/nid`, polygons, top/bottom) after
+  650 ms. `build {piece:'wall'|'wall_window'|'wall_doorway',hostUid,edge}`
+  snaps to an owned foundation edge after 600 ms with remappable `fid/e` and
+  the full wall descriptor. `place {type:'chest'|'small_chest'|'furnace',
+  hostUid,x,z,yaw}` spends one real inventory item, validates its host slab,
+  footprint containment, free-placement clearance and range/facing, and adds
+  the normal `deploy:add` record after 450 ms. `place {type:'door',hostUid}`
+  consumes a door and mounts it on an owned `wall_doorway`; existing browsers
+  build the authored foundation/wall/door/chest/furnace models, colliders,
+  floor regions and furnace simulation UI path exactly as for remote humans.
+  Foundation elevation is the bot's authoritative foot height in this flat/
+  gentle-slope phase; floors, stairs, L/U stairs and arbitrary construction
+  geometry validation are not part of this layer yet (navigation comes in
+  Phase 3).
+- **Doors, locks and authorization.** `lock_door {uid,code,side?}` consumes a
+  physical `code_lock` and creates the real locked four-digit lock authorized
+  to that bot; `authorize_door {uid,code}` follows the normal correct-code
+  grant or wrong-code 10-damage zap; `unlock_door {uid}` clears code and
+  authorizations; `open_door {uid,open?}` toggles only a lock-authorized bot
+  (refuses `locked`) and broadcasts ordinary `lock:set`/`door:set` events.
+  Observers get the real mounted keypad/lock model and door-leaf animation.
+- **Furnaces.** `load_furnace {uid,itemId,count?,slot?}` moves real wood fuel
+  or smeltable ore from the bot pack into the real `state.fuel`/`state.ore`
+  slots; `operate_furnace {uid,on}` turns it on/off through the existing
+  normalized state; `unload_furnace {uid,itemId?,count?}` moves physical
+  outputs back into the pack. Every edit is a timed action and uses the normal
+  `furnace:set` replication. The room's existing deterministic tick then burns
+  fuel and produces charcoal/metal exactly as for humans.
+- **Firearms and remaining limits.** `equip {tool:'rifle'|'uzi'|'bow'}`
+  updates the held tool/loadout that Phase 1's shared `botFireGun`/
+  `botFireArrow` use; gun cadence/sequence/ray/zone/damage remain authoritative
+  and a gun/bow shot is refused while another action is busy. Bot magazine and
+  physical arrow-ammunition consumption, use of a breach charge, and
+  depositing into backpacks/furnaces from the pack are not implemented: Dust
+  has no breach/explosive item yet, and those combat/economy layers arrive with
+  later phases. Existing human gameplay ops are unchanged; the Phase 2
+  state machines are the authoritative path used by bots and server harnesses.
+- **Durability/debug.** The mutated physical bot inventory and monotonic
+  numeric build/deploy ids persist in `room.agents` (export/restore round-trip);
+  in-flight actions, cooldowns and logs are transient. `room.agents.events`
+  records `action:start` and `action:done|failed|cancelled` entries. The demo
+  `--demo-bots` launcher still intentionally only walks its two preview bots;
+  it does not turn on autonomous planning.
 
 ## Persistent world state
 
@@ -1138,6 +1236,42 @@ Additional gameplay regressions:
   in the forward view with `BOT · blue` / `BOT · red` roster rows. `SHOT=1`
   also writes the inspected first-person evidence
   `dbg/agents_demo_spawn.png`.
+- `node dbg/actions_unit.js` — **60/60** self-contained deterministic Phase 2
+  action-chain checks (no browser or running game server; the furnace uses the
+  real Room timer for a few seconds). One bot starts with tools only and:
+  equips axe/pickaxe; hits a tree twice plus a third time after crafting
+  (exact 50/hit), cancels a wind-up without effects, mines real stone shares
+  (71+71+72=214) and metal ore (42); crafts a Furnace using exact shared
+  200 stone +100 wood over 5000 ms with a mid-craft cancel/refund; builds a
+  foundation and doorway wall; places a door, consumes a code lock, is refused
+  as unauthorized on another bot, then opens it as authorized; deposits and
+  withdraws crafted furnace and partial stone stacks through real chest slots;
+  places the chest and furnace spending real inventory; loads wood/ore, turns
+  the furnace on through the ordinary Room tick, observes real metal/charcoal
+  output, unloads and switches off; picks up a ground stack; dies mid-windup
+  without effect; and round-trips its mutated inventory/build ids through
+  save/restore. It also asserts rejection reasons, busy/cooldown, bounds,
+  exact physical accounting, server-authored client events and zero leaked
+  inputs/actions. This is the Phase 2 “scripted harness with no planner”.
+- `SHOT=1 node dbg/actions_browser.js` — **27/27**, self-hosts an isolated
+  no-disk server on an ephemeral port and drives one real Edge observer.
+  Verifies the shared rule objects loaded in the browser; the bot's real axe
+  swing appears in the remote avatar animation and a normal `tree:hit` adds a
+  physical chop decal to the real tree; a second hit and pickaxe mining update
+  actual browser rock health with sparks and exact server-only rewards; after
+  the real-time craft, the remaining bot-gathered wood, stone, ore and spent
+  inventory become visible built objects. The browser renders the bot's
+  remote-authored foundation/wall with real geometry, floors and colliders,
+  mounted animated door/code-lock hardware, physical chest contents during
+  deposit/withdraw, crafted clay furnace with real fire/collider, and live
+  server-driven smelting output, then empty output after unload. Observer
+  inventory/vitals stay unchanged and there are zero console/page errors.
+  `SHOT=1` writes four inspected evidence images:
+  `dbg/agents_phase2_chop_hit.png` (observer view after the real axe decal),
+  `dbg/agents_phase2_mine_hit.png` (bot at the actual stone node),
+  `dbg/agents_phase2_door_open.png` (foundation, opened locked doorway wall)
+  and `dbg/agents_phase2_furnace_burning.png` (completed bot-built chest,
+  furnace, open door and owner name tag).
 - `node dbg/task41_bow_handle_aligned.js` — checks the lowered/rolled resting
   pose, real RMB full draw (pose/scale/string), mid-handle point lying on the
   arrow axis with zero perpendicular offset, bow plane normal antiparallel to

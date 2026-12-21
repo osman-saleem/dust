@@ -2,12 +2,17 @@
 
 **Status:** Design handoff written from the planning conversation on 2026-12-19.
 The original design and roadmap are kept below. **Phase 1 (server-owned bot
-actors) is now implemented**: `server/agents/runtime.js` plus Room bot APIs,
+actors) and Phase 2 (shared rules + authoritative action primitives) are now
+implemented.** Phase 1 supplies `server/agents/runtime.js` plus Room bot APIs,
 normal player replication, authoritative gun/bow targeting and attacks,
-persistent bot facts, roster tags, and unit/browser probes. See the root
-README section “Server-owned bot actors (AI roadmap Phase 1)” for the actual
-API and limits. Phases 2–8 (shared action primitives, navigation, world view,
-jobs/BaseManager, tactical squads, missions, hardening) are still design only.
+persistent bot facts, roster tags, and unit/browser probes. Phase 2 supplies
+`shared/game-rules.js` and `server/agents/actions.js`: timed equip/gather/
+craft, physical chest/ground transfers, supported foundation/wall/deployable
+placement, code-lock authorization/doors and furnace load/operate/unload,
+verified by deterministic and real-browser probes. See the root README
+section “Server-owned bot actors (AI roadmap Phases 1–2)” for the actual API
+and limits. Phases 3–8 (navigation geometry, world view, jobs/BaseManager,
+tactical squads, missions, hardening) are still design only.
 The “Dust today” and “First moves” notes below describe the state when this
 handoff was originally written; re-check the current code before acting on them.
 

@@ -3,33 +3,9 @@
 // consumption and a timed cancelable crafting queue. Loaded after the
 // inventory/options stage (08) and before held-item input (09).
 
-const CRAFT_DEFAULT_TIME_MS = 5000;
-const CRAFT_CATEGORIES = [
-  { id: 'items', label: 'Items' },
-  { id: 'tools', label: 'Tools' },
-  { id: 'construction', label: 'Construction' },
-  { id: 'clothing', label: 'Clothing' },
-  { id: 'ammo', label: 'Ammo' },
-  { id: 'medical', label: 'Medical' },
-  { id: 'weapons', label: 'Weapons' },
-  { id: 'miscellaneous', label: 'Miscellaneous' },
-];
-
-// timeMs is deliberately stored on every recipe so a single line can tune its
-// craft duration later (CRAFT_DEFAULT_TIME_MS is only the 5 s starting value).
-const CRAFT_RECIPES = [
-  { id: 'furnace', category: 'items', label: 'Furnace', outId: 'furnace', outCount: 1, cost: { stone: 200, wood: 100 }, timeMs: CRAFT_DEFAULT_TIME_MS },
-  { id: 'axe', category: 'tools', label: 'Axe', outId: 'axe', outCount: 1, cost: { wood: 100, metal: 75 }, timeMs: CRAFT_DEFAULT_TIME_MS },
-  { id: 'pickaxe', category: 'tools', label: 'Pickaxe', outId: 'pickaxe', outCount: 1, cost: { wood: 100, metal: 125 }, timeMs: CRAFT_DEFAULT_TIME_MS },
-  { id: 'build_plan', category: 'construction', label: 'Building Plan', outId: 'build_plan', outCount: 1, cost: { wood: 20 }, timeMs: CRAFT_DEFAULT_TIME_MS },
-  { id: 'ladder', category: 'construction', label: 'Ladder', outId: 'ladder', outCount: 1, cost: { wood: 300 }, timeMs: CRAFT_DEFAULT_TIME_MS },
-  { id: 'code_lock', category: 'construction', label: 'Code Lock', outId: 'code_lock', outCount: 1, cost: { metal: 100 }, timeMs: CRAFT_DEFAULT_TIME_MS },
-  { id: 'gunpowder', category: 'ammo', label: 'Gunpowder', outId: 'gunpowder', outCount: 1, cost: { sulfur: 20, charcoal: 30 }, timeMs: CRAFT_DEFAULT_TIME_MS },
-  { id: '9mm', category: 'ammo', label: '9mm', outId: '9mm_bullets', outCount: 4, cost: { gunpowder: 5, metal: 10 }, timeMs: CRAFT_DEFAULT_TIME_MS },
-  { id: 'rifle_ammo', category: 'ammo', label: 'Rifle Ammo', outId: 'rifle_bullets', outCount: 3, cost: { gunpowder: 5, metal: 10 }, timeMs: CRAFT_DEFAULT_TIME_MS },
-  { id: 'rifle', category: 'weapons', label: 'Rifle', outId: 'rifle', outCount: 1, cost: { metal: 475, high_quality_metal: 5 }, timeMs: CRAFT_DEFAULT_TIME_MS },
-  { id: 'uzi', category: 'weapons', label: 'Uzi', outId: 'uzi', outCount: 1, cost: { metal: 200, high_quality_metal: 10 }, timeMs: CRAFT_DEFAULT_TIME_MS },
-];
+// Exact recipe catalog/costs/yields/durations are shared with the server's
+// authoritative bot crafting actions. timeMs is per recipe for easy tuning.
+const { CRAFT_DEFAULT_TIME_MS, CRAFT_CATEGORIES, CRAFT_RECIPES } = globalThis.DustRules;
 
 const craftQueue = [];
 let craftActiveCategory = 'items';
