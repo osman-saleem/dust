@@ -1809,6 +1809,84 @@ room.botCancelTask('bot-miner', 'shift_over');     // terminal
   Phase 5 can build job/expiry/BaseManager layers on these observations and
   action results; Phase 6 will supply tactical interrupt reasons.
 
+### Phase 5 — first job-board / BaseManager production slice
+
+This is the first working Phase 5 slice, **not the complete Phase 5 done
+criterion**. `server/agents/jobs.js` now provides a derived job ledger and
+`server/agents/base-manager.js` provides a physical supply-contract manager on
+top of Phase 4 workers. It runs without new client protocol; assigned workers
+display their normal BOT WORK progress cards.
+
+```js
+const manager = room.createBaseManager({
+  id: 'stone-yard', name: 'Stone yard stock',
+  workers: ['bot-a', 'bot-b'],
+  priority: 20, batchHits: 4, speed: 2.5,
+  returnStands: { 'bot-a': { x: 4.5, z: 1.5 }, 'bot-b': { x: 4.5, z: -1.5 } },
+  targets: [{ containerUid: 'yard-chest', items: { stone: 570 } }],
+  sources: [{ resourceId: 'stone-101', itemId: 'stone' },
+            { resourceId: 'stone-102', itemId: 'stone' }],
+});
+room.getBaseManager('stone-yard'); // live plan/stock/jobs/stats snapshot
+room.stopBaseManager('stone-yard', 'done');
+```
+
+- **Job ledger.** `room.agents.jobs` (`JobBoard`) records id/type/label/params/
+  priority/dependencies/plan, status (`pending|ready|claimed|running|done|
+  failed|cancelled|blocked`), assignee/lease/attempts/runId/timestamps/
+  progress/result and reservation ids. Higher numeric priority wins, then
+  creation order/id. Dependencies keep jobs pending; completion makes the next
+  front ready; failed/cancelled/blocked dependencies block dependents.
+  Claims lease a job to one worker; expired leases return it to ready.
+- **Reservations.** `reserve({jobId,kind,key,quantity,ttlMs})` gives one job
+  exclusive use of a physical resource key; another job cannot reserve it.
+  Completion/failure/cancel releases claims. Expiry releases them and marks a
+  running job ready with `reservation_expired` for replanning, or blocks a
+  pending job. The board is an in-memory derived ledger like paths/nav; physical
+  items/containers remain authoritative in `room.world` and are not exported
+  as parallel inventory.
+- **BaseManager supply contracts.** A `BasePlan` authors real target chests and
+  desired stock plus real registered ore sources. Each tick the manager sums
+  live chest contents and active expected yields, posts `gather_deliver` jobs
+  for deficits, reserves distinct live source nodes, claims ready work for
+  idle planned workers and starts their existing WorkerRunner script: equip
+  pickaxe → gather computed physical hit batch → optional goto per-worker
+  return stand → deposit primary item into the target chest. It renews leases
+  and mirrors task progress on the job. Physical WorkerRunner results (never
+  direct item writes) complete or fail jobs. Failures count per source/item;
+  after configured attempts a dead/failed source is not retried until manager
+  restarts.
+- **Storage/recovery behavior proven now.** With two bots and two real stone
+  nodes, both jobs run concurrently and deposit into one real 48-slot chest.
+  Each 4-hit batch yields285 stone; two workers produce exactly570. Both nodes
+  lose four health/hits, both bots return tools-only, reservations are empty,
+  manager becomes complete. Removing100 finished stone from the chest causes
+  complete→replan; it posts and executes real replacement work, physically
+  replenishing stock at/above570. No abstract base inventory is used.
+  `returnStands` should be distinct per worker so they do not occupy the same
+  approach point around one chest; without them single-worker jobs work and
+  concurrent depositors can contend under Phase 3 occupancy steering.
+- **Verification.** `node dbg/jobs_unit.js` **14/14** covers job record shape,
+  priority/dependencies, exclusive claims, lease expiry/reclaim, reservation
+  exclusivity/release/expiry, failed dependency blocking, two-worker physical
+  gathering/depositing/conservation, stock-theft replan, and stop cleanup.
+  Existing worker31/work-command11/world-view22/chat17/navigation33/actions60/
+  agents28 deterministic suites green. `dbg/agents_unit.js` was updated for
+  the newer primary rule that lethally hit bots are auto-removed: gun/bow
+  refusal reason is now `unknown_bot` instead of stale `dead`.
+- **Still missing for full Phase 5.** Dependency records/expiry mechanics are
+  implemented but production dependency expansion is not yet wired: the
+  manager does not yet recursively expand complete CRAFT_RECIPES from desired
+  final stock, generate craft jobs and ingredient subjobs, withdraw owned
+  materials to a crafter, build/place furnace and chests from a starter
+  blueprint, load/operate/unload real furnaces, reserve furnace inputs/outputs
+  or chest item/slot capacity, choose destinations among multiple real
+  containers/packs/ground piles by rules, or execute two-worker end-to-end
+  gunpowder→C4/rifle ammunition raid-package production. There is no UI job
+  board beyond each worker’s existing activity HUD and server snapshot APIs.
+  The current manager is a sound ledger/reservations/two-worker supply slice,
+  not the full autonomous BaseManager/raid acceptance.
+
 ## Persistent world state
 
 `node server.js` persists every room's dynamic world to

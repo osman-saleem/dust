@@ -14,6 +14,8 @@ const { clampNum, cleanText, cloneStacks, sanitizeStorageItems } = require('../u
 const { ActionRuntime } = require('./actions');
 const { WorldView } = require('./world-view');
 const { WorkerRunner, syncDoorGates } = require('./worker');
+const { JobBoard } = require('./jobs');
+const { BaseManager } = require('./base-manager');
 const { PLAYER_COLORS, BACKPACK_SLOTS, ARROW_SPEED, ARROW_GRAVITY, ARROW_EYE_HEIGHT } = config;
 
 const MAX_BOTS = 64;
@@ -108,6 +110,8 @@ class AgentRuntime {
     this.navigation = null; // opt-in Phase 3 arena/hut runtime attached by enableNavigation()
     this.worldView = new WorldView(room, {});
     this.worker = new WorkerRunner(room, this);
+    this.jobs = new JobBoard();
+    this.baseManagers = new Map();
   }
 
   record(type, data = {}) {
@@ -217,6 +221,9 @@ class AgentRuntime {
     // Phase 4: optional real-door linkage for Phase 3 gate permissions. This
     // changes only edge state/revision, never polygon geometry.
     syncDoorGates(this.room);
+    // Phase 5 managers observe live stock, lease jobs/reservations and start
+    // real worker scripts before this tick advances those workers.
+    for (const manager of this.baseManagers.values()) manager.tick();
     for (const rec of this.bots.values()) {
       const p = rec.player;
       if (world.players.get(rec.id) !== p) continue;
@@ -297,6 +304,8 @@ class AgentRuntime {
     this.actions.reset();
     if (this.worker) this.worker.reset();
     if (this.worldView) this.worldView.resetMemory();
+    this.jobs = new this.jobs.constructor();
+    this.baseManagers.clear();
     this.nextBotSeq = Math.max(1, Math.floor(clampNum(saved.nextBotSeq, 1, 1e9, 1)));
     const list = Array.isArray(saved.bots) ? saved.bots.slice(0, MAX_BOTS) : [];
     for (const entry of list) {

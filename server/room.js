@@ -290,6 +290,19 @@ class Room {
     return result;
   }
 
+  // ---- Phase 5: job ledger + BaseManager physical supply contracts ---------
+  createBaseManager(plan, options = {}) {
+    const { BaseManager } = require('./agents/base-manager');
+    const manager = new BaseManager(this, this.agents, plan, { ...options, board: this.agents.jobs });
+    this.agents.record('manager:created', { manager: manager.id, workers: manager.plan.workers.slice(), targets: manager.plan.targets });
+    return manager;
+  }
+  getBaseManager(id) { const m = this.agents.baseManagers.get(String(id)); return m ? m.snapshot() : null; }
+  stopBaseManager(id, reason = 'stopped') {
+    const m = this.agents.baseManagers.get(String(id)); if (!m) return false;
+    m.cancel(reason); return true;
+  }
+
   // ---- Phase 3 server-side navigation --------------------------------------
   // Navigation is opt-in per room (small arena/prefab slice). installNavigation
   // returns the runtime; navigateBot returns a path or a concrete failure.
