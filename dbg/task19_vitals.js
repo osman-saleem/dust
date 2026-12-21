@@ -110,6 +110,15 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   };
   const inside = (p, t = 0.02) => Math.abs(p - t) <= t;
   const aliveRemote = (list, name) => list.find((r) => r.name === name);
+  // Hunger and water are now live (task63). Before/after combat and respawn
+  // they should stay near full and equal, and continue draining slowly rather
+  // than snapping to a frozen 100. These helpers test that intended behavior
+  // without weakening any health/damage/death assertion.
+  const nearFull = (v) => typeof v === 'number' && v > 99.3 && v <= 100;
+  const barsMatch = (bars, vitals) => bars.every((b, i) => {
+    const raw = [vitals.health, vitals.water, vitals.hunger][['health', 'water', 'hunger'].indexOf(b.key)];
+    return Math.abs(b.ratio - raw / 100) < .008 && Math.abs(b.now - Math.round(raw * 10) / 10) < .051 && b.text === Math.round(raw) + ' out of 100';
+  });
 
   const A = await mk('Alice');
   const B = await mk('Bob');
@@ -151,15 +160,15 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     hungerHue >= 10 && hungerHue <= 42 && fc.rgb.r > fc.rgb.g && fc.rgb.g > fc.rgb.b,
     { colors: cols, hues: { health: Math.round(healthHue), water: Math.round(waterHue), hunger: Math.round(hungerHue) } });
 
-  check('every vital starts at 100/100 with a full bar and matching accessible value',
-    sa.vitals.health === 100 && sa.vitals.hunger === 100 && sa.vitals.water === 100 && sa.vitals.maxHealth === 100 &&
+  check('every vital starts at 100/100 (hunger/water now draining subtly) with matching bars and accessible values',
+    sa.vitals.health === 100 && nearFull(sa.vitals.hunger) && nearFull(sa.vitals.water) && Math.abs(sa.vitals.hunger-sa.vitals.water)<.02 && sa.vitals.maxHealth === 100 &&
     sa.vitals.maxHunger === 100 && sa.vitals.maxWater === 100 && sa.vitals.alive === true && sa.vitals.dead === false &&
-    sa.bars.every((b) => b.now === 100 && b.dataValue === 100 && b.ratio >= 0.998 && /100 out of 100/.test(b.text) && !b.hit && !b.critical),
+    barsMatch(sa.bars, sa.vitals) && sa.bars.every((b) => b.now === 100 && b.dataValue === 100 && /100 out of 100/.test(b.text) && !b.hit && !b.critical),
     { vitals: sa.vitals, bars: sa.bars.map((b) => ({ key: b.key, now: b.now, ratio: b.ratio, text: b.text })) });
 
   const remA0 = aliveRemote(sb.remote, 'Alice');
   check('the room sees the new player at full vitals over the existing player state stream',
-    !!remA0 && remA0.health === 100 && remA0.hunger === 100 && remA0.water === 100 && remA0.alive === true, sb.remote);
+    !!remA0 && remA0.health === 100 && nearFull(remA0.hunger) && nearFull(remA0.water) && Math.abs(remA0.hunger-remA0.water)<.02 && remA0.alive === true, sb.remote);
 
   // ---------- movement must not drain hunger or water ----------
   await ensureControl(A);
@@ -168,9 +177,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await A.page.keyboard.up('ShiftLeft'); await A.page.keyboard.up('KeyW'); await sleep(400);
   sa = await state(A);
   const moved = Math.hypot(sa.pos[0] - spawn0[0], sa.pos[2] - spawn0[2]);
-  check('running with W + Sprint for over a second moves the player while health, hunger and water all stay at 100',
-    moved > 2 && sa.vitals.health === 100 && sa.vitals.hunger === 100 && sa.vitals.water === 100 &&
-    sa.bars.every((b) => b.now === 100 && b.ratio >= 0.998) && sa.vitals.lastDamage === null,
+  check('running with W + Sprint for over a second moves the player while health stays 100 and both hunger/water drain equally (task63 live rates)',
+    moved > 2 && sa.vitals.health === 100 && nearFull(sa.vitals.hunger) && sa.vitals.hunger<100 && nearFull(sa.vitals.water) && sa.vitals.water<100 && Math.abs(sa.vitals.hunger-sa.vitals.water)<.02 &&
+    barsMatch(sa.bars,sa.vitals) && sa.vitals.lastDamage === null,
     { moved: Math.round(moved * 100) / 100, vitals: sa.vitals, ratios: sa.bars.map((b) => b.ratio) });
   await shot(A, 'task19_vitals_full.png');
 
@@ -185,10 +194,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     { result: partial, vitals: sa.vitals });
   check('the health bar alone shrinks to exactly 60% and reflects the hit in both visuals and ARIA',
     Math.abs(hp.ratio - 0.6) < 0.004 && Math.abs(hp.fillWidth - hp.width * 0.6) < 0.6 && hp.now === 60 && hp.dataValue === 60 && hp.text === '60 out of 100' &&
-    hp.hit === true && hp.critical === false && wp.ratio >= 0.998 && fp.ratio >= 0.998 && wp.now === 100 && fp.now === 100,
+    hp.hit === true && hp.critical === false && nearFull(wp.ratio*100) && nearFull(fp.ratio*100) && nearFull(sa.vitals.water) && nearFull(sa.vitals.hunger) && barsMatch([wp,fp],sa.vitals),
     { health: { ratio: hp.ratio, fillWidth: hp.fillWidth, width: hp.width, now: hp.now, text: hp.text, hit: hp.hit, critical: hp.critical }, water: wp.ratio, hunger: fp.ratio });
-  check('a 40-damage hit leaves hunger and water fixed at 100 and health remains in effect (above zero)',
-    sa.vitals.hunger === 100 && sa.vitals.water === 100 && sa.vitals.health === 60 && sa.vitals.dead === false && !sa.death.open,
+  check('a 40-damage hit leaves live hunger/water near full and equal (not damaged) and health remains in effect (above zero)',
+    nearFull(sa.vitals.hunger) && nearFull(sa.vitals.water) && Math.abs(sa.vitals.hunger-sa.vitals.water)<.02 && sa.vitals.health === 60 && sa.vitals.dead === false && !sa.death.open,
     { health: sa.vitals.health, hunger: sa.vitals.hunger, water: sa.vitals.water, dead: sa.vitals.dead });
   await shot(A, 'task19_vitals_damaged.png');
 
@@ -197,23 +206,23 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     window.__island.damagePlayer(NaN, 'nan'), window.__island.damagePlayer('oops', 'text'), window.__island.damagePlayer(Infinity, 'inf'),
   ]);
   sa = await state(A);
-  check('invalid or non-positive damage is ignored without changing health, hunger, water or the bar',
-    invalid.every((r) => r.ok === false && r.applied === 0 && r.reason === 'invalid') && sa.vitals.health === 60 && sa.vitals.hunger === 100 && sa.vitals.water === 100 && Math.abs(sa.bars[0].ratio - 0.6) < 0.004,
+  check('invalid or non-positive damage is ignored without changing health or the damage bar; live hunger/water only continue their small normal drain',
+    invalid.every((r) => r.ok === false && r.applied === 0 && r.reason === 'invalid') && sa.vitals.health === 60 && nearFull(sa.vitals.hunger) && sa.vitals.hunger<100 && nearFull(sa.vitals.water) && Math.abs(sa.vitals.hunger-sa.vitals.water)<.02 && sa.vitals.lastDamage.amount===40 && Math.abs(sa.bars[0].ratio - 0.6) < 0.004,
     { results: invalid, health: sa.vitals.health, ratio: sa.bars[0].ratio });
 
   await sleep(250);
   sb = await state(B);
   const remA60 = aliveRemote(sb.remote, 'Alice');
-  check('the other player is streamed Alice\'s damaged health and unchanged 100 hunger/water',
-    !!remA60 && remA60.health === 60 && remA60.hunger === 100 && remA60.water === 100 && remA60.alive === true, sb.remote);
+  check('the other player is streamed Alice\'s damaged health and live near-full hunger/water',
+    !!remA60 && remA60.health === 60 && nearFull(remA60.hunger) && nearFull(remA60.water) && Math.abs(remA60.hunger-remA60.water)<.03 && remA60.alive === true, sb.remote);
 
   // ---------- late joiner receives current vitals in the welcome room state ----------
   const C = await mk('Cara');
   await sleep(500);
   let sc = await state(C);
   const remCA60 = aliveRemote(sc.remote, 'Alice');
-  check('a late joiner receives Alice\'s current health 60 and fixed hunger/water 100 from the room',
-    !!remCA60 && remCA60.ready === true && remCA60.health === 60 && remCA60.hunger === 100 && remCA60.water === 100 && remCA60.alive === true, sc.remote);
+  check('a late joiner receives Alice\'s current health 60 and live near-full hunger/water from the room snapshot/state stream',
+    !!remCA60 && remCA60.ready === true && remCA60.health === 60 && nearFull(remCA60.hunger) && nearFull(remCA60.water) && Math.abs(remCA60.hunger-remCA60.water)<.03 && remCA60.alive === true, sc.remote);
 
   // ---------- lethal damage, death screen, frozen input, further hits ignored ----------
   sa = await ensureControl(A);
@@ -225,9 +234,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     lethal.ok === true && lethal.applied === 60 && lethal.health === 0 && lethal.dead === true &&
     sa.vitals.health === 0 && sa.vitals.alive === false && sa.vitals.dead === true && sa.vitals.deathCause === 'probe-lethal',
     { result: lethal, vitals: sa.vitals });
-  check('the health bar is empty and reads 0 while hunger and water stay at 100',
+  check('the health bar is empty and reads 0 while live hunger and water remain near full and equal',
     sa.bars[0].ratio <= 0.001 && sa.bars[0].now === 0 && sa.bars[0].dataValue === 0 && sa.bars[0].text === '0 out of 100' && sa.bars[0].critical === false &&
-    sa.bars[1].ratio >= 0.998 && sa.bars[2].ratio >= 0.998 && sa.bars[1].now === 100 && sa.bars[2].now === 100,
+    nearFull(sa.vitals.water) && nearFull(sa.vitals.hunger) && Math.abs(sa.vitals.hunger-sa.vitals.water)<.02 && barsMatch([sa.bars[1],sa.bars[2]],sa.vitals),
     sa.bars.map((b) => ({ key: b.key, ratio: b.ratio, now: b.now, text: b.text, critical: b.critical })));
   check('death opens the YOU DIED / RESPAWN dialog with the button focused and a readable message',
     sa.death.exists && sa.death.open && sa.death.ariaHidden === 'false' && sa.death.visibility === 'visible' &&
@@ -250,8 +259,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const extra = await ev(A, () => window.__island.damagePlayer(25, 'probe-after-death'));
   await sleep(200);
   sa = await state(A);
-  check('damage arriving after death is ignored and cannot change the zero health or fixed 100s',
-    extra.ok === false && extra.applied === 0 && extra.reason === 'dead' && sa.vitals.health === 0 && sa.vitals.hunger === 100 && sa.vitals.water === 100 && sa.death.open,
+  check('damage arriving after death is ignored and cannot change zero health or the near-full hunger/water that froze with death',
+    extra.ok === false && extra.applied === 0 && extra.reason === 'dead' && sa.vitals.health === 0 && nearFull(sa.vitals.hunger) && nearFull(sa.vitals.water) && Math.abs(sa.vitals.hunger-sa.vitals.water)<.02 && sa.death.open,
     { result: extra, vitals: sa.vitals });
 
   await shot(A, 'task19_vitals_dead.png');
@@ -259,8 +268,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   sb = await state(B); sc = await state(C);
   const remDeadB = aliveRemote(sb.remote, 'Alice'), remDeadC = aliveRemote(sc.remote, 'Alice');
   check('other players and the earlier late joiner see Alice die in real time (health 0, alive false)',
-    !!remDeadB && remDeadB.health === 0 && remDeadB.alive === false && remDeadB.hunger === 100 && remDeadB.water === 100 &&
-    !!remDeadC && remDeadC.health === 0 && remDeadC.alive === false && remDeadC.hunger === 100 && remDeadC.water === 100,
+    !!remDeadB && remDeadB.health === 0 && remDeadB.alive === false && nearFull(remDeadB.hunger) && nearFull(remDeadB.water) && Math.abs(remDeadB.hunger-remDeadB.water)<.03 &&
+    !!remDeadC && remDeadC.health === 0 && remDeadC.alive === false && nearFull(remDeadC.hunger) && nearFull(remDeadC.water) && Math.abs(remDeadC.hunger-remDeadC.water)<.03,
     { bob: sb.remote, cara: sc.remote });
 
   // ---------- real RESPAWN button click ----------
@@ -269,10 +278,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await sleep(900);
   sa = await state(A);
   const respawnDist = Math.hypot(sa.pos[0] - spawn0[0], sa.pos[1] - spawn0[1], sa.pos[2] - spawn0[2]);
-  check('clicking RESPAWN restores health, hunger and water to 100 and clears the damage/death state',
-    sa.vitals.health === 100 && sa.vitals.hunger === 100 && sa.vitals.water === 100 && sa.vitals.alive === true && sa.vitals.dead === false &&
+  check('clicking RESPAWN restores health and resets hunger/water near fresh 100 (then live drain resumes), clearing damage/death state',
+    sa.vitals.health === 100 && nearFull(sa.vitals.hunger) && nearFull(sa.vitals.water) && Math.abs(sa.vitals.hunger-sa.vitals.water)<.02 && sa.vitals.alive === true && sa.vitals.dead === false &&
     sa.vitals.lastDamage === null && sa.vitals.deathCause === null &&
-    sa.bars.every((b) => b.now === 100 && b.dataValue === 100 && b.text === '100 out of 100' && b.ratio >= 0.998 && !b.critical),
+    barsMatch(sa.bars,sa.vitals) && sa.bars.every((b) => b.now === 100 && b.dataValue === 100 && b.text === '100 out of 100' && !b.critical),
     { vitals: sa.vitals, bars: sa.bars.map((b) => ({ key: b.key, ratio: b.ratio, now: b.now, text: b.text })) });
   check('respawn closes the death dialog, places the player back on the ground at spawn and clears the critical/hit state',
     !sa.death.open && sa.death.ariaHidden === 'true' && !sa.death.focused && respawnDist < 0.02 && sa.onGround === true && sa.bars[0].hit === false,
@@ -285,9 +294,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await sleep(300);
   sb = await state(B); sc = await state(C);
   const remBackB = aliveRemote(sb.remote, 'Alice'), remBackC = aliveRemote(sc.remote, 'Alice');
-  check('Bob and Cara receive the respawned Alice at full health, alive, with hunger/water still fixed at 100',
-    !!remBackB && remBackB.health === 100 && remBackB.alive === true && remBackB.hunger === 100 && remBackB.water === 100 &&
-    !!remBackC && remBackC.health === 100 && remBackC.alive === true && remBackC.hunger === 100 && remBackC.water === 100,
+  check('Bob and Cara receive the respawned Alice at full health, alive, with freshly reset near-full live hunger/water',
+    !!remBackB && remBackB.health === 100 && remBackB.alive === true && nearFull(remBackB.hunger) && nearFull(remBackB.water) && Math.abs(remBackB.hunger-remBackB.water)<.03 &&
+    !!remBackC && remBackC.health === 100 && remBackC.alive === true && nearFull(remBackC.hunger) && nearFull(remBackC.water) && Math.abs(remBackC.hunger-remBackC.water)<.03,
     { bob: sb.remote, cara: sc.remote });
 
   // A second non-lethal hit after respawn confirms the health path works again and low-health state is live.
@@ -296,7 +305,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   sa = await state(A);
   check('after respawn health can be damaged again; 15 health shows a 15% bar and the live critical class',
     low.ok === true && low.health === 15 && low.dead === false && sa.vitals.health === 15 && sa.vitals.alive === true &&
-    Math.abs(sa.bars[0].ratio - 0.15) < 0.004 && sa.bars[0].critical === true && sa.bars[1].ratio >= 0.998 && sa.bars[2].ratio >= 0.998 && sa.vitals.hunger === 100 && sa.vitals.water === 100,
+    Math.abs(sa.bars[0].ratio - 0.15) < 0.004 && sa.bars[0].critical === true && nearFull(sa.vitals.water) && nearFull(sa.vitals.hunger) && barsMatch([sa.bars[1],sa.bars[2]],sa.vitals),
     { result: low, vitals: sa.vitals, healthRatio: sa.bars[0].ratio, critical: sa.bars[0].critical, waterRatio: sa.bars[1].ratio, hungerRatio: sa.bars[2].ratio });
 
   // ---------- clean end state ----------
@@ -304,8 +313,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await sleep(500);
   sa = await state(A); sb = await state(B); sc = await state(C);
   check('the debug respawn entry point also recovers the player for a clean handoff',
-    sa.vitals.health === 100 && sa.vitals.hunger === 100 && sa.vitals.water === 100 && sa.vitals.alive === true && !sa.death.open &&
-    sa.bars.every((b) => b.ratio >= 0.998 && b.now === 100),
+    sa.vitals.health === 100 && nearFull(sa.vitals.hunger) && nearFull(sa.vitals.water) && sa.vitals.alive === true && !sa.death.open &&
+    barsMatch(sa.bars,sa.vitals) && sa.bars.every((b) => b.now === 100),
     { vitals: sa.vitals, ratios: sa.bars.map((b) => b.ratio), death: sa.death.open });
   check('no movement keys remain latched on any client', [sa, sb, sc].every((s) => s.keysDown.length === 0),
     { a: sa.keysDown, b: sb.keysDown, c: sc.keysDown });

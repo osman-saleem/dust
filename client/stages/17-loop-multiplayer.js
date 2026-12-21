@@ -200,7 +200,7 @@ function createGameMultiplayer() {
       const h = netVital(p.health, 100);
       r = { id: p.id, name: p.name || 'Wanderer', color, avatar, target: null, display: null, hasState: false, lastStateAt: 0,
         isBot: p.isBot === true, botId: typeof p.botId === 'string' ? p.botId : null, teamId: typeof p.teamId === 'string' ? p.teamId : null,
-        health: h, hunger: 100, water: 100, alive: p.alive !== false && h > 0,
+        health: h, hunger: netVital(p.hunger, 100), water: netVital(p.water, 100), alive: p.alive !== false && h > 0,
         diedAt: Number.isFinite(Number(p.diedAt)) ? Number(p.diedAt) : null, corpseSpawned: false };
       S.players.set(p.id, r);
     } else {
@@ -231,7 +231,7 @@ function createGameMultiplayer() {
       moving: !!s.moving, sprinting: !!s.sprinting, onGround: s.onGround !== false, speed: Number(s.speed) || 0,
       tool: s.tool || '', swing: s.swing ? { tool: s.swing.tool, t: s.swing.t } : null,
       bow: s.bow ? { drawing: !!s.bow.drawing, ready: !!s.bow.ready, drawT: Number(s.bow.drawT) || 0 } : null,
-      health: s.health, hunger: 100, water: 100, alive: s.alive !== false,
+      health: s.health, hunger: s.hunger, water: s.water, alive: s.alive !== false,
       diedAt: Number.isFinite(Number(s.diedAt)) ? Number(s.diedAt) : null,
     };
   }
@@ -249,7 +249,7 @@ function createGameMultiplayer() {
     const t = cloneViewState(s);
     const wasAlive = r.alive;
     r.health = netVital(t.health, r.health);
-    r.hunger = 100; r.water = 100; r.alive = t.alive !== false && r.health > 0;
+    r.hunger = netVital(t.hunger, r.hunger); r.water = netVital(t.water, r.water); r.alive = t.alive !== false && r.health > 0;
     r.diedAt = t.diedAt;
     if (!r.hasState || !r.display) {
       r.display = cloneViewState(s); r.hasState = true; r.avatar.root.visible = true;
@@ -858,6 +858,13 @@ function createGameMultiplayer() {
     const r = S.players.get(String(msg.target));
     if (r) { r.health = hp; if (r.target) r.target.health = hp; S.hudDirty = true; }
   }
+  function applyPlayerFed(msg) {
+    if (!msg || !msg.target) return;
+    const h = netVital(msg.hunger, hunger);
+    if (msg.target === S.id) { if (h > hunger) { hunger = h; renderVitals(); } return; }
+    const r = S.players.get(String(msg.target));
+    if (r) { r.hunger = netVital(h, r.hunger); if (r.target) r.target.hunger = r.hunger; S.hudDirty = true; }
+  }
 
   // ---- Persistent character restore / loadout sync -----------------------
   // The client owns its carried inventory and gun magazines, so it streams a
@@ -927,7 +934,7 @@ function createGameMultiplayer() {
       if (Number.isFinite(Number(p.pitch))) pitch = THREE.MathUtils.clamp(Number(p.pitch), -1.45, 1.45);
       const hp = netVital(p.health, health);
       playerDead = !(p.alive !== false && hp > 0);
-      health = playerDead ? 0 : hp; hunger = MAX_HUNGER; waterLevel = MAX_WATER;
+      health = playerDead ? 0 : hp; hunger = netVital(p.hunger, MAX_HUNGER); waterLevel = netVital(p.water, MAX_WATER);
       lastDamage = null; deathCause = playerDead ? 'damage' : '';
       for (const k in keys) keys[k] = false;
       altHeld = false; altSnapT = 0; playerSprinting = false;
@@ -1168,6 +1175,7 @@ function createGameMultiplayer() {
       case 'player:state': applyRemotePlayerState(msg.state); break;
       case 'player:hit': applyPlayerHit(msg); break;
       case 'player:heal': applyPlayerHeal(msg); break;
+      case 'player:fed': applyPlayerFed(msg); break;
       case 'gun:fire': applyRemoteGunShot(msg); break;
       case 'player:leave': removeRosterPlayer(msg.id); break;
       case 'clock':
@@ -1384,6 +1392,10 @@ function createGameMultiplayer() {
     if (!client.online) return false;
     return client.op('berry:pick', { id: String(id), index: Number(index) });
   }
+  function eatBerriesRequest() {
+    if (!client.online) return false;
+    return client.op('player:eat', { food: 'berries' });
+  }
   function sendArrowUpdate(a) {
     client.op('arrow:update', { uid: a.netUid, tip: a.tip.toArray(), vel: a.vel.toArray(), dir: a.dir.toArray(), age: a.age });
     a.lastNetSend = performance.now();
@@ -1597,6 +1609,7 @@ function createGameMultiplayer() {
     armC4: publishC4Arm,
     requestRespawn,
     pickBerry,
+    eatBerries: eatBerriesRequest,
     publishArrowLaunch, publishArrowStick, publishArrowCancel,
     hitTree: publishTreeHit, hitLog: publishLogHit, hitResource: publishResourceHit, pickHemp: publishHempPick, setClock,
     startBandage: startBandageRequest, finishBandage: finishBandageRequest, cancelBandage: cancelBandageRequest,
@@ -1638,6 +1651,7 @@ window.__island.c4 = c4API;
 window.__island.respawn = respawnAPI;
 window.__island.berries = berryAPI;
 window.__island.berriesFood = berryFoodAPI;
+window.__island.survival = survivalAPI;
 Object.defineProperty(window.__island, 'hemp', {
   enumerable: true,
   get() { return { bushes: hempBushes, reward: HEMP_REWARD, get target() { return targetHemp ? targetHemp.id : null; }, pick: (id) => { const b = hempBushes.find((n) => n.id === id); targetHemp = b || null; return tryPickupHemp(); } }; },
@@ -1660,6 +1674,7 @@ function animate() {
   }
   updateGun(dt);
   updatePlayer(dt);
+  updateSurvival(dt);
   updateGunEffects(dt);
   updateCrafting(dt);
   updateBandage(dt);

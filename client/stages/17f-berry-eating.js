@@ -43,7 +43,7 @@ function finishBerryEating() {
   BERRY_EAT.stats.completed++; BERRY_EAT.stats.restored += restored;
   BERRY_EAT.stats.lastResult = { ok: true, hunger, restored, at: performance.now() };
   renderSlots(); if (typeof renderVitals === 'function') renderVitals();
-  if (MP && !applyingRemote && MP.online) { if (typeof MP.syncNow === 'function') MP.syncNow(); }
+  if (MP && !applyingRemote && MP.online) { if (typeof MP.eatBerries === 'function') MP.eatBerries(); else if (typeof MP.syncNow === 'function') MP.syncNow(); }
   if (!inv[r.slot]) selectHotbar(selected);
   return true;
 }
