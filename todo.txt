@@ -1,4 +1,5 @@
 1. high quality metal nodes are still glowing brightly at night, fix this. they should be just as dark as everything else around them at night
+   DONE 260bbd5 - The daylight-only studio reflection, clearcoat, self-fill and polished-metal response now fade with worldNightAmount to a matte rock lit only by the ordinary moon/hemisphere lights; original day values return exactly. Real frozen-frame pixel probe: midnight mean luminance 20.01 vs day 187.53 (-89.3%) and below ordinary stone's 25.39; dbg/task67_hq_night.js 8/8, screenshots task67_hq_day.png/task67_hq_night.png/task67_stone_night.png inspected. Details in todo-progress.md.
 
 2. add a command /give [item] [amount] which lets me give myself any item at any stack size. when i start typing the items name, i want it to try to autocomplete the items name, so like if i start typing "cloth" but only have typed "clo" so far, then i want the rest of the word to be kinda greyed out in text to show me that cloth is a valid real item i can give myself.
 
@@ -11,4 +12,3 @@
 6. berries should not render in after the LOD cutoff distance, whatever distance that is that makes trees turn into billboards. 
 
 7. chests still are not showing the placement preview with their angle of placement constant with respect to me. right now the issue is they have a constant angle with respect to the world. make it work like furnaces, any deployable that gets placed on a flat surface should work this way, where any direction i face, the placement preview is always facing me. i should still be able to press r to rotate the placement preview 90 degrees. please fix. 
-
