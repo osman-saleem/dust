@@ -2084,15 +2084,50 @@ reservation is released and the one real furnace produced metal20 charcoal27
 inventories tools-only and chests ya=metal10+charcoal13+wood283,
 yb=metal10+charcoal14+wood283, yc=build_plan1.
 
+### Phase 5 progress — BaseManager build/place orders (blueprint → real foundation + furnace/chest)
+
+`BasePlan.builds` is an authored fixed-blueprint list. Each order names a
+foundation pad (`foundation: { type: 'foundation_sq'|'foundation_tri', x, z, yaw }`)
+and zero or more deployables on it (`deploy: [{ type: 'furnace'|'chest'|'small_chest', x, z, yaw }]`),
+plus an optional `containerUid` supply chest. The manager turns each order
+into one `build_order` job. The worker withdraws any missing `build_plan` or
+deployable items from the supply chest, runs the real WorkerRunner **`build`**
+step (walk/aim → authoritative `build` action) and then the new **`place`**
+step (`place` action; `hostStep` refers to the foundation uid returned by the
+earlier build step). `place` supports furnace/chest/small_chest on owned
+foundation/floor slabs; a wall build with `hostStep`/`hostUid` and `edge` is
+supported by the runner too. Results carry real uids/top/base/state records.
+The build_plan is reusable; only the placed deployable item is consumed. An
+order fails `missing_build_plan`/`item_not_in_inventory` through the real
+worker path when no blueprint/items exist and no supply chest is configured
+(bounded by maxAttempts); a failed order reopens with its gap.
+
+`node dbg/build_order_unit.js` **4/4**:
+
+- A build order with supply chest {build_plan1, furnace1} and foundation pad
+  (-2,2) + furnace at (-2,2) runs one `build_order` job with steps
+  `withdraw(build_plan) → build(foundation_sq) → withdraw(furnace) → place(furnace)`;
+  the place step's host uid equals the build step's result uid.
+- The world really contains a builder-owned `foundation_sq` at (-2,2), top 0.3,
+  and a real builder-owned furnace deployable on that top (base 0.3,
+  normalized off state); both script results match their world uids;
+  `buildsCompleted` 1, order complete with `resultUid` = furnace uid.
+- Supply chest emptied; builder inventory = axe + reusable build_plan;
+  jobsCreated1/jobsCompleted1/jobsFailed0; no reservations.
+- No blueprint + no supply: two real job failures `missing_build_plan`
+  (maxAttempts 2) leave order `failed` with that gap and no structures/items.
+
 **Still not full Phase 5.** BaseManager still does not generate multi-level
 ingredient subjob chains beyond raw-need gathers (a bill's smelt/craft steps
-are one ordered job script), build or place furnaces/chests, reserve furnace
-ore/fuel slots, chest slots or item quantities, or execute the two-worker
-end-to-end C4/rifle-ammunition raid package. Raw subjobs come only from configured
-`plan.sources` (ore/stone nodes), not trees/wood or hemp/cloth; tree/log
-gathering and fuel-wood sourcing are not planned. A smelt op is limited to
-one ore stack (≤ MAX_STACK ore, ≤ furnace fuel capacity wood); larger plans
-report `smelt_too_large`.
+are one ordered job script), reserve furnace ore/fuel slots, chest slots or
+item quantities, or execute the two-worker end-to-end C4/rifle-ammunition
+raid package. Build orders are authored coordinates (no auto-placement
+search), have no dependency on the bill that crafts the furnace and no
+reservations; build actions still do not consume construction materials.
+Raw subjobs come only from configured `plan.sources` (ore/stone nodes), not
+trees/wood or hemp/cloth; tree/log gathering and fuel-wood sourcing are not
+planned. A smelt op is limited to one ore stack (≤ MAX_STACK ore, ≤ furnace
+fuel capacity wood); larger plans report `smelt_too_large`.
 
 ### Phase 6 — first tactical combat slice
 

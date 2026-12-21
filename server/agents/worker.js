@@ -9,14 +9,14 @@
 // the durable facts remain the bot, its inventory and real world containers.
 const rules = require('../../shared/game-rules');
 const { cleanText, clampNum } = require('../util');
-const { countInventory, CHOP_REACH, CONTAINER_REACH, DOOR_REACH, FURNACE_REACH, BUILD_REACH } = require('./actions');
+const { countInventory, CHOP_REACH, CONTAINER_REACH, DOOR_REACH, FURNACE_REACH, BUILD_REACH, polyEdges } = require('./actions');
 
 const { ITEMS } = rules;
 const MAX_STEPS = 64;
 const MAX_REPEATS = 1000;
 const DEFAULT_SPEED = 2.4;
 const ACTION_STEP_TYPES = new Set(['equip', 'gather', 'craft', 'deposit', 'withdraw', 'pickup', 'build', 'place', 'load_furnace', 'operate_furnace', 'unload_furnace', 'lock_door', 'authorize_door', 'unlock_door', 'open_door']);
-const STEP_TYPES = new Set(['goto', 'equip', 'gather', 'withdraw', 'deposit', 'openDoor', 'plantC4', 'loadFurnace', 'operateFurnace', 'unloadFurnace', 'waitFurnace', 'action']);
+const STEP_TYPES = new Set(['goto', 'equip', 'gather', 'withdraw', 'deposit', 'openDoor', 'plantC4', 'loadFurnace', 'operateFurnace', 'unloadFurnace', 'waitFurnace', 'build', 'place', 'action']);
 const xzOf = (raw) => {
   if (Array.isArray(raw) && raw.length >= 3 && Number.isFinite(Number(raw[0])) && Number.isFinite(Number(raw[2]))) return { x: Number(raw[0]), z: Number(raw[2]) };
   if (raw && typeof raw === 'object' && Number.isFinite(Number(raw.x)) && Number.isFinite(Number(raw.z))) return { x: Number(raw.x), z: Number(raw.z) };
@@ -92,6 +92,29 @@ function normalizeSteps(raw) {
       if (src.itemId !== undefined) { if (typeof src.itemId !== 'string' || !ITEMS[src.itemId]) return { ok: false, reason: 'bad_furnace_item', index: i }; step.itemId = src.itemId; }
       if (src.count !== undefined) { const count = Math.floor(Number(src.count)); if (!Number.isSafeInteger(count) || count <= 0) return { ok: false, reason: 'bad_furnace_count', index: i }; step.count = count; }
       if (src.timeoutMs !== undefined) { const timeout = Math.floor(Number(src.timeoutMs)); if (!Number.isSafeInteger(timeout) || timeout < 1000 || timeout > 3600000) return { ok: false, reason: 'bad_wait_timeout', index: i }; step.timeoutMs = timeout; }
+    } else if (src.type === 'build') {
+      const piece = src.piece;
+      if (!['foundation_sq', 'foundation_tri', 'wall', 'wall_window', 'wall_doorway'].includes(piece)) return { ok: false, reason: 'bad_build_piece', index: i };
+      step = { type: 'build', piece };
+      if (piece === 'foundation_sq' || piece === 'foundation_tri') {
+        if (!Number.isFinite(Number(src.x)) || !Number.isFinite(Number(src.z))) return { ok: false, reason: 'bad_build_position', index: i };
+        step.x = Number(src.x); step.z = Number(src.z); step.yaw = Number.isFinite(Number(src.yaw)) ? Number(src.yaw) : 0;
+      } else {
+        if (src.hostStep !== undefined) { const hs = Math.floor(Number(src.hostStep)); if (!Number.isInteger(hs) || hs < 0 || hs >= i) return { ok: false, reason: 'bad_host_step', index: i }; step.hostStep = hs; }
+        else if (typeof src.hostUid === 'string' && src.hostUid) step.hostUid = src.hostUid;
+        else return { ok: false, reason: 'bad_host_step', index: i };
+        const edge = Math.floor(Number(src.edge));
+        if (!Number.isInteger(edge) || edge < 0 || edge > 16) return { ok: false, reason: 'bad_build_edge', index: i };
+        step.edge = edge;
+      }
+    } else if (src.type === 'place') {
+      const kind = src.kind || src.item || src.deployable;
+      if (!['furnace', 'chest', 'small_chest'].includes(kind)) return { ok: false, reason: 'bad_place_kind', index: i };
+      if (!Number.isFinite(Number(src.x)) || !Number.isFinite(Number(src.z))) return { ok: false, reason: 'bad_place_position', index: i };
+      step = { type: 'place', kind, x: Number(src.x), z: Number(src.z), yaw: Number.isFinite(Number(src.yaw)) ? Number(src.yaw) : 0 };
+      if (src.hostStep !== undefined) { const hs = Math.floor(Number(src.hostStep)); if (!Number.isInteger(hs) || hs < 0 || hs >= i) return { ok: false, reason: 'bad_host_step', index: i }; step.hostStep = hs; }
+      else if (typeof src.hostUid === 'string' && src.hostUid) step.hostUid = src.hostUid;
+      else return { ok: false, reason: 'bad_host_step', index: i };
     } else {
       const action = src.action || src.name;
       if (typeof action !== 'string' || !ACTION_STEP_TYPES.has(action)) return { ok: false, reason: 'bad_action_step', index: i };
@@ -510,6 +533,51 @@ class WorkerRunner {
     return true;
   }
 
+  _hostUidFromStep(ctx, step) {
+    if (typeof step.hostUid === 'string' && step.hostUid) return step.hostUid;
+    if (step.hostStep !== undefined) { const hs = ctx.run.steps[step.hostStep]; if (hs && hs.result && hs.result.uid) return hs.result.uid; }
+    return null;
+  }
+
+  // Scripted construction through the real authoritative build action: walk
+  // near, face the target, and let ActionRuntime validate build_plan, reach,
+  // overlap and ownership. Foundation results carry the uid that a following
+  // `place` step references through hostStep.
+  _tickBuild(ctx, rec, step, dt) {
+    if (countInventory(rec, 'build_plan') < 1) return this._failStep(ctx, rec, step, 'missing_build_plan');
+    const p = rec.player; let tx, tz, point, params;
+    if (step.piece === 'foundation_sq' || step.piece === 'foundation_tri') {
+      tx = step.x; tz = step.z; point = [tx, p.y + 0.3, tz]; params = { piece: step.piece, x: step.x, z: step.z, yaw: step.yaw };
+    } else {
+      const hostUid = this._hostUidFromStep(ctx, step), host = hostUid ? this.room.world.builds.get(hostUid) : null;
+      if (!host || !host.d || !host.d.poly) return this._failStep(ctx, rec, step, 'unknown_host');
+      const E = polyEdges(host.d.poly)[step.edge]; if (!E) return this._failStep(ctx, rec, step, 'bad_edge');
+      tx = E.mid[0]; tz = E.mid[1]; point = [tx, host.d.top - 1, tz]; params = { piece: step.piece, hostUid: host.uid, edge: step.edge };
+    }
+    const ap = this._approach(ctx, rec, step, tx, tz, point, BUILD_REACH, 2.2, ctx.run.speed, dt);
+    if (ap.failed || ap.wait) return true;
+    if (!ctx.aimed) { this.room.botAimAt(rec.id, point); ctx.aimed = true; }
+    const res = this._startAction(ctx, rec, 'build', params);
+    if (res.ok) return true;
+    return this._failStep(ctx, rec, step, res.reason || 'build_failed', res.detail);
+  }
+
+  // Scripted furniture placement through the real authoritative place action.
+  // The host build comes either from an explicit hostUid or the result uid of
+  // an earlier build step (hostStep); the deployable item must be in inventory.
+  _tickPlace(ctx, rec, step, dt) {
+    const hostUid = this._hostUidFromStep(ctx, step), host = hostUid ? this.room.world.builds.get(hostUid) : null;
+    if (!host || !host.d) return this._failStep(ctx, rec, step, 'unknown_host');
+    if (countInventory(rec, step.kind) < 1) return this._failStep(ctx, rec, step, 'item_not_in_inventory', { item: step.kind });
+    const point = [step.x, Number(host.d.top) + 0.5, step.z];
+    const ap = this._approach(ctx, rec, step, step.x, step.z, point, FURNACE_REACH, 1.6, ctx.run.speed, dt);
+    if (ap.failed || ap.wait) return true;
+    if (!ctx.aimed) { this.room.botAimAt(rec.id, point); ctx.aimed = true; }
+    const res = this._startAction(ctx, rec, 'place', { type: step.kind, hostUid: host.uid, x: step.x, z: step.z, yaw: step.yaw });
+    if (res.ok) return true;
+    return this._failStep(ctx, rec, step, res.reason || 'place_failed', res.detail);
+  }
+
   _tickPlantC4(ctx, rec, step, dt) {
     if (countInventory(rec, 'c4') < 1) return this._failStep(ctx, rec, step, 'item_not_in_inventory', { item: 'c4' });
     const w = this.room.world; let point, reach, stand;
@@ -547,6 +615,8 @@ class WorkerRunner {
       ctx.committed = { actionType: 'open_door', result: act.result, stepIndex: ctx.run.stepIndex };
     } else if (step.type === 'action') {
       ctx.committed = { actionType: step.action, result: act.result, stepIndex: ctx.run.stepIndex };
+    } else if ((step.type === 'build' || step.type === 'place') && act.result) {
+      ctx.committed = { actionType: step.type, result: act.result, stepIndex: ctx.run.stepIndex };
     } else if (step.type === 'equip' && act.result.tool) {
       ctx.committed = { actionType: 'equip', result: act.result, stepIndex: ctx.run.stepIndex };
     }
@@ -588,6 +658,8 @@ class WorkerRunner {
     if (step.type === 'plantC4') return this._tickPlantC4(ctx, rec, step, dt);
     if (step.type === 'loadFurnace' || step.type === 'operateFurnace' || step.type === 'unloadFurnace') return this._tickFurnace(ctx, rec, step, dt);
     if (step.type === 'waitFurnace') return this._tickWaitFurnace(ctx, rec, step, dt);
+    if (step.type === 'build') return this._tickBuild(ctx, rec, step, dt);
+    if (step.type === 'place') return this._tickPlace(ctx, rec, step, dt);
     if (step.type === 'action') return this._tickActionStep(ctx, rec, step);
     return this._failStep(ctx, rec, step, 'bad_step');
   }
