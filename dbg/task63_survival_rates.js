@@ -28,12 +28,12 @@ const rules = require('../shared/game-rules');
     room.handleOp(c, { op: 'player:loadout', inventory: inv, selected: 0 });
     room.handleOp(c, { op: 'player:eat', food: 'berries' });
     const fed = c.sent.find((m) => m.t === 'player:fed');
-    check('authoritative berry eating consumes one physical stored berry and raises hunger by exactly +5 (87.6→92.6) without changing water', fed && fed.target === c.id && fed.amount === 5 && fed.hunger === 92.6 && fed.water === 91.4 && c.player.hunger === 92.6 && c.player.water === 91.4 && c.profile.inventory[0] === null, { fed, p: { hunger: c.player.hunger, water: c.player.water }, inv: c.profile.inventory[0] });
+    check('authoritative berry eating consumes one physical stored berry and raises BOTH hunger and water by exactly +5 (hunger 87.6→92.6, water 91.4→96.4)', fed && fed.target === c.id && fed.amount === 5 && fed.appliedWater === 5 && fed.hunger === 92.6 && fed.water === 96.4 && c.player.hunger === 92.6 && c.player.water === 96.4 && c.profile.inventory[0] === null, { fed, p: { hunger: c.player.hunger, water: c.player.water }, inv: c.profile.inventory[0] });
     const before = c.sent.length; room.handleOp(c, { op: 'player:eat', food: 'berries' });
-    check('eating again with no physical berry is ignored (no heal, no fed event)', c.sent.length === before && c.player.hunger === 92.6, { new: c.sent.length - before, hunger: c.player.hunger });
+    check('eating again with no physical berry is ignored (no heal, no fed event, neither bar changes)', c.sent.length === before && c.player.hunger === 92.6 && c.player.water === 96.4, { new: c.sent.length - before, hunger: c.player.hunger, water: c.player.water });
     const ex = room.exportState(), restored = new Room('survival_restore'); clearInterval(restored.timer); restored.restoreState(JSON.parse(JSON.stringify(ex)));
     const pr = [...restored.profiles.values()].find((p) => p.player.id === c.id);
-    check('both lowered vitals persist in the saved player profile and restore without snapping to100', pr && Math.abs(pr.player.hunger - 92.6) < 1e-9 && Math.abs(pr.player.water - 91.4) < 1e-9, pr && pr.player);
+    check('both vitals persist in the saved player profile and restore without snapping to100 (including the +5 water restored by the berry)', pr && Math.abs(pr.player.hunger - 92.6) < 1e-9 && Math.abs(pr.player.water - 96.4) < 1e-9, pr && pr.player);
     room.leave(c); room.leave(watcher); clearInterval(room.timer); clearInterval(restored.timer);
 
     browser = await puppeteer.launch({ executablePath: EDGE, headless: 'shell', protocolTimeout: 300000, args: ['--no-sandbox', '--enable-unsafe-swiftshader', '--disable-dev-shm-usage'] });
@@ -81,10 +81,10 @@ const rules = require('../shared/game-rules');
     const clickT=Date.now(); await page.mouse.click(640,360);
     const ate=await page.waitForFunction(()=>__island.berriesFood.stats.completed===1,{timeout:3500}).then(()=>true).catch(()=>false); const ateMs=Date.now()-clickT; await sleep(180);
     const feedAfter=await ev(() => ({h:__island.vitals.hunger,w:__island.vitals.water,stats:__island.berriesFood.stats,inv:__island.inventory.slots[24]}));
-    check('with functional hunger, eating one real held berry over the one-second LMB timer restores +5 hunger at completion (water unchanged beyond its normal tiny drain, physical item consumed)', ate && feedBefore.h < 100 && feedBefore.h > 90 && feedAfter.h > feedBefore.h + 4.7 && feedAfter.h < feedBefore.h + 5.02 && Math.abs(feedAfter.h-feedBefore.h-5)<.2 && Math.abs(feedAfter.w-feedBefore.w)<.08 && feedAfter.stats.completed===1 && feedAfter.stats.restored>4.8 && feedAfter.inv===null, {ateMs,feedBefore,feedAfter});
+    check('with functional hunger and water, eating one real held berry over the one-second LMB timer restores an equal +5 to BOTH hunger and water at completion, consumes the physical item and updates the HUD', ate && feedBefore.h < 100 && feedBefore.h > 90 && feedBefore.w < 100 && feedBefore.w > 80 && feedAfter.h > feedBefore.h + 4.7 && feedAfter.h < feedBefore.h + 5.02 && Math.abs(feedAfter.h-feedBefore.h-5)<.2 && feedAfter.w > feedBefore.w + 4.7 && feedAfter.w < feedBefore.w + 5.02 && Math.abs(feedAfter.w-feedBefore.w-5)<.2 && Math.abs((feedAfter.h-feedBefore.h)-(feedAfter.w-feedBefore.w))<.08 && feedAfter.stats.completed===1 && feedAfter.stats.restored>4.8 && feedAfter.stats.waterRestored>4.8 && feedAfter.inv===null, {ateMs,feedBefore,feedAfter});
     await observer.bringToFront(); await sleep(500);
     const fedRemote=await observer.evaluate((id)=>{const r=__island.multiplayer.remotePlayers.find(p=>p.id===id);return r?{hunger:r.hunger,water:r.water}:null;},await ev(()=>__island.multiplayer.id));
-    check('observer receives the raised hunger after berry eating (authoritative player:fed/player state), not just the local HUD', fedRemote && Math.abs(fedRemote.hunger-feedAfter.h)<.2 && fedRemote.hunger>feedBefore.h+4.7, { fedRemote, local:feedAfter.h });
+    check('observer receives BOTH raised hunger and raised water after berry eating (authoritative player:fed/player state), not just the local HUD', fedRemote && Math.abs(fedRemote.hunger-feedAfter.h)<.2 && fedRemote.hunger>feedBefore.h+4.7 && Math.abs(fedRemote.water-feedAfter.w)<.2 && fedRemote.water>feedBefore.w+4.7, { fedRemote, local: { hunger:feedAfter.h, water:feedAfter.w }, feedBefore });
     await page.bringToFront(); await sleep(250);
 
     // Deterministic integrated game-time check while rAF is paused.

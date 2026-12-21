@@ -1,9 +1,10 @@
 'use strict';
 // Dust client stage: eating held Berries. Real LMB begins a one-second timer
 // rendered with the same warm-gold reload pie on the hotbar inventory icon.
-// Completion consumes one physical berry item and restores five hunger.
-const { BERRY_EAT_MS, BERRY_HUNGER_RESTORE } = globalThis.DustRules;
-const BERRY_EAT = { active: null, durationMs: BERRY_EAT_MS, restore: BERRY_HUNGER_RESTORE, stats: { started: 0, completed: 0, cancelled: 0, restored: 0, lastResult: null } };
+// Completion consumes one physical berry item and restores five hunger AND
+// five water (equally, each clamped at 100).
+const { BERRY_EAT_MS, BERRY_HUNGER_RESTORE, BERRY_WATER_RESTORE } = globalThis.DustRules;
+const BERRY_EAT = { active: null, durationMs: BERRY_EAT_MS, restore: BERRY_HUNGER_RESTORE, waterRestore: BERRY_WATER_RESTORE, stats: { started: 0, completed: 0, cancelled: 0, restored: 0, waterRestored: 0, lastResult: null } };
 const _berryEatSnapshot = () => { const r = BERRY_EAT.active; return r ? { active: true, slot: r.slot, weapon: 'berries', startedAt: r.startedAt, elapsedMs: r.elapsedMs, remainingMs: r.remainingMs, durationMs: r.durationMs, progress: r.progress } : null; };
 function clearBerryEatPie(slotIndex) {
   const slot = slotEls[slotIndex]; if (!slot) return;
@@ -39,9 +40,11 @@ function finishBerryEating() {
   if (vmId !== 'berries' || playerDead || !stack || stack.id !== 'berries' || stack.count <= 0) return cancelBerryEating('berries-gone');
   BERRY_EAT.active = null; clearBerryEatPie(r.slot);
   stack.count--; if (stack.count <= 0) inv[r.slot] = null;
-  const before = hunger; hunger = Math.min(MAX_HUNGER, hunger + BERRY_HUNGER_RESTORE); const restored = hunger - before;
-  BERRY_EAT.stats.completed++; BERRY_EAT.stats.restored += restored;
-  BERRY_EAT.stats.lastResult = { ok: true, hunger, restored, at: performance.now() };
+  const before = hunger, beforeWater = waterLevel;
+  hunger = Math.min(MAX_HUNGER, hunger + BERRY_HUNGER_RESTORE); const restored = hunger - before;
+  waterLevel = Math.min(MAX_WATER, waterLevel + BERRY_WATER_RESTORE); const waterRestored = waterLevel - beforeWater;
+  BERRY_EAT.stats.completed++; BERRY_EAT.stats.restored += restored; BERRY_EAT.stats.waterRestored += waterRestored;
+  BERRY_EAT.stats.lastResult = { ok: true, hunger, water: waterLevel, restored, waterRestored, at: performance.now() };
   renderSlots(); if (typeof renderVitals === 'function') renderVitals();
   if (MP && !applyingRemote && MP.online) { if (typeof MP.eatBerries === 'function') MP.eatBerries(); else if (typeof MP.syncNow === 'function') MP.syncNow(); }
   if (!inv[r.slot]) selectHotbar(selected);
@@ -55,6 +58,6 @@ function updateBerryEating(dt) {
   if (r.remainingMs <= 1e-7) finishBerryEating(); else updateBerryEatUI();
 }
 const berryFoodAPI = {
-  get active() { return _berryEatSnapshot(); }, get stats() { return { ...BERRY_EAT.stats }; }, get durationMs() { return BERRY_EAT.durationMs; }, get restore() { return BERRY_EAT.restore; },
-  config: { durationMs: BERRY_EAT_MS, hungerRestore: BERRY_HUNGER_RESTORE, click: 'LMB', consumesOnCompletion: true }, start: tryEatBerries, cancel: cancelBerryEating, tick(seconds) { updateBerryEating(seconds); return _berryEatSnapshot(); },
+  get active() { return _berryEatSnapshot(); }, get stats() { return { ...BERRY_EAT.stats }; }, get durationMs() { return BERRY_EAT.durationMs; }, get restore() { return BERRY_EAT.restore; }, get waterRestore() { return BERRY_EAT.waterRestore; },
+  config: { durationMs: BERRY_EAT_MS, hungerRestore: BERRY_HUNGER_RESTORE, waterRestore: BERRY_WATER_RESTORE, click: 'LMB', consumesOnCompletion: true }, start: tryEatBerries, cancel: cancelBerryEating, tick(seconds) { updateBerryEating(seconds); return _berryEatSnapshot(); },
 };
