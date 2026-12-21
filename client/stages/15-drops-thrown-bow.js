@@ -277,6 +277,7 @@ function tryPickupHemp() {
   if (!inventoryRoomFor(reward.item, reward.count)) return false;
   if (addItem(reward.item, reward.count) < 0) return false;
   b.alive = false;
+  b.deadAt = performance.now();
   setHempBushMatrix(b);
   targetHemp = null;
   if (MP && !applyingRemote) MP.pickHemp(b);

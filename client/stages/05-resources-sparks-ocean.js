@@ -12,8 +12,11 @@
 // far-away points. Every kind therefore occurs throughout the map.
 const { RESOURCE_NODE_HITS, RESOURCE_TYPES } = globalThis.DustRules;
 const HIGH_QUALITY_RESOURCE_KIND = 'high_quality_metal';
-const RESOURCE_LATTICE_SPACING = 120; // jittered world lattice, in metres
-const RESOURCE_LATTICE_CHANCE = 0.42; // proportion of eligible lattice cells accepted
+// Eight-times denser harvestable nodes: half the lattice step (four times the
+// cells) and a much higher eligible-cell acceptance, with the same jitter,
+// kind shuffle bag, green-ground/slope checks and collider clearance.
+const RESOURCE_LATTICE_SPACING = 60; // jittered world lattice, in metres
+const RESOURCE_LATTICE_CHANCE = 0.90; // proportion of eligible lattice cells accepted
 const resourceNodes = [];
 const resourceNodeGeo = (() => {
   const g = new THREE.IcosahedronGeometry(0.82, 1);

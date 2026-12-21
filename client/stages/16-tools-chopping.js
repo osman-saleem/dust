@@ -436,6 +436,7 @@ function pickaxeHit() {
     node.type === 'metal' ? 18 : node.type === HIGH_QUALITY_RESOURCE_KIND ? 22 : 14);
   if (node.health <= 0) {
     node.alive = false;
+    node.deadAt = performance.now();
     scene.remove(node.mesh);
     if (node.collider) removeCollider(node.collider);
   }
@@ -445,6 +446,7 @@ function pickaxeHit() {
 function startFell(tree, dir = null) {
   if (tree.state !== 'alive') return;
   tree.state = 'falling';
+  tree.deadAt = performance.now();
   tree.fall = { phase: 'tip', t: 0, theta: 0 };
   let dx, dz;
   if (dir && Number.isFinite(dir.x) && Number.isFinite(dir.z)) { dx = dir.x; dz = dir.z; }

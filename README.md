@@ -259,6 +259,46 @@ work. `/work` creates the worker and starts its script.
   `dbg/task58_hemp_bush.png`, inspected in first person for the leafy green
   bush and pickup prompt.
 
+## Resource density and island stewardship (respawn)
+
+- **Eight-times denser ore.** Harvestable nodes now use a 60 m jittered lattice
+  at 90% eligibility (old 120 m / 42%). The current seed yields **2,013 live
+  nodes: 635 stone, 636 metal, 636 sulfur and 106 high-quality** — 8.18× the
+  previous 246 and the same ~5% high-quality share. Hemp is about equal at
+  1,990; dense but still perlin-patch weighted. All existing geometry,
+  materials, hit counts, yields and collision clearances are reused.
+- **Sections and targets.** At startup the client counts each initial living
+  **tree species, ore kind and hemp** in 450 m map sections (785 section
+  targets). The existing uneven Perlin-based forest/ground population is the
+  target: dense sections may start with up to 189 pines, 19 stone nodes or 52
+  hemp bushes while clear sections have a handful. Nothing is flattened to a
+  uniform quota. When a count is below target, eligible dead slots of the same
+  kind wait **60 seconds** after being harvested/felled, then one is revived at
+  a newly sampled location inside the understocked section.
+- **Weighted clear placement.** Random sites are accepted only on green valid
+  terrain with `treeEligibility` plus a patch-noise weight for trees and
+  patch-noise weights for nodes/hemp, so clearings stay sparse and groves retain
+  their dense character. `resourceSpotClear` checks the live collision grid
+  against every solid building piece (foundations/walls/floors/stairs), doors,
+  trees, nodes and other obstacles before accepting; sites on actual
+  foundation/wall colliders are rejected while open ground passes.
+- **Multiplayer and persistence.** Client `tree:respawn` / `resource:respawn` /
+  `hemp:respawn` requests are accepted by the room only for that genuinely
+  dead id/slot, then broadcast as alive reset records. Every client rebuilds
+  the original-kind tree at the new site (instanced trunk/canopy/billboard,
+  matrix, scale, pivot and trunk collider), moves the node mesh with fresh
+  full-health collider triangles, or revives the hemp instance/matrix. Alive
+  slots reject duplicate overwrite; late joiners and server restart restore
+  moved records from snapshot/export. Offline uses the same sampling and
+  local mutation. Diagnostics: `window.__island.respawn` exposes `snapshot()`
+  (targets/live counts/deficits), `stats`, `pending`, `advance(seconds)`,
+  `sample(category,ix,iz)`, `isClear(x,z,r)`, `delayMs:60000`, `cellSize:450`.
+  `node dbg/task61_resource_respawn.js` passes **16/16**: room authority,
+  duplicate rejection, export/restore, measured density, varying targets,
+  building-site rejection, real forage/node-break/tree-felling deaths, timed
+  re-growth at moved clear green sites with visual collider restoration, and a
+  late browser joining the same room. No Dust server remains after the runs.
+
 ## Source layout
 
 - `main.js` is now only the browser entry module importing `client/boot.js`.
@@ -509,9 +549,10 @@ places them on a jittered 120 m lattice over the full island, with the same
 green-ground, slope, cabin-clearance and scenery-clearance checks for every
 kind. Accepted cells draw from shuffled kind quotas, keeping the three common
 kinds balanced and high-quality metal at roughly one node in twenty. The
-current seed produces 246 nodes (78 stone, 79 metal, 76 sulfur and 13
-high-quality) spanning every world quadrant and every 500 m distance band,
-from near spawn out past 2.6 km. Broken nodes still do not respawn.
+  original seed produced 246 nodes; the current 8× denser 60 m lattice produces
+  2,013 nodes (635 stone, 636 metal, 636 sulfur and 106 high-quality) spanning
+  every world quadrant and every 500 m distance band. Broken nodes now regrow
+  through the per-section weighted respawn stewardship described above.
 
 ## Door code locks
 
