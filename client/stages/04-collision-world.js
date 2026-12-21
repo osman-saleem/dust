@@ -16,8 +16,8 @@ const SHORT_GRASS = {
   accept: 0.68,         // fraction of lattice sites that grow a tuft
   fadeStart: 23.0,      // metres from player where the soft distance fade begins
   fadeEnd: 34.0,        // metres: at/after this the shader discards every fragment
-  regenStep: 1.5,       // rebuild the local instance list after moving this far
-  padding: 2.2,         // extra rebuilt ring beyond fadeEnd to cover between rebuilds
+  regenStep: 3.0,       // rebuild the local instance list after moving this far (half the old CPU spikes)
+  padding: 4.4,         // extra rebuilt ring beyond fadeEnd covers the longer step with the same fadeEnd
   tuftHeight: 0.30,     // model height used by the wind bend normalisation
   windAmp: 0.058,       // metres of tip sway at full strength
   windSpeed: 1.9,       // base phase speed

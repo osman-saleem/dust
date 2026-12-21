@@ -8,6 +8,9 @@ const { BERRY_REGROW_MS } = globalThis.DustRules;
 const BERRY_SLICES_PER_BUSH = 6;
 const berryBushes = [];
 const berrySlices = [];
+const berryGrid = new Map();
+const BERRY_GRID_CELL = 4;
+const berryCellKey = (x, z) => Math.floor(x / BERRY_GRID_CELL) + ',' + Math.floor(z / BERRY_GRID_CELL);
 const berryStats = { bushes: 0, total: 0, picked: 0, regrown: 0, requests: 0 };
 let berryMesh = null;
 let targetBerry = null;
@@ -25,7 +28,7 @@ const _berryDir = new THREE.Vector3(), _berryEye = new THREE.Vector3();
     const bush = { id, index: bi, entry: e, berries: [] };
     berryBushes.push(bush);
   }
-  berryMesh = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 1), redMat, berryBushes.length * BERRY_SLICES_PER_BUSH);
+  berryMesh = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 0), redMat, berryBushes.length * BERRY_SLICES_PER_BUSH);
   berryMesh.name = 'bush_berries_instanced';
   berryMesh.frustumCulled = false;
   let instance = 0;
@@ -55,6 +58,9 @@ const _berryDir = new THREE.Vector3(), _berryEye = new THREE.Vector3();
       const matrix = new THREE.Matrix4().compose(pos, new THREE.Quaternion(), new THREE.Vector3(radius, radius * .95, radius));
       const berry = { id: bush.id, index: k, bush, instance, ripe: true, pickedAt: 0, growAt: 0, radius, matrix, x: pos.x, y: pos.y, z: pos.z };
       bush.berries.push(berry); berrySlices.push(berry);
+      const bk = berryCellKey(pos.x, pos.z);
+      if (!berryGrid.has(bk)) berryGrid.set(bk, []);
+      berryGrid.get(bk).push(berry);
       berryMesh.setMatrixAt(instance++, matrix);
     }
   }
@@ -80,8 +86,11 @@ function findBerryUnderView() {
   if (!berryMesh || !berryMesh.visible) return null;
   camera.getWorldDirection(_berryDir);
   _berryEye.set(pos.x, pos.y + EYE_HEIGHT, pos.z);
-  let best = null, bestD = 3.6;
-  for (const b of berrySlices) {
+  let best = null;
+  const gx = Math.floor(_berryEye.x / BERRY_GRID_CELL), gz = Math.floor(_berryEye.z / BERRY_GRID_CELL), reachCells = Math.ceil(3.6 / BERRY_GRID_CELL);
+  // Query only the few 4 m cells around the player instead of scanning all
+  // ~70k berry slices every animation frame.
+  for (let dz = -reachCells; dz <= reachCells; dz++) for (let dx = -reachCells; dx <= reachCells; dx++) for (const b of berryGrid.get((gx + dx) + ',' + (gz + dz)) || []) {
     if (!b.ripe) continue;
     const dx = b.x - _berryEye.x, dy = b.y - _berryEye.y, dz = b.z - _berryEye.z, dist = Math.hypot(dx, dy, dz);
     if (dist > 3.6 || dist < 1e-4) continue;
@@ -89,7 +98,7 @@ function findBerryUnderView() {
     if (dot < .56) continue;
     // Prefer the most centred view angle when several berries are close.
     const score = dist * (1.35 - dot);
-    if (!best || score < best.score) { best = { berry: b, score }; bestD = dist; }
+    if (!best || score < best.score) { best = { berry: b, score }; }
   }
   return best ? best.berry : null;
 }
