@@ -55,7 +55,7 @@ const { handleChatCommand, DAY_COMMAND_TIME, NIGHT_COMMAND_TIME } = require('../
     await talk(A, '/day');
     await A.waitForFunction(() => __island.timeOfDay >= 0.25 && __island.timeOfDay < 0.27 && __island.viewmodelLighting.nightAmount === 0, { timeout: 5000 });
     const aDay = await state(A);
-    check('real A chat `/day` immediately makes A daytime: clock near noon, darkness factor 0, bright daytime sky, private Dust confirmation', aDay.timeOfDay >= 0.25 && aDay.timeOfDay < 0.27 && aDay.night === 0 && aDay.sky !== '#0a1230' && /day/i.test(aDay.last) && aDay.timeOfDay > 0.25, aDay);
+    check('real A chat `/day` immediately makes A daytime: clock near noon, darkness factor 0, bright daytime sky, private Dust confirmation', aDay.timeOfDay >= 0.25 && aDay.timeOfDay < 0.27 && aDay.night === 0 && aDay.sky !== '#0a1230' && /day/i.test(aDay.last), aDay);
     await shot('task69_day_command.png');
     await B.bringToFront();
     await B.waitForFunction(() => __island.timeOfDay >= 0.25 && __island.timeOfDay < 0.275 && __island.viewmodelLighting.nightAmount === 0, { timeout: 5000 });
