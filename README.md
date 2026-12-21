@@ -2767,3 +2767,31 @@ green bush with red fruit just inside the cutoff) and
 foliage billboard, no floating red berries). Existing berry pickup/timer and
 restoration probes `task62_berries.js` 14/14 and `task71_berry_restore_equal.js`
 8/8 still pass.
+
+## Player-facing deployable placement previews
+
+Every deployable placed freely on a flat foundation/floor now uses the same
+player-relative default orientation as the clay furnace. **Chest**, **Small
+Chest** and **Furnace** previews compute
+`baseYaw = atan2(player.x - aimed.x, player.z - aimed.z)`, so local +Z (the
+chest latch/front or furnace firebox) points toward the player from any side of
+the slab. Orbiting a foundation turns the preview with the player instead of
+leaving it at a fixed world angle. This lives in the shared
+`freeFurnitureCandidateForRay` path, so every furniture kind supported there
+uses the same rule. **R** still calls the normal held-deployable rotation path
+and adds one 90° quarter turn to the displayed preview, ghost and subsequent
+placed record/group; four presses return to facing the player. The held item's
+pose and collision/footprint validation are unchanged.
+
+`SHOT=1 node dbg/task73_deployable_facing.js` passes **9/9** in real Edge:
+Chest, Small Chest and Furnace each produce a valid preview facing the player
+from all eight surrounding bearings (0°,45°,90°,…,315°); ghost forward dotted
+with the horizontal player direction is 1.0, and the eight default yaws are
+distinct. Real R key turns each preview +90° per press, ghost follows, and the
+actual placed Chest matches the rotated facing yaw. Inspected captures:
+`dbg/task73_chest_facing_player.png`,
+`dbg/task73_small_chest_facing_player.png`,
+`dbg/task73_furnace_facing_player.png`. The older `task57_chests_free_deployables.js`
+room-fit/UI/storage regression was updated to hold its observer on controlled
+bearings (via existing noclip) so its absolute geometry assertions remain
+meaningful; it passes **47/47**.
