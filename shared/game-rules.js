@@ -36,6 +36,8 @@
     gunpowder: { name: 'Gunpowder', stack: MAX_STACK },
     // Hemp fibre stripped from wild hemp bushes; crafting cloth goods uses it.
     cloth: { name: 'Cloth', stack: MAX_STACK },
+    // Medical consumable: applied over three seconds while held, +5 health.
+    bandage: { name: 'Bandage', stack: MAX_STACK, medical: true },
     // Firearm items and their two dedicated reserve-ammunition stacks.
     rifle: { name: 'Rifle', stack: 1, gun: true },
     uzi: { name: 'Uzi', stack: 1, gun: true },
@@ -68,6 +70,7 @@
     { id: 'rifle_ammo', category: 'ammo', label: 'Rifle Ammo', outId: 'rifle_bullets', outCount: 3, cost: { gunpowder: 5, metal: 10 }, timeMs: CRAFT_DEFAULT_TIME_MS },
     { id: 'rifle', category: 'weapons', label: 'Rifle', outId: 'rifle', outCount: 1, cost: { metal: 475, high_quality_metal: 5 }, timeMs: CRAFT_DEFAULT_TIME_MS },
     { id: 'uzi', category: 'weapons', label: 'Uzi', outId: 'uzi', outCount: 1, cost: { metal: 200, high_quality_metal: 10 }, timeMs: CRAFT_DEFAULT_TIME_MS },
+    { id: 'bandage', category: 'medical', label: 'Bandage', outId: 'bandage', outCount: 1, cost: { cloth: 5 }, timeMs: CRAFT_DEFAULT_TIME_MS },
   ];
 
   // Harvestable-node total yields over the node's 14 pickaxe hits. The last
@@ -91,6 +94,8 @@
   const LOG_WOOD_PER_HIT = 1;
   // Wild hemp is foraged with E (no tool): one bush yields this much cloth.
   const HEMP_REWARD = { item: 'cloth', count: 10 };
+  const BANDAGE_APPLY_MS = 3000;
+  const BANDAGE_HEAL = 5;
   const SWING_CFG = {
     axe: { interval: 1.0, duration: 0.40, impact: 0.50 },
     pickaxe: { interval: 1.5, duration: 0.56, impact: 0.46 },
@@ -114,6 +119,6 @@
   return {
     MAX_STACK, ITEMS, CRAFT_DEFAULT_TIME_MS, CRAFT_CATEGORIES, CRAFT_RECIPES,
     RESOURCE_NODE_HITS, RESOURCE_TYPES, TREE_WOOD_TOTAL, TREE_WOOD_PER_HIT,
-    LOG_WOOD_PER_HIT, HEMP_REWARD, SWING_CFG, GUN_SPECS,
+    LOG_WOOD_PER_HIT, HEMP_REWARD, BANDAGE_APPLY_MS, BANDAGE_HEAL, SWING_CFG, GUN_SPECS,
   };
 });

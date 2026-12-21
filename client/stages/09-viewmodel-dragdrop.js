@@ -314,6 +314,7 @@ function equipViewmodel(id) {
     else if (def.kind === 'wood') vmMesh = buildWoodBundleMesh(def.scale);
     else if (def.kind === 'blueprint') vmMesh = buildBlueprintMesh(def.scale);
     else if (def.kind === 'furnace') vmMesh = buildFurnaceModel({ scale: def.scale }).root;
+    else if (def.kind === 'bandage') vmMesh = buildBandageMesh(def.scale);
     else if (def.kind === 'chest') {
       vmMesh = buildChestModel(def.chestKind || id, {}).root;
       vmMesh.scale.setScalar(def.scale);

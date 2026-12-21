@@ -47,6 +47,7 @@ export const CLIENT_STAGE_FILES = [
   './stages/15-drops-thrown-bow.js',
   './stages/16-tools-chopping.js',
   './stages/17a-guns.js',
+  './stages/17b-medical.js',
   './stages/17-loop-multiplayer.js',
 ];
 

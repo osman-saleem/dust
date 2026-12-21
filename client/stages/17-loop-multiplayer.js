@@ -821,6 +821,19 @@ function createGameMultiplayer() {
     if (typeof msg.by === 'string') bush.pickedBy = msg.by;
     setHempBushMatrix(bush);
   }
+  // Authoritative +5 bandage completion. The local user already updated the
+  // HUD at the end of the timer; observers and late state echoes converge here.
+  function applyPlayerHeal(msg) {
+    if (!msg || !msg.target) return;
+    const hp = Math.max(0, Math.min(MAX_HEALTH, Number(msg.health)));
+    if (!Number.isFinite(hp)) return;
+    if (msg.target === S.id) {
+      if (hp > health) { health = hp; renderVitals(); }
+      return;
+    }
+    const r = S.players.get(String(msg.target));
+    if (r) { r.health = hp; if (r.target) r.target.health = hp; S.hudDirty = true; }
+  }
 
   // ---- Persistent character restore / loadout sync -----------------------
   // The client owns its carried inventory and gun magazines, so it streams a
@@ -1127,6 +1140,7 @@ function createGameMultiplayer() {
         break;
       case 'player:state': applyRemotePlayerState(msg.state); break;
       case 'player:hit': applyPlayerHit(msg); break;
+      case 'player:heal': applyPlayerHeal(msg); break;
       case 'gun:fire': applyRemoteGunShot(msg); break;
       case 'player:leave': removeRosterPlayer(msg.id); break;
       case 'clock':
@@ -1408,6 +1422,18 @@ function createGameMultiplayer() {
     if (!client.online || !bush) return false;
     return client.op('hemp:pick', { id: bush.id });
   }
+  function startBandageRequest(durationMs) {
+    if (!client.online) return false;
+    return client.op('player:bandage:start', { durationMs });
+  }
+  function finishBandageRequest() {
+    if (!client.online) return false;
+    return client.op('player:bandage:finish', {});
+  }
+  function cancelBandageRequest() {
+    if (!client.online) return false;
+    return client.op('player:bandage:cancel', {});
+  }
   function publishTreeGone(tree) {
     if (!client.online || !tree || tree.netIndex == null) return;
     client.op('tree:gone', { i: tree.netIndex });
@@ -1524,6 +1550,7 @@ function createGameMultiplayer() {
     publishDropAdd, publishDropUpdate, publishDropRemove,
     publishArrowLaunch, publishArrowStick, publishArrowCancel,
     hitTree: publishTreeHit, hitLog: publishLogHit, hitResource: publishResourceHit, pickHemp: publishHempPick, setClock,
+    startBandage: startBandageRequest, finishBandage: finishBandageRequest, cancelBandage: cancelBandageRequest,
     treeGone: publishTreeGone, logGone: publishLogGone,
     sendChat, openChat, closeChat, sendChatMessage,
   };
@@ -1557,6 +1584,7 @@ Object.defineProperty(window.__island, 'viewmodelLighting', {
 
 // Crafting menu/timed queue diagnostics and automation hooks (stage 08a).
 window.__island.crafting = craftAPI;
+window.__island.bandage = bandageAPI;
 Object.defineProperty(window.__island, 'hemp', {
   enumerable: true,
   get() { return { bushes: hempBushes, reward: HEMP_REWARD, get target() { return targetHemp ? targetHemp.id : null; }, pick: (id) => { const b = hempBushes.find((n) => n.id === id); targetHemp = b || null; return tryPickupHemp(); } }; },
@@ -1581,6 +1609,7 @@ function animate() {
   updatePlayer(dt);
   updateGunEffects(dt);
   updateCrafting(dt);
+  updateBandage(dt);
   updateDeploy(dt);
   updateFurnaceHold(dt);
   updateCodeLockHold(dt);

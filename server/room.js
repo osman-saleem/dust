@@ -7,7 +7,7 @@ const furnace = require('./furnace');
 const combat = require('./combat');
 const { AgentRuntime } = require('./agents/runtime');
 const { handleChatCommand } = require('./commands');
-const { ROOT, DEFAULT_PORT, WS_GUID, DAY_LENGTH, CHOP_HITS, LOG_HITS, RESOURCE_HITS, ARROW_SPEED, ARROW_GRAVITY, ARROW_LEN, ARROW_EMBED, ARROW_MAX_AGE, ARROW_STEP_METERS, ARROW_EYE_HEIGHT, ARROW_DAMAGE_BODY, ARROW_DAMAGE_HEADSHOT, GUN_SPECS, BACKPACK_LIFETIME_MS, BACKPACK_SLOTS, MAX_PLAYER_PROFILES, MAX_STACK, CHEST_GRIDS, CHAT_MAX_LENGTH, CHAT_HISTORY_LIMIT, FURNACE_WOOD_CAPACITY, FURNACE_WOOD_PER_SECOND, FURNACE_CHARCOAL_PER_WOOD, FURNACE_SIM_STEP, FURNACE_ORE_KINDS, FURNACE_OUTPUT_KINDS, FURNACE_RECIPES, PLAYER_COLORS, MIME } = config;
+const { ROOT, DEFAULT_PORT, WS_GUID, DAY_LENGTH, CHOP_HITS, LOG_HITS, RESOURCE_HITS, ARROW_SPEED, ARROW_GRAVITY, ARROW_LEN, ARROW_EMBED, ARROW_MAX_AGE, ARROW_STEP_METERS, ARROW_EYE_HEIGHT, ARROW_DAMAGE_BODY, ARROW_DAMAGE_HEADSHOT, GUN_SPECS, BANDAGE_APPLY_MS, BANDAGE_HEAL, BACKPACK_LIFETIME_MS, BACKPACK_SLOTS, MAX_PLAYER_PROFILES, MAX_STACK, CHEST_GRIDS, CHAT_MAX_LENGTH, CHAT_HISTORY_LIMIT, FURNACE_WOOD_CAPACITY, FURNACE_WOOD_PER_SECOND, FURNACE_CHARCOAL_PER_WOOD, FURNACE_SIM_STEP, FURNACE_ORE_KINDS, FURNACE_OUTPUT_KINDS, FURNACE_RECIPES, PLAYER_COLORS, MIME } = config;
 const { clampNum, vec3, vec4, cleanText, sanitizeHit, sanitizeRoom, sanitizePlayerToken, normalizeStack, sanitizeInventory, cloneStacks, zeroMap, normalizeChestState, cloneChestState } = util;
 const DEPLOY_TYPES = ['door', 'ladder', 'furnace', 'chest', 'small_chest'];
 function isChestType(type) { return Object.prototype.hasOwnProperty.call(CHEST_GRIDS, type); }
@@ -384,10 +384,11 @@ class Room {
     // before the hit must not roll the wound back. Only player:respawn heals.
     // Hunger and water have no mechanics yet and stay fixed at 100.
     const wasAlive = p.health > 0;
-    p.health = Math.min(p.health, clampNum(s.health, 0, 100, p.health));
-    p.hunger = 100;
-    p.water = 100;
-    p.alive = p.health > 0;
+        p.health = Math.min(p.health, clampNum(s.health, 0, 100, p.health));
+        p.hunger = 100;
+        p.water = 100;
+        p.alive = p.health > 0;
+        if (!p.alive) delete client.bandageUse;
     if (!p.alive && wasAlive) p.diedAt = Date.now();
     else if (p.alive) p.diedAt = null;
     p.ready = true;
@@ -510,12 +511,44 @@ class Room {
         // views/observers); the local target already reset its own HUD.
         const p = c.player;
         p.health = 100; p.hunger = 100; p.water = 100; p.alive = true;
-        p.diedAt = null; c.deathBackpackId = null;
+        p.diedAt = null; c.deathBackpackId = null; delete c.bandageUse;
         // A respawn is a fresh character. Clear the saved loadout to "use
         // client defaults" so a crash in the brief window before the client's
         // first post-respawn loadout sync can never restore the old empty
         // death inventory onto the reborn player.
         if (c.profile) { c.profile.inventory = null; c.profile.selected = 0; c.profile.guns = null; c.profile.bow = null; }
+        this.broadcast({ t: 'player:state', state: { ...p } });
+        return;
+      }
+      case 'player:bandage:start': {
+        // A deliberate three-second bandage application. The room records
+        // when it began; the persistent profile must hold a real bandage.
+        const p = c.player, pr = c.profile;
+        if (!p.ready || !p.alive || !(p.health > 0) || p.health >= 100 || c.bandageUse) return;
+        if (!pr || !Array.isArray(pr.inventory)) return;
+        if (!pr.inventory.some((s) => s && s.id === 'bandage' && s.count > 0)) return;
+        const now = Date.now();
+        c.bandageUse = { startedAt: now, endsAt: now + BANDAGE_APPLY_MS };
+        return;
+      }
+      case 'player:bandage:cancel': {
+        delete c.bandageUse;
+        return;
+      }
+      case 'player:bandage:finish': {
+        // Heal only after the server-measured full three seconds and consume
+        // one real bandage from the profile. Amount is fixed at +5, capped at 100.
+        const use = c.bandageUse, pr = c.profile, p = c.player;
+        if (!use || Date.now() + 25 < use.endsAt) return;
+        if (!p.alive || !(p.health > 0)) { delete c.bandageUse; return; }
+        const stack = pr && Array.isArray(pr.inventory) ? pr.inventory.find((s) => s && s.id === 'bandage' && s.count > 0) : null;
+        if (!stack) { delete c.bandageUse; return; }
+        delete c.bandageUse;
+        stack.count--; if (stack.count <= 0) { const i = pr.inventory.indexOf(stack); if (i >= 0) pr.inventory[i] = null; }
+        const applied = Math.min(BANDAGE_HEAL, 100 - p.health);
+        if (applied <= 0) return;
+        p.health += applied; p.alive = true; p.diedAt = null;
+        this.broadcast({ t: 'player:heal', target: c.id, amount: applied, health: p.health, alive: p.alive, by: c.id });
         this.broadcast({ t: 'player:state', state: { ...p } });
         return;
       }
