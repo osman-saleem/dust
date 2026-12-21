@@ -9,6 +9,7 @@
 // tactics. Later phases add world views, action runners and planners above it.
 const config = require('../config');
 const { clampNum, cleanText, cloneStacks, sanitizeStorageItems } = require('../util');
+const { ActionRuntime } = require('./actions');
 const { PLAYER_COLORS, BACKPACK_SLOTS, ARROW_SPEED, ARROW_GRAVITY, ARROW_EYE_HEIGHT } = config;
 
 const MAX_BOTS = 64;
@@ -99,6 +100,7 @@ class AgentRuntime {
     this.bots = new Map();
     this.nextBotSeq = 1;
     this.events = [];
+    this.actions = new ActionRuntime(room, this);
   }
 
   record(type, data = {}) {
@@ -150,9 +152,11 @@ class AgentRuntime {
     const maxPoints = route ? route.points.length : 0;
     const rawIndex = restored ? Math.floor(clampNum(restored.routeIndex, 0, Math.max(0, maxPoints - 1), 0)) : 0;
     const rec = {
-      id, player, loadout, route, routeIndex: rawIndex, _extra: {},
+      id, player, loadout, inventory: loadout.items, route, routeIndex: rawIndex, _extra: {},
       lastGunSeq: 0, gunLastFireAt: 0, gunShots: 0,
       arrowSeq: restored ? Math.max(0, Math.floor(clampNum(restored.arrowSeq, 0, 1e9, 0))) : 0,
+      nextBuildNid: restored ? Math.max(1, Math.floor(clampNum(restored.nextBuildNid, 1, 1e9, 1))) : 1,
+      nextDeployNid: restored ? Math.max(1, Math.floor(clampNum(restored.nextDeployNid, 1, 1e9, 1))) : 1,
     };
     if (restored && restored._extra && typeof restored._extra === 'object') rec._extra = { ...restored._extra };
     this.bots.set(id, rec);
@@ -177,6 +181,8 @@ class AgentRuntime {
   remove(id) {
     const rec = this.bots.get(id);
     if (!rec) return false;
+    if (this.actions.isBusy(id)) this.actions.cancel(id, 'removed');
+    this.actions.cooldowns.delete(id);
     this.bots.delete(id);
     if (this.room.world.players.get(id) === rec.player) this.room.world.players.delete(id);
     this.record('remove', { botId: id });
@@ -197,6 +203,8 @@ class AgentRuntime {
     const world = this.room.world;
     // Bound one server step so an event-loop stall cannot teleport a walker.
     const elapsed = clampNum(dt, 0, 0.1, 0);
+    // Action wind-ups/impacts/recovery share the authoritative Room clock.
+    this.actions.tick(elapsed);
     for (const rec of this.bots.values()) {
       const p = rec.player;
       if (world.players.get(rec.id) !== p) continue;
@@ -204,6 +212,7 @@ class AgentRuntime {
         if (p.moving || p.speed) { p.moving = false; p.speed = 0; this._broadcastState(p); }
         continue;
       }
+      if (this.actions.isBusy(rec.id)) continue;
       const route = rec.route;
       if (!route || !route.points.length || !(route.speed > 0)) continue;
       let remaining = Math.max(0, elapsed) * route.speed;
@@ -252,9 +261,9 @@ class AgentRuntime {
       bots.push({
         ...rec._extra,
         id: rec.id, name: rec.player.name, teamId: rec.player.teamId, color: rec.player.color,
-        loadout: { tool: rec.loadout.tool, items: cloneStacks(rec.loadout.items) },
+        loadout: { tool: rec.player.tool, items: cloneStacks(rec.inventory) },
         route: rec.route ? { points: rec.route.points.map((q) => q.slice()), loop: rec.route.loop, speed: rec.route.speed } : null,
-        routeIndex: rec.routeIndex, arrowSeq: rec.arrowSeq,
+        routeIndex: rec.routeIndex, arrowSeq: rec.arrowSeq, nextBuildNid: rec.nextBuildNid, nextDeployNid: rec.nextDeployNid,
         player: { ...rec.player },
       });
     }
@@ -267,18 +276,31 @@ class AgentRuntime {
     this.bots.clear();
     const saved = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
     this.events = [];
+    this.actions.reset();
     this.nextBotSeq = Math.max(1, Math.floor(clampNum(saved.nextBotSeq, 1, 1e9, 1)));
     const list = Array.isArray(saved.bots) ? saved.bots.slice(0, MAX_BOTS) : [];
     for (const entry of list) {
       if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
       const id = typeof entry.id === 'string' ? entry.id : '';
       if (!BOT_ID_RE.test(id) || this.bots.has(id) || w.players.has(id)) continue;
-      const known = new Set(['id', 'name', 'teamId', 'color', 'loadout', 'route', 'routeIndex', 'arrowSeq', 'player']);
+      const known = new Set(['id', 'name', 'teamId', 'color', 'loadout', 'route', 'routeIndex', 'arrowSeq', 'nextBuildNid', 'nextDeployNid', 'player']);
       const extra = {};
       for (const [key, value] of Object.entries(entry)) if (!known.has(key)) extra[key] = value;
       const before = this.nextBotSeq;
       const rec = this._create({}, { ...entry, id, _extra: extra });
       if (!rec) { this.nextBotSeq = before; continue; }
+      // Older saves predate these counters: never reuse a numeric id that is
+      // already present in restored physical builds/deployables for this bot.
+      for (const uid of w.builds.keys()) {
+        if (!uid.startsWith(id + ':b')) continue;
+        const n = Number(uid.slice(id.length + 2));
+        if (Number.isSafeInteger(n) && n >= rec.nextBuildNid) rec.nextBuildNid = n + 1;
+      }
+      for (const uid of w.deployables.keys()) {
+        if (!uid.startsWith(id + ':e')) continue;
+        const n = Number(uid.slice(id.length + 2));
+        if (Number.isSafeInteger(n) && n >= rec.nextDeployNid) rec.nextDeployNid = n + 1;
+      }
       const suffix = /^bot-(\d+)$/.exec(id);
       if (suffix) this.nextBotSeq = Math.max(this.nextBotSeq, Number(suffix[1]) + 1);
     }
@@ -296,6 +318,23 @@ class AgentRuntime {
     player.headYaw = player.yaw;
     player.pitch = clampNum(Math.atan2(dy, Math.hypot(dx, dz)), -1.6, 1.6, 0);
     return [dx, dy, dz];
+  }
+
+  // Scripted aiming for semantic range/facing actions. It changes only the
+  // bot's authoritative look direction and returns the resulting pose values.
+  aimBotAtPoint(id, point) {
+    const rec = this.bots.get(String(id));
+    if (!rec || !point || this.actions.isBusy(rec.id)) return null;
+    const p = rec.player;
+    if (p.alive === false || !(p.health > 0)) return null;
+    const v = Array.isArray(point) ? point : (point && typeof point === 'object' ? [point.x, point.y, point.z] : null);
+    if (!v || v.length < 3 || ![0, 1, 2].every((i) => Number.isFinite(Number(v[i])))) return null;
+    const eye = [p.x, p.y + ARROW_EYE_HEIGHT, p.z];
+    const dx = Number(v[0]) - eye[0], dy = Number(v[1]) - eye[1], dz = Number(v[2]) - eye[2];
+    p.yaw = Math.atan2(-dx, -dz); p.headYaw = p.yaw;
+    p.pitch = clampNum(Math.atan2(dy, Math.hypot(dx, dz)), -1.6, 1.6, 0);
+    this._broadcastState(p);
+    return { yaw: p.yaw, pitch: p.pitch };
   }
 
   aimBowAt(player, target) {

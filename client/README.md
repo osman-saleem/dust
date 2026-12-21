@@ -20,14 +20,17 @@ small, cohesive stages under `client/stages/`.
    `GunAudioEngine`, `gunAudioMixForDistance` and `GUN_AUDIO_CONFIG`: the
    per-shot pitched WAV playback graph and the remote distance gain/low-pass
    curve (no filter ≤100 m, real lowpass BiquadFilter beyond).
-3. Boot appends the stage files in `CLIENT_STAGE_FILES` order as strict classic
+3. Boot appends the files in `CLIENT_STAGE_FILES` order as strict classic
    scripts, awaiting each `load` event. Classic scripts share the browser's
    global lexical environment, so one stage's top-level `const`/`let`/function
    declarations are directly visible to every later stage. This is intentional:
    it gives one live game instance without importing every helper through a
    huge import map. **All new client code must go into the appropriate stage
    (or a new reusable ES module explicitly imported by the stage), never back
-   into `main.js`.**
+   into `main.js`.** The first classic entry is `../shared/game-rules.js`; its
+   UMD `DustRules` global feeds the item catalog/stack limits, recipe costs and
+   timings, resource total rewards, swing timings and core gun specs to the
+   stages. Node requires the same module for authoritative bot actions.
 4. Stage 17 finishes by calling the deferred `selectHotbar(0)` initializer and
    then creates/starts `MP`, the WebSocket room client, and publishes the
    `window.__island` diagnostic facade. Browser probes rely on that facade.
@@ -75,6 +78,9 @@ small, cohesive stages under `client/stages/`.
 
 ## Where to make common changes
 
+- Gameplay-cost/yield data shared with the server: edit
+  `shared/game-rules.js`, not a duplicate literal. Presentation and effect-only
+  fields (icons, Three materials, view recoil, etc.) stay in their client stage.
 - Movement/ladders/vitals: stage 06 (render HUD in 08; network state in 17).
 - Escape options/mouse look: stage06 holds `MOUSE_LOOK_BASE=0.0022`,
   `MOUSE_SENSITIVITY {min:.2,max:3,step:.05,default:1}` and live

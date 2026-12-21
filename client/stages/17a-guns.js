@@ -3,11 +3,12 @@
 // trigger handling, view + camera recoil, muzzle flash, smoke, brass casings
 // and server-authoritative hitscan shots. Runs before the loop/multiplayer stage.
 
+// Ballistics, magazines, cadence and damage come from shared/game-rules.js.
+// Presentation-only recoil/model/effect fields stay local to the renderer.
+const { GUN_SPECS: GUN_CORE_SPECS } = globalThis.DustRules;
 const GUN_SPECS = {
   rifle: {
-    id: 'rifle', name: 'Rifle', ammoId: 'rifle_bullets', ammoName: 'Rifle Bullets',
-    magazine: 16, intervalMs: 300, automatic: false, automaticName: 'semi-automatic',
-    damage: { body: 20, headshot: 50 }, range: 180,
+    ...GUN_CORE_SPECS.rifle,
     // The camera settles onto its accumulated recoil target quickly but never
     // snaps: ~95% of a shot's movement is applied in about three time constants.
     cameraRecoil: { rise: 0.036, horizontal: 0.0135, tau: 0.032 },
@@ -17,9 +18,7 @@ const GUN_SPECS = {
     ejectVelocity: [2.45, 1.65, 0.32],
   },
   uzi: {
-    id: 'uzi', name: 'Uzi', ammoId: '9mm_bullets', ammoName: '9mm Bullets',
-    magazine: 30, intervalMs: 100, automatic: true, automaticName: 'fully automatic',
-    damage: { body: 14, headshot: 25 }, range: 180,
+    ...GUN_CORE_SPECS.uzi,
     cameraRecoil: { rise: 0.018, horizontal: 0.0075, tau: 0.027 },
     view: GUN_VIEW_POSES.uzi.view,
     eject: GUN_VIEW_POSES.uzi.eject,

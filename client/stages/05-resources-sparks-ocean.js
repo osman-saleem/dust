@@ -10,29 +10,10 @@
 // wide lattice, like the trees. High-quality metal stays the rare kind (~1 in
 // 20), but it grows on that same island-wide field instead of at three chosen
 // far-away points. Every kind therefore occurs throughout the map.
-const RESOURCE_NODE_HITS = 14;
+const { RESOURCE_NODE_HITS, RESOURCE_TYPES } = globalThis.DustRules;
 const HIGH_QUALITY_RESOURCE_KIND = 'high_quality_metal';
 const RESOURCE_LATTICE_SPACING = 120; // jittered world lattice, in metres
 const RESOURCE_LATTICE_CHANCE = 0.42; // proportion of eligible lattice cells accepted
-const RESOURCE_TYPES = {
-  stone: {
-    label: 'Stone Node', color: '#8c9297',
-    rewards: { stone: 1000 },
-  },
-  metal: {
-    label: 'Metal Node', color: '#4b535c',
-    rewards: { metal_ore: 600, high_quality_metal_ore: 2 },
-  },
-  sulfur: {
-    label: 'Sulfur Node', color: '#858a8f',
-    rewards: { sulfur_ore: 300 },
-  },
-  [HIGH_QUALITY_RESOURCE_KIND]: {
-    label: 'High Quality Metal Node', color: '#aebdca',
-    rewards: { metal_ore: 400, high_quality_metal_ore: 20 },
-    rare: true, highQuality: true,
-  },
-};
 const resourceNodes = [];
 const resourceNodeGeo = (() => {
   const g = new THREE.IcosahedronGeometry(0.82, 1);

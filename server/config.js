@@ -1,6 +1,7 @@
 'use strict';
 // Shared server configuration and static-file MIME types.
 const path = require('path');
+const sharedRules = require('../shared/game-rules');
 
 const ROOT = path.resolve(__dirname, '..');
 const DEFAULT_PORT = 8021;
@@ -21,18 +22,15 @@ const ARROW_STEP_METERS = 0.08;
 const ARROW_EYE_HEIGHT = 1.7;
 const ARROW_DAMAGE_BODY = 40;
 const ARROW_DAMAGE_HEADSHOT = 80;
-// Hitscan firearm rules. The room owns these damage values, the cadence and
-// the target/head-vs-body decision; clients only ask to fire their held gun.
-const GUN_SPECS = {
-  rifle: { magazine: 16, intervalMs: 300, automatic: false, damage: { body: 20, headshot: 50 }, range: 180 },
-  uzi: { magazine: 30, intervalMs: 100, automatic: true, damage: { body: 14, headshot: 25 }, range: 180 },
-};
+// Hitscan firearm rules come from shared/game-rules.js together with client
+// display specs: rifle 16/300 ms semi-auto 20/50, uzi 30/100 ms 14/25.
+const GUN_SPECS = sharedRules.GUN_SPECS;
 const BACKPACK_LIFETIME_MS = 60 * 60 * 1000;
 const BACKPACK_SLOTS = 30;
 // Persisted offline player records kept per room; the oldest offline profiles
 // are pruned first once the cap is exceeded.
 const MAX_PLAYER_PROFILES = 500;
-const MAX_STACK = 1000;
+const MAX_STACK = sharedRules.MAX_STACK;
 // Chest storage grids (columns x rows). Large chests hold 6x8 = 48 stacks and
 // small chests 6x3 = 18. The fixed-size list is stored in the deployable's
 // `state.items` alongside its `data` position, so snapshots, welcome and any
@@ -45,14 +43,7 @@ const CHEST_GRIDS = {
 // arrive from clients, so normalizeChestState() drops unknown ids, floors
 // counts, caps each stack to its real item limit and enforces the slot count.
 // Keep in sync with ITEMS in client/stages/07-items-visuals-icons.js.
-const ITEM_STACK_LIMITS = {
-  axe: 1, wood: MAX_STACK, build_plan: 1, bow: 1, arrow: MAX_STACK, pickaxe: 1,
-  door: MAX_STACK, ladder: MAX_STACK, furnace: MAX_STACK, code_lock: MAX_STACK,
-  chest: MAX_STACK, small_chest: MAX_STACK, stone: MAX_STACK, metal_ore: MAX_STACK,
-  high_quality_metal_ore: MAX_STACK, sulfur_ore: MAX_STACK, metal: MAX_STACK,
-  high_quality_metal: MAX_STACK, sulfur: MAX_STACK, charcoal: MAX_STACK,
-  rifle: 1, uzi: 1, rifle_bullets: 128, '9mm_bullets': 128,
-};
+const ITEM_STACK_LIMITS = Object.fromEntries(Object.entries(sharedRules.ITEMS).map(([id, def]) => [id, def.stack]));
 const CHAT_MAX_LENGTH = 300;
 const CHAT_HISTORY_LIMIT = 100;
 const FURNACE_WOOD_CAPACITY = 1000;

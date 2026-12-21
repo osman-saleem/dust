@@ -236,12 +236,30 @@ class Room {
     return true;
   }
 
+  // ---- Phase 2 semantic bot actions ----------------------------------------
+  // One concrete primitive at a time. Validation, wind-up/impact timing, real
+  // inventory/container moves and replicated world effects live in
+  // agents/actions.js; no input/mouse events or direct state setters are used.
+  botAimAt(id, point) { return this.agents.aimBotAtPoint(id, point); }
+  botAct(id, type, params = {}) {
+    const result = this.agents.actions.start(id, type, params);
+    if (result.ok) this.changed(true);
+    return result;
+  }
+  botAction(id) { return this.agents.actions.get(id); }
+  botCancelAction(id, reason = 'cancelled') {
+    const result = this.agents.actions.cancel(id, reason);
+    if (result.ok) this.changed(true);
+    return result;
+  }
+
   // A scripted controller asks the same room-owned gun action a human's
   // `gun:fire` op uses. `options` may be {weapon, targetId, zone}; targetId is
   // optional and only aims the bot's authoritative facing before it fires.
   botFireGun(id, options = {}) {
     const rec = this.agents.get(id);
     if (!rec) return { accepted: false, reason: 'unknown_bot' };
+    if (this.agents.actions.isBusy(id)) return { accepted: false, reason: 'busy' };
     const opts = typeof options === 'string' ? { targetId: options } : (options && typeof options === 'object' ? options : {});
     const p = rec.player;
     const weapon = typeof opts.weapon === 'string' ? opts.weapon : p.tool;
@@ -265,6 +283,7 @@ class Room {
   botFireArrow(id, options = {}) {
     const rec = this.agents.get(id);
     if (!rec) return null;
+    if (this.agents.actions.isBusy(id)) return null;
     const opts = typeof options === 'string' ? { targetId: options } : (options && typeof options === 'object' ? options : {});
     const p = rec.player;
     if (!p.ready || !p.alive || !(p.health > 0) || p.tool !== 'bow') return null;

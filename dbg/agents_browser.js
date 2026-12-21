@@ -76,7 +76,7 @@ async function waitUntil(fn, ms = 5000, label = 'condition') {
     const spawnedAt = Date.now();
     const bot = room.spawnBot({ id: 'bot-blue-scout', name: 'Blue Scout', teamId: 'blue', position: botSpawn,
       loadout: { tool: 'rifle', items: [{ id: 'rifle', count: 1 }] },
-      route: { points: [[botEnd.x, botEnd.y, botEnd.z]], loop: false, speed: 1.4 } });
+      route: { points: [[botEnd.x, botEnd.y, botEnd.z]], loop: false, speed: 1 } });
     check('room.spawnBot creates an armed blue walker without adding it to clients or sockets', !!bot && bot.isBot && bot.teamId === 'blue' && bot.tool === 'rifle' && room.clients.size === 2 && !room.clients.has(bot.id) && room.world.players.has(bot.id), { bot, clients: [...room.clients.keys()] });
     const firstSeen = await Promise.all([A, B].map((p) => p.page.waitForFunction((id) => { const r = __island.multiplayer.remotePlayers.find((q) => q.id === id); return !!(r && r.ready && r.isBot && r.avatarVisible); }, { timeout: 6000 }, bot.id).then(() => true).catch(() => false)));
     const firstA = await getBot(A, bot.id), firstB = await getBot(B, bot.id);
@@ -110,14 +110,14 @@ async function waitUntil(fn, ms = 5000, label = 'condition') {
     let maxServerStep = 0, maxDisplayStep = 0, maxOverBound = -Infinity, monotone = true;
     for (let i = 1; i < samples.length; i++) {
       maxServerStep = Math.max(maxServerStep, Math.abs(samples[i].sx - samples[i - 1].sx));
-      maxOverBound = Math.max(maxOverBound, Math.abs(samples[i].sx - samples[i - 1].sx) - 1.4 * ((samples[i].t - samples[i - 1].t) / 1000));
+      maxOverBound = Math.max(maxOverBound, Math.abs(samples[i].sx - samples[i - 1].sx) - ((samples[i].t - samples[i - 1].t) / 1000));
       maxDisplayStep = Math.max(maxDisplayStep, Math.abs(samples[i].x - samples[i - 1].x));
       if (samples[i].sx > samples[i - 1].sx + 1e-9) monotone = false;
     }
     const travel = samples[0].sx - samples[samples.length - 1].sx;
     const displayTravel = samples[0].x - samples[samples.length - 1].x;
     check('the server walks the patrol in smooth bounded steps along the fixed lane while both humans stay live',
-      samples.length >= 10 && monotone && travel > 0.75 && maxServerStep <= 0.25 && maxOverBound <= 0.075 && samples.every((s) => s.moving && s.speed === 1.4) && room.world.players.has(bot.id),
+      samples.length >= 10 && monotone && travel > 0.75 && maxServerStep <= 0.25 && maxOverBound <= 0.075 && samples.every((s) => s.moving && s.speed === 1) && room.world.players.has(bot.id),
       { samples: samples.length, travel, maxServerStep, maxOverBound, first: samples[0], last: samples[samples.length - 1] });
     check('Alice renders the bot at interpolated positions that progress smoothly and use the existing walk/rifle avatar animation',
       displayTravel > 0.55 && maxDisplayStep < 0.75 && samples.some((s) => s.anim && s.anim.moving === true && s.anim.movingBlend > 0) && samples.every((s) => s.anim && s.anim.gunInHand === 'rifle'),

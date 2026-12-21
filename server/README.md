@@ -19,7 +19,11 @@ server.js (entry/CLI)
                  ├─ server/util.js
                  ├─ server/furnace.js .... normalization + deterministic smelting
                  ├─ server/combat.js ..... server-side arrow volume/sweep math
-                 └─ server/agents/runtime.js  server-owned bot actors + scripted controllers
+                 └─ server/agents/runtime.js  server-owned bot actors + scripted movement
+                      ├─ server/agents/actions.js  authoritative timed bot actions
+                      │    ├─ shared/game-rules.js  gameplay data shared with browser
+                      │    └─ server/furnace.js, config.js, util.js
+                      └─ server/agents/demo.js  opt-in --demo-bots seeder
 ```
 
 There are no circular dependencies. `config.js` and `util.js` are leaves.
@@ -33,7 +37,9 @@ There are no circular dependencies. `config.js` and `util.js` are leaves.
 | `server/util.js` | Pure input validation/sanitization: numeric clamps, vec3/vec4, text/HTML/control stripping, room names, inventory stack normalization/clone, zero maps. | `clampNum`, `vec3`, `cleanText`, `normalizeStack`, `sanitizeInventory`, ... |
 | `server/combat.js` | Server-authoritative projectile hit registration: standing player body/neck/head volumes, swept segment sampling, ballistic arrow advance, quaternion helpers for embedded arrows. No client hit report is trusted. | `simulateArrowOnServer`, `arrowPlayerZone`, `sweepArrowAgainstPlayers`, `unitVec3`, quaternion helpers |
 | `server/agents/runtime.js` | Phase 1 bot actors and scripted controllers attached to one Room: `world.players` entries without a Client/socket, stand/fixed-point patrol movement, `player:*` replication through the room, durable bot state, and aim helpers used by the room's bot attack APIs. No pathfinding, jobs or tactical AI yet. | `AgentRuntime`, `normalizeLoadout`, `normalizeRoute`, `normalizePosition`, `teamIdOf` |
+| `server/agents/actions.js` | Phase 2 authoritative action runtime attached at `runtime.actions`: timed equip/gather/craft, physical inventory↔chest transfers, ground pickup, supported structural builds/deployable placement, lock/authorization/door state, furnace load/operate/unload. Validates range/facing/tools/space/cadence, owns bot inventory mutations, broadcasts normal client events. | `ActionRuntime`, inventory/storage helpers, geometry helpers |
 | `server/agents/demo.js` | Opt-in `--demo-bots` preview seed: waits for the first living owner `player:state` in a bot-free room, then spawns Blue Scout and Red Runner through the ordinary `room.spawnBot` API. Default-spawn routes use sampled terrain heights; elsewhere uses a foot-elevation fallback ahead of the player. | `spawnDemoBots`, `installDemoBots`, `SPAWN_DEMO`, `nearDefaultSpawn`, `fallbackDemoDefinitions` |
+| `shared/game-rules.js` | UMD (`DustRules` browser global / CommonJS export) source of truth for item definitions and stack limits, 11 crafting recipes with costs/yields/timeMs, resource total rewards, tool swing timings, and core firearm specs. Loaded before client stages and required by server/config.js and server/agents/actions.js. | `MAX_STACK`, `ITEMS`, `CRAFT_RECIPES`, `RESOURCE_TYPES`, `SWING_CFG`, `GUN_SPECS` |
 | `server/furnace.js` | Normalizes/clones furnace state and deterministically advances fuel, charcoal, ore smelting, outputs, blocked states. Shared by Room ticks and exported for tests. | `simulateFurnace`, `normalizeFurnaceState`, `cloneFurnaceState`, furnace transfer helpers |
 | `server/transport.js` | Minimal RFC6455 frame parser (masked client frames, text/ping/pong/close/fragmentation; uncompressed), `sendFrame`, per-socket Client lifecycle, HTTP upgrade validation and room join. Maintains guest counter; rooms Map is injected by `app.js`. | `sendFrame`, `Client`, `attachWebSocket` |
 | `server/room.js` | One room: clients/chat history/world maps; join/leave/broadcast/snapshot; owner state + authoritative vitals/hits; mutation ops for trees/logs/resources/builds/deployables/furnace/door code locks (place/setCode/authorize/unlock/remove/knock)/drops/arrows/backpacks; direct `spawnBot`/`removeBot`/`botFireGun`/`botFireArrow` APIs; shared `fireGunFor`/`launchArrow` paths; 20 Hz tick for bots, furnaces, projectile flight/hits, arrow cleanup, backpack expiry and clock. | `class Room` |
@@ -130,6 +136,83 @@ There are no circular dependencies. `config.js` and `util.js` are leaves.
   are ordinary persistent bots; existing bot rooms are never augmented.
   `node dbg/agents_demo.js` checks this launcher plus its browser rendering
   (15/15). Normal launches remain bot-free.
+
+## Authoritative bot actions (AI roadmap Phase 2)
+
+- **Ownership/direction.** `shared/game-rules.js` is the only copy of item stack limits,
+  recipe costs/yields/times, resource total yields, axe/pickaxe swing timing
+  and core gun specs. `server/config.js` derives item limits/gun specs from it;
+  client stages read `globalThis.DustRules`. The browser/UI presentation stays
+  client-side. `ActionRuntime` is the only layer that moves a bot's inventory
+  or changes a container/furnace/build for an action, and every effect uses
+  existing Room validation/broadcast shapes. Bots still do not have a planner;
+  a server script calls `room.botAct(id,type,params)` and polls
+  `room.botAction(id)`.
+- **Timing/cancellation.** Room→AgentRuntime tick feeds elapsed dt to
+  `actions.tick`; each active action has `elapsedMs`, `windupMs`,
+  `durationMs`, status/result/reason. Impact is applied once at windup; recovery
+  completes at duration. One active action per bot; busy blocks movement and
+  bot firing. `room.botCancelAction` before/after impact is clean; craft
+  refunds only unconsumed/uncompleted inputs. Death/removal cancels and clears
+  swing pose. Cooldowns are start-to-start (axe1 s, pickaxe1.5 s). Rejections:
+  `unknown_action/bot`, `dead`, `busy`, `wrong_tool`, `missing_tool`,
+  `out_of_range`, `not_facing`, `cooldown`, `bad_target_index`,
+  `unknown_resource_type`, `bad_resource_id`, `target_gone`, `no_space`,
+  `missing_ingredients`, `unknown_recipe`, `unknown_container`,
+  `insufficient_items`, `bad_count/slot`, `slot_occupied`, `unknown_drop`,
+  `drop_changed`, `missing_build_plan`, `unsupported_piece`, `invalid_support`,
+  `unknown_host`, `bad_edge`, `edge_occupied`, `outside_support`,
+  `overhangs_support`, `overlaps_deployable`, `overlaps_entity`, `no_fuel`,
+  `not_furnace_fuel_or_ore`, `no_ore_slot`, `no_lock`, `not_locked`,
+  `already_locked`, `bad_code`, `wrong_code`, `needs_code`, `locked`.
+- **Implemented primitives.**
+  - `equip {tool}` → physical pack item becomes held tool after200 ms;
+    compatible with Phase1 `botFireGun`/`botFireArrow`.
+  - `gather {kind,index|id,nodeType?,point,normal?}` → actual swing animation
+    and the normal `tree:hit/log:hit/resource:hit` events; server adds exact
+    physical yield into bot inventory. Tree/log/shared resource math. Static
+    scenery geometry remains client-side: the trusted server script supplies
+    the in-world hit point/id/type; eye reach4 m and horizontal facing60° are
+    checked, but there is no server terrain/trimesh raycast yet.
+  - `craft {recipe}` → shared recipe cost consumed early, real output granted
+    at duration (5000 ms now), cancellation refunds exact inputs.
+  - `deposit/withdraw {uid,itemId,count?,slot?}` → real chest/small-chest grid
+    items only, actual stack split/merge, `chest:set`; `pickup {uid}` takes one
+    whole ground drop and broadcasts `drop:remove`.
+  - `build {piece:'foundation_sq'|'foundation_tri',x,z,yaw}` or wall/window/
+    doorway `{piece,hostUid,edge}` → real `build:add` descriptors matching the
+    existing client builder, numeric `nextBuildNid` stable across restore.
+    `place {type:'chest'|'small_chest'|'furnace'|'door',hostUid,x?,z?,yaw?}` →
+    consumes the item, validates host slab, footprint/clearance/entities,
+    reserves unique deploy nid and emits `deploy:add` with normalized state.
+    Foundation elevation uses the bot's authoritative foot y +0.3 on flat/gentle
+    slopes; floor/stairs geometry placement is not implemented yet.
+  - `lock_door {uid,code,side?}`, `authorize_door {uid,code}`,
+    `unlock_door {uid}`, `open_door {uid,open?}` → real code-lock hardware
+    consuming `code_lock`, authorization list, wrong-code zap, lock gating and
+    replicated door/lock state.
+  - `load_furnace {uid,itemId,count?,slot?}`, `operate_furnace {uid,on}`,
+    `unload_furnace {uid,itemId?,count?}` → move physical fuel/ore/output
+    stacks between pack and normalized furnace state, emit `furnace:set`; the
+    normal room tick performs chemistry. Taking/putting arbitrary items into a
+    furnace or depositing directly into death backpacks is not in this phase.
+  - Fire/arrow remain Phase1 shared authoritative `fireGunFor`/`launchArrow`
+    paths; physical bot magazines/reserve-arrow consumption and breach charges
+    are not implemented (the game has no explosive item).
+- **Physical inventory/durability.** Bot `rec.inventory` aliases its 30-slot
+  `loadout.items`; every yield/cost/refund/withdraw/deposit/pickup changes
+  those real stacks and is exported through `loadout.items` in the existing
+  `agents` state. `nextBuildNid`,`nextDeployNid` are durable; restored rooms
+  scan existing bot-owned uids to avoid reuse with older saves. Active actions
+  and cooldowns are deliberately ephemeral. No socket/fake op or direct
+  `setHealth/addItem` shortcut is introduced.
+- **Probes.** `node dbg/actions_unit.js` 60/60 deterministic full chain;
+  `SHOT=1 node dbg/actions_browser.js` 27/27 real Edge observer/test. The
+  browser probe picks actual deterministic tree/stone/metal instances from
+  the client, runs real-time actions (harness relocates the bot between
+  stations because navigation is Phase3), checks rendered decals/swing/sparks,
+  built geometry, chest rows, lock model and heated furnace output, all with
+  zero browser errors. Only the self-hosted ephemeral server is used.
 
 ## Firearm server notes
 
