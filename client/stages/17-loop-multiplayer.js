@@ -105,6 +105,7 @@ function createGameMultiplayer() {
     if (task.stepType === 'goto') return 'Arriving at the yard stop';
     if (task.stepType === 'deposit') return 'Depositing ' + (task.itemId || 'items') + (task.destinationX != null ? ' → chest at ' + Number(task.destinationX).toFixed(1) + ', ' + Number(task.destinationZ).toFixed(1) : '');
     if (task.stepType === 'openDoor') return 'Opening ' + (task.doorUid || 'door');
+    if (task.stepType === 'plantC4') return 'Planting C4';
     if (task.stepType === 'loadFurnace') return 'Loading ' + task.itemId + ' into furnace';
     if (task.stepType === 'operateFurnace') return task.tool === 'furnace_off' ? 'Switching furnace off' : 'Operating furnace';
     if (task.stepType === 'unloadFurnace') return 'Collecting finished items from furnace';

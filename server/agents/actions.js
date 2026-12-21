@@ -348,6 +348,7 @@ class ActionRuntime {
       case 'authorize_door':
       case 'unlock_door':
       case 'open_door': return this._prepareDoor(rec, act);
+      case 'plant_c4': return this._preparePlantC4(rec, act);
       default: return { ok: false, reason: 'unknown_action' };
     }
   }
@@ -934,6 +935,42 @@ class ActionRuntime {
     return { ok: true, result: { uid: door.uid, open: door.data.open } };
   }
 
+  _preparePlantC4(rec, act) {
+    if (countInventory(rec, 'c4') < 1) return { ok: false, reason: 'item_not_in_inventory', detail: { item: 'c4' } };
+    const kind = act.params.targetKind, uid = String(act.params.targetUid || '');
+    if (kind !== 'build' && kind !== 'door') return { ok: false, reason: 'bad_c4_target_kind' };
+    const w = this.room.world;
+    if (kind === 'build') {
+      const b = w.builds.get(uid); if (!b || !b.d) return { ok: false, reason: 'unknown_breach_target' };
+      const d = b.d, mid = Array.isArray(d.mid) ? d.mid : [Number(d.x) || Number(d.cx) || 0, Number(d.z) || Number(d.cz) || 0];
+      const point = [mid[0], finite(d.base) ? Number(d.base) + 1.2 : (Number(d.top) + Number(d.bottom)) / 2, mid[1]];
+      const near = this._nearTarget(rec, point, BUILD_REACH, 0.2); if (near) return { ok: false, reason: near };
+      act.data = { kind, uid, point, index: w.builds.size };
+    } else {
+      const d = w.deployables.get(uid); if (!d || d.type !== 'door') return { ok: false, reason: 'unknown_breach_target' };
+      const point = [Number(d.data.x), Number(d.data.base) + 0.8, Number(d.data.z)];
+      const near = this._nearTarget(rec, point, DOOR_REACH, 0.2); if (near) return { ok: false, reason: near };
+      act.data = { kind, uid, point };
+    }
+    return { ok: true, windupMs: 650, durationMs: 650 };
+  }
+
+  _impactPlantC4(rec, act) {
+    const d = act.data, w = this.room.world;
+    if (countInventory(rec, 'c4') < 1) return { ok: false, reason: 'item_not_in_inventory' };
+    if (d.kind === 'build' ? !w.builds.has(d.uid) : (!w.deployables.get(d.uid) || w.deployables.get(d.uid).type !== 'door')) return { ok: false, reason: 'breach_target_gone' };
+    removeInventory(rec, 'c4', 1);
+    rec.c4Seq = (rec.c4Seq || 0) + 1;
+    const uid = `${rec.id}:c4-${rec.c4Seq}`, now = Date.now();
+    const recDrop = { uid, owner: rec.id, id: 'c4', count: 1, pos: d.point.slice(), quat: [0, 0, 0, 1], sleeping: true, stuck: true,
+      c4Armed: true, c4TargetKind: d.kind, c4TargetUid: d.uid, c4EndsAt: now + rules.C4_FUSE_MS };
+    w.drops.set(uid, recDrop);
+    this.room.broadcast({ t: 'drop:add', rec: { ...recDrop, pos: recDrop.pos.slice(), quat: recDrop.quat.slice() } });
+    this.room.broadcast({ t: 'c4:armed', uid, targetKind: d.kind, targetUid: d.uid, endsAt: recDrop.c4EndsAt, by: rec.id });
+    this.room.changed(true);
+    return { ok: true, result: { uid, targetKind: d.kind, targetUid: d.uid, endsAt: recDrop.c4EndsAt } };
+  }
+
   _impact(rec, act) {
     switch (act.type) {
       case 'equip': return this._impactEquip(rec, act);
@@ -952,6 +989,7 @@ class ActionRuntime {
       case 'authorize_door':
       case 'unlock_door':
       case 'open_door': return this._impactDoor(rec, act);
+      case 'plant_c4': return this._impactPlantC4(rec, act);
       default: return { ok: false, reason: 'unknown_action' };
     }
   }

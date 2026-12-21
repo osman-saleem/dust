@@ -9,14 +9,14 @@
 // the durable facts remain the bot, its inventory and real world containers.
 const rules = require('../../shared/game-rules');
 const { cleanText, clampNum } = require('../util');
-const { countInventory, CHOP_REACH, CONTAINER_REACH, DOOR_REACH, FURNACE_REACH } = require('./actions');
+const { countInventory, CHOP_REACH, CONTAINER_REACH, DOOR_REACH, FURNACE_REACH, BUILD_REACH } = require('./actions');
 
 const { ITEMS } = rules;
 const MAX_STEPS = 64;
 const MAX_REPEATS = 1000;
 const DEFAULT_SPEED = 2.4;
 const ACTION_STEP_TYPES = new Set(['equip', 'gather', 'craft', 'deposit', 'withdraw', 'pickup', 'build', 'place', 'load_furnace', 'operate_furnace', 'unload_furnace', 'lock_door', 'authorize_door', 'unlock_door', 'open_door']);
-const STEP_TYPES = new Set(['goto', 'equip', 'gather', 'withdraw', 'deposit', 'openDoor', 'loadFurnace', 'operateFurnace', 'unloadFurnace', 'action']);
+const STEP_TYPES = new Set(['goto', 'equip', 'gather', 'withdraw', 'deposit', 'openDoor', 'plantC4', 'loadFurnace', 'operateFurnace', 'unloadFurnace', 'action']);
 const xzOf = (raw) => {
   if (Array.isArray(raw) && raw.length >= 3 && Number.isFinite(Number(raw[0])) && Number.isFinite(Number(raw[2]))) return { x: Number(raw[0]), z: Number(raw[2]) };
   if (raw && typeof raw === 'object' && Number.isFinite(Number(raw.x)) && Number.isFinite(Number(raw.z))) return { x: Number(raw.x), z: Number(raw.z) };
@@ -71,6 +71,10 @@ function normalizeSteps(raw) {
       if (typeof furnaceUid !== 'string' || !furnaceUid || typeof src.itemId !== 'string' || !ITEMS[src.itemId] || !Number.isSafeInteger(count) || count <= 0) return { ok: false, reason: 'bad_load_furnace', index: i };
       step = { type: 'loadFurnace', furnaceUid, itemId: src.itemId, count };
       if (src.slot !== undefined) { const slot = Number(src.slot); if (!Number.isInteger(slot) || slot < 0 || slot > 1) return { ok: false, reason: 'bad_furnace_slot', index: i }; step.slot = slot; }
+    } else if (src.type === 'plantC4') {
+      const targetUid = src.targetUid || src.uid, targetKind = src.targetKind;
+      if ((targetKind !== 'build' && targetKind !== 'door') || typeof targetUid !== 'string' || !targetUid) return { ok: false, reason: 'bad_c4_target', index: i };
+      step = { type: 'plantC4', targetKind, targetUid };
     } else if (src.type === 'operateFurnace') {
       const furnaceUid = src.furnaceUid || src.uid;
       if (typeof furnaceUid !== 'string' || !furnaceUid) return { ok: false, reason: 'bad_operate_furnace', index: i };
@@ -474,6 +478,25 @@ class WorkerRunner {
     return this._failStep(ctx, rec, step, res.reason || 'furnace_action_failed', res.detail);
   }
 
+  _tickPlantC4(ctx, rec, step, dt) {
+    if (countInventory(rec, 'c4') < 1) return this._failStep(ctx, rec, step, 'item_not_in_inventory', { item: 'c4' });
+    const w = this.room.world; let point, reach, stand;
+    if (step.targetKind === 'build') {
+      const b = w.builds.get(step.targetUid); if (!b || !b.d) return this._failStep(ctx, rec, step, 'unknown_breach_target');
+      const d = b.d, mid = Array.isArray(d.mid) ? d.mid : [Number(d.x) || Number(d.cx) || 0, Number(d.z) || Number(d.cz) || 0];
+      point = [mid[0], Number.isFinite(Number(d.base)) ? Number(d.base) + 1.2 : (Number(d.top) + Number(d.bottom)) / 2, mid[1]]; reach = BUILD_REACH; stand = 2.3;
+    } else {
+      const d = w.deployables.get(step.targetUid); if (!d || d.type !== 'door') return this._failStep(ctx, rec, step, 'unknown_breach_target');
+      point = [Number(d.data.x), Number(d.data.base) + 0.8, Number(d.data.z)]; reach = DOOR_REACH; stand = 1.7;
+    }
+    const ap = this._approach(ctx, rec, step, point[0], point[2], point, reach, stand, ctx.run.speed, dt);
+    if (ap.failed || ap.wait) return true;
+    if (!ctx.aimed) { this.room.botAimAt(rec.id, point); ctx.aimed = true; }
+    const res = this._startAction(ctx, rec, 'plant_c4', { targetKind: step.targetKind, targetUid: step.targetUid });
+    if (res.ok) return true;
+    return this._failStep(ctx, rec, step, res.reason || 'plant_c4_failed', res.detail);
+  }
+
   _tickActionStep(ctx, rec, step) {
     const res = this._startAction(ctx, rec, step.action, step.params);
     if (!res.ok) return this._failStep(ctx, rec, step, res.reason || 'action_failed', res.detail);
@@ -530,6 +553,7 @@ class WorkerRunner {
     if (step.type === 'withdraw') return this._tickWithdraw(ctx, rec, step, dt);
     if (step.type === 'deposit') return this._tickDeposit(ctx, rec, step, dt);
     if (step.type === 'openDoor') return this._tickOpenDoor(ctx, rec, step, dt);
+    if (step.type === 'plantC4') return this._tickPlantC4(ctx, rec, step, dt);
     if (step.type === 'loadFurnace' || step.type === 'operateFurnace' || step.type === 'unloadFurnace') return this._tickFurnace(ctx, rec, step, dt);
     if (step.type === 'action') return this._tickActionStep(ctx, rec, step);
     return this._failStep(ctx, rec, step, 'bad_step');
