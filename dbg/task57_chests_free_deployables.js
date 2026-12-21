@@ -179,25 +179,34 @@ function rectNear(a, b) { return !!a && !!b && ['left', 'right', 'top', 'bottom'
   await ev(A, () => { const I = __island; I.inventory.setLocked(true); I.deploy.update(0); });
   const startA = await ev(A, () => { const I = __island; return { pos: I.player.pos.toArray(), vm: I.vm, held: I.deploy.held(), q: I.deploy.rotationQuarter, roomX: 0, yaw: I.yaw, pitch: I.pitch }; });
   check('equipping the chest puts its world model in hand and the placement ghost on the room floor; player stands clear of the walls', startA.vm === 'chest' && startA.held === 'chest' && startA.q === 0 && await ev(A, ({ roomA }) => { const I = __island, p = I.player.pos; return Math.abs(p.x - roomA.x - 0.05) < 0.25 && Math.abs(p.z - roomA.z - 0.74) < 0.25 && Math.abs(p.y - roomA.top) < 0.05; }, { roomA: setup.roomA }), startA);
+  // The original geometry-placement checks below intentionally aim from a
+  // chosen bearing around each target. Player-facing previews depend on that
+  // bearing, so use noclip to hold the scripted observer at those test points
+  // without wall pushout. New player-facing behavior itself is covered by the
+  // dedicated task73 probe; here facing=0 keeps the historical world-aligned
+  // room-fit geometry assertions comparable.
+  await ev(A, () => __island.commands.setNoclip(true));
 
-  const aim = async (tx, ty, tz) => ev(A, async ({ tx, ty, tz }) => {
-    const I = __island, e = I.camera.position, dx = tx - e.x, dy = ty - e.y, dz = tz - e.z;
+  const aim = async (tx, ty, tz, faceYaw) => ev(A, async ({ tx, ty, tz, faceYaw }) => {
+    const I = __island;
+    if (faceYaw !== undefined) { const r = 2.15; I.warp(tx + Math.sin(faceYaw) * r, tz + Math.cos(faceYaw) * r); I.setYaw(faceYaw); I.player.vel.set(0, 0, 0); I.tick(0.001); }
+    const e = I.camera.position, dx = tx - e.x, dy = ty - e.y, dz = tz - e.z;
     I.setYaw(Math.atan2(-dx, -dz)); I.setPitch(Math.atan2(dy, Math.hypot(dx, dz)));
     await new Promise((r) => setTimeout(r, 150)); I.deploy.update(0);
     const p = I.deploy.preview;
     return p ? { type: p.type, valid: p.valid, reason: p.reason || null, x: p.x, z: p.z, base: p.base, top: p.top, yaw: p.yaw, width: p.width, depth: p.depth, height: p.height, radius: p.radius || null, shape: p.shape, free: !!p.free, snapped: !!p.snapped, rotationQuarter: p.rotationQuarter, supportType: p.supportType, hostId: p.hostId, ghostVisible: I.deploy.ghostVisible, ghostKind: I.deploy.ghostKind } : null;
-  }, { tx, ty, tz });
+  }, { tx, ty, tz, faceYaw });
   const pressR = async () => { await A.page.keyboard.press('KeyR'); await sleep(150); await ev(A, () => __island.deploy.update(0)); };
   const place = async () => ev(A, () => { const I = __island; const b = { chests: I.deploy.chests.length, smalls: I.deploy.chests.filter((c) => c.type === 'small_chest').length, slot24: I.inventory.slots[24] && I.inventory.slots[24].count, slot25: I.inventory.slots[25] && I.inventory.slots[25].count, furnaces: I.deploy.furnaces.length }; const ok = I.deploy.place(); const a = { chests: I.deploy.chests.length, smalls: I.deploy.chests.filter((c) => c.type === 'small_chest').length, slot24: I.inventory.slots[24] && I.inventory.slots[24].count, slot25: I.inventory.slots[25] && I.inventory.slots[25].count, furnaces: I.deploy.furnaces.length }; const last = I.deploy.chests[I.deploy.chests.length - 1]; return { ok, before: b, after: a, rec: last && { id: last.id, type: last.type, x: last.x, z: last.z, base: last.base, yaw: last.yaw, width: last.width, depth: last.depth, height: last.height, slots: last.slots, cols: last.cols, rows: last.rows, itemCount: last.items.length, nonNull: last.items.filter(Boolean).length, supportType: last.supportType, hostId: last.hostId, colliderActive: last.colliderActive, inColliders: I.colliders.includes(last.collider), colliderY0: last.collider.y0, colliderY1: last.collider.y1 } }; });
   const RA = setup.roomA, topA = RA.top + 0.012;
 
   // ---- own-player collision before anything else is in the room -----------
-  const selfBefore = await ev(A, async () => { const I = __island; I.setPitch(-1.47); await new Promise((r) => setTimeout(r, 160)); I.deploy.update(0); const p = I.deploy.preview; const n = I.deploy.chests.length, s = I.inventory.slots[24].count; const ok = I.deploy.place(); return { pv: p && { type: p.type, valid: p.valid, reason: p.reason, shape: p.shape, free: p.free }, ok, n, n2: I.deploy.chests.length, s, s2: I.inventory.slots[24].count }; });
+  const selfBefore = await ev(A, async (RA) => { const I = __island; I.warp(RA.x, RA.z); I.setYaw(0); I.setPitch(-1.47); I.tick(0.001); await new Promise((r) => setTimeout(r, 160)); I.deploy.update(0); const p = I.deploy.preview; const n = I.deploy.chests.length, s = I.inventory.slots[24].count; const ok = I.deploy.place(); return { pv: p && { type: p.type, valid: p.valid, reason: p.reason, shape: p.shape, free: p.free }, ok, n, n2: I.deploy.chests.length, s, s2: I.inventory.slots[24].count }; }, { x: setup.roomA.x, z: setup.roomA.z });
   check('a chest aimed down at the placer\'s own body is invalid ("blocked by player") and cannot be placed or consumed', selfBefore.pv && selfBefore.pv.type === 'chest' && selfBefore.pv.valid === false && selfBefore.pv.reason === 'blocked by player' && selfBefore.ok === false && selfBefore.n2 === selfBefore.n && selfBefore.s2 === selfBefore.s, selfBefore);
 
   // ---- large chest 1 tucked into the left-back corner, length along the back wall ----
   const t1 = { x: RA.x - 0.625, z: RA.z - 0.945 };
-  const pv1 = await aim(t1.x, topA, t1.z);
+  const pv1 = await aim(t1.x, topA, t1.z, 0);
   check('free aim previews a Chest at the exact aimed floor point: 1.50x0.84x0.84, supported by the foundation, no snapping, valid ghost', pv1 && pv1.type === 'chest' && pv1.valid === true && pv1.free === true && pv1.snapped === false && pv1.shape === 'box' && pv1.width === 1.5 && pv1.depth === 0.84 && pv1.height === 0.84 && pv1.supportType === 'foundation_sq' && pv1.hostId === RA.id && pv1.base === RA.top && pv1.rotationQuarter === 0 && near(pv1.yaw, 0, 1e-6) && Math.abs(pv1.x - t1.x) < 0.04 && Math.abs(pv1.z - t1.z) < 0.04 && pv1.ghostVisible && pv1.ghostKind === 'chest', pv1);
   const placed1 = await place();
   check('placing the first large chest consumes one Chest item and commits a 48-slot record at the free aim point with an active box collider', placed1.ok && placed1.before.chests === 0 && placed1.after.chests === 1 && placed1.after.slot24 === 2 && placed1.rec.type === 'chest' && placed1.rec.slots === 48 && placed1.rec.cols === 6 && placed1.rec.rows === 8 && placed1.rec.itemCount === 48 && placed1.rec.nonNull === 0 && placed1.rec.colliderActive && placed1.rec.inColliders && placed1.rec.hostId === RA.id && placed1.rec.supportType === 'foundation_sq' && Math.abs(placed1.rec.x - pv1.x) < 1e-9 && Math.abs(placed1.rec.z - pv1.z) < 1e-9 && placed1.rec.colliderY0 === RA.top && near(placed1.rec.colliderY1, RA.top + 0.84, 1e-6), placed1);
@@ -211,11 +220,11 @@ function rectNear(a, b) { return !!a && !!b && ['left', 'right', 'top', 'bottom'
 
   // ---- second large chest, rotated 90 degrees, in the gap along the right wall ----
   const t2 = { x: RA.x + 0.945, z: RA.z - 0.625 };
-  const pv2flat = await aim(t2.x, topA, t2.z);
+  const pv2flat = await aim(t2.x, topA, t2.z, 0);
   const flatTry = await ev(A, () => { const I = __island; const n = I.deploy.chests.length, s = I.inventory.slots[24].count; const ok = I.deploy.place(); return { ok, n, n2: I.deploy.chests.length, s, s2: I.inventory.slots[24].count }; });
   check('an unrotated second chest aimed into the right-hand gap is rejected by collision/support validation and is not placed', pv2flat && pv2flat.type === 'chest' && pv2flat.valid === false && pv2flat.reason && flatTry.ok === false && flatTry.n2 === flatTry.n && flatTry.s2 === flatTry.s, { pv2flat, flatTry });
   await pressR();
-  const pv2 = await aim(t2.x, topA, t2.z);
+  const pv2 = await aim(t2.x, topA, t2.z, 0);
   const placed2 = await place();
   const gap12 = (placed2.rec.x - placed2.rec.depth / 2) - (c1.x + c1.width / 2);
   const fitOk = placed2.ok && pv2 && pv2.valid && pv2.rotationQuarter === 1 && near(pv2.yaw, Math.PI / 2, 1e-6) && placed2.before.chests === 1 && placed2.after.chests === 2 && placed2.after.slot24 === 1 && placed2.rec.type === 'chest' && placed2.rec.yaw === pv2.yaw && Math.abs(placed2.rec.x - pv2.x) < 1e-9 && Math.abs(placed2.rec.z - pv2.z) < 1e-9 && gap12 > 0.25 && gap12 < 0.55 && (c1.x - c1.width / 2) >= RA.x - 1.375 - 0.02 && (placed2.rec.x + placed2.rec.depth / 2) <= RA.x + 1.375 + 0.02 && (placed2.rec.z - placed2.rec.width / 2) >= RA.z - 1.375 - 0.02;
@@ -226,6 +235,10 @@ function rectNear(a, b) { return !!a && !!b && ['left', 'right', 'top', 'bottom'
   // ---- wall collision: return rotation to 0 and aim just inside the front wall (fully on slab) ----
   await pressR(); await pressR(); await pressR(); // q 1 -> 0
   const qNow = await ev(A, () => __island.deploy.rotationQuarter);
+  // Stand inside the room in front of the target so the camera can see the
+  // floor; its bearing is straight -Z, and a 180° facing has the same
+  // world-axis-aligned footprint as the original wall-clipping check.
+  await ev(A, async (RA) => { const I = __island; I.warp(RA.x - 0.35, RA.z + 0.74); I.player.vel.set(0, 0, 0); I.tick(0.001); await new Promise((r) => setTimeout(r, 120)); }, RA);
   const wallPv = await aim(RA.x - 0.35, topA, RA.z + 1.03);
   const wallTry = await ev(A, () => { const I = __island; const n = I.deploy.chests.length, s = I.inventory.slots[24].count; const ok = I.deploy.place(); return { ok, n, n2: I.deploy.chests.length, s, s2: I.inventory.slots[24].count }; });
   check('a chest preview whose supported footprint would clip the front wall is invalid ("blocked") and cannot be placed', qNow === 0 && wallPv && wallPv.type === 'chest' && wallPv.valid === false && wallPv.reason === 'blocked' && wallTry.ok === false && wallTry.n2 === wallTry.n && wallTry.s2 === wallTry.s, { qNow, wallPv, wallTry });
@@ -238,7 +251,7 @@ function rectNear(a, b) { return !!a && !!b && ['left', 'right', 'top', 'bottom'
     const rec = I.deploy.spawnDroppedStack('stone', 1, tx, tz, O.top, 0.4);
     return { before, after: I.colliders.length, nDrop, nDrop2: I.inventory.dropped.length, pos: [rec.mesh.position.x, rec.mesh.position.y, rec.mesh.position.z], id: rec.id, hasCollider: !!rec.collider };
   }, { O, tx: O.x - 0.40, tz: O.z - 0.30 });
-  const pvDrop = await aim(O.x - 0.40, topO, O.z - 0.30);
+  const pvDrop = await aim(O.x - 0.40, topO, O.z - 0.30, 0);
   const placedDrop = await place();
   check('a dropped item (no collider) under a chest footprint does not block placement: the preview is valid, the chest is placed and the drop stays', dropInfo.after === dropInfo.before && dropInfo.nDrop2 === dropInfo.nDrop + 1 && dropInfo.id === 'stone' && pvDrop && pvDrop.type === 'chest' && pvDrop.valid === true && placedDrop.ok === true && placedDrop.before.chests === 2 && placedDrop.after.chests === 3 && placedDrop.rec.type === 'chest' && placedDrop.rec.itemCount === 48 && Math.abs(placedDrop.rec.x - pvDrop.x) < 1e-9 && Math.abs(placedDrop.rec.z - pvDrop.z) < 1e-9, { dropInfo, pvDrop, placedDrop });
   const openChestRec = placedDrop.rec;
@@ -249,21 +262,21 @@ function rectNear(a, b) { return !!a && !!b && ['left', 'right', 'top', 'bottom'
   await sleep(250);
   const topB = RB.top + 0.012;
   const sT1 = { x: RB.x - 0.875, z: RB.z - 1.085 }, sT2 = { x: RB.x + 0.125, z: RB.z - 1.085 };
-  const pvS1 = await aim(sT1.x, topB, sT1.z);
+  const pvS1 = await aim(sT1.x, topB, sT1.z, 0);
   const ps1 = await place();
-  const pvS2 = await aim(sT2.x, topB, sT2.z);
+  const pvS2 = await aim(sT2.x, topB, sT2.z, 0);
   const ps2 = await place();
   const backWallB = RB.z - 1.375;
   const s1 = ps1.rec, s2 = ps2.rec;
   check('two Small Chests placed unrotated sit length-side along the back wall: each is 1.00x0.58x0.56, 18 slots, and together they fit in the 1x1 room',
     pvS1 && pvS1.valid && pvS1.type === 'small_chest' && pvS1.rotationQuarter === 0 && near(pvS1.yaw, 0, 1e-6) && ps1.ok && s1.type === 'small_chest' && s1.slots === 18 && s1.cols === 6 && s1.rows === 3 && s1.width === 1 && s1.depth === 0.58 && s1.height === 0.56 && ps1.after.slot25 === 2 && ps1.after.smalls === 1 && pvS2 && pvS2.valid && pvS2.type === 'small_chest' && ps2.ok && ps2.after.slot25 === 1 && ps2.after.smalls === 2 && near(s1.z - s1.depth / 2, backWallB, 0.035) && near(s2.z - s2.depth / 2, backWallB, 0.035) && Math.abs((s1.x + s1.width / 2) - (s2.x - s2.width / 2)) <= 0.04 && (s1.x - s1.width / 2) >= RB.x - 1.375 - 0.02 && (s2.x - RB.x) + s2.width / 2 <= 0.65 && (s2.x - RB.x) + s2.width / 2 >= 0.59, { pvS1, ps1, pvS2, ps2, backWallB });
   const t3flat = { x: RB.x + 0.98, z: RB.z - 1.085 };
-  const pvS3flat = await aim(t3flat.x, topB, t3flat.z);
+  const pvS3flat = await aim(t3flat.x, topB, t3flat.z, 0);
   const s3flatTry = await ev(A, () => { const I = __island; const n = I.deploy.chests.length, s = I.inventory.slots[25].count; const ok = I.deploy.place(); return { ok, n, n2: I.deploy.chests.length, s, s2: I.inventory.slots[25].count }; });
   check('the third Small Chest cannot fit unrotated in the remaining gap between the second chest and the right wall', pvS3flat && pvS3flat.type === 'small_chest' && pvS3flat.valid === false && !!pvS3flat.reason && s3flatTry.ok === false && s3flatTry.n2 === s3flatTry.n && s3flatTry.s2 === s3flatTry.s, { pvS3flat, s3flatTry });
   await pressR();
   const t3 = { x: RB.x + 1.085, z: RB.z - 0.875 };
-  const pvS3 = await aim(t3.x, topB, t3.z);
+  const pvS3 = await aim(t3.x, topB, t3.z, 0);
   const ps3 = await place();
   const s3 = ps3.rec;
   const gapSmall = (s3.x - s3.depth / 2) - (s2.x + s2.width / 2);
@@ -293,7 +306,7 @@ function rectNear(a, b) { return !!a && !!b && ['left', 'right', 'top', 'bottom'
   let stairsAim = null;
   if (stairs && stairs.stairOk) {
     await ev(A, async ({ f }) => { const I = __island; I.addItem('chest', 2); I.warp(f.x + 1.05, f.z + 1.3); I.inventory.selectHotbar(0); I.inventory.setLocked(true); await new Promise((r) => setTimeout(r, 420)); }, { f: stairs.f });
-    stairsAim = await aim(stairs.f.x + 0.05, stairs.f.top + 0.35, stairs.f.z - 0.85);
+    stairsAim = await aim(stairs.f.x + 0.05, stairs.f.top + 0.35, stairs.f.z - 0.85, 0);
     const nBefore = await ev(A, () => __island.deploy.chests.length);
     await ev(A, () => __island.deploy.place());
     const nAfter = await ev(A, () => __island.deploy.chests.length);
@@ -303,7 +316,7 @@ function rectNear(a, b) { return !!a && !!b && ['left', 'right', 'top', 'bottom'
 
   // ================= storage UI, inventory invariance, drag/drop =================
   const plain = (async () => {
-    await ev(A, () => { const I = __island; if (I.deploy.chestOpen) I.deploy.closeChest(false); I.inventory.toggle(true, false); });
+    await ev(A, () => { const I = __island; I.commands.setNoclip(false); if (I.deploy.chestOpen) I.deploy.closeChest(false); I.inventory.toggle(true, false); });
     await sleep(180);
     return ev(A, () => { const R = (el) => { if (!el) return null; const r = el.getBoundingClientRect(); return { left: +r.left.toFixed(2), top: +r.top.toFixed(2), right: +r.right.toFixed(2), bottom: +r.bottom.toFixed(2), width: +r.width.toFixed(2), height: +r.height.toFixed(2) }; }; const inv = document.getElementById('inv-upper'), title = document.getElementById('inv-title'), hot = document.getElementById('hotbar'); return { inv: R(inv), title: R(title), hot: R(hot), slot: R(inv.querySelector('.slot')), invTransform: getComputedStyle(inv).transform, titleTransform: getComputedStyle(title).transform }; });
   })();
