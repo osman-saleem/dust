@@ -273,6 +273,9 @@ function updatePlayer(dt) {
     if (keys['KeyA']) strafe -= 1;
   }
 
+  // /noclip: collision-free inspection flight, no gravity/ladder/terrain snap.
+  if (noclipEnabled) { updateNoclipMovement(dt, fwd, strafe); return; }
+
   // ---- Deployed-ladder zone: zero gravity, heavy drag, slow 3D WASD ------
   // Gravity is skipped and sprint ignored. WASD drives a slow target velocity
   // along the full 3D look direction through exponential molasses drag.

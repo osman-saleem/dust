@@ -445,6 +445,7 @@ class Room {
       health: target.health, alive: target.alive, point: hit.point, dir, weapon, shotId: seq,
       serverHit: true, diedAt: target.diedAt || null,
     });
+    if (!target.alive && target.isBot) this.removeBot(target.id);
     return { accepted: true, shotId: seq, hit: true, target: target.id, zone, damage: requested, applied, health: target.health, alive: target.alive };
   }
 
@@ -1043,6 +1044,10 @@ class Room {
       health: target.health, alive: target.alive, point, dir: d, uid: a.uid,
       dropUid: rec.uid, rec, serverHit: true, diedAt: target.diedAt || null,
     });
+    // Bots are disposable server actors: a lethal human arrow/gun hit removes
+    // their actor, inventory/actions and roster entry instead of leaving a
+    // dead bot occupying a player slot forever. Human corpses/backpacks stay.
+    if (!target.alive && target.isBot) this.removeBot(target.id);
   }
 
   commitArrowWorldStick(a, pending) {

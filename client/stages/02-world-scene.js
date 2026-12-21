@@ -438,6 +438,7 @@ const TREE_MAX_DENSITY = 1 / 480; // peak trees per m^2, an eighth of the old 1/
 const TREE_SCALE = 5; // world-scale bump: the ~10 m models read ~50 m here
 const BILLBOARD_DIST = 300; // meters: past this, trees render as camera-facing sprites
 const CHOP_HITS = 20; // axe swings needed to fell a tree
+const DYNAMIC_TREE_SLOTS = 128; // reserved zero-matrix slots per species for chat-spawned trees
 const trees = []; // per-tree chop/fall state; tree.sp picks the species, tree.inst its slot in that species' meshes
 let treeCount = 0;
 let treeDebug = null;

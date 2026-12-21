@@ -310,6 +310,7 @@ function resourceSpotClear(x, z, r) {
 // or texture. One merged, vertex-coloured mesh per variant keeps the whole
 // island-wide scatter to three instanced draw calls.
 const HEMP_REWARD = globalThis.DustRules.HEMP_REWARD;
+const HEMP_DYNAMIC_SLOTS = 96; // command-spawned bushes reuse these zeroed instance slots
 const hempBushes = [];
 const hempVariants = [];
 function buildHempGeometry(seed) {
@@ -439,12 +440,15 @@ function setHempBushMatrix(bush) {
   }
   for (let v = 0; v < 3; v++) {
     const geo = buildHempGeometry(0x4e3000 + v * 97);
-    const mesh = new THREE.InstancedMesh(geo, hempMaterial, Math.max(1, matrices[v].length));
-    mesh.count = matrices[v].length;
+    const mesh = new THREE.InstancedMesh(geo, hempMaterial, Math.max(1, matrices[v].length) + HEMP_DYNAMIC_SLOTS);
+    mesh.count = matrices[v].length + HEMP_DYNAMIC_SLOTS;
     mesh.frustumCulled = false;
     mesh.name = 'hemp_bush_variant_' + v;
     mesh.userData.hempVariant = v;
     for (let i = 0; i < matrices[v].length; i++) mesh.setMatrixAt(i, matrices[v][i]);
+    const hiddenHemp = new THREE.Matrix4().makeScale(0, 0, 0);
+    for (let i = matrices[v].length; i < matrices[v].length + HEMP_DYNAMIC_SLOTS; i++) mesh.setMatrixAt(i, hiddenHemp);
+    mesh.userData.nextSlot = matrices[v].length; mesh.userData.baseCount = matrices[v].length;
     mesh.instanceMatrix.needsUpdate = true;
     scene.add(mesh);
     hempVariants[v] = mesh;

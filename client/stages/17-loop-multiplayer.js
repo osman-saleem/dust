@@ -436,6 +436,7 @@ function createGameMultiplayer() {
 
   function resetDynamicWorld() {
     withRemoteApply(() => {
+      clearCommandSpawnedWorld();
       clearBuildingShards();
       while (BUILD.pieces.length) removePiece(BUILD.pieces[BUILD.pieces.length - 1], { debris: false, stability: false });
       while (DEPLOY.placed.length) removeDeployable(DEPLOY.placed[DEPLOY.placed.length - 1]);
@@ -775,7 +776,7 @@ function createGameMultiplayer() {
   }
 
   function applyTreeHit(msg) {
-    const tree = trees[msg.i];
+    const tree = findTreeByNetIndex(msg.i);
     if (!tree) return;
     const wasAlive = tree.state === 'alive';
     if (msg.by !== S.id && wasAlive && msg.hit) {
@@ -1010,7 +1011,9 @@ function createGameMultiplayer() {
     const snap = msg.snapshot || {};
     withRemoteApply(() => {
       for (const t of snap.trees || []) {
-        const tree = trees[t.i]; if (!tree) continue;
+        let tree = findTreeByNetIndex(t.i);
+        if (!tree && t.spawned) tree = applyCommandTreeSpawn(t);
+        if (!tree) continue;
         if (t.respawned && Number.isFinite(Number(t.x))) respawnApplyTree(t);
         tree.health = Number(t.health) || 0;
         if (t.state === 'gone') { finishTreeGone(tree); if (t.goneAt) tree.deadAt = performance.now() - Math.max(0, Date.now() - t.goneAt); }
@@ -1023,12 +1026,18 @@ function createGameMultiplayer() {
         else if (!l.alive) { c.health = 0; if (c.alive) startLogDecay(c); }
       }
       for (const r of snap.resources || []) {
-        const node = resourceNodes.find((n) => n.id === r.id); if (!node) continue;
+        let node = resourceNodes.find((n) => n.id === r.id);
+        if (!node && r.spawned) node = applyCommandResourceSpawn(r);
+        if (!node) continue;
         if (r.respawned) respawnApplyNode(r);
         node.health = Number(r.health) || 0; node.hitsTaken = Number(r.hitsTaken) || 0;
         if (!r.alive) { node.alive = false; node.deadAt = performance.now() - Math.max(0, Date.now() - (Number(r.diedAt) || Date.now())); scene.remove(node.mesh); if (node.collider) removeCollider(node.collider); }
       }
-      for (const h of snap.hemp || []) { if (h && h.alive === false) applyRemoteHempPick(h); else if (h && h.respawned) respawnApplyHemp(h); }
+      for (const h of snap.hemp || []) {
+        if (!h) continue;
+        if (!hempBushes.some((b) => b.id === h.id) && h.spawned) applyCommandHempSpawn(h);
+        if (h.alive === false) applyRemoteHempPick(h); else if (h.respawned) respawnApplyHemp(h);
+      }
       for (const b of snap.berries || []) for (const index of Object.keys((b && b.picked) || {})) markBerryPicked(b.id, Number(index), performance.now());
       // Restored records may be owned by this same player (same persistent
       // id), so the snapshot path must accept own ids unlike live broadcasts.
@@ -1183,7 +1192,7 @@ function createGameMultiplayer() {
         break;
       case 'chat': addChatMessage(msg); break;
       case 'tree:hit': applyTreeHit(msg); break;
-      case 'tree:gone': finishTreeGone(trees[msg.i]); break;
+      case 'tree:gone': finishTreeGone(findTreeByNetIndex(msg.i)); break;
       case 'tree:respawn': respawnNetworkApply('tree', msg); break;
       case 'log:hit': applyLogHit(msg); break;
       case 'log:gone': finishLogGone(logColliders[msg.i]); break;
@@ -1191,6 +1200,10 @@ function createGameMultiplayer() {
       case 'resource:respawn': respawnNetworkApply('node', msg); break;
       case 'hemp:pick': applyRemoteHempPick(msg); break;
       case 'hemp:respawn': respawnNetworkApply('hemp', msg); break;
+      case 'resource:spawn': applyCommandResourceSpawn(msg); break;
+      case 'tree:spawn': applyCommandTreeSpawn(msg); break;
+      case 'hemp:spawn': applyCommandHempSpawn(msg); break;
+      case 'noclip': setNoclip(!!msg.enabled); break;
       case 'berry:pick': applyBerryPickMessage(msg); break;
       case 'berry:ripe': applyBerryRipeMessage(msg); break;
       case 'build:add': applyRemoteBuildAdd(msg); break;
@@ -1508,7 +1521,7 @@ function createGameMultiplayer() {
     // /spawnbot needs a real world-space look-ray hit. screenToGround's normal
     // build-aim fallback would invent a point when looking at the sky, so use
     // strict mode: no hit simply sends no target and the server explains why.
-    if (/^\/spawnbot(?:\s|$)/i.test(raw.trim())) {
+    if (/^\/(?:spawnbot|spawnnode|spawntree|spawnhemp)(?:\s|$)/i.test(raw.trim())) {
       const hit = screenToGround(window.innerWidth / 2, window.innerHeight / 2, { strict: true });
       if (hit) payload.target = [+hit.x.toFixed(4), +hit.y.toFixed(4), +hit.z.toFixed(4)];
     }
@@ -1652,6 +1665,7 @@ window.__island.respawn = respawnAPI;
 window.__island.berries = berryAPI;
 window.__island.berriesFood = berryFoodAPI;
 window.__island.survival = survivalAPI;
+window.__island.commands = commandAPI;
 Object.defineProperty(window.__island, 'hemp', {
   enumerable: true,
   get() { return { bushes: hempBushes, reward: HEMP_REWARD, get target() { return targetHemp ? targetHemp.id : null; }, pick: (id) => { const b = hempBushes.find((n) => n.id === id); targetHemp = b || null; return tryPickupHemp(); } }; },

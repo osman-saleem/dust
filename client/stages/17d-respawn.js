@@ -72,7 +72,7 @@ function respawnSamplePoint(category, ix, iz) {
 }
 
 function respawnApplyTree(msg) {
-  const tree = trees[Number(msg.i)];
+  const tree = findTreeByNetIndex(Number(msg.i));
   if (!tree || !(msg.x >= -1e6)) return false;
   if (!tree.respawnOriginal) tree.respawnOriginal = { matrix0: tree.matrix0.clone(), base: tree.base.clone(), pivot: tree.pivot.clone(), scale: tree.scale };
   if (tree.col) removeCollider(tree.col);
@@ -203,4 +203,14 @@ const respawnAPI = {
   tick(seconds) { return updateRespawn(true); },
   sample(category, ix, iz) { return respawnSamplePoint(category, ix, iz); },
   isClear(x, z, r) { return !cabinClears(x, z) && resourceSpotClear(x, z, r); },
+  registerSpawn(category, x, z) {
+    respawnAddTarget(category, x, z);
+    RESPAWN_STATS.sections = RESPAWN_TARGETS.size;
+  },
+  unregisterSpawn(category, x, z) {
+    const id = respawnTargetKey(category, respawnSectionIndex(x), respawnSectionIndex(z)), t = RESPAWN_TARGETS.get(id);
+    if (!t) return;
+    if (--t.target <= 0) RESPAWN_TARGETS.delete(id);
+    RESPAWN_STATS.sections = RESPAWN_TARGETS.size;
+  },
 };
