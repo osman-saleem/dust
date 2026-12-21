@@ -2236,6 +2236,23 @@ This is a working small-arena tactical slice, **not full Phase 6**. Opt in with
   `flinchUntil`=hit+450, stats.flinches 1; measured deviation for shots 2–3
   inside the window is ≈2× the identical control-room shots (spherical
   rounding 1.9993/1.9946) and shot 4 after expiry matches the control exactly.
+- **Squad roles and formations.** Registration auto-assigns the first member
+  of a squad as `leader` and later members as `follower`; the optional `role`
+  option and `tactics.assignRole(botId, role)` accept `leader` / `follower` /
+  `flanker` (assigning a new leader demotes the previous one; invalid roles
+  return false). `tactics.setFormation(squadId, { type: 'line'|'column'|'wedge',
+  spacing })` is opt-in (no formation by default) and stores a squad formation
+  (spacing clamped 0.8–10, default 1.8). Idle, threat-free followers with no
+  target/paused work/call-out walk a real navigation path (`_startMove`) to
+  their slot relative to the leader facing (`headYaw`, rotated forward/right
+  basis): line = abreast alternating ±, column = single file behind increasing
+  distance, wedge = alternating behind/outward; `flanker` takes the wide outer
+  slot. Hold/retreat/cover/combat states are never overridden; arriving
+  followers return to `idle`. `node dbg/tactics_formation_unit.js` **5/5**
+  covers auto roles + assignRole validation, formation validation, a 3-bot
+  wedge (leader at origin, flanker at (-4,-2), wing at (2,-2), both arrived
+  idle with real nav moves counted), switch to column 1.5 (flanker (0,-1.5),
+  wing (0,-3)), and leader handoff/demotion.
 - **Verification.** `node dbg/tactics_unit.js` **15/15**: registration/tool/
   inventory validation, squad contact expiry, reaction window with zero
   premature shots, real aim/fire body20 damage/magazine/stats, hold suppress,
@@ -2245,12 +2262,12 @@ This is a working small-arena tactical slice, **not full Phase 6**. Opt in with
   Existing regressions are listed in the ledger. This is deterministic server
   simulation only; no Phase6-specific browser/HUD or spectator UI was added.
 - **Still missing for full Phase6.** Cover suppression, flanking, tactical
-  advance/search patterns, squad formations/role assignment, call-out-driven
-  movement to help, and real fight-balance tuning are still missing. Tactical
-  movement and retreat currently use only the rifle/Uzi bot API; bow bots are
-  rejected by register. Squad orders are authoritative server APIs/board state,
-  not yet in-game chat/HUD commands. Bot C4 planting and the breach order are
-  implemented (see the breach paragraphs above).
+  advance/search patterns, call-out-driven movement to help, and real
+  fight-balance tuning are still missing. Tactical movement and retreat
+  currently use only the rifle/Uzi bot API; bow bots are rejected by register.
+  Squad orders are authoritative server APIs/board state, not yet in-game
+  chat/HUD commands. Bot C4 planting and the breach order are implemented (see
+  the breach paragraphs above).
 
 ## Persistent world state
 
