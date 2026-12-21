@@ -1,6 +1,7 @@
 ﻿1. add a hemp bush that spawns all over the grassy areas of the map. model it yourself with code. this should be an item that bots or players will be able to pickup and get 10 cloth (new item). 
 
 2. add a recipe for a bandage. it takes 5 cloth to craft, and when held it can be used to restore 5 health. make it take 3 seconds to apply the bandage, and use the same timer animation as the guns have when they reload, which plays overtop the inventory icon.
+   DONE 550d250 (merged a08081a) - Medical Bandage recipe (5 Cloth -> 1, 5s craft); held code-built gauze roll; real LMB 3s application with the gold reload pie over its inventory icon; consumes one and restores +5 only at completion, server-authoritative online. dbg/task59_bandage.js 15/15; screenshots inspected. Details in todo-progress.md.
 
 3. add a recipe for a new item: c4. it takes 2000 gunpowder to craft it. it can be thrown, and if it lands on a building piece then it sticks to it. after 7 seconds it explodes. it should take 2 c4 to break any building piece, and 1 c4 for a door. model the c4 with code.
 
