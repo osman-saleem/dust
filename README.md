@@ -447,6 +447,30 @@ work. `/work` creates the worker and starts its script.
   was not available in this environment; no gameplay behavior, density,
   inventory or network state was changed by these optimizations.
 
+## Selected-hotbar drag invariant (ghost held item fix)
+
+The currently selected hotbar slot owns the first-person held viewmodel. A
+real inventory drag that swaps the **selected** hotbar slot now re-selects
+that same index through the normal equip path after the stack swap:
+upper→selected immediately equips the incoming item (for example furnace over
+the held axe, wood over the held blueprint), selected→upper or another hotbar
+equips the item swapped into its old slot, and moving the held stack into an
+empty slot hides the viewmodel and exits build mode when appropriate. Swaps
+that do not involve the selected slot leave the hand model untouched. The
+same resync happens when the selected non-gun stack is dragged into the world:
+all dropped copies leave, the selected slot becomes empty, and its old
+viewmodel is cleared instead of floating in hand. Root cause was the plain
+drag-swap path calling only `renderSlots()` (and the generic throw path never
+re-electing the emptied slot), so inventory DOM changed while `vmId`/`vmGroup`
+retained the previous item. `node dbg/task66_hotbar_swap.js` passes **10/10**
+using actual mouse drags, real Tab/Digit keys and the live rendered models:
+axe→(drag furnace)→furnace, Digit2→blueprint, drag wood onto blueprint→wood,
+drag wood out→blueprint back in hand, drag blueprint to empty upper slot→no
+viewmodel/build mode, nonselected storage swap leaves held furnace untouched,
+and dragging held wood to the world creates the real 20-wood drop with no
+ghost item in hand. No page errors. This is client UI remediation only; no
+inventory stack costs or item behavior changed.
+
 ## Health, water, and hunger
 
 The bottom-right HUD shows three stacked, translucent colour bars styled after

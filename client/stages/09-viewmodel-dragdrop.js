@@ -578,7 +578,14 @@ document.addEventListener('mouseup', (e) => {
       const tmp = inv[j];
       inv[j] = inv[srcSlot];
       inv[srcSlot] = tmp;
-      renderSlots();
+      // The selected hotbar slot is the source of truth for the held item.
+      // A drag can replace it with a different stack (upper→selected slot) or
+      // move the held stack away (selected→upper/another hotbar). Re-select
+      // the same hotbar index through the normal equip path so the viewmodel
+      // shows the slot's NEW item, or nothing when it became empty. This is
+      // deliberately not done for swaps that leave the selected slot alone.
+      if (srcSlot === HOTBAR_START + selected || j === HOTBAR_START + selected) selectHotbar(selected);
+      else renderSlots();
     }
   } else {
     throwItem(srcSlot);
