@@ -51,6 +51,17 @@ class BaseManager {
         if (rules.ITEMS[item] && rules.RESOURCE_TYPES[state.type].rewards[item] > 0) sources.push({ resourceId: state.id, itemId: item });
       }
     }
+    // Tree sources: entries in `sources` (or plan.treeSources) with a
+    // `treeIndex`/`treeId` cover the raw item `wood` via real axe chopping.
+    const treeSources = [];
+    for (const s of [...(Array.isArray(plan.sources) ? plan.sources : []), ...(Array.isArray(plan.treeSources) ? plan.treeSources : [])]) {
+      if (!s || typeof s !== 'object') continue;
+      if (s.treeIndex === undefined && s.treeId === undefined) continue;
+      const index = Number(s.treeIndex !== undefined ? s.treeIndex : String(s.treeId).replace(/^tree-/, ''));
+      const state = this.runtime.worldView.treeState(index);
+      if (!state) continue;
+      for (const item of (Array.isArray(s.items) ? s.items : [s.itemId || s.item || 'wood']).filter(Boolean)) if (item === 'wood') treeSources.push({ treeIndex: state.index, itemId: 'wood' });
+    }
     // Bills are one-shot desired-stock orders for produced items. Each names
     // a real CRAFT_RECIPES recipe (hand craft) or a real FURNACE_RECIPES output
     // (smelt), an output count and the real chest that supplies ingredients
@@ -100,7 +111,7 @@ class BaseManager {
       builds.push({ id: bid, foundation: { type: ftype, x: Number(f.x), z: Number(f.z), yaw: Number.isFinite(Number(f.yaw)) ? Number(f.yaw) : 0 }, deploy,
         containerUid: typeof raw.containerUid === 'string' && raw.containerUid ? raw.containerUid : null });
     }
-    this.plan = { id, name: cleanText(plan.name || id, 64, id), workers: (Array.isArray(plan.workers) ? plan.workers : []).map(String).slice(0, 16), targets, sources, bills, builds,
+    this.plan = { id, name: cleanText(plan.name || id, 64, id), workers: (Array.isArray(plan.workers) ? plan.workers : []).map(String).slice(0, 16), targets, sources, treeSources, bills, builds,
       priority: Number.isFinite(Number(plan.priority)) ? Number(plan.priority) : 10,
       batchHits: Math.max(1, Math.min(rules.RESOURCE_NODE_HITS, Math.floor(Number(options.batchHits !== undefined ? options.batchHits : plan.batchHits !== undefined ? plan.batchHits : 4)) || 4)),
       speed: Math.max(0.1, Math.min(12, Number(options.speed !== undefined ? options.speed : plan.speed) || 2.5)),
@@ -128,35 +139,38 @@ class BaseManager {
   }
   _activeJobs() { return this.board.list().filter((j) => j.planId === this.id && ['pending', 'ready', 'claimed', 'running'].includes(j.status)); }
   _failKey(sourceId, itemId) { return sourceId + '|' + itemId; }
+  _allSources() { return this.plan.sources.concat(this.plan.treeSources || []); }
+  _sourceKey(src) { return src.treeIndex !== undefined ? 'tree:' + src.treeIndex : src.resourceId; }
   _inflight() { const out = {}; for (const j of this._activeJobs()) if (j.type === 'gather_deliver') { const k = j.params.containerUid + '|' + j.params.itemId; out[k] = (out[k] || 0) + (j.params.expectedQuantity || 0); } return out; }
 
   _createJobs() {
     this.board.refresh();
-    const inflight = this._inflight(), reserved = new Set(this.board.activeReservations().filter((r) => r.kind === 'resource').map((r) => r.key));
+    const inflight = this._inflight(), reserved = new Set(this.board.activeReservations().filter((r) => r.kind === 'resource' || r.kind === 'tree').map((r) => r.key));
     for (const t of this.plan.targets) for (const [item, want] of Object.entries(t.items)) {
       let deficit = want - stockAt(this.room, t.containerUid, item) - (inflight[t.containerUid + '|' + item] || 0);
       while (deficit > 0) {
         let chosen = null;
-        for (const src of this.plan.sources) {
-          if (src.itemId !== item || reserved.has(src.resourceId) || (this.failures.get(this._failKey(src.resourceId, item)) || 0) >= this.plan.maxAttempts) continue;
-          const state = this.runtime.worldView.resourceState(src.resourceId);
+        for (const src of this._allSources()) {
+          const skey = this._sourceKey(src);
+          if (src.itemId !== item || reserved.has(skey) || (this.failures.get(this._failKey(skey, item)) || 0) >= this.plan.maxAttempts) continue;
+          const state = src.treeIndex !== undefined ? this.runtime.worldView.treeState(src.treeIndex) : this.runtime.worldView.resourceState(src.resourceId);
           if (!state || !state.alive || state.health <= 0) continue;
           const hits = Math.min(this.plan.batchHits, state.health);
-          const expected = this._yieldForHits(state, item, hits);
+          const expected = src.treeIndex !== undefined ? hits * rules.TREE_WOOD_PER_HIT : this._yieldForHits(state, item, hits);
           if (expected <= 0) continue;
-          chosen = { src, state, hits, expected };
+          chosen = { src, skey, state, hits, expected };
           // Prefer sources whose batch does not wildly overshoot a nearly met stock target only after matching.
           if (expected >= deficit) break;
         }
         if (!chosen) break;
-        const job = this.board.addJob({ type: 'gather_deliver', label: 'Gather ' + item + ' from ' + chosen.src.resourceId + ' → ' + t.containerUid,
-          priority: this.plan.priority, plan: this.id, params: { itemId: item, resourceId: chosen.src.resourceId, nodeType: chosen.state.type, hits: chosen.hits, expectedQuantity: chosen.expected, containerUid: t.containerUid } });
+        const job = this.board.addJob({ type: 'gather_deliver', label: 'Gather ' + item + ' from ' + chosen.skey + ' → ' + t.containerUid,
+          priority: this.plan.priority, plan: this.id, params: chosen.src.treeIndex !== undefined ? { itemId: item, treeIndex: chosen.src.treeIndex, nodeType: 'tree', hits: chosen.hits, expectedQuantity: chosen.expected, containerUid: t.containerUid } : { itemId: item, resourceId: chosen.src.resourceId, nodeType: chosen.state.type, hits: chosen.hits, expectedQuantity: chosen.expected, containerUid: t.containerUid } });
         if (!job) break;
-        const reservation = this.board.reserve({ jobId: job.id, kind: 'resource', key: chosen.src.resourceId, quantity: chosen.hits, ttlMs: this.plan.ttlMs });
+        const reservation = this.board.reserve({ jobId: job.id, kind: chosen.src.treeIndex !== undefined ? 'tree' : 'resource', key: chosen.skey, quantity: chosen.hits, ttlMs: this.plan.ttlMs });
         if (!reservation) { this.board.cancel(job.id, 'source_unavailable'); break; }
-        reserved.add(chosen.src.resourceId); inflight[t.containerUid + '|' + item] = (inflight[t.containerUid + '|' + item] || 0) + chosen.expected;
+        reserved.add(chosen.skey); inflight[t.containerUid + '|' + item] = (inflight[t.containerUid + '|' + item] || 0) + chosen.expected;
         deficit -= chosen.expected; this.stats.jobsCreated++; this.cycle++;
-        this.room.agents.record('manager:job_created', { manager: this.id, jobId: job.id, resourceId: chosen.src.resourceId, itemId: item, expected: chosen.expected });
+        this.room.agents.record('manager:job_created', { manager: this.id, jobId: job.id, sourceKey: chosen.skey, itemId: item, expected: chosen.expected });
       }
     }
   }
@@ -219,32 +233,33 @@ class BaseManager {
   // or fresh jobs; otherwise leaves the gap visible.
   _coverBillRawNeeds(bill, rawNeeds) {
     const inflight = this._inflight();
-    const reserved = new Set(this.board.activeReservations().filter((r) => r.kind === 'resource').map((r) => r.key));
+    const reserved = new Set(this.board.activeReservations().filter((r) => r.kind === 'resource' || r.kind === 'tree').map((r) => r.key));
     let covered = true;
     for (const [item, want] of Object.entries(rawNeeds)) {
       let deficit = want - (inflight[bill.containerUid + '|' + item] || 0);
       if (deficit <= 0) continue;
       while (deficit > 0) {
         let chosen = null;
-        for (const src of this.plan.sources) {
-          if (src.itemId !== item || reserved.has(src.resourceId) || (this.failures.get(this._failKey(src.resourceId, item)) || 0) >= this.plan.maxAttempts) continue;
-          const state = this.runtime.worldView.resourceState(src.resourceId);
+        for (const src of this._allSources()) {
+          const skey = this._sourceKey(src);
+          if (src.itemId !== item || reserved.has(skey) || (this.failures.get(this._failKey(skey, item)) || 0) >= this.plan.maxAttempts) continue;
+          const state = src.treeIndex !== undefined ? this.runtime.worldView.treeState(src.treeIndex) : this.runtime.worldView.resourceState(src.resourceId);
           if (!state || !state.alive || state.health <= 0) continue;
           const hits = Math.min(this.plan.batchHits, state.health);
-          const expected = this._yieldForHits(state, item, hits);
+          const expected = src.treeIndex !== undefined ? hits * rules.TREE_WOOD_PER_HIT : this._yieldForHits(state, item, hits);
           if (expected <= 0) continue;
-          chosen = { src, state, hits, expected };
+          chosen = { src, skey, state, hits, expected };
           if (expected >= deficit) break;
         }
         if (!chosen) { covered = false; break; }
-        const job = this.board.addJob({ type: 'gather_deliver', label: 'Gather ' + item + ' from ' + chosen.src.resourceId + ' → ' + bill.containerUid,
-          priority: this.plan.priority, plan: this.id, params: { itemId: item, resourceId: chosen.src.resourceId, nodeType: chosen.state.type, hits: chosen.hits, expectedQuantity: chosen.expected, containerUid: bill.containerUid, billId: bill.id } });
+        const job = this.board.addJob({ type: 'gather_deliver', label: 'Gather ' + item + ' from ' + chosen.skey + ' → ' + bill.containerUid,
+          priority: this.plan.priority, plan: this.id, params: chosen.src.treeIndex !== undefined ? { itemId: item, treeIndex: chosen.src.treeIndex, nodeType: 'tree', hits: chosen.hits, expectedQuantity: chosen.expected, containerUid: bill.containerUid, billId: bill.id } : { itemId: item, resourceId: chosen.src.resourceId, nodeType: chosen.state.type, hits: chosen.hits, expectedQuantity: chosen.expected, containerUid: bill.containerUid, billId: bill.id } });
         if (!job) { covered = false; break; }
-        const reservation = this.board.reserve({ jobId: job.id, kind: 'resource', key: chosen.src.resourceId, quantity: chosen.hits, ttlMs: this.plan.ttlMs });
+        const reservation = this.board.reserve({ jobId: job.id, kind: chosen.src.treeIndex !== undefined ? 'tree' : 'resource', key: chosen.skey, quantity: chosen.hits, ttlMs: this.plan.ttlMs });
         if (!reservation) { this.board.cancel(job.id, 'source_unavailable'); covered = false; break; }
-        reserved.add(chosen.src.resourceId); inflight[bill.containerUid + '|' + item] = (inflight[bill.containerUid + '|' + item] || 0) + chosen.expected;
+        reserved.add(chosen.skey); inflight[bill.containerUid + '|' + item] = (inflight[bill.containerUid + '|' + item] || 0) + chosen.expected;
         deficit -= chosen.expected; this.stats.jobsCreated++; this.cycle++;
-        this.room.agents.record('manager:job_created', { manager: this.id, jobId: job.id, resourceId: chosen.src.resourceId, itemId: item, expected: chosen.expected, billId: bill.id });
+        this.room.agents.record('manager:job_created', { manager: this.id, jobId: job.id, sourceKey: chosen.skey, itemId: item, expected: chosen.expected, billId: bill.id });
       }
       if (deficit > 0) covered = false;
     }
@@ -340,7 +355,7 @@ class BaseManager {
   }
   _jobFailed(j, reason, task) {
     this.board.fail(j.id, reason, task ? { runId: task.id } : null);
-    const key = j.type === 'craft_bill' ? 'bill|' + j.params.billId : (j.type === 'build_order' ? 'build|' + j.params.buildId : this._failKey(j.params.resourceId, j.params.itemId));
+    const key = j.type === 'craft_bill' ? 'bill|' + j.params.billId : (j.type === 'build_order' ? 'build|' + j.params.buildId : this._failKey(j.params.treeIndex !== undefined ? 'tree:' + j.params.treeIndex : j.params.resourceId, j.params.itemId));
     this.failures.set(key, (this.failures.get(key) || 0) + 1); this.stats.jobsFailed++;
     if (j.type === 'build_order') {
       const order = this.buildOrders.get(j.params.buildId);
@@ -425,10 +440,12 @@ class BaseManager {
         else this.room.botCancelTask(worker, 'job_start_race');
         continue;
       }
-      const state = this.runtime.worldView.resourceState(job.params.resourceId);
+      const isTree = job.params.treeIndex !== undefined;
+      const state = isTree ? this.runtime.worldView.treeState(job.params.treeIndex) : this.runtime.worldView.resourceState(job.params.resourceId);
       if (!state || !state.alive) { this._jobFailed(job, 'target_gone', null); continue; }
-      const steps = [{ type: 'equip', tool: 'pickaxe', label: 'Take pickaxe' },
-        { type: 'gather', resourceId: job.params.resourceId, hits: job.params.hits, label: 'Harvest ' + job.params.itemId + ' for ' + job.id }];
+      const steps = isTree
+        ? [{ type: 'equip', tool: 'axe', label: 'Take axe' }, { type: 'chopTree', treeIndex: job.params.treeIndex, hits: job.params.hits, label: 'Chop ' + job.params.itemId + ' for ' + job.id }]
+        : [{ type: 'equip', tool: 'pickaxe', label: 'Take pickaxe' }, { type: 'gather', resourceId: job.params.resourceId, hits: job.params.hits, label: 'Harvest ' + job.params.itemId + ' for ' + job.id }];
       const stand = this.plan.returnStands[worker] || this.plan.returnStand;
       if (stand) steps.push({ type: 'goto', point: [stand.x, 0, stand.z], label: 'Return to yard' });
       steps.push({ type: 'deposit', containerUid: job.params.containerUid, itemId: job.params.itemId, label: 'Store ' + job.params.itemId + ' for ' + job.id });

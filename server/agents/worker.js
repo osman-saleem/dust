@@ -16,7 +16,7 @@ const MAX_STEPS = 64;
 const MAX_REPEATS = 1000;
 const DEFAULT_SPEED = 2.4;
 const ACTION_STEP_TYPES = new Set(['equip', 'gather', 'craft', 'deposit', 'withdraw', 'pickup', 'build', 'place', 'load_furnace', 'operate_furnace', 'unload_furnace', 'lock_door', 'authorize_door', 'unlock_door', 'open_door']);
-const STEP_TYPES = new Set(['goto', 'equip', 'gather', 'withdraw', 'deposit', 'openDoor', 'plantC4', 'loadFurnace', 'operateFurnace', 'unloadFurnace', 'waitFurnace', 'build', 'place', 'action']);
+const STEP_TYPES = new Set(['goto', 'equip', 'gather', 'chopTree', 'withdraw', 'deposit', 'openDoor', 'plantC4', 'loadFurnace', 'operateFurnace', 'unloadFurnace', 'waitFurnace', 'build', 'place', 'action']);
 const xzOf = (raw) => {
   if (Array.isArray(raw) && raw.length >= 3 && Number.isFinite(Number(raw[0])) && Number.isFinite(Number(raw[2]))) return { x: Number(raw[0]), z: Number(raw[2]) };
   if (raw && typeof raw === 'object' && Number.isFinite(Number(raw.x)) && Number.isFinite(Number(raw.z))) return { x: Number(raw.x), z: Number(raw.z) };
@@ -48,6 +48,12 @@ function normalizeSteps(raw) {
       const hits = src.hits === undefined ? 1 : Math.floor(Number(src.hits));
       if (typeof resourceId !== 'string' || !resourceId || !Number.isSafeInteger(hits) || hits <= 0 || hits > 100000) return { ok: false, reason: 'bad_gather', index: i };
       step = { type: 'gather', resourceId, hits };
+    } else if (src.type === 'chopTree') {
+      const treeIndex = Number(src.treeIndex !== undefined ? src.treeIndex : src.index);
+      const hits = src.hits === undefined ? 1 : Math.floor(Number(src.hits));
+      if (!Number.isSafeInteger(treeIndex) || treeIndex < 0 || treeIndex > 200000) return { ok: false, reason: 'bad_chop_tree', index: i };
+      if (!Number.isSafeInteger(hits) || hits <= 0 || hits > 100000) return { ok: false, reason: 'bad_chop_hits', index: i };
+      step = { type: 'chopTree', treeIndex, hits };
     } else if (src.type === 'withdraw') {
       const containerUid = src.containerUid || src.uid;
       const count = Math.floor(Number(src.count));
@@ -303,6 +309,18 @@ class WorkerRunner {
       this._publish(ctx, true);
       return true;
     }
+    if (step.type === 'chopTree') {
+      if (!result || result.kind !== 'tree') return this._failStep(ctx, rec, step, 'chop_no_result');
+      ctx.gatherDone++;
+      for (const [item, n] of Object.entries(result.gained || {})) ctx.gatherGained[item] = (ctx.gatherGained[item] || 0) + n;
+      if (result.fell) ctx.treeFelled = true;
+      if (result.fell || ctx.gatherDone >= step.hits) {
+        return this._completeStep(ctx, rec, step, { kind: 'tree', index: step.treeIndex, hits: ctx.gatherDone, gained: { ...ctx.gatherGained }, fell: !!ctx.treeFelled });
+      }
+      ctx.actionId = null; ctx.aimed = true;
+      this._publish(ctx, true);
+      return true;
+    }
     if (step.type === 'openDoor') syncDoorGates(this.room);
     return this._completeStep(ctx, rec, step, result === undefined ? null : result);
   }
@@ -314,7 +332,7 @@ class WorkerRunner {
     this.stats.stepsDone++;
     this.runtime.record('worker:step_done', { botId: rec.id, runId: run.id, step: run.stepIndex, stepType: step.type });
     ctx.actionId = null; ctx.navStarted = false; ctx.navGoal = null; ctx.navStartDistance = undefined; ctx.atTarget = false; ctx.aimed = false; ctx.approachGoal = null; ctx.committed = null; ctx.depositCount = undefined;
-    ctx.gatherDone = 0; ctx.gatherGained = {}; ctx.gatherDepleted = false;
+    ctx.gatherDone = 0; ctx.gatherGained = {}; ctx.gatherDepleted = false; ctx.treeFelled = false;
     run.stepIndex++;
     this._publish(ctx, true);
     if (run.stepIndex >= run.steps.length) {
@@ -438,6 +456,30 @@ class WorkerRunner {
     if (res.ok) return true;
     if (res.reason === 'cooldown') return true;
     return this._failStep(ctx, rec, step, res.reason || 'gather_failed', res.detail);
+  }
+
+  // Real tree chopping: axe equip → walk/aim at a real tree → authoritative
+  // gather action kind 'tree' per swing until the requested hits are done or
+  // the tree falls. Gained wood stays in the worker inventory for deposit.
+  _tickChopTree(ctx, rec, step, dt) {
+    const view = this.runtime.worldView;
+    if (!view) return this._failStep(ctx, rec, step, 'no_world_view');
+    const info = view.treeState(step.treeIndex);
+    if (!info) return this._failStep(ctx, rec, step, 'unknown_tree');
+    if (ctx.gatherDone >= step.hits || (ctx.gatherDone > 0 && !info.alive)) {
+      return this._completeStep(ctx, rec, step, { kind: 'tree', index: step.treeIndex, hits: ctx.gatherDone, gained: { ...ctx.gatherGained }, fell: !!ctx.treeFelled });
+    }
+    if (!info.alive) return this._failStep(ctx, rec, step, 'target_gone');
+    if (rec.player.tool !== 'axe') return this._failStep(ctx, rec, step, 'wrong_tool', { expected: 'axe', held: rec.player.tool || null });
+    if (countInventory(rec, 'axe') < 1) return this._failStep(ctx, rec, step, 'missing_tool', { tool: 'axe' });
+    const point = [info.x, info.y + 0.5, info.z];
+    const ap = this._approach(ctx, rec, step, info.x, info.z, point, CHOP_REACH, info.radius + 1.2, ctx.run.speed, dt);
+    if (ap.failed || ap.wait) return true;
+    if (!ctx.aimed) { this.room.botAimAt(rec.id, point); ctx.aimed = true; }
+    const res = this._startAction(ctx, rec, 'gather', { kind: 'tree', index: step.treeIndex, point });
+    if (res.ok) return true;
+    if (res.reason === 'cooldown') return true;
+    return this._failStep(ctx, rec, step, res.reason || 'chop_failed', res.detail);
   }
 
   _tickDeposit(ctx, rec, step, dt) {
@@ -609,6 +651,10 @@ class WorkerRunner {
       ctx.gatherDone++;
       for (const [item, n] of Object.entries(act.result.gained || {})) ctx.gatherGained[item] = (ctx.gatherGained[item] || 0) + n;
       if (act.result.alive === false) ctx.gatherDepleted = true;
+    } else if (step.type === 'chopTree' && act.result.kind === 'tree') {
+      ctx.gatherDone++;
+      for (const [item, n] of Object.entries(act.result.gained || {})) ctx.gatherGained[item] = (ctx.gatherGained[item] || 0) + n;
+      if (act.result.fell) ctx.treeFelled = true;
     } else if (step.type === 'deposit' && act.result.direction === 'deposit') {
       ctx.committed = { actionType: 'deposit', result: act.result, stepIndex: ctx.run.stepIndex };
     } else if (step.type === 'openDoor' && act.result.open === true) {
@@ -652,6 +698,7 @@ class WorkerRunner {
     if (step.type === 'goto') return this._tickGoto(ctx, rec, step, dt);
     if (step.type === 'equip') return this._tickEquip(ctx, rec, step);
     if (step.type === 'gather') return this._tickGather(ctx, rec, step, dt);
+    if (step.type === 'chopTree') return this._tickChopTree(ctx, rec, step, dt);
     if (step.type === 'withdraw') return this._tickWithdraw(ctx, rec, step, dt);
     if (step.type === 'deposit') return this._tickDeposit(ctx, rec, step, dt);
     if (step.type === 'openDoor') return this._tickOpenDoor(ctx, rec, step, dt);
