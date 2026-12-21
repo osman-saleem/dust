@@ -94,15 +94,15 @@ function createGameMultiplayer() {
     if (status === 'cancelled') return 'Cancelled — ' + (task.reason || 'cancelled');
     if (status === 'done') {
       const r = task.result;
-      if (r && r.direction === 'deposit') return 'Work complete — deposited ' + r.count + ' ' + (r.itemId || 'items');
+      if (r && r.direction === 'deposit') return 'Stored ' + r.count + ' ' + (r.itemId || 'items') + (task.destinationX != null ? ' in yard chest at ' + Number(task.destinationX).toFixed(1) + ', ' + Number(task.destinationZ).toFixed(1) : '');
       return 'Work complete';
     }
     if (task.stepStatus === 'pending') return 'Preparing next step…';
     if (task.remainingDistance !== null && task.remainingDistance > 0.12) return 'Walking — ' + task.remainingDistance.toFixed(1) + ' m left';
     if (task.stepType === 'equip') return 'Equipping ' + (task.tool || 'tool');
-    if (task.stepType === 'gather') return 'Mining ' + (task.resourceId || 'ore');
+    if (task.stepType === 'gather') return 'Pickaxe mining ' + (task.resourceId || 'ore');
     if (task.stepType === 'goto') return 'Arriving at the yard stop';
-    if (task.stepType === 'deposit') return 'Depositing ' + (task.itemId || 'items');
+    if (task.stepType === 'deposit') return 'Depositing ' + (task.itemId || 'items') + (task.destinationX != null ? ' → chest at ' + Number(task.destinationX).toFixed(1) + ', ' + Number(task.destinationZ).toFixed(1) : '');
     if (task.stepType === 'openDoor') return 'Opening ' + (task.doorUid || 'door');
     if (task.stepType === 'action') return 'Working: ' + (task.actionName || task.stepLabel || 'action');
     return task.stepLabel || 'Working';

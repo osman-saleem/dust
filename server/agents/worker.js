@@ -136,12 +136,18 @@ class WorkerRunner {
       }
     }
     const completed = done ? (run.result && run.result.lastResult) || null : null;
+    const rec = this.runtime.get(run.botId);
+    const destUid = completed && completed.uid || step && step.containerUid || null;
+    const destination = destUid ? this.room.world.deployables.get(destUid) : null;
     return {
       botId: run.botId, runId: run.id, name: run.name, status: run.status, reason: run.reason || null,
       stepIndex: run.stepIndex, stepCount: run.steps.length, completedSteps: run.steps.filter((s) => s.status === 'done').length,
       stepType: step ? step.type : null, stepStatus: step ? step.status : null, stepLabel: step && step.label ? step.label : null,
-      resourceId: step && step.resourceId || null, tool: step && step.tool || null, itemId: step && step.itemId || null, actionName: step && step.action || null,
+      resourceId: step && step.resourceId || null, tool: step && step.type === 'equip' && step.tool ? step.tool : (rec ? rec.player.tool || null : null), itemId: step && step.itemId || null, actionName: step && step.action || null,
       containerUid: step && step.containerUid || null, doorUid: step && step.doorUid || null,
+      destinationUid: destUid || null, destinationX: destination && Number.isFinite(Number(destination.data.x)) ? Number(destination.data.x) : null,
+      destinationY: destination && Number.isFinite(Number(destination.data.base)) ? Number(destination.data.base) : null,
+      destinationZ: destination && Number.isFinite(Number(destination.data.z)) ? Number(destination.data.z) : null,
       current, total, unit, gained, remainingDistance, stepDistance,
       cycle: run.cycle, repeats: run.repeats, cyclesCompleted: run.cyclesCompleted, interruptions: run.interruptions,
       startedAt: run.startedAt, endedAt: run.endedAt, updatedAt: Date.now(), result: completed,
