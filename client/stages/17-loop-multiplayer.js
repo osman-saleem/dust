@@ -101,9 +101,14 @@ function createGameMultiplayer() {
     if (task.remainingDistance !== null && task.remainingDistance > 0.12) return 'Walking — ' + task.remainingDistance.toFixed(1) + ' m left';
     if (task.stepType === 'equip') return 'Equipping ' + (task.tool || 'tool');
     if (task.stepType === 'gather') return 'Pickaxe mining ' + (task.resourceId || 'ore');
+    if (task.stepType === 'withdraw') return 'Collecting ' + (task.itemId || 'materials') + (task.destinationX != null ? ' from chest at ' + Number(task.destinationX).toFixed(1) + ', ' + Number(task.destinationZ).toFixed(1) : '');
     if (task.stepType === 'goto') return 'Arriving at the yard stop';
     if (task.stepType === 'deposit') return 'Depositing ' + (task.itemId || 'items') + (task.destinationX != null ? ' → chest at ' + Number(task.destinationX).toFixed(1) + ', ' + Number(task.destinationZ).toFixed(1) : '');
     if (task.stepType === 'openDoor') return 'Opening ' + (task.doorUid || 'door');
+    if (task.stepType === 'plantC4') return 'Planting C4';
+    if (task.stepType === 'loadFurnace') return 'Loading ' + task.itemId + ' into furnace';
+    if (task.stepType === 'operateFurnace') return task.tool === 'furnace_off' ? 'Switching furnace off' : 'Operating furnace';
+    if (task.stepType === 'unloadFurnace') return 'Collecting finished items from furnace';
     if (task.stepType === 'action') return 'Working: ' + (task.actionName || task.stepLabel || 'action');
     return task.stepLabel || 'Working';
   }
@@ -307,6 +312,9 @@ function createGameMultiplayer() {
       ...(rec.stuckTo ? { stuckTo: rec.stuckTo, embedPos: rec.embedPos, embedQuat: rec.embedQuat } : {}),
       ...(rec.supportPoint ? { supportPoint: rec.supportPoint, supportKind: rec.supportKind } : {}),
       ...(rec.detached ? { detached: true } : {}),
+      // Only a live C4 thrown from the hand may ever be armed. A stack dragged
+      // out of inventory is serialized as a plain inert drop (flag absent).
+      ...(rec.c4Live === true ? { c4Live: true } : {}),
     };
   }
 
@@ -668,17 +676,23 @@ function createGameMultiplayer() {
     if (rec.arrow && recMsg.detached) {
       rec.detached = true; rec.stuck = false; rec.sleeping = !!recMsg.sleeping;
     }
-    if (rec.id === 'c4') {
-      rec.explosive = true; rec.fuseMs = C4_FUSE_MS;
-      if (recMsg.c4Armed) {
-        rec.c4Phase = 'armed'; rec.c4TargetKind = recMsg.c4TargetKind || 'ground';
-        rec.c4TargetUid = recMsg.c4TargetUid || null;
-        rec.endsAt = performance.now() + Math.max(0, Number(recMsg.c4EndsAt) - Date.now());
-        rec.fuseRemainingMs = Math.max(0, rec.endsAt - performance.now());
-        rec.stuck = rec.c4TargetKind !== 'ground'; rec.sleeping = true;
-        attachC4ToTarget(rec);
-      } else { rec.c4Phase = 'flying'; rec.endsAt = 0; }
+    if (rec.id === 'c4' && recMsg.c4Armed) {
+      rec.c4Live = true; rec.explosive = true; rec.fuseMs = C4_FUSE_MS;
+      rec.c4Phase = 'armed'; rec.c4TargetKind = recMsg.c4TargetKind || 'ground';
+      rec.c4TargetUid = recMsg.c4TargetUid || null;
+      rec.endsAt = performance.now() + Math.max(0, Number(recMsg.c4EndsAt) - Date.now());
+      rec.fuseRemainingMs = Math.max(0, rec.endsAt - performance.now());
+      rec.stuck = rec.c4TargetKind !== 'ground'; rec.sleeping = true;
+      attachC4ToTarget(rec);
+    } else if (rec.id === 'c4' && recMsg.c4Live === true) {
+      // Live charge thrown by the owner's left click; the owner simulates its
+      // flight and this replica simply follows the streamed transform.
+      rec.c4Live = true; rec.explosive = true; rec.fuseMs = C4_FUSE_MS;
+      rec.c4Phase = 'flying'; rec.fuseRemainingMs = C4_FUSE_MS; rec.endsAt = 0;
+      rec.stuck = false; rec.sleeping = !!recMsg.sleeping;
     }
+    // A C4 with neither flag is an inert stack dragged out of a backpack or
+    // inventory: no phase, never arms, and stays eligible for E pickup.
     dropped.push(rec);
     return rec;
   }

@@ -214,33 +214,52 @@ work. `/work` creates the worker and starts its script.
   three olive explosive bricks held by dark tape bands with a black detonator,
   emissive red LED, studded keypad, aerial and red/blue/yellow ignition wires.
   The same model appears held, thrown, attached and in its drawn inventory icon.
-- **Throw and sticking.** Dragging the stack out of inventory throws it with
-  the existing item arc and gravity. A flying C4 tests actual structural and
-  closed-door colliders; when it touches a wall/floor/stair/foundation or door
-  it stops, attaches to that piece's Three.js group (so a door swing carries
-  it), and is excluded from pickup. Charges reaching terrain/other surfaces
-  rest and still explode harmlessly. Each armed charge blinks its red LED with
-  increasing urgency during its **7,000 ms** fuse.
+- **Held throw and sticking.** While C4 is held (selected hotbar slot), a
+  **left click throws one live charge** from the stack along the view
+  direction with the existing item arc and gravity; the remaining charges
+  stay in hand. Only that live charge (`throwC4FromHand`, `c4Live:true`)
+  tests actual structural and closed-door colliders; when it touches a
+  wall/floor/stair/foundation or door it stops, attaches to that piece's
+  Three.js group (so a door swing carries it), and is excluded from pickup.
+  Charges reaching terrain/other surfaces rest and still explode harmlessly.
+  Each armed charge blinks its red LED with increasing urgency during its
+  **7,000 ms** fuse.
+- **Dragging out is an inert drop.** Dragging a C4 stack out of the inventory
+  uses the ordinary item drag-out path: the whole stack arcs, lands and rests
+  on the ground like any other dropped item, never enters a charge/fuse phase,
+  and can be picked back up with E. It does not arm, stick, blink or explode.
 - **Authoritative demolition.** Online the owner requests `c4:arm` against the
   physical target UID; the room validates it belongs to a real existing piece
   and owns the wall-clock fuse, broadcast `c4:armed`, explosion and removal.
+  The room only accepts `c4:arm` for a drop created as live
+  (`drop:add` with `c4Live:true`, preserved across snapshots/persistence);
+  forged or accidental arm requests for inert dragged-out stacks are ignored.
   Every ordinary building piece absorbs its **first** explosion (recorded as
   `c4Damage`/`c4Hits`) and is destroyed by the **second** charge; a door is
   destroyed by **one**. Offline play follows the same two-hit/one-hit rules
   locally. Destroyed structures use the existing removal path and five-shard
   break debris. The explosion creates a short-lived expanding additive
   fireball/core, ground shockwave ring, 22 arcing embers, smoke and embers.
-  Diagnostics: `window.__island.c4` exposes `charges`, `stats.thrown/armed/
+  Diagnostics: `window.__island.c4` exposes `charges` (live flying/armed),
+  `inert` (dragged-out/dropped stacks), `stats.thrown/dropped/armed/
   detonated/structuresDestroyed`, `activeFx`, `durationMs:7000`, `buildHits:2`,
-  `doorHits:1`. `SHOT=1 node dbg/task60_c4.js` passes 16/16 (deterministic
-  room tests including early-tick, invalid target, two-hit wall and one-hit
-  door; real browser craft, throw, wall attachment and two 7 s explosions).
-  Screenshots `dbg/task60_c4_stuck.png`, `task60_c4_explosion.png` and
-  `task60_c4_recipe.png` inspected. Risk/scope: the blast damages only the
-  attached structure, not nearby players/other structures; a target that is
-  removed by another cause before expiry still detonates harmlessly. Updated
-  catalog regressions `node dbg/task57_crafting_queue.js` 27/27 and
-  `node dbg/actions_unit.js` 60/60. Required branch suite 163/163.
+  `doorHits:1`, and `throwHeld`. `SHOT=1 node dbg/task60_c4.js` passes 29/29
+  (deterministic room tests including inert arm refusal, early-tick, invalid
+  target, two-hit wall, one-hit door and saved-state liveness; real browser
+  craft, drag into hotbar, two real left-click throws that stick and explode
+  on 7 s fuses, drag-out as an inert stack, a full-fuse wait with no
+  detonation, and E pickup). `node dbg/task74_c4_throw_replication.js` passes
+  9/9 (a second real client sees a held throw as a live remote charge and a
+  dragged-out stack as remote inert, still pick-up-able). Screenshots
+  `dbg/task60_c4_stuck.png`, `task60_c4_explosion.png`,
+  `task60_c4_recipe.png`, `task60_c4_held.png` and
+  `task60_c4_dropped_inert.png` inspected. Risk/scope: the blast damages only
+  the attached structure, not nearby players/other structures; a target that
+  is removed by another cause before expiry still detonates harmlessly.
+  Regressions re-run: `actions_unit.js` 60/60, `persistence_unit.js` 25/25,
+  `task13_multiplayer.js` 40/40, `task66_hotbar_swap.js` 10/10 and
+  `task10_pickup.js` ALL PASS. Updated catalog regression
+  `node dbg/task57_crafting_queue.js` 27/27.
 
 ### Bandages and the held application timer
 
@@ -1132,11 +1151,12 @@ different skin.
 ## Controls
 
 **WASD** move, **Shift** sprint, **Space** jump, **mouse** look, **LMB**
-use/swing/fire (hold on Uzi for automatic fire), **RMB** aim bow, **R**
-manually reload the held firearm over one second, **Tab** inventory, **Q**
-crafting, **1–6** hotbar, **E**
+use/swing/fire (hold on Uzi for automatic fire; while holding C4, throws one
+live charge), **RMB** aim bow, **R** manually reload the held firearm over one
+second, **Tab** inventory, **Q** crafting, **1–6** hotbar, **E**
 interact/pick up (hold on a furnace for its radial), **Esc** options. Drag
-items out of the inventory to throw them.
+items out of the inventory to throw them; a dragged-out C4 is an inert dropped
+stack, not a live charge.
 
 - Selecting the **Building Plan** (hotbar slot 2) enters build mode and holds
   the blueprint low in the right hand. The whole held sheet sits below and to
@@ -1894,6 +1914,15 @@ room.stopBaseManager('stone-yard', 'done');
 
 ### Phase 5 prerequisite progress — pure recipe/furnace production planner
 
+Further prerequisite work on `feature/phase5-phase6-completion` adds real
+WorkerRunner `withdraw`, `loadFurnace`, `operateFurnace`, and `unloadFurnace`
+steps. Withdraw walks/aims at a real chest and uses the authoritative withdrawal
+action; furnace steps approach a real furnace and use its real load/operate/
+unload actions. Verified: chest30 wood → timed craft consumes20 → deposits one
+building plan back (final chest20wood+plan, worker10wood); load50wood+10ore,
+switch furnace on, real burn produces10metal+charcoal, physically unload10metal.
+This is still primitives, not yet the coordinated reserved full production DAG.
+
 `server/agents/production.js` now provides `ProductionPlanner`, a pure
 deterministic backward expansion over the real shared `CRAFT_RECIPES`,
 `FURNACE_RECIPES`, yields and furnace burn constants. `new ProductionPlanner({stock}).plan({item:qty})`
@@ -1918,6 +1947,16 @@ fuel jobs, reserve real materials/slots, or execute the two-worker production
 chain. Thus the full prerequisite remains unfinished.
 
 ### Phase 6 — first tactical combat slice
+
+Completion-branch progress adds bot-usable `plant_c4` and WorkerRunner
+`plantC4`: requires physical C4, approaches/aims at a real wall/door, consumes
+one at impact, creates the ordinary armed seven-second fuse drop, and uses the
+existing authoritative explosion/damage broadcasts. First real blast damages a
+wall, second destroys it; one destroys a door; cancellation before impact keeps
+C4. Tactical `setSquadOrder(bot,'breach',{targetKind,targetUid})` starts a real
+planting run. Authoritative incoming damage suspends that exact run before
+impact and retains the charge; after contact memory expires the same run
+resumes and arms the charge. Full Phase6 acceptance is still not declared.
 
 This is a working small-arena tactical slice, **not full Phase 6**. Opt in with
 `const tactics = room.enableTactics(options)` then

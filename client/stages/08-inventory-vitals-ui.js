@@ -704,6 +704,9 @@ renderer.domElement.addEventListener('mousedown', (e) => {
     else if (vmId === 'rifle' || vmId === 'uzi') startGunTrigger();
     else if (vmId === 'bandage') tryApplyBandage();
     else if (vmId === 'berries') tryEatBerries();
+    // Held C4: left click throws one live charge at the view direction. The
+    // charge activates on contact/landing (see stage 17c), not on drag-drop.
+    else if (vmId === 'c4') throwC4FromHand();
     else if (ITEMS[vmId] && ITEMS[vmId].category === 'deployable') tryPlaceDeployable();
     else if (SWING_CFG[vmId]) {
       primaryHeld = true; // holding LMB keeps swinging axe/pickaxe at its cadence

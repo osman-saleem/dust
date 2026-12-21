@@ -83,13 +83,40 @@ function buildItemMesh(id) {
 // Dragging an item out of the inventory throws it rather than teleporting it
 // to wherever the cursor happens to point: a physics object leaves the hand
 // with a small forward speed, arcs under gravity, bounces off trunks and
-// structures, and comes to rest on the ground or on a wall top.
+// structures, and comes to rest on the ground or on a wall top. Every drag-out
+// (C4 included) is an ordinary inert world drop; only a live C4 thrown from
+// the hand by left click (throwC4FromHand, stage 17c) arms and detonates.
 const THROW_SPEED = 4.0; // small starting speed along the view direction
 const THROW_LIFT = 0.9;  // a touch of upward component so the item arcs
 const ITEM_GRAV = 9.8;   // m/s^2; independent of the player's GRAVITY
 const ITEM_R = 0.12;     // collision radius of a thrown item
 
 const _throwDir = new THREE.Vector3();
+
+// Spawns one physical thrown-item record from chest height in the view
+// direction and registers it with the local dropped list and the room.
+function spawnThrownItem(id, count, extra, lookDir) {
+  // Drag-out throws keep the camera's facing. A held-C4 left click passes a
+  // fresh `lookDir` computed from the live look angles: mousemove updates
+  // yaw/pitch/headYaw immediately, while camera.rotation is only rebuilt by
+  // the next updatePlayer frame, and a click in that same frame must throw
+  // exactly where the player is currently looking.
+  if (lookDir && lookDir.isVector3) _throwDir.copy(lookDir).normalize();
+  else camera.getWorldDirection(_throwDir);
+  const mesh = buildItemMesh(id);
+  mesh.position.copy(pos);
+  mesh.position.y += 1.35; // chest height
+  mesh.position.addScaledVector(_throwDir, 0.45); // just ahead of the hand
+  mesh.rotation.order = 'YXZ';
+  mesh.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, 0);
+  scene.add(mesh);
+  const vel = _throwDir.clone().multiplyScalar(THROW_SPEED);
+  vel.y = THROW_LIFT;
+  const rec = { id, count, mesh, vel, sleeping: false, ...(extra || {}) };
+  dropped.push(rec);
+  if (MP && !applyingRemote) MP.publishDropAdd(rec);
+  return rec;
+}
 
 function throwItem(slot) {
   const item = inv[slot];
@@ -103,25 +130,11 @@ function throwItem(slot) {
     equipViewmodel(null);
     syncOverlay();
   }
-  camera.getWorldDirection(_throwDir);
-  const mesh = buildItemMesh(item.id);
-  mesh.position.copy(pos);
-  mesh.position.y += 1.35; // chest height
-  mesh.position.addScaledVector(_throwDir, 0.45); // just ahead of the hand
-  mesh.rotation.order = 'YXZ';
-  mesh.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, 0);
-  scene.add(mesh);
-  const vel = _throwDir.clone().multiplyScalar(THROW_SPEED);
-  vel.y = THROW_LIFT;
   // Keep the whole stack count so picking the item back up returns it all.
-  const rec = { id: item.id, count: item.count, mesh, vel, sleeping: false };
-  if (item.id === 'c4') {
-    rec.explosive = true; rec.c4Phase = 'flying'; rec.fuseMs = C4_FUSE_MS;
-    rec.fuseRemainingMs = C4_FUSE_MS; rec.endsAt = 0; rec.stuck = false;
-    C4_STATS.thrown++;
-  }
-  dropped.push(rec);
-  if (MP && !applyingRemote) MP.publishDropAdd(rec);
+  // No C4 live/fuse fields here on purpose: a dragged-out charge is an
+  // ordinary inert stack that lands like any other item and can be picked up.
+  spawnThrownItem(item.id, item.count);
+  if (item.id === 'c4') C4_STATS.dropped++;
   renderSlots();
   // Dropping a non-gun held stack (axe, pickaxe, bandage, food, furnace, …)
   // leaves the selected hotbar slot empty; clear its viewmodel/build mode via
@@ -201,10 +214,11 @@ function updateThrown(dt) {
     it.mesh.rotation.z += 5 * dt;
     const p = it.mesh.position;
     if (resolveItemColliders(it)) continue;
-    // C4 tests real structural colliders (including foundation slabs) above;
-    // its fallback floor is bare terrain. groundAt also contains thin wall-top
-    // landing margins, which must not stop a charge beside a wall in mid-air.
-    const gy = it.id === 'c4' ? sampleTerrain(p.x, p.z) : groundAt(p.x, p.z);
+    // A live flying C4 tests real structural colliders (including foundation
+    // slabs) above; its fallback floor is bare terrain. groundAt also contains
+    // thin wall-top landing margins, which must not stop a charge beside a
+    // wall in mid-air. Inert dropped C4 uses the ordinary item ground path.
+    const gy = it.id === 'c4' && it.c4Phase === 'flying' ? sampleTerrain(p.x, p.z) : groundAt(p.x, p.z);
     const lift = itemRestLift(it.mesh);
     if (p.y - lift <= gy) {
       p.y = gy + lift;
@@ -230,7 +244,9 @@ function updatePickupUI() {
   // so mixing origins tilted the cone and made aiming at a nearby ground item
   // miss (task 10).
   for (const it of dropped) {
-    if (it.id === 'c4') continue; // thrown demolition charges cannot be picked back up
+    // Only live charges (thrown by left click, fusing or stuck) are excluded
+    // from pickup. An inert C4 dragged out of inventory is an ordinary stack.
+    if (it.id === 'c4' && it.c4Phase) continue;
     // Tall upright items (dropped furnace) are targeted at their body centre,
     // not their ground-level origin pivot.
     const pc = it.mesh.userData && it.mesh.userData.pickupCenter;

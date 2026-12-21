@@ -1,11 +1,41 @@
 'use strict';
 // Dust client stage: throwable C4 demolition charges. The model, sticky
 // collision detection, blinking fuse, explosion VFX and offline structural
-// damage live here. Online, the room owns the 7 s clock and each piece's hit
-// count; clients only request arming against the physical collider they hit.
+// damage live here. Holding C4 and left clicking throws ONE live charge from
+// the selected stack; only that live charge can arm. Dragging the stack out
+// of inventory is the ordinary inert item drop in stage 15 (no fuse). Online,
+// the room owns the 7 s clock and each piece's hit count; clients only request
+// arming against the physical collider they hit.
 const { C4_FUSE_MS, C4_BUILD_DAMAGE, C4_DOOR_DAMAGE } = globalThis.DustRules;
-const C4_STATS = { thrown: 0, armed: 0, detonated: 0, structuresDestroyed: 0, lastTargetKind: null, lastTargetUid: null, lastPoint: null };
+const C4_STATS = { thrown: 0, dropped: 0, armed: 0, detonated: 0, structuresDestroyed: 0, lastTargetKind: null, lastTargetUid: null, lastPoint: null };
 const C4_EXPLOSIONS = [];
+const _c4ThrowDir = new THREE.Vector3();
+const _c4ThrowEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+
+// LMB while holding C4: take one physical charge out of the selected stack
+// and throw it along the view direction with the normal item arc. This is the
+// only path that marks a dropped C4 as live (`c4Live` + phase `flying`), so a
+// live charge is the only thing the contact resolver / server will arm.
+function throwC4FromHand(slot = HOTBAR_START + selected) {
+  if (vmId !== 'c4' || playerDead || !(health > 0)) return false;
+  if (slot !== HOTBAR_START + selected) return false;
+  const stack = inv[slot];
+  if (!stack || stack.id !== 'c4' || !(stack.count > 0)) return false;
+  stack.count--;
+  if (stack.count <= 0) inv[slot] = null;
+  // Aim from the live look angles at click time (same convention as firearms)
+  // rather than the last rendered camera matrix, which can lag one mousemove.
+  _c4ThrowEuler.set(pitch, headYaw, 0, 'YXZ');
+  _c4ThrowDir.set(0, 0, -1).applyEuler(_c4ThrowEuler).normalize();
+  const rec = spawnThrownItem('c4', 1, { c4Live: true, explosive: true, c4Phase: 'flying',
+    fuseMs: C4_FUSE_MS, fuseRemainingMs: C4_FUSE_MS, endsAt: 0, stuck: false }, _c4ThrowDir);
+  C4_STATS.thrown++;
+  renderSlots();
+  // Emptying the selected stack holsters it; remaining charges stay in hand
+  // and each further left click throws the next one.
+  if (!inv[slot]) selectHotbar(selected);
+  return rec;
+}
 
 function c4MeshWorldPosition(rec) {
   const v = new THREE.Vector3();
@@ -59,10 +89,11 @@ function attachC4ToTarget(rec) {
   return false;
 }
 
-// Called by throwItem's landing resolver (or directly for tests) when a flying
-// charge meets a building piece/door, or reaches terrain/rest.
+// Called by the landing resolver when a live flying charge (thrown by left
+// click) meets a building piece/door, or reaches terrain/rest. Inert C4 from
+// an inventory drag-out never has phase `flying`, so it can never arm.
 function armC4(rec, hit) {
-  if (!rec || rec.id !== 'c4' || rec.c4Phase !== 'flying') return false;
+  if (!rec || rec.id !== 'c4' || rec.c4Phase !== 'flying' || rec.c4Live !== true) return false;
   const kind = hit && (hit.kind === 'build' || hit.kind === 'door') ? hit.kind : 'ground';
   rec.c4Phase = 'armed';
   rec.c4TargetKind = kind;
@@ -83,7 +114,7 @@ function armC4(rec, hit) {
 // both paths converge on the same record and authoritative wall-clock end.
 function c4ApplyArmed(msg) {
   const rec = dropped.find((d) => d.netUid === msg.uid && d.id === 'c4');
-  if (!rec) return false;
+  if (!rec || (rec.c4Phase !== 'flying' && rec.c4Phase !== 'armed')) return false;
   const kind = msg.targetKind === 'build' || msg.targetKind === 'door' ? msg.targetKind : 'ground';
   const first = rec.c4Phase !== 'armed';
   rec.c4Phase = 'armed'; rec.c4TargetKind = kind; rec.c4TargetUid = msg.targetUid || null;
@@ -205,7 +236,9 @@ function updateC4ExplosionFx(dt) {
 const c4API = {
   durationMs: C4_FUSE_MS, buildHits: C4_BUILD_DAMAGE, doorHits: C4_DOOR_DAMAGE,
   get stats() { return { ...C4_STATS, activeFx: C4_EXPLOSIONS.length, explosionFx: C4_EXPLOSIONS.length }; },
-  get charges() { return dropped.filter((d) => d.id === 'c4').map((d) => ({ id: d.netUid || null, phase: d.c4Phase, targetKind: d.c4TargetKind || null, targetUid: d.c4TargetUid || null, remainingMs: d.fuseRemainingMs || 0, stuck: !!d.stuck, parentName: d.mesh.parent ? d.mesh.parent.name || d.mesh.parent.type : null, position: c4MeshWorldPosition(d).toArray() })); },
+  get charges() { return dropped.filter((d) => d.id === 'c4' && d.c4Phase).map((d) => ({ id: d.netUid || null, phase: d.c4Phase, targetKind: d.c4TargetKind || null, targetUid: d.c4TargetUid || null, remainingMs: d.fuseRemainingMs || 0, stuck: !!d.stuck, parentName: d.mesh.parent ? d.mesh.parent.name || d.mesh.parent.type : null, position: c4MeshWorldPosition(d).toArray() })); },
+  get inert() { return dropped.filter((d) => d.id === 'c4' && !d.c4Phase).map((d) => ({ id: d.netUid || null, count: d.count, sleeping: !!d.sleeping, position: d.mesh.position.toArray() })); },
+  throwHeld: throwC4FromHand,
   get activeFx() { return C4_EXPLOSIONS.length; },
   spawnExplosion(point) { return spawnC4Explosion(point).parts.length; },
   tick(seconds) { updateC4Charges(seconds); return this.charges; },

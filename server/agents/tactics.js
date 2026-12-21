@@ -12,7 +12,7 @@ class SquadBlackboard {
     this.contacts.set(targetId, { sourceId, targetId, x: position.x, y: position.y, z: position.z, at: now, expiresAt: now + ttlMs, ttlMs }); this.revision++;
   }
   contactsFresh(now) { for (const [id, c] of this.contacts) if (now >= c.expiresAt) this.contacts.delete(id); return [...this.contacts.values()].map((c) => ({ ...c })); }
-  order(workerId, order, options = {}) { this.orders.set(String(workerId), { workerId: String(workerId), order, targetId: options.targetId || null, issuedAt: options.now || 0 }); this.revision++; }
+  order(workerId, order, options = {}) { this.orders.set(String(workerId), { workerId: String(workerId), order, targetId: options.targetId || null, targetKind: options.targetKind || null, targetUid: options.targetUid || null, issuedAt: options.now || 0 }); this.revision++; }
   snapshot(now = Date.now()) { return { teamId: this.teamId, revision: this.revision, contacts: this.contactsFresh(now), orders: [...this.orders.values()].map((o) => ({ ...o })) }; }
 }
 
@@ -34,14 +34,20 @@ class TacticalRuntime {
     const spec = rules.GUN_SPECS[weapon];
     const st = { botId: rec.id, squadId: String(options.squadId || rec.player.teamId || 'default'), weapon, magazine: spec.magazine, status: 'idle', order: 'attack', targetId: null,
       lastSeen: null, lastSeenAt: null, alertedAt: null, reactAt: null, lastThreatAt: null, lastShotAt: -Infinity, lastHitAt: 0, reloadUntil: 0, shots: 0, hits: 0, interruptions: 0, resumed: 0,
-      cover: null, orderedNav: false, goal: null, pausedWorker: false, heardCallout: false, reactionMs: clampNum(options.reactionMs, 0, 10000, this.defaults.reactionMs), aimErrorDeg: clampNum(options.aimErrorDeg, 0, 45, this.defaults.aimErrorDeg),
+      cover: null, orderedNav: false, goal: null, pausedWorker: false, heardCallout: false, orderTarget: null, breachRunId: null, breachStarted: false, reactionMs: clampNum(options.reactionMs, 0, 10000, this.defaults.reactionMs), aimErrorDeg: clampNum(options.aimErrorDeg, 0, 45, this.defaults.aimErrorDeg),
       sightRange: clampNum(options.sightRange, 1, 180, this.defaults.sightRange), attackRange: clampNum(options.attackRange, 1, 180, this.defaults.attackRange), retreatHealth: clampNum(options.retreatHealth, 0, 100, this.defaults.retreatHealth) };
     this.fighters.set(rec.id, st); this.stats.registered++; return { ok: true, ...this._public(st) };
   }
   _public(st) { return JSON.parse(JSON.stringify(st)); }
   get(botId) { const st = this.fighters.get(String(botId)); return st ? this._public(st) : null; }
   setOrder(botId, order, options = {}) {
-    const st = this.fighters.get(String(botId)); if (!st || !['attack', 'hold', 'retreat'].includes(order)) return false;
+    const st = this.fighters.get(String(botId)); if (!st || !['attack', 'hold', 'retreat', 'breach'].includes(order)) return false;
+    if (order === 'breach') {
+      if (!options || (options.targetKind !== 'build' && options.targetKind !== 'door') || typeof options.targetUid !== 'string' || !options.targetUid) return false;
+      const exists = options.targetKind === 'build' ? this.room.world.builds.has(options.targetUid) : !!this.room.world.deployables.get(options.targetUid) && this.room.world.deployables.get(options.targetUid).type === 'door';
+      if (!exists) return false;
+      st.orderTarget = { targetKind: options.targetKind, targetUid: options.targetUid }; st.breachRunId = null; st.breachStarted = false; st.status = 'breaching';
+    } else st.orderTarget = null;
     st.order = order; st.alertedAt = this.nowValue; const board = this.squad(st.squadId); board.order(st.botId, order, { ...options, now: this.nowValue });
     if (order === 'attack') { st.reactAt = (this.nowValue || 0) + st.reactionMs; if (st.status === 'holding' || st.status === 'in_cover') st.status = 'engaged'; }
     return true;
@@ -65,6 +71,7 @@ class TacticalRuntime {
     const board = this.squad(st.squadId);
     if (p.lastHitBy && p.lastHitAt && p.lastHitAt > st.lastHitAt && p.lastHitBy !== rec.id) {
       st.lastHitAt = p.lastHitAt; this._contact(board, st, p.lastHitBy, now); st.alertedAt = now; st.reactAt = now + st.reactionMs;
+      st.status = 'reacting';
       const ctx = this.runtime.worker.active.get(rec.id);
       if (ctx && ctx.run.status === 'running' && this.runtime.worker.interrupt(rec.id, 'combat:' + p.lastHitBy)) { st.pausedWorker = true; st.interruptions++; this.stats.interruptions++; }
       if (this.runtime.actions.isBusy(rec.id) && !ctx) this.runtime.actions.cancel(rec.id, 'combat_interrupt');
@@ -111,6 +118,22 @@ class TacticalRuntime {
     this.nowValue = now; const p = rec.player; if (p.alive === false || !(p.health > 0)) return false;
     if (now < st.reloadUntil) { st.status = 'reloading'; return true; }
     if (st.status === 'reloading' && now >= st.reloadUntil) { st.magazine = rules.GUN_SPECS[st.weapon].magazine; st.status = 'engaged'; }
+    // Explicit breach order owns its physical WorkerRunner job. Combat damage
+    // above sets pausedWorker and cancels it; after disengage the same run is
+    // resumed below/then normal worker ticking continues it from the real pose.
+    if (st.order === 'breach' && !st.pausedWorker) {
+      if (!st.breachRunId) {
+        const target = st.orderTarget; if (!target || (target.targetKind === 'build' ? !this.room.world.builds.has(target.targetUid) : !this.room.world.deployables.has(target.targetUid))) { st.status = 'breach_target_gone'; return true; }
+        const res = this.room.botRunScript(rec.id, [{ type: 'plantC4', targetKind: target.targetKind, targetUid: target.targetUid }], { name: 'Breach ' + target.targetUid, speed: 3 });
+        if (!res.ok) { st.status = 'breach_failed'; st.breachError = res.reason || 'worker_start_failed'; return true; }
+        st.breachRunId = res.runId; st.breachStarted = true; st.status = 'breaching'; st.alertedAt = now; st.reactAt = now + st.reactionMs; st.lastThreatAt = now;
+        return true;
+      }
+      const task = this.room.botTask(rec.id);
+      if (task && task.id === st.breachRunId && task.status === 'running') return false;
+      if (task && task.id === st.breachRunId && task.status === 'done') { st.status = 'breach_complete'; st.breachRunId = null; return false; }
+      if (task && task.id === st.breachRunId && ['failed', 'cancelled'].includes(task.status)) { st.status = 'breach_failed'; st.breachError = task.reason || task.status; st.breachRunId = null; return true; }
+    }
     const board = this.squad(st.squadId), enemies = this._sees(st, rec);
     if (enemies.length && st.order !== 'hold') {
       const e = enemies.find((x) => x.id === st.targetId) || enemies[0]; this._contact(board, st, e.id, now); st.heardCallout = false;
@@ -138,7 +161,7 @@ class TacticalRuntime {
       const covers = this.findCover(rec.id, target.id, { radius: this.defaults.coverRange });
       if (covers.length && this._startMove(st, rec, covers[0])) { st.cover = covers[0]; st.status = 'taking_cover'; this.stats.coverMoves++; return true; }
     }
-    if (enemies.length && target && st.order === 'attack') {
+    if (enemies.length && target && (st.order === 'attack' || (st.order === 'breach' && st.pausedWorker))) {
       if (now < (st.reactAt || 0)) { st.status = 'reacting'; return true; }
       const dist = Math.hypot(target.x - p.x, target.y - p.y, target.z - p.z);
       if (dist <= st.attackRange) { st.status = 'engaged'; this._aimAndFire(st, rec, target, now); return true; }
