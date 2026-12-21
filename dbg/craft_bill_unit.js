@@ -72,8 +72,8 @@ function drive(r, m, max = 4000) { let n = 0; while (n < max && !m.complete) { r
       const m = r.createBaseManager({ id: 'bill-gunpowder', name: 'Bill gunpowder', priority: 20, speed: 4, workers: ['crafter'], bills: [{ id: 'make-gp', recipeId: 'gunpowder', count: 1, containerUid: 'yard' }] });
       for (let n = 0; n < 20; n++) r.agents.tick(0, 0.05);
       const b0 = m.snapshot();
-      check('D1 a smelting-dependent bill (gunpowder from sulfur_ore/wood) is an explicit smelting_not_supported gap: no fabricated job, nothing consumed, no completion',
-        !m.complete && b0.jobs.length === 0 && b0.bills[0].status === 'blocked' && b0.bills[0].gap === 'smelting_not_supported' && stored(box) === 'sulfur_ore:40,wood:200',
+      check('D1 a smelt-dependent bill (gunpowder from raw sulfur_ore/wood) with no furnace configured is an explicit unknown_furnace gap: no fabricated job, nothing consumed, no completion',
+        !m.complete && b0.jobs.length === 0 && b0.bills[0].status === 'blocked' && b0.bills[0].gap === 'unknown_furnace' && stored(box) === 'sulfur_ore:40,wood:200',
         { bills: b0.bills, jobs: b0.jobs, items: stored(box) });
       box.state.items.push({ id: 'sulfur', count: 20 }, { id: 'charcoal', count: 30 });
       drive(r, m); const snap = m.snapshot(); const task = r.botTask('crafter'); const job = snap.jobs[0];

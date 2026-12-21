@@ -11,6 +11,7 @@
 // ingredient; the worker deposits the product back into the chest. It never
 // moves an item itself. Smelting/furnace chains remain a later slice.
 const rules = require('../../shared/game-rules');
+const config = require('../config');
 const { cleanText } = require('../util');
 const { countInventory } = require('./actions');
 const { JobBoard } = require('./jobs');
@@ -50,24 +51,34 @@ class BaseManager {
         if (rules.ITEMS[item] && rules.RESOURCE_TYPES[state.type].rewards[item] > 0) sources.push({ resourceId: state.id, itemId: item });
       }
     }
-    // Bills are one-shot desired-stock orders for hand-crafted items. Each
-    // names a real CRAFT_RECIPES recipe, an output count and the real chest
-    // that supplies ingredients and receives the crafted product. The chest
-    // defaults to the first authored target container when omitted.
+    // Bills are one-shot desired-stock orders for produced items. Each names
+    // a real CRAFT_RECIPES recipe (hand craft) or a real FURNACE_RECIPES output
+    // (smelt), an output count and the real chest that supplies ingredients
+    // and receives the product. The chest defaults to the first authored
+    // target container; smelt bills use plan.furnaceUid or their own.
     const bills = [];
     for (let i = 0; i < (Array.isArray(plan.bills) ? plan.bills : []).length; i++) {
       const raw = plan.bills[i];
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
       const rid = raw.recipeId !== undefined ? raw.recipeId : raw.recipe;
-      const recipe = rules.CRAFT_RECIPES.find((r) => r.id === rid) || (raw.itemId || raw.item ? rules.CRAFT_RECIPES.find((r) => r.outId === (raw.itemId || raw.item)) : null);
-      if (!recipe) continue;
+      const wantedName = raw.itemId || raw.item;
+      const recipe = rules.CRAFT_RECIPES.find((r) => r.id === rid) || (wantedName ? rules.CRAFT_RECIPES.find((r) => r.outId === wantedName) : null);
+      let itemId, recipeId;
+      if (recipe) { itemId = recipe.outId; recipeId = recipe.id; }
+      else {
+        const candidate = wantedName !== undefined ? wantedName : rid;
+        if (!Object.values(config.FURNACE_RECIPES).some((r) => r.output === candidate)) continue;
+        itemId = candidate; recipeId = null;
+      }
       const containerUid = typeof raw.containerUid === 'string' && raw.containerUid ? raw.containerUid : (targets[0] && targets[0].containerUid);
       if (!containerUid) continue;
-      const count = raw.count !== undefined ? Math.floor(Number(raw.count)) : recipe.outCount;
+      const defaultCount = recipe ? recipe.outCount : 1;
+      const count = raw.count !== undefined ? Math.floor(Number(raw.count)) : defaultCount;
       if (!Number.isSafeInteger(count) || count <= 0) continue;
       const bid = cleanText(raw.id || ('bill-' + (bills.length + 1)), 48, 'bill-' + (bills.length + 1));
       if (bills.some((b) => b.id === bid)) continue;
-      bills.push({ id: bid, recipeId: recipe.id, itemId: recipe.outId, count, containerUid });
+      const furnaceUid = typeof raw.furnaceUid === 'string' && raw.furnaceUid ? raw.furnaceUid : (typeof plan.furnaceUid === 'string' && plan.furnaceUid ? plan.furnaceUid : null);
+      bills.push({ id: bid, recipeId, itemId, count, containerUid, furnaceUid });
     }
     this.plan = { id, name: cleanText(plan.name || id, 64, id), workers: (Array.isArray(plan.workers) ? plan.workers : []).map(String).slice(0, 16), targets, sources, bills,
       priority: Number.isFinite(Number(plan.priority)) ? Number(plan.priority) : 10,
@@ -130,10 +141,10 @@ class BaseManager {
   }
 
   // Pure read of one bill against the live chest: ProductionPlanner expands
-  // the wanted output through the real craft recipes, consuming the chest's
-  // current stock first. Only all-craft plans whose ingredients are already
-  // physically present are executable here; everything else is an explicit
-  // bill gap rather than a fabricated job.
+  // the wanted output through the real craft/furnace recipes, consuming the
+  // chest's current stock first. Only plans whose inputs are already physically
+  // present are executable here; everything else is an explicit bill gap
+  // rather than a fabricated job.
   _planBill(bill) {
     const chest = this.room.world.deployables.get(bill.containerUid);
     if (!chest || (chest.type !== 'chest' && chest.type !== 'small_chest')) return { blocked: 'unknown_container' };
@@ -142,15 +153,40 @@ class BaseManager {
     for (const s of items) if (s && s.id) stock[s.id] = (stock[s.id] || 0) + s.count;
     const plan = new ProductionPlanner({ stock }).plan({ [bill.itemId]: bill.count });
     if (plan.gaps.length) return { blocked: 'no_production_route', gaps: plan.gaps };
-    if (plan.operations.some((o) => o.kind === 'smelt')) return { blocked: 'smelting_not_supported', rawNeeds: plan.rawNeeds };
     if (Object.keys(plan.rawNeeds).length) return { blocked: 'raw_materials_needed', rawNeeds: plan.rawNeeds };
     if (!plan.operations.length) return { alreadyStocked: true };
-    if (plan.operations.some((o) => o.kind !== 'craft')) return { blocked: 'unsupported_operation' };
-    let steps = 0;
-    for (const op of plan.operations) steps += Object.keys(op.cost).length + op.batches + 1;
+    if (plan.operations.some((o) => o.kind !== 'craft' && o.kind !== 'smelt')) return { blocked: 'unsupported_operation' };
+    const ops = [];
+    let steps = 0, smeltCharcoal = 0, craftCharcoal = 0, craftBatches = 0;
+    for (const op of plan.operations) {
+      if (op.kind === 'smelt') {
+        const count = op.batches, fuelWood = Math.ceil(op.fuelWood - 1e-9);
+        if (count > rules.MAX_STACK || fuelWood > config.FURNACE_WOOD_CAPACITY) return { blocked: 'smelt_too_large' };
+        ops.push({ kind: 'smelt', input: op.input, output: op.output, count, fuelWood, burnSeconds: op.burnSeconds, charcoalProduced: op.charcoalProduced });
+        steps += 9; smeltCharcoal += op.charcoalProduced;
+      } else {
+        ops.push({ kind: 'craft', recipeId: op.recipeId, batches: op.batches, output: op.output, outputCount: op.outputCount, cost: { ...op.cost } });
+        steps += Object.keys(op.cost).length + op.batches + 1;
+        craftBatches += op.batches; craftCharcoal += (op.cost && op.cost.charcoal) || 0;
+      }
+    }
+    // Charcoal demanded by crafts beyond the smelt coproduct + chest stock is
+    // physically burned from the fuel wood the planner already accounted for.
+    const extraCharcoal = craftCharcoal - smeltCharcoal - (Number(stock.charcoal) || 0);
+    if (extraCharcoal > 0) {
+      const wood = Math.ceil(extraCharcoal / config.FURNACE_CHARCOAL_PER_WOOD - 1e-9);
+      if (wood > config.FURNACE_WOOD_CAPACITY) return { blocked: 'smelt_too_large' };
+      let at = ops.findIndex((o) => o.kind === 'craft' && o.cost && o.cost.charcoal);
+      if (at < 0) at = ops.length;
+      ops.splice(at, 0, { kind: 'burn', output: 'charcoal', count: extraCharcoal, wood, burnSeconds: wood / config.FURNACE_WOOD_PER_SECOND });
+      steps += 6;
+    }
+    if (ops.some((o) => o.kind === 'smelt' || o.kind === 'burn')) {
+      const furnace = bill.furnaceUid ? this.room.world.deployables.get(bill.furnaceUid) : null;
+      if (!furnace || furnace.type !== 'furnace') return { blocked: 'unknown_furnace' };
+    }
     if (steps > MAX_STEPS) return { blocked: 'bill_too_large', steps };
-    return { ops: plan.operations.map((o) => ({ recipeId: o.recipeId, batches: o.batches, output: o.output, outputCount: o.outputCount, cost: { ...o.cost } })), steps,
-      batches: plan.operations.reduce((n, o) => n + o.batches, 0) };
+    return { ops, steps, batches: craftBatches };
   }
 
   _createBillJobs() {
@@ -167,7 +203,7 @@ class BaseManager {
       if (planned.alreadyStocked) { bill.status = 'complete'; bill.completedAt = Date.now(); bill.gap = null; bill.gapDetail = null; this.stats.billsCompleted++; this.room.agents.record('manager:bill_done', { manager: this.id, billId: bill.id, itemId: bill.itemId, alreadyStocked: true }); continue; }
       const job = this.board.addJob({ type: 'craft_bill', label: 'Craft ' + bill.itemId + ' ×' + bill.count + ' in ' + bill.containerUid,
         priority: this.plan.priority, plan: this.id, params: { billId: bill.id, containerUid: bill.containerUid, itemId: bill.itemId, recipeId: bill.recipeId, count: bill.count,
-          batches: planned.batches, ops: planned.ops } });
+          furnaceUid: bill.furnaceUid || null, batches: planned.batches, ops: planned.ops } });
       if (!job) continue;
       const reservation = this.board.reserve({ jobId: job.id, kind: 'craft_container', key: bill.containerUid, quantity: 1, ttlMs: this.plan.ttlMs });
       if (!reservation) { this.board.cancel(job.id, 'container_busy'); continue; }
@@ -221,13 +257,36 @@ class BaseManager {
         const chest = this.room.world.deployables.get(job.params.containerUid);
         if (!chest || (chest.type !== 'chest' && chest.type !== 'small_chest')) { this._jobFailed(job, 'unknown_container', null); continue; }
         // One real script per bill, in ProductionPlanner's bottom-up order:
-        // take each operation's ingredients from the chest, run the timed
-        // craft action once per batch, then store that operation's output.
+        // craft ops take their ingredients from the chest, run the timed craft
+        // action once per batch and store their output; smelt ops take ore and
+        // fuel wood, run the real furnace until its burn ends, then unload the
+        // real product + charcoal coproduct and store them; burn ops run the
+        // furnace purely to make the charcoal a later craft needs.
         const steps = [];
+        const containerUid = job.params.containerUid, furnaceUid = job.params.furnaceUid;
         for (const op of job.params.ops) {
-          for (const [itemId, count] of Object.entries(op.cost)) steps.push({ type: 'withdraw', containerUid: job.params.containerUid, itemId, count, label: 'Take ' + count + ' ' + itemId });
-          for (let b = 0; b < op.batches; b++) steps.push({ type: 'action', action: 'craft', params: { recipeId: op.recipeId }, label: 'Craft ' + op.output });
-          steps.push({ type: 'deposit', containerUid: job.params.containerUid, itemId: op.output, count: op.outputCount, label: 'Store ' + op.output });
+          if (op.kind === 'smelt') {
+            steps.push({ type: 'withdraw', containerUid, itemId: op.input, count: op.count, label: 'Take ' + op.count + ' ' + op.input });
+            steps.push({ type: 'withdraw', containerUid, itemId: 'wood', count: op.fuelWood, label: 'Take ' + op.fuelWood + ' wood' });
+            steps.push({ type: 'loadFurnace', furnaceUid, itemId: 'wood', count: op.fuelWood, label: 'Fuel furnace' });
+            steps.push({ type: 'loadFurnace', furnaceUid, itemId: op.input, count: op.count, label: 'Load ' + op.count + ' ' + op.input });
+            steps.push({ type: 'operateFurnace', furnaceUid, on: true, label: 'Light furnace' });
+            steps.push({ type: 'waitFurnace', furnaceUid, itemId: op.output, count: op.count, timeoutMs: Math.max(30000, Math.ceil(op.burnSeconds * 1000) + 30000), label: 'Wait for ' + op.output });
+            steps.push({ type: 'unloadFurnace', furnaceUid, label: 'Unload furnace' });
+            steps.push({ type: 'deposit', containerUid, itemId: op.output, label: 'Store ' + op.output });
+            if (op.charcoalProduced > 0) steps.push({ type: 'deposit', containerUid, itemId: 'charcoal', label: 'Store charcoal' });
+          } else if (op.kind === 'burn') {
+            steps.push({ type: 'withdraw', containerUid, itemId: 'wood', count: op.wood, label: 'Take ' + op.wood + ' wood' });
+            steps.push({ type: 'loadFurnace', furnaceUid, itemId: 'wood', count: op.wood, label: 'Fuel furnace' });
+            steps.push({ type: 'operateFurnace', furnaceUid, on: true, label: 'Light furnace' });
+            steps.push({ type: 'waitFurnace', furnaceUid, itemId: 'charcoal', count: op.count, timeoutMs: Math.max(30000, Math.ceil(op.burnSeconds * 1000) + 30000), label: 'Wait for charcoal' });
+            steps.push({ type: 'unloadFurnace', furnaceUid, label: 'Unload furnace' });
+            steps.push({ type: 'deposit', containerUid, itemId: 'charcoal', label: 'Store charcoal' });
+          } else {
+            for (const [itemId, count] of Object.entries(op.cost)) steps.push({ type: 'withdraw', containerUid, itemId, count, label: 'Take ' + count + ' ' + itemId });
+            for (let b = 0; b < op.batches; b++) steps.push({ type: 'action', action: 'craft', params: { recipeId: op.recipeId }, label: 'Craft ' + op.output });
+            steps.push({ type: 'deposit', containerUid, itemId: op.output, count: op.outputCount, label: 'Store ' + op.output });
+          }
         }
         const started = this.room.botRunScript(worker, { name: this.plan.name + ' · ' + job.id, speed: this.plan.speed, steps });
         if (!started.ok) { this._jobFailed(job, started.reason || 'worker_start_failed', null); continue; }

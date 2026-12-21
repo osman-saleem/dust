@@ -16,7 +16,7 @@ const MAX_STEPS = 64;
 const MAX_REPEATS = 1000;
 const DEFAULT_SPEED = 2.4;
 const ACTION_STEP_TYPES = new Set(['equip', 'gather', 'craft', 'deposit', 'withdraw', 'pickup', 'build', 'place', 'load_furnace', 'operate_furnace', 'unload_furnace', 'lock_door', 'authorize_door', 'unlock_door', 'open_door']);
-const STEP_TYPES = new Set(['goto', 'equip', 'gather', 'withdraw', 'deposit', 'openDoor', 'plantC4', 'loadFurnace', 'operateFurnace', 'unloadFurnace', 'action']);
+const STEP_TYPES = new Set(['goto', 'equip', 'gather', 'withdraw', 'deposit', 'openDoor', 'plantC4', 'loadFurnace', 'operateFurnace', 'unloadFurnace', 'waitFurnace', 'action']);
 const xzOf = (raw) => {
   if (Array.isArray(raw) && raw.length >= 3 && Number.isFinite(Number(raw[0])) && Number.isFinite(Number(raw[2]))) return { x: Number(raw[0]), z: Number(raw[2]) };
   if (raw && typeof raw === 'object' && Number.isFinite(Number(raw.x)) && Number.isFinite(Number(raw.z))) return { x: Number(raw.x), z: Number(raw.z) };
@@ -85,6 +85,13 @@ function normalizeSteps(raw) {
       step = { type: 'unloadFurnace', furnaceUid };
       if (src.itemId !== undefined) { if (typeof src.itemId !== 'string' || !ITEMS[src.itemId]) return { ok: false, reason: 'bad_furnace_item', index: i }; step.itemId = src.itemId; }
       if (src.count !== undefined) { const count = Math.floor(Number(src.count)); if (!Number.isSafeInteger(count) || count <= 0) return { ok: false, reason: 'bad_furnace_count', index: i }; step.count = count; }
+    } else if (src.type === 'waitFurnace') {
+      const furnaceUid = src.furnaceUid || src.uid;
+      if (typeof furnaceUid !== 'string' || !furnaceUid) return { ok: false, reason: 'bad_wait_furnace', index: i };
+      step = { type: 'waitFurnace', furnaceUid };
+      if (src.itemId !== undefined) { if (typeof src.itemId !== 'string' || !ITEMS[src.itemId]) return { ok: false, reason: 'bad_furnace_item', index: i }; step.itemId = src.itemId; }
+      if (src.count !== undefined) { const count = Math.floor(Number(src.count)); if (!Number.isSafeInteger(count) || count <= 0) return { ok: false, reason: 'bad_furnace_count', index: i }; step.count = count; }
+      if (src.timeoutMs !== undefined) { const timeout = Math.floor(Number(src.timeoutMs)); if (!Number.isSafeInteger(timeout) || timeout < 1000 || timeout > 3600000) return { ok: false, reason: 'bad_wait_timeout', index: i }; step.timeoutMs = timeout; }
     } else {
       const action = src.action || src.name;
       if (typeof action !== 'string' || !ACTION_STEP_TYPES.has(action)) return { ok: false, reason: 'bad_action_step', index: i };
@@ -478,6 +485,31 @@ class WorkerRunner {
     return this._failStep(ctx, rec, step, res.reason || 'furnace_action_failed', res.detail);
   }
 
+  // Watch a real furnace until its burn finishes (on=false) and the wanted
+  // output count is physically present in the output slots. The worker only
+  // stands at the furnace and reads its state; the Room's own simulation does
+  // the smelting. A bounded timeout prevents an indefinitely cold furnace.
+  _tickWaitFurnace(ctx, rec, step, dt) {
+    const f = this.room.world.deployables.get(step.furnaceUid);
+    if (!f || f.type !== 'furnace') return this._failStep(ctx, rec, step, 'unknown_furnace');
+    const d = f.data, point = [Number(d.x), Number(d.base) + 0.6, Number(d.z)];
+    const ap = this._approach(ctx, rec, step, Number(d.x), Number(d.z), point, FURNACE_REACH, 1.8, ctx.run.speed, dt);
+    if (ap.failed || ap.wait) return true;
+    if (!ctx.aimed) { this.room.botAimAt(rec.id, point); ctx.aimed = true; }
+    const state = f.state || {};
+    let have = 0;
+    if (step.itemId) for (const s of Array.isArray(state.output) ? state.output : []) if (s && s.id === step.itemId) have += s.count;
+    if (state.on !== true && (!step.itemId || have >= (step.count || 1))) {
+      return this._completeStep(ctx, rec, step, { uid: f.uid, on: false, waitedMs: Math.max(0, Date.now() - (step.startedAt || Date.now())),
+        output: (Array.isArray(state.output) ? state.output : []).filter(Boolean).map((s) => ({ id: s.id, count: s.count })) });
+    }
+    const timeoutMs = step.timeoutMs || 120000;
+    if (step.startedAt && Date.now() - step.startedAt > timeoutMs) {
+      return this._failStep(ctx, rec, step, 'furnace_timeout', { uid: f.uid, on: !!state.on, fuel: state.fuel ? state.fuel.count : null, have, want: step.count || 1, itemId: step.itemId || null });
+    }
+    return true;
+  }
+
   _tickPlantC4(ctx, rec, step, dt) {
     if (countInventory(rec, 'c4') < 1) return this._failStep(ctx, rec, step, 'item_not_in_inventory', { item: 'c4' });
     const w = this.room.world; let point, reach, stand;
@@ -555,6 +587,7 @@ class WorkerRunner {
     if (step.type === 'openDoor') return this._tickOpenDoor(ctx, rec, step, dt);
     if (step.type === 'plantC4') return this._tickPlantC4(ctx, rec, step, dt);
     if (step.type === 'loadFurnace' || step.type === 'operateFurnace' || step.type === 'unloadFurnace') return this._tickFurnace(ctx, rec, step, dt);
+    if (step.type === 'waitFurnace') return this._tickWaitFurnace(ctx, rec, step, dt);
     if (step.type === 'action') return this._tickActionStep(ctx, rec, step);
     return this._failStep(ctx, rec, step, 'bad_step');
   }
