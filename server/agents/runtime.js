@@ -112,6 +112,7 @@ class AgentRuntime {
     this.worker = new WorkerRunner(room, this);
     this.jobs = new JobBoard();
     this.baseManagers = new Map();
+    this.tactics = null; // opt-in Phase 6 tactical runtime
   }
 
   record(type, data = {}) {
@@ -192,6 +193,7 @@ class AgentRuntime {
   remove(id) {
     const rec = this.bots.get(id);
     if (!rec) return false;
+    if (this.tactics) this.tactics.fighters.delete(id);
     if (this.worker && this.worker.isActive(id)) this.worker.cancel(id, 'removed');
     if (this.actions.isBusy(id)) this.actions.cancel(id, 'removed');
     if (this.navigation) this.navigation.cancel(id, 'removed');
@@ -232,7 +234,9 @@ class AgentRuntime {
         if (p.moving || p.speed) { p.moving = false; p.speed = 0; this._broadcastState(p); }
         continue;
       }
+      if (this.tactics) this.tactics.observe(rec, now);
       if (this.actions.isBusy(rec.id)) continue;
+      if (this.tactics && this.tactics.tickBot(rec, now, elapsed)) continue;
       // Phase 4: an explicit worker step list owns this bot while running or
       // interrupted. It advances Phase 3 navigation itself when it is moving.
       if (this.worker && this.worker.tickBot(rec, elapsed)) continue;
@@ -306,6 +310,7 @@ class AgentRuntime {
     if (this.worldView) this.worldView.resetMemory();
     this.jobs = new this.jobs.constructor();
     this.baseManagers.clear();
+    if (this.tactics) { this.tactics.fighters.clear(); this.tactics.squads.clear(); }
     this.nextBotSeq = Math.max(1, Math.floor(clampNum(saved.nextBotSeq, 1, 1e9, 1)));
     const list = Array.isArray(saved.bots) ? saved.bots.slice(0, MAX_BOTS) : [];
     for (const entry of list) {

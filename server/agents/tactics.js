@@ -1,0 +1,161 @@
+'use strict';
+// Phase 6 first tactical slice: perception, cover queries, squad contact
+// call-outs, human-like reaction delay, deterministic aim error and combat
+// priority interrupts/resume. Movement uses Phase 3, firing uses the real
+// Room.botFireGun path, and planning jobs stay in WorkerRunner.
+const rules = require('../../shared/game-rules');
+const { clampNum } = require('../util');
+
+class SquadBlackboard {
+  constructor(teamId) { this.teamId = teamId; this.contacts = new Map(); this.orders = new Map(); this.revision = 0; }
+  reportContact(sourceId, targetId, position, now, ttlMs = 8000) {
+    this.contacts.set(targetId, { sourceId, targetId, x: position.x, y: position.y, z: position.z, at: now, expiresAt: now + ttlMs, ttlMs }); this.revision++;
+  }
+  contactsFresh(now) { for (const [id, c] of this.contacts) if (now >= c.expiresAt) this.contacts.delete(id); return [...this.contacts.values()].map((c) => ({ ...c })); }
+  order(workerId, order, options = {}) { this.orders.set(String(workerId), { workerId: String(workerId), order, targetId: options.targetId || null, issuedAt: options.now || 0 }); this.revision++; }
+  snapshot(now = Date.now()) { return { teamId: this.teamId, revision: this.revision, contacts: this.contactsFresh(now), orders: [...this.orders.values()].map((o) => ({ ...o })) }; }
+}
+
+class TacticalRuntime {
+  constructor(room, runtime, options = {}) {
+    this.room = room; this.runtime = runtime;
+    this.squads = new Map(); this.fighters = new Map();
+    this.defaults = { reactionMs: options.reactionMs ?? 280, aimErrorDeg: options.aimErrorDeg ?? 2.5, sightRange: options.sightRange ?? 36,
+      attackRange: options.attackRange ?? 28, forgetMs: options.forgetMs ?? 1800, coverRange: options.coverRange ?? 9, retreatHealth: options.retreatHealth ?? 35, retreatDistance: options.retreatDistance ?? 6, contactTtlMs: options.contactTtlMs ?? 8000 };
+    this.stats = { registered: 0, contacts: 0, interruptions: 0, resumed: 0, shots: 0, hits: 0, retreats: 0, coverMoves: 0 };
+  }
+  squad(id) { const key = String(id || 'default'); if (!this.squads.has(key)) this.squads.set(key, new SquadBlackboard(key)); return this.squads.get(key); }
+  register(botId, options = {}) {
+    const rec = this.runtime.get(botId); if (!rec) return null;
+    const weapon = options.weapon || rec.player.tool;
+    if (!['rifle', 'uzi'].includes(weapon) || !rules.ITEMS[weapon]) return { ok: false, reason: 'unsupported_weapon' };
+    if (!rec.inventory.some((s) => s && s.id === weapon && s.count > 0)) return { ok: false, reason: 'weapon_not_in_inventory' };
+    rec.player.tool = weapon; rec.loadout.tool = weapon;
+    const spec = rules.GUN_SPECS[weapon];
+    const st = { botId: rec.id, squadId: String(options.squadId || rec.player.teamId || 'default'), weapon, magazine: spec.magazine, status: 'idle', order: 'attack', targetId: null,
+      lastSeen: null, lastSeenAt: null, alertedAt: null, reactAt: null, lastThreatAt: null, lastShotAt: -Infinity, lastHitAt: 0, reloadUntil: 0, shots: 0, hits: 0, interruptions: 0, resumed: 0,
+      cover: null, orderedNav: false, goal: null, pausedWorker: false, heardCallout: false, reactionMs: clampNum(options.reactionMs, 0, 10000, this.defaults.reactionMs), aimErrorDeg: clampNum(options.aimErrorDeg, 0, 45, this.defaults.aimErrorDeg),
+      sightRange: clampNum(options.sightRange, 1, 180, this.defaults.sightRange), attackRange: clampNum(options.attackRange, 1, 180, this.defaults.attackRange), retreatHealth: clampNum(options.retreatHealth, 0, 100, this.defaults.retreatHealth) };
+    this.fighters.set(rec.id, st); this.stats.registered++; return { ok: true, ...this._public(st) };
+  }
+  _public(st) { return JSON.parse(JSON.stringify(st)); }
+  get(botId) { const st = this.fighters.get(String(botId)); return st ? this._public(st) : null; }
+  setOrder(botId, order, options = {}) {
+    const st = this.fighters.get(String(botId)); if (!st || !['attack', 'hold', 'retreat'].includes(order)) return false;
+    st.order = order; st.alertedAt = this.nowValue; const board = this.squad(st.squadId); board.order(st.botId, order, { ...options, now: this.nowValue });
+    if (order === 'attack') { st.reactAt = (this.nowValue || 0) + st.reactionMs; if (st.status === 'holding' || st.status === 'in_cover') st.status = 'engaged'; }
+    return true;
+  }
+  _sees(st, rec) {
+    const enemies = this.runtime.worldView ? this.runtime.worldView.enemies(rec.id, { radius: st.sightRange }) : [];
+    return enemies.filter((e) => e.visible && e.alive && Math.abs(e.y - rec.player.y) < 8).sort((a, b) => a.distance - b.distance);
+  }
+  _contact(board, st, targetId, now) {
+    const target = this.room.world.players.get(String(targetId)); if (!target) return;
+    const before = st.targetId; st.lastSeen = { x: target.x, y: target.y, z: target.z }; st.lastSeenAt = now; st.lastThreatAt = now; st.targetId = target.id;
+    if (before !== target.id || !st.alertedAt) { st.alertedAt = now; st.reactAt = now + st.reactionMs; }
+    board.reportContact(st.botId, target.id, target, now, this.defaults.contactTtlMs); this.stats.contacts++;
+  }
+  // Called before the busy check. Authoritative damage metadata comes from
+  // Room.fireGunFor/resolveServerArrowHit; a hit source is known even if the
+  // attacker is behind cover when the next AI tick runs.
+  observe(rec, now) {
+    const st = this.fighters.get(rec.id); if (!st) return;
+    this.nowValue = now; const p = rec.player; if (p.alive === false || !(p.health > 0)) return;
+    const board = this.squad(st.squadId);
+    if (p.lastHitBy && p.lastHitAt && p.lastHitAt > st.lastHitAt && p.lastHitBy !== rec.id) {
+      st.lastHitAt = p.lastHitAt; this._contact(board, st, p.lastHitBy, now); st.alertedAt = now; st.reactAt = now + st.reactionMs;
+      const ctx = this.runtime.worker.active.get(rec.id);
+      if (ctx && ctx.run.status === 'running' && this.runtime.worker.interrupt(rec.id, 'combat:' + p.lastHitBy)) { st.pausedWorker = true; st.interruptions++; this.stats.interruptions++; }
+      if (this.runtime.actions.isBusy(rec.id) && !ctx) this.runtime.actions.cancel(rec.id, 'combat_interrupt');
+      if (this.runtime.navigation && this.runtime.navigation.isNavigating(rec.id) && !ctx) { this.runtime.navigation.cancel(rec.id, 'combat_interrupt'); st.orderedNav = false; }
+      this.runtime.record('tactic:damaged', { botId: rec.id, attacker: p.lastHitBy, health: p.health });
+    }
+  }
+  findCover(botId, threatId, options = {}) {
+    const rec = this.runtime.get(botId), threat = this.room.world.players.get(String(threatId)); const st = this.fighters.get(String(botId));
+    if (!rec || !threat || !st || !this.runtime.navigation) return [];
+    const mesh = this.runtime.navigation.mesh, p = rec.player, radius = clampNum(options.radius, 1, 20, this.defaults.coverRange), found = [];
+    for (const r of [1.5, 2.5, 3.5, 5]) for (let i = 0; i < 12; i++) {
+      const a = i * Math.PI / 6, x = p.x + Math.cos(a) * r, z = p.z + Math.sin(a) * r;
+      if (Math.hypot(x - threat.x, z - threat.z) > radius) continue;
+      if (mesh.nearestPolygon({ x, z }, 0.2) === null) continue;
+      if (this.runtime.worldView.canSee(threat.id, { x, y: mesh.heightAt(x, z) + 1.1, z }, 80)) continue;
+      const path = mesh.findPath(p, { x, z }, { actorId: rec.id }); if (!path.ok) continue;
+      found.push({ x, y: mesh.heightAt(x, z), z, distance: path.cost, hiddenFrom: threat.id });
+    }
+    found.sort((a, b) => a.distance - b.distance); return found;
+  }
+  _aimAndFire(st, rec, target, now) {
+    const p = rec.player, spec = rules.GUN_SPECS[st.weapon];
+    if (now - st.lastShotAt < spec.intervalMs) return;
+    st.lastShotAt = now;
+    this.runtime.aimGunAt(p, target, 'body');
+    // Deterministic human-like error (no runtime randomness): each shot uses a
+    // low-discrepancy pair scaled by configured degrees. Zero error is allowed
+    // for controlled tests; production defaults intentionally include several.
+    const h = ((st.shots + 1) * 2654435761) >>> 0, rad = st.aimErrorDeg * Math.PI / 180;
+    p.yaw += Math.sin(h) * rad; p.headYaw = p.yaw; p.pitch = clampNum(p.pitch + Math.cos(h * 1.37) * rad, -1.6, 1.6);
+    const result = this.room.botFireGun(rec.id, { weapon: st.weapon });
+    if (!result.accepted) return;
+    st.shots++; this.stats.shots++; st.magazine--; if (result.hit) { st.hits++; this.stats.hits++; }
+    if (st.magazine <= 0) { st.status = 'reloading'; st.reloadUntil = now + 2500; }
+  }
+  _startMove(st, rec, goal) {
+    if (!this.runtime.navigation) return false;
+    const res = this.room.botNavigateTo(rec.id, goal, { speed: 3.2 }); if (!res.ok) return false;
+    st.goal = { x: goal.x, z: goal.z }; st.orderedNav = true; return true;
+  }
+  tickBot(rec, now, dt) {
+    const st = this.fighters.get(rec.id); if (!st) return false;
+    this.nowValue = now; const p = rec.player; if (p.alive === false || !(p.health > 0)) return false;
+    if (now < st.reloadUntil) { st.status = 'reloading'; return true; }
+    if (st.status === 'reloading' && now >= st.reloadUntil) { st.magazine = rules.GUN_SPECS[st.weapon].magazine; st.status = 'engaged'; }
+    const board = this.squad(st.squadId), enemies = this._sees(st, rec);
+    if (enemies.length && st.order !== 'hold') {
+      const e = enemies.find((x) => x.id === st.targetId) || enemies[0]; this._contact(board, st, e.id, now); st.heardCallout = false;
+    } else if (!enemies.length) {
+      const calls = board.contactsFresh(now).filter((c) => c.sourceId !== rec.id && c.targetId !== rec.id);
+      if (calls.length) { const c = calls[calls.length - 1]; st.targetId = c.targetId; st.lastSeen = { x: c.x, y: c.y, z: c.z }; st.lastThreatAt = Math.max(st.lastThreatAt || 0, c.at); st.heardCallout = true; if (st.status === 'idle') st.status = 'alerted'; }
+    }
+    // Take/keep cover when hurt; otherwise retreat away from the threat when badly hurt.
+    const target = st.targetId ? this.room.world.players.get(st.targetId) : null;
+    if (st.order === 'retreat' && !st.orderedNav && target) {
+      const dx = p.x - target.x, dz = p.z - target.z, d = Math.hypot(dx, dz) || 1, goal = { x: p.x + dx / d * this.defaults.retreatDistance, z: p.z + dz / d * this.defaults.retreatDistance };
+      if (this._startMove(st, rec, goal)) { st.status = 'retreating'; this.stats.retreats++; }
+    }
+    if (st.orderedNav) {
+      if (!this.runtime.navigation) { st.orderedNav = false; } else {
+        this.runtime.navigation.tickBot(rec, dt);
+        if (this.runtime.navigation.isNavigating(rec.id)) return true;
+        st.orderedNav = false; st.cover = st.status === 'retreating' ? st.goal : st.cover;
+        if (st.status === 'retreating') st.status = 'holding'; else if (st.status === 'taking_cover') st.status = 'in_cover';
+      }
+    }
+    if (st.order === 'hold') { st.status = 'holding'; return st.heardCallout || !!st.targetId; }
+    if (target && p.health <= st.retreatHealth && st.order !== 'retreat') { this.setOrder(rec.id, 'retreat'); return true; }
+    if (target && p.health < 65 && st.status === 'engaged' && !st.cover) {
+      const covers = this.findCover(rec.id, target.id, { radius: this.defaults.coverRange });
+      if (covers.length && this._startMove(st, rec, covers[0])) { st.cover = covers[0]; st.status = 'taking_cover'; this.stats.coverMoves++; return true; }
+    }
+    if (enemies.length && target && st.order === 'attack') {
+      if (now < (st.reactAt || 0)) { st.status = 'reacting'; return true; }
+      const dist = Math.hypot(target.x - p.x, target.y - p.y, target.z - p.z);
+      if (dist <= st.attackRange) { st.status = 'engaged'; this._aimAndFire(st, rec, target, now); return true; }
+    }
+    if (st.status === 'holding' && st.order === 'attack') { st.status = 'engaged'; return true; }
+    // Combat finished/forgotten: only now resume suspended work. WorkerRunner
+    // revalidates preconditions naturally; a vanished node produces target_gone.
+    const threatFresh = st.lastThreatAt !== null && now - st.lastThreatAt <= this.defaults.forgetMs;
+    if (!threatFresh && !enemies.length && !st.heardCallout && ['engaged', 'reacting', 'in_cover', 'holding', 'alerted', 'taking_cover', 'retreating'].includes(st.status)) {
+      st.status = 'idle'; st.targetId = null; st.cover = null; st.lastSeen = null;
+      if (st.pausedWorker) {
+        const resumed = this.runtime.worker.resume(rec.id);
+        if (resumed.ok) { st.pausedWorker = false; st.resumed++; this.stats.resumed++; this.runtime.record('tactic:worker_resumed', { botId: rec.id }); }
+      }
+      return false;
+    }
+    return st.status !== 'idle' || st.pausedWorker || st.heardCallout;
+  }
+}
+module.exports = { TacticalRuntime, SquadBlackboard };

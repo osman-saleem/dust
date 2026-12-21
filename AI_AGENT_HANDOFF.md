@@ -42,6 +42,11 @@ implements priority/dependencies/leases and expiring exclusive reservations;
 (gather real reserved nodes → return → deposit in one real chest, replenish
 after stock is removed). It is not yet the recipe-expanding BaseManager or
 full raid-package production; see root README Phase5 section for exact limits.
+Phase 6 has a small-arena first slice too: opt-in `server/agents/tactics.js`
+with squad call-outs, reaction-delayed/aim-error rifle or Uzi firing through
+the real gun API, wall cover/retreat and incoming-damage interrupts that pause
+and later resume real worker jobs. Bot C4 planting, suppression/flanking,
+formations, breach orders and a tactical HUD are not implemented.
 The “Dust today” and “First moves” notes below describe the state when this
 handoff was originally written; re-check the current code before acting on them.
 

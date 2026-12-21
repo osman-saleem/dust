@@ -1887,6 +1887,63 @@ room.stopBaseManager('stone-yard', 'done');
   The current manager is a sound ledger/reservations/two-worker supply slice,
   not the full autonomous BaseManager/raid acceptance.
 
+### Phase 6 — first tactical combat slice
+
+This is a working small-arena tactical slice, **not full Phase 6**. Opt in with
+`const tactics = room.enableTactics(options)` then
+`room.registerFighter(botId,{weapon,squadId,reactionMs,aimErrorDeg,sightRange,attackRange})`.
+`room.fighterState`, `setSquadOrder(botId,'attack'|'hold'|'retreat')` and
+`squadSnapshot` expose public state.
+
+- **Perception/call-outs.** Fighters use WorldView visibility (terrain, real
+  walls/closed doors, range) to find hostile teams. Contact includes source,
+  target, last-seen position/time and expires (default8s) from a per-squad
+  `SquadBlackboard`. A teammate without line of sight hears the call-out,
+  remembers target/last-seen and becomes alerted; explicit hold keeps it in
+  place. Not a permanent wallhack map.
+- **Human-like firing.** Visible threats are fired on only after a default
+  280ms reaction delay (`reactAt`). Aim goes through the authoritative
+  `room.botFireGun` path after applying deterministic per-shot aim error
+  (default2.5°, configurable to zero for controlled tests). Actual hits use
+  normal server gun ray/damage. Magazine count is tracked and a fighter
+  pauses firing ~2.5s to reload. This slice does not consume reserve ammo
+  from bot inventory, does not implement tactical grenade/C4 planting or
+  authentic weapon spread/recoil beyond the deterministic angular error.
+- **Priority interrupts.** `Room.fireGunFor` and arrow hits stamp authoritative
+  `lastHitBy/lastHitAt` on the victim. At the next AI tick an armed fighter
+  that has a running Phase4 job calls `WorkerRunner.interrupt('combat:<id>')`:
+  real action/path stops, body holds idle, no firing before reaction delay.
+  It returns fire after the delay. When threats are gone and contact memory
+  expires, it resumes the interrupted job from its real stopped position.
+  WorkerRunner naturally revalidates target/preconditions on resume. The
+  probe interrupts a real goto job, takes one server20-damage shot, returns
+  fire, removes the threat, then observes the bot physically finish its
+  original destination. No fake pause/resume or direct damage write.
+- **Cover/retreat.** `tactics.findCover(bot,threat,{radius})` samples nearby
+  reachable nav-mesh points whose body-height position is hidden from the
+  threat by real world occlusion, returns sorted distance/height/hiddenFrom.
+  Hurt fighters (<65 health) try a real navigation path to the nearest found
+  cover (`taking_cover`→`in_cover`); critically hurt at/below35 health adopt a
+  retreat order, navigate away from the threat (or hold if no route), and
+  stop returning fire. Orders attack/hold/retreat are recorded on the squad
+  board. The deterministic probe uses an actual built wall for cover and
+  verifies a critically hurt bot moves farther away then holds.
+- **Verification.** `node dbg/tactics_unit.js` **15/15**: registration/tool/
+  inventory validation, squad contact expiry, reaction window with zero
+  premature shots, real aim/fire body20 damage/magazine/stats, hold suppress,
+  second member call-out reaction, incoming-damage job interrupt/reaction/
+  return-fire/disengage/resume/completion, real wall cover query, low-health
+  retreat physical distance/holding, detached state, invalid order rejection.
+  Existing regressions are listed in the ledger. This is deterministic server
+  simulation only; no Phase6-specific browser/HUD or spectator UI was added.
+- **Still missing for full Phase6.** No bot C4 throw/plant/fuse workflow yet;
+  no cover suppression, flanking, tactical advance/search patterns, squad
+  formations/role assignment, call-out-driven movement to help, ammo-reserve
+  consumption, damage-sensitive aim flinch, or real fight-balance tuning.
+  Breach order is not implemented. Tactical movement and retreat currently use only
+  rifle/Uzi bot API; bow bots are rejected by register. Squad orders are
+  authoritative server APIs/board state, not yet in-game chat/HUD commands.
+
 ## Persistent world state
 
 `node server.js` persists every room's dynamic world to
