@@ -28,6 +28,7 @@ function buildDroppedDeployable(id) {
 // building plan each have their real model; unknown future items keep the
 // old small wooden stand-in.
 function buildItemMesh(id) {
+  if (id === 'c4') return buildC4Mesh(1);
   if (id === 'rifle' || id === 'uzi') {
     // Dropped firearms are the real authored GLB model, at the same compact
     // 0.25 scale as the held viewmodel (so the visible gun is the same object),
@@ -114,6 +115,11 @@ function throwItem(slot) {
   vel.y = THROW_LIFT;
   // Keep the whole stack count so picking the item back up returns it all.
   const rec = { id: item.id, count: item.count, mesh, vel, sleeping: false };
+  if (item.id === 'c4') {
+    rec.explosive = true; rec.c4Phase = 'flying'; rec.fuseMs = C4_FUSE_MS;
+    rec.fuseRemainingMs = C4_FUSE_MS; rec.endsAt = 0; rec.stuck = false;
+    C4_STATS.thrown++;
+  }
   dropped.push(rec);
   if (MP && !applyingRemote) MP.publishDropAdd(rec);
   renderSlots();
@@ -143,6 +149,13 @@ function resolveItemColliders(it) {
   const p = it.mesh.position, v = it.vel;
   const yTop = p.y + ITEM_R, yBot = p.y - ITEM_R;
   for (const c of nearbyColliders(p.x, p.z)) {
+    // A flying C4 catches on the first real wall/floor/stair/foundation or
+    // closed door it overlaps. armC4 parents the charge to that piece so it
+    // follows a swinging door; it is no longer a generic ground drop.
+    if (it.id === 'c4' && it.c4Phase === 'flying') {
+      const hit = c4ContactTarget(it);
+      if (hit) { armC4(it, hit); return true; }
+    }
     if (c.t === 2) continue; // low deadwood: the item lands on the ground beside it
     if (c.t === 0) {
       pushOutCircle(c.x, c.z, c.r, ITEM_R, p, v);
@@ -184,11 +197,15 @@ function updateThrown(dt) {
     it.mesh.rotation.z += 5 * dt;
     const p = it.mesh.position;
     if (resolveItemColliders(it)) continue;
-    const gy = groundAt(p.x, p.z);
+    // C4 tests real structural colliders (including foundation slabs) above;
+    // its fallback floor is bare terrain. groundAt also contains thin wall-top
+    // landing margins, which must not stop a charge beside a wall in mid-air.
+    const gy = it.id === 'c4' ? sampleTerrain(p.x, p.z) : groundAt(p.x, p.z);
     const lift = itemRestLift(it.mesh);
     if (p.y - lift <= gy) {
       p.y = gy + lift;
       restItem(it);
+      if (it.id === 'c4' && it.c4Phase === 'flying') armC4(it, null);
     }
   }
 }
@@ -208,6 +225,7 @@ function updatePickupUI() {
   // so mixing origins tilted the cone and made aiming at a nearby ground item
   // miss (task 10).
   for (const it of dropped) {
+    if (it.id === 'c4') continue; // thrown demolition charges cannot be picked back up
     // Tall upright items (dropped furnace) are targeted at their body centre,
     // not their ground-level origin pivot.
     const pc = it.mesh.userData && it.mesh.userData.pickupCenter;

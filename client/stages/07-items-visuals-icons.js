@@ -905,6 +905,64 @@ function buildBandageMesh(scale = 1) {
   return g;
 }
 
+// C4: three olive explosive bricks taped tightly together, a screwed-on black
+// detonator with a red LED screen, studded keypad, a small aerial and looping
+// red/blue/yellow ignition wires. Entirely built from Three primitives.
+function makeC4IconUrl() {
+  const cv = document.createElement('canvas'); cv.width = cv.height = 128;
+  const c = cv.getContext('2d'); c.lineJoin = 'round'; c.lineCap = 'round';
+  c.fillStyle = '#454e33'; c.beginPath(); c.roundRect(14, 38, 100, 62, 7); c.fill();
+  for (let i = 0; i < 3; i++) {
+    const x = 20 + i * 30;
+    c.fillStyle = i % 2 ? '#687447' : '#5e6b40'; c.beginPath(); c.roundRect(x, 41, 27, 54, 4); c.fill();
+    c.strokeStyle = '#333d29'; c.lineWidth = 3; c.stroke();
+    c.fillStyle = 'rgba(220,224,160,.23)'; c.fillRect(x + 4, 46, 19, 5);
+  }
+  c.fillStyle = '#232822'; c.fillRect(43, 37, 12, 64); c.fillRect(79, 37, 12, 64);
+  c.strokeStyle = '#121511'; c.lineWidth = 2; c.strokeRect(43, 37, 12, 64); c.strokeRect(79, 37, 12, 64);
+  c.fillStyle = '#181d20'; c.beginPath(); c.roundRect(36, 53, 55, 40, 6); c.fill();
+  c.fillStyle = '#ed4a3d'; c.beginPath(); c.roundRect(53, 64, 22, 27, 4); c.fill(); c.fillRect(62, 57, 4, 10); c.fill();
+  c.fillStyle = '#ffb09c'; c.beginPath(); c.arc(64, 77, 3.5, 0, Math.PI * 2); c.fill();
+  c.strokeStyle = '#a9322b'; c.lineWidth = 2.5; c.beginPath(); c.arc(64, 77, 8, .2, 4.4); c.stroke();
+  c.strokeStyle = '#d6a54a'; c.lineWidth = 3;
+  for (let i = 0; i < 3; i++) { c.beginPath(); c.moveTo(88, 52 + i * 5); c.quadraticCurveTo(112 + i * 2, 42 + i * 14, 96, 99 + i * 3); c.stroke(); }
+  c.fillStyle = '#e6dfb8'; for (const [x,y] of [[45,51],[56,51],[45,57]]) { c.beginPath(); c.arc(x,y,1.8,0,Math.PI*2); c.fill(); }
+  return cv.toDataURL();
+}
+ITEMS.c4.iconUrl = makeC4IconUrl();
+function buildC4Mesh(scale = 1) {
+  const g = new THREE.Group(); const S = scale || 1;
+  const mk = (hex, rough = .86, extra = {}) => new THREE.MeshStandardMaterial({ color: hex, roughness: rough, metalness: 0, ...extra });
+  const olive = mk(0x657044), oliveD = mk(0x4d5738), oliveL = mk(0x7a8651);
+  const tape = mk(0x242a20, .95), black = mk(0x171c20, .55), steel = mk(0x79847d, .42, { metalness: .45 });
+  const red = mk(0xf04b3e, .4, { emissive: new THREE.Color(0xff2f22), emissiveIntensity: 1.8 });
+  const add = (geo, mat, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) => {
+    const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.rotation.set(rx, ry, rz); m.userData.vmDepthTest = true; g.add(m); return m;
+  };
+  for (let i = 0; i < 3; i++) add(new THREE.BoxGeometry(0.174, 0.245, 0.30), i === 1 ? oliveL : (i === 0 ? olive : oliveD), (i - 1) * 0.183, 0, 0, 0, 0, (i - 1) * 0.025);
+  for (const x of [-0.105, 0.105]) add(new THREE.BoxGeometry(0.064, 0.257, 0.315), tape, x, 0, 0);
+  add(new THREE.BoxGeometry(0.20, 0.14, 0.052), black, -0.01, 0.004, 0.169);
+  const led = add(new THREE.BoxGeometry(0.108, 0.060, 0.016), red, -0.048, 0.025, 0.199);
+  for (let r = 0; r < 2; r++) for (let c = 0; c < 3; c++) add(new THREE.BoxGeometry(0.019, 0.014, 0.012), steel, 0.008 + c * 0.028, -0.013 - r * 0.028, 0.198);
+  add(new THREE.CylinderGeometry(0.012, 0.012, 0.18, 7), steel, 0.07, 0.12, 0.165);
+  add(new THREE.SphereGeometry(0.024, 8, 6), black, 0.07, 0.211, 0.165);
+  for (const [hex, off] of [[0xd64537, 0], [0x3386b8, 1], [0xe0b343, 2]]) {
+    const wire = mk(hex, .58);
+    const curve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0.04 + off * 0.018, 0.075, 0.185),
+      new THREE.Vector3(0.10 + off * 0.018, 0.21 + off * 0.015, 0.16 - off * 0.025),
+      new THREE.Vector3(0.15 + off * 0.032, 0.26 - off * 0.022, 0.06 - off * 0.048),
+      new THREE.Vector3(0.10 + off * 0.03, 0.15, -0.06 + off * 0.028),
+      new THREE.Vector3(0.04 + off * 0.022, 0.122, 0.06 + off * 0.015),
+    ]);
+    add(new THREE.TubeGeometry(curve, 18, 0.0108, 5, false), wire);
+  }
+  g.scale.setScalar(S); g.name = 'c4-held-model'; g.userData.isItemModel = true;
+  g.updateMatrixWorld(true); const bb = new THREE.Box3().setFromObject(g);
+  g.userData.restLift = Math.max(0.04, bb.max.z); g.userData.c4Led = led;
+  return g;
+}
+
 // Authored PBR firearms act like solid multi-part held/world props. The
 // loader lives in gun-models.js and is awaited from boot before this stage.
 const GUN_STUDIO_ENV = makeGunStudioEnvironment(renderer);
@@ -942,3 +1000,6 @@ ITEMS.small_chest.viewmodel = { kind: 'chest', chestKind: 'small_chest', scale: 
 ITEM_VIEWMODEL_BUILDERS.bandage = { kind: 'bandage', scale: 0.78 };
 ITEM_VIEWMODEL_POSES.bandage = { rest: { p: [0.315, -0.215, -0.59], r: [0.16, -0.52, -0.72] } };
 ITEMS.bandage.viewmodel = { kind: 'bandage', scale: 0.78 };
+ITEM_VIEWMODEL_BUILDERS.c4 = { kind: 'c4', scale: 0.55 };
+ITEM_VIEWMODEL_POSES.c4 = { rest: { p: [0.31, -0.245, -0.60], r: [0.12, -0.46, -0.2] } };
+ITEMS.c4.viewmodel = { kind: 'c4', scale: 0.55 };

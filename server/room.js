@@ -7,7 +7,7 @@ const furnace = require('./furnace');
 const combat = require('./combat');
 const { AgentRuntime } = require('./agents/runtime');
 const { handleChatCommand } = require('./commands');
-const { ROOT, DEFAULT_PORT, WS_GUID, DAY_LENGTH, CHOP_HITS, LOG_HITS, RESOURCE_HITS, ARROW_SPEED, ARROW_GRAVITY, ARROW_LEN, ARROW_EMBED, ARROW_MAX_AGE, ARROW_STEP_METERS, ARROW_EYE_HEIGHT, ARROW_DAMAGE_BODY, ARROW_DAMAGE_HEADSHOT, GUN_SPECS, BANDAGE_APPLY_MS, BANDAGE_HEAL, BACKPACK_LIFETIME_MS, BACKPACK_SLOTS, MAX_PLAYER_PROFILES, MAX_STACK, CHEST_GRIDS, CHAT_MAX_LENGTH, CHAT_HISTORY_LIMIT, FURNACE_WOOD_CAPACITY, FURNACE_WOOD_PER_SECOND, FURNACE_CHARCOAL_PER_WOOD, FURNACE_SIM_STEP, FURNACE_ORE_KINDS, FURNACE_OUTPUT_KINDS, FURNACE_RECIPES, PLAYER_COLORS, MIME } = config;
+const { ROOT, DEFAULT_PORT, WS_GUID, DAY_LENGTH, CHOP_HITS, LOG_HITS, RESOURCE_HITS, ARROW_SPEED, ARROW_GRAVITY, ARROW_LEN, ARROW_EMBED, ARROW_MAX_AGE, ARROW_STEP_METERS, ARROW_EYE_HEIGHT, ARROW_DAMAGE_BODY, ARROW_DAMAGE_HEADSHOT, GUN_SPECS, BANDAGE_APPLY_MS, BANDAGE_HEAL, C4_FUSE_MS, C4_BUILD_DAMAGE, C4_DOOR_DAMAGE, BACKPACK_LIFETIME_MS, BACKPACK_SLOTS, MAX_PLAYER_PROFILES, MAX_STACK, CHEST_GRIDS, CHAT_MAX_LENGTH, CHAT_HISTORY_LIMIT, FURNACE_WOOD_CAPACITY, FURNACE_WOOD_PER_SECOND, FURNACE_CHARCOAL_PER_WOOD, FURNACE_SIM_STEP, FURNACE_ORE_KINDS, FURNACE_OUTPUT_KINDS, FURNACE_RECIPES, PLAYER_COLORS, MIME } = config;
 const { clampNum, vec3, vec4, cleanText, sanitizeHit, sanitizeRoom, sanitizePlayerToken, normalizeStack, sanitizeInventory, cloneStacks, zeroMap, normalizeChestState, cloneChestState } = util;
 const DEPLOY_TYPES = ['door', 'ladder', 'furnace', 'chest', 'small_chest'];
 function isChestType(type) { return Object.prototype.hasOwnProperty.call(CHEST_GRIDS, type); }
@@ -870,6 +870,23 @@ class Room {
         this.broadcast({ t: 'drop:remove', uid, by: c.id });
         return;
       }
+      case 'c4:arm': {
+        // A thrown C4 belongs to its thrower until the room freezes it onto
+        // the named real target and starts the authoritative 7-second fuse.
+        const rec = w.drops.get(cleanText(msg.uid, 96, ''));
+        if (!rec || rec.owner !== c.id || rec.id !== 'c4' || rec.c4Armed) return;
+        const kind = msg.targetKind === 'build' || msg.targetKind === 'door' ? msg.targetKind : 'ground';
+        const uid = cleanText(msg.targetUid, 96, '');
+        if (kind === 'build' && !w.builds.has(uid)) return;
+        if (kind === 'door') { const d = w.deployables.get(uid); if (!d || d.type !== 'door') return; }
+        const now = Date.now();
+        rec.c4Armed = true; rec.c4TargetKind = kind; rec.c4TargetUid = uid || null;
+        rec.c4EndsAt = now + C4_FUSE_MS; rec.sleeping = true; rec.stuck = kind !== 'ground';
+        if (rec.sleeping) { delete rec._c4Prev; }
+        w.drops.set(rec.uid, rec);
+        this.broadcast({ t: 'c4:armed', uid: rec.uid, targetKind: kind, targetUid: rec.c4TargetUid, endsAt: rec.c4EndsAt, by: c.id });
+        return;
+      }
       case 'arrow:launch': {
         this.launchArrow(c, msg);
         return;
@@ -970,11 +987,48 @@ class Room {
     this.broadcast({ t: 'arrow:stick', uid: a.uid, dropUid: rec.uid, rec, by: pending.by });
   }
 
+  // Resolve one expired armed charge. Only the room decides structural damage:
+  // every ordinary building piece survives its first hit and breaks on the
+  // second; a hinged door breaks on its first. A ground/no-target charge still
+  // has a real explosion but cannot damage structures.
+  detonateC4(rec) {
+    const w = this.world, uid = rec && rec.uid;
+    if (!rec || !rec.c4Armed || !w.drops.has(uid)) return false;
+    w.drops.delete(uid);
+    const kind = rec.c4TargetKind || 'ground';
+    let destroyed = false, damage = 0, targetUid = rec.c4TargetUid || null, removed = null;
+    if (kind === 'door') {
+      const d = w.deployables.get(targetUid);
+      if (d && d.type === 'door') {
+        damage = C4_DOOR_DAMAGE; destroyed = damage >= 1;
+        if (destroyed) { w.deployables.delete(targetUid); removed = { t: 'deploy:remove', uid: targetUid, by: 'c4' }; }
+      }
+    } else if (kind === 'build') {
+      const b = w.builds.get(targetUid);
+      if (b) {
+        b.c4Damage = Math.max(0, Math.floor(Number(b.c4Damage) || 0)) + 1;
+        damage = b.c4Damage; destroyed = damage >= C4_BUILD_DAMAGE;
+        if (destroyed) { w.builds.delete(targetUid); removed = { t: 'build:remove', uid: targetUid, by: 'c4' }; }
+      }
+    }
+    this.broadcast({ t: 'c4:explode', uid, owner: rec.owner, targetKind: kind, targetUid,
+      destroyed, damage, fuseMs: C4_FUSE_MS, pos: rec.pos, by: 'server' });
+    if (removed) this.broadcast(removed);
+    this.broadcast({ t: 'drop:remove', uid, reason: 'exploded', by: 'server' });
+    this.changed(true);
+    return true;
+  }
+
   tick() {
     const now = Date.now();
     const dt = clampNum((now - this.lastTick) / 1000, 0, 1, 0);
     this.lastTick = now;
     this.world.timeOfDay = (this.world.timeOfDay + dt / DAY_LENGTH) % 1;
+    // Armed C4 fuses advance on the authoritative wall clock and fire even if
+    // the thrower leaves. detonateC4 broadcasts its own explosion/removal.
+    for (const rec of [...this.world.drops.values()]) {
+      if (rec.c4Armed && now >= rec.c4EndsAt) this.detonateC4(rec);
+    }
     // Scripted bot controllers share the room clock but replicate through the
     // normal player:state message; they never run their own timers or sockets.
     this.agents.tick(now, dt);
