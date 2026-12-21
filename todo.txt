@@ -15,7 +15,8 @@
 6. make the hunger and water mechanic functional. lets say the hunger/water goes from 0 to 100, 100 being full. make the hunger/water deplete at 1 per minute, 10 per minute when sprinting.
    DONE 9a95c23 (merged cf30ca0) - Both live 0-100 drain continuously on game time at1/min normally and10/min genuinely sprinting; fractions kept,HUD tenths; server monotonic sync/feed/persistence; berry eating +5; task63_survival_rates12/12, updated task19 28/28 & task62 14/14. Details in todo-progress.md. 
 
-7. the frames per second of this game has dropped significantly after alot of development, so something is using too much resources. find out ways to optimize the game and do it. the game is made of low poly assets, theres no reason i shouldnt be able to crank out tons of frames with my graphics card, so im led to believe that there is some poor coding practice at play here. 
+7. the frames per second of this game has dropped significantly after alot of development, so something is using too much resources. find out ways to optimize the game and do it. the game is made of low poly assets, theres no reason i shouldnt be able to crank out tons of frames with my graphics card, so im led to believe that there is some poor coding practice at play here.
+   DONE 2d726c7 (merged 9662d62) - Profiled ~49.63M submitted triangles/frame +13.1ms/frame CPU ocean. Reduced geometry to~28.57M tri (-42.15%, same assets/calls), ocean0.83ms (-94%), berry target spatial grid, grass rebuild half frequency, high-performance/preserve-off/pixelRatio1.5. dbg/task64_performance.js7/7; screenshot inspected; task7 updated PASS. Details in todo-progress.md. 
 
 8. add commands for
 /spawnnode [type], which spawns a node of [type] on the ground where im looking
