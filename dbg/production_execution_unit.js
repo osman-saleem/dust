@@ -1,0 +1,12 @@
+'use strict';
+const { Room } = require('../server/room'); const config = require('../server/config'); const { countInventory } = require('../server/agents/actions');
+const flat = () => 0, r = new Room('production_execution'); clearInterval(r.timer); r.broadcast = () => {};
+r.enableNavigation({ bounds: { minX: -15, maxX: 15, minZ: -12, maxZ: 12 }, cell: 1, heightAt: flat, agentRadius: 0.36, obstacles: [] }); r.enableWorldView({ heightAt: flat });
+const items = new Array(config.CHEST_GRIDS.chest.cols * config.CHEST_GRIDS.chest.rows).fill(null); items[0] = { id: 'wood', count: 50 };
+r.world.deployables.set('yard', { uid: 'yard', owner: 'fixture', nid: 1, type: 'chest', data: { x: 6, z: 0, base: 0, yaw: 0 }, state: { items } });
+r.spawnBot({ id: 'worker', teamId: 'blue', name: 'Crafter', position: [-8, 0, 0], loadout: { tool: 'axe', items: [{ id: 'axe', count: 1 }] } });
+const steps = [{ type: 'withdraw', containerUid: 'yard', itemId: 'wood', count: 30 }, { type: 'action', action: 'craft', params: { recipe: 'build_plan' } }, { type: 'deposit', containerUid: 'yard', itemId: 'build_plan' }];
+const start = r.botRunScript('worker', steps); let sawWithdraw = false, sawCraft = false; let ticks = 0; const p = r.agents.get('worker').player;
+while (ticks++ < 1000 && r.botTask('worker').status === 'running') { r.agents.tick(0, .05); const t = r.botTask('worker'); if (t.stepIndex === 0 && t.stepType === 'withdraw' && t.itemId === 'wood' && t.destinationX === 6) sawWithdraw = true; if (t.stepIndex === 1 && countInventory(r.agents.get('worker'), 'wood') === 30) sawCraft = true; }
+const task = r.botTask('worker'), rec = r.agents.get('worker'), finalItems = r.world.deployables.get('yard').state.items.filter(Boolean); const ok = start.ok && task.status === 'done' && sawCraft && countInventory(rec, 'wood') === 10 && countInventory(rec, 'build_plan') === 0 && finalItems.length === 2 && finalItems.find((s) => s.id === 'wood').count === 20 && finalItems.find((s) => s.id === 'build_plan').count === 1 && task.steps[0].status === 'done' && task.steps[0].result.direction === 'withdraw' && task.steps[0].result.count === 30 && task.steps[1].result.outId === 'build_plan' && task.steps[2].result.count === 1;
+console.log(ok ? 'ALL PASS 1/1' : 'FAIL ' + JSON.stringify({ task, inv: rec.inventory.filter(Boolean), items: items.filter(Boolean), sawWithdraw, sawCraft, pos: [p.x, p.z] })); process.exit(ok ? 0 : 1);

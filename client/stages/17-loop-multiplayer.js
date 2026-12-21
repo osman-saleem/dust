@@ -101,9 +101,13 @@ function createGameMultiplayer() {
     if (task.remainingDistance !== null && task.remainingDistance > 0.12) return 'Walking — ' + task.remainingDistance.toFixed(1) + ' m left';
     if (task.stepType === 'equip') return 'Equipping ' + (task.tool || 'tool');
     if (task.stepType === 'gather') return 'Pickaxe mining ' + (task.resourceId || 'ore');
+    if (task.stepType === 'withdraw') return 'Collecting ' + (task.itemId || 'materials') + (task.destinationX != null ? ' from chest at ' + Number(task.destinationX).toFixed(1) + ', ' + Number(task.destinationZ).toFixed(1) : '');
     if (task.stepType === 'goto') return 'Arriving at the yard stop';
     if (task.stepType === 'deposit') return 'Depositing ' + (task.itemId || 'items') + (task.destinationX != null ? ' → chest at ' + Number(task.destinationX).toFixed(1) + ', ' + Number(task.destinationZ).toFixed(1) : '');
     if (task.stepType === 'openDoor') return 'Opening ' + (task.doorUid || 'door');
+    if (task.stepType === 'loadFurnace') return 'Loading ' + task.itemId + ' into furnace';
+    if (task.stepType === 'operateFurnace') return task.tool === 'furnace_off' ? 'Switching furnace off' : 'Operating furnace';
+    if (task.stepType === 'unloadFurnace') return 'Collecting finished items from furnace';
     if (task.stepType === 'action') return 'Working: ' + (task.actionName || task.stepLabel || 'action');
     return task.stepLabel || 'Working';
   }
