@@ -303,6 +303,16 @@ class Room {
     m.cancel(reason); return true;
   }
 
+  // ---- Phase 6: opt-in tactical combat slice --------------------------------
+  enableTactics(options = {}) {
+    if (!this.agents.tactics) { const { TacticalRuntime } = require('./agents/tactics'); this.tactics = this.agents.tactics = new TacticalRuntime(this, this.agents, options); }
+    return this.tactics;
+  }
+  registerFighter(id, options = {}) { return this.tactics ? this.tactics.register(id, options) : null; }
+  fighterState(id) { return this.tactics ? this.tactics.get(id) : null; }
+  setSquadOrder(id, order, options = {}) { return this.tactics ? this.tactics.setOrder(id, order, options) : false; }
+  squadSnapshot(id) { return this.tactics ? this.tactics.squad(id).snapshot(this.tactics.nowValue || Date.now()) : null; }
+
   // ---- Phase 3 server-side navigation --------------------------------------
   // Navigation is opt-in per room (small arena/prefab slice). installNavigation
   // returns the runtime; navigateBot returns a path or a concrete failure.
@@ -452,6 +462,7 @@ class Room {
     const applied = Math.min(target.health, requested);
     target.health = Math.max(0, target.health - requested);
     target.alive = target.health > 0;
+    target.lastHitBy = actor.id; target.lastHitAt = now;
     if (!target.alive) target.diedAt = now;
     this.broadcast({
       t: 'player:hit', attacker: actor.id, target: target.id, zone, damage: requested, applied,
@@ -1034,6 +1045,7 @@ class Room {
     const applied = Math.min(target.health, requested);
     target.health = Math.max(0, target.health - requested);
         target.alive = target.health > 0;
+    target.lastHitBy = a.owner; target.lastHitAt = now;
         if (!target.alive) target.diedAt = Date.now();
     const d = unitVec3(contact.dir);
     const point = contact.point.slice();
