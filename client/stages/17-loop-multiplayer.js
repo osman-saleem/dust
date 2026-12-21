@@ -372,7 +372,7 @@ function createGameMultiplayer() {
 
   // ---- Snapshot reset and application ----------------------------------
   function resetDroppedAndArrows() {
-    for (const rec of dropped) scene.remove(rec.mesh);
+    for (const rec of dropped) { if (rec.mesh.parent) rec.mesh.parent.remove(rec.mesh); else scene.remove(rec.mesh); }
     dropped.length = 0; target = null;
     for (const a of flyingArrows) scene.remove(a.mesh);
     flyingArrows.length = 0;
@@ -486,6 +486,7 @@ function createGameMultiplayer() {
     };
     if (d.x != null) { piece.x = d.x; piece.z = d.z; }
     withRemoteApply(() => buildPieceInto(d, piece.group, piece.colliders, piece.floors, false));
+    for (const c of piece.colliders) c.buildPieceRef = piece;
     buildGroup.add(piece.group);
     BUILD.pieces.push(piece);
     if ((d.type === 'foundation_sq' || d.type === 'foundation_tri') && BUILD.level === null) BUILD.level = d.top;
@@ -656,6 +657,17 @@ function createGameMultiplayer() {
     if (rec.arrow && recMsg.detached) {
       rec.detached = true; rec.stuck = false; rec.sleeping = !!recMsg.sleeping;
     }
+    if (rec.id === 'c4') {
+      rec.explosive = true; rec.fuseMs = C4_FUSE_MS;
+      if (recMsg.c4Armed) {
+        rec.c4Phase = 'armed'; rec.c4TargetKind = recMsg.c4TargetKind || 'ground';
+        rec.c4TargetUid = recMsg.c4TargetUid || null;
+        rec.endsAt = performance.now() + Math.max(0, Number(recMsg.c4EndsAt) - Date.now());
+        rec.fuseRemainingMs = Math.max(0, rec.endsAt - performance.now());
+        rec.stuck = rec.c4TargetKind !== 'ground'; rec.sleeping = true;
+        attachC4ToTarget(rec);
+      } else { rec.c4Phase = 'flying'; rec.endsAt = 0; }
+    }
     dropped.push(rec);
     return rec;
   }
@@ -672,7 +684,7 @@ function createGameMultiplayer() {
     for (let i = dropped.length - 1; i >= 0; i--) {
       const rec = dropped[i];
       if (rec.netUid !== uid) continue;
-      scene.remove(rec.mesh);
+      if (rec.mesh.parent) rec.mesh.parent.remove(rec.mesh); else scene.remove(rec.mesh);
       if (target === rec) target = null;
       dropped.splice(i, 1);
       return;
@@ -1225,6 +1237,8 @@ function createGameMultiplayer() {
       case 'drop:add': addRemoteDrop(msg.rec); break;
       case 'drop:update': applyDropUpdate(msg); break;
       case 'drop:remove': applyDropRemove(msg.uid); break;
+      case 'c4:armed': c4ApplyArmed(msg); break;
+      case 'c4:explode': c4ApplyExploded(msg); break;
       case 'arrow:launch': addRemoteArrow(msg.arrow); break;
       case 'arrow:update': updateRemoteArrowsNetwork(msg); break;
       case 'arrow:stick': removeRemoteArrow(msg.uid); addRemoteDrop(msg.rec, true); break;
@@ -1337,6 +1351,10 @@ function createGameMultiplayer() {
   function publishDropRemove(rec) {
     if (!client.online || !rec || !rec.netUid) return;
     client.op('drop:remove', { uid: rec.netUid });
+  }
+  function publishC4Arm(rec, targetKind, targetUid) {
+    if (!client.online || !rec || !rec.netUid) return false;
+    return client.op('c4:arm', { uid: rec.netUid, targetKind: targetKind || 'ground', targetUid: targetUid || '' });
   }
   function sendArrowUpdate(a) {
     client.op('arrow:update', { uid: a.netUid, tip: a.tip.toArray(), vel: a.vel.toArray(), dir: a.dir.toArray(), age: a.age });
@@ -1548,6 +1566,7 @@ function createGameMultiplayer() {
     publishBuildAdd, publishBuildRemove, publishDeployAdd, publishDeployRemove, publishDoor, publishFurnace, publishChest,
     publishLockPlace, publishLockSetCode, publishLockAuthorize, publishLockUnlock, publishLockRemove, publishLockKnock,
     publishDropAdd, publishDropUpdate, publishDropRemove,
+    armC4: publishC4Arm,
     publishArrowLaunch, publishArrowStick, publishArrowCancel,
     hitTree: publishTreeHit, hitLog: publishLogHit, hitResource: publishResourceHit, pickHemp: publishHempPick, setClock,
     startBandage: startBandageRequest, finishBandage: finishBandageRequest, cancelBandage: cancelBandageRequest,
@@ -1585,6 +1604,7 @@ Object.defineProperty(window.__island, 'viewmodelLighting', {
 // Crafting menu/timed queue diagnostics and automation hooks (stage 08a).
 window.__island.crafting = craftAPI;
 window.__island.bandage = bandageAPI;
+window.__island.c4 = c4API;
 Object.defineProperty(window.__island, 'hemp', {
   enumerable: true,
   get() { return { bushes: hempBushes, reward: HEMP_REWARD, get target() { return targetHemp ? targetHemp.id : null; }, pick: (id) => { const b = hempBushes.find((n) => n.id === id); targetHemp = b || null; return tryPickupHemp(); } }; },
@@ -1620,6 +1640,7 @@ function animate() {
   updateCorpses(dt);
   updateBuildingShards(dt);
   updateThrown(dt);
+  updateC4Charges(dt);
   updateArrows(dt);
   updateSparks(dt);
   updateBlood(dt);

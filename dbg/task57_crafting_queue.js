@@ -26,7 +26,7 @@ const near = (a, b, t = 1e-6) => typeof a === 'number' && typeof b === 'number' 
     tools: { Axe: { out: ['axe', 1], cost: { wood: 100, metal: 75 } }, Pickaxe: { out: ['pickaxe', 1], cost: { wood: 100, metal: 125 } } },
     construction: { 'Building Plan': { out: ['build_plan', 1], cost: { wood: 20 } }, Ladder: { out: ['ladder', 1], cost: { wood: 300 } }, 'Code Lock': { out: ['code_lock', 1], cost: { metal: 100 } } },
     clothing: {}, ammo: { Gunpowder: { out: ['gunpowder', 1], cost: { sulfur: 20, charcoal: 30 } }, '9mm': { out: ['9mm_bullets', 4], cost: { gunpowder: 5, metal: 10 } }, 'Rifle Ammo': { out: ['rifle_bullets', 3], cost: { gunpowder: 5, metal: 10 } } },
-    medical: { Bandage: { out: ['bandage', 1], cost: { cloth: 5 } } }, weapons: { Rifle: { out: ['rifle', 1], cost: { metal: 475, high_quality_metal: 5 } }, Uzi: { out: ['uzi', 1], cost: { metal: 200, high_quality_metal: 10 } } }, miscellaneous: {},
+    medical: { Bandage: { out: ['bandage', 1], cost: { cloth: 5 } } }, weapons: { Rifle: { out: ['rifle', 1], cost: { metal: 475, high_quality_metal: 5 } }, Uzi: { out: ['uzi', 1], cost: { metal: 200, high_quality_metal: 10 } }, C4: { out: ['c4', 1], cost: { gunpowder: 2000 } } }, miscellaneous: {},
   };
   const catalog = await ev(() => ({ cats: __island.crafting.categories.map((c) => ({ id: c.id, label: c.label })), recipes: __island.crafting.recipes.map((r) => ({ id: r.id, category: r.category, label: r.label, outId: r.outId, outCount: r.outCount, cost: { ...r.cost }, timeMs: r.timeMs })), gp: { name: __island.items.gunpowder && __island.items.gunpowder.name, icon: __island.items.gunpowder && __island.items.gunpowder.iconUrl, stack: __island.items.gunpowder && __island.items.gunpowder.stack }, base: CRAFT_DEFAULT_TIME_MS, state: { open: __island.crafting.open, inv: __island.inventory.open, options: __island.optionsOpen } }));
   const expCats = [['items', 'Items'], ['tools', 'Tools'], ['construction', 'Construction'], ['clothing', 'Clothing'], ['ammo', 'Ammo'], ['medical', 'Medical'], ['weapons', 'Weapons'], ['miscellaneous', 'Miscellaneous']];
@@ -36,7 +36,7 @@ const near = (a, b, t = 1e-6) => typeof a === 'number' && typeof b === 'number' 
     if (actual.length !== Object.keys(list).length) catalogOk = false;
     for (const r of actual) { const e = list[r.label]; if (!e || r.outId !== e.out[0] || r.outCount !== e.out[1] || JSON.stringify(r.cost) !== JSON.stringify(e.cost)) catalogOk = false; }
   }
-  check('catalog has the eight requested categories in order and exactly the 12 recipes (including the new cloth bandage) with requested names, yields and ingredient amounts', catalogOk && catalog.recipes.length === 12 && catalog.recipes.every((r) => r.timeMs === 5000) && catalog.base === 5000 && catalog.recipes.find((r) => r.id === 'bandage').timeMs === 5000, catalog.recipes);
+  check('catalog has the eight requested categories in order and exactly the 13 recipes (including the new cloth bandage and gunpowder C4) with requested names, yields and ingredient amounts', catalogOk && catalog.recipes.length === 13 && catalog.recipes.every((r) => r.timeMs === 5000) && catalog.base === 5000 && catalog.recipes.find((r) => r.id === 'bandage').timeMs === 5000 && catalog.recipes.find((r) => r.id === 'c4').timeMs === 5000, catalog.recipes);
   check('Gunpowder is a real stackable inventory item with its own drawn PNG icon; ammo recipes output the existing physical bullet stacks', !!catalog.gp.name && catalog.gp.stack === 1000 && /^data:image\/png;base64,/.test(catalog.gp.icon) && catalog.gp.icon.length > 1500 && catalog.recipes.find((r) => r.id === 'gunpowder').outId === 'gunpowder' && catalog.recipes.find((r) => r.id === '9mm').outId === '9mm_bullets' && catalog.recipes.find((r) => r.id === 'rifle_ammo').outId === 'rifle_bullets', catalog.gp);
   check('initial crafting menu is closed and plain gameplay has no inventory/options visible', !catalog.state.open && !catalog.state.inv && !catalog.state.options, catalog.state);
 
@@ -180,7 +180,7 @@ const near = (a, b, t = 1e-6) => typeof a === 'number' && typeof b === 'number' 
     }
     return out;
   });
-  let allOk = allRecipes.length === 12;
+  let allOk = allRecipes.length === 13;
   for (const r of allRecipes) {
     const e = expected[catalog.recipes.find((x) => x.id === r.id).category][catalog.recipes.find((x) => x.id === r.id).label];
     if (!r.jobAccepted || r.queued.durationMs !== 5000) allOk = false;
@@ -191,9 +191,9 @@ const near = (a, b, t = 1e-6) => typeof a === 'number' && typeof b === 'number' 
     if (r.afterComplete.counts[e.out[0]] !== (e.cost[e.out[0]] ? 1 : 0) + e.out[1]) allOk = false;
     if (!r.afterComplete.last || r.afterComplete.last.recipeId !== r.id || r.afterComplete.last.outId !== e.out[0] || r.afterComplete.last.outCount !== e.out[1]) allOk = false;
   }
-  check('all 12 recipes consume their exact listed inventory costs immediately and, after one deterministic 5000 ms game tick each, grant the exact item/yield (including the cloth bandage, 4x 9mm, 3x rifle ammo, gunpowder, tools/plans/locks/guns/furnace)', allOk, allRecipes.map((r) => ({ id: r.id, queued: r.afterEnqueue, done: r.afterComplete })));
+  check('all 13 recipes consume their exact listed inventory costs immediately and, after one deterministic 5000 ms game tick each, grant the exact item/yield (including the cloth bandage, 2000-gunpowder C4, 4x 9mm, 3x rifle ammo, gunpowder, tools/plans/locks/guns/furnace)', allOk, allRecipes.map((r) => ({ id: r.id, queued: r.afterEnqueue, done: r.afterComplete })));
   const queueCounts = await ev(() => { const s = __island.crafting.stats; return { enqueued: s.enqueued, completed: s.completed, cancelled: s.cancelled, items: s.itemsCompleted }; });
-  check('queue statistics tally every real/API completion and cancellation so far (15 accepted, 13 completed, 2 cancelled; 18 output items delivered including ammo yields)', queueCounts.enqueued === 15 && queueCounts.completed === 13 && queueCounts.cancelled === 2 && queueCounts.items === 18, queueCounts);
+  check('queue statistics tally every real/API completion and cancellation so far (16 accepted, 14 completed, 2 cancelled; 19 output items delivered including ammo yields)', queueCounts.enqueued === 16 && queueCounts.completed === 14 && queueCounts.cancelled === 2 && queueCounts.items === 19, queueCounts);
 
   // Per-item editable time.
   const editable = await ev(() => {

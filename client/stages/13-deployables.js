@@ -971,6 +971,7 @@ function placeDoor(cand) {
       hx: DOOR_PANEL_W / 2, hz: DOOR_PANEL_T / 2, y0: cand.base + 0.03, y1: cand.base + DOOR_PANEL_H + 0.03, door: true },
   };
   model.root.userData.deploy = door;
+  door.collider.deployableRef = door;
   addDoorCollider(door);
   DEPLOY.placed.push(door);
   if (MP && !applyingRemote) MP.publishDeployAdd(door);

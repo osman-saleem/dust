@@ -163,6 +163,41 @@ work. `/work` creates the worker and starts its script.
   `botRunScript` calls, not only `/work`, get the same in-game cards. The card
   remains as the last run status for that bot until replaced/removed.
 
+### C4 demolition charges
+
+- **Recipe and model.** C4 is craftable in Weapons for exactly **2,000
+  Gunpowder → 1 C4** (normal editable 5 s queue time). Its code-built model is
+  three olive explosive bricks held by dark tape bands with a black detonator,
+  emissive red LED, studded keypad, aerial and red/blue/yellow ignition wires.
+  The same model appears held, thrown, attached and in its drawn inventory icon.
+- **Throw and sticking.** Dragging the stack out of inventory throws it with
+  the existing item arc and gravity. A flying C4 tests actual structural and
+  closed-door colliders; when it touches a wall/floor/stair/foundation or door
+  it stops, attaches to that piece's Three.js group (so a door swing carries
+  it), and is excluded from pickup. Charges reaching terrain/other surfaces
+  rest and still explode harmlessly. Each armed charge blinks its red LED with
+  increasing urgency during its **7,000 ms** fuse.
+- **Authoritative demolition.** Online the owner requests `c4:arm` against the
+  physical target UID; the room validates it belongs to a real existing piece
+  and owns the wall-clock fuse, broadcast `c4:armed`, explosion and removal.
+  Every ordinary building piece absorbs its **first** explosion (recorded as
+  `c4Damage`/`c4Hits`) and is destroyed by the **second** charge; a door is
+  destroyed by **one**. Offline play follows the same two-hit/one-hit rules
+  locally. Destroyed structures use the existing removal path and five-shard
+  break debris. The explosion creates a short-lived expanding additive
+  fireball/core, ground shockwave ring, 22 arcing embers, smoke and embers.
+  Diagnostics: `window.__island.c4` exposes `charges`, `stats.thrown/armed/
+  detonated/structuresDestroyed`, `activeFx`, `durationMs:7000`, `buildHits:2`,
+  `doorHits:1`. `SHOT=1 node dbg/task60_c4.js` passes 16/16 (deterministic
+  room tests including early-tick, invalid target, two-hit wall and one-hit
+  door; real browser craft, throw, wall attachment and two 7 s explosions).
+  Screenshots `dbg/task60_c4_stuck.png`, `task60_c4_explosion.png` and
+  `task60_c4_recipe.png` inspected. Risk/scope: the blast damages only the
+  attached structure, not nearby players/other structures; a target that is
+  removed by another cause before expiry still detonates harmlessly. Updated
+  catalog regressions `node dbg/task57_crafting_queue.js` 27/27 and
+  `node dbg/actions_unit.js` 60/60. Required branch suite 163/163.
+
 ### Bandages and the held application timer
 
 - **Recipe.** The **Medical** tab now contains a **Bandage** card: exactly
@@ -978,6 +1013,7 @@ ingredient chips (missing ingredients tinted pale red), and its per-item time.
 | Weapons | Rifle | 475 metal + 5 high-quality metal | 1 rifle | 5 s |
 | Weapons | Uzi | 200 metal + 10 high-quality metal | 1 Uzi | 5 s |
 | Medical | Bandage | 5 cloth | 1 bandage | 5 s |
+| Weapons | C4 | 2000 gunpowder | 1 C4 | 5 s |
 
 Clothing and Miscellaneous are present, selectable categories with
 nothing craftable yet (an unobtrusive empty-state line is shown). Gunpowder is

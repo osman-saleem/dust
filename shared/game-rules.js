@@ -38,6 +38,8 @@
     cloth: { name: 'Cloth', stack: MAX_STACK },
     // Medical consumable: applied over three seconds while held, +5 health.
     bandage: { name: 'Bandage', stack: MAX_STACK, medical: true },
+    // Throwable demolition explosive; a single physical charge per stack unit.
+    c4: { name: 'C4', stack: MAX_STACK, explosive: true },
     // Firearm items and their two dedicated reserve-ammunition stacks.
     rifle: { name: 'Rifle', stack: 1, gun: true },
     uzi: { name: 'Uzi', stack: 1, gun: true },
@@ -71,6 +73,7 @@
     { id: 'rifle', category: 'weapons', label: 'Rifle', outId: 'rifle', outCount: 1, cost: { metal: 475, high_quality_metal: 5 }, timeMs: CRAFT_DEFAULT_TIME_MS },
     { id: 'uzi', category: 'weapons', label: 'Uzi', outId: 'uzi', outCount: 1, cost: { metal: 200, high_quality_metal: 10 }, timeMs: CRAFT_DEFAULT_TIME_MS },
     { id: 'bandage', category: 'medical', label: 'Bandage', outId: 'bandage', outCount: 1, cost: { cloth: 5 }, timeMs: CRAFT_DEFAULT_TIME_MS },
+    { id: 'c4', category: 'weapons', label: 'C4', outId: 'c4', outCount: 1, cost: { gunpowder: 2000 }, timeMs: CRAFT_DEFAULT_TIME_MS },
   ];
 
   // Harvestable-node total yields over the node's 14 pickaxe hits. The last
@@ -96,6 +99,9 @@
   const HEMP_REWARD = { item: 'cloth', count: 10 };
   const BANDAGE_APPLY_MS = 3000;
   const BANDAGE_HEAL = 5;
+  const C4_FUSE_MS = 7000;
+  const C4_BUILD_DAMAGE = 2;
+  const C4_DOOR_DAMAGE = 1;
   const SWING_CFG = {
     axe: { interval: 1.0, duration: 0.40, impact: 0.50 },
     pickaxe: { interval: 1.5, duration: 0.56, impact: 0.46 },
@@ -119,6 +125,6 @@
   return {
     MAX_STACK, ITEMS, CRAFT_DEFAULT_TIME_MS, CRAFT_CATEGORIES, CRAFT_RECIPES,
     RESOURCE_NODE_HITS, RESOURCE_TYPES, TREE_WOOD_TOTAL, TREE_WOOD_PER_HIT,
-    LOG_WOOD_PER_HIT, HEMP_REWARD, BANDAGE_APPLY_MS, BANDAGE_HEAL, SWING_CFG, GUN_SPECS,
+    LOG_WOOD_PER_HIT, HEMP_REWARD, BANDAGE_APPLY_MS, BANDAGE_HEAL, C4_FUSE_MS, C4_BUILD_DAMAGE, C4_DOOR_DAMAGE, SWING_CFG, GUN_SPECS,
   };
 });

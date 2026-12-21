@@ -609,6 +609,9 @@ function commitSlot(slot) {
   };
   if (d.x != null) { piece.x = d.x; piece.z = d.z; }
   buildPieceInto(d, piece.group, piece.colliders, piece.floors, false);
+  // C4 contact needs to know which structural piece a solid collider belongs
+  // to; the geometry and collision rules themselves are unchanged.
+  for (const c of piece.colliders) c.buildPieceRef = piece;
   buildGroup.add(piece.group);
   BUILD.pieces.push(piece);
   if ((d.type === 'foundation_sq' || d.type === 'foundation_tri') && BUILD.level === null) {
