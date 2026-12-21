@@ -103,8 +103,18 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await A.page.waitForFunction(() => window.__island.onGround === false, { timeout: 2500, polling: 40 }).catch(() => {});
   const jumpA = await ev(A, () => { const isl = window.__island; isl.multiplayer.syncNow(); return { onGround: isl.onGround, y: isl.player.pos.y, velY: isl.player.vel.y }; });
   await A.page.keyboard.up('Space').catch(() => {});
-  await front(B, 300);
-  const jumpB = await ev(B, () => { const r = window.__island.multiplayer.remotePlayers[0]; return { target: r.target, anim: r.animation }; });
+  await front(B, 80);
+  // Background tabs can defer Bob's first frame after he becomes visible; a
+  // fixed 300 ms wall-clock sleep may then sample the first airborne frame,
+  // before the smoothed leg-tuck blend has moved. Observe Bob's own animation
+  // frames until the replicated airborne state and tucked pose are both live.
+  const jumpBPose = await B.page.waitForFunction(() => {
+    const r = window.__island.multiplayer.remotePlayers[0];
+    return r && r.target && r.target.onGround === false && r.animation &&
+      r.animation.airborne === true && Math.abs(r.animation.legLeft) > 0.05
+      ? { target: r.target, anim: r.animation } : null;
+  }, { timeout: 1500, polling: 'raf' }).then((h) => h.jsonValue()).catch(() => null);
+  const jumpB = jumpBPose || await ev(B, () => { const r = window.__island.multiplayer.remotePlayers[0]; return { target: r.target, anim: r.animation }; });
   check('jumping is replicated and triggers the airborne avatar pose', jumpA.onGround === false && jumpB.target && jumpB.target.onGround === false && jumpB.anim && jumpB.anim.airborne === true && Math.abs(jumpB.anim.legLeft) > 0.05, { jumpA, jumpB });
 
   await front(A, 250);
