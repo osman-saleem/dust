@@ -382,6 +382,7 @@ function createGameMultiplayer() {
   function resetTreesBaseline() {
     const up = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3(), m = new THREE.Matrix4();
     for (const t of trees) {
+      if (t.respawnOriginal) { if (colliders.includes(t.col)) removeCollider(t.col); t.matrix0.copy(t.respawnOriginal.matrix0); t.base.copy(t.respawnOriginal.base); t.pivot.copy(t.respawnOriginal.pivot); t.scale = t.respawnOriginal.scale; t.matrix.copy(t.matrix0); t.col.x = t.base.x; t.col.z = t.base.z; t.col.topY = t.base.y + 12 * t.scale; addCollider(t.col); }
       if (t.decals) for (const d of t.decals) scene.remove(d.mesh);
       t.decals = []; t.health = CHOP_HITS; t.state = 'alive'; t.fall = null; t.col.r = 0.3 * t.scale;
       if (t.mesh) {
@@ -413,6 +414,11 @@ function createGameMultiplayer() {
 
   function resetResourcesBaseline() {
     for (const n of resourceNodes) {
+      if (n.respawnOriginal) {
+        const o = n.respawnOriginal;
+        respawnApplyNode({ id: n.id, x: o.x, y: o.y, z: o.z, scale: o.scale });
+        n.mesh.rotation.y = o.rotationY;
+      }
       n.health = RESOURCE_NODE_HITS; n.hitsTaken = 0; n.alive = true; n.collected = {};
       if (!n.mesh.parent) scene.add(n.mesh);
       if (n.collider && !colliders.includes(n.collider)) addCollider(n.collider);
@@ -421,6 +427,7 @@ function createGameMultiplayer() {
 
   function resetHempBaseline() {
     for (const b of hempBushes) {
+      if (b.respawnOriginal) { const o = b.respawnOriginal; b.x = o.x; b.y = o.y; b.z = o.z; b.scale = o.scale; b.yaw = o.yaw; b.radius = 0.5 * b.scale; b.height = 1.75 * b.scale; }
       b.alive = true;
       delete b.pickedBy;
       setHempBushMatrix(b);
@@ -455,6 +462,8 @@ function createGameMultiplayer() {
     }
     if (tree.bbMesh) { tree.bbMesh.setMatrixAt(tree.inst, _zeroM); tree.bbMesh.instanceMatrix.needsUpdate = true; }
     tree.matrix.makeScale(0, 0, 0); tree.state = 'gone'; tree.health = 0; tree.col.r = 0;
+    if (!Number.isFinite(tree.deadAt)) tree.deadAt = performance.now();
+    tree.goneAt = tree.goneAt || performance.now();
     const fi = fallingTrees.indexOf(tree); if (fi >= 0) fallingTrees.splice(fi, 1);
   }
 
@@ -821,6 +830,7 @@ function createGameMultiplayer() {
     node.hitsTaken = Math.max(0, Number(msg.hitsTaken) || 0);
     if (!msg.alive && wasAlive) {
       node.alive = false;
+      node.deadAt = performance.now();
       scene.remove(node.mesh);
       if (node.collider) removeCollider(node.collider);
     }
@@ -830,6 +840,7 @@ function createGameMultiplayer() {
     const bush = hempBushes.find((b) => b.id === msg.id);
     if (!bush || !bush.alive) return;
     bush.alive = false;
+    bush.deadAt = performance.now();
     if (typeof msg.by === 'string') bush.pickedBy = msg.by;
     setHempBushMatrix(bush);
   }
@@ -992,8 +1003,9 @@ function createGameMultiplayer() {
     withRemoteApply(() => {
       for (const t of snap.trees || []) {
         const tree = trees[t.i]; if (!tree) continue;
+        if (t.respawned && Number.isFinite(Number(t.x))) respawnApplyTree(t);
         tree.health = Number(t.health) || 0;
-        if (t.state === 'gone') finishTreeGone(tree);
+        if (t.state === 'gone') { finishTreeGone(tree); if (t.goneAt) tree.deadAt = performance.now() - Math.max(0, Date.now() - t.goneAt); }
         else if (t.state === 'falling') startFell(tree, { x: (t.fallDir || [1, 0])[0], z: (t.fallDir || [1, 0])[1] });
       }
       for (const l of snap.logs || []) {
@@ -1004,10 +1016,11 @@ function createGameMultiplayer() {
       }
       for (const r of snap.resources || []) {
         const node = resourceNodes.find((n) => n.id === r.id); if (!node) continue;
+        if (r.respawned) respawnApplyNode(r);
         node.health = Number(r.health) || 0; node.hitsTaken = Number(r.hitsTaken) || 0;
-        if (!r.alive) { node.alive = false; scene.remove(node.mesh); if (node.collider) removeCollider(node.collider); }
+        if (!r.alive) { node.alive = false; node.deadAt = performance.now() - Math.max(0, Date.now() - (Number(r.diedAt) || Date.now())); scene.remove(node.mesh); if (node.collider) removeCollider(node.collider); }
       }
-      for (const h of snap.hemp || []) if (h && h.alive === false) applyRemoteHempPick(h);
+      for (const h of snap.hemp || []) { if (h && h.alive === false) applyRemoteHempPick(h); else if (h && h.respawned) respawnApplyHemp(h); }
       // Restored records may be owned by this same player (same persistent
       // id), so the snapshot path must accept own ids unlike live broadcasts.
       for (const b of snap.builds || []) applyRemoteBuildAdd(b, true);
@@ -1161,10 +1174,13 @@ function createGameMultiplayer() {
       case 'chat': addChatMessage(msg); break;
       case 'tree:hit': applyTreeHit(msg); break;
       case 'tree:gone': finishTreeGone(trees[msg.i]); break;
+      case 'tree:respawn': respawnNetworkApply('tree', msg); break;
       case 'log:hit': applyLogHit(msg); break;
       case 'log:gone': finishLogGone(logColliders[msg.i]); break;
       case 'resource:hit': applyResourceHit(msg); break;
+      case 'resource:respawn': respawnNetworkApply('node', msg); break;
       case 'hemp:pick': applyRemoteHempPick(msg); break;
+      case 'hemp:respawn': respawnNetworkApply('hemp', msg); break;
       case 'build:add': applyRemoteBuildAdd(msg); break;
       case 'build:remove': applyRemoteBuildRemove(msg.uid); break;
       case 'deploy:add': applyRemoteDeployAdd(msg, false); break;
@@ -1355,6 +1371,10 @@ function createGameMultiplayer() {
   function publishC4Arm(rec, targetKind, targetUid) {
     if (!client.online || !rec || !rec.netUid) return false;
     return client.op('c4:arm', { uid: rec.netUid, targetKind: targetKind || 'ground', targetUid: targetUid || '' });
+  }
+  function requestRespawn(kind, payload) {
+    if (!client.online || !['tree', 'node', 'hemp'].includes(kind)) return false;
+    return client.op(kind === 'node' ? 'resource:respawn' : kind + ':respawn', payload);
   }
   function sendArrowUpdate(a) {
     client.op('arrow:update', { uid: a.netUid, tip: a.tip.toArray(), vel: a.vel.toArray(), dir: a.dir.toArray(), age: a.age });
@@ -1567,6 +1587,7 @@ function createGameMultiplayer() {
     publishLockPlace, publishLockSetCode, publishLockAuthorize, publishLockUnlock, publishLockRemove, publishLockKnock,
     publishDropAdd, publishDropUpdate, publishDropRemove,
     armC4: publishC4Arm,
+    requestRespawn,
     publishArrowLaunch, publishArrowStick, publishArrowCancel,
     hitTree: publishTreeHit, hitLog: publishLogHit, hitResource: publishResourceHit, pickHemp: publishHempPick, setClock,
     startBandage: startBandageRequest, finishBandage: finishBandageRequest, cancelBandage: cancelBandageRequest,
@@ -1605,6 +1626,7 @@ Object.defineProperty(window.__island, 'viewmodelLighting', {
 window.__island.crafting = craftAPI;
 window.__island.bandage = bandageAPI;
 window.__island.c4 = c4API;
+window.__island.respawn = respawnAPI;
 Object.defineProperty(window.__island, 'hemp', {
   enumerable: true,
   get() { return { bushes: hempBushes, reward: HEMP_REWARD, get target() { return targetHemp ? targetHemp.id : null; }, pick: (id) => { const b = hempBushes.find((n) => n.id === id); targetHemp = b || null; return tryPickupHemp(); } }; },
@@ -1641,6 +1663,7 @@ function animate() {
   updateBuildingShards(dt);
   updateThrown(dt);
   updateC4Charges(dt);
+  updateRespawn();
   updateArrows(dt);
   updateSparks(dt);
   updateBlood(dt);

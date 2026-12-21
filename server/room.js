@@ -633,6 +633,7 @@ class Room {
         const fell = t.health === 0;
         if (fell) {
           t.state = 'falling';
+          t.diedAt = Date.now();
           const fd = Array.isArray(msg.fallDir) && msg.fallDir.length === 2 && msg.fallDir.every(Number.isFinite)
             ? msg.fallDir.map(Number) : [1, 0];
           t.fallDir = fd;
@@ -645,7 +646,7 @@ class Room {
       case 'tree:gone': {
         const i = Number(msg.i), t = w.trees.get(i);
         if (!t) return;
-        t.state = 'gone'; t.health = 0; w.trees.set(i, t);
+        t.state = 'gone'; t.health = 0; t.goneAt = Date.now(); w.trees.set(i, t);
         this.broadcast({ t: 'tree:gone', i, by: c.id });
         return;
       }
@@ -673,10 +674,46 @@ class Room {
         const t = w.resources.get(id) || { health: RESOURCE_HITS, hitsTaken: 0, alive: true };
         if (!t.alive || t.health <= 0) return;
         t.health = Math.max(0, t.health - 1); t.hitsTaken++;
-        if (t.health === 0) t.alive = false;
+        if (t.health === 0) { t.alive = false; t.diedAt = Date.now(); }
         w.resources.set(id, t);
         this.broadcast({ t: 'resource:hit', id, health: t.health, hitsTaken: t.hitsTaken, alive: t.alive,
           by: c.id, hit: sanitizeHit(msg.hit) });
+        return;
+      }
+      case 'tree:respawn': {
+        // Client-rescued deterministic slot: only a genuinely felled/gone
+        // tree may be re-grown, at the supplied clear position. The room owns
+        // the authoritative alive state and broadcasts it for late joiners.
+        const i = Number(msg.i), t = w.trees.get(i);
+        if (!t || t.state === 'alive' || t.health > 0) return;
+        if (![msg.x, msg.y, msg.z, msg.scale].every((n) => Number.isFinite(Number(n)))) return;
+        const rec = { ...t, health: CHOP_HITS, state: 'alive', respawned: true,
+          x: clampNum(msg.x, -10000, 10000, 0), y: clampNum(msg.y, -1000, 5000, 0), z: clampNum(msg.z, -10000, 10000, 0),
+          scale: clampNum(msg.scale, 0.1, 1000, 1), yaw: clampNum(msg.yaw, -1e6, 1e6, 0), fallDir: [1, 0], diedAt: null, goneAt: null };
+        w.trees.set(i, rec);
+        this.broadcast({ t: 'tree:respawn', i, x: rec.x, y: rec.y, z: rec.z, scale: rec.scale, yaw: rec.yaw, by: c.id });
+        return;
+      }
+      case 'resource:respawn': {
+        const id = cleanText(msg.id, 64, ''), type = cleanText(msg.type, 32, ''), t = w.resources.get(id);
+        if (!t || t.alive || !['stone', 'metal', 'sulfur', 'high_quality_metal'].includes(type) || !id.startsWith(type + '-')) return;
+        if (![msg.x, msg.y, msg.z, msg.scale].every((n) => Number.isFinite(Number(n)))) return;
+        const rec = { ...t, type, alive: true, health: RESOURCE_HITS, hitsTaken: 0, respawned: true, diedAt: null,
+          x: clampNum(msg.x, -10000, 10000, 0), y: clampNum(msg.y, -1000, 5000, 0), z: clampNum(msg.z, -10000, 10000, 0),
+          scale: clampNum(msg.scale, 0.1, 8, 1) };
+        w.resources.set(id, rec);
+        this.broadcast({ t: 'resource:respawn', id, type, x: rec.x, y: rec.y, z: rec.z, scale: rec.scale, by: c.id });
+        return;
+      }
+      case 'hemp:respawn': {
+        const id = cleanText(msg.id, 64, ''), t = w.hemp.get(id);
+        if (!t || t.alive || !/^hemp-\d+$/.test(id)) return;
+        if (![msg.x, msg.y, msg.z, msg.scale].every((n) => Number.isFinite(Number(n)))) return;
+        const rec = { ...t, alive: true, respawned: true, pickedAt: null,
+          x: clampNum(msg.x, -10000, 10000, 0), y: clampNum(msg.y, -1000, 5000, 0), z: clampNum(msg.z, -10000, 10000, 0),
+          scale: clampNum(msg.scale, 0.2, 4, 1), yaw: clampNum(msg.yaw, -1e6, 1e6, 0) };
+        w.hemp.set(id, rec);
+        this.broadcast({ t: 'hemp:respawn', id, x: rec.x, y: rec.y, z: rec.z, scale: rec.scale, yaw: rec.yaw, by: c.id });
         return;
       }
       case 'hemp:pick': {
