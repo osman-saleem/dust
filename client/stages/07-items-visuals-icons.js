@@ -887,7 +887,16 @@ function buildBandageMesh(scale = 1) {
   const cloth = new THREE.MeshStandardMaterial({ color: 0xefe6cf, roughness: 0.92, metalness: 0 });
   const shade = new THREE.MeshStandardMaterial({ color: 0xcfc2a3, roughness: 0.95, metalness: 0 });
   const red = new THREE.MeshStandardMaterial({ color: 0xc83e3b, roughness: 0.72, metalness: 0 });
-  const add = (geo, mat, x = 0, y = 0, z = 0) => { const m = new THREE.Mesh(geo, mat); m.position.set(x * S, y * S, z * S); g.add(m); return m; };
+  const add = (geo, mat, x = 0, y = 0, z = 0) => {
+    // Geometry and positions are both in the same local units; the group's
+    // single uniform S scale then sizes the whole roll. Scaling positions by S
+    // here too pulled the badge/ridges under the outer cylinder surface, so
+    // depth-correct rendering hid the red cross behind the gauze.
+    const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z);
+    // Roll, wrap ridges, cross badge and loose tail are solid overlapping
+    // parts: use the depth-buffer viewmodel contract, never painter ordering.
+    m.userData.vmDepthTest = true; g.add(m); return m;
+  };
   const roll = new THREE.CylinderGeometry(0.14, 0.14, 0.27, 18, 1, false); roll.rotateZ(Math.PI / 2); add(roll, cloth);
   for (const x of [-0.072, 0.0, 0.072]) {
     const ridge = new THREE.TorusGeometry(0.1405, 0.008, 5, 18); ridge.rotateY(Math.PI / 2); add(ridge, shade, x, 0, 0);
