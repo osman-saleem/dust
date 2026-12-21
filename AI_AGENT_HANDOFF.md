@@ -47,6 +47,9 @@ with squad call-outs, reaction-delayed/aim-error rifle or Uzi firing through
 the real gun API, wall cover/retreat and incoming-damage interrupts that pause
 and later resume real worker jobs. Bot C4 planting, suppression/flanking,
 formations, breach orders and a tactical HUD are not implemented.
+The next prerequisite increment is pure only: `production.js` expands desired
+stock through real craft/furnace recipes into ordered operations/raw/fuel
+needs. It is not yet connected to BaseManager job execution.
 The “Dust today” and “First moves” notes below describe the state when this
 handoff was originally written; re-check the current code before acting on them.
 

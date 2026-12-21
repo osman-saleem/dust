@@ -1887,6 +1887,31 @@ room.stopBaseManager('stone-yard', 'done');
   The current manager is a sound ledger/reservations/two-worker supply slice,
   not the full autonomous BaseManager/raid acceptance.
 
+### Phase 5 prerequisite progress — pure recipe/furnace production planner
+
+`server/agents/production.js` now provides `ProductionPlanner`, a pure
+deterministic backward expansion over the real shared `CRAFT_RECIPES`,
+`FURNACE_RECIPES`, yields and furnace burn constants. `new ProductionPlanner({stock}).plan({item:qty})`
+consumes existing finished stock first, scales hand-craft batches/yields,
+recurses ingredients, models furnace ore counts, exact burn-seconds,
+fractional fuel wood and whole charcoal coproduct, credits charcoal toward
+other needs, expands remaining charcoal as additional wood burn, and returns
+bottom-up dependency-ordered operations plus raw-item demands and estimated
+ore/axe hits. Missing routes (for example cloth without a gathering route in
+this planner) are explicit gaps rather than fabricated operations.
+
+Examples from actual current recipes: one C4 expands to 2000 gunpowder crafts
+→40000 sulfur ore plus furnace fuel/coproduct wood; `uzi:1` +
+`9mm_bullets:4` expands to real metal/high-quality-metal/sulfur smelts and
+crafts with all prerequisites represented. `node dbg/production_unit.js`
+**8/8** verifies stock offsets, batch scaling, recursive ordering, C4 scale,
+fuel/charcoal accounting and explicit unsupported gaps.
+
+**This is planning only, not yet executable Phase 5 completion.**
+`BaseManager` does not yet convert these operations into craft/smelt/withdraw/
+fuel jobs, reserve real materials/slots, or execute the two-worker production
+chain. Thus the full prerequisite remains unfinished.
+
 ### Phase 6 — first tactical combat slice
 
 This is a working small-arena tactical slice, **not full Phase 6**. Opt in with
