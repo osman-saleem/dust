@@ -123,6 +123,10 @@ function throwItem(slot) {
   dropped.push(rec);
   if (MP && !applyingRemote) MP.publishDropAdd(rec);
   renderSlots();
+  // Dropping a non-gun held stack (axe, pickaxe, bandage, food, furnace, …)
+  // leaves the selected hotbar slot empty; clear its viewmodel/build mode via
+  // the normal selector instead of leaving the item visibly stuck in-hand.
+  if (slot === HOTBAR_START + selected) selectHotbar(selected);
 }
 
 function restItem(it) {
