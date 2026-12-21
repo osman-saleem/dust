@@ -24,5 +24,6 @@
 /spawnhemp, which spawns a hemp on the ground where im looking
 /noclip, which lets me fly around without collision, wasd to move horizontally and space/ctrl to go up/down, holding shift makes me fly faster
 /kickbots, which removes all bots from the server. right now after i spawn a bot and kill it, i still see the bots in the "online" section, showing me that they are still on the server taking up resources. honestly killing them should remove them entirely as well, but /kickbots can let me remove the ones that are alive
+   DONE e63a641 (merged b4b9488) - Real chat /spawnnode, /spawntree, /spawnhemp materialize persistent authoritative dynamic entities; /noclip collision-free WASD+Space/Ctrl+Shift flight; /kickbots clears roster, lethal bot hits auto-remove. dbg/task65_commands.js24/24. Details in todo-progress.md.
 
 9. if i drag an item in my inventory to my hotbar on the currently held item, even after that item has been swapped away my character is still holding it. fix that. 
