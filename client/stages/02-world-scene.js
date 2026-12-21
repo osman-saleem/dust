@@ -159,6 +159,9 @@ function updateSky(dt) {
   const nightDim = 1 - 0.62 * nightT;
   terrainMat.color.setScalar(nightDim);
   waterMat.color.copy(WATER_BASE).multiplyScalar(nightDim);
+  // The high-quality ore's studio reflections/self-fill are not scene-lit;
+  // fade them to a dark matte under the same night factor that dims the island.
+  if (typeof applyResourceNightLighting === 'function') applyResourceNightLighting();
   if (treeBillboards.length || foliageBillboardMeshes.length) {
     // Match the baked daytime sprite to the live light level (normalized
     // against full daylight) so the LOD sprites fade with the scene instead

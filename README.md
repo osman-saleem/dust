@@ -2579,6 +2579,21 @@ Additional gameplay regressions:
   `task50_reload_quarter.png`, `task50_reload_almost.png`,
   `task50_reload_complete.png`.
 
+## Night visibility of high-quality metal ore
+
+The polished high-quality ore keeps its bright silver studio reflections and
+clearcoat during daylight, but those lighting-independent contributions fade
+with the world's `worldNightAmount`: at deep night the studio environment,
+emissive self-fill and clearcoat are zero and the material becomes a rough,
+low-metal matte rock under the same moon/hemisphere lights as ordinary nodes.
+Sunrise restores the original values exactly. The material is shared by every
+high-quality node and its dropped/held ore model, while stone, metal and sulfur
+materials are unchanged. Regression: `SHOT=1 node dbg/task67_hq_night.js` passes
+**8/8**, measuring actual frozen-frame ore pixels: daytime mean luminance
+187.53 -> midnight 20.01 (about -89%), no brighter than an ordinary stone
+boulder at the same midnight (25.39). Inspected screenshots:
+`dbg/task67_hq_day.png`, `dbg/task67_hq_night.png`, `dbg/task67_stone_night.png`.
+
 ## Remote-player airborne pose
 
 Remote avatars keep a persistent airborne blend while `onGround` is false. The

@@ -203,6 +203,33 @@ for (const kind of Object.keys(RESOURCE_TYPES)) {
   capFog(mat);
   resourceMats[kind] = mat;
 }
+// The polished-metal look is a daylight response. Its bright studio
+// environment, clear coat and emissive self-fill do not receive scene light,
+// so leaving them active made high-quality ore glow like a lamp at midnight
+// while every ordinary rock went dark. Interpolate those highlights out with
+// worldNightAmount; at deep night the ore becomes a matte rock which responds
+// only to the same moon/hemisphere lights as its neighbours. Keep the original
+// daylight values exact so sunrise restores the full polished PBR material.
+const HQ_ORE_DAY = Object.freeze({
+  envMapIntensity: 2.15, emissiveIntensity: 0.34, roughness: 0.13,
+  metalness: 0.9, clearcoat: 1.0, diffuse: 1.0,
+});
+const HQ_ORE_NIGHT = Object.freeze({
+  envMapIntensity: 0, emissiveIntensity: 0, roughness: 0.86,
+  metalness: 0.04, clearcoat: 0.0, diffuse: 0.30,
+});
+function applyResourceNightLighting() {
+  const mat = resourceMats[HIGH_QUALITY_RESOURCE_KIND];
+  if (!mat) return;
+  const night = THREE.MathUtils.clamp(Number(worldNightAmount) || 0, 0, 1);
+  mat.envMapIntensity = THREE.MathUtils.lerp(HQ_ORE_DAY.envMapIntensity, HQ_ORE_NIGHT.envMapIntensity, night);
+  mat.emissiveIntensity = THREE.MathUtils.lerp(HQ_ORE_DAY.emissiveIntensity, HQ_ORE_NIGHT.emissiveIntensity, night);
+  mat.roughness = THREE.MathUtils.lerp(HQ_ORE_DAY.roughness, HQ_ORE_NIGHT.roughness, night);
+  mat.metalness = THREE.MathUtils.lerp(HQ_ORE_DAY.metalness, HQ_ORE_NIGHT.metalness, night);
+  mat.clearcoat = THREE.MathUtils.lerp(HQ_ORE_DAY.clearcoat, HQ_ORE_NIGHT.clearcoat, night);
+  const diffuse = THREE.MathUtils.lerp(HQ_ORE_DAY.diffuse, HQ_ORE_NIGHT.diffuse, night);
+  mat.color.setScalar(diffuse);
+}
 
 function resourceSpotClear(x, z, r) {
   for (const c of nearbyColliders(x, z)) {
