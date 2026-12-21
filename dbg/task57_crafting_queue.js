@@ -26,7 +26,7 @@ const near = (a, b, t = 1e-6) => typeof a === 'number' && typeof b === 'number' 
     tools: { Axe: { out: ['axe', 1], cost: { wood: 100, metal: 75 } }, Pickaxe: { out: ['pickaxe', 1], cost: { wood: 100, metal: 125 } } },
     construction: { 'Building Plan': { out: ['build_plan', 1], cost: { wood: 20 } }, Ladder: { out: ['ladder', 1], cost: { wood: 300 } }, 'Code Lock': { out: ['code_lock', 1], cost: { metal: 100 } } },
     clothing: {}, ammo: { Gunpowder: { out: ['gunpowder', 1], cost: { sulfur: 20, charcoal: 30 } }, '9mm': { out: ['9mm_bullets', 4], cost: { gunpowder: 5, metal: 10 } }, 'Rifle Ammo': { out: ['rifle_bullets', 3], cost: { gunpowder: 5, metal: 10 } } },
-    medical: {}, weapons: { Rifle: { out: ['rifle', 1], cost: { metal: 475, high_quality_metal: 5 } }, Uzi: { out: ['uzi', 1], cost: { metal: 200, high_quality_metal: 10 } } }, miscellaneous: {},
+    medical: { Bandage: { out: ['bandage', 1], cost: { cloth: 5 } } }, weapons: { Rifle: { out: ['rifle', 1], cost: { metal: 475, high_quality_metal: 5 } }, Uzi: { out: ['uzi', 1], cost: { metal: 200, high_quality_metal: 10 } } }, miscellaneous: {},
   };
   const catalog = await ev(() => ({ cats: __island.crafting.categories.map((c) => ({ id: c.id, label: c.label })), recipes: __island.crafting.recipes.map((r) => ({ id: r.id, category: r.category, label: r.label, outId: r.outId, outCount: r.outCount, cost: { ...r.cost }, timeMs: r.timeMs })), gp: { name: __island.items.gunpowder && __island.items.gunpowder.name, icon: __island.items.gunpowder && __island.items.gunpowder.iconUrl, stack: __island.items.gunpowder && __island.items.gunpowder.stack }, base: CRAFT_DEFAULT_TIME_MS, state: { open: __island.crafting.open, inv: __island.inventory.open, options: __island.optionsOpen } }));
   const expCats = [['items', 'Items'], ['tools', 'Tools'], ['construction', 'Construction'], ['clothing', 'Clothing'], ['ammo', 'Ammo'], ['medical', 'Medical'], ['weapons', 'Weapons'], ['miscellaneous', 'Miscellaneous']];
@@ -36,7 +36,7 @@ const near = (a, b, t = 1e-6) => typeof a === 'number' && typeof b === 'number' 
     if (actual.length !== Object.keys(list).length) catalogOk = false;
     for (const r of actual) { const e = list[r.label]; if (!e || r.outId !== e.out[0] || r.outCount !== e.out[1] || JSON.stringify(r.cost) !== JSON.stringify(e.cost)) catalogOk = false; }
   }
-  check('catalog has the eight requested categories in order and exactly the 11 recipes with requested names, yields and ingredient amounts', catalogOk && catalog.recipes.length === 11 && catalog.recipes.every((r) => r.timeMs === 5000) && catalog.base === 5000, catalog.recipes);
+  check('catalog has the eight requested categories in order and exactly the 12 recipes (including the new cloth bandage) with requested names, yields and ingredient amounts', catalogOk && catalog.recipes.length === 12 && catalog.recipes.every((r) => r.timeMs === 5000) && catalog.base === 5000 && catalog.recipes.find((r) => r.id === 'bandage').timeMs === 5000, catalog.recipes);
   check('Gunpowder is a real stackable inventory item with its own drawn PNG icon; ammo recipes output the existing physical bullet stacks', !!catalog.gp.name && catalog.gp.stack === 1000 && /^data:image\/png;base64,/.test(catalog.gp.icon) && catalog.gp.icon.length > 1500 && catalog.recipes.find((r) => r.id === 'gunpowder').outId === 'gunpowder' && catalog.recipes.find((r) => r.id === '9mm').outId === '9mm_bullets' && catalog.recipes.find((r) => r.id === 'rifle_ammo').outId === 'rifle_bullets', catalog.gp);
   check('initial crafting menu is closed and plain gameplay has no inventory/options visible', !catalog.state.open && !catalog.state.inv && !catalog.state.options, catalog.state);
 
@@ -69,11 +69,11 @@ const near = (a, b, t = 1e-6) => typeof a === 'number' && typeof b === 'number' 
     uiCategories[id] = await ev(() => { const el = document.getElementById('crafting-ui'); const active = [...el.querySelectorAll('.craft-nav-btn.active')].map((b) => b.dataset.craftCategory); const cards = [...el.querySelectorAll('.craft-recipe')]; return { title: el.querySelector('.craft-heading').textContent, active, names: cards.map((c) => c.querySelector('.craft-recipe-name').textContent), costs: cards.map((c) => [...c.querySelectorAll('.craft-cost')].map((x) => x.textContent).join(' + ')), yields: cards.map((c) => { const y = c.querySelector('.craft-yield'); return y ? y.textContent : 'makes 1'; }), empty: el.querySelector('.craft-empty')?.textContent || '' }; });
     const list = expected[id];
     let ok = uiCategories[id].title === label && uiCategories[id].active.join() === id && uiCategories[id].names.join('|') === Object.keys(list).join('|');
-    uiCategories[id].names.forEach((name, i) => { const e = list[name]; const cs = Object.entries(e.cost).map(([ing, n]) => n + ' ' + ({ stone: 'Stone', wood: 'Wood', metal: 'Metal', sulfur: 'Sulfur', charcoal: 'Charcoal', gunpowder: 'Gunpowder', high_quality_metal: 'High Quality Metal' }[ing])).join(' + '); if (uiCategories[id].costs[i] !== cs || uiCategories[id].yields[i] !== (e.out[1] > 1 ? 'makes ' + e.out[1] : 'makes 1')) ok = false; });
+    uiCategories[id].names.forEach((name, i) => { const e = list[name]; const cs = Object.entries(e.cost).map(([ing, n]) => n + ' ' + ({ stone: 'Stone', wood: 'Wood', metal: 'Metal', sulfur: 'Sulfur', charcoal: 'Charcoal', gunpowder: 'Gunpowder', high_quality_metal: 'High Quality Metal', cloth: 'Cloth' }[ing])).join(' + '); if (uiCategories[id].costs[i] !== cs || uiCategories[id].yields[i] !== (e.out[1] > 1 ? 'makes ' + e.out[1] : 'makes 1')) ok = false; });
     if (Object.keys(list).length === 0) ok = ok && uiCategories[id].empty.length > 0;
     if (!ok) check('category UI mismatch ' + id + ' ' + JSON.stringify(uiCategories[id]), false);
   }
-  check('real clicks on all eight sidebar categories switch the active button and render exactly the requested recipes/costs/yields; Clothing/Medical/Miscellaneous are explicitly empty', Object.keys(expected).every((id) => { const list = expected[id]; return uiCategories[id].title && uiCategories[id].active.join() === id && uiCategories[id].names.join('|') === Object.keys(list).join('|') && (Object.keys(list).length ? uiCategories[id].empty === '' : uiCategories[id].empty.length > 0); }), uiCategories);
+  check('real clicks on all eight sidebar categories switch the active button and render exactly the requested recipes/costs/yields (Medical shows 5 Cloth → Bandage 5s); Clothing/Miscellaneous are explicitly empty', Object.keys(expected).every((id) => { const list = expected[id]; return uiCategories[id].title && uiCategories[id].active.join() === id && uiCategories[id].names.join('|') === Object.keys(list).join('|') && (Object.keys(list).length ? uiCategories[id].empty === '' : uiCategories[id].empty.length > 0); }), uiCategories);
 
   // ---- WASD + Shift + jump while crafting menu is open -------------------
   await ev(() => { const I = __island; I.warp(20, 20); I.setYaw(0); I.setPitch(0); I.player.vel.set(0, 0, 0); }); await sleep(160);
@@ -180,7 +180,7 @@ const near = (a, b, t = 1e-6) => typeof a === 'number' && typeof b === 'number' 
     }
     return out;
   });
-  let allOk = allRecipes.length === 11;
+  let allOk = allRecipes.length === 12;
   for (const r of allRecipes) {
     const e = expected[catalog.recipes.find((x) => x.id === r.id).category][catalog.recipes.find((x) => x.id === r.id).label];
     if (!r.jobAccepted || r.queued.durationMs !== 5000) allOk = false;
@@ -191,9 +191,9 @@ const near = (a, b, t = 1e-6) => typeof a === 'number' && typeof b === 'number' 
     if (r.afterComplete.counts[e.out[0]] !== (e.cost[e.out[0]] ? 1 : 0) + e.out[1]) allOk = false;
     if (!r.afterComplete.last || r.afterComplete.last.recipeId !== r.id || r.afterComplete.last.outId !== e.out[0] || r.afterComplete.last.outCount !== e.out[1]) allOk = false;
   }
-  check('all 11 recipes consume their exact listed inventory costs immediately and, after one deterministic 5000 ms game tick each, grant the exact item/yield (including 4x 9mm, 3x rifle ammo, gunpowder, tools/plans/locks/guns/furnace)', allOk, allRecipes.map((r) => ({ id: r.id, queued: r.afterEnqueue, done: r.afterComplete })));
+  check('all 12 recipes consume their exact listed inventory costs immediately and, after one deterministic 5000 ms game tick each, grant the exact item/yield (including the cloth bandage, 4x 9mm, 3x rifle ammo, gunpowder, tools/plans/locks/guns/furnace)', allOk, allRecipes.map((r) => ({ id: r.id, queued: r.afterEnqueue, done: r.afterComplete })));
   const queueCounts = await ev(() => { const s = __island.crafting.stats; return { enqueued: s.enqueued, completed: s.completed, cancelled: s.cancelled, items: s.itemsCompleted }; });
-  check('queue statistics tally every real/API completion and cancellation so far (14 accepted, 12 completed, 2 cancelled; 17 output items delivered including ammo yields)', queueCounts.enqueued === 14 && queueCounts.completed === 12 && queueCounts.cancelled === 2 && queueCounts.items === 17, queueCounts);
+  check('queue statistics tally every real/API completion and cancellation so far (15 accepted, 13 completed, 2 cancelled; 18 output items delivered including ammo yields)', queueCounts.enqueued === 15 && queueCounts.completed === 13 && queueCounts.cancelled === 2 && queueCounts.items === 18, queueCounts);
 
   // Per-item editable time.
   const editable = await ev(() => {

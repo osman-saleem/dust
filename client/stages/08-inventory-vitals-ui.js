@@ -364,6 +364,7 @@ function enterDeath(cause) {
   ladderLaunch = false; ladderJumpLatch = false; ladderJumpTicks = 0;
   primaryHeld = false;
   cancelGunActions();
+  if (typeof cancelBandage === 'function') cancelBandage('dead');
   if (BOW.drawing || BOW.rmbHeld) releaseBowDraw();
   furnaceHold = null;
   codeLockHold = null;
@@ -690,6 +691,7 @@ renderer.domElement.addEventListener('mousedown', (e) => {
   if (e.button === 0) {
     if (vmId === 'bow') tryFireBow(); // only fires when RMB holds a fully drawn bow
     else if (vmId === 'rifle' || vmId === 'uzi') startGunTrigger();
+    else if (vmId === 'bandage') tryApplyBandage();
     else if (ITEMS[vmId] && ITEMS[vmId].category === 'deployable') tryPlaceDeployable();
     else if (SWING_CFG[vmId]) {
       primaryHeld = true; // holding LMB keeps swinging axe/pickaxe at its cadence

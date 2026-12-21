@@ -163,6 +163,38 @@ work. `/work` creates the worker and starts its script.
   `botRunScript` calls, not only `/work`, get the same in-game cards. The card
   remains as the last run status for that bot until replaced/removed.
 
+### Bandages and the held application timer
+
+- **Recipe.** The **Medical** tab now contains a **Bandage** card: exactly
+  **5 Cloth → 1 Bandage**, taking the normal editable **5 seconds** in the
+  crafting queue. Bandage stacks to 1,000, has its own drawn gauze-roll/red-cross
+  icon and is never part of the default spawn loadout. Cloth comes from wild
+  hemp bushes.
+- **Holding and applying.** Put a Bandage stack on the hotbar and select it to
+  hold its code-built 3D gauze roll (cream wrap ridges, red cross badge and
+  curled tail). **LMB** starts a **3.000-second** application using real game
+  time. Repeated clicks do not stack or restart it. Switching the held item,
+  throwing the stack or dying cancels it with no heal and no consumption. At
+  full health or with no bandage, LMB is a harmless refusal.
+- **Healing.** Only completion consumes exactly one real Bandage and restores
+  **+5 health**, clamped at 100. A partial application never heals. The HUD
+  immediately shows the new health. Online the room measures the application,
+  requires the persistent profile to hold a bandage, consumes it at completion,
+  adds the fixed +5 itself and broadcasts `player:heal` plus authoritative
+  player state to observers; early/spam finish requests are rejected.
+- **Same timer animation.** While applying, the bandage's hotbar icon gets the
+  same warm-gold `.reload-pie` ring as firearm reloads: at the start the whole
+  disc is gold and a transparent wedge grows clockwise from the top as
+  `--reload-gone` sweeps 0→360°, leaving the bandage icon visible underneath.
+  It stays centred over the actual inventory icon in both normal gameplay and
+  the open inventory, then is removed at completion/cancellation. Diagnostics:
+  `window.__island.bandage` (`active`, `start`, `cancel`, `tick`,
+  `durationMs:3000`, `heal:5`, `stats.started/completed/cancelled/restored`).
+  `SHOT=1 node dbg/task59_bandage.js` passes 15/15 and writes inspected
+  `dbg/task59_bandage_recipe.png`, `task59_bandage_holding.png`,
+  `task59_bandage_timing.png` and `task59_bandage_applying.png` (inventory open,
+  pie over the icon around one-third elapsed, health still 60).
+
 ## Wild hemp and cloth
 
 - **Procedural hemp bushes.** The grassy island carries about 2,000 wild hemp
@@ -622,10 +654,10 @@ from near spawn out past 2.6 km. Broken nodes still do not respawn.
   equip, `applyViewmodelNightLighting` scales each held model's own cloned
   albedo and emissive material colours from white toward a cool moonlit tint:
   **24% red / 28% green / 38% blue** at deep night (weighted albedo is about
-  0.279 of daylight). This covers all twelve supported held models — axe,
+  0.279 of daylight). This covers every supported held model — axe,
   pickaxe, bow (plus its nocked-arrow overlay), Rifle, Uzi, stone, sulfur ore,
   metal ore, high-quality metal ore, tied wood bundle, build blueprint and
-  clay furnace. Tools/resources were still world-lit but read too bright at
+  clay furnace and the gauze Bandage roll. Tools/resources were still world-lit but read too bright at
   midnight under their camera rig; guns use a dedicated fixed studio overlay,
   so this explicit tint synchronizes both paths. Only viewmodel materials are
   touched: the HUD, additive muzzle flash/smoke sprites, tracers and world
@@ -945,8 +977,9 @@ ingredient chips (missing ingredients tinted pale red), and its per-item time.
 | Ammo | Rifle Ammo | 5 gunpowder + 10 metal | **3** × rifle bullets | 5 s |
 | Weapons | Rifle | 475 metal + 5 high-quality metal | 1 rifle | 5 s |
 | Weapons | Uzi | 200 metal + 10 high-quality metal | 1 Uzi | 5 s |
+| Medical | Bandage | 5 cloth | 1 bandage | 5 s |
 
-Clothing, Medical and Miscellaneous are present, selectable categories with
+Clothing and Miscellaneous are present, selectable categories with
 nothing craftable yet (an unobtrusive empty-state line is shown). Gunpowder is
 a new stackable inventory item (`ITEMS.gunpowder`, 1000 cap) with a drawn
 powder-heap PNG icon because it has no authored 3D model; ammo yields use the

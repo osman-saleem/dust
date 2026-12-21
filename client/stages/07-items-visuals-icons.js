@@ -857,6 +857,54 @@ function makeBulletIconUrl(kind) {
 ITEMS.rifle_bullets.iconUrl = makeBulletIconUrl('rifle');
 ITEMS['9mm_bullets'].iconUrl = makeBulletIconUrl('9mm');
 
+// Bandage: cream gauze roll with wrapped ridges and a red medical cross.
+function makeBandageIconUrl() {
+  const cv = document.createElement('canvas'); cv.width = cv.height = 128;
+  const c = cv.getContext('2d'); c.lineJoin = 'round'; c.lineCap = 'round';
+  const roll = (x, y, rx, ry, rot, fill, stroke) => {
+    c.save(); c.translate(x, y); c.rotate(rot); c.beginPath(); c.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+    c.fillStyle = fill; c.fill(); c.strokeStyle = stroke; c.lineWidth = 3; c.stroke(); c.restore();
+  };
+  roll(52, 70, 38, 36, 0, '#d7ccb1', '#756a54');
+  roll(82, 67, 36, 35, 0, '#f3ebd6', '#80735b');
+  c.strokeStyle = '#c2b59a'; c.lineWidth = 3;
+  for (let i = 0; i < 4; i++) { c.beginPath(); c.ellipse(82, 67, 29 - i * 6, 30 - i * 6, 0, -.9, 1.4); c.stroke(); }
+  roll(82, 67, 13, 13, 0, '#a99c81', '#80735b');
+  // Red cross badge sits on the front wrap of the roll.
+  c.fillStyle = '#c83e3b'; c.beginPath(); c.roundRect(73, 23, 18, 51, 5); c.fill();
+  c.beginPath(); c.roundRect(56, 39, 52, 18, 5); c.fill();
+  c.strokeStyle = '#8c2928'; c.lineWidth = 2; c.strokeRoundRect?.(73, 23, 18, 51, 5);
+  c.strokeStyle = 'rgba(255,255,255,.45)'; c.lineWidth = 3;
+  c.beginPath(); c.moveTo(77, 29); c.lineTo(77, 67); c.stroke();
+  return cv.toDataURL();
+}
+ITEMS.bandage.iconUrl = makeBandageIconUrl();
+
+// Held bandage model: a plump wrapped gauze cylinder with raised wrap ridges
+// and a cross badge facing the eye. Authored entirely from Three primitives.
+function buildBandageMesh(scale = 1) {
+  const g = new THREE.Group(); const S = scale || 1;
+  const cloth = new THREE.MeshStandardMaterial({ color: 0xefe6cf, roughness: 0.92, metalness: 0 });
+  const shade = new THREE.MeshStandardMaterial({ color: 0xcfc2a3, roughness: 0.95, metalness: 0 });
+  const red = new THREE.MeshStandardMaterial({ color: 0xc83e3b, roughness: 0.72, metalness: 0 });
+  const add = (geo, mat, x = 0, y = 0, z = 0) => { const m = new THREE.Mesh(geo, mat); m.position.set(x * S, y * S, z * S); g.add(m); return m; };
+  const roll = new THREE.CylinderGeometry(0.14, 0.14, 0.27, 18, 1, false); roll.rotateZ(Math.PI / 2); add(roll, cloth);
+  for (const x of [-0.072, 0.0, 0.072]) {
+    const ridge = new THREE.TorusGeometry(0.1405, 0.008, 5, 18); ridge.rotateY(Math.PI / 2); add(ridge, shade, x, 0, 0);
+  }
+  add(new THREE.BoxGeometry(0.205, 0.205, 0.025), cloth, 0.012, 0.005, 0.142);
+  add(new THREE.BoxGeometry(0.135, 0.043, 0.022), red, 0.012, 0.005, 0.159);
+  add(new THREE.BoxGeometry(0.043, 0.135, 0.022), red, 0.012, 0.005, 0.159);
+  // A short unrolled tail curls out of the right side to read as gauze.
+  const tail = new THREE.MeshStandardMaterial({ color: 0xe8deca, roughness: 0.94, metalness: 0, side: THREE.DoubleSide });
+  const flap = new THREE.PlaneGeometry(0.23, 0.20, 3, 1);
+  const p = flap.attributes.position;
+  for (let i = 0; i < p.count; i++) { const u = p.getX(i) / 0.23; p.setZ(i, Math.sin(u * 3.2) * 0.045); p.setY(i, p.getY(i) - u * u * 0.07); }
+  flap.computeVertexNormals(); add(flap, tail, 0.19, -0.075, 0.055);
+  g.scale.setScalar(S); g.userData.isItemModel = true; g.name = 'bandage-held-model';
+  return g;
+}
+
 // Authored PBR firearms act like solid multi-part held/world props. The
 // loader lives in gun-models.js and is awaited from boot before this stage.
 const GUN_STUDIO_ENV = makeGunStudioEnvironment(renderer);
@@ -889,3 +937,8 @@ ITEMS.chest.viewmodel = { kind: 'chest', scale: 0.18 };
 ITEM_VIEWMODEL_BUILDERS.small_chest = { kind: 'chest', chestKind: 'small_chest', scale: 0.23 };
 ITEM_VIEWMODEL_POSES.small_chest = { rest: { p: [0.30, -0.245, -0.615], r: [0.09, -0.30, 0.018] } };
 ITEMS.small_chest.viewmodel = { kind: 'chest', chestKind: 'small_chest', scale: 0.23 };
+// A held gauze roll, low right so the reticle and HUD stay clear while the
+// three-second application pie runs over its hotbar slot.
+ITEM_VIEWMODEL_BUILDERS.bandage = { kind: 'bandage', scale: 0.78 };
+ITEM_VIEWMODEL_POSES.bandage = { rest: { p: [0.315, -0.215, -0.59], r: [0.16, -0.52, -0.72] } };
+ITEMS.bandage.viewmodel = { kind: 'bandage', scale: 0.78 };
