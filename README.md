@@ -117,7 +117,7 @@ back to gameplay as with ordinary chat):
   load-order contract, per-stage map and “where to edit what” guide.
 - `server.js` is the small CLI/entry point. Its dependency-free HTTP/WebSocket
   implementation lives in `server/`: `config`, `util`, `combat`, `furnace`,
-  `room`, `transport`, `persistence`, `app`, `commands`, and `agents/runtime`/`actions`/`navigation`/`demo`.
+  `room`, `transport`, `persistence`, `app`, `commands`, and `agents/runtime`/`actions`/`navigation`/`world-view`/`worker`/`demo`.
   `shared/game-rules.js` and `shared/terrain-height.js` are the UMD gameplay-data
   and deterministic-island modules loaded by both Node and the browser. See [`server/README.md`](server/README.md)
   for the dependency graph, protocol responsibilities and extension guide.
@@ -1235,6 +1235,167 @@ room.botStopNavigation('bot-alice'); // stop now and clear moving/speed
   future integration work. Phase 4 world-view/perception and Phase 5 jobs can
   now consume `botNavigateTo` instead of a test harness relocating bots.
 
+### Phase 4 — world view, perception and worker action runner
+
+`server/agents/world-view.js` and `server/agents/worker.js` add the handoff's
+Phase 4 slice. `AgentRuntime` attaches a read-only `WorldView` at
+`room.worldView` and an interruptible `WorkerRunner` at `room.agents.worker`.
+They are available without enabling extra client code. A worker is still a
+script runner: it executes explicit steps; it is not the Phase 5 job board or
+an autonomous base planner.
+
+```js
+// Static ore/tree locations are registered by the server adapter that owns
+// them. Dynamic condition/contents always come from room.world.
+const view = room.enableWorldView({
+  heightAt: require('./shared/terrain-height').sampleTerrain, // default already
+  perceptionRange: 32, memoryMs: 30000,
+  resources: [{ id: 'sulfur-50', type: 'sulfur', x: 150.88, z: 34.31, radius: 0.645 }],
+  trees: [{ index: 16035, x: 139.26, z: 30.91, radius: 1.76, species: 3 }],
+  // occluders: [{ id:'screen', a:[x,z], b:[x,z], minY:0, maxY:3 }],
+});
+const seen = view.snapshot('bot-miner', { radius: 25 });
+const ore = seen.resources.find((n) => n.id === 'sulfur-50');
+// {health:14,hitsTaken:0,alive:true,remainingRewards:{sulfur_ore:300},
+//  x,y,z,distance,observedAt:...,ageMs:0,visible:true,stale:false,freshness:'live'}
+const start = room.botRunScript('bot-miner', {
+  name: 'Sulfur field loop', speed: 2.4,
+  steps: [
+    { type: 'equip', tool: 'pickaxe' },
+    { type: 'gather', resourceId: 'sulfur-50', hits: 4 },
+    { type: 'goto', point: [155, 0, 37.5] },       // y is ignored; mesh supplies it
+    { type: 'deposit', containerUid: 'yard-chest', itemId: 'sulfur_ore' },
+  ],
+});
+room.botTask('bot-miner');                         // detached progress/result snapshot
+room.botInterruptTask('bot-miner', 'combat_priority'); // stops real action/path
+room.botResumeTask('bot-miner');                   // reissues from the current step
+room.botCancelTask('bot-miner', 'shift_over');     // terminal
+```
+
+- **Read-only facts, fresh vs remembered.** `snapshot(actorId,{radius,
+  includeStale,includeDepleted,includeFelled,...})` returns detached
+  `resources`, `trees`, `containers`, `stations`, `doors`, `players`,
+  `enemies` and `allies` arrays plus counts, numeric `at`, ISO timestamp and
+  revision. `nearbyResources`, `nearbyTrees`, `containers`, `stations`,
+  `doors`, `nearbyPlayers`, `enemies` are convenient live-only category
+  queries. Returned data is a clone: changing it cannot alter inventories,
+  station states or the world. View calls never write authoritative state;
+  only per-actor perception memory and a revision counter are internal.
+- **Catalog vs live state.** The real game scatters ore/tree meshes in the
+  browser, so server adapters register the deterministic static identities/
+  locations they are responsible for with `resources`/`resourceNodes` or
+  `trees` (or `addResource`/`addTree`). Server tests and the browser probe use
+  this API; they do not fabricate positions. Health/hits/remaining estimated
+  rewards for ore, felled state for trees, every chest slot, furnace fuel/ore/
+  output/progress, door open/lock/authorization, and player pose/health/tool
+  are read live from `room.world` on every refresh. A missing static catalog
+  entry simply is not discoverable by that view. The view does not yet
+  generate the entire procedural ore/tree catalog itself.
+- **Visibility and timestamps.** `observe`/`canSee`/`lineOfSight` combine the
+  query range, vertical eye height, actual shared terrain height sampling, and
+  opaque real `wall`/`wall_window` pieces plus closed real door leaves.
+  Optional server occluder segments can represent additional opaque geometry.
+  Fresh entities get `visible:true,stale:false,freshness:'live',observedAt:now`.
+  A hidden entity is absent from ordinary snapshots. `snapshot(...,{includeStale:true})`
+  returns its last-seen record marked `visible:false,stale:true,
+  freshness:'stale'` with the original `observedAt`/`ageMs`, not current hidden
+  health, position, contents or permissions. `recall(actorId)` returns
+  remembered facts only and always marks them `remembered` without refreshing.
+  Memory is per actor and expires after `memoryMs`; seeing the entity again
+  replaces it with fresh facts. Lock codes are never exposed by door queries
+  (only locked state and whether this actor is authorized).
+- **Containers/stations/doors.** Chest results contain cloned occupied
+  `{slot,id,count}` entries, used slots, slot capacity and update revision;
+  out-of-range/occluded containers are absent. Furnaces are `stations` with
+  cloned full state. Doors expose open/locked/per-requester authorized/access.
+  Ore queries default to live nodes and include actual remaining health,
+  hitsTaken, alive/depleted and estimated remaining rewards; `includeDepleted`
+  also shows exhausted nodes. Tree queries expose health/state and optionally
+  fallen trees. Players include id/name/isBot/team/relation/pose/health/alive/
+  tool only while visible; the relation is ally/enemy for two explicit
+  non-neutral teams, neutral otherwise, self when requested.
+- **Worker runner / Phase 2+3 integration.** A run is an ordered bounded list
+  (max 64 steps), with optional `{name,speed,repeats}`. Supported steps:
+  - `equip {tool}`: real timed Phase 2 equip action.
+  - `gather {resourceId,hits}`: requires a held physical pickaxe, auto-selects
+    a reachable standing point around the ore using real polygon paths, aims
+    at the node, and issues real gather actions until the requested hits or
+    natural depletion. A node vanishing at any time returns `target_gone`
+    promptly; naturally using its last health succeeds with `depleted:true`.
+    Returns `{resourceId,hits,gained,depleted,nodeType}` from real action
+    results. Wrong/missing tool, no space, unknown resource etc. are explicit
+    terminal failures. Trees/logs through the runner are not implemented yet;
+    only ore resource nodes use this specialized gather step.
+  - `goto {x,z}|{point:[x,y,z]}`: real Phase 3 route at the run speed.
+  - `deposit {containerUid,itemId,count?}`: auto-approaches a real chest,
+    aims, and deposits all carried `itemId` (or the requested count) through
+    the real transfer action. Returns the actual deposit result; `container_full`
+    is explicit.
+  - `openDoor {doorUid}`: approaches a real Phase 2 door and runs its real
+    `open_door` lock/authorization check. Success updates linked nav gates;
+    unauthorized/locked failure is reported as `door_locked`.
+  - `action {action,params}`: escape hatch for another Phase 2 primitive; the
+    caller chooses its params (no implicit approach/tool selection).
+  Movement/actions are performed only by existing runtimes. The runner does
+  not teleport, add items, or mutate node/chest state directly. Auto-approach
+  checks real start positions/reach and real `mesh.findPath` candidates around
+  the target; it uses no hidden path shortcut. Already-in-reach targets work
+  without a navigation mesh, but walking requires Phase 3 enabled.
+- **Results, interruption and cancellation.** `botRunScript` returns
+  `{ok,runId,name,status:'running',steps,repeats}` or a clear rejection
+  (`unknown_bot`, `dead`, `busy`, `bad_steps`, `bad_step`, ...). `botTask(id)`
+  gives a cloned run: status `running|interrupted|done|failed|cancelled`,
+  current step index/cycle, reason, result, per-step status/attempt timings/
+  reason/actual result and interruption count. `botInterruptTask(id,reason)`
+  cancels the worker-owned real action/path, clears moving/speed and leaves
+  the run resumable; `botResumeTask(id)` reissues navigation from the actual
+  stopped position and continues the current logical step. A canceled
+  wind-up did not land; a gather impact already committed during the recovery
+  window is counted once on resume, so interruption does not duplicate or
+  lose physical items. `botCancelTask` is terminal; removal or death cancels/
+  fails the run. Active action wind-ups, paths and worker progress are derived/
+  transient and are not exported as durable bot or room state. Normal
+  `worker:*`, `action:*`, `nav:*` debug events are recorded.
+- **Real doors and navigation links.** Phase 3 gates may now carry
+  `doorUid:'real-door-uid'` in `enableNavigation({gates})`. Before bot thinking
+  each Room tick, `syncDoorGates` copies the real door's open/locked/
+  authorized state into that gate. This is edge-only (same polygons); actual
+  human/Phase 2 opens, closes or authorization changes become path revisions.
+  Ordinary synthetic gates without `doorUid` keep their independent behavior.
+  A closed door fails a plain `goto` with `door_blocked` on the first
+  decision. An `openDoor` step can recover an authorized closed leaf, after
+  which `goto` walks through the now-open doorway. An enemy-locked door fails
+  promptly with `door_locked` and the bot stays outside. Link sync and the
+  runner do not automatically pick locks, guess codes or open arbitrary doors.
+- **Acceptance evidence.** `dbg/worker_unit.js` **31/31** deterministic checks
+  cover the complete gather→return→deposit loop with exact physical
+  conservation, validation, wrong tool/no nav/missing resource, node vanishing
+  during approach and after one hit, natural depletion, interrupt during
+  navigation and during action wind-up, resume without loss/duplication,
+  terminal cancel/removal/death, bounded repeats, synced closed/authorized/
+  enemy door cases. `dbg/worker_browser.js` **12/12** uses one real Edge
+  observer and the actual deterministic sulfur-50 node on real terrain:
+  page-derived ore/tree catalogs, real mesh carving, live snapshots, real-time
+  Miner equips pickaxe → four swings (ore rises21/42/64/85, node14→10 health)
+  → navigates back → deposits exactly85 sulfur ore in a rendered 48-slot
+  chest. The server trajectory tracks real terrain height exactly at every
+  sample; the observer sees the walking/swinging replicated bot and final
+  node/chest/server/browser facts all agree. `SHOT=1` writes inspected
+  `dbg/agents_phase4_worker_gather.png` (Miner with pickaxe beside the actual
+  yellow sulfur node) and `dbg/agents_phase4_worker_deposit.png` (Miner at the
+  rendered chest on its foundation in the same forest). The probe authors a
+  physical foundation+chest fixture through normal `build:add`/`deploy:add`
+  records because this slice tests the worker, not placement again.
+- **Limits/next.** This is one scripted worker loop over one registered small
+  arena/resource catalog, not Phase 5. No job records/priorities/reservations/
+  BaseManager, no automatic multi-resource chooser or self-directed retries,
+  no tree/log gathering through the runner, no full procedural server catalog
+  generation, no general visibility for foliage/transparent windows, and no
+  player-coordination/combat interrupts beyond caller-initiated pause/resume.
+  Phase 5 can build job/expiry/BaseManager layers on these observations and
+  action results; Phase 6 will supply tactical interrupt reasons.
+
 ## Persistent world state
 
 `node server.js` persists every room's dynamic world to
@@ -1464,6 +1625,46 @@ Additional gameplay regressions:
   ordinary typed chat still reaches both. `agents_spawnbot_chat.png` inspected:
   clear third-person observer view shows Scout facing Alice with axe and name
   tag on real grass, Bob/Alice/Scout roster and blue Dust spawned line.
+- `node dbg/world_view_unit.js` — **22/22** deterministic server checks:
+  validated resource/tree catalogs; detached sorted fresh snapshots with
+  consumed health/hits/estimated remaining rewards; fallen trees only when
+  requested; relationships/self; cloned actual chest contents/capacity/
+  revision; cloned furnace state; door authorization without leaking code;
+  mutations of returned data do not change world; timestamp/health refresh;
+  opaque real built wall hides actors/chests/furnaces/doors/ores behind it;
+  remembered facts retain last-seen health/position/contents/permissions and
+  original timestamp rather than following hidden state; per-actor memory;
+  expiry after memoryMs; fresh restoration after wall removal; closed/open
+  actual door leaf occlusion; explicit `occluders`; per-query radius; injected
+  terrain ridge occlusion; default shared DustTerrain; unknown actors/no
+  authoritative writes.
+- `node dbg/worker_unit.js` — **31/31** deterministic Room-clock checks: real
+  equip + four pickaxe swings on stone-101 + return + actual chest deposit285,
+  inventory/node/chest conservation, bounded real movement and replicated
+  moving/swing/tool, only4 resource:hit +1 chest:set, nav/action/worker events,
+  transient unattached save state, detached snapshots; malformed script
+  rejections; bare-array plan/custom speed; immediate wrong_tool/no_navigation/
+  unknown_resource; node vanishing while approaching cancels path/target_gone;
+  node vanishing after one physical hit leaves only71 stone; natural depletion
+  success with143 stone/depletedtrue; interrupt during navigation stops it and
+  resumes to completion without loss; interrupt during gather wind-up cancels
+  before impact and resume lands exactly2 hits; terminal cancel/removal/death;
+  three bounded repeated equip cycles; linked closed gate sync no rebuild;
+  initial closed door fails door_blocked; authorized openDoor recovers and goto
+  enters; enemy lock fails door_locked outside; external real-door change syncs
+  and an unoccupied goal succeeds.
+- `SHOT=1 node dbg/worker_browser.js` — **12/12**, self-hosted no-disk server
+  plus one real Edge observer. Actual deterministic ore/tree data and exact
+  terrain heights from the live page seed a walkable real arena; a rendered
+  foundation+48-slot chest fixture is world/deploy:add-backed. Miner starts
+  with real tools only; snapshots see actual sulfur-50/yield/tree/empty chest;
+  live20Hz loop samples tool/pickaxe/swing, intermediate yields21/42/64/85,
+  node health14→10/hits4, return walking, deposit85 only at final step,
+  server position elevation exact terrain each sample, bounded motion; browser
+  node/chest/remote model/roster agree and observer healthy/no errors.
+  Screenshots `dbg/agents_phase4_worker_gather.png` and
+  `dbg/agents_phase4_worker_deposit.png` inspected: Miner at the yellow sulfur
+  node with pickaxe, then beside the chest on its foundation in the forest.
 - `node dbg/task41_bow_handle_aligned.js` — checks the lowered/rolled resting
   pose, real RMB full draw (pose/scale/string), mid-handle point lying on the
   arrow axis with zero perpendicular offset, bow plane normal antiparallel to

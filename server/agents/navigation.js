@@ -233,7 +233,7 @@ class NavigationMesh {
     const barrier = { id, a: { x: a.x, z: a.z }, b: { x: b.x, z: b.z }, gateId: raw.gateId ? String(raw.gateId) : null,
       ...(raw.clearance !== undefined ? { clearance: Number(raw.clearance) } : {}) };
     this.barriers.set(id, barrier);
-    if (barrier.gateId && !this.gates.has(barrier.gateId)) this.gates.set(barrier.gateId, { id: barrier.gateId, open: false, locked: false, authorized: new Set() });
+    if (barrier.gateId && !this.gates.has(barrier.gateId)) this.gates.set(barrier.gateId, { id: barrier.gateId, open: false, locked: false, authorized: new Set(), doorUid: null });
     return true;
   }
 
@@ -288,7 +288,7 @@ class NavigationMesh {
     const key = String(id);
     if (!this.gates.has(key)) {
       if (!initial) return false;
-      this.gates.set(key, { id: key, open: false, locked: false, authorized: new Set() });
+      this.gates.set(key, { id: key, open: false, locked: false, authorized: new Set(), doorUid: null });
     }
     const gate = this.gates.get(key);
     let changed = false;
@@ -298,6 +298,7 @@ class NavigationMesh {
       const next = new Set(Array.isArray(patch.authorized) ? patch.authorized : [...patch.authorized]);
       if (next.size !== gate.authorized.size || [...next].some((v) => !gate.authorized.has(v))) { gate.authorized = next; changed = true; }
     }
+    if (initial && patch.doorUid !== undefined) gate.doorUid = typeof patch.doorUid === 'string' ? patch.doorUid : null;
     // Permission/open changes are edge rules only: zero polygon rebuilds.
     if (changed || initial) this.revision++;
     return true;

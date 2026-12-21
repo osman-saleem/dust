@@ -62,6 +62,7 @@ class Room {
     this.profiles = new Map();
     this._extra = {}; // unknown saved room-level fields, kept across saves
     this.agents = new AgentRuntime(this);
+    this.worldView = this.agents.worldView;
     this.world = {
       timeOfDay: 0.30, trees: new Map(), logs: new Map(), resources: new Map(),
       builds: new Map(), deployables: new Map(), drops: new Map(), arrows: new Map(),
@@ -250,6 +251,38 @@ class Room {
   botAction(id) { return this.agents.actions.get(id); }
   botCancelAction(id, reason = 'cancelled') {
     const result = this.agents.actions.cancel(id, reason);
+    if (result.ok) this.changed(true);
+    return result;
+  }
+
+  // ---- Phase 4: world view + scripted worker action runner ----------------
+  // The view is read-only towards the world. Catalog registration is for
+  // deterministic static scenery locations that server adapters own; health,
+  // contents, stations, doors and players are always read from room.world.
+  enableWorldView(options = {}) {
+    this.worldView.configure(options);
+    return this.worldView;
+  }
+  // Start an explicit ordered worker script. Progress is derived/transient;
+  // only ordinary physical bot/world mutations made by Phase 2 persist.
+  botRunScript(id, stepsOrPlan, options = {}) {
+    const result = this.agents.worker.start(id, stepsOrPlan, options);
+    if (result.ok) this.changed(false);
+    return result;
+  }
+  botTask(id) { return this.agents.worker.get(id); }
+  botInterruptTask(id, reason = 'interrupted', options = {}) {
+    const result = this.agents.worker.interrupt(id, reason, options);
+    if (result.ok) this.changed(false);
+    return result;
+  }
+  botResumeTask(id) {
+    const result = this.agents.worker.resume(id);
+    if (result.ok) this.changed(false);
+    return result;
+  }
+  botCancelTask(id, reason = 'cancelled') {
+    const result = this.agents.worker.cancel(id, reason);
     if (result.ok) this.changed(true);
     return result;
   }

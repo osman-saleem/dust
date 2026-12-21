@@ -1,0 +1,460 @@
+'use strict';
+// Interruptible worker action runner (AI roadmap Phase 4).
+//
+// This is deliberately a script runner, not a job board or planner. A caller
+// gives one bot ordered steps such as equip -> gather -> return -> deposit.
+// The runner reads WorldView/room.world, asks the Phase 3 navigation runtime to
+// move the bot, and asks Phase 2 ActionRuntime to perform each physical action.
+// It never moves a bot or an item itself. All progress is derived/transient;
+// the durable facts remain the bot, its inventory and real world containers.
+const rules = require('../../shared/game-rules');
+const { cleanText, clampNum } = require('../util');
+const { countInventory, CHOP_REACH, CONTAINER_REACH, DOOR_REACH } = require('./actions');
+
+const { ITEMS } = rules;
+const MAX_STEPS = 64;
+const MAX_REPEATS = 1000;
+const DEFAULT_SPEED = 2.4;
+const ACTION_STEP_TYPES = new Set(['equip', 'gather', 'craft', 'deposit', 'withdraw', 'pickup', 'build', 'place', 'load_furnace', 'operate_furnace', 'unload_furnace', 'lock_door', 'authorize_door', 'unlock_door', 'open_door']);
+const STEP_TYPES = new Set(['goto', 'equip', 'gather', 'deposit', 'openDoor', 'action']);
+const xzOf = (raw) => {
+  if (Array.isArray(raw) && raw.length >= 3 && Number.isFinite(Number(raw[0])) && Number.isFinite(Number(raw[2]))) return { x: Number(raw[0]), z: Number(raw[2]) };
+  if (raw && typeof raw === 'object' && Number.isFinite(Number(raw.x)) && Number.isFinite(Number(raw.z))) return { x: Number(raw.x), z: Number(raw.z) };
+  return null;
+};
+const pointOf = (raw) => {
+  if (Array.isArray(raw) && raw.length >= 3 && [0, 1, 2].every((i) => Number.isFinite(Number(raw[i])))) return raw.slice(0, 3).map(Number);
+  if (raw && typeof raw === 'object' && [raw.x, raw.y, raw.z].every((v) => Number.isFinite(Number(v)))) return [Number(raw.x), Number(raw.y), Number(raw.z)];
+  return null;
+};
+
+function normalizeSteps(raw) {
+  if (!Array.isArray(raw) || !raw.length || raw.length > MAX_STEPS) return { ok: false, reason: 'bad_steps' };
+  const steps = [];
+  for (let i = 0; i < raw.length; i++) {
+    const src = raw[i];
+    if (!src || typeof src !== 'object' || Array.isArray(src) || !STEP_TYPES.has(src.type)) return { ok: false, reason: 'bad_step', index: i };
+    let step;
+    if (src.type === 'goto') {
+      const goal = xzOf(src.point || src);
+      if (!goal) return { ok: false, reason: 'bad_goto', index: i };
+      step = { type: 'goto', x: goal.x, z: goal.z };
+    } else if (src.type === 'equip') {
+      const tool = src.tool || src.item;
+      if (typeof tool !== 'string' || !ITEMS[tool]) return { ok: false, reason: 'bad_equip', index: i };
+      step = { type: 'equip', tool };
+    } else if (src.type === 'gather') {
+      const resourceId = src.resourceId || src.id;
+      const hits = src.hits === undefined ? 1 : Math.floor(Number(src.hits));
+      if (typeof resourceId !== 'string' || !resourceId || !Number.isSafeInteger(hits) || hits <= 0 || hits > 100000) return { ok: false, reason: 'bad_gather', index: i };
+      step = { type: 'gather', resourceId, hits };
+    } else if (src.type === 'deposit') {
+      const containerUid = src.containerUid || src.uid;
+      if (typeof containerUid !== 'string' || !containerUid || typeof src.itemId !== 'string' || !ITEMS[src.itemId]) return { ok: false, reason: 'bad_deposit', index: i };
+      step = { type: 'deposit', containerUid, itemId: src.itemId };
+      if (src.count !== undefined) {
+        const count = Math.floor(Number(src.count));
+        if (!Number.isSafeInteger(count) || count <= 0) return { ok: false, reason: 'bad_deposit_count', index: i };
+        step.count = count;
+      }
+    } else if (src.type === 'openDoor') {
+      const doorUid = src.doorUid || src.uid;
+      if (typeof doorUid !== 'string' || !doorUid) return { ok: false, reason: 'bad_open_door', index: i };
+      step = { type: 'openDoor', doorUid };
+    } else {
+      const action = src.action || src.name;
+      if (typeof action !== 'string' || !ACTION_STEP_TYPES.has(action)) return { ok: false, reason: 'bad_action_step', index: i };
+      if (src.params !== undefined && (!src.params || typeof src.params !== 'object' || Array.isArray(src.params))) return { ok: false, reason: 'bad_action_params', index: i };
+      step = { type: 'action', action, params: JSON.parse(JSON.stringify(src.params || {})) };
+    }
+    if (src.label !== undefined) step.label = cleanText(String(src.label), 48, '');
+    steps.push(step);
+  }
+  return { ok: true, steps };
+}
+
+function publicStep(step) { return JSON.parse(JSON.stringify(step)); }
+
+// Keeps Phase 3 doorway links in step with real Phase 2 door leaves. Only gates
+// explicitly linked with `doorUid` participate; ordinary synthetic arena gates
+// remain fully independent. Runs on the Room clock before bots think, so a
+// human opening/closing/locking a linked door also revises the bot's mesh.
+function syncDoorGates(room) {
+  const nav = room && room.agents && room.agents.navigation;
+  if (!nav || !nav.mesh || !nav.mesh.gates) return 0;
+  let synced = 0;
+  for (const gate of nav.mesh.gates.values()) {
+    if (!gate.doorUid) continue;
+    const rec = room.world.deployables.get(gate.doorUid);
+    if (!rec || rec.type !== 'door') { nav.mesh.setDoor(gate.id, { open: false, locked: true, authorized: [] }); synced++; continue; }
+    const lock = rec.data.lock;
+    nav.mesh.setDoor(gate.id, { open: !!rec.data.open, locked: !!(lock && lock.locked), authorized: lock && Array.isArray(lock.authorized) ? lock.authorized : [] });
+    synced++;
+  }
+  return synced;
+}
+
+class WorkerRunner {
+  constructor(room, runtime) {
+    this.room = room;
+    this.runtime = runtime;
+    this.active = new Map();
+    this.lastByBot = new Map();
+    this.nextRunId = 1;
+    this.stats = { started: 0, completed: 0, failed: 0, cancelled: 0, interrupted: 0, resumed: 0, stepsDone: 0, actions: 0, navs: 0 };
+  }
+
+  reset() {
+    this.active.clear();
+    this.lastByBot.clear();
+    this.stats = { started: 0, completed: 0, failed: 0, cancelled: 0, interrupted: 0, resumed: 0, stepsDone: 0, actions: 0, navs: 0 };
+  }
+
+  isRunning(botId) { const ctx = this.active.get(String(botId)); return !!(ctx && ctx.run.status === 'running'); }
+  isActive(botId) { return this.active.has(String(botId)); }
+  get(botId) { const r = this.lastByBot.get(String(botId)); return r ? JSON.parse(JSON.stringify(r)) : null; }
+  list() { return [...this.lastByBot.values()].map((r) => ({ id: r.id, botId: r.botId, name: r.name, status: r.status, stepIndex: r.stepIndex, reason: r.reason })); }
+
+  start(botId, stepsOrPlan, options = {}) {
+    const id = String(botId), rec = this.runtime.get(id);
+    if (!rec) return { ok: false, reason: 'unknown_bot' };
+    if (rec.player.alive === false || !(rec.player.health > 0)) return { ok: false, reason: 'dead' };
+    const existing = this.active.get(id);
+    if (existing) return { ok: false, reason: 'busy', activeId: existing.run.id, status: existing.run.status };
+    let stepsRaw = stepsOrPlan, cfg = options && typeof options === 'object' ? options : {};
+    if (stepsOrPlan && !Array.isArray(stepsOrPlan) && typeof stepsOrPlan === 'object') {
+      stepsRaw = stepsOrPlan.steps;
+      cfg = { ...stepsOrPlan, ...options };
+    }
+    const normalized = normalizeSteps(stepsRaw);
+    if (!normalized.ok) return normalized;
+    const repeats = cfg.repeats === undefined ? 1 : Math.floor(Number(cfg.repeats));
+    if (!Number.isSafeInteger(repeats) || repeats < 1 || repeats > MAX_REPEATS) return { ok: false, reason: 'bad_repeats' };
+    const run = {
+      id: 'worker-' + this.nextRunId++, botId: id, name: cleanText(typeof cfg.name === 'string' ? cfg.name : '', 48, 'workloop'),
+      status: 'running', reason: null, stepIndex: 0, cycle: 1, repeats, cyclesCompleted: 0, speed: clampNum(cfg.speed, 0.1, 12, this.runtime.defaultNavSpeed || DEFAULT_SPEED),
+      startedAt: Date.now(), endedAt: null, interruptedAt: null, interruptions: 0, result: null, reasonDetail: null,
+      steps: normalized.steps.map((s) => ({ ...s, status: 'pending', startedAt: null, endedAt: null, attempts: 0, reason: null, result: null })),
+    };
+    const ctx = { run, actionId: null, navStarted: false, navGoal: null, atTarget: false, aimed: false, approachGoal: null,
+      gatherDone: 0, gatherGained: {}, gatherDepleted: false, committed: null };
+    this.active.set(id, ctx); this.lastByBot.set(id, run);
+    this.stats.started++;
+    this.runtime.record('worker:started', { botId: id, runId: run.id, name: run.name, steps: run.steps.length, repeats });
+    return { ok: true, runId: run.id, botId: id, status: run.status, name: run.name, steps: run.steps.length, repeats };
+  }
+
+  _startStep(ctx, rec, step) {
+    step.status = 'in_progress'; step.startedAt = Date.now(); step.attempts++;
+    this.runtime.record('worker:step_started', { botId: rec.id, runId: ctx.run.id, step: ctx.run.stepIndex, stepType: step.type });
+  }
+
+  _finishRun(ctx, status, reason, rec, result) {
+    const run = ctx.run;
+    this._cancelOwned(ctx, rec, 'worker_' + status);
+    run.status = status; run.reason = reason || null; run.endedAt = status === 'interrupted' ? null : Date.now();
+    if (result !== undefined) run.result = JSON.parse(JSON.stringify(result));
+    this.active.delete(rec.id);
+    if (rec) {
+      const p = rec.player;
+      if (p.moving || p.speed) { p.moving = false; p.speed = 0; this.runtime._broadcastState(p); }
+    }
+    if (status === 'done') this.stats.completed++; else if (status === 'failed') this.stats.failed++; else if (status === 'cancelled') this.stats.cancelled++;
+    const event = status === 'done' ? 'worker:completed' : (status === 'failed' ? 'worker:failed' : 'worker:cancelled');
+    this.runtime.record(event, { botId: rec.id, runId: run.id, name: run.name, reason: run.reason, step: run.stepIndex });
+  }
+
+  _cancelOwned(ctx, rec, reason) {
+    if (!rec) { ctx.actionId = null; ctx.navStarted = false; return; }
+    if (ctx.actionId && this.runtime.actions.isBusy(rec.id)) this.runtime.actions.cancel(rec.id, reason || 'worker_stop');
+    const nav = this.runtime.navigation;
+    if (ctx.navStarted && nav && nav.isNavigating(rec.id)) nav.cancel(rec.id, reason || 'worker_stop');
+    ctx.actionId = null; ctx.navStarted = false; ctx.navGoal = null; ctx.atTarget = false; ctx.aimed = false; ctx.approachGoal = null;
+  }
+
+  _failStep(ctx, rec, step, reason, detail) {
+    step.status = 'failed'; step.reason = reason; step.endedAt = Date.now();
+    if (detail !== undefined) step.result = JSON.parse(JSON.stringify(detail === undefined ? null : detail));
+    ctx.run.reasonDetail = detail === undefined ? null : JSON.parse(JSON.stringify(detail));
+    this.runtime.record('worker:step_failed', { botId: rec.id, runId: ctx.run.id, step: ctx.run.stepIndex, stepType: step.type, reason });
+    this._finishRun(ctx, 'failed', reason, rec, { failedStep: ctx.run.stepIndex, type: step.type, reason, detail: detail === undefined ? null : detail });
+    return true;
+  }
+
+  _afterAction(ctx, rec, step, actionType, result) {
+    const run = ctx.run;
+    if (step.type === 'gather') {
+      if (!result || result.kind !== 'resource') return this._failStep(ctx, rec, step, 'gather_no_result');
+      ctx.gatherDone++;
+      for (const [item, n] of Object.entries(result.gained || {})) ctx.gatherGained[item] = (ctx.gatherGained[item] || 0) + n;
+      if (result.alive === false) ctx.gatherDepleted = true;
+      if (ctx.gatherDepleted || ctx.gatherDone >= step.hits) {
+        return this._completeStep(ctx, rec, step, { resourceId: step.resourceId, hits: ctx.gatherDone, gained: { ...ctx.gatherGained }, depleted: !!ctx.gatherDepleted, nodeType: result.nodeType || null });
+      }
+      ctx.actionId = null; ctx.aimed = true;
+      return true;
+    }
+    if (step.type === 'openDoor') syncDoorGates(this.room);
+    return this._completeStep(ctx, rec, step, result === undefined ? null : result);
+  }
+
+  _completeStep(ctx, rec, step, result) {
+    const run = ctx.run;
+    step.status = 'done'; step.reason = null; step.endedAt = Date.now();
+    step.result = result === undefined ? null : JSON.parse(JSON.stringify(result));
+    this.stats.stepsDone++;
+    this.runtime.record('worker:step_done', { botId: rec.id, runId: run.id, step: run.stepIndex, stepType: step.type });
+    ctx.actionId = null; ctx.navStarted = false; ctx.navGoal = null; ctx.atTarget = false; ctx.aimed = false; ctx.approachGoal = null; ctx.committed = null;
+    ctx.gatherDone = 0; ctx.gatherGained = {}; ctx.gatherDepleted = false;
+    run.stepIndex++;
+    if (run.stepIndex >= run.steps.length) {
+      if (run.cycle < run.repeats) {
+        run.cyclesCompleted = run.cycle; run.cycle++;
+        for (const s of run.steps) { s.status = 'pending'; s.startedAt = null; s.endedAt = null; s.attempts = 0; s.reason = null; s.result = null; }
+        run.stepIndex = 0;
+        this.runtime.record('worker:cycle_done', { botId: rec.id, runId: run.id, cycle: run.cyclesCompleted });
+        return true;
+      }
+      run.cyclesCompleted = run.cycle;
+      this._finishRun(ctx, 'done', null, rec, { cycles: run.cyclesCompleted, steps: run.steps.length, lastResult: step.result });
+    }
+    return true;
+  }
+
+  _inReach(rec, point, reach) {
+    const p = rec.player;
+    return Math.hypot(point[0] - p.x, point[1] - (p.y + 1.7), point[2] - p.z) <= reach - 0.04;
+  }
+
+  // Pick a reachable standing point around a target. Polygon statistics alone
+  // choose among real findPath results; no coordinates are sent to the bot.
+  _approach(ctx, rec, step, targetX, targetZ, actionPoint, reach, standoff, speed, dt) {
+    const p = rec.player, nav = this.runtime.navigation;
+    if (!ctx.navStarted && this._inReach(rec, actionPoint, reach)) { ctx.navStarted = true; ctx.atTarget = true; return { ready: true }; }
+    if (!ctx.navStarted) {
+      if (!nav) return { failed: this._failStep(ctx, rec, step, 'no_navigation') };
+      const mesh = nav.mesh;
+      let best = null, diagnostic = null;
+      for (const ring of [0, 0.65, 1.3]) {
+        const r = standoff + ring;
+        for (let i = 0; i < 12; i++) {
+          const a = i * Math.PI / 6, gx = targetX + Math.cos(a) * r, gz = targetZ + Math.sin(a) * r;
+          const path = mesh.findPath(p, { x: gx, z: gz }, { actorId: rec.id });
+          if (path.ok) {
+            const score = path.cost + ring * 0.5;
+            if (!best || score < best.score) best = { score, goal: { x: gx, z: gz }, path };
+          } else if (!diagnostic || (path.reason === 'door_blocked' && diagnostic.reason !== 'door_blocked')) diagnostic = path;
+        }
+      }
+      if (!best) {
+        const reason = diagnostic ? diagnostic.reason : 'no_approach';
+        return { failed: this._failStep(ctx, rec, step, reason, { blockedGates: diagnostic && diagnostic.blockedGates || [], phase: 'approach' }) };
+      }
+      const requested = this.room.botNavigateTo(rec.id, best.goal, { speed });
+      this.stats.navs++;
+      if (!requested.ok) return { failed: this._failStep(ctx, rec, step, requested.reason || 'navigation_failed', { blockedGates: requested.blockedGates || [], phase: 'approach' }) };
+      ctx.navStarted = true; ctx.atTarget = false; ctx.navGoal = best.goal; ctx.approachGoal = best.goal;
+      return { wait: true };
+    }
+    if (ctx.atTarget) return { ready: true };
+    if (!nav) return { failed: this._failStep(ctx, rec, step, 'no_navigation') };
+    nav.tickBot(rec, dt);
+    if (nav.isNavigating(rec.id)) return { wait: true };
+    const state = nav.get(rec.id);
+    if (!state) return { failed: this._failStep(ctx, rec, step, 'navigation_lost', { phase: 'approach' }) };
+    if (state.status === 'arrived' && ctx.navGoal && Math.hypot(state.goal.x - ctx.navGoal.x, state.goal.z - ctx.navGoal.z) < 0.05) {
+      ctx.atTarget = true; return { ready: true };
+    }
+    if (state.status === 'arrived') return { failed: this._failStep(ctx, rec, step, 'navigation_replaced', { phase: 'approach' }) };
+    return { failed: this._failStep(ctx, rec, step, state.reason || 'navigation_failed', { blockedGates: state.blockedGates || [], phase: 'approach' }) };
+  }
+
+  _startAction(ctx, rec, type, params) {
+    const res = this.runtime.actions.start(rec.id, type, params);
+    if (res.ok) { ctx.actionId = res.id; this.stats.actions++; }
+    return res;
+  }
+
+  _tickGoto(ctx, rec, step, dt) {
+    const nav = this.runtime.navigation, p = rec.player;
+    if (!ctx.navStarted) {
+      if (!nav) return this._failStep(ctx, rec, step, 'no_navigation');
+      const res = this.room.botNavigateTo(rec.id, { x: step.x, z: step.z }, { speed: ctx.run.speed });
+      this.stats.navs++;
+      if (!res.ok) return this._failStep(ctx, rec, step, res.reason || 'navigation_failed', { blockedGates: res.blockedGates || [] });
+      ctx.navStarted = true; ctx.navGoal = { x: step.x, z: step.z };
+      return true;
+    }
+    if (!nav) return this._failStep(ctx, rec, step, 'no_navigation');
+    nav.tickBot(rec, dt);
+    if (nav.isNavigating(rec.id)) return true;
+    const state = nav.get(rec.id);
+    if (!state) return this._failStep(ctx, rec, step, 'navigation_lost');
+    if (state.status === 'arrived') {
+      if (ctx.navGoal && Math.hypot(state.goal.x - ctx.navGoal.x, state.goal.z - ctx.navGoal.z) < 0.05) {
+        return this._completeStep(ctx, rec, step, { x: p.x, y: p.y, z: p.z });
+      }
+      return this._failStep(ctx, rec, step, 'navigation_replaced');
+    }
+    return this._failStep(ctx, rec, step, state.reason || 'navigation_failed', { blockedGates: state.blockedGates || [] });
+  }
+
+  _tickEquip(ctx, rec, step) {
+    const res = this._startAction(ctx, rec, 'equip', { tool: step.tool });
+    if (!res.ok) return this._failStep(ctx, rec, step, res.reason || 'equip_failed', res.detail);
+    return true;
+  }
+
+  _tickGather(ctx, rec, step, dt) {
+    const view = this.runtime.worldView;
+    if (ctx.gatherDepleted || ctx.gatherDone >= step.hits) {
+      return this._completeStep(ctx, rec, step, { resourceId: step.resourceId, hits: ctx.gatherDone, gained: { ...ctx.gatherGained }, depleted: !!ctx.gatherDepleted });
+    }
+    if (!view) return this._failStep(ctx, rec, step, 'no_world_view');
+    const info = view.resourceState(step.resourceId);
+    if (!info) return this._failStep(ctx, rec, step, 'unknown_resource');
+    if (!info.alive) return this._failStep(ctx, rec, step, 'target_gone');
+    if (rec.player.tool !== 'pickaxe') return this._failStep(ctx, rec, step, 'wrong_tool', { expected: 'pickaxe', held: rec.player.tool || null });
+    if (countInventory(rec, 'pickaxe') < 1) return this._failStep(ctx, rec, step, 'missing_tool', { tool: 'pickaxe' });
+    const point = [info.x, info.y + 0.5, info.z];
+    const ap = this._approach(ctx, rec, step, info.x, info.z, point, CHOP_REACH, info.radius + 1.2, ctx.run.speed, dt);
+    if (ap.failed || ap.wait) return true;
+    if (!ctx.aimed) { this.room.botAimAt(rec.id, point); ctx.aimed = true; }
+    const res = this._startAction(ctx, rec, 'gather', { kind: 'resource', id: info.id, nodeType: info.type, point });
+    if (res.ok) return true;
+    if (res.reason === 'cooldown') return true;
+    return this._failStep(ctx, rec, step, res.reason || 'gather_failed', res.detail);
+  }
+
+  _tickDeposit(ctx, rec, step, dt) {
+    const chest = this.room.world.deployables.get(step.containerUid);
+    if (!chest || (chest.type !== 'chest' && chest.type !== 'small_chest')) return this._failStep(ctx, rec, step, chest ? 'wrong_container_type' : 'unknown_container');
+    const have = countInventory(rec, step.itemId);
+    const count = step.count === undefined ? have : step.count;
+    if (!(count > 0) || have < count) return this._failStep(ctx, rec, step, 'insufficient_items', { have, requested: count });
+    const d = chest.data, point = [Number(d.x), Number(d.base) + 0.4, Number(d.z)];
+    const ap = this._approach(ctx, rec, step, Number(d.x), Number(d.z), point, CONTAINER_REACH, 1.4, ctx.run.speed, dt);
+    if (ap.failed || ap.wait) return true;
+    if (!ctx.aimed) { this.room.botAimAt(rec.id, point); ctx.aimed = true; }
+    const res = this._startAction(ctx, rec, 'deposit', { uid: chest.uid, itemId: step.itemId, count });
+    if (res.ok) return true;
+    return this._failStep(ctx, rec, step, res.reason === 'no_space' ? 'container_full' : (res.reason || 'deposit_failed'), res.detail);
+  }
+
+  _tickOpenDoor(ctx, rec, step, dt) {
+    const door = this.room.world.deployables.get(step.doorUid);
+    if (!door || door.type !== 'door') return this._failStep(ctx, rec, step, 'unknown_door');
+    if (door.data.open) { syncDoorGates(this.room); return this._completeStep(ctx, rec, step, { uid: door.uid, open: true, alreadyOpen: true }); }
+    const d = door.data, point = [Number(d.x), Number(d.base) + 1, Number(d.z)];
+    const ap = this._approach(ctx, rec, step, Number(d.x), Number(d.z), point, DOOR_REACH, 1.7, ctx.run.speed, dt);
+    if (ap.failed || ap.wait) return true;
+    if (!ctx.aimed) { this.room.botAimAt(rec.id, point); ctx.aimed = true; }
+    const res = this._startAction(ctx, rec, 'open_door', { uid: door.uid, open: true });
+    if (res.ok) return true;
+    const reason = res.reason === 'locked' ? 'door_locked' : (res.reason || 'open_door_failed');
+    return this._failStep(ctx, rec, step, reason, { stage: 'prepare_action', action: 'open_door', actionReason: res.reason });
+  }
+
+  _tickActionStep(ctx, rec, step) {
+    const res = this._startAction(ctx, rec, step.action, step.params);
+    if (!res.ok) return this._failStep(ctx, rec, step, res.reason || 'action_failed', res.detail);
+    return true;
+  }
+
+  _reconcileCanceled(ctx, step, act) {
+    if (!act || !act.impactDone || act.result === null || act.result === undefined) return;
+    if (step.type === 'gather' && act.result.kind === 'resource') {
+      ctx.gatherDone++;
+      for (const [item, n] of Object.entries(act.result.gained || {})) ctx.gatherGained[item] = (ctx.gatherGained[item] || 0) + n;
+      if (act.result.alive === false) ctx.gatherDepleted = true;
+    } else if (step.type === 'deposit' && act.result.direction === 'deposit') {
+      ctx.committed = { actionType: 'deposit', result: act.result, stepIndex: ctx.run.stepIndex };
+    } else if (step.type === 'openDoor' && act.result.open === true) {
+      ctx.committed = { actionType: 'open_door', result: act.result, stepIndex: ctx.run.stepIndex };
+    } else if (step.type === 'action') {
+      ctx.committed = { actionType: step.action, result: act.result, stepIndex: ctx.run.stepIndex };
+    } else if (step.type === 'equip' && act.result.tool) {
+      ctx.committed = { actionType: 'equip', result: act.result, stepIndex: ctx.run.stepIndex };
+    }
+  }
+
+  tickBot(rec, dt) {
+    const ctx = this.active.get(rec.id);
+    if (!ctx) return false;
+    const run = ctx.run, p = rec.player;
+    if (run.status === 'interrupted') return true;
+    if (p.alive === false || !(p.health > 0)) { this._failStep(ctx, rec, run.steps[run.stepIndex], 'dead'); return true; }
+    if (run.status !== 'running') return false;
+    const step = run.steps[run.stepIndex];
+    if (!step) { this._failStep(ctx, rec, { type:'internal',status:'failed' }, 'bad_step_index'); return true; }
+    if (step.status === 'pending') this._startStep(ctx, rec, step);
+    if (ctx.committed && ctx.committed.stepIndex === run.stepIndex) {
+      const c = ctx.committed; ctx.committed = null;
+      return this._afterAction(ctx, rec, step, c.actionType, c.result);
+    }
+    if (ctx.actionId) {
+      const aid = ctx.actionId, act = this.runtime.actions.get(rec.id);
+      if (!act || act.id !== aid) return this._failStep(ctx, rec, step, 'action_result_missing', { actionId: aid });
+      if (act.status === 'done') { ctx.actionId = null; return this._afterAction(ctx, rec, step, act.type, act.result); }
+      if (act.status === 'failed' || act.status === 'cancelled') {
+        ctx.actionId = null;
+        let reason = act.reason || (act.status === 'cancelled' ? 'action_cancelled' : 'action_failed');
+        if (step.type === 'openDoor' && reason === 'locked') reason = 'door_locked';
+        return this._failStep(ctx, rec, step, reason, { actionId: aid, actionStatus: act.status, detail: act.detail || null });
+      }
+      return true;
+    }
+    if (step.type === 'goto') return this._tickGoto(ctx, rec, step, dt);
+    if (step.type === 'equip') return this._tickEquip(ctx, rec, step);
+    if (step.type === 'gather') return this._tickGather(ctx, rec, step, dt);
+    if (step.type === 'deposit') return this._tickDeposit(ctx, rec, step, dt);
+    if (step.type === 'openDoor') return this._tickOpenDoor(ctx, rec, step, dt);
+    if (step.type === 'action') return this._tickActionStep(ctx, rec, step);
+    return this._failStep(ctx, rec, step, 'bad_step');
+  }
+
+  interrupt(botId, reason = 'interrupted', options = {}) {
+    const id = String(botId), ctx = this.active.get(id);
+    if (!ctx) return { ok: false, reason: 'not_running' };
+    const run = ctx.run;
+    if (run.status === 'interrupted') return { ok: true, already: true, status: 'interrupted', reason: run.reason };
+    if (run.status !== 'running') return { ok: false, reason: 'not_running' };
+    const rec = this.runtime.get(id), step = run.steps[run.stepIndex];
+    const why = cleanText(String(reason || 'interrupted'), 48, 'interrupted') || 'interrupted';
+    if (ctx.actionId) {
+      const aid = ctx.actionId;
+      if (this.runtime.actions.isBusy(id)) this.runtime.actions.cancel(id, 'worker_interrupted:' + why);
+      const act = this.runtime.actions.get(id);
+      if (act && act.id === aid) this._reconcileCanceled(ctx, step, act);
+    }
+    const nav = this.runtime.navigation;
+    if (ctx.navStarted && nav && nav.isNavigating(id)) nav.cancel(id, 'worker_interrupted:' + why);
+    ctx.actionId = null; ctx.navStarted = false; ctx.navGoal = null; ctx.atTarget = false; ctx.aimed = false; ctx.approachGoal = null;
+    run.status = 'interrupted'; run.reason = why; run.interruptions++; run.interruptedAt = Date.now(); run.endedAt = null;
+    run.canResume = options.resume !== false;
+    this.stats.interrupted++;
+    this.runtime.record('worker:interrupted', { botId: id, runId: run.id, step: run.stepIndex, reason: why });
+    return { ok: true, runId: run.id, botId: id, status: 'interrupted', reason: why, stepIndex: run.stepIndex, canResume: run.canResume };
+  }
+
+  resume(botId) {
+    const id = String(botId), ctx = this.active.get(id);
+    if (!ctx) return { ok: false, reason: 'not_running' };
+    const run = ctx.run;
+    if (run.status !== 'interrupted') return { ok: false, reason: 'not_interrupted' };
+    run.status = 'running'; run.lastInterruptReason = run.reason; run.reason = null; run.resumedAt = Date.now(); run.canResume = false;
+    this.stats.resumed++;
+    this.runtime.record('worker:resumed', { botId: id, runId: run.id, step: run.stepIndex });
+    return { ok: true, runId: run.id, botId: id, status: 'running', stepIndex: run.stepIndex };
+  }
+
+  cancel(botId, reason = 'cancelled') {
+    const id = String(botId), ctx = this.active.get(id);
+    if (!ctx) return { ok: false, reason: 'not_running' };
+    const why = cleanText(String(reason || 'cancelled'), 48, 'cancelled') || 'cancelled';
+    this._finishRun(ctx, 'cancelled', why, this.runtime.get(id), { stepIndex: ctx.run.stepIndex });
+    return { ok: true, runId: ctx.run.id, botId: id, status: 'cancelled', reason: why };
+  }
+}
+
+module.exports = { WorkerRunner, normalizeSteps, syncDoorGates, STEP_TYPES, MAX_STEPS, MAX_REPEATS };

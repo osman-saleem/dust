@@ -1,7 +1,7 @@
 # Dust — AI Agents, Living World, and Implementation Handoff
 
 **Status:** Design handoff written from the planning conversation on 2026-12-19.
-The original design and roadmap are kept below. **Phases 1–3 are now
+The original design and roadmap are kept below. **Phases 1–4 are now
 implemented as the incremental slices described in the root README.** Phase 1 supplies `server/agents/runtime.js` plus Room bot APIs,
 normal player replication, authoritative gun/bow targeting and attacks,
 persistent bot facts, roster tags, and unit/browser probes. Phase 2 supplies
@@ -15,9 +15,18 @@ local dynamic wall link updates, polygon A*/funnel, clearance/steering and
 Room-clock path following, verified on synthetic arena/hut/hill and on real
 spawn terrain around real tree colliders. It is the handoff's small
 arena/prefab slice, not full-island or dynamic multi-storey building overlay.
-See the root README Phase 1–3 sections for actual APIs and limits. Phases 4–8
-(world view/perception/action runner, jobs/BaseManager, tactical squads,
-missions, hardening/tuning) are still design only.
+Phase 4 supplies `server/agents/world-view.js` and `server/agents/worker.js`:
+detached timestamped nearby-entity queries, live physical contents/station/
+door facts, terrain/wall/door visibility and expiring per-actor last-seen
+memory, plus an interruptible explicit script runner that drives real Phase
+2 actions/Phase 3 movement. A deterministic and real-browser worker completes
+equip→pickaxe gather→return→real chest deposit, stops promptly on a vanished
+node, and handles closed/authorized/enemy doors through linked gates. It is
+the one-worker scripted slice: the procedural server-wide resource catalog is
+caller-registered and jobs/priorities/BaseManager are not included. See the
+root README Phase 1–4 sections for actual APIs and limits. Phases 5–8
+(jobs/BaseManager, tactical squads, missions, hardening/tuning) are still
+design only.
 A post-roadmap sandbox convenience now exposes `/spawnbot [name]` and `/help`
 in player chat (`server/commands.js`): `/spawnbot` validates the sender's
 look-ray ground target and spawns an ordinary server-owned standing bot there.
