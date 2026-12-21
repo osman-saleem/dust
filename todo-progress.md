@@ -1661,3 +1661,9 @@ After docs `f85d3db`, primary unchanged and branch already synced (ancestor0). F
 ### Synced branch and merged-primary verification (commands)
 
 After docs `80173ee`, primary unchanged, branch already synced (ancestor0). Fresh isolated server per probe: task1 14/14,task2 37/37,task3 72/72,task13 40/40 =>163/163; task65_commands24/24; actions_unit60/60. All exit0. Merged --no-ff `b4b9488`, reran main163/163 + task65 24/24 on merged primary =187/187 PASS, pushed to origin/master. No Dust server remains. Risks: dynamic spawns trust client ground target with server view/reach/ground validation; per-species reserved dynamic slots are finite; older agents_unit tests that assumed dead bots remain listed are intentionally superseded by the requested auto-removal and were not made green.
+
+## Current backlog — held item stays after hotbar drag (item 9)
+
+| # | Task | Commit | Check command | Result |
+|---|---|---|---|---|
+| 9 | Dragging an inventory item onto current held hotbar item must not leave old item in hand after switches | `ff995f9` | `node dbg/task66_hotbar_swap.js` | PASS (10/10), exit0, zero page/console errors. Root cause: plain mouseup swap updated inv+renderSlots only, never equip selected slot; throwItem only cleared held guns. Fix: selected-slot-involved swap calls selectHotbar(selected) through normal equip; nonselected swaps untouched; dropping selected non-gun stack reselects its now-empty slot. Real mouse drag verified axe→furnace, Digit2→blueprint, drag wood onto held blueprint→wood and exits build mode, wood out→blueprint back in hand, plan out→empty transparent hidden viewmodel/no build, nonselected wood/bow swap keeps furnace held, held wood drag to world drops20 and clears old viewmodel. No inventory economics changed. Required branch suite task1 14/14,task2 37/37,task3 72/72,task13 40/40=163/163. |
