@@ -1941,10 +1941,63 @@ crafts with all prerequisites represented. `node dbg/production_unit.js`
 **8/8** verifies stock offsets, batch scaling, recursive ordering, C4 scale,
 fuel/charcoal accounting and explicit unsupported gaps.
 
-**This is planning only, not yet executable Phase 5 completion.**
-`BaseManager` does not yet convert these operations into craft/smelt/withdraw/
-fuel jobs, reserve real materials/slots, or execute the two-worker production
-chain. Thus the full prerequisite remains unfinished.
+**The planner itself is pure planning.** Its hand-craft operations are now
+executed by the `BaseManager` craft-bill slice below when the ingredients are
+already physically stocked in the target chest. It still does not generate
+dependency subjobs or execute smelt/furnace chains, reserve slots for
+arbitrary items, or run two-worker end-to-end raid production.
+
+### Phase 5 progress — recipe-driven BaseManager craft bills
+
+`BaseManager` now accepts an authored `bills` array next to `targets`/`sources`.
+Each bill names a real `CRAFT_RECIPES` recipe (recipe id, or `itemId`/`item`
+output), how many output items should be present in a real chest (`count`), and
+that chest's uid (`containerUid`; defaults to the first target chest):
+
+```js
+const manager = room.createBaseManager({
+  id: 'plan-yard', name: 'Yard plans', workers: ['bot-a'], speed: 4,
+  bills: [{ id: 'make-plan', recipeId: 'build_plan', count: 1, containerUid: 'yard-chest' }],
+});
+```
+
+For every open bill the manager runs the pure `ProductionPlanner` against the
+chest's live contents. An all-craft plan whose ingredients are already
+physically present becomes one real `craft_bill` job: the planned worker walks
+to the chest, withdraws every ingredient (`withdraw`), performs the real timed
+`craft` action once per recipe batch, and deposits the output back into that
+chest (`deposit`). The job carries the expanded operations (`ops`, `batches`,
+`cost`), is reserved on that chest with a `craft_container` reservation so a
+second bill cannot spend the same ingredients concurrently, and completes only
+after the physical `WorkerRunner` deposit. No item is written directly by the
+manager, and bill/job/reservation records stay derived and are not exported.
+`room.getBaseManager(id).bills` reports per-bill `status` (values `open`,
+`queued`, `blocked`, `complete`, `failed`), `gap`, `gapDetail`, `jobId`,
+`attempts` and `completedAt`.
+
+Honest gaps: missing ingredients are reported as `raw_materials_needed`;
+smelt-dependent recipes (for example gunpowder from sulfur ore and wood) are
+reported as `smelting_not_supported` until real smelt jobs exist; a recipe with
+no production route reports `no_production_route`; a plan needing more
+ingredients/batches than the WorkerRunner step limit reports `bill_too_large`.
+If a human steals a reserved ingredient mid-job, the real withdraw fails, the
+job is recorded failed and the bill reopens and reports the real gap; restoring
+the ingredients lets a new live-stock plan retry and finish (bounded by
+`maxAttempts`). A bill completes once its wanted output count is physically in
+the chest, so pre-existing output stock counts. `node dbg/craft_bill_unit.js`
+**10/10** covers a one-craft bill (20 wood → 1 plan, conservation, tools-only
+worker), two-batch scaling (40 wood → 2 plans, two 5 s craft actions), missing
+material gap → restock → completion, smelting gap → real sulfur/charcoal →
+gunpowder craft, stolen ingredient failure → restore → retry, and two bills
+sharing one chest running serialized. `node dbg/jobs_unit.js` **14/14** remains
+green.
+
+**Still not full Phase 5.** BaseManager does not yet generate ingredient
+subjobs or dependency chains, build/place furnaces or chests, load/operate/
+unload real furnaces, reserve chest slots, or execute two-worker end-to-end
+gunpowder→C4/rifle-ammunition raid-package production. Planning can describe
+smelt chains, but this execution slice only runs hand-craft bills from
+already-stocked ingredients.
 
 ### Phase 6 — first tactical combat slice
 

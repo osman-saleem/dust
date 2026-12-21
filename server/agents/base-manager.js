@@ -1,14 +1,21 @@
 'use strict';
-// Phase 5 first production slice: deterministic physical supply contracts.
-// A BasePlan authors real yard chest targets and source nodes. The manager
-// reads live stock, creates priority job records with resource reservations,
+// Phase 5 production slice: deterministic physical supply contracts and
+// recipe-driven hand-craft bills.
+// A BasePlan authors real yard chest targets and source nodes, plus optional
+// `bills` naming a real craft recipe and how many of its output should end up
+// in a real chest. The manager reads live stock, expands each bill with the
+// pure ProductionPlanner, creates priority job records with reservations,
 // assigns idle workers through WorkerRunner, monitors their real task results
-// and replenishes deficits again if stock is removed later. It never moves an
-// item itself. Recipe/craft/furnace chains are intentionally a later slice.
+// and replenishes deficits again if stock is removed later. Craft bills run
+// the real timed craft action after the worker has physically withdrawn every
+// ingredient; the worker deposits the product back into the chest. It never
+// moves an item itself. Smelting/furnace chains remain a later slice.
 const rules = require('../../shared/game-rules');
 const { cleanText } = require('../util');
 const { countInventory } = require('./actions');
 const { JobBoard } = require('./jobs');
+const { ProductionPlanner } = require('./production');
+const { MAX_STEPS } = require('./worker');
 
 function storageCount(items, id) { let n = 0; for (const s of items || []) if (s && s.id === id) n += s.count; return n; }
 function stockAt(room, uid, id) { const c = room.world.deployables.get(uid); return c && c.state && Array.isArray(c.state.items) ? storageCount(c.state.items, id) : 0; }
@@ -18,7 +25,8 @@ class BaseManager {
     this.room = room; this.runtime = runtime; this.board = options.board || runtime.jobs || new JobBoard(options);
     this.id = ''; this.plan = null; this.running = false; this.complete = false; this.startedAt = null; this.completedAt = null;
     this.failures = new Map(); this.cycle = 0; this.lastError = null;
-    this.stats = { jobsCreated: 0, jobsCompleted: 0, jobsFailed: 0, stockRemoved: 0, complete: 0 };
+    this.bills = new Map();
+    this.stats = { jobsCreated: 0, jobsCompleted: 0, jobsFailed: 0, stockRemoved: 0, complete: 0, billsCompleted: 0 };
     this._load(plan, options);
   }
   _load(plan, options = {}) {
@@ -42,7 +50,26 @@ class BaseManager {
         if (rules.ITEMS[item] && rules.RESOURCE_TYPES[state.type].rewards[item] > 0) sources.push({ resourceId: state.id, itemId: item });
       }
     }
-    this.plan = { id, name: cleanText(plan.name || id, 64, id), workers: (Array.isArray(plan.workers) ? plan.workers : []).map(String).slice(0, 16), targets, sources,
+    // Bills are one-shot desired-stock orders for hand-crafted items. Each
+    // names a real CRAFT_RECIPES recipe, an output count and the real chest
+    // that supplies ingredients and receives the crafted product. The chest
+    // defaults to the first authored target container when omitted.
+    const bills = [];
+    for (let i = 0; i < (Array.isArray(plan.bills) ? plan.bills : []).length; i++) {
+      const raw = plan.bills[i];
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+      const rid = raw.recipeId !== undefined ? raw.recipeId : raw.recipe;
+      const recipe = rules.CRAFT_RECIPES.find((r) => r.id === rid) || (raw.itemId || raw.item ? rules.CRAFT_RECIPES.find((r) => r.outId === (raw.itemId || raw.item)) : null);
+      if (!recipe) continue;
+      const containerUid = typeof raw.containerUid === 'string' && raw.containerUid ? raw.containerUid : (targets[0] && targets[0].containerUid);
+      if (!containerUid) continue;
+      const count = raw.count !== undefined ? Math.floor(Number(raw.count)) : recipe.outCount;
+      if (!Number.isSafeInteger(count) || count <= 0) continue;
+      const bid = cleanText(raw.id || ('bill-' + (bills.length + 1)), 48, 'bill-' + (bills.length + 1));
+      if (bills.some((b) => b.id === bid)) continue;
+      bills.push({ id: bid, recipeId: recipe.id, itemId: recipe.outId, count, containerUid });
+    }
+    this.plan = { id, name: cleanText(plan.name || id, 64, id), workers: (Array.isArray(plan.workers) ? plan.workers : []).map(String).slice(0, 16), targets, sources, bills,
       priority: Number.isFinite(Number(plan.priority)) ? Number(plan.priority) : 10,
       batchHits: Math.max(1, Math.min(rules.RESOURCE_NODE_HITS, Math.floor(Number(options.batchHits !== undefined ? options.batchHits : plan.batchHits !== undefined ? plan.batchHits : 4)) || 4)),
       speed: Math.max(0.1, Math.min(12, Number(options.speed !== undefined ? options.speed : plan.speed) || 2.5)),
@@ -50,6 +77,7 @@ class BaseManager {
       maxAttempts: Math.max(1, Math.min(10, Math.floor(Number(plan.maxAttempts) || 2))),
       returnStand: plan.returnStand && Number.isFinite(Number(plan.returnStand.x)) && Number.isFinite(Number(plan.returnStand.z)) ? { x: Number(plan.returnStand.x), z: Number(plan.returnStand.z) } : null,
       returnStands: Object.fromEntries(Object.entries(plan.returnStands && typeof plan.returnStands === 'object' ? plan.returnStands : {}).filter(([, v]) => v && Number.isFinite(Number(v.x)) && Number.isFinite(Number(v.z))).map(([k, v]) => [k, { x: Number(v.x), z: Number(v.z) }])) };
+    for (const b of bills) this.bills.set(b.id, { ...b, status: 'open', jobId: null, attempts: 0, gap: null, gapDetail: null, completedAt: null });
     this.running = true; this.startedAt = Date.now(); this.runtime.baseManagers.set(id, this);
   }
 
@@ -101,6 +129,54 @@ class BaseManager {
     }
   }
 
+  // Pure read of one bill against the live chest: ProductionPlanner expands
+  // the wanted output through the real craft recipes, consuming the chest's
+  // current stock first. Only all-craft plans whose ingredients are already
+  // physically present are executable here; everything else is an explicit
+  // bill gap rather than a fabricated job.
+  _planBill(bill) {
+    const chest = this.room.world.deployables.get(bill.containerUid);
+    if (!chest || (chest.type !== 'chest' && chest.type !== 'small_chest')) return { blocked: 'unknown_container' };
+    const items = chest.state && Array.isArray(chest.state.items) ? chest.state.items : [];
+    const stock = {};
+    for (const s of items) if (s && s.id) stock[s.id] = (stock[s.id] || 0) + s.count;
+    const plan = new ProductionPlanner({ stock }).plan({ [bill.itemId]: bill.count });
+    if (plan.gaps.length) return { blocked: 'no_production_route', gaps: plan.gaps };
+    if (plan.operations.some((o) => o.kind === 'smelt')) return { blocked: 'smelting_not_supported', rawNeeds: plan.rawNeeds };
+    if (Object.keys(plan.rawNeeds).length) return { blocked: 'raw_materials_needed', rawNeeds: plan.rawNeeds };
+    if (!plan.operations.length) return { alreadyStocked: true };
+    if (plan.operations.some((o) => o.kind !== 'craft')) return { blocked: 'unsupported_operation' };
+    let steps = 0;
+    for (const op of plan.operations) steps += Object.keys(op.cost).length + op.batches + 1;
+    if (steps > MAX_STEPS) return { blocked: 'bill_too_large', steps };
+    return { ops: plan.operations.map((o) => ({ recipeId: o.recipeId, batches: o.batches, output: o.output, outputCount: o.outputCount, cost: { ...o.cost } })), steps,
+      batches: plan.operations.reduce((n, o) => n + o.batches, 0) };
+  }
+
+  _createBillJobs() {
+    for (const bill of this.bills.values()) {
+      if (bill.status === 'complete') continue;
+      if (this._activeJobs().some((j) => j.type === 'craft_bill' && j.params.billId === bill.id)) continue;
+      if ((this.failures.get('bill|' + bill.id) || 0) >= this.plan.maxAttempts) { bill.status = 'failed'; bill.gap = bill.gap || 'attempts_exhausted'; continue; }
+      // One active craft bill per chest at a time: its plan is derived from
+      // settled live stock, and its reservation prevents a second bill from
+      // spending the same physical ingredients concurrently.
+      if (this.board.activeReservations().some((r) => r.kind === 'craft_container' && r.key === bill.containerUid)) continue;
+      const planned = this._planBill(bill);
+      if (planned.blocked) { bill.status = 'blocked'; bill.gap = planned.blocked; bill.gapDetail = planned.gaps || planned.rawNeeds || (planned.steps ? { steps: planned.steps } : null); continue; }
+      if (planned.alreadyStocked) { bill.status = 'complete'; bill.completedAt = Date.now(); bill.gap = null; bill.gapDetail = null; this.stats.billsCompleted++; this.room.agents.record('manager:bill_done', { manager: this.id, billId: bill.id, itemId: bill.itemId, alreadyStocked: true }); continue; }
+      const job = this.board.addJob({ type: 'craft_bill', label: 'Craft ' + bill.itemId + ' ×' + bill.count + ' in ' + bill.containerUid,
+        priority: this.plan.priority, plan: this.id, params: { billId: bill.id, containerUid: bill.containerUid, itemId: bill.itemId, recipeId: bill.recipeId, count: bill.count,
+          batches: planned.batches, ops: planned.ops } });
+      if (!job) continue;
+      const reservation = this.board.reserve({ jobId: job.id, kind: 'craft_container', key: bill.containerUid, quantity: 1, ttlMs: this.plan.ttlMs });
+      if (!reservation) { this.board.cancel(job.id, 'container_busy'); continue; }
+      bill.status = 'queued'; bill.jobId = job.id; bill.gap = null; bill.gapDetail = null; bill.attempts++;
+      this.stats.jobsCreated++; this.cycle++;
+      this.room.agents.record('manager:bill_job_created', { manager: this.id, jobId: job.id, billId: bill.id, itemId: bill.itemId, batches: planned.batches, containerUid: bill.containerUid });
+    }
+  }
+
   _monitor() {
     for (const j of this._activeJobs().filter((j) => j.status === 'running')) {
       const task = this.room.botTask(j.assignee);
@@ -111,23 +187,54 @@ class BaseManager {
         continue;
       }
       if (task.status === 'done') {
-        this.board.complete(j.id, { itemId: j.params.itemId, deposited: task.result && task.result.lastResult ? task.result.lastResult.count || 0 : 0, runId: task.id, cycles: task.cyclesCompleted });
+        const deposited = task.result && task.result.lastResult ? task.result.lastResult.count || 0 : 0;
+        this.board.complete(j.id, { itemId: j.params.itemId, deposited, runId: task.id, cycles: task.cyclesCompleted });
         this.stats.jobsCompleted++;
+        if (j.type === 'craft_bill') {
+          const bill = this.bills.get(j.params.billId);
+          if (bill) { bill.status = 'complete'; bill.completedAt = Date.now(); bill.gap = null; bill.gapDetail = null; this.stats.billsCompleted++; }
+          this.room.agents.record('manager:bill_done', { manager: this.id, jobId: j.id, billId: j.params.billId, workerId: j.assignee, itemId: j.params.itemId, deposited });
+        }
         this.room.agents.record('manager:job_done', { manager: this.id, jobId: j.id, workerId: j.assignee, itemId: j.params.itemId });
       } else this._jobFailed(j, task.reason || task.status, task);
     }
   }
   _jobFailed(j, reason, task) {
     this.board.fail(j.id, reason, task ? { runId: task.id } : null);
-    const key = this._failKey(j.params.resourceId, j.params.itemId); this.failures.set(key, (this.failures.get(key) || 0) + 1); this.stats.jobsFailed++;
+    const key = j.type === 'craft_bill' ? 'bill|' + j.params.billId : this._failKey(j.params.resourceId, j.params.itemId);
+    this.failures.set(key, (this.failures.get(key) || 0) + 1); this.stats.jobsFailed++;
+    if (j.type === 'craft_bill') {
+      const bill = this.bills.get(j.params.billId);
+      // Reopen for a fresh live-stock plan: the next tick will either retry
+      // (if its ingredients are available again) or report the real gap.
+      if (bill && bill.status !== 'complete') { bill.status = 'open'; bill.jobId = null; bill.gap = reason || 'job_failed'; bill.gapDetail = null; }
+    }
     this.room.agents.record('manager:job_failed', { manager: this.id, jobId: j.id, workerId: j.assignee, reason });
   }
   _dispatch() {
     for (const worker of this.plan.workers) {
       const rec = this.runtime.get(worker); if (!rec || rec.player.alive === false || !(rec.player.health > 0)) continue;
       if (this.runtime.worker.isActive(worker) || this.runtime.actions.isBusy(worker)) continue;
-      const job = this.board.claimNext(worker, { types: ['gather_deliver'], plan: this.id, ttlMs: this.plan.ttlMs });
+      const job = this.board.claimNext(worker, { types: ['gather_deliver', 'craft_bill'], plan: this.id, ttlMs: this.plan.ttlMs });
       if (!job) continue;
+      if (job.type === 'craft_bill') {
+        const chest = this.room.world.deployables.get(job.params.containerUid);
+        if (!chest || (chest.type !== 'chest' && chest.type !== 'small_chest')) { this._jobFailed(job, 'unknown_container', null); continue; }
+        // One real script per bill, in ProductionPlanner's bottom-up order:
+        // take each operation's ingredients from the chest, run the timed
+        // craft action once per batch, then store that operation's output.
+        const steps = [];
+        for (const op of job.params.ops) {
+          for (const [itemId, count] of Object.entries(op.cost)) steps.push({ type: 'withdraw', containerUid: job.params.containerUid, itemId, count, label: 'Take ' + count + ' ' + itemId });
+          for (let b = 0; b < op.batches; b++) steps.push({ type: 'action', action: 'craft', params: { recipeId: op.recipeId }, label: 'Craft ' + op.output });
+          steps.push({ type: 'deposit', containerUid: job.params.containerUid, itemId: op.output, count: op.outputCount, label: 'Store ' + op.output });
+        }
+        const started = this.room.botRunScript(worker, { name: this.plan.name + ' · ' + job.id, speed: this.plan.speed, steps });
+        if (!started.ok) { this._jobFailed(job, started.reason || 'worker_start_failed', null); continue; }
+        if (this.board.start(job.id, worker, started.runId)) this.room.agents.record('manager:job_started', { manager: this.id, jobId: job.id, workerId: worker, runId: started.runId });
+        else this.room.botCancelTask(worker, 'job_start_race');
+        continue;
+      }
       const state = this.runtime.worldView.resourceState(job.params.resourceId);
       if (!state || !state.alive) { this._jobFailed(job, 'target_gone', null); continue; }
       const steps = [{ type: 'equip', tool: 'pickaxe', label: 'Take pickaxe' },
@@ -145,14 +252,15 @@ class BaseManager {
     if (!this.running) return;
     this.board.refresh(); this._monitor();
     const snap = this.stock(), active = this._activeJobs();
-    if (!this.complete && active.length === 0 && Object.values(snap).every((s) => s.have >= s.want)) {
+    const billsDone = [...this.bills.values()].every((b) => b.status === 'complete');
+    if (!this.complete && active.length === 0 && billsDone && Object.values(snap).every((s) => s.have >= s.want)) {
       this.complete = true; this.completedAt = Date.now(); this.stats.complete++; this.stats.stockRemoved = Math.max(0, this.stats.stockRemoved);
       this.room.agents.record('manager:complete', { manager: this.id, plan: this.id });
-    } else if (this.complete && Object.values(snap).some((s) => s.have < s.want)) {
+    } else if (this.complete && (Object.values(snap).some((s) => s.have < s.want) || [...this.bills.values()].some((b) => b.status !== 'complete'))) {
       this.complete = false; this.completedAt = null; this.stats.stockRemoved++;
       this.room.agents.record('manager:replan', { manager: this.id, reason: 'stock_removed', stock: snap });
     }
-    this._createJobs(); this._dispatch();
+    this._createJobs(); this._createBillJobs(); this._dispatch();
   }
   cancel(reason = 'cancelled') {
     this.running = false;
@@ -160,8 +268,9 @@ class BaseManager {
       if (j.status === 'running' && j.assignee) this.room.botCancelTask(j.assignee, 'manager:' + reason);
       this.board.cancel(j.id, reason);
     }
+    for (const bill of this.bills.values()) if (bill.status === 'queued') { bill.status = 'open'; bill.jobId = null; bill.gap = 'cancelled'; }
   }
   snapshot() { return JSON.parse(JSON.stringify({ id: this.id, name: this.plan.name, running: this.running, complete: this.complete, startedAt: this.startedAt, completedAt: this.completedAt,
-    plan: this.plan, stock: this.stock(), jobs: this.board.list().filter((j) => j.planId === this.id), activeJobs: this._activeJobs().map((j) => j.id), stats: this.stats, failures: Object.fromEntries(this.failures) })); }
+    plan: this.plan, bills: [...this.bills.values()], stock: this.stock(), jobs: this.board.list().filter((j) => j.planId === this.id), activeJobs: this._activeJobs().map((j) => j.id), stats: this.stats, failures: Object.fromEntries(this.failures) })); }
 }
 module.exports = { BaseManager, stockAt, storageCount };
