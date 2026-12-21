@@ -34,6 +34,8 @@
     sulfur: { name: 'Sulfur', stack: MAX_STACK, refined: true },
     charcoal: { name: 'Charcoal', stack: MAX_STACK, refined: true },
     gunpowder: { name: 'Gunpowder', stack: MAX_STACK },
+    // Hemp fibre stripped from wild hemp bushes; crafting cloth goods uses it.
+    cloth: { name: 'Cloth', stack: MAX_STACK },
     // Firearm items and their two dedicated reserve-ammunition stacks.
     rifle: { name: 'Rifle', stack: 1, gun: true },
     uzi: { name: 'Uzi', stack: 1, gun: true },
@@ -87,6 +89,8 @@
   const TREE_WOOD_TOTAL = 1000;
   const TREE_WOOD_PER_HIT = 50;
   const LOG_WOOD_PER_HIT = 1;
+  // Wild hemp is foraged with E (no tool): one bush yields this much cloth.
+  const HEMP_REWARD = { item: 'cloth', count: 10 };
   const SWING_CFG = {
     axe: { interval: 1.0, duration: 0.40, impact: 0.50 },
     pickaxe: { interval: 1.5, duration: 0.56, impact: 0.46 },
@@ -110,6 +114,6 @@
   return {
     MAX_STACK, ITEMS, CRAFT_DEFAULT_TIME_MS, CRAFT_CATEGORIES, CRAFT_RECIPES,
     RESOURCE_NODE_HITS, RESOURCE_TYPES, TREE_WOOD_TOTAL, TREE_WOOD_PER_HIT,
-    LOG_WOOD_PER_HIT, SWING_CFG, GUN_SPECS,
+    LOG_WOOD_PER_HIT, HEMP_REWARD, SWING_CFG, GUN_SPECS,
   };
 });

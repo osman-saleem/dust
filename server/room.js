@@ -32,7 +32,7 @@ function restoreLock(raw) {
   return { ...raw, locked, code: locked ? code : null, authorized: locked ? authorized : [], side: raw.side === -1 ? -1 : 1 };
 }
 
-const ROOM_STATE_KEYS = new Set(['name', 'savedAt', 'clock', 'timeOfDay', 'trees', 'logs', 'resources', 'builds', 'deployables', 'drops', 'arrows', 'backpacks', 'chat', 'chatSeq', 'chatLog', 'backpackSeq', 'profiles', 'agents']);
+const ROOM_STATE_KEYS = new Set(['name', 'savedAt', 'clock', 'timeOfDay', 'trees', 'logs', 'resources', 'hemp', 'builds', 'deployables', 'drops', 'arrows', 'backpacks', 'chat', 'chatSeq', 'chatLog', 'backpackSeq', 'profiles', 'agents']);
 // Ops that do not change persistent room state on their own. Everything else
 // goes through handleOp as a durable mutation and schedules a quick save.
 const QUIET_OPS = new Set(['player:state', 'player:hit', 'arrow:update', 'lock:knock']);
@@ -64,7 +64,7 @@ class Room {
     this.agents = new AgentRuntime(this);
     this.worldView = this.agents.worldView;
     this.world = {
-      timeOfDay: 0.30, trees: new Map(), logs: new Map(), resources: new Map(),
+      timeOfDay: 0.30, trees: new Map(), logs: new Map(), resources: new Map(), hemp: new Map(),
       builds: new Map(), deployables: new Map(), drops: new Map(), arrows: new Map(),
       players: new Map(), backpacks: new Map(),
     };
@@ -90,6 +90,7 @@ class Room {
       trees: [...w.trees.entries()].map(([i, t]) => ({ i, ...t })),
       logs: [...w.logs.entries()].map(([i, t]) => ({ i, ...t })),
       resources: [...w.resources.entries()].map(([id, t]) => ({ id, ...t })),
+      hemp: [...w.hemp.entries()].map(([id, t]) => ({ id, ...t })),
       builds: [...w.builds.values()],
       deployables: [...w.deployables.values()].map((rec) => ({
         uid: rec.uid, owner: rec.owner, nid: rec.nid, type: rec.type, data: rec.data,
@@ -645,6 +646,19 @@ class Room {
           by: c.id, hit: sanitizeHit(msg.hit) });
         return;
       }
+      case 'hemp:pick': {
+        // Foraging the world's deterministic hemp plants. The first report
+        // harvests it for everyone; later reports (including the owner's echo)
+        // are harmless no-ops so one plant can never be duplicated.
+        const id = cleanText(msg.id, 64, '');
+        if (!/^hemp-\d+$/.test(id)) return;
+        const t = w.hemp.get(id) || { alive: true };
+        if (!t.alive) return;
+        t.alive = false; t.pickedBy = c.id; t.pickedAt = Date.now();
+        w.hemp.set(id, t);
+        this.broadcast({ t: 'hemp:pick', id, alive: false, by: c.id });
+        return;
+      }
       case 'build:add': {
         const nid = Number(msg.nid), d = msg.d;
         if (!Number.isSafeInteger(nid) || nid < 1 || !d || typeof d !== 'object' || typeof d.type !== 'string') return;
@@ -1030,6 +1044,7 @@ class Room {
       trees: [...w.trees.entries()].map(([i, t]) => ({ ...t, i })),
       logs: [...w.logs.entries()].map(([i, t]) => ({ ...t, i })),
       resources: [...w.resources.entries()].map(([id, t]) => ({ ...t, id })),
+      hemp: [...w.hemp.entries()].map(([id, t]) => ({ ...t, id })),
       builds: [...w.builds.values()].map((b) => ({ ...b })),
       deployables,
       drops,
@@ -1094,6 +1109,14 @@ class Room {
       if (!alive) health = 0;
       const hitsTaken = Math.max(alive ? 0 : 1, Math.floor(clampNum(raw.hitsTaken, 0, 1e9, RESOURCE_HITS - health)));
       w.resources.set(raw.id, { ...raw, health, hitsTaken, alive });
+    }
+
+    for (const raw of Array.isArray(saved.hemp) ? saved.hemp : []) {
+      if (!raw || typeof raw !== 'object' || typeof raw.id !== 'string' || !/^hemp-\d+$/.test(raw.id)) continue;
+      const t = { ...raw, id: raw.id, alive: raw.alive !== false };
+      if (typeof raw.pickedBy === 'string') t.pickedBy = raw.pickedBy.slice(0, 64);
+      if (Number.isFinite(Number(raw.pickedAt))) t.pickedAt = Number(raw.pickedAt);
+      w.hemp.set(raw.id, t);
     }
 
     for (const raw of Array.isArray(saved.builds) ? saved.builds : []) {

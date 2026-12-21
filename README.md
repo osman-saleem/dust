@@ -163,6 +163,35 @@ work. `/work` creates the worker and starts its script.
   `botRunScript` calls, not only `/work`, get the same in-game cards. The card
   remains as the last run status for that bot until replaced/removed.
 
+## Wild hemp and cloth
+
+- **Procedural hemp bushes.** The grassy island carries about 2,000 wild hemp
+  bushes, scattered with a fixed seed and patch-noise probability across all
+  four quadrants (not in the cabin clearing, rock, sand, snow or occupied
+  collider space). Each is modelled entirely in code from low-poly stalks,
+  palmate fans of narrow bright-green leaflets and clustered amber/green
+  flower buds. Three vertex-coloured variants share three instanced draws, so
+  the whole scatter costs almost nothing to render. Aim at a nearby bush to
+  see **Press E to pick Hemp**.
+- **Foraging yields Cloth.** Picking hemp with **E** removes the plant for
+  everyone and adds **10 Cloth** to the player's inventory. Cloth is a new
+  stackable raw item (cap 1,000) with its own folded-fabric icon. A full
+  inventory refuses the pickup and leaves the bush standing. The server
+  accepts the first removal per `hemp-N` id, includes harvested plants in
+  snapshots and persistent state, and broadcasts live removal to every client.
+- **Bots can forage too.** The authoritative bot action
+  `room.botAct(id, 'pick_hemp', { id: 'hemp-N', point: [x,y,z] })` (no tool
+  needed, within 4 m and facing the bush) completes through the normal timed
+  action state machine, adds 10 Cloth to the bot's physical inventory and
+  emits the same shared `hemp:pick` event. It rejects unknown/malformed ids,
+  already harvested plants, out-of-range/not-facing targets and full packs.
+- **Verification.** `SHOT=1 node dbg/task58_hemp_cloth.js` passes 13/13:
+  catalog and bot-forage authority, duplicate rejection, persistence/late
+  join, live island scatter and procedural model, real E pickup for a browser
+  player, live replication to another client and errors. It writes
+  `dbg/task58_hemp_bush.png`, inspected in first person for the leafy green
+  bush and pickup prompt.
+
 ## Source layout
 
 - `main.js` is now only the browser entry module importing `client/boot.js`.

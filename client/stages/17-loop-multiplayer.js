@@ -419,6 +419,14 @@ function createGameMultiplayer() {
     }
   }
 
+  function resetHempBaseline() {
+    for (const b of hempBushes) {
+      b.alive = true;
+      delete b.pickedBy;
+      setHempBushMatrix(b);
+    }
+  }
+
   function resetDynamicWorld() {
     withRemoteApply(() => {
       clearBuildingShards();
@@ -430,6 +438,7 @@ function createGameMultiplayer() {
       resetTreesBaseline();
       resetLogsBaseline();
       resetResourcesBaseline();
+      resetHempBaseline();
       if (drag) { endDragVisuals(); drag = null; }
     });
     BUILD.nextId = 1; DEPLOY.nextId = 1; S.localSeq = 1;
@@ -805,6 +814,14 @@ function createGameMultiplayer() {
     }
   }
 
+  function applyRemoteHempPick(msg) {
+    const bush = hempBushes.find((b) => b.id === msg.id);
+    if (!bush || !bush.alive) return;
+    bush.alive = false;
+    if (typeof msg.by === 'string') bush.pickedBy = msg.by;
+    setHempBushMatrix(bush);
+  }
+
   // ---- Persistent character restore / loadout sync -----------------------
   // The client owns its carried inventory and gun magazines, so it streams a
   // compact loadout snapshot whenever those change (and right after welcome).
@@ -965,6 +982,7 @@ function createGameMultiplayer() {
         node.health = Number(r.health) || 0; node.hitsTaken = Number(r.hitsTaken) || 0;
         if (!r.alive) { node.alive = false; scene.remove(node.mesh); if (node.collider) removeCollider(node.collider); }
       }
+      for (const h of snap.hemp || []) if (h && h.alive === false) applyRemoteHempPick(h);
       // Restored records may be owned by this same player (same persistent
       // id), so the snapshot path must accept own ids unlike live broadcasts.
       for (const b of snap.builds || []) applyRemoteBuildAdd(b, true);
@@ -1120,6 +1138,7 @@ function createGameMultiplayer() {
       case 'log:hit': applyLogHit(msg); break;
       case 'log:gone': finishLogGone(logColliders[msg.i]); break;
       case 'resource:hit': applyResourceHit(msg); break;
+      case 'hemp:pick': applyRemoteHempPick(msg); break;
       case 'build:add': applyRemoteBuildAdd(msg); break;
       case 'build:remove': applyRemoteBuildRemove(msg.uid); break;
       case 'deploy:add': applyRemoteDeployAdd(msg, false); break;
@@ -1385,6 +1404,10 @@ function createGameMultiplayer() {
     if (!client.online) return;
     client.op('resource:hit', { id: node.id, hit: hitPointPayload(point, null, ray) });
   }
+  function publishHempPick(bush) {
+    if (!client.online || !bush) return false;
+    return client.op('hemp:pick', { id: bush.id });
+  }
   function publishTreeGone(tree) {
     if (!client.online || !tree || tree.netIndex == null) return;
     client.op('tree:gone', { i: tree.netIndex });
@@ -1500,7 +1523,7 @@ function createGameMultiplayer() {
     publishLockPlace, publishLockSetCode, publishLockAuthorize, publishLockUnlock, publishLockRemove, publishLockKnock,
     publishDropAdd, publishDropUpdate, publishDropRemove,
     publishArrowLaunch, publishArrowStick, publishArrowCancel,
-    hitTree: publishTreeHit, hitLog: publishLogHit, hitResource: publishResourceHit, setClock,
+    hitTree: publishTreeHit, hitLog: publishLogHit, hitResource: publishResourceHit, pickHemp: publishHempPick, setClock,
     treeGone: publishTreeGone, logGone: publishLogGone,
     sendChat, openChat, closeChat, sendChatMessage,
   };
@@ -1534,6 +1557,10 @@ Object.defineProperty(window.__island, 'viewmodelLighting', {
 
 // Crafting menu/timed queue diagnostics and automation hooks (stage 08a).
 window.__island.crafting = craftAPI;
+Object.defineProperty(window.__island, 'hemp', {
+  enumerable: true,
+  get() { return { bushes: hempBushes, reward: HEMP_REWARD, get target() { return targetHemp ? targetHemp.id : null; }, pick: (id) => { const b = hempBushes.find((n) => n.id === id); targetHemp = b || null; return tryPickupHemp(); } }; },
+});
 
 // Escape-menu mouse sensitivity, readable and writable for diagnostics and
 // browser probes. The actual look handler lives in stage 06.
