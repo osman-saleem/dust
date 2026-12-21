@@ -2117,6 +2117,35 @@ worker path when no blueprint/items exist and no supply chest is configured
 - No blueprint + no supply: two real job failures `missing_build_plan`
   (maxAttempts 2) leave order `failed` with that gap and no structures/items.
 
+### Phase 5 progress — wood sourcing via tree sources and WorkerRunner chopTree
+
+`plan.sources` (or `plan.treeSources`) may now name real trees: entries with
+`treeIndex` (or `treeId: 'tree-7'`) and item `wood` are resolved through
+WorldView `treeState`. Missing raw wood is therefore covered by the same
+gather subjobs as ore: `gather_deliver` job params carry `treeIndex` /
+`nodeType: 'tree'` / hits / expectedQuantity (= hits × TREE_WOOD_PER_HIT = 50),
+hold a `tree` reservation with key `tree:<index>`, and the worker runs the new
+WorkerRunner **`chopTree`** step: equip axe → approach/aim → the authoritative
+gather action kind tree per swing → stop when the requested hits are done or
+the tree falls → deposit wood into the bill chest. Tree targets work in both
+target stock deficits and bill raw-need coverage (the bill job depends on the
+gather job, same as ore). Failure keys use `tree:<index>|wood`. `chopTree`
+normalizes treeIndex ≥ 0 / hits ≥ 1 (`bad_chop_tree` / `bad_chop_hits`).
+
+`node dbg/wood_source_unit.js` **4/4**:
+
+- W0: chopTree validation accepts a numeric treeIndex/hits and rejects bad values.
+- W1: a build_plan bill (needs 20 raw wood) with an empty chest and one tree
+  source posts a gather_deliver subjob wood / treeIndex 7 / hits 4 / expected
+  200 with a `tree:7` reservation, and a pending dependent craft_bill job.
+- W2: real chopping: 4 swings drop the tree health 20→16, the worker deposits
+  200 wood; the dependent bill withdraws 20 wood, runs the 5 s build_plan
+  craft and deposits the plan → chest build_plan1 + wood180, worker
+  tools-only, both jobs complete, reservations empty.
+- W3: chopTree with hits 25 on a 20-health tree stops when it falls: task
+  done, result fell true / hits 20 / gained wood 1000, tree state falling
+  health 0, worker holds exactly 1000 wood.
+
 **Still not full Phase 5.** BaseManager still does not generate multi-level
 ingredient subjob chains beyond raw-need gathers (a bill's smelt/craft steps
 are one ordered job script), reserve furnace ore/fuel slots, chest slots or
@@ -2124,10 +2153,11 @@ item quantities, or execute the two-worker end-to-end C4/rifle-ammunition
 raid package. Build orders are authored coordinates (no auto-placement
 search), have no dependency on the bill that crafts the furnace and no
 reservations; build actions still do not consume construction materials.
-Raw subjobs come only from configured `plan.sources` (ore/stone nodes), not
-trees/wood or hemp/cloth; tree/log gathering and fuel-wood sourcing are not
-planned. A smelt op is limited to one ore stack (≤ MAX_STACK ore, ≤ furnace
-fuel capacity wood); larger plans report `smelt_too_large`.
+Raw subjobs now come from configured ore/stone nodes and explicit tree
+sources (wood); hemp/cloth and log harvesting are still not planned and there
+is no automatic tree discovery. A smelt op is limited to one ore stack
+(≤ MAX_STACK ore, ≤ furnace fuel capacity wood); larger plans report
+`smelt_too_large`.
 
 ### Phase 6 — first tactical combat slice
 
