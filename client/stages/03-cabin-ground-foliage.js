@@ -980,7 +980,10 @@ function patchGrassSoftNormals(material, cacheKey) {
       const typeIdx = tr < 1 / 3 ? 0 : tr < 2 / 3 ? 1 : 2;
       const variant = Math.floor(rng() * 3) % 3;
       const defIdx = typeIdx * 3 + variant;
-      const scale = 0.82 + rng() * 0.45;
+      // Existing bushes are twice their former world size so their red berry
+      // clusters are readable and easy to reach; ferns/grass keep scale.
+      let scale = 0.82 + rng() * 0.45;
+      if (typeIdx === 0) scale *= 2;
       const yy = sampleTerrain(px, pz) - 0.015;
       const yaw = rng() * Math.PI * 2;
       eul.set(0, yaw, 0);

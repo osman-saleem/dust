@@ -446,6 +446,7 @@ function createGameMultiplayer() {
       resetLogsBaseline();
       resetResourcesBaseline();
       resetHempBaseline();
+      resetBerryBaseline();
       if (drag) { endDragVisuals(); drag = null; }
     });
     BUILD.nextId = 1; DEPLOY.nextId = 1; S.localSeq = 1;
@@ -1021,6 +1022,7 @@ function createGameMultiplayer() {
         if (!r.alive) { node.alive = false; node.deadAt = performance.now() - Math.max(0, Date.now() - (Number(r.diedAt) || Date.now())); scene.remove(node.mesh); if (node.collider) removeCollider(node.collider); }
       }
       for (const h of snap.hemp || []) { if (h && h.alive === false) applyRemoteHempPick(h); else if (h && h.respawned) respawnApplyHemp(h); }
+      for (const b of snap.berries || []) for (const index of Object.keys((b && b.picked) || {})) markBerryPicked(b.id, Number(index), performance.now());
       // Restored records may be owned by this same player (same persistent
       // id), so the snapshot path must accept own ids unlike live broadcasts.
       for (const b of snap.builds || []) applyRemoteBuildAdd(b, true);
@@ -1181,6 +1183,8 @@ function createGameMultiplayer() {
       case 'resource:respawn': respawnNetworkApply('node', msg); break;
       case 'hemp:pick': applyRemoteHempPick(msg); break;
       case 'hemp:respawn': respawnNetworkApply('hemp', msg); break;
+      case 'berry:pick': applyBerryPickMessage(msg); break;
+      case 'berry:ripe': applyBerryRipeMessage(msg); break;
       case 'build:add': applyRemoteBuildAdd(msg); break;
       case 'build:remove': applyRemoteBuildRemove(msg.uid); break;
       case 'deploy:add': applyRemoteDeployAdd(msg, false); break;
@@ -1375,6 +1379,10 @@ function createGameMultiplayer() {
   function requestRespawn(kind, payload) {
     if (!client.online || !['tree', 'node', 'hemp'].includes(kind)) return false;
     return client.op(kind === 'node' ? 'resource:respawn' : kind + ':respawn', payload);
+  }
+  function pickBerry(id, index) {
+    if (!client.online) return false;
+    return client.op('berry:pick', { id: String(id), index: Number(index) });
   }
   function sendArrowUpdate(a) {
     client.op('arrow:update', { uid: a.netUid, tip: a.tip.toArray(), vel: a.vel.toArray(), dir: a.dir.toArray(), age: a.age });
@@ -1588,6 +1596,7 @@ function createGameMultiplayer() {
     publishDropAdd, publishDropUpdate, publishDropRemove,
     armC4: publishC4Arm,
     requestRespawn,
+    pickBerry,
     publishArrowLaunch, publishArrowStick, publishArrowCancel,
     hitTree: publishTreeHit, hitLog: publishLogHit, hitResource: publishResourceHit, pickHemp: publishHempPick, setClock,
     startBandage: startBandageRequest, finishBandage: finishBandageRequest, cancelBandage: cancelBandageRequest,
@@ -1627,6 +1636,8 @@ window.__island.crafting = craftAPI;
 window.__island.bandage = bandageAPI;
 window.__island.c4 = c4API;
 window.__island.respawn = respawnAPI;
+window.__island.berries = berryAPI;
+window.__island.berriesFood = berryFoodAPI;
 Object.defineProperty(window.__island, 'hemp', {
   enumerable: true,
   get() { return { bushes: hempBushes, reward: HEMP_REWARD, get target() { return targetHemp ? targetHemp.id : null; }, pick: (id) => { const b = hempBushes.find((n) => n.id === id); targetHemp = b || null; return tryPickupHemp(); } }; },
@@ -1652,6 +1663,8 @@ function animate() {
   updateGunEffects(dt);
   updateCrafting(dt);
   updateBandage(dt);
+  updateBerryEating(dt);
+  updateBerries();
   updateDeploy(dt);
   updateFurnaceHold(dt);
   updateCodeLockHold(dt);

@@ -42,7 +42,7 @@ function finishCooldown(room, botId) {
   try {
     // -------------------- shared rules and server parity --------------------
     check('shared/game-rules.js is the single Node/browser catalog for items, recipes, resource yields, tool swings and core firearm specs',
-      rules.MAX_STACK === 1000 && Object.keys(rules.ITEMS).length === 28 && rules.ITEMS.cloth.stack === 1000 && rules.ITEMS.bandage.stack === 1000 && rules.ITEMS.c4.stack === 1000 && rules.ITEMS.rifle_bullets.stack === 128 && rules.ITEMS['9mm_bullets'].stack === 128 &&
+      rules.MAX_STACK === 1000 && Object.keys(rules.ITEMS).length === 29 && rules.ITEMS.cloth.stack === 1000 && rules.ITEMS.bandage.stack === 1000 && rules.ITEMS.c4.stack === 1000 && rules.ITEMS.berries.food === true && rules.BERRY_REGROW_MS === 300000 && rules.BERRY_EAT_MS === 1000 && rules.ITEMS.rifle_bullets.stack === 128 && rules.ITEMS['9mm_bullets'].stack === 128 &&
       rules.CRAFT_RECIPES.length === 13 && rules.CRAFT_RECIPES.find((r) => r.id === 'c4').cost.gunpowder === 2000 && rules.C4_FUSE_MS === 7000 && rules.C4_BUILD_DAMAGE === 2 && rules.C4_DOOR_DAMAGE === 1 && rules.CRAFT_RECIPES.find((r) => r.id === 'bandage').cost.cloth === 5 && rules.BANDAGE_APPLY_MS === 3000 && rules.BANDAGE_HEAL === 5 && rules.CRAFT_RECIPES.find((r) => r.id === 'furnace').cost.stone === 200 && rules.CRAFT_RECIPES.find((r) => r.id === 'furnace').cost.wood === 100 &&
       rules.CRAFT_RECIPES.every((r) => r.timeMs === 5000) && rules.CRAFT_RECIPES.find((r) => r.id === 'rifle_ammo').outCount === 3 &&
       rules.RESOURCE_NODE_HITS === 14 && rules.RESOURCE_TYPES.stone.rewards.stone === 1000 && rules.RESOURCE_TYPES.metal.rewards.metal_ore === 600 &&

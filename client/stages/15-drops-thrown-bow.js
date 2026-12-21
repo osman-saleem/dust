@@ -211,9 +211,10 @@ function updateThrown(dt) {
 }
 
 function updatePickupUI() {
-  if (invOpen || !hasPointerControl() || (dropped.length === 0 && backpacks.length === 0 && !hempBushes.some((b) => b.alive))) {
+  if (invOpen || !hasPointerControl() || (dropped.length === 0 && backpacks.length === 0 && !hempBushes.some((b) => b.alive) && !berrySlices.some((b) => b.ripe))) {
     target = null;
     targetHemp = null;
+    targetBerry = null;
     targetBackpack = null;
     pickupEl.style.display = 'none';
     return;
@@ -240,6 +241,7 @@ function updatePickupUI() {
   }
   target = best;
   targetHemp = null;
+  targetBerry = null;
   targetBackpack = null;
   if (target) {
     const n = target.count > 1 ? ' ×' + target.count : '';
@@ -265,7 +267,13 @@ function updatePickupUI() {
       if (targetHemp) {
         pickupEl.innerHTML = 'Press <b>E</b> to pick <b>Hemp</b>';
         pickupEl.style.display = 'block';
-      } else pickupEl.style.display = 'none';
+      } else {
+        targetBerry = findBerryUnderView();
+        if (targetBerry) {
+          pickupEl.innerHTML = 'Press <b>E</b> to pick <b>Berries</b>';
+          pickupEl.style.display = 'block';
+        } else pickupEl.style.display = 'none';
+      }
     }
   }
 }

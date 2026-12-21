@@ -1,0 +1,169 @@
+'use strict';
+// Dust client stage: red berries on the existing wild foliage bushes (now 2×
+// world size). Every berry is a real red icosphere on an actual rendered bush
+// vertex, rendered through one instanced draw. Each berry is individually
+// picked with E and regrows on its own five-minute clock (room-authoritative
+// online, local offline). Locker/mesh hiding is per berry via its matrix.
+const { BERRY_REGROW_MS } = globalThis.DustRules;
+const BERRY_SLICES_PER_BUSH = 6;
+const berryBushes = [];
+const berrySlices = [];
+const berryStats = { bushes: 0, total: 0, picked: 0, regrown: 0, requests: 0 };
+let berryMesh = null;
+let targetBerry = null;
+const _berryDir = new THREE.Vector3(), _berryEye = new THREE.Vector3();
+
+{
+  const redMat = new THREE.MeshStandardMaterial({ color: 0xd42f48, roughness: 0.38, metalness: 0, emissive: 0x3d0a12, emissiveIntensity: 0.5 });
+  capFog(redMat);
+  // Four variants × six slices × dozens of bushes; allocate after counting.
+  const bushEntries = foliageEntries.filter((e) => e.type === 'bush');
+  for (let bi = 0; bi < bushEntries.length; bi++) {
+    const e = bushEntries[bi], variant = foliageVariants.find((v) => v.type === 'bush' && v.variant === e.variant);
+    if (!variant) continue;
+    const id = 'berry-' + bi;
+    const bush = { id, index: bi, entry: e, berries: [] };
+    berryBushes.push(bush);
+  }
+  berryMesh = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 1), redMat, berryBushes.length * BERRY_SLICES_PER_BUSH);
+  berryMesh.name = 'bush_berries_instanced';
+  berryMesh.frustumCulled = false;
+  let instance = 0;
+  for (const bush of berryBushes) {
+    const e = bush.entry, variant = foliageVariants.find((v) => v.type === 'bush' && v.variant === e.variant);
+    const attr = variant.geometry.attributes.position, rng = mulberry32(0xbe22a100 + bush.index * 131);
+    const maxY = Math.max(.25, variant.frameH - .06);
+    const usedVertices = new Set();
+    for (let k = 0; k < BERRY_SLICES_PER_BUSH; k++) {
+      let a = null;
+      for (let tries = 0; tries < 80; tries++) {
+        const vi = Math.floor(rng() * attr.count);
+        const x = attr.getX(vi), y = attr.getY(vi), z = attr.getZ(vi);
+        if (y < maxY * (.30 + (k % 3) * .12) || y > maxY * .94) continue;
+        const key = Math.round(x * 16) + ',' + Math.round(y * 16) + ',' + Math.round(z * 16);
+        if (usedVertices.has(key)) continue;
+        usedVertices.add(key); a = [x, y, z]; break;
+      }
+      if (!a) a = [Math.cos(k * 1.7) * .4, maxY * .55, Math.sin(k * 1.7) * .4];
+      // Pull slightly outward from the bush centre so each red sphere is
+      // visibly seated on, not buried inside, the leaf lobes.
+      const dx = a[0], dy = a[1] - variant.frameH * .38, dz = a[2], dl = Math.hypot(dx, dy, dz) || 1;
+      const lx = a[0] + dx / dl * .075, ly = a[1] + dy / dl * .075, lz = a[2] + dz / dl * .075;
+      const cs = Math.cos(e.yaw), sn = Math.sin(e.yaw), sc = e.scale;
+      const pos = new THREE.Vector3(e.x + (lx * cs + lz * sn) * sc, e.y + ly * sc, e.z + (-lx * sn + lz * cs) * sc);
+      const radius = (.082 + rng() * .018) * sc;
+      const matrix = new THREE.Matrix4().compose(pos, new THREE.Quaternion(), new THREE.Vector3(radius, radius * .95, radius));
+      const berry = { id: bush.id, index: k, bush, instance, ripe: true, pickedAt: 0, growAt: 0, radius, matrix, x: pos.x, y: pos.y, z: pos.z };
+      bush.berries.push(berry); berrySlices.push(berry);
+      berryMesh.setMatrixAt(instance++, matrix);
+    }
+  }
+  berryMesh.instanceMatrix.needsUpdate = true;
+  scene.add(berryMesh);
+  berryStats.bushes = berryBushes.length; berryStats.total = berrySlices.length;
+}
+
+function setBerrySliceMatrix(berry) {
+  if (!berry || !berryMesh) return;
+  berryMesh.setMatrixAt(berry.instance, berry.ripe ? berry.matrix : new THREE.Matrix4().makeScale(0, 0, 0));
+  berryMesh.instanceMatrix.needsUpdate = true;
+}
+function resetBerryBaseline() {
+  for (const b of berrySlices) { b.ripe = true; b.pickedAt = 0; b.growAt = 0; setBerrySliceMatrix(b); }
+  berryStats.picked = 0; targetBerry = null;
+}
+function findBerrySlice(id, index) { const b = berryBushes.find((x) => x.id === id); return b ? b.berries.find((x) => x.index === index) || null : null; }
+
+// Find the nearest ripe red berry around the view ray. Reach is from the eye
+// (like dropped items), with a generous view cone for small fruit.
+function findBerryUnderView() {
+  if (!berryMesh || !berryMesh.visible) return null;
+  camera.getWorldDirection(_berryDir);
+  _berryEye.set(pos.x, pos.y + EYE_HEIGHT, pos.z);
+  let best = null, bestD = 3.6;
+  for (const b of berrySlices) {
+    if (!b.ripe) continue;
+    const dx = b.x - _berryEye.x, dy = b.y - _berryEye.y, dz = b.z - _berryEye.z, dist = Math.hypot(dx, dy, dz);
+    if (dist > 3.6 || dist < 1e-4) continue;
+    const dot = (dx * _berryDir.x + dy * _berryDir.y + dz * _berryDir.z) / dist;
+    if (dot < .56) continue;
+    // Prefer the most centred view angle when several berries are close.
+    const score = dist * (1.35 - dot);
+    if (!best || score < best.score) { best = { berry: b, score }; bestD = dist; }
+  }
+  return best ? best.berry : null;
+}
+
+// Returns true only when this slice was ripe on the receiving client; this
+// also makes duplicate/raced broadcasts harmless.
+function markBerryPicked(id, index, now = performance.now()) {
+  const berry = findBerrySlice(id, index);
+  if (!berry || !berry.ripe) return false;
+  berry.ripe = false; berry.pickedAt = now; berry.growAt = now + BERRY_REGROW_MS;
+  setBerrySliceMatrix(berry); berryStats.picked = berrySlices.filter((b) => !b.ripe).length;
+  if (targetBerry === berry) targetBerry = null;
+  return true;
+}
+function ripenBerrySlice(berry) {
+  if (!berry || berry.ripe) return false;
+  berry.ripe = true; berry.pickedAt = 0; berry.growAt = 0; setBerrySliceMatrix(berry);
+  berryStats.regrown++; berryStats.picked = berrySlices.filter((b) => !b.ripe).length; return true;
+}
+
+// E pickup. Offline consumes local state immediately; online sends the
+// authoritative berry:pick request and the echoed event below grants the item.
+function tryPickupBerry() {
+  if (!targetBerry || !targetBerry.ripe) targetBerry = findBerryUnderView();
+  const berry = targetBerry;
+  if (!berry || !berry.ripe) return false;
+  if (!inventoryRoomFor('berries', 1)) return false;
+  if (MP && MP.online) {
+    berryStats.requests++;
+    MP.pickBerry(berry.id, berry.index);
+    return true;
+  }
+  if (!markBerryPicked(berry.id, berry.index)) return false;
+  addItem('berries', 1); berryStats.requests++;
+  return true;
+}
+
+function applyBerryPickMessage(msg) {
+  if (!msg || typeof msg.id !== 'string') return false;
+  const now = performance.now();
+  const accepted = markBerryPicked(msg.id, Number(msg.index), now);
+  if (!accepted) return false;
+  if (MP && msg.by === MP.id && !applyingRemote) addItem('berries', 1);
+  if (pickupEl && targetBerry === null) pickupEl.style.display = 'none';
+  return true;
+}
+function applyBerryRipeMessage(msg) {
+  if (!msg || typeof msg.id !== 'string' || !Array.isArray(msg.berries)) return false;
+  const now = performance.now();
+  let any = false;
+  for (const index of msg.berries) { if (ripenBerrySlice(findBerrySlice(msg.id, Number(index)))) any = true; }
+  return any;
+}
+
+// Only offline needs this per-frame clock; online rooms broadcast berry:ripe.
+function updateBerries() {
+  if (MP && MP.online) return;
+  const now = performance.now();
+  for (const b of berrySlices) if (!b.ripe && now >= b.growAt) ripenBerrySlice(b);
+}
+
+const berryAPI = {
+  get bushes() { return berryBushes; }, get slices() { return berrySlices; },
+  get stats() { return { ...berryStats, ripe: berrySlices.filter((b) => b.ripe).length, meshInstances: berryMesh ? berryMesh.count : 0, drawCalls: berryMesh ? 1 : 0, slicesPerBush: BERRY_SLICES_PER_BUSH }; },
+  get target() { return targetBerry ? targetBerry.id + ':' + targetBerry.index : null; },
+  regrowMs: BERRY_REGROW_MS, durationMs: BERRY_REGROW_MS, slicesPerBush: BERRY_SLICES_PER_BUSH,
+  pick: (id, index) => tryPickupBerryWith(id, index),
+  // Deterministic accelerated-clock helper for local/offline verification.
+  advance(seconds) { const delta = Math.max(0, Number(seconds) || 0) * 1000; for (const b of berrySlices) if (!b.ripe) b.growAt -= delta; updateBerries(); return berryStats; },
+};
+function tryPickupBerryWith(id, index) {
+  const berry = findBerrySlice(id, index); if (!berry) return false; targetBerry = berry;
+  const ok = tryPickupBerry();
+  // Online request is asynchronous; do not leave a stale target on next E.
+  if (!ok) targetBerry = null;
+  return ok;
+}
