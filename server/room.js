@@ -7,7 +7,7 @@ const furnace = require('./furnace');
 const combat = require('./combat');
 const { AgentRuntime } = require('./agents/runtime');
 const { handleChatCommand } = require('./commands');
-const { ROOT, DEFAULT_PORT, WS_GUID, DAY_LENGTH, CHOP_HITS, LOG_HITS, RESOURCE_HITS, ARROW_SPEED, ARROW_GRAVITY, ARROW_LEN, ARROW_EMBED, ARROW_MAX_AGE, ARROW_STEP_METERS, ARROW_EYE_HEIGHT, ARROW_DAMAGE_BODY, ARROW_DAMAGE_HEADSHOT, GUN_SPECS, BANDAGE_APPLY_MS, BANDAGE_HEAL, C4_FUSE_MS, C4_BUILD_DAMAGE, C4_DOOR_DAMAGE, BACKPACK_LIFETIME_MS, BACKPACK_SLOTS, MAX_PLAYER_PROFILES, MAX_STACK, CHEST_GRIDS, CHAT_MAX_LENGTH, CHAT_HISTORY_LIMIT, FURNACE_WOOD_CAPACITY, FURNACE_WOOD_PER_SECOND, FURNACE_CHARCOAL_PER_WOOD, FURNACE_SIM_STEP, FURNACE_ORE_KINDS, FURNACE_OUTPUT_KINDS, FURNACE_RECIPES, PLAYER_COLORS, MIME } = config;
+const { ROOT, DEFAULT_PORT, WS_GUID, DAY_LENGTH, CHOP_HITS, LOG_HITS, RESOURCE_HITS, ARROW_SPEED, ARROW_GRAVITY, ARROW_LEN, ARROW_EMBED, ARROW_MAX_AGE, ARROW_STEP_METERS, ARROW_EYE_HEIGHT, ARROW_DAMAGE_BODY, ARROW_DAMAGE_HEADSHOT, GUN_SPECS, BANDAGE_APPLY_MS, BANDAGE_HEAL, C4_FUSE_MS, C4_BUILD_DAMAGE, C4_DOOR_DAMAGE, BERRY_REGROW_MS, BACKPACK_LIFETIME_MS, BACKPACK_SLOTS, MAX_PLAYER_PROFILES, MAX_STACK, CHEST_GRIDS, CHAT_MAX_LENGTH, CHAT_HISTORY_LIMIT, FURNACE_WOOD_CAPACITY, FURNACE_WOOD_PER_SECOND, FURNACE_CHARCOAL_PER_WOOD, FURNACE_SIM_STEP, FURNACE_ORE_KINDS, FURNACE_OUTPUT_KINDS, FURNACE_RECIPES, PLAYER_COLORS, MIME } = config;
 const { clampNum, vec3, vec4, cleanText, sanitizeHit, sanitizeRoom, sanitizePlayerToken, normalizeStack, sanitizeInventory, cloneStacks, zeroMap, normalizeChestState, cloneChestState } = util;
 const DEPLOY_TYPES = ['door', 'ladder', 'furnace', 'chest', 'small_chest'];
 function isChestType(type) { return Object.prototype.hasOwnProperty.call(CHEST_GRIDS, type); }
@@ -32,7 +32,7 @@ function restoreLock(raw) {
   return { ...raw, locked, code: locked ? code : null, authorized: locked ? authorized : [], side: raw.side === -1 ? -1 : 1 };
 }
 
-const ROOM_STATE_KEYS = new Set(['name', 'savedAt', 'clock', 'timeOfDay', 'trees', 'logs', 'resources', 'hemp', 'builds', 'deployables', 'drops', 'arrows', 'backpacks', 'chat', 'chatSeq', 'chatLog', 'backpackSeq', 'profiles', 'agents']);
+const ROOM_STATE_KEYS = new Set(['name', 'savedAt', 'clock', 'timeOfDay', 'trees', 'logs', 'resources', 'hemp', 'berries', 'builds', 'deployables', 'drops', 'arrows', 'backpacks', 'chat', 'chatSeq', 'chatLog', 'backpackSeq', 'profiles', 'agents']);
 // Ops that do not change persistent room state on their own. Everything else
 // goes through handleOp as a durable mutation and schedules a quick save.
 const QUIET_OPS = new Set(['player:state', 'player:hit', 'arrow:update', 'lock:knock']);
@@ -64,7 +64,7 @@ class Room {
     this.agents = new AgentRuntime(this);
     this.worldView = this.agents.worldView;
     this.world = {
-      timeOfDay: 0.30, trees: new Map(), logs: new Map(), resources: new Map(), hemp: new Map(),
+      timeOfDay: 0.30, trees: new Map(), logs: new Map(), resources: new Map(), hemp: new Map(), berries: new Map(),
       builds: new Map(), deployables: new Map(), drops: new Map(), arrows: new Map(),
       players: new Map(), backpacks: new Map(),
     };
@@ -91,6 +91,7 @@ class Room {
       logs: [...w.logs.entries()].map(([i, t]) => ({ i, ...t })),
       resources: [...w.resources.entries()].map(([id, t]) => ({ id, ...t })),
       hemp: [...w.hemp.entries()].map(([id, t]) => ({ id, ...t })),
+      berries: [...w.berries.entries()].map(([id, t]) => ({ id, picked: { ...t.picked } })),
       builds: [...w.builds.values()],
       deployables: [...w.deployables.values()].map((rec) => ({
         uid: rec.uid, owner: rec.owner, nid: rec.nid, type: rec.type, data: rec.data,
@@ -729,6 +730,17 @@ class Room {
         this.broadcast({ t: 'hemp:pick', id, alive: false, by: c.id });
         return;
       }
+      case 'berry:pick': {
+        // One red berry per pickup; each berry index regrows independently
+        // after five minutes on the room clock.
+        const id = cleanText(msg.id, 64, ''), index = Number(msg.index);
+        if (!/^berry-\d+$/.test(id) || !Number.isSafeInteger(index) || index < 0 || index > 63) return;
+        const rec = w.berries.get(id) || { picked: {} };
+        if (Object.prototype.hasOwnProperty.call(rec.picked, String(index))) return;
+        rec.picked[String(index)] = Date.now(); w.berries.set(id, rec);
+        this.broadcast({ t: 'berry:pick', id, index, by: c.id, at: rec.picked[String(index)] });
+        return;
+      }
       case 'build:add': {
         const nid = Number(msg.nid), d = msg.d;
         if (!Number.isSafeInteger(nid) || nid < 1 || !d || typeof d !== 'object' || typeof d.type !== 'string') return;
@@ -1066,6 +1078,13 @@ class Room {
     for (const rec of [...this.world.drops.values()]) {
       if (rec.c4Armed && now >= rec.c4EndsAt) this.detonateC4(rec);
     }
+    // Berries ripen independently five minutes after their individual pickup.
+    for (const [id, rec] of [...this.world.berries.entries()]) {
+      const ripe = [];
+      for (const [index, at] of Object.entries(rec.picked)) if (now - Number(at) >= BERRY_REGROW_MS) { delete rec.picked[index]; ripe.push(Number(index)); }
+      if (ripe.length) this.broadcast({ t: 'berry:ripe', id, berries: ripe, by: 'server' });
+      if (!Object.keys(rec.picked).length) this.world.berries.delete(id);
+    }
     // Scripted bot controllers share the room clock but replicate through the
     // normal player:state message; they never run their own timers or sockets.
     this.agents.tick(now, dt);
@@ -1169,6 +1188,7 @@ class Room {
       logs: [...w.logs.entries()].map(([i, t]) => ({ ...t, i })),
       resources: [...w.resources.entries()].map(([id, t]) => ({ ...t, id })),
       hemp: [...w.hemp.entries()].map(([id, t]) => ({ ...t, id })),
+      berries: [...w.berries.entries()].map(([id, t]) => ({ id, picked: { ...t.picked } })),
       builds: [...w.builds.values()].map((b) => ({ ...b })),
       deployables,
       drops,
@@ -1241,6 +1261,16 @@ class Room {
       if (typeof raw.pickedBy === 'string') t.pickedBy = raw.pickedBy.slice(0, 64);
       if (Number.isFinite(Number(raw.pickedAt))) t.pickedAt = Number(raw.pickedAt);
       w.hemp.set(raw.id, t);
+    }
+
+    for (const raw of Array.isArray(saved.berries) ? saved.berries : []) {
+      if (!raw || typeof raw !== 'object' || typeof raw.id !== 'string' || !/^berry-\d+$/.test(raw.id) || !raw.picked || typeof raw.picked !== 'object') continue;
+      const picked = {};
+      for (const [index, at] of Object.entries(raw.picked)) {
+        const i = Number(index), stamp = Number(at);
+        if (Number.isInteger(i) && i >= 0 && i < 64 && Number.isFinite(stamp)) picked[String(i)] = stamp;
+      }
+      if (Object.keys(picked).length) w.berries.set(raw.id, { picked });
     }
 
     for (const raw of Array.isArray(saved.builds) ? saved.builds : []) {

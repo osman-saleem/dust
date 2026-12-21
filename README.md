@@ -259,6 +259,42 @@ work. `/work` creates the worker and starts its script.
   `dbg/task58_hemp_bush.png`, inspected in first person for the leafy green
   bush and pickup prompt.
 
+## Wild bushes, red berries, and eating
+
+- **Existing bushes enlarged and fruited.** Every existing wild foliage bush
+  (three existing procedural variants) is **2× its former world scale**
+  (roughly 1.64–2.54 instead of 0.82–1.27); ferns and grasses are unchanged.
+  Each of the 11,740 bushes carries six real red icosphere fruits seated on
+  sampled rendered leaf vertices, facing outward in three dimensions. All
+  70,440 berries share one instanced draw. Berries are independent: picking
+  one hides only that sphere and leaves its five siblings ripe.
+- **E pickup, individual five-minute regrowth.** Walk near a bush, look at one
+  red fruit and press **E** on `Press E to pick Berries` to receive **one
+  physical Berries item** (stack cap 1,000, drawn red berry-cluster icon). The
+  room accepts one `berry:pick` per `berry-N` slice, records its own epoch
+  timestamp, broadcasts it to everyone and includes picked slices in snapshots
+  and persistent state. Each slice regrows independently **5 minutes
+  (300,000 ms)** later through an authoritative `berry:ripe` tick broadcast;
+  offline uses the same clock locally. Full inventories refuse pickup.
+- **Holding and eating.** Drag Berries onto the hotbar and select the stack to
+  hold a procedural cluster of glossy red drupes with stem and green leaves.
+  **LMB** starts a **1.000-second** eat timer, drawn as the same warm-gold
+  clockwise-clear `.reload-pie` over its hotbar inventory icon as firearm
+  reloads and bandage application. Switching away/death cancels with no
+  consumption. Only completion consumes exactly one Berries item and restores
+  up to **+5 hunger**, capped at 100. `window.__island.berries` exposes bush
+  slices/stats/config (`regrowMs`, `durationMs`, `advance`) and
+  `window.__island.berriesFood` exposes `active`, `stats`, `start`, `cancel`,
+  `tick`, `durationMs:1000`, `restore:5`. `SHOT=1 node dbg/task62_berries.js`
+  passes **14/14**: room duplicate/forged rejection, persistence, no early
+  ripen, exact five-minute ripe event, enlarged/fruited live world, real E
+  pickup, late real client sees hidden matrix, held model, real LMB timer pie
+  over the icon, early no consumption and final 94→99 hunger. Screenshots
+  `dbg/task62_berry_bush.png`, `task62_berries_picked.png`,
+  `task62_berries_holding.png`, `task62_berries_eating.png` inspected. The
+  probe seeds hunger=94 only for the cap/heal arithmetic check; live natural
+  hunger/water depletion is the next backlog item.
+
 ## Resource density and island stewardship (respawn)
 
 - **Eight-times denser ore.** Harvestable nodes now use a 60 m jittered lattice

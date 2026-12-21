@@ -963,6 +963,41 @@ function buildC4Mesh(scale = 1) {
   return g;
 }
 
+function makeBerriesIconUrl() {
+  const cv = document.createElement('canvas'); cv.width = cv.height = 128;
+  const c = cv.getContext('2d'); c.lineJoin = 'round'; c.lineCap = 'round';
+  c.fillStyle = '#417737'; c.beginPath(); c.ellipse(70, 28, 25, 12, -.35, 0, Math.PI * 2); c.fill();
+  c.fillStyle = '#6aaa4f'; c.beginPath(); c.ellipse(54, 34, 19, 9, .5, 0, Math.PI * 2); c.fill();
+  c.strokeStyle = '#5b482b'; c.lineWidth = 5; c.beginPath(); c.moveTo(65, 42); c.quadraticCurveTo(59, 24, 48, 17); c.stroke();
+  const berry = (x, y, r, hi, shade) => {
+    const g = c.createRadialGradient(x - r * .35, y - r * .38, r * .08, x, y, r);
+    g.addColorStop(0, hi); g.addColorStop(.5, '#bd3046'); g.addColorStop(1, shade);
+    c.fillStyle = g; c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2); c.fill();
+    c.strokeStyle = '#641b2a'; c.lineWidth = 2.5; c.stroke();
+    c.fillStyle = 'rgba(255,238,224,.65)'; c.beginPath(); c.ellipse(x - r * .34, y - r * .4, r * .17, r * .1, -.6, 0, Math.PI * 2); c.fill();
+  };
+  berry(44, 61, 23, '#ff8b86', '#8d1e34'); berry(80, 55, 22, '#ff8b86', '#8d1e34');
+  berry(61, 82, 25, '#ff918b', '#861a30'); berry(96, 88, 17, '#ff8b86', '#8d1e34');
+  return cv.toDataURL();
+}
+ITEMS.berries.iconUrl = makeBerriesIconUrl();
+
+// Held berries: a small stemmed cluster of plump red drupes with leaves.
+function buildBerriesMesh(scale = 1) {
+  const g = new THREE.Group(); const S = scale || 1;
+  const r = mk => new THREE.MeshStandardMaterial({ color: 0xcf3145, roughness: .44, metalness: 0, ...mk });
+  const red = r({}), redD = r({ color: 0xa92139 }), redL = r({ color: 0xec4e5a });
+  const leaf = new THREE.MeshStandardMaterial({ color: 0x4c8b3d, roughness: .8, metalness: 0, side: THREE.DoubleSide });
+  const stem = new THREE.MeshStandardMaterial({ color: 0x56743a, roughness: .88, metalness: 0 });
+  const add = (geo, mat, x, y, z, rz = 0) => { const m = new THREE.Mesh(geo, mat); m.position.set(x * S, y * S, z * S); m.rotation.z = rz; m.userData.vmDepthTest = true; g.add(m); return m; };
+  for (const [x, y, z, rr, mat] of [[-.085, -.04, .02, .088, red], [.075, -.015, .045, .095, redL], [.005, -.105, .075, .105, red], [.108, -.115, -.005, .078, redD], [-.075, -.135, -.055, .083, redL], [.025, .01, -.055, .085, redD], [-.015, -.04, -.10, .073, red]]) add(new THREE.SphereGeometry(rr, 12, 9), mat, x, y, z);
+  add(new THREE.CylinderGeometry(.011, .015, .18, 6), stem, .015, .095, .005, -.35);
+  const lf = new THREE.SphereGeometry(.085, 8, 5); lf.scale(1.55, .22, .72);
+  add(lf, leaf, .13, .155, .02, -.38); add(lf, leaf, -.11, .135, -.005, .55);
+  g.scale.setScalar(S); g.name = 'berries-held-model'; g.userData.isItemModel = true;
+  return g;
+}
+
 // Authored PBR firearms act like solid multi-part held/world props. The
 // loader lives in gun-models.js and is awaited from boot before this stage.
 const GUN_STUDIO_ENV = makeGunStudioEnvironment(renderer);
@@ -1003,3 +1038,6 @@ ITEMS.bandage.viewmodel = { kind: 'bandage', scale: 0.78 };
 ITEM_VIEWMODEL_BUILDERS.c4 = { kind: 'c4', scale: 0.55 };
 ITEM_VIEWMODEL_POSES.c4 = { rest: { p: [0.31, -0.245, -0.60], r: [0.12, -0.46, -0.2] } };
 ITEMS.c4.viewmodel = { kind: 'c4', scale: 0.55 };
+ITEM_VIEWMODEL_BUILDERS.berries = { kind: 'berries', scale: 0.52 };
+ITEM_VIEWMODEL_POSES.berries = { rest: { p: [0.32, -0.225, -0.60], r: [0.08, -0.28, -0.05] } };
+ITEMS.berries.viewmodel = { kind: 'berries', scale: 0.52 };

@@ -365,6 +365,7 @@ function enterDeath(cause) {
   primaryHeld = false;
   cancelGunActions();
   if (typeof cancelBandage === 'function') cancelBandage('dead');
+  if (typeof cancelBerryEating === 'function') cancelBerryEating('dead');
   if (BOW.drawing || BOW.rmbHeld) releaseBowDraw();
   furnaceHold = null;
   codeLockHold = null;
@@ -651,6 +652,7 @@ document.addEventListener('keydown', (e) => {
       if (!invOpen && (locked || softLocked)) {
         if (tryPickup()) return;
         if (tryPickupHemp()) return;
+        if (!e.repeat && typeof tryPickupBerry === 'function' && tryPickupBerry()) return;
         if (e.repeat) return;
       const lockHit = codeLockUnderCrosshair();
       if (lockHit && !codeLockHold) {
@@ -692,6 +694,7 @@ renderer.domElement.addEventListener('mousedown', (e) => {
     if (vmId === 'bow') tryFireBow(); // only fires when RMB holds a fully drawn bow
     else if (vmId === 'rifle' || vmId === 'uzi') startGunTrigger();
     else if (vmId === 'bandage') tryApplyBandage();
+    else if (vmId === 'berries') tryEatBerries();
     else if (ITEMS[vmId] && ITEMS[vmId].category === 'deployable') tryPlaceDeployable();
     else if (SWING_CFG[vmId]) {
       primaryHeld = true; // holding LMB keeps swinging axe/pickaxe at its cadence

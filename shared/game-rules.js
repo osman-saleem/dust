@@ -40,6 +40,8 @@
     bandage: { name: 'Bandage', stack: MAX_STACK, medical: true },
     // Throwable demolition explosive; a single physical charge per stack unit.
     c4: { name: 'C4', stack: MAX_STACK, explosive: true },
+    // Foraged red bush berries; eaten by holding and left-clicking.
+    berries: { name: 'Berries', stack: MAX_STACK, food: true },
     // Firearm items and their two dedicated reserve-ammunition stacks.
     rifle: { name: 'Rifle', stack: 1, gun: true },
     uzi: { name: 'Uzi', stack: 1, gun: true },
@@ -102,6 +104,9 @@
   const C4_FUSE_MS = 7000;
   const C4_BUILD_DAMAGE = 2;
   const C4_DOOR_DAMAGE = 1;
+  const BERRY_REGROW_MS = 5 * 60 * 1000;
+  const BERRY_EAT_MS = 1000;
+  const BERRY_HUNGER_RESTORE = 5;
   const SWING_CFG = {
     axe: { interval: 1.0, duration: 0.40, impact: 0.50 },
     pickaxe: { interval: 1.5, duration: 0.56, impact: 0.46 },
@@ -125,6 +130,7 @@
   return {
     MAX_STACK, ITEMS, CRAFT_DEFAULT_TIME_MS, CRAFT_CATEGORIES, CRAFT_RECIPES,
     RESOURCE_NODE_HITS, RESOURCE_TYPES, TREE_WOOD_TOTAL, TREE_WOOD_PER_HIT,
-    LOG_WOOD_PER_HIT, HEMP_REWARD, BANDAGE_APPLY_MS, BANDAGE_HEAL, C4_FUSE_MS, C4_BUILD_DAMAGE, C4_DOOR_DAMAGE, SWING_CFG, GUN_SPECS,
+    LOG_WOOD_PER_HIT, HEMP_REWARD, BANDAGE_APPLY_MS, BANDAGE_HEAL, C4_FUSE_MS, C4_BUILD_DAMAGE, C4_DOOR_DAMAGE,
+    BERRY_REGROW_MS, BERRY_EAT_MS, BERRY_HUNGER_RESTORE, SWING_CFG, GUN_SPECS,
   };
 });
