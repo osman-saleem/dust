@@ -73,7 +73,48 @@ back to gameplay as with ordinary chat):
 /work                  beside an ore node, spawn a Miner with a visible job
 /work Rigin            same, with a custom bot name
 /help                  list the available commands
+/spawnnode [stone|metal|sulfur|high_quality_metal]   spawn an ore node where you look
+/spawntree [pine|birch|maple|spruce]                 spawn a real tree where you look
+/spawnhemp                                           spawn a hemp bush where you look
+/noclip                                               toggle collision-free 3D flying
+/kickbots                                             remove every bot from the server
 ```
+
+### Administration and flight commands
+
+- **World spawns.** `/spawnnode [type]` defaults to stone when omitted and
+  accepts `stone`, `metal`, `sulfur` or `high_quality_metal` (aliases `hq`,
+  `high_quality`). `/spawntree [type]` defaults to pine and accepts `pine`,
+  `birch`, `maple`, `spruce`. `/spawnhemp` takes no argument. Chat attaches the
+  actual strict centre-screen ground hit; the server rechecks alive owner,
+  authoritative aim cone,120m reach and solid surface like `/spawnbot`.
+  Invalid types/missing ground return a clear private Dust reply and create
+  nothing. Success broadcasts a room event so the requester and observers all
+  materialize real geometry immediately: full-health harvestable nodes with
+  collider triangles, full-size authored-species instanced+falling trees in
+  reserved zero-matrix slots with trunk colliders/billboards, or procedural
+  hemp in a reserved variant slot. Dynamic ids/slots (`stone-50001` etc,
+  tree indices ≥30001, hemp ≥100001) are stable, saved in authoritative
+  state/welcome/late joins, and their counts join the per-area respawn
+  ledger, so they are not temporary client decorations.
+- **`/noclip`.** Toggles a per-player free-flight mode. Real WASD moves
+  horizontally relative to camera yaw at12m/s; Space rises and Ctrl descends at9m/s;
+  holding Shift multiplies both by2.5 (measured27.99m/s fast vs12 normal in
+  the browser probe). No gravity, collision, ladder drag or terrain snap runs;
+  releasing Space/W hovers in place. Shift-flying is not sprinting (normal
+  hunger/water drain). Toggle again to fall normally under ordinary physics.
+  `window.__island.commands` exposes `noclip`, `noclipConfig`, `dynamicCounts`.
+- **`/kickbots` and lethal cleanup.** `/kickbots` calls the authoritative bot
+  removal for every live bot, cancelling its scripted action/worker/nav work,
+  deleting it from `world.players` and broadcasting `player:leave` so the
+  ONLINE roster and late joiners no longer see it. A bot killed by a lethal
+  human gunshot or arrow is likewise removed immediately after its hit event
+  instead of lingering as a dead actor. Live test spawned two real bots via
+  chat then kicked both; node unit shoots a bot lethally and checks only the
+  shooter remains. `node dbg/task65_commands.js` passes **24/24**, including
+  real chat spawning all three entity types, invalid-type refusal, live and
+  late-join materialization, persistent export/restore, real Space/Ctrl/W/
+  Shift+W noclip flight, kickbots roster removal and zero page errors.
 
 ### Watch a working bot in-game: `/work [name]`
 

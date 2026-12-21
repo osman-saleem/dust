@@ -553,14 +553,17 @@ const treeRng = mulberry32(20251210);
     S.canopyMat = new THREE.MeshStandardMaterial({ map: S.canopyTex, color: 0xffffff, roughness: 0.88, metalness: 0 });
     capFog(S.trunkMat);
     capFog(S.canopyMat);
-    S.trunkMesh = new THREE.InstancedMesh(S.trunk, S.trunkMat, list.length);
-    S.canopyMesh = new THREE.InstancedMesh(S.canopy, S.canopyMat, list.length);
+    S.trunkMesh = new THREE.InstancedMesh(S.trunk, S.trunkMat, list.length + DYNAMIC_TREE_SLOTS);
+    S.canopyMesh = new THREE.InstancedMesh(S.canopy, S.canopyMat, list.length + DYNAMIC_TREE_SLOTS);
+    S.baseTreeCount = list.length; S.nextTreeSlot = list.length;
     S.trunkMesh.name = 'tree_' + S.id + '_trunk_3d';
     S.canopyMesh.name = 'tree_' + S.id + '_canopy_3d';
     for (let i = 0; i < list.length; i++) {
       S.trunkMesh.setMatrixAt(i, list[i]);
       S.canopyMesh.setMatrixAt(i, list[i]);
     }
+    const hiddenSlot = new THREE.Matrix4().makeScale(0, 0, 0);
+    for (let i = list.length; i < list.length + DYNAMIC_TREE_SLOTS; i++) { S.trunkMesh.setMatrixAt(i, hiddenSlot); S.canopyMesh.setMatrixAt(i, hiddenSlot); }
     S.trunkMesh.instanceMatrix.needsUpdate = true;
     S.canopyMesh.instanceMatrix.needsUpdate = true;
     // Instance transforms cover the whole island; per-mesh bounds would cull
@@ -706,7 +709,7 @@ const treeRng = mulberry32(20251210);
     patchProjectVertex(S.canopyMat, collapse3D);
     patchProjectVertex(bbMat, collapseBB);
 
-    const billboardMesh = new THREE.InstancedMesh(bbGeo, bbMat, S.trees.length);
+    const billboardMesh = new THREE.InstancedMesh(bbGeo, bbMat, S.trees.length + DYNAMIC_TREE_SLOTS);
     {
       const p = new THREE.Vector3();
       const s = new THREE.Vector3();
@@ -716,6 +719,8 @@ const treeRng = mulberry32(20251210);
         S.trees[i].matrix0.decompose(p, q, s);
         billboardMesh.setMatrixAt(i, m4.compose(p, noRot, s));
       }
+      const hiddenBB = new THREE.Matrix4().makeScale(0, 0, 0);
+      for (let i = S.trees.length; i < S.trees.length + DYNAMIC_TREE_SLOTS; i++) billboardMesh.setMatrixAt(i, hiddenBB);
       billboardMesh.instanceMatrix.needsUpdate = true;
     }
     billboardMesh.frustumCulled = false;

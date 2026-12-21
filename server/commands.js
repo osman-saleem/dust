@@ -222,6 +222,73 @@ function workerCommand(room, client, args, payload) {
   return { handled: true, command: 'work', ok: true, bot, run: started, nodeId: node.id, itemId: primary, chestUid: camp.chestUid, message };
 }
 
+function spawnNodeCommand(room, client, args, payload) {
+  const fail = (text) => { systemMessage(room, client, text); return { handled: true, command: 'spawnnode', ok: false, reason: text }; };
+  const checked = validateGroundTarget(room, client, payload, '/spawnnode');
+  if (!checked.ok) return fail(checked.message);
+  const aliases = { stone: 'stone', metal: 'metal', sulfur: 'sulfur', hq: 'high_quality_metal', high_quality: 'high_quality_metal', high_quality_metal: 'high_quality_metal' };
+  const type = aliases[String(args || 'stone').toLowerCase().trim()];
+  if (!type) return fail('Unknown node type "' + cleanText(args, 32, '') + '". Use stone, metal, sulfur or high_quality_metal.');
+  const { target, groundY } = checked, w = room.world;
+  let seq = room._spawnResourceSeq || 50000, id;
+  do { id = type + '-' + (++seq); } while (w.resources.has(id));
+  room._spawnResourceSeq = seq;
+  const rec = { health: rules.RESOURCE_NODE_HITS, hitsTaken: 0, alive: true, type, spawned: true, x: target.x, y: groundY, z: target.z, scale: 1, by: client.id };
+  w.resources.set(id, rec);
+  room.broadcast({ t: 'resource:spawn', id, type, x: rec.x, y: rec.y, z: rec.z, scale: rec.scale, by: client.id });
+  const text = 'Spawned ' + type + ' node ' + id + ' on the ground at ' + target.x.toFixed(1) + ', ' + groundY.toFixed(1) + ', ' + target.z.toFixed(1) + '.';
+  systemMessage(room, client, text); room.changed(true);
+  room.agents.record('command:spawnnode', { by: client.id, id, type, target: [rec.x, rec.y, rec.z] });
+  return { handled: true, command: 'spawnnode', ok: true, id, type, record: rec, message: text };
+}
+
+function spawnTreeCommand(room, client, args, payload) {
+  const fail = (text) => { systemMessage(room, client, text); return { handled: true, command: 'spawntree', ok: false, reason: text }; };
+  const checked = validateGroundTarget(room, client, payload, '/spawntree');
+  if (!checked.ok) return fail(checked.message);
+  const species = { pine: 0, birch: 1, maple: 2, spruce: 3 };
+  const type = String(args || 'pine').toLowerCase().trim(), sp = species[type];
+  if (sp === undefined) return fail('Unknown tree type "' + cleanText(args, 32, '') + '". Use pine, birch, maple or spruce.');
+  const { target, groundY } = checked, w = room.world;
+  let i = Math.max(30000, room._spawnTreeSeq || 30000);
+  do { i++; } while (w.trees.has(i));
+  room._spawnTreeSeq = i;
+  const scale = [5.0, 4.25, 4.75, 5.25][sp]; // species design span × world TREE_SCALE
+  const rec = { health: 20, state: 'alive', spawned: true, sp, x: target.x, y: groundY - 1.0, z: target.z, scale, yaw: Math.random() * Math.PI * 2, by: client.id };
+  w.trees.set(i, rec);
+  room.broadcast({ t: 'tree:spawn', i, sp, type, x: rec.x, y: rec.y, z: rec.z, scale, yaw: rec.yaw, by: client.id });
+  const text = 'Spawned ' + type + ' tree #' + i + ' on the ground at ' + target.x.toFixed(1) + ', ' + groundY.toFixed(1) + ', ' + target.z.toFixed(1) + '.';
+  systemMessage(room, client, text); room.changed(true);
+  room.agents.record('command:spawntree', { by: client.id, i, sp, target: [rec.x, rec.y, rec.z] });
+  return { handled: true, command: 'spawntree', ok: true, i, sp, type, record: rec, message: text };
+}
+
+function spawnHempCommand(room, client, args, payload) {
+  const fail = (text) => { systemMessage(room, client, text); return { handled: true, command: 'spawnhemp', ok: false, reason: text }; };
+  const checked = validateGroundTarget(room, client, payload, '/spawnhemp');
+  if (!checked.ok) return fail(checked.message);
+  const { target, groundY } = checked, w = room.world;
+  let n = Math.max(100000, room._nextHempSpawnId || 100000), id;
+  do { n++; id = 'hemp-' + n; } while (w.hemp.has(id));
+  room._nextHempSpawnId = n;
+  const rec = { alive: true, spawned: true, x: target.x, y: groundY - 0.025, z: target.z, scale: 1, yaw: Math.random() * Math.PI * 2, variant: Math.floor(Math.random() * 3), by: client.id };
+  w.hemp.set(id, rec);
+  room.broadcast({ t: 'hemp:spawn', id, x: rec.x, y: rec.y, z: rec.z, scale: rec.scale, yaw: rec.yaw, variant: rec.variant, by: client.id });
+  const text = 'Spawned hemp ' + id + ' on the ground at ' + target.x.toFixed(1) + ', ' + groundY.toFixed(1) + ', ' + target.z.toFixed(1) + '.';
+  systemMessage(room, client, text); room.changed(true);
+  room.agents.record('command:spawnhemp', { by: client.id, id, target: [rec.x, rec.y, rec.z] });
+  return { handled: true, command: 'spawnhemp', ok: true, id, record: rec, message: text };
+}
+
+function kickBotsCommand(room, client) {
+  const ids = [...room.agents.bots.keys()];
+  for (const id of ids) room.removeBot(id);
+  const text = ids.length ? 'Kicked ' + ids.length + ' bot' + (ids.length === 1 ? '' : 's') + ' from the server.' : 'There are no bots on the server.';
+  systemMessage(room, client, text);
+  room.agents.record('command:kickbots', { by: client.id, count: ids.length, ids });
+  return { handled: true, command: 'kickbots', ok: true, count: ids.length, ids, message: text };
+}
+
 // Returns {handled:true, command, ok, ...}; non-slash text is not handled here.
 function handleChatCommand(room, client, text, payload = {}) {
   const raw = typeof text === 'string' ? text.trim() : '';
@@ -234,8 +301,20 @@ function handleChatCommand(room, client, text, payload = {}) {
   const command = match[1].toLowerCase(), args = (match[2] || '').trim();
   if (command === 'spawnbot') return spawnBotCommand(room, client, args, payload && typeof payload === 'object' ? payload : {});
   if (command === 'work') return workerCommand(room, client, args, payload && typeof payload === 'object' ? payload : {});
+  if (command === 'spawnnode') return spawnNodeCommand(room, client, args, payload && typeof payload === 'object' ? payload : {});
+  if (command === 'spawntree') return spawnTreeCommand(room, client, args, payload && typeof payload === 'object' ? payload : {});
+  if (command === 'spawnhemp') return spawnHempCommand(room, client, args, payload && typeof payload === 'object' ? payload : {});
+  if (command === 'kickbots') return kickBotsCommand(room, client);
+  if (command === 'noclip') {
+    client.noclip = !client.noclip;
+    const message = 'Noclip ' + (client.noclip ? 'enabled - WASD fly horizontally, Space/Ctrl up/down, Shift faster.' : 'disabled.');
+    client.send({ t: 'noclip', enabled: !!client.noclip });
+    systemMessage(room, client, message);
+    room.agents.record('command:noclip', { by: client.id, enabled: !!client.noclip });
+    return { handled: true, command: 'noclip', ok: true, enabled: !!client.noclip, message };
+  }
   if (command === 'help') {
-    const message = 'Commands: /spawnbot [name] - spawn a standing bot where you look. /work [name] - beside an ore node, spawn a visible Miner that gathers, returns and deposits in a new yard chest. /help - show this.';
+    const message = 'Commands: /spawnbot [name] - standing bot where you look. /work [name] - Miner job beside ore. /spawnnode [stone|metal|sulfur|high_quality_metal] - ore where you look. /spawntree [pine|birch|maple|spruce] - tree where you look. /spawnhemp - hemp where you look. /noclip - toggle collision-free flying (WASD, Space/Ctrl, Shift faster). /kickbots - remove every bot. /help - show this.';
     systemMessage(room, client, message);
     return { handled: true, command: 'help', ok: true, message };
   }
