@@ -30,10 +30,13 @@ function capFog(material) {
 const camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.1, 20000);
 camera.rotation.order = 'YXZ';
 
-// preserveDrawingBuffer lets the verification script capture preview shots.
-const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+// Let the browser discard the back buffer after presentation (explicit
+// readback helpers may render to a target; normal screenshots use the
+// compositor). Asking for the high-performance GPU and a bounded DPR avoids
+// wasting fill rate on integrated GPUs / very high DPI displays.
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: false, powerPreference: 'high-performance' });
 renderer.setSize(window.innerWidth, window.innerHeight);
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 document.body.appendChild(renderer.domElement);
 
@@ -642,8 +645,12 @@ const treeRoots = (count, len, rad, sides, y = 0.93, inset = 0.27) => {
   }
   return out;
 };
-const treeLobes = (list, detail = 1) => mergeParts(list.map(([r, x, y, z, sx, sy, sz, rx = 0, ry = 0, rz = 0]) => {
-  const g = new THREE.IcosahedronGeometry(r, detail);
+const treeLobes = (list, detail = 0) => mergeParts(list.map(([r, x, y, z, sx, sy, sz, rx = 0, ry = 0, rz = 0]) => {
+  // One icosahedron subdivision is plenty at world tree scale: the former
+  // detail=1 crowns had 4× the triangles (80 per lobe) while reading as the
+  // same faceted leaf mass at any play distance. Keep the authored lobes,
+  // transforms and materials; drop the invisible interior tessellation.
+  const g = new THREE.IcosahedronGeometry(r, 0);
   g.scale(sx, sy, sz); if (rx) g.rotateX(rx); if (ry) g.rotateY(ry); if (rz) g.rotateZ(rz);
   g.translate(x, y, z); return g;
 }));
@@ -664,24 +671,24 @@ const SPECIES = [
     // needle tiers. Each tier has a central skirt plus drooping side boughs,
     // with closed cone bases so the underside reads solid.
     trunk: (() => {
-      const geos = [new THREE.CylinderGeometry(0.15, 0.39, 4.15, 9, 1, false).translate(0, 2.075, 0)];
-      geos.push(...treeRoots(6, 0.64, 0.160, 5, 0.16, 0.19));
+      const geos = [new THREE.CylinderGeometry(0.15, 0.39, 4.15, 6, 1, false).translate(0, 2.075, 0)];
+      geos.push(...treeRoots(6, 0.64, 0.160, 4, 0.16, 0.19));
       for (let k = 0; k < 7; k++) {
         const a = k * 2.399 + 0.4, y = 2.25 + k * 0.24, reach = 0.52 + 0.18 * Math.sin(k * 1.7);
-        geos.push(treeLimb(Math.cos(a) * 0.08, y, -Math.sin(a) * 0.08, Math.cos(a) * reach, y + 0.10, -Math.sin(a) * reach, 0.022, 0.085, 5, 1, true));
+        geos.push(treeLimb(Math.cos(a) * 0.08, y, -Math.sin(a) * 0.08, Math.cos(a) * reach, y + 0.10, -Math.sin(a) * reach, 0.022, 0.085, 4, 1, true));
       }
       return mergeParts(geos);
     })(),
     canopy: (() => {
       const geos = [];
-      const tiers = [[2.34, 2.12, 3.70, 7], [2.02, 2.02, 4.92, 7], [1.68, 1.92, 6.10, 7], [1.33, 1.82, 7.24, 7], [0.96, 1.72, 8.42, 7], [0.60, 1.68, 9.52, 6], [0.30, 1.28, 10.34, 6]];
+      const tiers = [[2.34, 2.12, 3.70, 5], [2.02, 2.02, 4.92, 5], [1.68, 1.92, 6.10, 5], [1.33, 1.82, 7.24, 5], [0.96, 1.72, 8.42, 5], [0.60, 1.68, 9.52, 5], [0.30, 1.28, 10.34, 5]];
       for (let ti = 0; ti < tiers.length; ti++) {
         const [r, h, y, sides] = tiers[ti];
         geos.push(new THREE.ConeGeometry(r, h, sides, 1, false).translate(0, y, 0));
         if (ti < 6) {
           for (let k = 0; k < 4; k++) {
             const a = k * Math.PI / 2 + ti * 0.62, br = r * 0.54, bh = h * 0.88;
-            const g = new THREE.ConeGeometry(br, bh, 6, 1, false);
+            const g = new THREE.ConeGeometry(br, bh, 4, 1, false);
             g.rotateZ(-0.29); g.rotateY(a);
             g.translate(Math.cos(a) * r * 0.48, y - h * 0.035, -Math.sin(a) * r * 0.48);
             geos.push(g);
@@ -700,14 +707,14 @@ const SPECIES = [
     // leaning secondary stems, forked upper limbs and small root flares under
     // a loose, airy crown of eleven irregular faceted leaf clusters.
     trunk: (() => {
-      const geos = [new THREE.CylinderGeometry(0.105, 0.245, 5.3, 9, 1, false).translate(0, 2.65, 0)];
-      geos.push(treeLimb(-0.04, 1.35, 0.03, -0.66, 4.95, 0.22, 0.035, 0.115, 6, 4, true));
-      geos.push(treeLimb(0.05, 1.25, -0.02, 0.60, 4.55, -0.36, 0.035, 0.105, 6, 4, true));
-      geos.push(treeLimb(0.02, 3.40, 0.0, 0.92, 4.75, 0.35, 0.028, 0.070, 5, 2, true));
-      geos.push(treeLimb(-0.02, 3.65, 0.0, -0.80, 5.05, -0.32, 0.026, 0.065, 5, 2, true));
-      geos.push(treeLimb(0.0, 4.15, 0.02, 0.35, 5.75, 0.55, 0.022, 0.055, 5, 2, true));
-      geos.push(treeLimb(0.0, 4.30, -0.03, -0.25, 6.10, -0.45, 0.020, 0.050, 5, 2, true));
-      geos.push(...treeRoots(4, 0.44, 0.072, 5, 0.20, 0.14));
+      const geos = [new THREE.CylinderGeometry(0.105, 0.245, 5.3, 6, 1, false).translate(0, 2.65, 0)];
+      geos.push(treeLimb(-0.04, 1.35, 0.03, -0.66, 4.95, 0.22, 0.035, 0.115, 4, 2, true));
+      geos.push(treeLimb(0.05, 1.25, -0.02, 0.60, 4.55, -0.36, 0.035, 0.105, 4, 2, true));
+      geos.push(treeLimb(0.02, 3.40, 0.0, 0.92, 4.75, 0.35, 0.028, 0.070, 4, 1, true));
+      geos.push(treeLimb(-0.02, 3.65, 0.0, -0.80, 5.05, -0.32, 0.026, 0.065, 4, 1, true));
+      geos.push(treeLimb(0.0, 4.15, 0.02, 0.35, 5.75, 0.55, 0.022, 0.055, 4, 1, true));
+      geos.push(treeLimb(0.0, 4.30, -0.03, -0.25, 6.10, -0.45, 0.020, 0.050, 4, 1, true));
+      geos.push(...treeRoots(4, 0.44, 0.072, 4, 0.20, 0.14));
       return mergeParts(geos);
     })(),
     canopy: treeLobes([
@@ -733,18 +740,18 @@ const SPECIES = [
     // forking scaffolds and twigs carrying a broad lobed crown of ten
     // irregular faceted leaf masses in rust, orange and gold.
     trunk: (() => {
-      const geos = [new THREE.CylinderGeometry(0.255, 0.48, 3.0, 10, 1, false).translate(0, 1.5, 0)];
-      geos.push(...treeRoots(6, 0.62, 0.175, 5, 0.16, 0.20));
+      const geos = [new THREE.CylinderGeometry(0.255, 0.48, 3.0, 6, 1, false).translate(0, 1.5, 0)];
+      geos.push(...treeRoots(6, 0.62, 0.175, 4, 0.16, 0.20));
       const limbs = [
         [1.38, 4.00, 0.45, 0.075, 0.19], [-1.35, 3.90, -0.32, 0.075, 0.19],
         [0.35, 4.15, -1.15, 0.070, 0.18], [-0.30, 3.85, 1.20, 0.070, 0.18],
       ];
-      for (const [x, y, z, rt, rb] of limbs) geos.push(treeLimb(0, 2.05, 0, x, y, z, rt, rb, 7, 3, true));
+      for (const [x, y, z, rt, rb] of limbs) geos.push(treeLimb(0, 2.05, 0, x, y, z, rt, rb, 5, 2, true));
       const twigs = [
         [0.68, 3.02, 0.22, 1.95, 4.25, 0.80, 0.040, 0.085], [-0.68, 3.00, -0.16, -1.90, 4.20, -0.88, 0.040, 0.085],
         [0.18, 3.15, -0.56, 0.62, 4.35, -1.92, 0.036, 0.080], [-0.15, 2.98, 0.60, -0.62, 4.25, 1.95, 0.036, 0.080],
       ];
-      for (const [sx, sy, sz, ex, ey, ez, rt, rb] of twigs) geos.push(treeLimb(sx, sy, sz, ex, ey, ez, rt, rb, 5, 2, true));
+      for (const [sx, sy, sz, ex, ey, ez, rt, rb] of twigs) geos.push(treeLimb(sx, sy, sz, ex, ey, ez, rt, rb, 4, 1, true));
       return mergeParts(geos);
     })(),
     canopy: treeLobes([
@@ -769,24 +776,24 @@ const SPECIES = [
     // whorls of dead lower twig stubs, under eight dense narrow tiers with
     // extra drooping side boughs in cool dark blue-green.
     trunk: (() => {
-      const geos = [new THREE.CylinderGeometry(0.085, 0.26, 6.2, 8, 1, false).translate(0, 3.1, 0)];
-      geos.push(...treeRoots(5, 0.50, 0.100, 5, 0.15, 0.14));
+      const geos = [new THREE.CylinderGeometry(0.085, 0.26, 6.2, 6, 1, false).translate(0, 3.1, 0)];
+      geos.push(...treeRoots(5, 0.50, 0.100, 4, 0.15, 0.14));
       for (let k = 0; k < 5; k++) {
         const a = k * 2.20 + 0.8, y = 1.42 + k * 0.32, reach = 0.42 + 0.13 * Math.sin(k * 2.1);
-        geos.push(treeLimb(Math.cos(a) * 0.08, y, -Math.sin(a) * 0.08, Math.cos(a) * reach, y + 0.02, -Math.sin(a) * reach, 0.018, 0.045, 5, 1, true));
+        geos.push(treeLimb(Math.cos(a) * 0.08, y, -Math.sin(a) * 0.08, Math.cos(a) * reach, y + 0.02, -Math.sin(a) * reach, 0.018, 0.045, 4, 1, true));
       }
       return mergeParts(geos);
     })(),
     canopy: (() => {
       const geos = [];
-      const tiers = [[2.05, 2.20, 3.75, 7], [1.78, 2.05, 5.05, 7], [1.50, 1.95, 6.30, 7], [1.20, 1.85, 7.50, 7], [0.92, 1.72, 8.65, 7], [0.65, 1.58, 9.75, 7], [0.42, 1.42, 10.70, 6], [0.24, 1.10, 11.35, 6]];
+      const tiers = [[2.05, 2.20, 3.75, 5], [1.78, 2.05, 5.05, 5], [1.50, 1.95, 6.30, 5], [1.20, 1.85, 7.50, 5], [0.92, 1.72, 8.65, 5], [0.65, 1.58, 9.75, 5], [0.42, 1.42, 10.70, 5], [0.24, 1.10, 11.35, 5]];
       for (let ti = 0; ti < tiers.length; ti++) {
         const [r, h, y, sides] = tiers[ti];
         geos.push(new THREE.ConeGeometry(r, h, sides, 1, false).translate(0, y, 0));
         if (ti < 6) {
           for (let k = 0; k < 4; k++) {
             const a = k * Math.PI / 2 + ti * 0.53 + 0.4, br = r * 0.52, bh = h * 0.88;
-            const g = new THREE.ConeGeometry(br, bh, 6, 1, false);
+            const g = new THREE.ConeGeometry(br, bh, 4, 1, false);
             g.rotateZ(-0.30); g.rotateY(a);
             g.translate(Math.cos(a) * r * 0.48, y - h * 0.02, -Math.sin(a) * r * 0.48);
             geos.push(g);

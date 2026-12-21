@@ -358,7 +358,9 @@ function buildHempGeometry(seed) {
         d.set(Math.cos(a) * 0.91, yy, Math.sin(a) * 0.91).normalize();
         const length = reach * (0.90 + rng() * 0.24);
         const halfWidth = 0.060 + rng() * 0.032;
-        const leaf = new THREE.IcosahedronGeometry(1, 0);
+        // Faceted eight-triangle lanceolate leaf (the old 20-triangle
+        // icosahedron looked the same at bush scale).
+        const leaf = new THREE.OctahedronGeometry(1, 0);
         leaf.scale(halfWidth, length * 0.56, 0.016);
         q.setFromUnitVectors(up, d); leaf.applyQuaternion(q);
         leaf.translate(bx + d.x * length * 0.62, by + d.y * length * 0.62, bz + d.z * length * 0.62);
@@ -836,7 +838,10 @@ function resolveCollisions() {
 }
 
 // ---------------- Ocean ----------------
-const waterGeo = new THREE.PlaneGeometry(WORLD_SIZE * 6, WORLD_SIZE * 6, 256, 256);
+// 64×64 is ample for the long wavelengths of the three-sine swell. The old
+// 256×256 grid updated and recomputed normals for 66k vertices on the main
+// thread every frame (~13 ms here) for sub-pixel detail at island scale.
+const waterGeo = new THREE.PlaneGeometry(WORLD_SIZE * 6, WORLD_SIZE * 6, 64, 64);
 waterGeo.rotateX(-Math.PI / 2);
 const WATER_BASE = new THREE.Color(0x1d6fa8);
 const waterMat = new THREE.MeshStandardMaterial({

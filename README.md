@@ -356,6 +356,56 @@ work. `/work` creates the worker and starts its script.
   order as strict classic scripts sharing global lexical bindings, while the
   server uses ordinary CommonJS modules and has no circular dependencies.
 
+## Frame-budget optimizations
+
+- **What was measured.** A 1280×720 live headless-Edge baseline rendered
+  **49.63M triangles / 382 draw calls** per frame, and `updateWater` alone
+  spent **~13.1 ms of main-thread JavaScript every frame** deforming 66,049
+  ocean vertices and recomputing their normals. That CPU loop is a major
+  frame-rate ceiling even on fast graphics cards. The headless software
+  renderer was capped at 60 fps both before and after, so that capped number
+  is not a hardware-FPS gain claim; the regressions assert the actual GPU
+  submission and CPU work removed.
+- **GPU geometry load: ~42% fewer submitted triangles.** The live count is now
+  ~28.57M (measured 28,568,499 renderer triangles; ~28.71M by per-object sum)
+  with the same 382 calls and asset categories, a reduction of ~21.06M
+  triangles/frame. Authored maple/birch leaf lobes no longer use hidden
+  interior icosahedron subdivision (canopies 800→200 and 880→220 triangles),
+  pine/spruce tiers use fewer cone sides, and trunks keep their roots, limbs
+  and stubs at leaner radial/height tessellation. Hemp leaves use faceted
+  octahedra instead of 20-triangle icosahedra. Red berry spheres use
+  single-subdivision icosahedra (80→20 triangles each; 70,440 instances now
+  cost1.41M vs5.64M). Species meshes, colours, textures, counts, materials
+  and billboard LOD distances are unchanged; screenshot
+  `dbg/task64_optimized_world.png` was inspected and shows the same faceted
+  low-poly forest/island silhouette.
+- **Ocean CPU: ~13.1 ms → ~0.83 ms per frame (about 94% less).** The swell
+  uses only three long-wavelength sines; a 64×64 grid (4,225 vertices, 8,192
+  triangles) is ample where 256×256 was previously updated on the CPU. Same
+  `updateWater(t)` formula, waves, material and appearance role; the old
+  geometry cost ~131k ocean triangles versus ~8k.
+- **Per-frame housekeeping.** Berry view-target lookup now hashes the 70,440
+  slices into 4 m cells and visits only nearby cells (measured ~0.0012 ms
+  per lookup rather than scanning every berry each frame). Short-grass
+  regeneration now runs every 3 m of travel instead of 1.5 m with a larger
+  rebuild padding ring (fadeStart23/fadeEnd34 unchanged), halving the
+  expensive local rebuild frequency while keeping coverage. Renderer asks
+  for `powerPreference:'high-performance'`, no longer forces
+  `preserveDrawingBuffer`, and caps device pixel ratio at 1.5 rather than 2
+  to avoid wasted high-DPI fill rate. Normal compositor screenshots work;
+  legacy debug scripts that call `canvas.toDataURL()` directly after a manual
+  render should render into their own target or temporarily re-enable
+  preservation.
+- **Verification.** `SHOT=1 node dbg/task64_performance.js` PASS 7/7 with actual
+  measured values: high-performance/no-preserve/pixel-ratio1.5 cap, triangle
+  reduction42.15%, simplified species counts, ocean0.825ms avg/0.9ms max,
+  berry lookup0.0012ms, grass cadence, 60.16fps headless cap over3s with zero
+  errors. Updated `node dbg/task7_tree_models.js` for intentionally leaner
+  low-poly silhouette thresholds (still asserts species geometry/material/UV/
+  instancing richness): PASS. Real-GPU frame-rate soak on the owner's hardware
+  was not available in this environment; no gameplay behavior, density,
+  inventory or network state was changed by these optimizations.
+
 ## Health, water, and hunger
 
 The bottom-right HUD shows three stacked, translucent colour bars styled after
