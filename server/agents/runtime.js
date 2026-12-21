@@ -5,12 +5,15 @@
 // their health is changed only by the room's existing authoritative combat code.
 //
 // The Phase 1 controller is deliberately tiny: stand at a spawn point or walk
-// between authored fixed points. Opt-in Phase 2 actions and Phase 3 polygon
-// navigation attach to this runtime; it still contains no planner, world view
+// between authored fixed points. Phase 2 actions, Phase 3 polygon navigation,
+// and Phase 4's read-only WorldView + scripted WorkerRunner attach here. The
+// runner executes an explicit step list; there is still no autonomous planner
 // or job board, and fixed routes remain the default for demo/launch bots.
 const config = require('../config');
 const { clampNum, cleanText, cloneStacks, sanitizeStorageItems } = require('../util');
 const { ActionRuntime } = require('./actions');
+const { WorldView } = require('./world-view');
+const { WorkerRunner, syncDoorGates } = require('./worker');
 const { PLAYER_COLORS, BACKPACK_SLOTS, ARROW_SPEED, ARROW_GRAVITY, ARROW_EYE_HEIGHT } = config;
 
 const MAX_BOTS = 64;
@@ -103,6 +106,8 @@ class AgentRuntime {
     this.events = [];
     this.actions = new ActionRuntime(room, this);
     this.navigation = null; // opt-in Phase 3 arena/hut runtime attached by enableNavigation()
+    this.worldView = new WorldView(room, {});
+    this.worker = new WorkerRunner(room, this);
   }
 
   record(type, data = {}) {
@@ -183,6 +188,7 @@ class AgentRuntime {
   remove(id) {
     const rec = this.bots.get(id);
     if (!rec) return false;
+    if (this.worker && this.worker.isActive(id)) this.worker.cancel(id, 'removed');
     if (this.actions.isBusy(id)) this.actions.cancel(id, 'removed');
     if (this.navigation) this.navigation.cancel(id, 'removed');
     this.actions.cooldowns.delete(id);
@@ -208,14 +214,21 @@ class AgentRuntime {
     const elapsed = clampNum(dt, 0, 0.1, 0);
     // Action wind-ups/impacts/recovery share the authoritative Room clock.
     this.actions.tick(elapsed);
+    // Phase 4: optional real-door linkage for Phase 3 gate permissions. This
+    // changes only edge state/revision, never polygon geometry.
+    syncDoorGates(this.room);
     for (const rec of this.bots.values()) {
       const p = rec.player;
       if (world.players.get(rec.id) !== p) continue;
       if (!p.alive || !(p.health > 0)) {
+        if (this.worker) this.worker.tickBot(rec, elapsed);
         if (p.moving || p.speed) { p.moving = false; p.speed = 0; this._broadcastState(p); }
         continue;
       }
       if (this.actions.isBusy(rec.id)) continue;
+      // Phase 4: an explicit worker step list owns this bot while running or
+      // interrupted. It advances Phase 3 navigation itself when it is moving.
+      if (this.worker && this.worker.tickBot(rec, elapsed)) continue;
       // Phase 3: an active navigation path supersedes the Phase 1 fixed route.
       if (this.navigation && this.navigation.tickBot(rec, elapsed)) continue;
       const route = rec.route;
@@ -282,6 +295,8 @@ class AgentRuntime {
     const saved = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
     this.events = [];
     this.actions.reset();
+    if (this.worker) this.worker.reset();
+    if (this.worldView) this.worldView.resetMemory();
     this.nextBotSeq = Math.max(1, Math.floor(clampNum(saved.nextBotSeq, 1, 1e9, 1)));
     const list = Array.isArray(saved.bots) ? saved.bots.slice(0, MAX_BOTS) : [];
     for (const entry of list) {
@@ -359,4 +374,4 @@ class AgentRuntime {
   }
 }
 
-module.exports = { AgentRuntime, normalizeLoadout, normalizeRoute, normalizePosition, teamIdOf, MAX_BOTS, MAX_ROUTE_POINTS, DEFAULT_SPEED };
+module.exports = { AgentRuntime, WorldView, WorkerRunner, normalizeLoadout, normalizeRoute, normalizePosition, teamIdOf, MAX_BOTS, MAX_ROUTE_POINTS, DEFAULT_SPEED };

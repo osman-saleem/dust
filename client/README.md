@@ -89,6 +89,11 @@ small, cohesive stages under `client/stages/`.
 - Chat slash commands: stage17 `MP.sendChat` attaches the strict centre-screen
   ground hit only for `/spawnbot`; stage08 renders blue `system:true` Dust
   replies. Server parsing/validation lives in `server/commands.js`.
+- Phase 4 world view/worker runner is entirely server-side and uses existing
+  replication: pickaxe `equip` updates bot `tool`; `gather` sends the normal
+  `resource:hit`/swing poses; real navigation sends `player:state`; `deposit`
+  sends `chest:set`. No new client-stage protocol was needed. The browser
+  proof observes these ordinary avatar/world updates and does not drive the bot.
 - Movement/ladders/vitals: stage 06 (render HUD in 08; network state in 17).
 - Escape options/mouse look: stage06 holds `MOUSE_LOOK_BASE=0.0022`,
   `MOUSE_SENSITIVITY {min:.2,max:3,step:.05,default:1}` and live

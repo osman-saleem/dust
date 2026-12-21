@@ -26,6 +26,11 @@ server.js (entry/CLI)
                       ├─ server/agents/navigation.js  polygon navmesh/path following
                       │    └─ (caller supplies heightAt; shared/terrain-height.js
                       │         provides the exact browser island sampler)
+                      ├─ server/agents/world-view.js  read-only facts + perception memory
+                      │    ├─ shared/terrain-height.js, shared/game-rules.js
+                      │    └─ server/furnace.js, config.js, util.js
+                      ├─ server/agents/worker.js  interruptible scripted action runner
+                      │    └─ actions.js (real mutations), runtime/navigation (real motion)
                       └─ server/agents/demo.js  opt-in --demo-bots seeder
 ```
 
@@ -42,6 +47,8 @@ There are no circular dependencies. `config.js` and `util.js` are leaves.
 | `server/agents/runtime.js` | Phase 1 bot actors and scripted controllers attached to one Room: `world.players` entries without a Client/socket, stand/fixed-point patrol movement, `player:*` replication through the room, durable bot state, and aim helpers used by the room's bot attack APIs. No pathfinding, jobs or tactical AI yet. | `AgentRuntime`, `normalizeLoadout`, `normalizeRoute`, `normalizePosition`, `teamIdOf` |
 | `server/agents/actions.js` | Phase 2 authoritative action runtime attached at `runtime.actions`: timed equip/gather/craft, physical inventory↔chest transfers, ground pickup, supported structural builds/deployable placement, lock/authorization/door state, furnace load/operate/unload. Validates range/facing/tools/space/cadence, owns bot inventory mutations, broadcasts normal client events. | `ActionRuntime`, inventory/storage helpers, geometry helpers |
 | `server/agents/navigation.js` | Phase 3 small-arena/prefab navigation: bakes convex walkable/slide polygons from a height function and obstacle circles; directed portal links gated by wall/door state; polygon A*, funnel/string-pull, wall-corner rounding, deterministic local steering and Room-clock path following. Opt-in `NavigationRuntime` attached at `runtime.navigation`. | `NavigationMesh`, `NavigationRuntime`, `funnel`, `segmentIntersection`, geometry helpers |
+| `server/agents/world-view.js` | Phase 4 read-only authoritative queries: detached fresh nearby ore/tree/chest/furnace/door/player facts with timestamps, terrain + wall/door LOS, per-actor expiring last-seen memory, cloned actual contents/states. No writes to world. | `WorldView`, `relationOf`, `CATEGORIES` |
+| `server/agents/worker.js` | Phase 4 explicit script runner: equip/gather/goto/deposit/openDoor/generic action steps on Room clock, real navigation/actions only, auto-approach/reach/tool/node checks, interruption/resume/cancel, clear results/reasons, linked real-door gate sync. | `WorkerRunner`, `syncDoorGates`, `normalizeSteps`, `STEP_TYPES` |
 | `server/agents/demo.js` | Opt-in `--demo-bots` preview seed: waits for the first living owner `player:state` in a bot-free room, then spawns Blue Scout and Red Runner through the ordinary `room.spawnBot` API. Default-spawn routes use sampled terrain heights; elsewhere uses a foot-elevation fallback ahead of the player. | `spawnDemoBots`, `installDemoBots`, `SPAWN_DEMO`, `nearDefaultSpawn`, `fallbackDemoDefinitions` |
 | `shared/game-rules.js` | UMD (`DustRules` browser global / CommonJS export) source of truth for item definitions and stack limits, 11 crafting recipes with costs/yields/timeMs, resource total rewards, tool swing timings, and core firearm specs. Loaded before client stages and required by server/config.js and server/agents/actions.js. | `MAX_STACK`, `ITEMS`, `CRAFT_RECIPES`, `RESOURCE_TYPES`, `SWING_CFG`, `GUN_SPECS` |
 | `shared/terrain-height.js` | UMD (`DustTerrain` global / CommonJS) exact deterministic island noises, `heightAt`, 320×320 Float32 height lattice and `sampleTerrain`. Loaded before stage01, which consumes it; Node nav tests/arena callers use the same sampler. | `heightAt`, `heightShape`, `sampleTerrain`, `mulberry32`, `makePerlin`, `fbm`, `ridged`, `smoothstep`, `mix`, `SCALE` |
@@ -325,6 +332,97 @@ There are no circular dependencies. `config.js` and `util.js` are leaves.
   `SHOT=1 node dbg/chat_commands_browser.js` 10/10. See root README for cases
   and inspected screenshot. Isolate probes from user servers (self-host/no disk
   in browser test; unit uses in-memory Room).
+
+## World view, perception and worker action runner (AI roadmap Phase 4)
+
+- **Attachment/API.** Every `AgentRuntime` constructs `worldView` (also assigned
+  `room.worldView`) and `worker` (`room.agents.worker`). `room.enableWorldView(
+  options)` configures the one view and returns it; `room.botRunScript`,
+  `botTask`, `botInterruptTask`, `botResumeTask`, `botCancelTask` are thin
+  wrappers around the runner. Nothing needs enabling for a read-only default
+  view, and no transport/client op was added. Worker is an explicit script
+  executor, not a planner/job board.
+- **WorldView facts.** `server/agents/world-view.js` keeps validated static
+  catalog Maps (`addResource`, `addResources`, `addTree`, `addTrees`) separate
+  from live authoritative maps. `resourceState(id)` projects world.resources
+  health/hitsTaken/alive over full `RESOURCE_NODE_HITS`, type/rewards from
+  shared rules; `treeState(index)` projects world.trees health/state over
+  CHOP_HITS. Catalog raw health/alive is never trusted as dynamic truth.
+  `snapshot(actorId,{radius,includeStale,...})` clones fresh
+  `resources/trees/containers/stations/doors/players/enemies/allies` with
+  distance, `observedAt`, `ageMs`, visible/stale/freshness, plus numeric/ISO
+  time, radius/memoryMs/revision/counts. Category helpers refresh through the
+  same snapshot. Returning plain JSON-cloned values means no caller can mutate
+  an inventory slot, furnace nested state or other world record.
+- **Containers/stations/doors.** Real chests/small_chests from
+  world.deployables become `containers` with occupied slot/id/count tuples,
+  used/capacity and last update revision (not a copy of the live array).
+  Furnaces become `stations` with `furnace.cloneFurnaceState`; doors expose
+  open, locked, requester-specific authorized/access without code or lock
+  internals. Checks/fuel are not treated as standing surface here.
+- **LOS/memory.** `observe(actorId,{x,y,z},range[,{ignoreOccluder}])` computes
+  distance from observer eye `y+ARROW_EYE_HEIGHT` to target and
+  `_lineBlock`: sample `heightAt` along the 3D ray (<=180 samples, 0.65m);
+  opaque real built wall/wall_window rectangles in local XZ slab + vertical
+  band; closed real door leaf rectangles along yaw; optional server
+  `occluders:[{id,a:[x,z],b:[x,z],minY,maxY}]`; doorway walls themselves are
+  skipped because the actual leaf supplies occlusion. A door may see itself
+  without being hidden by its own leaf. `lineOfSight` max-range convenience;
+  `canSee` boolean. Fresh hits update per-actor memory keyed entity;
+  `snapshot includeStale:true` adds only not-currently-fresh remembered copies
+  with prior timestamps/ages/values and visiblefalse/stale; `recall` never
+  refreshes and marks remembered. Expired age>memoryMs pruned; `forget/resetMemory`.
+  Terrain and occlusion are deterministic; no randomness.
+- **Runner states.** `WorkerRunner.start` validates a 1..64-step script
+  (`goto`, `equip`, `gather`, `deposit`, `openDoor`, generic `action` for the
+  Phase2 primitive allowlist). Options speed/name/repeats1..1000. Run row:
+  id `worker-N`, botId/name,status,reason,stepIndex,cycle,repeats,
+  cyclesCompleted,speed,startedAt/endedAt,interruptions/canResume/result and
+  per-step status/start/end/attempts/reason/result. `get()` is a deep copy;
+  active/transient state never included in `agents.exportState()`.
+  `AgentRuntime.tick`: actions.tick first; syncDoorGates; dead bots get a
+  worker tick to fail dead; action-busy bots pause; else worker.tickBot owns
+  its bot while running/interrupted and calls nav.tickBot itself for movement.
+  Finished runner stops owning so a fixed route/default behavior can resume.
+- **Execution.** `equip` starts real `equip` action. Ore `gather` resolves
+  catalog + live state each tick (so external disappearance aborts at once),
+  requires real held pickaxe and inventory, picks a reachable real standing
+  position via mesh.findPath among rings around the node (already-in-reach may
+  skip nav), aims via room.botAimAt, then uses real `gather kind:'resource'`
+  actions; world clock cooldown waits, never synthetic timeout. Natural last
+  hit completes depleted; preexisting dead→target_gone. Result exact gained.
+  `deposit`/`openDoor` likewise auto-approach using real Phase2 reaches, aim
+  and start real transfer/open_door. `goto` uses Room navigation. Generic
+  `action` starts the named Phase2 primitive with caller params. No direct
+  inventory, world-map, position or furnace writes exist in worker.js.
+  `container_full` mapping for deposit no_space; wrong tool/no navigation/
+  unknown resource/target gone/locked/out of range etc terminal with details.
+- **Interrupt/resume.** `interrupt(id,reason,{resume})` records interruption,
+  cancels worker-owned ActionRuntime action and NavigationRuntime path,
+  broadcasts idle pose, keeps ctx/current step. Before impact cancel fully
+  refunds/keeps craft or simply doesn't hit; if gather was in recovery after
+  impact it records the actual gained result once in ctx.gatherDone; deposit/
+  openDoor/equip/generic committed impact result saved as ctx.committed for
+  resume. Resume flips running with lastInterruptReason; approach/nav continues
+  from actual pose. `cancel` terminal; AgentRuntime.remove cancels reason
+  removed; death in tick fails dead. Stats/events `worker:started`,
+  `worker:step_started/done/failed`, `interrupted/resumed/completed/failed/
+  cancelled/cycle_done`. Event data uses `stepType` so it cannot overwrite the
+  runtime event `type`. `reset()` in AgentRuntime.restore clears memory/active
+  runs while catalog config remains.
+- **Door linkage.** NavigationMesh gates now retain optional `doorUid` on
+  initial setDoor. `syncDoorGates(room)` (called each AgentRuntime.tick after
+  actions, and after runner openDoor completion) matches actual
+  world.deployables door records and calls mesh.setDoor with actual open,
+  locked, authorized. Missing/non-door closes linked gate. Edge revision only;
+  no geometry rebuild. Unlinked synthetic gates are untouched. This is explicit
+  opt-in integration, not auto-created navigation from every Phase2 door.
+- **Tests.** `node dbg/world_view_unit.js` 22/22; `node dbg/worker_unit.js`
+  31/31; `SHOT=1 node dbg/worker_browser.js` 12/12 with two inspected images.
+  Scope limits are in root README Phase4 section: script runner only, single
+  worker, no Phase5 job/priority/reservation or BaseManager, no server-wide
+  procedural resource catalog generator, no specialized tree/log worker step,
+  no general transparent-window/foliage LOS.
 
 ## Firearm server notes
 
