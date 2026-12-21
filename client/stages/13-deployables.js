@@ -873,9 +873,12 @@ function freeFurnitureCandidateForRay(ray, kind) {
     const d = piece.d, x = hit.point.x, z = hit.point.z, base = piece.maxY;
     if (!pointInPoly([x, z], d.poly)) continue;
     const rotQ = ((DEPLOY.rotationQuarter || 0) % 4 + 4) % 4;
-    // The clay furnace's firebox faces the placer by default; chests default
-    // to world-aligned long sides (local X). R always adds the same 90° steps.
-    const baseYaw = kind === 'furnace' ? Math.atan2(pos.x - x, pos.z - z) : 0;
+    // Every flat-surface deployable (clay furnace, Chest, Small Chest, and
+    // any future furniture kind) faces its placer by default: local +Z points
+    // from the aimed spot toward the player's current position. Walking or
+    // turning around a slab therefore turns the preview with the player instead
+    // of leaving chests fixed to a world axis. R still adds 90° quarter turns.
+    const baseYaw = Math.atan2(pos.x - x, pos.z - z);
     const yaw = baseYaw + rotQ * Math.PI / 2;
     const footprint = spec.shape === 'box' ? orientedFootprint(x, z, yaw, spec.width, spec.depth) : null;
     let reason = furnitureSupportReason(spec, x, z, footprint, d.poly);
