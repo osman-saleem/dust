@@ -18,6 +18,10 @@ arena/prefab slice, not full-island or dynamic multi-storey building overlay.
 See the root README Phase 1–3 sections for actual APIs and limits. Phases 4–8
 (world view/perception/action runner, jobs/BaseManager, tactical squads,
 missions, hardening/tuning) are still design only.
+A post-roadmap sandbox convenience now exposes `/spawnbot [name]` and `/help`
+in player chat (`server/commands.js`): `/spawnbot` validates the sender's
+look-ray ground target and spawns an ordinary server-owned standing bot there.
+This does not add a planner or enable autonomous actions/navigation.
 The “Dust today” and “First moves” notes below describe the state when this
 handoff was originally written; re-check the current code before acting on them.
 

@@ -585,7 +585,7 @@ document.addEventListener('mouseup', (e) => {
 // March the camera ray through the height field instead of raycasting the
 // terrain mesh: sampleTerrain is a few array lookups, so ~1600 samples cost
 // far less than three.js testing every triangle of the 320x320 grid.
-function screenToGround(clientX, clientY) {
+function screenToGround(clientX, clientY, options = {}) {
   const ndc = new THREE.Vector2(
     (clientX / window.innerWidth) * 2 - 1,
     -(clientY / window.innerHeight) * 2 + 1
@@ -613,6 +613,9 @@ function screenToGround(clientX, clientY) {
     }
     a = t; b = t + 0.5;
   }
+  // Explicit commands need an actual look-ray hit; the build-aim fallback
+  // below is only for its legacy convenience behavior.
+  if (options.strict) return null;
   // Looking at the sky or past the world edge: drop a couple of meters ahead.
   const f = new THREE.Vector3();
   camera.getWorldDirection(f);

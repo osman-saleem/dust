@@ -48,6 +48,7 @@ There are no circular dependencies. `config.js` and `util.js` are leaves.
 | `server/furnace.js` | Normalizes/clones furnace state and deterministically advances fuel, charcoal, ore smelting, outputs, blocked states. Shared by Room ticks and exported for tests. | `simulateFurnace`, `normalizeFurnaceState`, `cloneFurnaceState`, furnace transfer helpers |
 | `server/transport.js` | Minimal RFC6455 frame parser (masked client frames, text/ping/pong/close/fragmentation; uncompressed), `sendFrame`, per-socket Client lifecycle, HTTP upgrade validation and room join. Maintains guest counter; rooms Map is injected by `app.js`. | `sendFrame`, `Client`, `attachWebSocket` |
 | `server/room.js` | One room: clients/chat history/world maps; join/leave/broadcast/snapshot; owner state + authoritative vitals/hits; mutation ops for trees/logs/resources/builds/deployables/furnace/door code locks (place/setCode/authorize/unlock/remove/knock)/drops/arrows/backpacks; direct `spawnBot`/`removeBot`/`botFireGun`/`botFireArrow` APIs; shared `fireGunFor`/`launchArrow` paths; 20 Hz tick for bots, furnaces, projectile flight/hits, arrow cleanup, backpack expiry and clock. | `class Room` |
+| `server/commands.js` | Server-side slash-command parser for `chat:send`. `/spawnbot [name]` validates a client look-ray ground target against authoritative view direction, reach, shared terrain plus live structural tops, then calls ordinary `room.spawnBot`; `/help`; private marked Dust feedback and persisted success confirmation. Never echoes slash commands as ordinary chat. | `handleChatCommand`, `groundHeightAt`, `readTarget`, `DEFAULT_SPAWN_NAME`, `SPAWN_REACH` |
 | `server/persistence.js` | Versioned persistent-state document (`dust-state`, version 2), forward-only migrations, schema/corruption handling, atomic temp+fsync+rename writes, debounced/periodic flush store. Default `.dust/state.json` (ignored); env `DUST_STATE_FILE`/`DUST_STATE_PATH`, `DUST_STATE_DISABLED`, `DUST_SAVE_DEBOUNCE_MS`, `DUST_SAVE_INTERVAL_MS`. Newer-version files are read-only and never overwritten. | `StatePersistence`, `createStatePersistence`, `migrateState`, `atomicWriteJson`, `resolveStatePath`, `STATE_VERSION`, `MIGRATIONS` |
 | `server/app.js` | Static file GET/HEAD handler (blocks dotfiles/dbg/node_modules/Microsoft), owns rooms Map, creates HTTP server and upgrades to `transport.attachWebSocket`. Wires persistence: rooms restore lazily, last-leave stashes+flushes instead of wiping, autosave marks dirty, `server.close()` saves, `server.dustShutdown()` gracefully saves/closes. | `createDustServer`, `rooms`, `server.dustPersistence`, `dustStateFile`, `dustSave`, `dustShutdown` |
 
@@ -277,6 +278,53 @@ There are no circular dependencies. `config.js` and `util.js` are leaves.
   root README Phase3 section for the acceptance matrix and scope limits:
   single-level arena/prefab only, no whole-island auto-bake or floor/stair
   dynamic overlays yet; no planner/jobs/world-view yet.
+
+## Chat commands (`/spawnbot`, `/help`)
+
+- **Transport/client.** `chat:send` remains the single op. In
+  `client/stages/17-loop-multiplayer.js`, `MP.sendChat(text)` detects a leading
+  `/spawnbot` ignoring case and runs `screenToGround(centerX,centerY,{strict:true})`
+  (stage09's existing ray march/bisection) to get a real look-ray hit. It adds
+  `target:[x,y,z]` rounded to four decimals to the op only for `/spawnbot`.
+  `strict` returns null for sky/out-of-world instead of the legacy build-aim
+  fallback, so no target is sent and the server replies with an aiming hint.
+  `sendChatMessage` still closes chat with Enter; normal non-slash messages
+  are byte-for-byte ordinary text. `addChatMessage` records `system:true` and
+  gives those lines a blue-tinted style; system history round-trips through
+  chatLog/welcome. Input placeholder advertises `/spawnbot [name]`.
+- **Routing/parsing.** `Room` requires `server/commands.js`. On non-empty
+  chat text starting with `/`, `handleChatCommand(this,c,text,msg)` runs and
+  returns without ordinary chat log/broadcast. Command names are
+  case-insensitive; whitespace separates optional rest-of-line argument.
+  `/spawnbot` defaults name to Scout or uses `cleanText(args,18,'Scout')`;
+  `/help` tells only requester. Unknown/malformed commands get a private
+  `Unknown command... Try /help.`. No other command is implemented.
+- **Target/elevation validation.** Payload `target` accepts `[x,y,z]` or
+  `{x,y,z}` finite values. Server reconstructs eye=`player +1.7` and look
+  vector from authoritative `headYaw`,`pitch`; normalized direction dot must be
+  ≥0.97 (within ~14°), distance≤`SPAWN_REACH=120 m`. `groundHeightAt(room,x,z)`
+  takes `shared/terrain-height.sampleTerrain` then raises it to any containing
+  live `world.builds` piece's `d.top`/`maxY`. Target reported y must be within
+  `GROUND_TOLERANCE=0.22 m` of that standing surface and >water level0. This
+  rejects floating points/inside slabs/sky. It is not a general visible-mesh
+  raycast: trees/walls don't stop the client ray; a build's authored walkable
+  top is accepted as floor. Underwater, dead senders, stale off-view and the
+  existing64-bot limit get private reasons; no `nextBotSeq` increment on
+  rejected commands.
+- **Spawn/feedback/durability.** Success calls `room.spawnBot({name,teamId:'blue',
+  position:[target.x,groundY,target.z], yaw facing sender, loadout axe})`
+  through ordinary authoritative actor path (id bot-N, no Client). It records
+  `command:spawnbot` in agents.events and broadcasts one chat-shaped system
+  record `{from:'server',name:'Dust',color:'#8fd5ff',system:true,text:'Spawned
+  ...'}`; the confirmation alone is appended to bounded chatLog. Other
+  players' clients see the normal player:join and avatar/roster. Spawned bots
+  are standing, persistent like any spawnBot actor and have no auto planner
+  route. Commands are available to every alive connected human in this
+  sandbox (no admin roles yet). `/spawnbot` is the only world-mutating command.
+- **Probes.** `node dbg/chat_commands_unit.js` 17/17; two-page real
+  `SHOT=1 node dbg/chat_commands_browser.js` 10/10. See root README for cases
+  and inspected screenshot. Isolate probes from user servers (self-host/no disk
+  in browser test; unit uses in-memory Room).
 
 ## Firearm server notes
 

@@ -438,6 +438,7 @@
       overflow-wrap: anywhere; white-space: pre-wrap;
     }
     .chat-line.own { background: rgba(30,30,22,.66); border-color: rgba(255,210,127,.22); }
+    .chat-line.system { background: rgba(19,39,52,.76); border-color: rgba(143,213,255,.25); }
     .chat-line .chat-name { font-weight: 800; margin-right: 6px; }
     #chat-form {
       display: none; align-items: center; gap: 9px; pointer-events: auto;
@@ -1257,7 +1258,7 @@
     <div id="chat-log" role="log" aria-live="polite" aria-relevant="additions"></div>
     <div id="chat-form">
       <input id="chat-input" type="text" maxlength="300" autocomplete="off" autocapitalize="off"
-             spellcheck="false" placeholder="Message everyone…" aria-label="Chat message">
+             spellcheck="false" placeholder="Message… or /spawnbot [name]" aria-label="Chat message or command">
       <span id="chat-form-hint">Enter send · Tab close</span>
     </div>
     <div id="chat-keyhint">T · CHAT</div>

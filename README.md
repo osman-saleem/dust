@@ -62,6 +62,49 @@ $env:PORT='8022'; $env:DUST_STATE_FILE=(Join-Path $env:TEMP 'dust-bot-demo.json'
 Then open <http://localhost:8022/>. The expected first-person view is
 `dbg/agents_demo_spawn.png`.
 
+## Chat commands
+
+Press **T**, type a slash command, and press **Enter** (the chat composer closes
+back to gameplay as with ordinary chat):
+
+```text
+/spawnbot              spawn a bot named Scout
+/spawnbot Nova Prime   spawn a bot with a custom display name
+/help                  list the available commands
+```
+
+- **Where it spawns.** Aim the centre reticle at terrain or at a live
+  structural floor/wall top, then open chat and send `/spawnbot [name]`.
+  `client/stages/09-viewmodel-dragdrop.js`'s ground ray march gets a real
+  world-space hit; unlike build aiming it uses strict mode and does **not**
+  invent the two-and-a-half-metre fallback when looking at the sky. While
+  typing, the camera stays pointed at that spot. The command attaches that
+  look-ray hit (`target:[x,y,z]`) only to `chat:send`.
+- **Server validation and spawning.** `server/commands.js` handles slash text
+  inside `Room`'s `chat:send`; it never broadcasts or stores the typed slash
+  text as player chat. It checks the sender is alive, reconstructs the look
+  direction from the room's authoritative yaw/pitch at eye height, and requires
+  the reported target to lie within that view cone, within **120 m**, inside
+  the island, not underwater, and on the actual standing surface. Surface
+  height is the shared deterministic terrain plus the tops of live structural
+  pieces (`world.builds`). It then calls ordinary `room.spawnBot` with the
+  server-recomputed ground y: a real ready, alive, server-owned blue-team Scout
+  holding a physical axe, facing the spawner, with stable automatic id
+  `bot-N`. There is no fake client. Max 64 bots/room; command bots are durable
+  like any other bot and can be targeted by the existing gun/arrow rules.
+- **Feedback.** A successful spawn broadcasts one blue-tinted Dust system
+  confirmation to everyone (`Spawned Nova Prime (bot-2) on the ground at …`)
+  and appends that confirmation to chat history. Failure/help feedback is sent
+  privately to the requester and is not logged. Examples: aim at the ground
+  when looking at the sky; only the ground in front when the target disagrees
+  with the current view; too far; solid ground for a floating/mismatched y;
+  underwater; dead; Bot limit reached. Unknown slash commands get a private
+  `Try /help` reply.
+- **Normal chat is unchanged.** Text not starting with `/` still broadcasts
+  normally. Commands are case-insensitive. The composer placeholder now hints
+  at `/spawnbot [name]`. A command-spawned bot starts standing at its spot; it
+  has no automatic navigation route or planner.
+
 ## Source layout
 
 - `main.js` is now only the browser entry module importing `client/boot.js`.
@@ -74,7 +117,7 @@ Then open <http://localhost:8022/>. The expected first-person view is
   load-order contract, per-stage map and “where to edit what” guide.
 - `server.js` is the small CLI/entry point. Its dependency-free HTTP/WebSocket
   implementation lives in `server/`: `config`, `util`, `combat`, `furnace`,
-  `room`, `transport`, `persistence`, `app`, and `agents/runtime`/`actions`/`navigation`/`demo`.
+  `room`, `transport`, `persistence`, `app`, `commands`, and `agents/runtime`/`actions`/`navigation`/`demo`.
   `shared/game-rules.js` and `shared/terrain-height.js` are the UMD gameplay-data
   and deterministic-island modules loaded by both Node and the browser. See [`server/README.md`](server/README.md)
   for the dependency graph, protocol responsibilities and extension guide.
@@ -1395,6 +1438,32 @@ Additional gameplay regressions:
   `SHOT=1` writes `dbg/agents_phase3_tree_detour.png`; inspected image shows
   the blue `Pathfinder` bot at mid-stride carrying its axe on the actual grassy
   sloping forest floor with name tag and roster row.
+- `node dbg/chat_commands_unit.js` — **17/17** server-only `/spawnbot` and
+  `/help` checks: private help without history; normal public chat preserved;
+  missing/bad target aiming hint; target outside authoritative view direction,
+  beyond120m, floating above surface, dead requester, underwater/ground
+  mismatch rejected without actor/id consumption; success at exact terrain
+  x/z with recomputed sampled y, ready alive blue axe bot id bot-1, physical
+  inventory, facing spawner, ordinary player:join to both humans; exactly one
+  marked Dust confirmation broadcast/logged and never the slash input;
+  mixed-case command/default Scout; custom trimmed multi-word name Nova Prime;
+  unknown/malformed slash commands targeted only/unlogged/no spawns; a solid
+  foundation top counts as standing ground while aiming underneath it is
+  refused; 64-bot cap rejects with private message; spawned bot and system
+  confirmation present in durable export.
+- `SHOT=1 node dbg/chat_commands_browser.js` — **10/10** with two real Edge
+  pages (Alice/Bob) and an isolated no-disk ephemeral server. Actual T opens
+  composer, literal `/spawnbot Scout` typing, and Enter sends and closes it.
+  Camera aimed down at a real terrain point produces a strict
+  ground hit (no fallback); server spawns bot-1 at that exact point and both
+  pages show Scout as a visible replicated axe avatar at the position, BOT ·
+  blue roster tag, Dust success system line, no errors. Second actual typed
+  `/spawnbot   Nova Prime` spawns bot-2 at a new looked-at spot with trimmed
+  name. Looking at sky yields strict null, no target sent, private Aim at the
+  ground reply to Alice only, no bot/no Bob message. Actual `/help` private,
+  ordinary typed chat still reaches both. `agents_spawnbot_chat.png` inspected:
+  clear third-person observer view shows Scout facing Alice with axe and name
+  tag on real grass, Bob/Alice/Scout roster and blue Dust spawned line.
 - `node dbg/task41_bow_handle_aligned.js` — checks the lowered/rolled resting
   pose, real RMB full draw (pose/scale/string), mid-handle point lying on the
   arrow axis with zero perpendicular offset, bow plane normal antiparallel to
