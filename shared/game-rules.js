@@ -11,6 +11,10 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function buildDustRules() {
   'use strict';
   const MAX_STACK = 1000;
+  // `/give` is an explicit sandbox command: its requested stack may bypass the
+  // normal gameplay stack cap, but still has to be an exactly representable
+  // positive integer so inventory sync and persistence never round it down.
+  const GIVE_MAX_STACK = Number.MAX_SAFE_INTEGER;
   const ITEMS = {
     axe: { name: 'Axe', stack: 1 },
     wood: { name: 'Wood', stack: MAX_STACK },
@@ -129,7 +133,7 @@
   };
 
   return {
-    MAX_STACK, ITEMS, CRAFT_DEFAULT_TIME_MS, CRAFT_CATEGORIES, CRAFT_RECIPES,
+    MAX_STACK, GIVE_MAX_STACK, ITEMS, CRAFT_DEFAULT_TIME_MS, CRAFT_CATEGORIES, CRAFT_RECIPES,
     RESOURCE_NODE_HITS, RESOURCE_TYPES, TREE_WOOD_TOTAL, TREE_WOOD_PER_HIT,
     LOG_WOOD_PER_HIT, HEMP_REWARD, BANDAGE_APPLY_MS, BANDAGE_HEAL, C4_FUSE_MS, C4_BUILD_DAMAGE, C4_DOOR_DAMAGE,
     BERRY_REGROW_MS, BERRY_EAT_MS, BERRY_HUNGER_RESTORE, SURVIVAL_RATES, SWING_CFG, GUN_SPECS,

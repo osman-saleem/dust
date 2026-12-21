@@ -110,6 +110,13 @@ function renderSlots() {
       countEls[i].classList.remove('ammo-count', 'empty');
       el.classList.remove('ammo-slot'); delete el.dataset.ammo;
     }
+    // /give stacks may exceed the normal four-digit count. Keep their exact
+    // number visible inside the tile by shrinking only unusually long labels.
+    const label = countEls[i].textContent || '';
+    countEls[i].style.removeProperty('font-size');
+    if (label.length > 6 && !countEls[i].classList.contains('ammo-count')) {
+      countEls[i].style.fontSize = Math.max(7.5, Math.min(22, 78 / (label.length * 0.62))).toFixed(2) + 'px';
+    }
     el.classList.toggle('sel', i >= HOTBAR_START && i - HOTBAR_START === selected);
   }
 }
@@ -219,6 +226,7 @@ function openChat() {
   setSoftLock(false);
   chatInputEl.value = '';
   chatEl.classList.add('open');
+  if (typeof updateGiveAutocomplete === 'function') updateGiveAutocomplete();
   updateChatVisibility();
   if (document.pointerLockElement && document.exitPointerLock) document.exitPointerLock();
   locked = false;
@@ -233,6 +241,7 @@ function closeChat(relock = true) {
   chatEl.classList.remove('open');
   try { chatInputEl.blur(); } catch (e) { /* ignore */ }
   chatInputEl.value = '';
+  if (typeof updateGiveAutocomplete === 'function') updateGiveAutocomplete();
   if (relock) requestLock();
   syncOverlay();
   updateChatVisibility();
