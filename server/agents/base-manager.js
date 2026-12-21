@@ -26,8 +26,8 @@ class BaseManager {
     this.room = room; this.runtime = runtime; this.board = options.board || runtime.jobs || new JobBoard(options);
     this.id = ''; this.plan = null; this.running = false; this.complete = false; this.startedAt = null; this.completedAt = null;
     this.failures = new Map(); this.cycle = 0; this.lastError = null;
-    this.bills = new Map();
-    this.stats = { jobsCreated: 0, jobsCompleted: 0, jobsFailed: 0, stockRemoved: 0, complete: 0, billsCompleted: 0 };
+    this.bills = new Map(); this.buildOrders = new Map();
+    this.stats = { jobsCreated: 0, jobsCompleted: 0, jobsFailed: 0, stockRemoved: 0, complete: 0, billsCompleted: 0, buildsCompleted: 0 };
     this._load(plan, options);
   }
   _load(plan, options = {}) {
@@ -80,7 +80,27 @@ class BaseManager {
       const furnaceUid = typeof raw.furnaceUid === 'string' && raw.furnaceUid ? raw.furnaceUid : (typeof plan.furnaceUid === 'string' && plan.furnaceUid ? plan.furnaceUid : null);
       bills.push({ id: bid, recipeId, itemId, count, containerUid, furnaceUid });
     }
-    this.plan = { id, name: cleanText(plan.name || id, 64, id), workers: (Array.isArray(plan.workers) ? plan.workers : []).map(String).slice(0, 16), targets, sources, bills,
+    // Build orders: authored blueprint pads. Each builds a real foundation
+    // (requires build_plan in the worker or its supply chest) and then places
+    // deployables on it (furnace/chest/small_chest, item withdrawn from the
+    // optional containerUid supply chest when not already carried).
+    const builds = [];
+    for (let i = 0; i < (Array.isArray(plan.builds) ? plan.builds : []).length; i++) {
+      const raw = plan.builds[i]; if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+      const f = raw.foundation && typeof raw.foundation === 'object' ? raw.foundation : raw;
+      const ftype = f.type || f.piece || 'foundation_sq';
+      if (!['foundation_sq', 'foundation_tri'].includes(ftype) || !Number.isFinite(Number(f.x)) || !Number.isFinite(Number(f.z))) continue;
+      const deploy = [];
+      for (const d of Array.isArray(raw.deploy) ? raw.deploy : []) {
+        if (!d || !['furnace', 'chest', 'small_chest'].includes(d.type) || !Number.isFinite(Number(d.x)) || !Number.isFinite(Number(d.z))) continue;
+        deploy.push({ type: d.type, x: Number(d.x), z: Number(d.z), yaw: Number.isFinite(Number(d.yaw)) ? Number(d.yaw) : 0 });
+      }
+      const bid = cleanText(raw.id || ('build-' + (builds.length + 1)), 48, 'build-' + (builds.length + 1));
+      if (builds.some((b) => b.id === bid)) continue;
+      builds.push({ id: bid, foundation: { type: ftype, x: Number(f.x), z: Number(f.z), yaw: Number.isFinite(Number(f.yaw)) ? Number(f.yaw) : 0 }, deploy,
+        containerUid: typeof raw.containerUid === 'string' && raw.containerUid ? raw.containerUid : null });
+    }
+    this.plan = { id, name: cleanText(plan.name || id, 64, id), workers: (Array.isArray(plan.workers) ? plan.workers : []).map(String).slice(0, 16), targets, sources, bills, builds,
       priority: Number.isFinite(Number(plan.priority)) ? Number(plan.priority) : 10,
       batchHits: Math.max(1, Math.min(rules.RESOURCE_NODE_HITS, Math.floor(Number(options.batchHits !== undefined ? options.batchHits : plan.batchHits !== undefined ? plan.batchHits : 4)) || 4)),
       speed: Math.max(0.1, Math.min(12, Number(options.speed !== undefined ? options.speed : plan.speed) || 2.5)),
@@ -89,6 +109,7 @@ class BaseManager {
       returnStand: plan.returnStand && Number.isFinite(Number(plan.returnStand.x)) && Number.isFinite(Number(plan.returnStand.z)) ? { x: Number(plan.returnStand.x), z: Number(plan.returnStand.z) } : null,
       returnStands: Object.fromEntries(Object.entries(plan.returnStands && typeof plan.returnStands === 'object' ? plan.returnStands : {}).filter(([, v]) => v && Number.isFinite(Number(v.x)) && Number.isFinite(Number(v.z))).map(([k, v]) => [k, { x: Number(v.x), z: Number(v.z) }])) };
     for (const b of bills) this.bills.set(b.id, { ...b, status: 'open', jobId: null, attempts: 0, gap: null, gapDetail: null, completedAt: null });
+    for (const b of builds) this.buildOrders.set(b.id, { ...b, status: 'open', jobId: null, attempts: 0, gap: null, completedAt: null, resultUid: null });
     this.running = true; this.startedAt = Date.now(); this.runtime.baseManagers.set(id, this);
   }
 
@@ -276,6 +297,20 @@ class BaseManager {
     }
   }
 
+  _createBuildJobs() {
+    for (const order of this.buildOrders.values()) {
+      if (order.status === 'complete') continue;
+      if (this._activeJobs().some((j) => j.type === 'build_order' && j.params.buildId === order.id)) continue;
+      if ((this.failures.get('build|' + order.id) || 0) >= this.plan.maxAttempts) { order.status = 'failed'; order.gap = order.gap || 'attempts_exhausted'; continue; }
+      const job = this.board.addJob({ type: 'build_order', label: 'Build ' + order.id, priority: this.plan.priority, plan: this.id,
+        params: { buildId: order.id, foundation: { ...order.foundation }, deploy: order.deploy.map((d) => ({ ...d })), containerUid: order.containerUid } });
+      if (!job) continue;
+      order.status = 'queued'; order.jobId = job.id; order.gap = null; order.attempts++;
+      this.stats.jobsCreated++; this.cycle++;
+      this.room.agents.record('manager:build_job_created', { manager: this.id, jobId: job.id, buildId: order.id });
+    }
+  }
+
   _monitor() {
     for (const j of this._activeJobs().filter((j) => j.status === 'running')) {
       const task = this.room.botTask(j.assignee);
@@ -294,14 +329,23 @@ class BaseManager {
           if (bill) { bill.status = 'complete'; bill.completedAt = Date.now(); bill.gap = null; bill.gapDetail = null; this.stats.billsCompleted++; }
           this.room.agents.record('manager:bill_done', { manager: this.id, jobId: j.id, billId: j.params.billId, workerId: j.assignee, itemId: j.params.itemId, deposited });
         }
+        if (j.type === 'build_order') {
+          const order = this.buildOrders.get(j.params.buildId);
+          if (order) { order.status = 'complete'; order.completedAt = Date.now(); order.gap = null; order.resultUid = task.result && task.result.lastResult ? task.result.lastResult.uid || null : null; this.stats.buildsCompleted++; }
+          this.room.agents.record('manager:build_done', { manager: this.id, jobId: j.id, buildId: j.params.buildId, workerId: j.assignee, resultUid: order ? order.resultUid : null });
+        }
         this.room.agents.record('manager:job_done', { manager: this.id, jobId: j.id, workerId: j.assignee, itemId: j.params.itemId });
       } else this._jobFailed(j, task.reason || task.status, task);
     }
   }
   _jobFailed(j, reason, task) {
     this.board.fail(j.id, reason, task ? { runId: task.id } : null);
-    const key = j.type === 'craft_bill' ? 'bill|' + j.params.billId : this._failKey(j.params.resourceId, j.params.itemId);
+    const key = j.type === 'craft_bill' ? 'bill|' + j.params.billId : (j.type === 'build_order' ? 'build|' + j.params.buildId : this._failKey(j.params.resourceId, j.params.itemId));
     this.failures.set(key, (this.failures.get(key) || 0) + 1); this.stats.jobsFailed++;
+    if (j.type === 'build_order') {
+      const order = this.buildOrders.get(j.params.buildId);
+      if (order && order.status !== 'complete') { order.status = 'open'; order.jobId = null; order.gap = reason || 'job_failed'; }
+    }
     if (j.type === 'craft_bill') {
       const bill = this.bills.get(j.params.billId);
       // Reopen for a fresh live-stock plan: the next tick will either retry
@@ -314,8 +358,32 @@ class BaseManager {
     for (const worker of this.plan.workers) {
       const rec = this.runtime.get(worker); if (!rec || rec.player.alive === false || !(rec.player.health > 0)) continue;
       if (this.runtime.worker.isActive(worker) || this.runtime.actions.isBusy(worker)) continue;
-      const job = this.board.claimNext(worker, { types: ['gather_deliver', 'craft_bill'], plan: this.id, ttlMs: this.plan.ttlMs });
+      const job = this.board.claimNext(worker, { types: ['gather_deliver', 'craft_bill', 'build_order'], plan: this.id, ttlMs: this.plan.ttlMs });
       if (!job) continue;
+      if (job.type === 'build_order') {
+        const steps = [];
+        if (countInventory(rec, 'build_plan') < 1) {
+          if (!job.params.containerUid) { this._jobFailed(job, 'missing_build_plan', null); continue; }
+          steps.push({ type: 'withdraw', containerUid: job.params.containerUid, itemId: 'build_plan', count: 1, label: 'Take build plan' });
+        }
+        const f = job.params.foundation;
+        steps.push({ type: 'build', piece: f.type, x: f.x, z: f.z, yaw: f.yaw, label: 'Build ' + f.type });
+        const hostStep = steps.length - 1;
+        let missingItem = null;
+        for (const d of job.params.deploy) {
+          if (countInventory(rec, d.type) < 1) {
+            if (!job.params.containerUid) { missingItem = d.type; break; }
+            steps.push({ type: 'withdraw', containerUid: job.params.containerUid, itemId: d.type, count: 1, label: 'Take ' + d.type });
+          }
+          steps.push({ type: 'place', kind: d.type, hostStep, x: d.x, z: d.z, yaw: d.yaw, label: 'Place ' + d.type });
+        }
+        if (missingItem) { this._jobFailed(job, 'item_not_in_inventory', null); continue; }
+        const started = this.room.botRunScript(worker, { name: this.plan.name + ' · ' + job.id, speed: this.plan.speed, steps });
+        if (!started.ok) { this._jobFailed(job, started.reason || 'worker_start_failed', null); continue; }
+        if (this.board.start(job.id, worker, started.runId)) this.room.agents.record('manager:job_started', { manager: this.id, jobId: job.id, workerId: worker, runId: started.runId });
+        else this.room.botCancelTask(worker, 'job_start_race');
+        continue;
+      }
       if (job.type === 'craft_bill') {
         const chest = this.room.world.deployables.get(job.params.containerUid);
         if (!chest || (chest.type !== 'chest' && chest.type !== 'small_chest')) { this._jobFailed(job, 'unknown_container', null); continue; }
@@ -375,14 +443,15 @@ class BaseManager {
     this.board.refresh(); this._monitor();
     const snap = this.stock(), active = this._activeJobs();
     const billsDone = [...this.bills.values()].every((b) => b.status === 'complete');
-    if (!this.complete && active.length === 0 && billsDone && Object.values(snap).every((s) => s.have >= s.want)) {
+    const buildsDone = [...this.buildOrders.values()].every((b) => b.status === 'complete');
+    if (!this.complete && active.length === 0 && billsDone && buildsDone && Object.values(snap).every((s) => s.have >= s.want)) {
       this.complete = true; this.completedAt = Date.now(); this.stats.complete++; this.stats.stockRemoved = Math.max(0, this.stats.stockRemoved);
       this.room.agents.record('manager:complete', { manager: this.id, plan: this.id });
-    } else if (this.complete && (Object.values(snap).some((s) => s.have < s.want) || [...this.bills.values()].some((b) => b.status !== 'complete'))) {
+    } else if (this.complete && (Object.values(snap).some((s) => s.have < s.want) || [...this.bills.values()].some((b) => b.status !== 'complete') || [...this.buildOrders.values()].some((b) => b.status !== 'complete'))) {
       this.complete = false; this.completedAt = null; this.stats.stockRemoved++;
       this.room.agents.record('manager:replan', { manager: this.id, reason: 'stock_removed', stock: snap });
     }
-    this._createJobs(); this._createBillJobs(); this._dispatch();
+    this._createJobs(); this._createBillJobs(); this._createBuildJobs(); this._dispatch();
   }
   cancel(reason = 'cancelled') {
     this.running = false;
@@ -391,8 +460,9 @@ class BaseManager {
       this.board.cancel(j.id, reason);
     }
     for (const bill of this.bills.values()) if (bill.status === 'queued') { bill.status = 'open'; bill.jobId = null; bill.gap = 'cancelled'; }
+    for (const order of this.buildOrders.values()) if (order.status === 'queued') { order.status = 'open'; order.jobId = null; order.gap = 'cancelled'; }
   }
   snapshot() { return JSON.parse(JSON.stringify({ id: this.id, name: this.plan.name, running: this.running, complete: this.complete, startedAt: this.startedAt, completedAt: this.completedAt,
-    plan: this.plan, bills: [...this.bills.values()], stock: this.stock(), jobs: this.board.list().filter((j) => j.planId === this.id), activeJobs: this._activeJobs().map((j) => j.id), stats: this.stats, failures: Object.fromEntries(this.failures) })); }
+    plan: this.plan, bills: [...this.bills.values()], buildOrders: [...this.buildOrders.values()], stock: this.stock(), jobs: this.board.list().filter((j) => j.planId === this.id), activeJobs: this._activeJobs().map((j) => j.id), stats: this.stats, failures: Object.fromEntries(this.failures) })); }
 }
 module.exports = { BaseManager, stockAt, storageCount };
