@@ -1894,6 +1894,15 @@ room.stopBaseManager('stone-yard', 'done');
 
 ### Phase 5 prerequisite progress — pure recipe/furnace production planner
 
+Further prerequisite work on `feature/phase5-phase6-completion` adds real
+WorkerRunner `withdraw`, `loadFurnace`, `operateFurnace`, and `unloadFurnace`
+steps. Withdraw walks/aims at a real chest and uses the authoritative withdrawal
+action; furnace steps approach a real furnace and use its real load/operate/
+unload actions. Verified: chest30 wood → timed craft consumes20 → deposits one
+building plan back (final chest20wood+plan, worker10wood); load50wood+10ore,
+switch furnace on, real burn produces10metal+charcoal, physically unload10metal.
+This is still primitives, not yet the coordinated reserved full production DAG.
+
 `server/agents/production.js` now provides `ProductionPlanner`, a pure
 deterministic backward expansion over the real shared `CRAFT_RECIPES`,
 `FURNACE_RECIPES`, yields and furnace burn constants. `new ProductionPlanner({stock}).plan({item:qty})`
@@ -1918,6 +1927,16 @@ fuel jobs, reserve real materials/slots, or execute the two-worker production
 chain. Thus the full prerequisite remains unfinished.
 
 ### Phase 6 — first tactical combat slice
+
+Completion-branch progress adds bot-usable `plant_c4` and WorkerRunner
+`plantC4`: requires physical C4, approaches/aims at a real wall/door, consumes
+one at impact, creates the ordinary armed seven-second fuse drop, and uses the
+existing authoritative explosion/damage broadcasts. First real blast damages a
+wall, second destroys it; one destroys a door; cancellation before impact keeps
+C4. Tactical `setSquadOrder(bot,'breach',{targetKind,targetUid})` starts a real
+planting run. Authoritative incoming damage suspends that exact run before
+impact and retains the charge; after contact memory expires the same run
+resumes and arms the charge. Full Phase6 acceptance is still not declared.
 
 This is a working small-arena tactical slice, **not full Phase 6**. Opt in with
 `const tactics = room.enableTactics(options)` then
