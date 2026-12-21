@@ -7,7 +7,7 @@ const furnace = require('./furnace');
 const combat = require('./combat');
 const { AgentRuntime } = require('./agents/runtime');
 const { handleChatCommand } = require('./commands');
-const { ROOT, DEFAULT_PORT, WS_GUID, DAY_LENGTH, CHOP_HITS, LOG_HITS, RESOURCE_HITS, ARROW_SPEED, ARROW_GRAVITY, ARROW_LEN, ARROW_EMBED, ARROW_MAX_AGE, ARROW_STEP_METERS, ARROW_EYE_HEIGHT, ARROW_DAMAGE_BODY, ARROW_DAMAGE_HEADSHOT, GUN_SPECS, BANDAGE_APPLY_MS, BANDAGE_HEAL, C4_FUSE_MS, C4_BUILD_DAMAGE, C4_DOOR_DAMAGE, BERRY_REGROW_MS, BERRY_HUNGER_RESTORE, BACKPACK_LIFETIME_MS, BACKPACK_SLOTS, MAX_PLAYER_PROFILES, MAX_STACK, CHEST_GRIDS, CHAT_MAX_LENGTH, CHAT_HISTORY_LIMIT, FURNACE_WOOD_CAPACITY, FURNACE_WOOD_PER_SECOND, FURNACE_CHARCOAL_PER_WOOD, FURNACE_SIM_STEP, FURNACE_ORE_KINDS, FURNACE_OUTPUT_KINDS, FURNACE_RECIPES, PLAYER_COLORS, MIME } = config;
+const { ROOT, DEFAULT_PORT, WS_GUID, DAY_LENGTH, CHOP_HITS, LOG_HITS, RESOURCE_HITS, ARROW_SPEED, ARROW_GRAVITY, ARROW_LEN, ARROW_EMBED, ARROW_MAX_AGE, ARROW_STEP_METERS, ARROW_EYE_HEIGHT, ARROW_DAMAGE_BODY, ARROW_DAMAGE_HEADSHOT, GUN_SPECS, BANDAGE_APPLY_MS, BANDAGE_HEAL, C4_FUSE_MS, C4_BUILD_DAMAGE, C4_DOOR_DAMAGE, BERRY_REGROW_MS, BERRY_HUNGER_RESTORE, BACKPACK_LIFETIME_MS, BACKPACK_SLOTS, MAX_PLAYER_PROFILES, MAX_STACK, GIVE_MAX_STACK, CHEST_GRIDS, CHAT_MAX_LENGTH, CHAT_HISTORY_LIMIT, FURNACE_WOOD_CAPACITY, FURNACE_WOOD_PER_SECOND, FURNACE_CHARCOAL_PER_WOOD, FURNACE_SIM_STEP, FURNACE_ORE_KINDS, FURNACE_OUTPUT_KINDS, FURNACE_RECIPES, PLAYER_COLORS, MIME } = config;
 const { clampNum, vec3, vec4, cleanText, sanitizeHit, sanitizeRoom, sanitizePlayerToken, normalizeStack, sanitizeInventory, cloneStacks, zeroMap, normalizeChestState, cloneChestState } = util;
 const DEPLOY_TYPES = ['door', 'ladder', 'furnace', 'chest', 'small_chest'];
 function isChestType(type) { return Object.prototype.hasOwnProperty.call(CHEST_GRIDS, type); }
@@ -519,7 +519,7 @@ class Room {
         // or partial clients keep their previous/default values.
         const pr = c.profile;
         if (!pr) return;
-        if (Array.isArray(msg.inventory)) pr.inventory = sanitizeInventory(msg.inventory);
+        if (Array.isArray(msg.inventory)) pr.inventory = sanitizeInventory(msg.inventory, GIVE_MAX_STACK);
         if (Number.isFinite(Number(msg.selected))) pr.selected = Math.max(0, Math.min(5, Math.floor(Number(msg.selected))));
         if (msg.guns && typeof msg.guns === 'object' && msg.guns.magazines && typeof msg.guns.magazines === 'object') {
           const prev = pr.guns && pr.guns.magazines ? pr.guns.magazines : {};
@@ -1441,7 +1441,7 @@ class Room {
       const extra = {};
       for (const [key, value] of Object.entries(raw)) if (!PROFILE_STATE_KEYS.has(key)) extra[key] = value;
       let inventory = null;
-      if (Array.isArray(raw.inventory)) inventory = sanitizeInventory(raw.inventory);
+      if (Array.isArray(raw.inventory)) inventory = sanitizeInventory(raw.inventory, GIVE_MAX_STACK);
       const rawGuns = raw.guns && typeof raw.guns === 'object' && !Array.isArray(raw.guns) ? raw.guns : null;
       const gm = rawGuns && rawGuns.magazines && typeof rawGuns.magazines === 'object' ? rawGuns.magazines : {};
       const guns = rawGuns ? { ...rawGuns, magazines: {

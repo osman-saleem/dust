@@ -1,6 +1,6 @@
 'use strict';
 // Pure validation/sanitization helpers shared by rooms and transport.
-const { BACKPACK_SLOTS, MAX_STACK, CHEST_GRIDS, ITEM_STACK_LIMITS } = require('./config');
+const { BACKPACK_SLOTS, MAX_STACK, GIVE_MAX_STACK, CHEST_GRIDS, ITEM_STACK_LIMITS } = require('./config');
 
 function clampNum(v, lo, hi, fallback = 0) {
   const n = Number(v);
@@ -42,13 +42,18 @@ function normalizeStack(s, allowed) {
   const count = clampNum(s.count, 0, MAX_STACK, 0);
   return count > 0 ? { id: s.id, count } : null;
 }
-function sanitizeInventory(input) {
+// Normal gameplay inventories are capped at MAX_STACK. Player loadouts and
+// persisted profiles may pass GIVE_MAX_STACK because the owner's explicit
+// `/give` sandbox command can create a larger stack; containers and death
+// bags keep the ordinary per-item caps they already enforce.
+function sanitizeInventory(input, maxCount = MAX_STACK) {
   const out = new Array(BACKPACK_SLOTS).fill(null);
   if (!Array.isArray(input)) return out;
+  const limit = maxCount === GIVE_MAX_STACK ? GIVE_MAX_STACK : MAX_STACK;
   for (let i = 0; i < Math.min(input.length, BACKPACK_SLOTS); i++) {
     const s = input[i];
     if (!s || typeof s !== 'object' || typeof s.id !== 'string' || !/^[a-z0-9_]{1,40}$/.test(s.id)) continue;
-    const count = Math.floor(clampNum(s.count, 0, MAX_STACK, 0));
+    const count = Math.floor(clampNum(s.count, 0, limit, 0));
     if (count > 0) out[i] = { id: s.id, count };
   }
   return out;

@@ -901,7 +901,10 @@ function createGameMultiplayer() {
         const s = you.inventory[i];
         const def = s && typeof s.id === 'string' ? ITEMS[s.id] : null;
         const count = s ? Math.floor(Number(s.count)) : 0;
-        inv[i] = def && count > 0 ? { id: s.id, count: Math.min(def.stack || 9999, count) } : null;
+        // The server already sanitized this persistent loadout. Preserve a
+        // legitimate oversized /give stack instead of clamping it back to the
+        // item's ordinary stack cap on rejoin.
+        inv[i] = def && count > 0 ? { id: s.id, count: Math.min(Number.MAX_SAFE_INTEGER, count) } : null;
       }
     }
     // Never carry a pre-restore reload/trigger over the restored magazines.
@@ -1185,6 +1188,7 @@ function createGameMultiplayer() {
       case 'player:hit': applyPlayerHit(msg); break;
       case 'player:heal': applyPlayerHeal(msg); break;
       case 'player:fed': applyPlayerFed(msg); break;
+      case 'inventory:grant': applyInventoryGrant(msg); break;
       case 'gun:fire': applyRemoteGunShot(msg); break;
       case 'player:leave': removeRosterPlayer(msg.id); break;
       case 'clock':

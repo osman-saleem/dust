@@ -6,7 +6,7 @@
 // spawnBot path (real replicated actor, no transport Client).
 const terrain = require('../shared/terrain-height');
 const rules = require('../shared/game-rules');
-const { ARROW_EYE_HEIGHT, CHAT_HISTORY_LIMIT, CHEST_GRIDS } = require('./config');
+const { ARROW_EYE_HEIGHT, CHAT_HISTORY_LIMIT, CHEST_GRIDS, BACKPACK_SLOTS, GIVE_MAX_STACK } = require('./config');
 const { cleanText } = require('./util');
 const { foundationPoly } = require('./agents/actions');
 
@@ -289,6 +289,75 @@ function kickBotsCommand(room, client) {
   return { handled: true, command: 'kickbots', ok: true, count: ids.length, ids, message: text };
 }
 
+// `/give [item] [amount]`: case-insensitive item ids and display names resolve
+// through one compact key (`high_quality_metal`, `High Quality Metal`,
+// `high quality metal` all mean the same item). Amount defaults to one and is
+// an exact positive safe integer; there is deliberately no MAX_STACK cap.
+function compactGiveItemName(value) {
+  return String(value || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+}
+const GIVE_ITEM_QUERIES = (() => {
+  const map = new Map();
+  for (const [id, def] of Object.entries(rules.ITEMS)) {
+    const idKey = compactGiveItemName(id);
+    const nameKey = compactGiveItemName(def.name);
+    if (idKey && !map.has(idKey)) map.set(idKey, id);
+    if (nameKey && !map.has(nameKey)) map.set(nameKey, id);
+  }
+  return map;
+})();
+function resolveGiveItem(query) { return GIVE_ITEM_QUERIES.get(compactGiveItemName(query)) || null; }
+function parseGiveArgs(args) {
+  const tokens = String(args || '').trim().split(/\s+/).filter(Boolean);
+  if (!tokens.length) return { ok: false, reason: 'Usage: /give [item] [amount] (amount defaults to 1).' };
+  // A display name can contain spaces. Prefer the longest leading word
+  // sequence that resolves to a real item, leaving the amount token(s) over.
+  let itemId = null, used = 0;
+  for (let k = tokens.length; k >= 1; k--) {
+    const id = resolveGiveItem(tokens.slice(0, k).join(' '));
+    if (id) { itemId = id; used = k; break; }
+  }
+  if (!itemId) return { ok: false, reason: 'Unknown item "' + cleanText(tokens.join(' '), 48, '') + '". Try an item id such as cloth, wood, rifle or high_quality_metal.' };
+  const rest = tokens.slice(used);
+  if (rest.length > 1) return { ok: false, reason: 'Usage: /give ' + itemId + ' [amount]. Amount must be one whole number.' };
+  if (!rest.length) return { ok: true, id: itemId, amount: 1 };
+  if (!/^\+?\d+$/.test(rest[0])) return { ok: false, reason: 'Invalid amount "' + cleanText(rest[0], 32, '') + '". Use a whole number from 1 to ' + GIVE_MAX_STACK + '.' };
+  const amount = Number(rest[0]);
+  if (!Number.isSafeInteger(amount) || amount < 1 || amount > GIVE_MAX_STACK) return { ok: false, reason: 'Invalid amount. Use a whole number from 1 to ' + GIVE_MAX_STACK + '.' };
+  return { ok: true, id: itemId, amount };
+}
+function giveCommand(room, client, args) {
+  const fail = (reason) => { systemMessage(room, client, reason); return { handled: true, command: 'give', ok: false, reason }; };
+  const parsed = parseGiveArgs(args);
+  if (!parsed.ok) return fail(parsed.reason);
+  const p = client.player, pr = client.profile;
+  if (!p || p.alive === false || !(p.health > 0)) return fail('You must be alive to use /give.');
+  if (!pr || !Array.isArray(pr.inventory) || pr.inventory.length < BACKPACK_SLOTS) return fail('Your inventory is still loading. Try /give again in a moment.');
+  const { id, amount } = parsed, slots = pr.inventory;
+  // Add to an existing stack of the same item wherever it lives. Otherwise
+  // prefer an empty hotbar slot, then the first empty upper inventory slot.
+  let slot = -1;
+  for (let i = 0; i < BACKPACK_SLOTS; i++) if (slots[i] && slots[i].id === id && slots[i].count > 0) { slot = i; break; }
+  if (slot < 0) {
+    const order = [];
+    for (let i = 24; i < BACKPACK_SLOTS; i++) order.push(i);
+    for (let i = 0; i < 24; i++) order.push(i);
+    slot = order.find((i) => !slots[i]) ?? -1;
+  }
+  if (slot < 0) return fail('Your inventory is full. No empty slot is available for ' + rules.ITEMS[id].name + '.');
+  const previous = slots[slot] && slots[slot].id === id ? slots[slot].count : 0;
+  const total = previous + amount;
+  if (!Number.isSafeInteger(total)) return fail('That stack is already too large to add ' + amount + '. Maximum stack size is ' + GIVE_MAX_STACK + '.');
+  slots[slot] = { id, count: total };
+  const name = rules.ITEMS[id].name;
+  client.send({ t: 'inventory:grant', item: id, amount, slot, count: total, name });
+  const message = 'Gave ' + amount + ' × ' + name + ' (' + id + '). Inventory slot ' + (slot + 1) + ' now holds ' + total + '.';
+  systemMessage(room, client, message);
+  room.agents.record('command:give', { by: client.id, item: id, amount, slot, count: total });
+  room.changed(true);
+  return { handled: true, command: 'give', ok: true, item: id, amount, slot, count: total, message };
+}
+
 // Returns {handled:true, command, ok, ...}; non-slash text is not handled here.
 function handleChatCommand(room, client, text, payload = {}) {
   const raw = typeof text === 'string' ? text.trim() : '';
@@ -305,6 +374,7 @@ function handleChatCommand(room, client, text, payload = {}) {
   if (command === 'spawntree') return spawnTreeCommand(room, client, args, payload && typeof payload === 'object' ? payload : {});
   if (command === 'spawnhemp') return spawnHempCommand(room, client, args, payload && typeof payload === 'object' ? payload : {});
   if (command === 'kickbots') return kickBotsCommand(room, client);
+  if (command === 'give') return giveCommand(room, client, args);
   if (command === 'noclip') {
     client.noclip = !client.noclip;
     const message = 'Noclip ' + (client.noclip ? 'enabled - WASD fly horizontally, Space/Ctrl up/down, Shift faster.' : 'disabled.');
@@ -314,7 +384,7 @@ function handleChatCommand(room, client, text, payload = {}) {
     return { handled: true, command: 'noclip', ok: true, enabled: !!client.noclip, message };
   }
   if (command === 'help') {
-    const message = 'Commands: /spawnbot [name] - standing bot where you look. /work [name] - Miner job beside ore. /spawnnode [stone|metal|sulfur|high_quality_metal] - ore where you look. /spawntree [pine|birch|maple|spruce] - tree where you look. /spawnhemp - hemp where you look. /noclip - toggle collision-free flying (WASD, Space/Ctrl, Shift faster). /kickbots - remove every bot. /help - show this.';
+    const message = 'Commands: /spawnbot [name] - standing bot where you look. /work [name] - Miner job beside ore. /spawnnode [stone|metal|sulfur|high_quality_metal] - ore where you look. /spawntree [pine|birch|maple|spruce] - tree where you look. /spawnhemp - hemp where you look. /noclip - toggle collision-free flying (WASD, Space/Ctrl, Shift faster). /kickbots - remove every bot. /give [item] [amount] - give yourself any item at any stack size (amount defaults to 1). /help - show this.';
     systemMessage(room, client, message);
     return { handled: true, command: 'help', ok: true, message };
   }
@@ -323,4 +393,4 @@ function handleChatCommand(room, client, text, payload = {}) {
   return { handled: true, command, ok: false, reason: 'unknown_command', message };
 }
 
-module.exports = { handleChatCommand, groundHeightAt, pointInPoly, readTarget, validateGroundTarget, DEFAULT_SPAWN_NAME, SPAWN_REACH, GROUND_TOLERANCE, WORK_ORE_RADIUS, WORK_HITS };
+module.exports = { handleChatCommand, groundHeightAt, pointInPoly, readTarget, validateGroundTarget, parseGiveArgs, resolveGiveItem, giveCommand, DEFAULT_SPAWN_NAME, SPAWN_REACH, GROUND_TOLERANCE, WORK_ORE_RADIUS, WORK_HITS };

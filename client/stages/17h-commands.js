@@ -113,10 +113,76 @@ function clearCommandSpawnedWorld() {
   for (const mesh of hempVariants) if (mesh) mesh.userData.nextSlot = mesh.userData.baseCount;
 }
 
+// ---- /give inline item completion and authoritative inventory grant --------
+const chatAutocompleteEl = document.getElementById('chat-autocomplete');
+const _chatAutoMeasureCtx = document.createElement('canvas').getContext('2d');
+const giveAutocompleteState = { active: false, typed: '', suggestion: '', suffix: '', item: null, updates: 0, shown: 0 };
+const inventoryGrantState = { applied: 0, rejected: 0, last: null };
+function hideGiveAutocomplete() {
+  giveAutocompleteState.active = false; giveAutocompleteState.suffix = ''; giveAutocompleteState.item = null;
+  if (chatAutocompleteEl) { chatAutocompleteEl.textContent = ''; chatAutocompleteEl.style.display = 'none'; }
+  if (chatInputEl) delete chatInputEl.dataset.autocompleteItem;
+  return null;
+}
+function updateGiveAutocomplete() {
+  if (!chatInputEl || !chatAutocompleteEl) return null;
+  giveAutocompleteState.updates++;
+  const raw = chatInputEl.value;
+  // The hint only mirrors an insertion at the end. Moving the caret elsewhere
+  // or typing anything beyond the item name hides it; the real input value is
+  // never modified, so Enter always sends exactly what the player typed.
+  if (!chatOpen || chatInputEl.selectionStart !== raw.length || chatInputEl.selectionEnd !== raw.length) return hideGiveAutocomplete();
+  const m = /^(\/give[ \t]+)([^\s]*)$/i.exec(raw);
+  if (!m || !m[2]) return hideGiveAutocomplete();
+  const query = m[2].toLowerCase();
+  const item = Object.keys(ITEMS).find((id) => id.startsWith(query) && id.length > query.length);
+  if (!item) return hideGiveAutocomplete();
+  const suffix = item.slice(query.length);
+  const style = getComputedStyle(chatInputEl);
+  _chatAutoMeasureCtx.font = style.fontWeight + ' ' + style.fontSize + ' ' + style.fontFamily;
+  const typedWidth = _chatAutoMeasureCtx.measureText(raw).width;
+  chatAutocompleteEl.textContent = suffix;
+  chatAutocompleteEl.style.display = 'block';
+  chatAutocompleteEl.style.left = Math.max(0, typedWidth - chatInputEl.scrollLeft).toFixed(2) + 'px';
+  chatInputEl.dataset.autocompleteItem = item;
+  Object.assign(giveAutocompleteState, { active: true, typed: raw, suggestion: raw + suffix, suffix, item });
+  giveAutocompleteState.shown++;
+  return { typed: raw, suggestion: raw + suffix, suffix, item };
+}
+if (chatInputEl) {
+  chatInputEl.addEventListener('input', updateGiveAutocomplete);
+  chatInputEl.addEventListener('keyup', (e) => {
+    if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) updateGiveAutocomplete();
+  });
+  chatInputEl.addEventListener('click', updateGiveAutocomplete);
+  chatInputEl.addEventListener('scroll', updateGiveAutocomplete);
+  chatInputEl.addEventListener('blur', hideGiveAutocomplete);
+}
+// Server `/give` is authoritative: it has already updated the persistent
+// profile and sends the final slot/count only to the requesting client. Adopt
+// that exact stack (including counts above the ordinary 1,000 cap), repair the
+// hand if the selected hotbar slot changed, then stream the new loadout back.
+function applyInventoryGrant(msg) {
+  const reject = (reason) => { inventoryGrantState.rejected++; inventoryGrantState.last = { ok: false, reason, at: performance.now() }; return false; };
+  if (!msg || typeof msg.item !== 'string' || !ITEMS[msg.item]) return reject('unknown_item');
+  const count = Number(msg.count), slot = Number(msg.slot);
+  if (!Number.isSafeInteger(count) || count <= 0 || count > Number.MAX_SAFE_INTEGER) return reject('invalid_count');
+  if (!Number.isInteger(slot) || slot < 0 || slot >= inv.length) return reject('invalid_slot');
+  inv[slot] = { id: msg.item, count };
+  renderSlots();
+  if (slot >= HOTBAR_START && slot - HOTBAR_START === selected) selectHotbar(selected);
+  inventoryGrantState.applied++;
+  inventoryGrantState.last = { ok: true, item: msg.item, slot, count, at: performance.now() };
+  if (MP && MP.online && typeof MP.syncLoadoutNow === 'function') MP.syncLoadoutNow(true);
+  return true;
+}
+
 const commandAPI = {
   get noclip() { return noclipEnabled; },
   get noclipConfig() { return { ...NOCLIP }; },
   get dynamicCounts() { return { nodes: resourceNodes.filter((n) => n.dynamic).length, trees: trees.filter((t) => t.dynamic).length, hemp: hempBushes.filter((b) => b.dynamic).length }; },
+  get autocomplete() { return { ...giveAutocompleteState }; },
+  get inventoryGrants() { return { ...inventoryGrantState }; },
   setNoclip,
   spawnResource: applyCommandResourceSpawn, spawnTree: applyCommandTreeSpawn, spawnHemp: applyCommandHempSpawn,
 };

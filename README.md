@@ -73,6 +73,7 @@ back to gameplay as with ordinary chat):
 /work                  beside an ore node, spawn a Miner with a visible job
 /work Rigin            same, with a custom bot name
 /help                  list the available commands
+/give [item] [amount]  give yourself any item at any stack size (amount defaults to 1)
 /spawnnode [stone|metal|sulfur|high_quality_metal]   spawn an ore node where you look
 /spawntree [pine|birch|maple|spruce]                 spawn a real tree where you look
 /spawnhemp                                           spawn a hemp bush where you look
@@ -2604,3 +2605,42 @@ a tiny fraction. `node dbg/player_airborne_pose.js` is the deterministic
 regression (8/8); `node dbg/task13_multiplayer.js` observes the real replicated
 jump pose across rendered frames and waits for replicated node/tree outcomes
 rather than fixed-delay samples (40/40).
+
+## Giving items: `/give [item] [amount]`
+
+Open chat with **T** and type `/give cloth 5000` (or use an item's display
+name, such as `/give High Quality Metal 4321`). Item ids and display names are
+case-insensitive; spaces, underscores and hyphens are interchangeable for
+matching. With no amount, one is given. The amount must be a positive whole
+number representable exactly by JavaScript (up to `Number.MAX_SAFE_INTEGER`,
+9007199254740991). This is an explicit sandbox command: it bypasses the normal
+1000-item stack cap for every catalog entry, including tools/guns and limited
+ammunition. Ordinary crafting, harvesting, furnace/chest/death-bag storage
+limits remain unchanged.
+
+The server owns the grant: it resolves the real catalog item and amount,
+updates the requesting player's persistent profile, and sends a private
+`inventory:grant` with the final slot/count plus a Dust confirmation. An
+existing stack of that item grows in place; otherwise an empty hotbar slot is
+preferred, then the first empty upper slot. A full inventory or unknown item
+or invalid amount is refused privately and changes nothing. Reloading/rejoining
+restores the exact oversized stack. The inventory count stays readable on the
+tile (long counts shrink only their own font).
+
+While the composer contains `/give ` followed by a partial item id at the end,
+the matching item's untyped remainder is drawn inline in muted grey immediately
+after the white text the player typed: `/give clo` shows `th` in grey, forming
+`/give cloth`. Unknown prefixes, a complete id, or text after the item name
+show no ghost. The actual input value is never changed, so Enter sends exactly
+what was typed. This is a visual validity hint, not an automatic insertion.
+
+Regression: `SHOT=1 node dbg/task68_give_command.js` passes **18/18** — unit
+authority for every catalog item at oversized counts, exact safe-integer
+maximum and overflow refusal, full-pack refusals and merge behavior, loadout
+acceptance/export/restore, plus a real Edge chat test (`/give clo` grey `th`,
+unknown/exact/amount hiding, `/give cloth 5000` -> real stack/UI, second
+995000 -> 1,000,000, display-name High Quality Metal 4321, Arrow 40 -> 5040,
+invalid reply, reload preserves exact oversized stacks, zero page errors).
+Inspected screenshots: `dbg/task68_give_autocomplete.png` (white `/give clo`
+and grey `th` in the open composer) and `dbg/task68_give_inventory.png` (the
+open inventory with Cloth x1000000, High Quality Metal x4321 and Arrow x5040).
