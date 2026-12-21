@@ -2668,3 +2668,35 @@ second advance. Inspected screenshots: `dbg/task69_day_command.png` (sunny
 island with `Dust Time set to day (noon).`) and
 `dbg/task69_night_command.png` (same view under stars with both Dust
 confirmations).
+
+## Held-item depth contract (chests and bandage)
+
+The held **Chest**, **Small Chest** and **Bandage** are solid overlapping
+multi-part objects, so their parts now use the same depth-buffer viewmodel
+contract as the held tools: `material.depthTest=true`, `material.depthWrite=true`,
+cloned per equipped model, all on the normal solid render order. A nearer face
+therefore always hides geometry behind it; later-drawn rear shapes cannot paint
+over the front. Every opaque mesh built for a non-firearm held model now has
+`userData.vmDepthTest=true` (chest boxes and rope handles included). The
+regression covers all 15 non-firearm models and would fail if a future solid
+part forgets this flag.
+
+The bandage had a second geometry bug: its builder multiplied part positions by
+the viewmodel scale while also scaling the whole group, effectively applying
+the scale twice to positions. That embedded the red-cross badge and wrap ridges
+inside the larger outer roll; once depth was working correctly, the roll hid
+the badge. Positions are now in the same local units as geometry and scaled
+once by the group. The gauze ridges wrap the roll surface and the full red cross
+badge sits visibly in front.
+
+`SHOT=1 node dbg/task70_held_item_depth.js` passes **9/9** with real WebGL
+frame readback: Chest 57/57 meshes, Small Chest 35/35 and Bandage 8/8 are
+depth-writing opaque materials. Re-creating the old painter-order state on a
+frozen frame changes 27,113 Chest pixels, 10,018 Small Chest pixels and 16,371
+Bandage pixels; restoring depth reproduces the correct frame exactly. The
+depth-correct pixel at the red badge centre is (82,21,21) and counts as red,
+whereas the painter-order frame there is (103,70,65) with thousands fewer red
+pixels. Inspected captures: `dbg/task70_chest_held.png` (iron-banded trunk
+with front boards/latch cleanly in front), `dbg/task70_small_chest_held.png`
+(warm banded crate front unobstructed), and `dbg/task70_bandage_held.png`
+(gauze roll with intact front red cross and ridges behind it).
