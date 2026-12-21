@@ -2734,3 +2734,36 @@ expect the new requested behavior and pass **14/14**; `node
 dbg/task63_survival_rates.js` now checks +5 to both online and passes
 **12/12**. No starvation/dehydration damage or separate drinking action was
 added.
+
+## Berry distance LOD cutoff
+
+Berries exist only on the detailed 3D bush models. Once the shared
+`BILLBOARD_DIST` (**300 m**, the same swap distance used for trees and the
+detailed/billboard ground foliage), the berry `InstancedMesh` must not draw
+through or over the far bush sprite. Its material now patches
+`#include <project_vertex>` to collapse all vertices of a fruit instance to a
+zero-area point when its owning bush is beyond 300 m; normal berries at or
+inside 300 m use the unchanged lit red material, and picked slices keep their
+zero matrices. The check is GPU-side (no per-frame CPU scan of 70,440 slices)
+and all instances still share the one instanced draw.
+
+Each berry carries a per-instance `aBerryBushOrigin` attribute holding its
+parent bush's instance origin. The cutoff is measured from that origin, not
+the berry's own surface position: otherwise fruit nearer the camera by up to
+the bush radius would continue drawing for a short band after its bush had
+already become a billboard. `window.__island.berries.lodDistance` reports 300.
+
+`SHOT=1 node dbg/task72_berry_lod_cutoff.js` passes **6/6** using actual
+WebGL frames from a telephoto camera aimed at a berry-bearing bush at the
+boundary. At bush distances 299.5 m and 300.0 m, toggling berry visibility
+changes 145 and 144 significant pixels with +106/+102 red pixels in a compact
+fruit region. At 300.5 m, 301 m and 400 m it changes no significant/red pixels;
+the 300.5 m frame differs only by seven single-level antialias rounding samples
+and has identical red pixel count with berries shown or hidden. Compiled
+program contains `DUST_BERRY_LOD_CUTOFF`, and the prior fog clamp is preserved.
+Inspected magnified captures: `dbg/task72_berries_before_cutoff.png` (detailed
+green bush with red fruit just inside the cutoff) and
+`dbg/task72_berries_after_cutoff.png` (same view just beyond: just the far
+foliage billboard, no floating red berries). Existing berry pickup/timer and
+restoration probes `task62_berries.js` 14/14 and `task71_berry_restore_equal.js`
+8/8 still pass.

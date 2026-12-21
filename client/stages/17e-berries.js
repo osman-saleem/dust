@@ -19,6 +19,38 @@ const _berryDir = new THREE.Vector3(), _berryEye = new THREE.Vector3();
 {
   const redMat = new THREE.MeshStandardMaterial({ color: 0xd42f48, roughness: 0.38, metalness: 0, emissive: 0x3d0a12, emissiveIntensity: 0.5 });
   capFog(redMat);
+  // Berries live on the detailed 3D bushes. At the exact same cutoff those
+  // bushes swap to far billboards (BILLBOARD_DIST, shared with trees), their
+  // red fruit must disappear too instead of floating over the sprite LOD.
+  // Measure from the PARENT BUSH origin, not the berry's slightly nearer
+  // surface position; otherwise fruit would linger for a couple of metres
+  // after its bush had already become a billboard. Collapse projected
+  // triangles beyond that distance on the GPU, with no per-frame scan of the
+  // 70,440 slices. Picked berries already have zero matrices everywhere.
+  const berryLodCutoff = `vec4 mvPosition = vec4( transformed, 1.0 );
+#ifdef USE_INSTANCING
+	mvPosition = instanceMatrix * mvPosition;
+	vec3 berryBushOrigin = ( modelMatrix * vec4( aBerryBushOrigin, 1.0 ) ).xyz;
+	// DUST_BERRY_LOD_CUTOFF: no fruit after the foliage billboard swap distance.
+	if ( distance( berryBushOrigin, cameraPosition ) > ${BILLBOARD_DIST.toFixed(1)} ) {
+		gl_Position = vec4( 0.0, 0.0, 0.0, 1.0 );
+	} else {
+		mvPosition = modelViewMatrix * mvPosition;
+		gl_Position = projectionMatrix * mvPosition;
+	}
+#else
+	mvPosition = modelViewMatrix * mvPosition;
+	gl_Position = projectionMatrix * mvPosition;
+#endif`;
+  const berryPriorCompile = redMat.onBeforeCompile;
+  redMat.onBeforeCompile = (shader) => {
+    if (berryPriorCompile) berryPriorCompile(shader);
+    shader.vertexShader = shader.vertexShader.replace('#include <common>', `#include <common>
+attribute vec3 aBerryBushOrigin;`);
+    shader.vertexShader = shader.vertexShader.replace('#include <project_vertex>', berryLodCutoff);
+  };
+  redMat.customProgramCacheKey = () => 'dust-berry-lod-cutoff-v1';
+  redMat.userData.berryLodCutoff = BILLBOARD_DIST;
   // Four variants × six slices × dozens of bushes; allocate after counting.
   const bushEntries = foliageEntries.filter((e) => e.type === 'bush');
   for (let bi = 0; bi < bushEntries.length; bi++) {
@@ -31,6 +63,7 @@ const _berryDir = new THREE.Vector3(), _berryEye = new THREE.Vector3();
   berryMesh = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 0), redMat, berryBushes.length * BERRY_SLICES_PER_BUSH);
   berryMesh.name = 'bush_berries_instanced';
   berryMesh.frustumCulled = false;
+  const berryBushOrigins = new Float32Array(berryBushes.length * BERRY_SLICES_PER_BUSH * 3);
   let instance = 0;
   for (const bush of berryBushes) {
     const e = bush.entry, variant = foliageVariants.find((v) => v.type === 'bush' && v.variant === e.variant);
@@ -61,10 +94,12 @@ const _berryDir = new THREE.Vector3(), _berryEye = new THREE.Vector3();
       const bk = berryCellKey(pos.x, pos.z);
       if (!berryGrid.has(bk)) berryGrid.set(bk, []);
       berryGrid.get(bk).push(berry);
+      berryBushOrigins[instance * 3] = e.x; berryBushOrigins[instance * 3 + 1] = e.y; berryBushOrigins[instance * 3 + 2] = e.z;
       berryMesh.setMatrixAt(instance++, matrix);
     }
   }
   berryMesh.instanceMatrix.needsUpdate = true;
+  berryMesh.geometry.setAttribute('aBerryBushOrigin', new THREE.InstancedBufferAttribute(berryBushOrigins, 3));
   scene.add(berryMesh);
   berryStats.bushes = berryBushes.length; berryStats.total = berrySlices.length;
 }
@@ -165,6 +200,7 @@ const berryAPI = {
   get stats() { return { ...berryStats, ripe: berrySlices.filter((b) => b.ripe).length, meshInstances: berryMesh ? berryMesh.count : 0, drawCalls: berryMesh ? 1 : 0, slicesPerBush: BERRY_SLICES_PER_BUSH }; },
   get target() { return targetBerry ? targetBerry.id + ':' + targetBerry.index : null; },
   regrowMs: BERRY_REGROW_MS, durationMs: BERRY_REGROW_MS, slicesPerBush: BERRY_SLICES_PER_BUSH,
+  lodDistance: BILLBOARD_DIST,
   pick: (id, index) => tryPickupBerryWith(id, index),
   // Deterministic accelerated-clock helper for local/offline verification.
   advance(seconds) { const delta = Math.max(0, Number(seconds) || 0) * 1000; for (const b of berrySlices) if (!b.ripe) b.growAt -= delta; updateBerries(); return berryStats; },
