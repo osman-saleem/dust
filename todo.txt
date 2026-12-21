@@ -1,4 +1,4 @@
-1. add a hemp bush that spawns all over the grassy areas of the map. model it yourself with code. this should be an item that bots or players will be able to pickup and get 10 cloth (new item). 
+﻿1. add a hemp bush that spawns all over the grassy areas of the map. model it yourself with code. this should be an item that bots or players will be able to pickup and get 10 cloth (new item). 
 
 2. add a recipe for a bandage. it takes 5 cloth to craft, and when held it can be used to restore 5 health. make it take 3 seconds to apply the bandage, and use the same timer animation as the guns have when they reload, which plays overtop the inventory icon.
 
