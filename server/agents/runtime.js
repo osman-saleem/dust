@@ -4,9 +4,10 @@
 // welcome / player:join / player:state / player:leave messages as people, and
 // their health is changed only by the room's existing authoritative combat code.
 //
-// The first controller is deliberately tiny: stand at a spawn point or walk
-// between authored fixed points. It understands no goals, recipes, terrain or
-// tactics. Later phases add world views, action runners and planners above it.
+// The Phase 1 controller is deliberately tiny: stand at a spawn point or walk
+// between authored fixed points. Opt-in Phase 2 actions and Phase 3 polygon
+// navigation attach to this runtime; it still contains no planner, world view
+// or job board, and fixed routes remain the default for demo/launch bots.
 const config = require('../config');
 const { clampNum, cleanText, cloneStacks, sanitizeStorageItems } = require('../util');
 const { ActionRuntime } = require('./actions');
@@ -101,6 +102,7 @@ class AgentRuntime {
     this.nextBotSeq = 1;
     this.events = [];
     this.actions = new ActionRuntime(room, this);
+    this.navigation = null; // opt-in Phase 3 arena/hut runtime attached by enableNavigation()
   }
 
   record(type, data = {}) {
@@ -182,6 +184,7 @@ class AgentRuntime {
     const rec = this.bots.get(id);
     if (!rec) return false;
     if (this.actions.isBusy(id)) this.actions.cancel(id, 'removed');
+    if (this.navigation) this.navigation.cancel(id, 'removed');
     this.actions.cooldowns.delete(id);
     this.bots.delete(id);
     if (this.room.world.players.get(id) === rec.player) this.room.world.players.delete(id);
@@ -213,6 +216,8 @@ class AgentRuntime {
         continue;
       }
       if (this.actions.isBusy(rec.id)) continue;
+      // Phase 3: an active navigation path supersedes the Phase 1 fixed route.
+      if (this.navigation && this.navigation.tickBot(rec, elapsed)) continue;
       const route = rec.route;
       if (!route || !route.points.length || !(route.speed > 0)) continue;
       let remaining = Math.max(0, elapsed) * route.speed;

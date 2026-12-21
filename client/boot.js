@@ -27,6 +27,7 @@ Object.assign(globalThis, {
 // Order is the architecture: foundation -> world -> input -> inventory -> build
 // -> deployables -> death -> items/combat -> loop/multiplayer facade.
 export const CLIENT_STAGE_FILES = [
+  '../shared/terrain-height.js',
   '../shared/game-rules.js',
   './stages/01-foundation.js',
   './stages/02-world-scene.js',

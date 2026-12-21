@@ -27,10 +27,12 @@ small, cohesive stages under `client/stages/`.
    it gives one live game instance without importing every helper through a
    huge import map. **All new client code must go into the appropriate stage
    (or a new reusable ES module explicitly imported by the stage), never back
-   into `main.js`.** The first classic entry is `../shared/game-rules.js`; its
-   UMD `DustRules` global feeds the item catalog/stack limits, recipe costs and
-   timings, resource total rewards, swing timings and core gun specs to the
-   stages. Node requires the same module for authoritative bot actions.
+   into `main.js`.** The first classic entries are `../shared/terrain-height.js`
+   (`DustTerrain`: deterministic noise/height field used by stage01 and Node
+   navigation) and `../shared/game-rules.js` (`DustRules`: item catalog/stack
+   limits, recipe costs/timings, resource totals, swing timings and core gun
+   specs). Node requires the same modules for authoritative bot actions and
+   cover/navigation geometry.
 4. Stage 17 finishes by calling the deferred `selectHotbar(0)` initializer and
    then creates/starts `MP`, the WebSocket room client, and publishes the
    `window.__island` diagnostic facade. Browser probes rely on that facade.
@@ -81,6 +83,9 @@ small, cohesive stages under `client/stages/`.
 - Gameplay-cost/yield data shared with the server: edit
   `shared/game-rules.js`, not a duplicate literal. Presentation and effect-only
   fields (icons, Three materials, view recoil, etc.) stay in their client stage.
+- Terrain shape/noise shared with server navigation: edit
+  `shared/terrain-height.js`; stage01 only consumes `DustTerrain`, and Node's
+  navigation browser probe checks the rendered/client samples agree.
 - Movement/ladders/vitals: stage 06 (render HUD in 08; network state in 17).
 - Escape options/mouse look: stage06 holds `MOUSE_LOOK_BASE=0.0022`,
   `MOUSE_SENSITIVITY {min:.2,max:3,step:.05,default:1}` and live

@@ -253,6 +253,30 @@ class Room {
     return result;
   }
 
+  // ---- Phase 3 server-side navigation --------------------------------------
+  // Navigation is opt-in per room (small arena/prefab slice). installNavigation
+  // returns the runtime; navigateBot returns a path or a concrete failure.
+  enableNavigation(options = {}) {
+    if (this.navigation && this.agents.navigation === this.navigation) return this.navigation;
+    const { NavigationRuntime } = require('./agents/navigation');
+    this.navigation = new NavigationRuntime(this, options);
+    this.agents.navigation = this.navigation;
+    return this.navigation;
+  }
+  botNavigateTo(id, goal, options = {}) {
+    if (!this.agents.navigation) return { ok: false, reason: 'no_navigation' };
+    const result = this.agents.navigation.navigate(id, goal, options);
+    if (result.ok) this.changed(false);
+    return result;
+  }
+  botNavigation(id) { return this.agents.navigation ? this.agents.navigation.get(id) : null; }
+  botStopNavigation(id, reason = 'stopped') {
+    if (!this.agents.navigation) return false;
+    const ok = this.agents.navigation.cancel(id, reason);
+    if (ok) this.changed(false);
+    return ok;
+  }
+
   // A scripted controller asks the same room-owned gun action a human's
   // `gun:fire` op uses. `options` may be {weapon, targetId, zone}; targetId is
   // optional and only aims the bot's authoritative facing before it fires.

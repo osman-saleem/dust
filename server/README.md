@@ -23,6 +23,9 @@ server.js (entry/CLI)
                       ├─ server/agents/actions.js  authoritative timed bot actions
                       │    ├─ shared/game-rules.js  gameplay data shared with browser
                       │    └─ server/furnace.js, config.js, util.js
+                      ├─ server/agents/navigation.js  polygon navmesh/path following
+                      │    └─ (caller supplies heightAt; shared/terrain-height.js
+                      │         provides the exact browser island sampler)
                       └─ server/agents/demo.js  opt-in --demo-bots seeder
 ```
 
@@ -38,8 +41,10 @@ There are no circular dependencies. `config.js` and `util.js` are leaves.
 | `server/combat.js` | Server-authoritative projectile hit registration: standing player body/neck/head volumes, swept segment sampling, ballistic arrow advance, quaternion helpers for embedded arrows. No client hit report is trusted. | `simulateArrowOnServer`, `arrowPlayerZone`, `sweepArrowAgainstPlayers`, `unitVec3`, quaternion helpers |
 | `server/agents/runtime.js` | Phase 1 bot actors and scripted controllers attached to one Room: `world.players` entries without a Client/socket, stand/fixed-point patrol movement, `player:*` replication through the room, durable bot state, and aim helpers used by the room's bot attack APIs. No pathfinding, jobs or tactical AI yet. | `AgentRuntime`, `normalizeLoadout`, `normalizeRoute`, `normalizePosition`, `teamIdOf` |
 | `server/agents/actions.js` | Phase 2 authoritative action runtime attached at `runtime.actions`: timed equip/gather/craft, physical inventory↔chest transfers, ground pickup, supported structural builds/deployable placement, lock/authorization/door state, furnace load/operate/unload. Validates range/facing/tools/space/cadence, owns bot inventory mutations, broadcasts normal client events. | `ActionRuntime`, inventory/storage helpers, geometry helpers |
+| `server/agents/navigation.js` | Phase 3 small-arena/prefab navigation: bakes convex walkable/slide polygons from a height function and obstacle circles; directed portal links gated by wall/door state; polygon A*, funnel/string-pull, wall-corner rounding, deterministic local steering and Room-clock path following. Opt-in `NavigationRuntime` attached at `runtime.navigation`. | `NavigationMesh`, `NavigationRuntime`, `funnel`, `segmentIntersection`, geometry helpers |
 | `server/agents/demo.js` | Opt-in `--demo-bots` preview seed: waits for the first living owner `player:state` in a bot-free room, then spawns Blue Scout and Red Runner through the ordinary `room.spawnBot` API. Default-spawn routes use sampled terrain heights; elsewhere uses a foot-elevation fallback ahead of the player. | `spawnDemoBots`, `installDemoBots`, `SPAWN_DEMO`, `nearDefaultSpawn`, `fallbackDemoDefinitions` |
 | `shared/game-rules.js` | UMD (`DustRules` browser global / CommonJS export) source of truth for item definitions and stack limits, 11 crafting recipes with costs/yields/timeMs, resource total rewards, tool swing timings, and core firearm specs. Loaded before client stages and required by server/config.js and server/agents/actions.js. | `MAX_STACK`, `ITEMS`, `CRAFT_RECIPES`, `RESOURCE_TYPES`, `SWING_CFG`, `GUN_SPECS` |
+| `shared/terrain-height.js` | UMD (`DustTerrain` global / CommonJS) exact deterministic island noises, `heightAt`, 320×320 Float32 height lattice and `sampleTerrain`. Loaded before stage01, which consumes it; Node nav tests/arena callers use the same sampler. | `heightAt`, `heightShape`, `sampleTerrain`, `mulberry32`, `makePerlin`, `fbm`, `ridged`, `smoothstep`, `mix`, `SCALE` |
 | `server/furnace.js` | Normalizes/clones furnace state and deterministically advances fuel, charcoal, ore smelting, outputs, blocked states. Shared by Room ticks and exported for tests. | `simulateFurnace`, `normalizeFurnaceState`, `cloneFurnaceState`, furnace transfer helpers |
 | `server/transport.js` | Minimal RFC6455 frame parser (masked client frames, text/ping/pong/close/fragmentation; uncompressed), `sendFrame`, per-socket Client lifecycle, HTTP upgrade validation and room join. Maintains guest counter; rooms Map is injected by `app.js`. | `sendFrame`, `Client`, `attachWebSocket` |
 | `server/room.js` | One room: clients/chat history/world maps; join/leave/broadcast/snapshot; owner state + authoritative vitals/hits; mutation ops for trees/logs/resources/builds/deployables/furnace/door code locks (place/setCode/authorize/unlock/remove/knock)/drops/arrows/backpacks; direct `spawnBot`/`removeBot`/`botFireGun`/`botFireArrow` APIs; shared `fireGunFor`/`launchArrow` paths; 20 Hz tick for bots, furnaces, projectile flight/hits, arrow cleanup, backpack expiry and clock. | `class Room` |
@@ -213,6 +218,65 @@ There are no circular dependencies. `config.js` and `util.js` are leaves.
   stations because navigation is Phase3), checks rendered decals/swing/sparks,
   built geometry, chest rows, lock model and heated furnace output, all with
   zero browser errors. Only the self-hosted ephemeral server is used.
+
+## Server-side navigation (AI roadmap Phase 3, small arena/prefab slice)
+
+- **Terrain/shared data.** `shared/terrain-height.js` is the original deterministic noise and
+  island height formula now shared by the browser stage01 and Node. It also
+  builds the same 320×320 Float32 height lattice + triangle interpolation.
+  Browser probe checks exact parity at multiple positions, including the known
+  spawn (`96.45082128691251`) and distant terrain. No Node dependency on Three.
+- **Opt-in runtime/API.** `room.enableNavigation(options)` creates
+  `NavigationRuntime` at `room.navigation` / `room.agents.navigation` and bakes
+  `NavigationMesh` from `{bounds,cell,heightAt,obstacles,maxSlope,maxSlideSlope,
+  agentRadius,gates,barriers}`. `room.botNavigateTo(id,goal,{speed})`,
+  `room.botNavigation(id)`, `room.botStopNavigation(id,reason)` are wrappers;
+  `mesh.findPath(start,goal,{actorId})`, `mesh.setDoor`, `mesh.addWall`,
+  `mesh.removeWall`, `mesh.steerMove` are available to server scripts/tests.
+  `AgentRuntime.tick` calls `navigation.tickBot(rec,dt)` after actions/busy
+  checks; active navigation supersedes the Phase1 fixed route while it runs
+  (a fixed route can resume after arrival). Action pause is respected. Navigation
+  events (`nav:planned/replanned/arrived/failed/blocked/cancelled`) join the
+  bounded `room.agents.events` log. Nothing derived is exported by Room save.
+- **Mesh/directed capabilities.** Small internal lattice triangles are CCW convex
+  polygons (`t:ix:iz:a/b`) with an exact plane and height sampling. Static
+  obstacle circles (authored rocks/trees, optional height band fields) remove
+  incident triangles using `radius+0.85*agentRadius`, including vertices, to
+  keep funnel corners outside the obstacle. Triangles over `maxSlope` up to
+  `maxSlideSlope` get `grade:'slide'`; walk links are bidirectional, slide
+  links only allowed toward lower centroid height. Beyond slide limit omitted.
+  Each shared edge creates two directed links with left/right portal vertices
+  from CCW winding and geometric cost (slide factor1.12, gate surcharge.08).
+- **Search/funnel/steering.** `findPath` snaps start/goal into triangles
+  (`startSnap>=cell`, `goalSnap=.3` default), picks nearest centroid among
+  containing boundary triangles, runs geometric A*, returns `goal_blocked`,
+  `no_start_polygon`, `unreachable`, or `door_blocked` with `blockedGates`
+  (diagnosed by relaxing gates only), then Mononen funnel. Collinear/repeated
+  corners collapse. Wall-corner waypoints within barrier clearance inflate
+  outward by radius/sin(half-angle); candidates that would cross a hard/closed
+  barrier are discarded. Path state holds goal/speed/waypoints/index/revision,
+  not serialized. Following uses `Room` dt (bounded in AgentRuntime), speed,
+  `heightAt` every step, `player:state`; arrival exact goal/stop. Local circle
+  push-out includes static obstacles and alive bodies (vertical band2.1m);
+  proposed segment hitting a hard wall/closed gate refuses, pushed-off-mesh
+  occupancy stops for replan. No occupancy reservation/priority solver yet.
+- **Dynamic barriers/gates.** Wall segments have zero-width line plus clearance
+  band for centroid-link crossing; `refreshLinks` changes only status/cost and
+  bumps revision. `lastBarrierUpdate={op,id,linksChanged,revision}`. Baked
+  polygons/generation/refcounts never rebuilt by door/wall state changes.
+  Door segments with `gateId` gate only proper crossings: allowed iff `open`
+  and either unlocked or `authorized` contains actor id. `setDoor` permission
+  changes bump revision only. Active navigation on old revision replans on
+  next tick from actual position; failure stops moving and records
+  `nav:blocked`. `addWall/removeWall` limit changes to local links; restore is
+  supported. This prefab wall/gate layer is authored nav geometry, not a
+  general automatic overlay of every live `world.builds` piece.
+- **Verification.** `node dbg/navigation_unit.js` 33/33, no browser/server;
+  `node dbg/navigation_browser.js` 8/8 self-hosted real Edge on real nearby
+  terrain/tree colliders; SHOT writes the inspected bot mid-stride image. See
+  root README Phase3 section for the acceptance matrix and scope limits:
+  single-level arena/prefab only, no whole-island auto-bake or floor/stair
+  dynamic overlays yet; no planner/jobs/world-view yet.
 
 ## Firearm server notes
 

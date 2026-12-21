@@ -1,18 +1,23 @@
 # Dust — AI Agents, Living World, and Implementation Handoff
 
 **Status:** Design handoff written from the planning conversation on 2026-12-19.
-The original design and roadmap are kept below. **Phase 1 (server-owned bot
-actors) and Phase 2 (shared rules + authoritative action primitives) are now
-implemented.** Phase 1 supplies `server/agents/runtime.js` plus Room bot APIs,
+The original design and roadmap are kept below. **Phases 1–3 are now
+implemented as the incremental slices described in the root README.** Phase 1 supplies `server/agents/runtime.js` plus Room bot APIs,
 normal player replication, authoritative gun/bow targeting and attacks,
 persistent bot facts, roster tags, and unit/browser probes. Phase 2 supplies
 `shared/game-rules.js` and `server/agents/actions.js`: timed equip/gather/
 craft, physical chest/ground transfers, supported foundation/wall/deployable
 placement, code-lock authorization/doors and furnace load/operate/unload,
-verified by deterministic and real-browser probes. See the root README
-section “Server-owned bot actors (AI roadmap Phases 1–2)” for the actual API
-and limits. Phases 3–8 (navigation geometry, world view, jobs/BaseManager,
-tactical squads, missions, hardening) are still design only.
+verified by deterministic and real-browser probes. Phase 3 supplies the exact
+shared island height field plus `server/agents/navigation.js`: small-arena
+polygon bake, slope-filtered directed slide links, gated doorway portals,
+local dynamic wall link updates, polygon A*/funnel, clearance/steering and
+Room-clock path following, verified on synthetic arena/hut/hill and on real
+spawn terrain around real tree colliders. It is the handoff's small
+arena/prefab slice, not full-island or dynamic multi-storey building overlay.
+See the root README Phase 1–3 sections for actual APIs and limits. Phases 4–8
+(world view/perception/action runner, jobs/BaseManager, tactical squads,
+missions, hardening/tuning) are still design only.
 The “Dust today” and “First moves” notes below describe the state when this
 handoff was originally written; re-check the current code before acting on them.
 

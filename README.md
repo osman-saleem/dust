@@ -74,9 +74,9 @@ Then open <http://localhost:8022/>. The expected first-person view is
   load-order contract, per-stage map and “where to edit what” guide.
 - `server.js` is the small CLI/entry point. Its dependency-free HTTP/WebSocket
   implementation lives in `server/`: `config`, `util`, `combat`, `furnace`,
-  `room`, `transport`, `persistence`, `app`, and `agents/runtime`/`actions`/`demo`.
-  `shared/game-rules.js` is the UMD gameplay-data module loaded by both Node and
-  the browser. See [`server/README.md`](server/README.md)
+  `room`, `transport`, `persistence`, `app`, and `agents/runtime`/`actions`/`navigation`/`demo`.
+  `shared/game-rules.js` and `shared/terrain-height.js` are the UMD gameplay-data
+  and deterministic-island modules loaded by both Node and the browser. See [`server/README.md`](server/README.md)
   for the dependency graph, protocol responsibilities and extension guide.
 - Both guides explain the key initialization invariant: client stages load in
   order as strict classic scripts sharing global lexical bindings, while the
@@ -1102,6 +1102,96 @@ room.botCancelAction(botId, 'changed_plan'); // before impact: no effect; craft 
   `--demo-bots` launcher still intentionally only walks its two preview bots;
   it does not turn on autonomous planning.
 
+### Phase 3 — server-side navigation (small arena/prefab slice)
+
+`server/agents/navigation.js` adds the handoff's deliberately small Phase 3
+slice: an authoritative walkability model, polygon A* with
+funnel/string-pulling, capability/gate links and live path following. It is
+**not** a whole-island or arbitrary multi-storey navmesh generator.
+`shared/terrain-height.js` now holds the exact deterministic island noises and
+height field previously embedded in client stage 01; the browser stage reads
+the same `DustTerrain` values, and `DustTerrain.sampleTerrain(x,z)` matches the
+client's 320×320 Float32 triangle interpolation (verified to 0 difference in
+the real-browser probe).
+
+```js
+const nav = room.enableNavigation({
+  bounds: { minX: 190, maxX: 216, minZ: 106, maxZ: 128 }, // a small arena
+  cell: 1,                                              // internal polygon lattice
+  heightAt: require('./shared/terrain-height').sampleTerrain,
+  obstacles: [{ id: 'tree-1', x: 197.3, z: 123.9, radius: 1.58 }], // rock/tree circles
+  maxSlope: 1.0, maxSlideSlope: 2.2, agentRadius: 0.36,
+  gates: [{ id: 'hut-door', open: false, locked: true, authorized: ['bot-alice'] }],
+  barriers: [/* segments; a segment with gateId is that doorway */],
+});
+const plan = room.botNavigateTo('bot-alice', { x: 194.8, z: 125.5 }, { speed: 2.6 });
+// {ok:true,status:'following',waypoints:[...],polygonIds:[...],corners,cost}
+// or {ok:false,reason:'goal_blocked'|'door_blocked'|'unreachable'|...,blockedGates}
+room.botNavigation('bot-alice');     // following / arrived / failed / cancelled + path info
+room.botStopNavigation('bot-alice'); // stop now and clear moving/speed
+```
+
+- **Static bake and convex polygons.** Bounds + cell size + a height function
+  produce CCW triangles with plane gradients. Ground steeper than `maxSlope`
+  (gradient 1.0 ≈ 45°) is excluded from ordinary walking. A steeper face up to
+  `maxSlideSlope` is baked as `grade:'slide'`; its links are directed downhill
+  only (higher→lower), so the same cliff cannot be climbed but can be slid down.
+  The west gentle ramp and the steep east slide of the synthetic hill are
+  covered by the deterministic probe. Static rock/tree obstacle circles remove
+  incident triangles with `radius + 0.85*agentRadius` clearance, so funnel
+  corners cannot clip them.
+- **A*, taut string, steering.** A* runs over directed portal links with
+  geometric cost. Mononen's funnel/string-pull collapses dozens of polygon
+  transitions to a few corner waypoints. Wall-endpoint corners are rounded
+  outward by the agent radius so centre paths keep clearance from jambs and
+  corners. `NavigationRuntime.tickBot` follows the corner list on the normal
+  20 Hz Room clock at the requested speed, updates y from the shared height
+  field, eases heading toward movement direction, broadcasts ordinary walking
+  `player:state`, and stops exactly at the destination. `mesh.steerMove` is the
+  local collision safety net: it resolves/pushes away from inflated
+  rock/tree/body circles and refuses steps into static obstacles, hard walls or
+  closed doors. Active Phase 2 timed actions pause movement; the same path
+  resumes afterward.
+- **Directed gates without geometry rebuilds.** A barrier segment with a
+  `gateId` is a doorway portal. `mesh.setDoor(id,{open,locked,authorized})`
+  only updates edge permission: `open && (!locked || authorized.has(actorId))`.
+  Closed/unauthorized paths fail with `door_blocked` and the gate id; wrong-code
+  handling is unchanged from the Phase 2 action. Closing a door while a bot is
+  walking through its plan bumps the revision; the next tick replans from the
+  actual position and cancels cleanly (`nav:blocked`) if no route remains.
+  Gate changes never alter polygon objects, count or generation.
+- **Local wall updates.** `mesh.addWall({id,a:[x,z],b:[x,z]})` and
+  `mesh.removeWall(id)` recompute only portal status/cost of links whose
+  centroid crossing hits the segment (or comes within the wall clearance
+  band). Triangle geometry, ids and array objects remain untouched
+  (`generation` unchanged); `mesh.lastBarrierUpdate` reports
+  `{op,id,linksChanged,revision}`. Tests add a wall while a bot walks a direct
+  route → next tick it replans around the endpoint; removing the wall mid-detour
+  → next tick the path becomes direct again. Replacing a destination with a new
+  `botNavigateTo` also replaces the active plan. Caller-initiated requests and
+  derived path/revision state are in memory only, never added to durable bot
+  state.
+- **Prefab-hut acceptance case.** The deterministic lab encloses a 6 m square
+  with hard wall segments and a gated south doorway. Closed/unlocked/locked
+  permission cases are tested per actor (authorized Alice enters, locked Bob is
+  refused, unlocked Bob enters, closing re-blocks). Removing the west wall
+  while the door stays locked opens a new route through the gap; adding it back
+  blocks that route again. Alice's followed path rounds both wall corners with
+  >0.4 m clearance from center to hard walls and crosses the doorway within its
+  actual opening. A real-browser probe separately plans on Dust's actual
+  sloping spawn terrain around two real deterministic tree colliders and
+  observes the replicated bot walking the detour (elevation follows the island
+  height field, body clearance never penetrates a tree, zero page errors).
+- **Scope/next integration.** This is the handoff's “small flat test arena and
+  one-storey prefab hut” first slice. Navigation is opt-in per room via
+  `room.enableNavigation(options)`; ordinary `node server.js`/`--demo-bots`
+  startup is unchanged and no autonomous job planner uses paths yet. The
+  prefab walls/gates are authored navigation geometry. Automatic ingestion of
+  every live `world.builds`/deployable into raised floor overlays, stairs,
+  multi-level spaces, arbitrary holes/rubble and whole-island bake/LOD remain
+  future integration work. Phase 4 world-view/perception and Phase 5 jobs can
+  now consume `botNavigateTo` instead of a test harness relocating bots.
+
 ## Persistent world state
 
 `node server.js` persists every room's dynamic world to
@@ -1272,6 +1362,39 @@ Additional gameplay regressions:
   `dbg/agents_phase2_door_open.png` (foundation, opened locked doorway wall)
   and `dbg/agents_phase2_furnace_burning.png` (completed bot-built chest,
   furnace, open door and owner name tag).
+- `node dbg/navigation_unit.js` — **33/33** deterministic server-only Phase 3
+  checks: shared terrain parity; baked convex CCW triangles and symmetric
+  links; obstacle-circle clearance; A* route around a real oak/boulder pair
+  where the straight line collides; funnel produces 3 taut corners vs 26
+  polygons; 20 Hz following bounded step/heading/monotonic arrival and normal
+  player:state; cancel/replace/failed goal behavior; adding a wall mid-walk
+  changes only 6-ish local portal links, generation/polygon identity unchanged,
+  next tick replans and steering clears the endpoint; removing the wall
+  mid-detour replans back to direct; prefab hut closed/locked authorization for
+  Alice vs Bob, door-state edge-only revision changes, authorized entry through
+  the real opening with >0.36 m wall clearance and rounded corners; removing
+  west wall opens a route, readding closes it; closing door mid-route stops
+  Bob with door_blocked and no further state; reopening reaches an unoccupied
+  interior goal; hill terrain separates 456 gentle walk triangles from 24
+  steep slide triangles, gentle west ramp path climbs0→2 m only on walk
+  polygons, east uphill fails unreachable, summit→east downhill uses slide
+  polygons and descends2→0, no slide link points uphill; local steering
+  refuses to penetrate an obstacle; timed equip pauses then resumes a path;
+  derived polygon ids are absent from durable bot export.
+- `SHOT=1 node dbg/navigation_browser.js` — **8/8**, self-hosts an isolated
+  ephemeral no-disk server and opens one real Edge observer. Node and browser
+  terrain samples match exactly; the live `DustTerrain` module is loaded; the
+  arena uses actual nearby deterministic tree colliders/real sloping island
+  heights. A direct line to the far side crosses a real tree; the baked
+  walkable polygons (with tree vertices carved out) and A* funnel route take
+  more corners than the obstacle-free route and clear the collider. A server
+  bot follows for ~12 real seconds: ≥20 observations, bounded steps, exact
+  terrain height every server sample, real clearance around both trees, many
+  moving interpolated browser samples with elevation variation and low lag,
+  visible idle pose at the goal, observer healthy and zero page errors.
+  `SHOT=1` writes `dbg/agents_phase3_tree_detour.png`; inspected image shows
+  the blue `Pathfinder` bot at mid-stride carrying its axe on the actual grassy
+  sloping forest floor with name tag and roster row.
 - `node dbg/task41_bow_handle_aligned.js` — checks the lowered/rolled resting
   pose, real RMB full draw (pose/scale/string), mid-handle point lying on the
   arrow axis with zero perpendicular offset, bow plane normal antiparallel to
