@@ -48,6 +48,7 @@ export class BlockyPlayer {
     this._phase = 0;
     this._move = 0;
     this._sprint = 0;
+    this._airborneBlend = 0;
     this._bowDraw = 0;
     this._gunKick = 0;
     this._gunKickVel = 0;
@@ -396,12 +397,21 @@ export class BlockyPlayer {
     let bob = Math.abs(Math.sin(this._phase)) * 0.045 * move + idle;
     let leanExtra = 0;
 
-    if (state.onGround === false) {
-      const t = 1 - Math.exp(-dt * 12);
-      legLx += (0.36 - legLx) * t; legRx += (-0.30 - legRx) * t;
-      armLx += (-0.42 - armLx) * t; armRx += (-0.32 - armRx) * t;
-      armLz = -0.34; armRz = 0.34;
-      bob = 0.025;
+    // Pose the whole airborne tuck through a persistent 0..1 blend. Each
+    // frame starts again from the current stride pose, so accumulating the
+    // easing directly into legLx/etc. only reached a small fraction of the
+    // tuck at high frame rates. Keeping the eased amount on the avatar makes
+    // it grow over successive airborne frames and ease back out after landing.
+    const airTarget = state.onGround === false ? 1 : 0;
+    this._airborneBlend += (airTarget - this._airborneBlend) * (1 - Math.exp(-dt * 12));
+    if (this._airborneBlend < 0.002) this._airborneBlend = 0;
+    if (this._airborneBlend > 0.998) this._airborneBlend = 1;
+    if (this._airborneBlend > 0) {
+      const a = this._airborneBlend;
+      legLx += (0.36 - legLx) * a; legRx += (-0.30 - legRx) * a;
+      armLx += (-0.42 - armLx) * a; armRx += (-0.32 - armRx) * a;
+      armLz += (-0.34 - armLz) * a; armRz += (0.34 - armRz) * a;
+      bob += (0.025 - bob) * a;
     }
 
     if (this._tool === 'bow') {
@@ -507,7 +517,7 @@ export class BlockyPlayer {
       tool: this._tool || null, gunInHand: gunHeld ? this._tool : null, gunKick: gunHeld ? gunKick : 0,
       gunShots: this._gunShots, gunLastShot: this._gunLastShot ? { ...this._gunLastShot } : null,
       swing: swing ? { tool: swing.tool, t: swing.t } : null,
-      bowDraw: this._bowDraw, airborne: state.onGround === false,
+      bowDraw: this._bowDraw, airborne: state.onGround === false, airBlend: this._airborneBlend,
     };
   }
 
