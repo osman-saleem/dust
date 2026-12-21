@@ -103,8 +103,18 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await A.page.waitForFunction(() => window.__island.onGround === false, { timeout: 2500, polling: 40 }).catch(() => {});
   const jumpA = await ev(A, () => { const isl = window.__island; isl.multiplayer.syncNow(); return { onGround: isl.onGround, y: isl.player.pos.y, velY: isl.player.vel.y }; });
   await A.page.keyboard.up('Space').catch(() => {});
-  await front(B, 300);
-  const jumpB = await ev(B, () => { const r = window.__island.multiplayer.remotePlayers[0]; return { target: r.target, anim: r.animation }; });
+  await front(B, 80);
+  // Background tabs can defer Bob's first frame after he becomes visible; a
+  // fixed 300 ms wall-clock sleep may then sample the first airborne frame,
+  // before the smoothed leg-tuck blend has moved. Observe Bob's own animation
+  // frames until the replicated airborne state and tucked pose are both live.
+  const jumpBPose = await B.page.waitForFunction(() => {
+    const r = window.__island.multiplayer.remotePlayers[0];
+    return r && r.target && r.target.onGround === false && r.animation &&
+      r.animation.airborne === true && Math.abs(r.animation.legLeft) > 0.05
+      ? { target: r.target, anim: r.animation } : null;
+  }, { timeout: 1500, polling: 'raf' }).then((h) => h.jsonValue()).catch(() => null);
+  const jumpB = jumpBPose || await ev(B, () => { const r = window.__island.multiplayer.remotePlayers[0]; return { target: r.target, anim: r.animation }; });
   check('jumping is replicated and triggers the airborne avatar pose', jumpA.onGround === false && jumpB.target && jumpB.target.onGround === false && jumpB.anim && jumpB.anim.airborne === true && Math.abs(jumpB.anim.legLeft) > 0.05, { jumpA, jumpB });
 
   await front(A, 250);
@@ -155,8 +165,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   check('pickaxe hits on a resource node replicate with its health, hit count and sparks', resA.health === 12 && resB1.health === 12 && resB1.hits === 2 && resB1.alive && resB1.sparks >= 2 && resB1.tool === 'pickaxe', { resA, resB1 });
   await front(A, 250);
   const resA2 = await ev(A, () => { const isl = window.__island, n = isl.resourceNodes.find((x) => x.id === window.__mpResId); for (let i = 0; i < 12; i++) isl.pickaxeHit(); return { health: n.health, hits: n.hitsTaken, alive: n.alive }; });
-  await front(B, 520);
-  const resB2 = await ev(B, (id) => { const isl = window.__island, n = isl.resourceNodes.find((x) => x.id === id); return { health: n.health, hits: n.hitsTaken, alive: n.alive, inScene: !!n.mesh.parent, colliderStill: isl.colliders.includes(n.collider) }; }, resA.id);
+  await front(B, 40);
+  // Wait for Bob's WebSocket apply + rendered frame rather than sampling at a
+  // fixed wall-clock offset under variable headless CPU scheduling.
+  const resB2 = await B.page.waitForFunction((id) => { const isl = window.__island, n = isl.resourceNodes.find((x) => x.id === id); return n && n.health === 0 && n.hitsTaken === 14 && !n.alive && !n.mesh.parent && !isl.colliders.includes(n.collider) ? { health: n.health, hits: n.hitsTaken, alive: n.alive, inScene: !!n.mesh.parent, colliderStill: isl.colliders.includes(n.collider) } : null; }, { timeout: 4000, polling: 'raf' }, resA.id).then((h) => h.jsonValue()).catch(() => null) || await ev(B, (id) => { const isl = window.__island, n = isl.resourceNodes.find((x) => x.id === id); return { health: n.health, hits: n.hitsTaken, alive: n.alive, inScene: !!n.mesh.parent, colliderStill: isl.colliders.includes(n.collider) }; }, resA.id);
   check('breaking the node removes it for every player in the room', resA2.alive === false && resA2.health === 0 && resB2.alive === false && resB2.health === 0 && resB2.hits === 14 && !resB2.inScene && !resB2.colliderStill, { resA2, resB2 });
 
   // ---------- shared tree felling + falling animation ----------
@@ -172,13 +184,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     isl.chopHit(); isl.chopHit();
     return { index: isl.trees.indexOf(t), health: t.health, decals: t.decals.length, state: t.state };
   });
-  await front(B, 550);
-  const treeB1 = await ev(B, (i) => { const isl = window.__island, t = isl.trees[i]; return { health: t.health, decals: t.decals.length, state: t.state, sparks: isl.sparkStats.events, tool: isl.sparkStats.lastTool }; }, treeA.index);
+  await front(B, 40);
+  const treeB1 = await B.page.waitForFunction((i) => { const isl = window.__island, t = isl.trees[i]; return t && t.health === 18 && t.decals.length === 2 && t.state === 'alive' && isl.sparkStats.events >= 2 && isl.sparkStats.lastTool === 'axe' ? { health: t.health, decals: t.decals.length, state: t.state, sparks: isl.sparkStats.events, tool: isl.sparkStats.lastTool } : null; }, { timeout: 4000, polling: 'raf' }, treeA.index).then((h) => h.jsonValue()).catch(() => null) || await ev(B, (i) => { const isl = window.__island, t = isl.trees[i]; return { health: t.health, decals: t.decals.length, state: t.state, sparks: isl.sparkStats.events, tool: isl.sparkStats.lastTool }; }, treeA.index);
   check('chopping a tree replicates hit damage, cut-mark decals and axe sparks', treeA.health === 18 && treeB1.health === 18 && treeB1.decals === 2 && treeB1.state === 'alive' && treeB1.sparks >= 2 && treeB1.tool === 'axe', { treeA, treeB1 });
   await front(A, 250);
   const fellA = await ev(A, () => { const isl = window.__island, t = window.__mpTree; let guard = 0; while (t.health > 0 && guard++ < 30) isl.chopHit(); return { health: t.health, state: t.state, decals: t.decals.length }; });
-  await front(B, 350);
-  const fellB = await ev(B, (i) => { const isl = window.__island, t = isl.trees[i]; return { health: t.health, state: t.state, decals: t.decals.length, fall: t.fall && t.fall.phase }; }, treeA.index);
+  await front(B, 40);
+  const fellB = await B.page.waitForFunction((i) => { const isl = window.__island, t = isl.trees[i]; return t && t.health === 0 && t.state === 'falling' && t.decals.length === 20 && t.fall ? { health: t.health, state: t.state, decals: t.decals.length, fall: t.fall && t.fall.phase } : null; }, { timeout: 4000, polling: 'raf' }, treeA.index).then((h) => h.jsonValue()).catch(() => null) || await ev(B, (i) => { const isl = window.__island, t = isl.trees[i]; return { health: t.health, state: t.state, decals: t.decals.length, fall: t.fall && t.fall.phase }; }, treeA.index);
   check('the twentieth axe hit starts the same falling-tree animation on both clients', fellA.health === 0 && fellA.state === 'falling' && fellB.health === 0 && fellB.state === 'falling' && fellB.decals === 20 && fellB.fall, { fellA, fellB });
   await sleep(5100);
   const goneB = await ev(B, (i) => { const isl = window.__island, t = isl.trees[i], m = t.matrix.elements; return { state: t.state, decals: t.decals.length, scale: Math.hypot(m[0], m[1], m[2]) }; }, treeA.index);

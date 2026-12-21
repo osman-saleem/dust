@@ -2593,3 +2593,14 @@ materials are unchanged. Regression: `SHOT=1 node dbg/task67_hq_night.js` passes
 187.53 -> midnight 20.01 (about -89%), no brighter than an ordinary stone
 boulder at the same midnight (25.39). Inspected screenshots:
 `dbg/task67_hq_day.png`, `dbg/task67_hq_night.png`, `dbg/task67_stone_night.png`.
+
+## Remote-player airborne pose
+
+Remote avatars keep a persistent airborne blend while `onGround` is false. The
+jump tuck (legs +0.36/-0.30 rad, arms -0.42/-0.32 rad and ±0.34 rad out, bob
+0.025 m) now accumulates over successive frames at high frame rates and eases
+back to the grounded stride after landing, instead of restarting each frame at
+a tiny fraction. `node dbg/player_airborne_pose.js` is the deterministic
+regression (8/8); `node dbg/task13_multiplayer.js` observes the real replicated
+jump pose across rendered frames and waits for replicated node/tree outcomes
+rather than fixed-delay samples (40/40).
