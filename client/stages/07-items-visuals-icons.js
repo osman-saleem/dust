@@ -787,6 +787,31 @@ function makeGunpowderIconUrl() {
 }
 ITEMS.gunpowder.iconUrl = makeGunpowderIconUrl();
 
+// Foraged hemp fibre: a folded bolt of coarse ivory cloth with woven threads
+// and a darker selvedge. Cloth is a raw material, so it uses a drawn icon.
+function makeClothIconUrl() {
+  const cv = document.createElement('canvas'); cv.width = cv.height = 128;
+  const c = cv.getContext('2d'); c.lineJoin = 'round'; c.lineCap = 'round';
+  const fold = (pts, fill, edge) => {
+    c.beginPath(); pts.forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y)); c.closePath();
+    c.fillStyle = fill; c.fill(); c.strokeStyle = edge; c.lineWidth = 3; c.stroke();
+  };
+  fold([[15, 38], [91, 23], [116, 37], [39, 54]], '#d7c8a4', '#746347');
+  fold([[39, 54], [116, 37], [113, 76], [42, 94]], '#eadcbd', '#806d4e');
+  fold([[15, 38], [39, 54], [42, 94], [18, 77]], '#bca982', '#746347');
+  fold([[17, 81], [42, 97], [107, 82], [118, 96], [49, 114], [19, 97]], '#d3c29e', '#746347');
+  c.strokeStyle = 'rgba(125,103,68,.34)'; c.lineWidth = 1.3;
+  for (let i = 0; i < 7; i++) {
+    c.beginPath(); c.moveTo(43 + i * 9, 57 - i * 2); c.lineTo(47 + i * 9, 88 - i * 2); c.stroke();
+  }
+  c.strokeStyle = 'rgba(124,96,56,.44)'; c.lineWidth = 2;
+  for (let i = 0; i < 4; i++) { c.beginPath(); c.moveTo(43, 62 + i * 8); c.lineTo(114 - i * 2, 46 + i * 7); c.stroke(); }
+  c.fillStyle = 'rgba(255,250,225,.48)';
+  c.beginPath(); c.moveTo(17, 40); c.lineTo(90, 25); c.lineTo(112, 36); c.lineTo(37, 51); c.closePath(); c.fill();
+  return cv.toDataURL();
+}
+ITEMS.cloth.iconUrl = makeClothIconUrl();
+
 // Firearm icons are genuine renders of the supplied GLBs on transparent
 // backgrounds (generated with gun-studio.html). They are intentionally static
 // assets rather than the procedural canvas sprites used by older items.

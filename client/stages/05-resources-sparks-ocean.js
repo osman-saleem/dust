@@ -300,6 +300,156 @@ function resourceSpotClear(x, z, r) {
   }
 }
 
+// ---------------- Wild hemp bushes ----------------
+// Hemp is a dense, knee-to-waist-high herb with a woody green stalk, palmate
+// fans of narrow serrated-looking leaflets and tight amber/green flower buds
+// at each tip. Every part is procedural low-poly geometry: no external model
+// or texture. One merged, vertex-coloured mesh per variant keeps the whole
+// island-wide scatter to three instanced draw calls.
+const HEMP_REWARD = globalThis.DustRules.HEMP_REWARD;
+const hempBushes = [];
+const hempVariants = [];
+function buildHempGeometry(seed) {
+  const rng = mulberry32(seed);
+  const positions = [], normals = [], colors = [];
+  const col = new THREE.Color();
+  const add = (geo, hex) => {
+    const g = geo.index ? geo.toNonIndexed() : geo;
+    g.computeVertexNormals();
+    col.setHex(hex);
+    const p = g.attributes.position, n = g.attributes.normal;
+    for (let i = 0; i < p.count; i++) {
+      positions.push(p.getX(i), p.getY(i), p.getZ(i));
+      normals.push(n.getX(i), n.getY(i), n.getZ(i));
+      colors.push(col.r, col.g, col.b);
+    }
+    geo.dispose(); if (g !== geo) g.dispose();
+  };
+  const up = new THREE.Vector3(0, 1, 0), d = new THREE.Vector3(), q = new THREE.Quaternion();
+  const leafPalette = [0x79b84e, 0x8bc65c, 0x69a844, 0x97cf65, 0x72b34a];
+  const stemPalette = [0x648b3c, 0x719b47, 0x577e36];
+  const budPalette = [0xaab86a, 0xc3be70, 0xd4ad5c, 0x93a85e, 0xdcc37a];
+  const stalks = [];
+  const count = 6 + Math.floor(rng() * 3);
+  for (let s = 0; s < count; s++) {
+    const az = (s / count) * Math.PI * 2 + (rng() - 0.5) * 0.7;
+    const lean = 0.07 + rng() * 0.23;
+    const h = 1.18 + rng() * 0.62 - lean * 0.25;
+    d.set(Math.sin(lean) * Math.cos(az), Math.cos(lean), Math.sin(lean) * Math.sin(az)).normalize();
+    const r0 = 0.026 + rng() * 0.012, r1 = 0.014 + rng() * 0.007;
+    const g = new THREE.CylinderGeometry(r1, r0, h, 6, 1, false);
+    q.setFromUnitVectors(up, d); g.applyQuaternion(q);
+    g.translate(d.x * h * 0.5, d.y * h * 0.5, d.z * h * 0.5);
+    add(g, stemPalette[s % stemPalette.length]);
+    stalks.push({ az, lean, h, d: d.clone() });
+    // Alternate palmate leaf fans and compact flower clusters up each stalk.
+    const nodes = 4 + Math.floor(rng() * 2);
+    for (let k = 0; k < nodes; k++) {
+      const t = 0.25 + (k / nodes) * 0.63;
+      const bx = d.x * h * t, by = d.y * h * t, bz = d.z * h * t;
+      const fan = 5 + Math.floor(rng() * 2);
+      for (let j = 0; j < fan; j++) {
+        const a = az + (j / fan) * Math.PI * 2 + rng() * 0.32;
+        const reach = (0.20 + rng() * 0.15) * (1 - t * 0.24);
+        const yy = 0.08 + rng() * 0.30;
+        d.set(Math.cos(a) * 0.91, yy, Math.sin(a) * 0.91).normalize();
+        const length = reach * (0.90 + rng() * 0.24);
+        const halfWidth = 0.060 + rng() * 0.032;
+        const leaf = new THREE.IcosahedronGeometry(1, 0);
+        leaf.scale(halfWidth, length * 0.56, 0.016);
+        q.setFromUnitVectors(up, d); leaf.applyQuaternion(q);
+        leaf.translate(bx + d.x * length * 0.62, by + d.y * length * 0.62, bz + d.z * length * 0.62);
+        add(leaf, leafPalette[Math.floor(rng() * leafPalette.length)]);
+      }
+      // Dense terminal flowers only on the upper nodes.
+      if (t > 0.63) {
+        const buds = 4 + Math.floor(rng() * 3);
+        for (let j = 0; j < buds; j++) {
+          const a = rng() * Math.PI * 2, rr = 0.018 + rng() * 0.055;
+          const bud = new THREE.OctahedronGeometry(0.040 + rng() * 0.034, 0);
+          bud.scale(0.86, 1.25, 0.86);
+          bud.rotateY(rng() * Math.PI);
+          bud.translate(bx + Math.cos(a) * rr, by + 0.015 + rng() * 0.098, bz + Math.sin(a) * rr);
+          add(bud, budPalette[Math.floor(rng() * budPalette.length)]);
+        }
+      }
+    }
+    // A pointed, resinous crown bud finishes every main cola.
+    const tip = new THREE.ConeGeometry(0.060, 0.21, 6);
+    q.setFromUnitVectors(up, d); tip.applyQuaternion(q);
+    tip.translate(d.x * h, d.y * h, d.z * h);
+    add(tip, 0x9eaa51);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.computeBoundingBox(); geo.computeBoundingSphere();
+  return geo;
+}
+
+function setHempBushMatrix(bush) {
+  if (!bush) return;
+  const m = new THREE.Matrix4();
+  if (bush.alive && bush.variant != null && bush.variantMesh) {
+    m.compose(new THREE.Vector3(bush.x, bush.y, bush.z),
+      new THREE.Quaternion().setFromEuler(new THREE.Euler(0, bush.yaw || 0, 0)),
+      new THREE.Vector3(bush.scale || 1, bush.scale || 1, bush.scale || 1));
+  } else m.makeScale(0, 0, 0);
+  if (bush.variant != null && hempVariants[bush.variant]) {
+    hempVariants[bush.variant].setMatrixAt(bush.inst, m);
+    hempVariants[bush.variant].instanceMatrix.needsUpdate = true;
+  }
+}
+
+{
+  const rng = mulberry32(0x4e3b0a17 | 0);
+  const spacing = 20;
+  const maxExtent = ISLAND_RADIUS - 55;
+  const matrices = [[], [], []];
+  const hempMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.86, metalness: 0, side: THREE.DoubleSide });
+  capFog(hempMaterial);
+  for (let x = -maxExtent; x <= maxExtent; x += spacing) {
+    for (let z = -maxExtent; z <= maxExtent; z += spacing) {
+      const px = x + (rng() - 0.5) * 0.82 * spacing, pz = z + (rng() - 0.5) * 0.82 * spacing;
+      const patch = 0.5 + 0.5 * fbm(noiseT, px * 0.0056 + 14.2, pz * 0.0056 + 5.7, 2);
+      const roll = rng(), variantRoll = rng(), scaleRoll = rng(), yaw = rng() * Math.PI * 2;
+      if (roll > 0.04 + patch * 0.115) continue;
+      if (!isGreenGround(px, pz, 0.42)) continue;
+      if (Math.hypot(px - cabin.x, pz - cabin.z) < 9) continue;
+      const sc = 0.78 + scaleRoll * 0.42;
+      if (!resourceSpotClear(px, pz, 0.42 * sc)) continue;
+      const variant = Math.floor(variantRoll * 3) % 3;
+      const inst = matrices[variant].length;
+      const yy = sampleTerrain(px, pz) - 0.025;
+      const m = new THREE.Matrix4().compose(new THREE.Vector3(px, yy, pz),
+        new THREE.Quaternion().setFromEuler(new THREE.Euler(0, yaw, 0)), new THREE.Vector3(sc, sc, sc));
+      matrices[variant].push(m);
+      const id = 'hemp-' + hempBushes.length;
+      const bush = { id, type: 'hemp', x: px, y: yy, z: pz, scale: sc, yaw, variant, inst,
+        alive: true, radius: 0.5 * sc, height: 1.75 * sc, reward: HEMP_REWARD };
+      bush.mesh = null; // assigned after the instanced meshes exist
+      hempBushes.push(bush);
+    }
+  }
+  for (let v = 0; v < 3; v++) {
+    const geo = buildHempGeometry(0x4e3000 + v * 97);
+    const mesh = new THREE.InstancedMesh(geo, hempMaterial, Math.max(1, matrices[v].length));
+    mesh.count = matrices[v].length;
+    mesh.frustumCulled = false;
+    mesh.name = 'hemp_bush_variant_' + v;
+    mesh.userData.hempVariant = v;
+    for (let i = 0; i < matrices[v].length; i++) mesh.setMatrixAt(i, matrices[v][i]);
+    mesh.instanceMatrix.needsUpdate = true;
+    scene.add(mesh);
+    hempVariants[v] = mesh;
+    for (const b of hempBushes) if (b.variant === v) { b.mesh = mesh; b.variantMesh = mesh; }
+  }
+  // Set the variant meshes on every record (the loop above already assigns
+  // them, this also keeps records usable if another variant had zero sites).
+  for (const b of hempBushes) b.variantMesh = hempVariants[b.variant];
+}
+
 // Sparks: small bright octahedra burst outward on a successful axe/pickaxe
 // contact, arc under gravity for a fraction of a second, then shrink away.
 const sparks = [];

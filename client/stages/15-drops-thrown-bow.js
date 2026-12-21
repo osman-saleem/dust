@@ -6,6 +6,7 @@
 const dropped = []; // { id, mesh, vel, sleeping }
 const PICKUP_DIST = 2.6;
 let target = null;
+let targetHemp = null;
 const pickupTmp = new THREE.Vector3();
 const TOOL_DROP_SCALE = 0.245; // a 0.64 m axe / 0.60 m pickaxe, not the ~2.6 m modelling units
 
@@ -193,8 +194,9 @@ function updateThrown(dt) {
 }
 
 function updatePickupUI() {
-  if (invOpen || !hasPointerControl() || (dropped.length === 0 && backpacks.length === 0)) {
+  if (invOpen || !hasPointerControl() || (dropped.length === 0 && backpacks.length === 0 && !hempBushes.some((b) => b.alive))) {
     target = null;
+    targetHemp = null;
     targetBackpack = null;
     pickupEl.style.display = 'none';
     return;
@@ -219,6 +221,7 @@ function updatePickupUI() {
     if (dist < bestD) { bestD = dist; best = it; }
   }
   target = best;
+  targetHemp = null;
   targetBackpack = null;
   if (target) {
     const n = target.count > 1 ? ' ×' + target.count : '';
@@ -229,10 +232,39 @@ function updatePickupUI() {
     if (targetBackpack) {
       pickupEl.innerHTML = 'Press <b>E</b> to loot ' + (targetBackpack.ownerName || 'Wanderer') + "'s Backpack";
       pickupEl.style.display = 'block';
-    } else pickupEl.style.display = 'none';
+    } else {
+      // Hemp is foraged directly from the plant. A generous proximity/view-dot
+      // test avoids per-frame triangle raycasts against thousands of instances.
+      let nearest = PICKUP_DIST + 0.9;
+      for (const b of hempBushes) {
+        if (!b.alive) continue;
+        const dx = b.x - pos.x, dy = b.y + 0.82 * b.scale - (pos.y + EYE_HEIGHT), dz = b.z - pos.z;
+        const dist = Math.hypot(dx, dy, dz);
+        if (dist > nearest || dist > PICKUP_DIST + 0.9) continue;
+        if ((dx * fx + dy * fy + dz * fz) / Math.max(dist, 1e-6) < 0.62) continue;
+        nearest = dist; targetHemp = b;
+      }
+      if (targetHemp) {
+        pickupEl.innerHTML = 'Press <b>E</b> to pick <b>Hemp</b>';
+        pickupEl.style.display = 'block';
+      } else pickupEl.style.display = 'none';
+    }
   }
 }
 
+function tryPickupHemp() {
+  const b = targetHemp;
+  if (!b || !b.alive) return false;
+  const reward = b.reward || HEMP_REWARD;
+  if (!inventoryRoomFor(reward.item, reward.count)) return false;
+  if (addItem(reward.item, reward.count) < 0) return false;
+  b.alive = false;
+  setHempBushMatrix(b);
+  targetHemp = null;
+  if (MP && !applyingRemote) MP.pickHemp(b);
+  pickupEl.style.display = 'none';
+  return true;
+}
 function tryPickup() {
   if (!target) return false;
   const slot = addItem(target.id, target.count);

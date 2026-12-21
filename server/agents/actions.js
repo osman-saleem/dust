@@ -15,7 +15,7 @@ const config = require('../config');
 const { clampNum, cleanText, cloneStacks } = require('../util');
 const furnace = require('../furnace');
 
-const { ITEMS, SWING_CFG, RESOURCE_TYPES, RESOURCE_NODE_HITS, TREE_WOOD_PER_HIT, LOG_WOOD_PER_HIT } = rules;
+const { ITEMS, SWING_CFG, RESOURCE_TYPES, RESOURCE_NODE_HITS, TREE_WOOD_PER_HIT, LOG_WOOD_PER_HIT, HEMP_REWARD } = rules;
 const { CHOP_HITS, LOG_HITS, ARROW_EYE_HEIGHT, BACKPACK_SLOTS, MAX_STACK, FURNACE_WOOD_CAPACITY,
   FURNACE_ORE_KINDS, CHEST_GRIDS, GUN_SPECS } = config;
 
@@ -334,6 +334,7 @@ class ActionRuntime {
     switch (act.type) {
       case 'equip': return this._prepareEquip(rec, act);
       case 'gather': return this._prepareGather(rec, act);
+      case 'pick_hemp': return this._prepareHemp(rec, act);
       case 'craft': return this._prepareCraft(rec, act);
       case 'deposit':
       case 'withdraw': return this._prepareTransfer(rec, act);
@@ -406,6 +407,31 @@ class ActionRuntime {
     p.swing = { tool, t: 0 };
     this.cooldowns.set(rec.id, this.nowMs + cfg.interval * 1000);
     return { ok: true, windupMs: cfg.duration * 1000 * cfg.impact, durationMs: cfg.duration * 1000 };
+  }
+
+  _prepareHemp(rec, act) {
+    const id = cleanText(act.params.id || act.params.hempId, 64, '');
+    if (!/^hemp-\d+$/.test(id)) return { ok: false, reason: 'bad_hemp_id' };
+    const entry = this.room.world.hemp.get(id);
+    if (entry && !entry.alive) return { ok: false, reason: 'target_gone' };
+    const point = pointOf(act.params.point);
+    if (!point) return { ok: false, reason: 'missing_hit_point' };
+    const near = this._nearTarget(rec, point, CHOP_REACH);
+    if (near) return { ok: false, reason: near };
+    if (inventoryCapacity(rec, HEMP_REWARD.item) < HEMP_REWARD.count) return { ok: false, reason: 'no_space' };
+    act.data = { id, point };
+    return { ok: true, windupMs: 220, durationMs: 450 };
+  }
+
+  _impactHemp(rec, act) {
+    const d = act.data, entry = this.room.world.hemp.get(d.id);
+    if (entry && !entry.alive) return { ok: false, reason: 'target_gone' };
+    if (inventoryCapacity(rec, HEMP_REWARD.item) < HEMP_REWARD.count) return { ok: false, reason: 'no_space' };
+    addInventory(rec, HEMP_REWARD.item, HEMP_REWARD.count);
+    this.room.world.hemp.set(d.id, { alive: false, pickedBy: rec.id, pickedAt: Date.now() });
+    const gained = { [HEMP_REWARD.item]: HEMP_REWARD.count };
+    this.room.broadcast({ t: 'hemp:pick', id: d.id, alive: false, by: rec.id, gained });
+    return { ok: true, result: { kind: 'hemp', id: d.id, gained } };
   }
 
   _hitPayload(rec, act) {
@@ -912,6 +938,7 @@ class ActionRuntime {
     switch (act.type) {
       case 'equip': return this._impactEquip(rec, act);
       case 'gather': return this._impactGather(rec, act);
+      case 'pick_hemp': return this._impactHemp(rec, act);
       case 'craft': return this._impactCraft(rec, act);
       case 'deposit':
       case 'withdraw': return this._impactTransfer(rec, act);

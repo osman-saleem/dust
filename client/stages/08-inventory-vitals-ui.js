@@ -114,6 +114,15 @@ function renderSlots() {
   }
 }
 
+// Total units of one item that can be added without spilling. Foraging must
+// check this before granting: a full pack leaves the bush in the ground.
+function inventoryRoomFor(id, count) {
+  const max = (ITEMS[id] && ITEMS[id].stack) || 1;
+  let room = 0;
+  for (const s of inv) room += s ? (s.id === id ? Math.max(0, max - s.count) : 0) : max;
+  return count === undefined ? room : room >= count;
+}
+
 // Adds items to the inventory, stacking onto a slot of the same id first.
 // Returns the slot the stack went into, or -1 if nothing fits.
 function addItem(id, count) {
@@ -638,9 +647,10 @@ document.addEventListener('keydown', (e) => {
     // Existing dropped-item pickup keeps priority; otherwise E operates a
     // door/lock the player is looking at, or begins the tap/hold gesture on a
     // clay furnace or a mounted code lock (tap acts, hold opens its radial).
-    if (!invOpen && (locked || softLocked)) {
-      if (tryPickup()) return;
-      if (e.repeat) return;
+      if (!invOpen && (locked || softLocked)) {
+        if (tryPickup()) return;
+        if (tryPickupHemp()) return;
+        if (e.repeat) return;
       const lockHit = codeLockUnderCrosshair();
       if (lockHit && !codeLockHold) {
         codeLockHold = { door: lockHit.door, t: 0, active: false, down: true };
