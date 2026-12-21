@@ -145,12 +145,15 @@ class BaseManager {
   // chest's current stock first. Only plans whose inputs are already physically
   // present are executable here; everything else is an explicit bill gap
   // rather than a fabricated job.
-  _planBill(bill) {
+  _chestStock(containerUid) {
+    const chest = this.room.world.deployables.get(containerUid), stock = {};
+    if (chest && chest.state && Array.isArray(chest.state.items)) for (const s of chest.state.items) if (s && s.id) stock[s.id] = (stock[s.id] || 0) + s.count;
+    return stock;
+  }
+  _planBill(bill, stockOverride) {
     const chest = this.room.world.deployables.get(bill.containerUid);
     if (!chest || (chest.type !== 'chest' && chest.type !== 'small_chest')) return { blocked: 'unknown_container' };
-    const items = chest.state && Array.isArray(chest.state.items) ? chest.state.items : [];
-    const stock = {};
-    for (const s of items) if (s && s.id) stock[s.id] = (stock[s.id] || 0) + s.count;
+    const stock = stockOverride || this._chestStock(bill.containerUid);
     const plan = new ProductionPlanner({ stock }).plan({ [bill.itemId]: bill.count });
     if (plan.gaps.length) return { blocked: 'no_production_route', gaps: plan.gaps };
     if (Object.keys(plan.rawNeeds).length) return { blocked: 'raw_materials_needed', rawNeeds: plan.rawNeeds };
@@ -189,6 +192,44 @@ class BaseManager {
     return { ops, steps, batches: craftBatches };
   }
 
+  // Cover a bill's missing raw inputs with real gather_deliver subjobs against
+  // the plan's configured live sources, depositing into the bill's own chest.
+  // Returns true only when every raw need is covered by existing reservations
+  // or fresh jobs; otherwise leaves the gap visible.
+  _coverBillRawNeeds(bill, rawNeeds) {
+    const inflight = this._inflight();
+    const reserved = new Set(this.board.activeReservations().filter((r) => r.kind === 'resource').map((r) => r.key));
+    let covered = true;
+    for (const [item, want] of Object.entries(rawNeeds)) {
+      let deficit = want - (inflight[bill.containerUid + '|' + item] || 0);
+      if (deficit <= 0) continue;
+      while (deficit > 0) {
+        let chosen = null;
+        for (const src of this.plan.sources) {
+          if (src.itemId !== item || reserved.has(src.resourceId) || (this.failures.get(this._failKey(src.resourceId, item)) || 0) >= this.plan.maxAttempts) continue;
+          const state = this.runtime.worldView.resourceState(src.resourceId);
+          if (!state || !state.alive || state.health <= 0) continue;
+          const hits = Math.min(this.plan.batchHits, state.health);
+          const expected = this._yieldForHits(state, item, hits);
+          if (expected <= 0) continue;
+          chosen = { src, state, hits, expected };
+          if (expected >= deficit) break;
+        }
+        if (!chosen) { covered = false; break; }
+        const job = this.board.addJob({ type: 'gather_deliver', label: 'Gather ' + item + ' from ' + chosen.src.resourceId + ' → ' + bill.containerUid,
+          priority: this.plan.priority, plan: this.id, params: { itemId: item, resourceId: chosen.src.resourceId, nodeType: chosen.state.type, hits: chosen.hits, expectedQuantity: chosen.expected, containerUid: bill.containerUid, billId: bill.id } });
+        if (!job) { covered = false; break; }
+        const reservation = this.board.reserve({ jobId: job.id, kind: 'resource', key: chosen.src.resourceId, quantity: chosen.hits, ttlMs: this.plan.ttlMs });
+        if (!reservation) { this.board.cancel(job.id, 'source_unavailable'); covered = false; break; }
+        reserved.add(chosen.src.resourceId); inflight[bill.containerUid + '|' + item] = (inflight[bill.containerUid + '|' + item] || 0) + chosen.expected;
+        deficit -= chosen.expected; this.stats.jobsCreated++; this.cycle++;
+        this.room.agents.record('manager:job_created', { manager: this.id, jobId: job.id, resourceId: chosen.src.resourceId, itemId: item, expected: chosen.expected, billId: bill.id });
+      }
+      if (deficit > 0) covered = false;
+    }
+    return covered;
+  }
+
   _createBillJobs() {
     for (const bill of this.bills.values()) {
       if (bill.status === 'complete') continue;
@@ -198,18 +239,30 @@ class BaseManager {
       // settled live stock, and its reservation prevents a second bill from
       // spending the same physical ingredients concurrently.
       if (this.board.activeReservations().some((r) => r.kind === 'craft_container' && r.key === bill.containerUid)) continue;
-      const planned = this._planBill(bill);
+      let planned = this._planBill(bill), rawItems = null;
+      if (planned.blocked === 'raw_materials_needed') {
+        // Missing raw inputs can come from configured real sources as gather
+        // subjobs. The bill job is created now against the projected incoming
+        // stock but depends on those gather jobs, so it cannot run until the
+        // materials have physically arrived in its chest.
+        rawItems = planned.rawNeeds;
+        if (!this._coverBillRawNeeds(bill, rawItems)) { bill.status = 'blocked'; bill.gap = 'raw_materials_needed'; bill.gapDetail = rawItems; continue; }
+        const stock = this._chestStock(bill.containerUid), incoming = this._inflight();
+        for (const [item] of Object.entries(rawItems)) stock[item] = (stock[item] || 0) + (incoming[bill.containerUid + '|' + item] || 0);
+        planned = this._planBill(bill, stock);
+      }
       if (planned.blocked) { bill.status = 'blocked'; bill.gap = planned.blocked; bill.gapDetail = planned.gaps || planned.rawNeeds || (planned.steps ? { steps: planned.steps } : null); continue; }
       if (planned.alreadyStocked) { bill.status = 'complete'; bill.completedAt = Date.now(); bill.gap = null; bill.gapDetail = null; this.stats.billsCompleted++; this.room.agents.record('manager:bill_done', { manager: this.id, billId: bill.id, itemId: bill.itemId, alreadyStocked: true }); continue; }
+      const deps = rawItems ? this._activeJobs().filter((j) => j.type === 'gather_deliver' && j.params.containerUid === bill.containerUid && rawItems[j.params.itemId] > 0).map((j) => j.id) : [];
       const job = this.board.addJob({ type: 'craft_bill', label: 'Craft ' + bill.itemId + ' ×' + bill.count + ' in ' + bill.containerUid,
-        priority: this.plan.priority, plan: this.id, params: { billId: bill.id, containerUid: bill.containerUid, itemId: bill.itemId, recipeId: bill.recipeId, count: bill.count,
+        priority: this.plan.priority, plan: this.id, deps, params: { billId: bill.id, containerUid: bill.containerUid, itemId: bill.itemId, recipeId: bill.recipeId, count: bill.count,
           furnaceUid: bill.furnaceUid || null, batches: planned.batches, ops: planned.ops } });
       if (!job) continue;
       const reservation = this.board.reserve({ jobId: job.id, kind: 'craft_container', key: bill.containerUid, quantity: 1, ttlMs: this.plan.ttlMs });
       if (!reservation) { this.board.cancel(job.id, 'container_busy'); continue; }
       bill.status = 'queued'; bill.jobId = job.id; bill.gap = null; bill.gapDetail = null; bill.attempts++;
       this.stats.jobsCreated++; this.cycle++;
-      this.room.agents.record('manager:bill_job_created', { manager: this.id, jobId: job.id, billId: bill.id, itemId: bill.itemId, batches: planned.batches, containerUid: bill.containerUid });
+      this.room.agents.record('manager:bill_job_created', { manager: this.id, jobId: job.id, billId: bill.id, itemId: bill.itemId, batches: planned.batches, containerUid: bill.containerUid, deps });
     }
   }
 

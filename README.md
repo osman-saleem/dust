@@ -2034,12 +2034,45 @@ Verified in `node dbg/smelt_bill_unit.js` **10/10**:
   now reports `unknown_furnace`; with real intermediates it still crafts
   without a smelt op).
 
-**Still not full Phase 5.** BaseManager does not yet generate separate
-ingredient subjobs or dependency chains (a bill is one ordered job script),
-build or place furnaces/chests, reserve furnace inputs/outputs or chest slots,
-or execute the two-worker end-to-end C4/rifle-ammunition raid package. Smelt
-inputs (ore and fuel wood) must already be in the bill chest; raw-resource
-gathering for smelt bills is not planned as subjobs. A smelt op is limited to
+### Phase 5 progress — raw-input gather subjobs and dependency chains
+
+When a bill's `ProductionPlanner` expansion reports missing raw inputs
+(`rawNeeds`) and the plan has configured `sources` for them, BaseManager now
+covers those needs itself: each missing raw item becomes real
+`gather_deliver` subjob(s) into that bill's own chest (same authoritative
+gather/deposit worker script and real source-node reservations). The bill job
+is then created against the projected incoming stock with JobBoard `deps`
+equal to those gather job ids: it stays `pending` and cannot be claimed until
+every gather subjob is `done` and the materials are physically in the chest.
+Raw items with no configured source stay `raw_materials_needed` (no fake job).
+Fuel wood is not a source-backed raw item here, so it must still be stocked.
+
+`node dbg/bill_gather_unit.js` **6/6** covers the complete chain from a real
+sulfur source node to gunpowder in one manager:
+
+- a raw-need `gunpowder:1` bill (chest wood300, one sulfur node) posts a
+  `gather_deliver` subjob (sulfur_ore, hits4, expected85) and a dependent
+  `craft_bill` job (`deps:[gather]`, ops smelt:sulfur → burn:charcoal →
+  craft:gunpowder) that is still `pending` while the gather job runs;
+- the gather subjob mines 4 real node hits and deposits 85 sulfur_ore, and
+  only then does the dependent job run its 19-step smelt/burn/craft script:
+  sulfur node hitsTaken 4; chest ends gunpowder1, charcoal1, sulfur_ore65,
+  wood261; furnace produced sulfur20 + charcoal31; worker ends with only its
+  tools; both jobs done, stats jobsCreated2/jobsCompleted2, reservations empty;
+- no configured source for the raw need → `raw_materials_needed` gap
+  (gapDetail sulfur_ore20), no job, nothing consumed;
+- the gather subjob failing (`target_gone` when the node vanishes) makes the
+  dependent bill job `blocked` with `dependency_failed` and the bill reports
+  `raw_materials_needed`; restoring the source posts fresh gather+craft jobs
+  and completes the full chain physically (attempts2, one failed job recorded).
+
+**Still not full Phase 5.** BaseManager still does not generate multi-level
+ingredient subjob chains beyond raw-need gathers (a bill's smelt/craft steps
+are one ordered job script), build or place furnaces/chests, reserve furnace
+inputs/outputs or chest slots, or execute the two-worker end-to-end
+C4/rifle-ammunition raid package. Raw subjobs come only from configured
+`plan.sources` (ore/stone nodes), not trees/wood or hemp/cloth; tree/log
+gathering and fuel-wood sourcing are not planned. A smelt op is limited to
 one ore stack (≤ MAX_STACK ore, ≤ furnace fuel capacity wood); larger plans
 report `smelt_too_large`.
 
