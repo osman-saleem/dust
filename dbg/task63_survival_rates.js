@@ -63,6 +63,10 @@ const rules = require('../shared/game-rules');
     await page.keyboard.down('ShiftLeft'); await page.keyboard.down('KeyW'); await sleep(400);
     const duringSprint = await ev(() => ({ sprint: __island.survival.snapshot().sprinting, moving: __island.vel, s: __island.survival.snapshot() }));
     await sleep(1600); await page.keyboard.up('KeyW'); await page.keyboard.up('ShiftLeft');
+    // keyup dispatch resumes the next animation frame asynchronously; sample
+    // after the released-sprint state has actually been observed, not in the
+    // same task that sent keyup (where the prior frame's sprint flag may remain).
+    await page.waitForFunction(() => { const I = __island; return I.survival.snapshot().sprinting === false && !I.keys.KeyW && !I.keys.ShiftLeft; }, { timeout: 1500, polling: 'raf' }).catch(() => {});
     const sprint1 = await ev(() => ({ t: performance.now(), h: __island.vitals.hunger, w: __island.vitals.water, x: __island.player.pos.x, z: __island.player.pos.z, sprint: __island.survival.snapshot().sprinting, keys: Object.keys(__island.keys).filter((k)=>__island.keys[k]) }));
     const sprintDt=(sprint1.t-sprint0.t)/1000, sprintH=(sprint0.h-sprint1.h)/sprintDt*60, sprintW=(sprint0.w-sprint1.w)/sprintDt*60, moved=Math.hypot(sprint1.x-sprint0.x,sprint1.z-sprint0.z);
     check('real held Shift+W actually sprints and drains BOTH hunger and water at 10 points per minute (~10× normal), then releases cleanly', duringSprint.sprint && moved > 3.5 && !sprint1.sprint && sprint1.keys.length === 0 && sprintH > 8.4 && sprintH < 11.6 && sprintW > 8.4 && sprintW < 11.6 && Math.abs(sprintH - sprintW) < .3 && sprintH / normalH > 7.5 && sprintH / normalH < 13, { moved:+moved.toFixed(3), sprintDt:+sprintDt.toFixed(3), sprintH:+sprintH.toFixed(4), sprintW:+sprintW.toFixed(4), ratio:+(sprintH/normalH).toFixed(2), during:{sprint:duringSprint.sprint,s:duringSprint.s}, end:sprint1 });
