@@ -36,6 +36,12 @@ five-hit Phase4 gather/return/deposit loop. Every WorkerRunner publishes
 transient `worker:task` progress to a live BOT WORK HUD beneath the roster.
 This is still an explicit sandbox worker script, not a general planner/job
 board or a survival no-cost construction path.
+Phase 5 work has begun with a **partial foundational slice**: `jobs.js`
+implements priority/dependencies/leases and expiring exclusive reservations;
+`base-manager.js` runs two-worker live-stock physical supply contracts
+(gather real reserved nodes → return → deposit in one real chest, replenish
+after stock is removed). It is not yet the recipe-expanding BaseManager or
+full raid-package production; see root README Phase5 section for exact limits.
 The “Dust today” and “First moves” notes below describe the state when this
 handoff was originally written; re-check the current code before acting on them.
 

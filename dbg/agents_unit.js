@@ -168,7 +168,7 @@ const messages = (c, type) => c.sent.filter((m) => m.t === type);
         { shots: shotResults, hits: botHits.map((m) => ({ damage: m.damage, applied: m.applied, health: m.health, alive: m.alive })) });
       const deadShoot = r.botFireGun(b.id, { targetId: a.id, weapon: 'rifle' });
       const deadBow = r.botFireArrow(b.id, { targetId: a.id });
-      check('a dead bot cannot attack through the gun or bow API', deadShoot.accepted === false && deadShoot.reason === 'dead' && deadBow === null && ap.health === 100, { deadShoot, deadBow });
+      check('a lethally hit bot is auto-removed and cannot attack through the gun or bow API', deadShoot.accepted === false && deadShoot.reason === 'unknown_bot' && deadBow === null && ap.health === 100 && !r.world.players.has(b.id), { deadShoot, deadBow });
     }
 
     // -------------------- bots attack under the same rules --------------------
