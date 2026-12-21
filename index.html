@@ -410,6 +410,39 @@
     .mp-player .mp-you { color: #ffd27f; font: 700 9px/1 ui-monospace, Consolas, monospace; text-transform: uppercase; letter-spacing: .6px; margin-left: 1px; }
     .mp-player .mp-you.mp-bot-tag { color: #8fd5ff; }
     .mp-player .mp-distance { margin-left: auto; color: #a7b6b8; font: 600 10px/1 ui-monospace, Consolas, monospace; white-space: nowrap; }
+    /* ---- Phase 4 bot-work progress (top right under the shared-world HUD) ---- */
+    #worker-hud {
+      display: none; position: fixed; top: 176px; right: 16px; z-index: 21;
+      width: 282px; max-width: calc(100vw - 32px); box-sizing: border-box; pointer-events: none;
+      color: #f4f1e8; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; user-select: none;
+    }
+    #worker-hud .worker-title { display: flex; align-items: center; gap: 7px; margin: 0 3px 6px;
+      color: #bfe8ff; font: 800 10px/1 ui-monospace, Consolas, monospace; letter-spacing: 1.25px; text-transform: uppercase; text-shadow: 0 1px 3px rgba(0,0,0,.8); }
+    #worker-hud .worker-title::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #8fd5ff; box-shadow: 0 0 8px rgba(143,213,255,.75); }
+    #worker-hud-list { display: flex; flex-direction: column; gap: 7px; }
+    .worker-card { box-sizing: border-box; padding: 9px 11px 8px; border-radius: 11px;
+      background: linear-gradient(155deg, rgba(19,38,52,.94), rgba(11,22,31,.9));
+      border: 1px solid rgba(143,213,255,.3); box-shadow: 0 8px 22px rgba(0,0,0,.28), inset 0 1px 0 rgba(255,255,255,.07); }
+    .worker-card[data-status="done"] { border-color: rgba(109,227,148,.42); }
+    .worker-card[data-status="failed"] { border-color: rgba(255,129,105,.6); }
+    .worker-card[data-status="interrupted"] { border-color: rgba(240,196,94,.55); }
+    .worker-head { display: flex; align-items: center; gap: 7px; }
+    .worker-swatch { width: 8px; height: 8px; flex: 0 0 8px; border-radius: 2px; box-shadow: 0 0 0 1px rgba(255,255,255,.24); }
+    .worker-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 750 13px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif; }
+    .worker-status { color: #8fd5ff; font: 800 9px/1 ui-monospace, Consolas, monospace; letter-spacing: .85px; }
+    .worker-card[data-status="done"] .worker-status { color: #79e6a0; }
+    .worker-card[data-status="failed"] .worker-status { color: #ff9a88; }
+    .worker-card[data-status="interrupted"] .worker-status { color: #f0c45e; }
+    .worker-activity { margin-top: 5px; color: #edf7fc; font: 600 12px/1.3 system-ui, -apple-system, "Segoe UI", sans-serif; overflow-wrap: anywhere; }
+    .worker-bar { position: relative; height: 6px; margin-top: 7px; border-radius: 999px; overflow: hidden; background: rgba(255,255,255,.11); }
+    .worker-fill { height: 100%; width: 0%; border-radius: inherit; background: linear-gradient(90deg, #4fb8df, #8fe7c1); transition: width .16s linear; }
+    .worker-card[data-status="done"] .worker-fill { background: linear-gradient(90deg, #4ecf89, #a7f2b6); }
+    .worker-card[data-status="failed"] .worker-fill { background: #ff806c; }
+    .worker-card[data-status="interrupted"] .worker-fill { background: #e7b94e; }
+    .worker-bar.indeterminate .worker-fill { animation: worker-scan 1.15s ease-in-out infinite alternate; }
+    @keyframes worker-scan { from { transform: translateX(-100%); } to { transform: translateX(260%); } }
+    .worker-meta { display: flex; justify-content: space-between; gap: 10px; margin-top: 5px; color: #b7cbd5; font: 600 10px/1.25 ui-monospace, Consolas, monospace; }
+    .worker-meta span:last-child { text-align: right; }
     /* ---- Shared room text chat (bottom left, above the hotbar) ---- */
     #chat {
       position: fixed; left: 22px; bottom: 138px; z-index: 19;
@@ -1064,6 +1097,10 @@
     <div id="mp-room-label">Shared world · main</div>
     <div id="mp-players"></div>
   </div>
+  <div id="worker-hud" aria-label="Bot work progress" aria-live="polite" data-count="0">
+    <div class="worker-title">Bot work</div>
+    <div id="worker-hud-list"></div>
+  </div>
 <div id="crosshair"></div>
 <div id="gun-crosshair" aria-hidden="true"><i></i></div>
   <div id="inv-title">INVENTORY</div>
@@ -1258,7 +1295,7 @@
     <div id="chat-log" role="log" aria-live="polite" aria-relevant="additions"></div>
     <div id="chat-form">
       <input id="chat-input" type="text" maxlength="300" autocomplete="off" autocapitalize="off"
-             spellcheck="false" placeholder="Message… or /spawnbot [name]" aria-label="Chat message or command">
+             spellcheck="false" placeholder="Message… or /work [name]" aria-label="Chat message or command">
       <span id="chat-form-hint">Enter send · Tab close</span>
     </div>
     <div id="chat-keyhint">T · CHAT</div>

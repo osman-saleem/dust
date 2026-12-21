@@ -194,6 +194,7 @@ class Room {
       t: 'welcome', id: client.id, name: client.name, color: client.color, room: this.name,
       clock: { timeOfDay: this.world.timeOfDay },
       chat: this.chatLog.map((m) => ({ ...m })),
+      tasks: this.agents.worker.listTasks(),
       players: [...this.world.players.values()].map((p) => ({ ...p })),
       snapshot: this.snapshot(),
       you: this.youPayload(client),

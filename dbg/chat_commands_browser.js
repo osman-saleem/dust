@@ -53,8 +53,8 @@ const near = (a, b, eps = 1e-6) => Number.isFinite(a) && Number.isFinite(b) && M
     const frontB = await front(B, 300); await front(A, 300);
     await A.page.mouse.click(640, 360); await sleep(650);
     const ready = await ev(A, () => ({ locked: document.pointerLockElement === __island.renderer.domElement, chatOpen: __island.chat.open, started: __island.started }));
-    check('two real browser clients are online in one isolated room; Alice has pointer control, chat is closed, hint advertises /spawnbot',
-      ready.locked && ready.started && !ready.chatOpen && (await ev(A, () => document.getElementById('chat-input').placeholder)).includes('/spawnbot') && (await ev(B, () => __island.multiplayer.online)) && room.clients.size === 2 && room.agents.bots.size === 0,
+    check('two real browser clients are online in one isolated room; Alice has pointer control, chat is closed, hint advertises /work',
+      ready.locked && ready.started && !ready.chatOpen && (await ev(A, () => document.getElementById('chat-input').placeholder)).includes('/work') && (await ev(B, () => __island.multiplayer.online)) && room.clients.size === 2 && room.agents.bots.size === 0,
       { ready, placeholder: await ev(A, () => document.getElementById('chat-input').placeholder), clients: room.clients.size });
 
     // Aim the actual camera at a chosen ground point ~6 m ahead/right of spawn.

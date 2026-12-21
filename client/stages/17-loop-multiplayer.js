@@ -26,11 +26,12 @@ function createGameMultiplayer() {
     id: null, name: '', color: '#4f8fc0', room: 'main', online: false,
     status: 'connecting', statusLabel: 'Connecting…', everWelcomed: false,
     players: new Map(), peerBuilds: new Map(), peerDeploys: new Map(),
+    tasks: new Map(),
     localSeq: 1, stateTimer: 0, hudTimer: 0, hudDirty: true,
     remoteArrows: new Map(), localDropUpdates: 0, lastSendAt: 0, furnaceSeq: 0,
     lastLoadoutKey: '', loadoutTimer: 0,
   };
-  let statusEl = null, countEl = null, playersEl = null, roomEl = null, hudEl = null;
+  let statusEl = null, countEl = null, playersEl = null, roomEl = null, hudEl = null, workerEl = null, workerListEl = null;
 
   function safeEl(id) { return typeof document !== 'undefined' ? document.getElementById(id) : null; }
 
@@ -83,6 +84,94 @@ function createGameMultiplayer() {
     playersEl.replaceChildren(...rows);
   }
 
+  // Phase 4 worker progress is a live, click-through HUD. worker:task is a
+  // transient projection (never durable bot facts); every value is rendered
+  // with textContent and only the bar width comes from a clamped number.
+  function taskActivity(task) {
+    const status = task.status;
+    if (status === 'interrupted') return 'Paused — ' + (task.reason || 'interrupted');
+    if (status === 'failed') return 'Stalled — ' + (task.reason || 'failed');
+    if (status === 'cancelled') return 'Cancelled — ' + (task.reason || 'cancelled');
+    if (status === 'done') {
+      const r = task.result;
+      if (r && r.direction === 'deposit') return 'Work complete — deposited ' + r.count + ' ' + (r.itemId || 'items');
+      return 'Work complete';
+    }
+    if (task.stepStatus === 'pending') return 'Preparing next step…';
+    if (task.remainingDistance !== null && task.remainingDistance > 0.12) return 'Walking — ' + task.remainingDistance.toFixed(1) + ' m left';
+    if (task.stepType === 'equip') return 'Equipping ' + (task.tool || 'tool');
+    if (task.stepType === 'gather') return 'Mining ' + (task.resourceId || 'ore');
+    if (task.stepType === 'goto') return 'Arriving at the yard stop';
+    if (task.stepType === 'deposit') return 'Depositing ' + (task.itemId || 'items');
+    if (task.stepType === 'openDoor') return 'Opening ' + (task.doorUid || 'door');
+    if (task.stepType === 'action') return 'Working: ' + (task.actionName || task.stepLabel || 'action');
+    return task.stepLabel || 'Working';
+  }
+
+  function taskProgress(task) {
+    let pct = null, left = '', right = '', tone = task.status;
+    if (task.status === 'done') pct = 100;
+    else if (task.status === 'running' || task.status === 'interrupted') {
+      if (task.stepType === 'gather' && task.total > 0) pct = Math.max(0, Math.min(1, task.current / task.total)) * 100;
+      else if (task.stepType === 'goto' && task.stepDistance > 0 && task.remainingDistance !== null) pct = Math.max(0, Math.min(1, 1 - task.remainingDistance / task.stepDistance)) * 100;
+      else if (task.stepType === 'deposit' && task.total > 0) pct = 0;
+    }
+    if (task.stepType === 'gather' && task.status !== 'done') {
+      left = (task.current || 0) + ' / ' + task.total + ' hits';
+      const gained = task.gained && Object.entries(task.gained).filter(([, n]) => n > 0).map(([id, n]) => '+' + n + ' ' + id).join(' · ');
+      if (gained) right = gained;
+    } else if (task.stepType === 'deposit' && task.status !== 'done') {
+      left = task.total === null ? 'All carried items' : task.total + ' items queued';
+    } else if (task.stepType === 'goto' && task.status === 'running') {
+      left = 'Step ' + Math.min(task.stepCount, task.stepIndex + 1) + ' of ' + task.stepCount;
+    } else if (task.status === 'failed') left = 'Step ' + Math.min(task.stepCount, task.stepIndex + 1) + ' of ' + task.stepCount;
+    if (!left) left = task.status === 'done' ? task.stepCount + ' / ' + task.stepCount + ' steps' : (task.stepLabel || (task.stepType || 'worker'));
+    if (!right && task.status !== 'failed' && task.stepCount) right = 'Step ' + Math.min(task.stepCount, task.stepIndex + 1) + ' / ' + task.stepCount;
+    return { pct, left, right, tone };
+  }
+
+  function renderWorkerHud() {
+    if (!workerEl) { workerEl = safeEl('worker-hud'); workerListEl = safeEl('worker-hud-list'); }
+    if (!workerEl || !workerListEl) return;
+    if (hudEl && hudEl.style.display !== 'none' && hudEl.getBoundingClientRect) workerEl.style.top = Math.round(hudEl.getBoundingClientRect().bottom + 9) + 'px';
+    const all = [...S.tasks.values()].sort((a, b) => (a.startedAt || 0) - (b.startedAt || 0) || String(a.botId).localeCompare(String(b.botId)));
+    workerEl.style.display = all.length ? 'block' : 'none';
+    workerEl.dataset.count = String(all.length);
+    const rows = [];
+    for (const task of all) {
+      const r = S.players.get(task.botId);
+      const card = document.createElement('div'); card.className = 'worker-card'; card.dataset.bot = task.botId; card.dataset.status = task.status;
+      const head = document.createElement('div'); head.className = 'worker-head';
+      const swap = document.createElement('span'); swap.className = 'worker-swatch'; swap.style.background = r && r.color || '#8fd5ff';
+      const nm = document.createElement('span'); nm.className = 'worker-name'; nm.textContent = r && r.name || task.botId;
+      const st = document.createElement('span'); st.className = 'worker-status'; st.textContent = task.status === 'running' ? 'WORKING' : task.status.toUpperCase();
+      head.append(swap, nm, st);
+      const act = document.createElement('div'); act.className = 'worker-activity'; act.textContent = taskActivity(task);
+      const bar = document.createElement('div'); bar.className = 'worker-bar' + (taskProgress(task).pct === null ? ' indeterminate' : '');
+      const fill = document.createElement('div'); fill.className = 'worker-fill'; fill.style.width = (taskProgress(task).pct === null ? 32 : taskProgress(task).pct).toFixed(1) + '%'; bar.appendChild(fill);
+      const meta = document.createElement('div'); meta.className = 'worker-meta';
+      const p = taskProgress(task);
+      const l = document.createElement('span'); l.textContent = p.left;
+      const rr = document.createElement('span'); rr.textContent = p.right;
+      meta.append(l, rr);
+      card.append(head, act, bar, meta);
+      rows.push(card);
+    }
+    workerListEl.replaceChildren(...rows);
+  }
+
+  function resetWorkerTasks(tasks) {
+    S.tasks.clear();
+    for (const t of Array.isArray(tasks) ? tasks : []) if (t && typeof t.botId === 'string' && t.botId) S.tasks.set(t.botId, JSON.parse(JSON.stringify(t)));
+    renderWorkerHud();
+  }
+
+  function applyWorkerTask(task) {
+    if (!task || typeof task.botId !== 'string' || !task.botId || typeof task.status !== 'string') return;
+    S.tasks.set(task.botId, JSON.parse(JSON.stringify(task)));
+    renderWorkerHud();
+  }
+
   function clearRemotePlayers() {
     for (const r of S.players.values()) if (r.avatar) r.avatar.dispose();
     S.players.clear();
@@ -130,8 +219,10 @@ function createGameMultiplayer() {
     if (!r) return;
     if (r.avatar) r.avatar.dispose();
     S.players.delete(id);
+    S.tasks.delete(id);
     S.hudDirty = true;
     renderHud();
+    renderWorkerHud();
   }
 
   function cloneViewState(s) {
@@ -846,6 +937,7 @@ function createGameMultiplayer() {
     S.id = msg.id; S.name = msg.name; S.color = msg.color; S.room = msg.room;
     S.online = true; S.everWelcomed = true; S.hudDirty = true;
     resetChatHistory(msg.chat || []);
+    resetWorkerTasks(msg.tasks || []);
     S.localSeq = 1; S.peerBuilds.clear(); S.peerDeploys.clear(); clearRemotePlayers();
     resetDynamicWorld();
     timeOfDay = ((Number(msg.clock && msg.clock.timeOfDay) || 0) % 1 + 1) % 1;
@@ -1008,6 +1100,7 @@ function createGameMultiplayer() {
   function handleMessage(msg) {
     switch (msg.t) {
       case 'welcome': applyWelcome(msg); break;
+      case 'worker:task': applyWorkerTask(msg.task); break;
       case 'player:join':
         if (msg.player && msg.player.id !== S.id) {
           addRosterPlayer(msg.player);
@@ -1312,6 +1405,22 @@ function createGameMultiplayer() {
       const hit = screenToGround(window.innerWidth / 2, window.innerHeight / 2, { strict: true });
       if (hit) payload.target = [+hit.x.toFixed(4), +hit.y.toFixed(4), +hit.z.toFixed(4)];
     }
+    if (/^\/work(?:\s|$)/i.test(raw.trim())) {
+      const hit = screenToGround(window.innerWidth / 2, window.innerHeight / 2, { strict: true });
+      if (hit) {
+        payload.target = [+hit.x.toFixed(4), +hit.y.toFixed(4), +hit.z.toFixed(4)];
+        // The rendered deterministic scenery is the catalog source for this
+        // sandbox command. Only nearby physical identities/locations are sent;
+        // the server validates/registers them and owns all resulting state.
+        const resources = resourceNodes.filter((n) => n.alive && Math.hypot(n.x - hit.x, n.z - hit.z) <= 22)
+          .sort((a, b) => Math.hypot(a.x - hit.x, a.z - hit.z) - Math.hypot(b.x - hit.x, b.z - hit.z)).slice(0, 24)
+          .map((n) => ({ id: n.id, type: n.type, x: n.x, y: n.y, z: n.z, radius: n.radius, scale: n.scale }));
+        const nearbyTrees = trees.filter((t) => t.state === 'alive' && Math.hypot(t.base.x - hit.x, t.base.z - hit.z) <= 42)
+          .sort((a, b) => Math.hypot(a.base.x - hit.x, a.base.z - hit.z) - Math.hypot(b.base.x - hit.x, b.base.z - hit.z)).slice(0, 64)
+          .map((t) => ({ index: t.netIndex, x: t.base.x, y: t.base.y, z: t.base.z, radius: t.col.r, species: t.sp }));
+        payload.scene = { resources, trees: nearbyTrees };
+      }
+    }
     return client.op('chat:send', payload);
   }
 
@@ -1378,6 +1487,7 @@ function createGameMultiplayer() {
       }));
     },
     get remoteArrows() { return [...S.remoteArrows.values()]; },
+    get botTasks() { return [...S.tasks.values()].map((t) => JSON.parse(JSON.stringify(t))); },
     get stats() { return { localDropUpdates: S.localDropUpdates, lastSendAt: S.lastSendAt, status: client.status }; },
     get chat() { return { open: chatOpen, messages: chatMessages.map((m) => ({ ...m })), input: chatInputEl ? chatInputEl.value : '' }; },
     client,

@@ -115,6 +115,51 @@ class WorkerRunner {
   get(botId) { const r = this.lastByBot.get(String(botId)); return r ? JSON.parse(JSON.stringify(r)) : null; }
   list() { return [...this.lastByBot.values()].map((r) => ({ id: r.id, botId: r.botId, name: r.name, status: r.status, stepIndex: r.stepIndex, reason: r.reason })); }
 
+  // Small public progress projection for the in-game HUD. The detailed task
+  // snapshot stays available through botTask()/get(); this is intentionally
+  // bounded and contains no internal state or credentials.
+  _summary(run, ctx) {
+    const done = run.status === 'done';
+    const active = run.status === 'running' || run.status === 'interrupted';
+    const step = active ? run.steps[run.stepIndex] || null : null;
+    let current = null, total = null, unit = null, remainingDistance = null, stepDistance = null, gained = null;
+    if (ctx && step) {
+      if (step.type === 'gather') {
+        total = step.hits; current = ctx.gatherDone; unit = 'hits'; gained = { ...ctx.gatherGained };
+      } else if (step.type === 'deposit') {
+        total = ctx.depositCount === undefined ? (step.count === undefined ? null : step.count) : ctx.depositCount; current = 0; unit = 'items';
+      }
+      if (ctx.navGoal && !ctx.atTarget && this.runtime.get(run.botId)) {
+        const p = this.runtime.get(run.botId).player;
+        remainingDistance = Math.round(Math.hypot(ctx.navGoal.x - p.x, ctx.navGoal.z - p.z) * 100) / 100;
+        stepDistance = ctx.navStartDistance === undefined ? null : Math.round(ctx.navStartDistance * 100) / 100;
+      }
+    }
+    const completed = done ? (run.result && run.result.lastResult) || null : null;
+    return {
+      botId: run.botId, runId: run.id, name: run.name, status: run.status, reason: run.reason || null,
+      stepIndex: run.stepIndex, stepCount: run.steps.length, completedSteps: run.steps.filter((s) => s.status === 'done').length,
+      stepType: step ? step.type : null, stepStatus: step ? step.status : null, stepLabel: step && step.label ? step.label : null,
+      resourceId: step && step.resourceId || null, tool: step && step.tool || null, itemId: step && step.itemId || null, actionName: step && step.action || null,
+      containerUid: step && step.containerUid || null, doorUid: step && step.doorUid || null,
+      current, total, unit, gained, remainingDistance, stepDistance,
+      cycle: run.cycle, repeats: run.repeats, cyclesCompleted: run.cyclesCompleted, interruptions: run.interruptions,
+      startedAt: run.startedAt, endedAt: run.endedAt, updatedAt: Date.now(), result: completed,
+      ...(run.reasonDetail ? { reasonDetail: run.reasonDetail } : {}),
+    };
+  }
+
+  listTasks() { return [...this.lastByBot.values()].filter((run) => !!this.runtime.get(run.botId)).map((run) => this._summary(run, this.active.get(run.botId) || null)); }
+
+  _publish(ctx, force = false) {
+    // Throttle on the same authoritative Room/action clock that moves bots;
+    // fast deterministic ticks still emit intermediate progress.
+    const now = this.runtime.actions.nowMs;
+    if (!force && ctx.lastPublishAt && now - ctx.lastPublishAt < 180) return;
+    ctx.lastPublishAt = now;
+    this.room.broadcast({ t: 'worker:task', task: this._summary(ctx.run, ctx) });
+  }
+
   start(botId, stepsOrPlan, options = {}) {
     const id = String(botId), rec = this.runtime.get(id);
     if (!rec) return { ok: false, reason: 'unknown_bot' };
@@ -136,17 +181,19 @@ class WorkerRunner {
       startedAt: Date.now(), endedAt: null, interruptedAt: null, interruptions: 0, result: null, reasonDetail: null,
       steps: normalized.steps.map((s) => ({ ...s, status: 'pending', startedAt: null, endedAt: null, attempts: 0, reason: null, result: null })),
     };
-    const ctx = { run, actionId: null, navStarted: false, navGoal: null, atTarget: false, aimed: false, approachGoal: null,
+    const ctx = { run, actionId: null, navStarted: false, navGoal: null, navStartDistance: undefined, atTarget: false, aimed: false, approachGoal: null,
       gatherDone: 0, gatherGained: {}, gatherDepleted: false, committed: null };
     this.active.set(id, ctx); this.lastByBot.set(id, run);
     this.stats.started++;
     this.runtime.record('worker:started', { botId: id, runId: run.id, name: run.name, steps: run.steps.length, repeats });
+    this._publish(ctx, true);
     return { ok: true, runId: run.id, botId: id, status: run.status, name: run.name, steps: run.steps.length, repeats };
   }
 
   _startStep(ctx, rec, step) {
     step.status = 'in_progress'; step.startedAt = Date.now(); step.attempts++;
     this.runtime.record('worker:step_started', { botId: rec.id, runId: ctx.run.id, step: ctx.run.stepIndex, stepType: step.type });
+    this._publish(ctx, true);
   }
 
   _finishRun(ctx, status, reason, rec, result) {
@@ -162,6 +209,7 @@ class WorkerRunner {
     if (status === 'done') this.stats.completed++; else if (status === 'failed') this.stats.failed++; else if (status === 'cancelled') this.stats.cancelled++;
     const event = status === 'done' ? 'worker:completed' : (status === 'failed' ? 'worker:failed' : 'worker:cancelled');
     this.runtime.record(event, { botId: rec.id, runId: run.id, name: run.name, reason: run.reason, step: run.stepIndex });
+    this._publish(ctx, true);
   }
 
   _cancelOwned(ctx, rec, reason) {
@@ -169,7 +217,7 @@ class WorkerRunner {
     if (ctx.actionId && this.runtime.actions.isBusy(rec.id)) this.runtime.actions.cancel(rec.id, reason || 'worker_stop');
     const nav = this.runtime.navigation;
     if (ctx.navStarted && nav && nav.isNavigating(rec.id)) nav.cancel(rec.id, reason || 'worker_stop');
-    ctx.actionId = null; ctx.navStarted = false; ctx.navGoal = null; ctx.atTarget = false; ctx.aimed = false; ctx.approachGoal = null;
+    ctx.actionId = null; ctx.navStarted = false; ctx.navGoal = null; ctx.navStartDistance = undefined; ctx.atTarget = false; ctx.aimed = false; ctx.approachGoal = null;
   }
 
   _failStep(ctx, rec, step, reason, detail) {
@@ -192,6 +240,7 @@ class WorkerRunner {
         return this._completeStep(ctx, rec, step, { resourceId: step.resourceId, hits: ctx.gatherDone, gained: { ...ctx.gatherGained }, depleted: !!ctx.gatherDepleted, nodeType: result.nodeType || null });
       }
       ctx.actionId = null; ctx.aimed = true;
+      this._publish(ctx, true);
       return true;
     }
     if (step.type === 'openDoor') syncDoorGates(this.room);
@@ -204,15 +253,17 @@ class WorkerRunner {
     step.result = result === undefined ? null : JSON.parse(JSON.stringify(result));
     this.stats.stepsDone++;
     this.runtime.record('worker:step_done', { botId: rec.id, runId: run.id, step: run.stepIndex, stepType: step.type });
-    ctx.actionId = null; ctx.navStarted = false; ctx.navGoal = null; ctx.atTarget = false; ctx.aimed = false; ctx.approachGoal = null; ctx.committed = null;
+    ctx.actionId = null; ctx.navStarted = false; ctx.navGoal = null; ctx.navStartDistance = undefined; ctx.atTarget = false; ctx.aimed = false; ctx.approachGoal = null; ctx.committed = null; ctx.depositCount = undefined;
     ctx.gatherDone = 0; ctx.gatherGained = {}; ctx.gatherDepleted = false;
     run.stepIndex++;
+    this._publish(ctx, true);
     if (run.stepIndex >= run.steps.length) {
       if (run.cycle < run.repeats) {
         run.cyclesCompleted = run.cycle; run.cycle++;
         for (const s of run.steps) { s.status = 'pending'; s.startedAt = null; s.endedAt = null; s.attempts = 0; s.reason = null; s.result = null; }
         run.stepIndex = 0;
         this.runtime.record('worker:cycle_done', { botId: rec.id, runId: run.id, cycle: run.cyclesCompleted });
+        this._publish(ctx, true);
         return true;
       }
       run.cyclesCompleted = run.cycle;
@@ -254,6 +305,7 @@ class WorkerRunner {
       this.stats.navs++;
       if (!requested.ok) return { failed: this._failStep(ctx, rec, step, requested.reason || 'navigation_failed', { blockedGates: requested.blockedGates || [], phase: 'approach' }) };
       ctx.navStarted = true; ctx.atTarget = false; ctx.navGoal = best.goal; ctx.approachGoal = best.goal;
+      this._publish(ctx, true);
       return { wait: true };
     }
     if (ctx.atTarget) return { ready: true };
@@ -283,6 +335,8 @@ class WorkerRunner {
       this.stats.navs++;
       if (!res.ok) return this._failStep(ctx, rec, step, res.reason || 'navigation_failed', { blockedGates: res.blockedGates || [] });
       ctx.navStarted = true; ctx.navGoal = { x: step.x, z: step.z };
+      ctx.navStartDistance = Math.hypot(step.x - p.x, step.z - p.z);
+      this._publish(ctx, true);
       return true;
     }
     if (!nav) return this._failStep(ctx, rec, step, 'no_navigation');
@@ -331,6 +385,7 @@ class WorkerRunner {
     if (!chest || (chest.type !== 'chest' && chest.type !== 'small_chest')) return this._failStep(ctx, rec, step, chest ? 'wrong_container_type' : 'unknown_container');
     const have = countInventory(rec, step.itemId);
     const count = step.count === undefined ? have : step.count;
+    ctx.depositCount = count;
     if (!(count > 0) || have < count) return this._failStep(ctx, rec, step, 'insufficient_items', { have, requested: count });
     const d = chest.data, point = [Number(d.x), Number(d.base) + 0.4, Number(d.z)];
     const ap = this._approach(ctx, rec, step, Number(d.x), Number(d.z), point, CONTAINER_REACH, 1.4, ctx.run.speed, dt);
@@ -385,6 +440,7 @@ class WorkerRunner {
     if (run.status === 'interrupted') return true;
     if (p.alive === false || !(p.health > 0)) { this._failStep(ctx, rec, run.steps[run.stepIndex], 'dead'); return true; }
     if (run.status !== 'running') return false;
+    this._publish(ctx);
     const step = run.steps[run.stepIndex];
     if (!step) { this._failStep(ctx, rec, { type:'internal',status:'failed' }, 'bad_step_index'); return true; }
     if (step.status === 'pending') this._startStep(ctx, rec, step);
@@ -434,6 +490,7 @@ class WorkerRunner {
     run.canResume = options.resume !== false;
     this.stats.interrupted++;
     this.runtime.record('worker:interrupted', { botId: id, runId: run.id, step: run.stepIndex, reason: why });
+    this._publish(ctx, true);
     return { ok: true, runId: run.id, botId: id, status: 'interrupted', reason: why, stepIndex: run.stepIndex, canResume: run.canResume };
   }
 
@@ -445,6 +502,7 @@ class WorkerRunner {
     run.status = 'running'; run.lastInterruptReason = run.reason; run.reason = null; run.resumedAt = Date.now(); run.canResume = false;
     this.stats.resumed++;
     this.runtime.record('worker:resumed', { botId: id, runId: run.id, step: run.stepIndex });
+    this._publish(ctx, true);
     return { ok: true, runId: run.id, botId: id, status: 'running', stepIndex: run.stepIndex };
   }
 

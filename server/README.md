@@ -286,7 +286,7 @@ There are no circular dependencies. `config.js` and `util.js` are leaves.
   single-level arena/prefab only, no whole-island auto-bake or floor/stair
   dynamic overlays yet; no planner/jobs/world-view yet.
 
-## Chat commands (`/spawnbot`, `/help`)
+## Chat commands (`/spawnbot`, `/work`, `/help`)
 
 - **Transport/client.** `chat:send` remains the single op. In
   `client/stages/17-loop-multiplayer.js`, `MP.sendChat(text)` detects a leading
@@ -295,17 +295,24 @@ There are no circular dependencies. `config.js` and `util.js` are leaves.
   `target:[x,y,z]` rounded to four decimals to the op only for `/spawnbot`.
   `strict` returns null for sky/out-of-world instead of the legacy build-aim
   fallback, so no target is sent and the server replies with an aiming hint.
+  `/work` uses the same strict hit and also attaches `scene:{resources:[...],
+  trees:[...]}`: at most24 actual live client-rendered nearby ore rows within
+  22 m of the hit and64 actual trees within42 m. These are bounded
+  deterministic scenery observations for the local sandbox camp; no inventory
+  or arbitrary server state is sent.
   `sendChatMessage` still closes chat with Enter; normal non-slash messages
   are byte-for-byte ordinary text. `addChatMessage` records `system:true` and
   gives those lines a blue-tinted style; system history round-trips through
-  chatLog/welcome. Input placeholder advertises `/spawnbot [name]`.
+  chatLog/welcome. Input placeholder advertises `/work [name]`.
 - **Routing/parsing.** `Room` requires `server/commands.js`. On non-empty
   chat text starting with `/`, `handleChatCommand(this,c,text,msg)` runs and
   returns without ordinary chat log/broadcast. Command names are
   case-insensitive; whitespace separates optional rest-of-line argument.
   `/spawnbot` defaults name to Scout or uses `cleanText(args,18,'Scout')`;
   `/help` tells only requester. Unknown/malformed commands get a private
-  `Unknown command... Try /help.`. No other command is implemented.
+  `/work` defaults name to Miner or uses cleanText rest-of-line; `/help` lists
+  all three. Unknown/malformed commands get a private `Unknown command... Try
+  /help.`. No other command is implemented.
 - **Target/elevation validation.** Payload `target` accepts `[x,y,z]` or
   `{x,y,z}` finite values. Server reconstructs eye=`player +1.7` and look
   vector from authoritative `headYaw`,`pitch`; normalized direction dot must be
@@ -327,11 +334,52 @@ There are no circular dependencies. `config.js` and `util.js` are leaves.
   players' clients see the normal player:join and avatar/roster. Spawned bots
   are standing, persistent like any spawnBot actor and have no auto planner
   route. Commands are available to every alive connected human in this
-  sandbox (no admin roles yet). `/spawnbot` is the only world-mutating command.
+  sandbox (no admin roles yet). `/work` below is the other world-mutating
+  sandbox command.
 - **Probes.** `node dbg/chat_commands_unit.js` 17/17; two-page real
   `SHOT=1 node dbg/chat_commands_browser.js` 10/10. See root README for cases
   and inspected screenshot. Isolate probes from user servers (self-host/no disk
   in browser test; unit uses in-memory Room).
+- **`/work [name]` demo camp.** `workerCommand` validates the same target/view/
+  reach/surface, requires an ore node within`WORK_ORE_RADIUS=18 m`, registers
+  valid ore rows in `worldView.addResource` and nearby tree rows via
+  `addTree`. With no existing `room._workerCamp` and no custom navigation, it
+  computes square bounds around target+nearest ore with10m pad and calls
+  `room.enableNavigation({bounds,cell:1,heightAt:terrain.sampleTerrain,
+  obstacles:real ore rows+nearby real tree circles,agentRadius:.36,maxSlope:1,
+  maxSlideSlope:1.8})`. It chooses a clear yard2.15m from spawn opposite the
+  ore (rotating if colliding), creates a real owner `worker-camp-N` foundation
+  descriptor top=yardTerrain+.3/bottom-.6 and real48-slot chest at its top,
+  puts both in authoritative maps and broadcasts normal `build:add`/
+  `deploy:add`. This is a provisioned sandbox fixture, not a crafted cost-free
+  survival rule outside this command. Both real browser clients render it.
+  It then spawns ordinary blue bot via `spawnBot` at target terrain with axe+
+  pickaxe and calls `botRunScript` with name`<type> work loop`, speed2.5,
+  steps equip pickaxe→gather nearest unassigned live ore for`WORK_HITS=5`→
+  goto target→deposit primary reward (first reward key from DustRules) into
+  the yard chest. Success confirms publicly/logs Dust system line and records
+  `command:work`; typed slash never enters normal chat. Only camp node IDs
+  assigned to running/interrupted workers are excluded for later `/work`.
+  Reuse in same bounds at another unoccupied open patch keeps same nav runtime/
+  generation and same chest/foundation; the exact occupied yard stop is refused
+  privately. Different location returns a fresh-room hint; a custom existing
+  navigation arena is not replaced. `/work` never modifies a previously
+  supplied `spawnbot` actor. Camp runtime descriptor is not persisted; the
+  provisioned world fixtures are ordinary durable records if the room saves.
+- **Interactive HUD client.** `WorkerRunner._summary` is the bounded progress
+  projection and `_publish` broadcasts `{t:'worker:task',task}` on every forced
+  transition or≤180ms action-clock throttle during moving; values include
+  current step/type/tool/id/hits/gains/distance/count/cycle and final result,
+  never full runner internals. Room.welcome includes `tasks:listTasks()` for
+  live bots. Client S.tasks handles `worker:task`, resets from welcome, clears
+  on player:leave and exposes `MP.botTasks`. `renderWorkerHud` updates
+  `#worker-hud` below multiplayer roster: blue WORKING, amber PAUSED, green
+  DONE, red STALLED/CANCELLED cards with name/swatch, activity text, progress
+  fill, hits/gains/meta; `textContent` only for dynamic data. It is populated
+  for any worker run, including script API calls. `/work` specific behavior is
+  only provision/spawn/plan. Probes: `node dbg/work_command_unit.js`11/11;
+  `SHOT=1 node dbg/work_chat_browser.js`7/7 real browser. Screenshots inspected
+  `agents_worker_hud_gathering.png`/`agents_worker_hud_complete.png`.
 
 ## World view, perception and worker action runner (AI roadmap Phase 4)
 
@@ -341,7 +389,8 @@ There are no circular dependencies. `config.js` and `util.js` are leaves.
   `botTask`, `botInterruptTask`, `botResumeTask`, `botCancelTask` are thin
   wrappers around the runner. Nothing needs enabling for a read-only default
   view, and no transport/client op was added. Worker is an explicit script
-  executor, not a planner/job board.
+  executor, not a planner/job board. Every transition broadcasts a transient
+  `worker:task` HUD projection as described above.
 - **WorldView facts.** `server/agents/world-view.js` keeps validated static
   catalog Maps (`addResource`, `addResources`, `addTree`, `addTrees`) separate
   from live authoritative maps. `resourceState(id)` projects world.resources

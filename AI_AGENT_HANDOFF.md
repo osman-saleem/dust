@@ -27,10 +27,15 @@ caller-registered and jobs/priorities/BaseManager are not included. See the
 root README Phase 1–4 sections for actual APIs and limits. Phases 5–8
 (jobs/BaseManager, tactical squads, missions, hardening/tuning) are still
 design only.
-A post-roadmap sandbox convenience now exposes `/spawnbot [name]` and `/help`
-in player chat (`server/commands.js`): `/spawnbot` validates the sender's
-look-ray ground target and spawns an ordinary server-owned standing bot there.
-This does not add a planner or enable autonomous actions/navigation.
+Post-roadmap sandbox conveniences now expose `/spawnbot [name]`, `/work [name]`
+and `/help` in player chat (`server/commands.js`). `/spawnbot` validates the
+sender's look-ray ground target and spawns an ordinary standing bot there.
+`/work`, used beside a real ore boulder, registers actual nearby client-seen
+scenery, builds a small local work camp + yard chest fixture and starts a real
+five-hit Phase4 gather/return/deposit loop. Every WorkerRunner publishes
+transient `worker:task` progress to a live BOT WORK HUD beneath the roster.
+This is still an explicit sandbox worker script, not a general planner/job
+board or a survival no-cost construction path.
 The “Dust today” and “First moves” notes below describe the state when this
 handoff was originally written; re-check the current code before acting on them.
 

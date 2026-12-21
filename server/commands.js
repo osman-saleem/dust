@@ -5,14 +5,20 @@
 // direction, reach, surface and final elevation before using its normal
 // spawnBot path (real replicated actor, no transport Client).
 const terrain = require('../shared/terrain-height');
-const { ARROW_EYE_HEIGHT, CHAT_HISTORY_LIMIT } = require('./config');
+const rules = require('../shared/game-rules');
+const { ARROW_EYE_HEIGHT, CHAT_HISTORY_LIMIT, CHEST_GRIDS } = require('./config');
 const { cleanText } = require('./util');
+const { foundationPoly } = require('./agents/actions');
 
 const DEFAULT_SPAWN_NAME = 'Scout';
 const SPAWN_REACH = 120;
 const GROUND_TOLERANCE = 0.22;
 const SYSTEM_NAME = 'Dust';
 const SYSTEM_COLOR = '#8fd5ff';
+const WORK_ORE_RADIUS = 18;
+const WORK_HITS = 5;
+const WORK_SPEED = 2.5;
+const MAX_SCENE_ITEMS = 64;
 
 function pointInPoly(x, z, poly) {
   if (!Array.isArray(poly) || poly.length < 3) return false;
@@ -60,29 +66,37 @@ function systemMessage(room, targetClient, text, log = false) {
   else room.broadcast(msg);
 }
 
-function spawnBotCommand(room, client, args, payload) {
-  const fail = (text) => { systemMessage(room, client, text); return { handled: true, command: 'spawnbot', ok: false, reason: text }; };
+function validateGroundTarget(room, client, payload, usage) {
   const p = client.player;
-  if (!p || p.alive === false || !(p.health > 0)) return fail('You must be alive to use /spawnbot.');
-  if (room.agents.bots.size >= 64) return fail('Bot limit reached (64).');
+  if (!p || p.alive === false || !(p.health > 0)) return { ok: false, message: 'You must be alive to use ' + usage + '.' };
   const target = readTarget(payload.target);
-  if (!target) return fail('Aim at the ground, then use /spawnbot.');
+  if (!target) return { ok: false, message: 'Aim at the ground, then use ' + usage + '.' };
   const eye = [p.x, p.y + ARROW_EYE_HEIGHT, p.z];
   const dx = target.x - eye[0], dy = target.y - eye[1], dz = target.z - eye[2];
   const distance = Math.hypot(dx, dy, dz);
-  if (!(distance > 1e-4)) return fail('Aim at the ground in front of you.');
-  if (distance > SPAWN_REACH) return fail('That spot is too far away (maximum ' + SPAWN_REACH + ' m).');
+  if (!(distance > 1e-4)) return { ok: false, message: 'Aim at the ground in front of you.' };
+  if (distance > SPAWN_REACH) return { ok: false, message: 'That spot is too far away (maximum ' + SPAWN_REACH + ' m).' };
   // The camera ray is rebuilt from the room's authoritative owner pose. A
   // stale/spoofed target outside the current view cone is refused.
   const cp = Math.cos(p.pitch), sp = Math.sin(p.pitch), sy = Math.sin(p.headYaw), cy = Math.cos(p.headYaw);
   const look = [-sy * cp, sp, -cy * cp];
   const alignment = (dx * look[0] + dy * look[1] + dz * look[2]) / distance;
-  if (alignment < 0.97) return fail('Aim at the ground in front of you.');
+  if (alignment < 0.97) return { ok: false, message: 'Aim at the ground in front of you.' };
   const limit = terrain.WORLD_SIZE / 2 - 2;
-  if (Math.abs(target.x) > limit || Math.abs(target.z) > limit) return fail('Aim at the ground inside the island.');
+  if (Math.abs(target.x) > limit || Math.abs(target.z) > limit) return { ok: false, message: 'Aim at the ground inside the island.' };
   const groundY = groundHeightAt(room, target.x, target.z);
-  if (groundY <= 0) return fail('Cannot spawn a bot underwater.');
-  if (Math.abs(target.y - groundY) > GROUND_TOLERANCE) return fail('Aim at solid ground.');
+  if (groundY <= 0) return { ok: false, message: 'Cannot spawn a bot underwater.' };
+  if (Math.abs(target.y - groundY) > GROUND_TOLERANCE) return { ok: false, message: 'Aim at solid ground.' };
+  return { ok: true, target, groundY };
+}
+
+function spawnBotCommand(room, client, args, payload) {
+  const fail = (text) => { systemMessage(room, client, text); return { handled: true, command: 'spawnbot', ok: false, reason: text }; };
+  const checked = validateGroundTarget(room, client, payload, '/spawnbot');
+  if (!checked.ok) return fail(checked.message);
+  if (room.agents.bots.size >= 64) return fail('Bot limit reached (64).');
+  const { target, groundY } = checked;
+  const p = client.player;
   const name = cleanText(typeof args === 'string' ? args.trim() : '', 18, DEFAULT_SPAWN_NAME);
   // Face the spawner: the model's forward axis is (-sin yaw, -cos yaw).
   const yaw = Math.atan2(-(p.x - target.x), -(p.z - target.z));
@@ -98,6 +112,116 @@ function spawnBotCommand(room, client, args, payload) {
   return { handled: true, command: 'spawnbot', ok: true, bot, message: text };
 }
 
+// `/work` is an explicit sandbox work-camp demo: the client supplies the
+// already-rendered nearby deterministic ore/tree locations with its look-ray
+// ground hit (there is no automatic server-wide procedural catalog yet). The
+// room validates the target/look direction, registers bounded catalog rows,
+// creates real authored foundation+chest fixture records (broadcast through
+// the ordinary messages), then runs the same physical Phase 4 loop as a
+// scripted caller. This provision is deliberately only for this chat command.
+function workerCommand(room, client, args, payload) {
+  const fail = (text) => { systemMessage(room, client, text); return { handled: true, command: 'work', ok: false, reason: text }; };
+  const checked = validateGroundTarget(room, client, payload, '/work');
+  if (!checked.ok) return fail(checked.message);
+  if (room.agents.bots.size >= 64) return fail('Bot limit reached (64).');
+  const { target, groundY } = checked;
+  const view = room.worldView;
+  if (!view) return fail('World view is unavailable.');
+  const supplied = payload.scene && typeof payload.scene === 'object' ? payload.scene : {};
+  const rawResources = Array.isArray(supplied.resources) ? supplied.resources.slice(0, MAX_SCENE_ITEMS) : [];
+  const validResources = [];
+  for (const raw of rawResources) {
+    if (!raw || typeof raw !== 'object' || !rules.RESOURCE_TYPES[raw.type]) continue;
+    const x = Number(raw.x), z = Number(raw.z);
+    if (!Number.isFinite(x) || !Number.isFinite(z)) continue;
+    const distance = Math.hypot(x - target.x, z - target.z);
+    if (distance > WORK_ORE_RADIUS) continue;
+    const info = view.addResource({ id: raw.id, type: raw.type, x, y: raw.y, z, radius: raw.radius, scale: raw.scale });
+    if (info) validResources.push(info);
+  }
+  if (!validResources.length) return fail('No ore boulder within ' + WORK_ORE_RADIUS + ' m of that spot. Stand beside an ore node, aim at open ground next to it, then use /work.');
+  // Trees are real rendered collider circles supplied by the same observing
+  // client; only rows close to the prospective local arena are retained.
+  const rawTrees = Array.isArray(supplied.trees) ? supplied.trees.slice(0, MAX_SCENE_ITEMS * 2) : [];
+  const validTrees = [];
+  for (const raw of rawTrees) {
+    if (!raw || typeof raw !== 'object') continue;
+    const x = Number(raw.x), z = Number(raw.z);
+    if (!Number.isFinite(x) || !Number.isFinite(z) || Math.hypot(x - target.x, z - target.z) > 40) continue;
+    const info = view.addTree(raw);
+    if (info) validTrees.push(info);
+  }
+  let camp = room._workerCamp || null;
+  const nav = room.agents.navigation;
+  if (!camp) {
+    if (nav) return fail('This room already uses a custom navigation arena. /work needs a fresh room so it can build its local work camp.');
+    const node = validResources.slice().sort((a, b) => Math.hypot(a.x - target.x, a.z - target.z) - Math.hypot(b.x - target.x, b.z - target.z))[0];
+    if (Math.hypot(node.x - target.x, node.z - target.z) < node.radius + 0.8) return fail('Aim at open ground beside the ore boulder, not on top of it.');
+    const pad = 10;
+    const bounds = { minX: Math.floor(Math.min(target.x, node.x) - pad), maxX: Math.ceil(Math.max(target.x, node.x) + pad), minZ: Math.floor(Math.min(target.z, node.z) - pad), maxZ: Math.ceil(Math.max(target.z, node.z) + pad) };
+    const obstacles = validResources.filter((r) => Math.hypot(r.x - target.x, r.z - target.z) <= WORK_ORE_RADIUS)
+      .map((r) => ({ id: r.id, x: r.x, z: r.z, radius: r.radius }))
+      .concat(validTrees.filter((t) => t.x >= bounds.minX - 2 && t.x <= bounds.maxX + 2 && t.z >= bounds.minZ - 2 && t.z <= bounds.maxZ + 2).map((t) => ({ id: 'tree-' + t.index, x: t.x, z: t.z, radius: t.radius })));
+    const createdNav = room.enableNavigation({ bounds, cell: 1, heightAt: terrain.sampleTerrain, obstacles, agentRadius: 0.36, maxSlope: 1, maxSlideSlope: 1.8 });
+    // A paved yard is placed behind the spawn point, opposite the ore, with a
+    // real chest on a sampled structural top. Ordinary build/deploy messages
+    // let every connected real client render it.
+    let yard = null;
+    const ux = (target.x - node.x) / Math.hypot(target.x - node.x, target.z - node.z), uz = (target.z - node.z) / Math.hypot(target.x - node.x, target.z - node.z);
+    for (const deg of [0, 60, -60, 120, -120, 180]) {
+      const a = deg * Math.PI / 180, rx = ux * Math.cos(a) - uz * Math.sin(a), rz = ux * Math.sin(a) + uz * Math.cos(a);
+      const x = target.x + rx * 2.15, z = target.z + rz * 2.15;
+      const blocked = obstacles.some((o) => Math.hypot(x - o.x, z - o.z) < o.radius + 1.72);
+      if (!blocked && x > bounds.minX + 2 && x < bounds.maxX - 2 && z > bounds.minZ + 2 && z < bounds.maxZ - 2) { yard = { x, z, ground: terrain.sampleTerrain(x, z) }; break; }
+    }
+    if (!yard) return fail('No clear ground for a work yard beside that ore. Try another side of the boulder.');
+    const seq = room._workerCampSeq = (room._workerCampSeq || 0) + 1;
+    const owner = 'worker-camp-' + seq, top = yard.ground + 0.3, bottom = yard.ground - 0.6, poly = foundationPoly('foundation_sq', yard.x, yard.z, 0);
+    const build = { uid: owner + ':b1', owner, nid: 1, type: 'foundation_sq', d: { type: 'foundation_sq', x: yard.x, z: yard.z, cx: yard.x, cz: yard.z, yaw: 0, poly, top, bottom, minY: bottom, maxY: top } };
+    room.world.builds.set(build.uid, build); room.broadcast({ t: 'build:add', ...build });
+    const slots = new Array(CHEST_GRIDS.chest.cols * CHEST_GRIDS.chest.rows).fill(null);
+    const chest = { uid: owner + ':e1', owner, nid: 1, type: 'chest', data: { hostNid: 1, x: yard.x, z: yard.z, base: top, yaw: 0, supportType: 'foundation_sq' }, state: { items: slots }, updatedAt: Date.now() };
+    room.world.deployables.set(chest.uid, chest); room.broadcast({ t: 'deploy:add', uid: chest.uid, owner, nid: 1, type: 'chest', data: chest.data, state: { items: slots.map((s) => s && { ...s }) } });
+    camp = room._workerCamp = { bounds, owner, buildUid: build.uid, chestUid: chest.uid, yard: { x: yard.x, z: yard.z, top }, resourceIds: new Set(validResources.map((r) => r.id)), navigation: createdNav };
+    room.agents.record('command:workcamp', { by: client.id, owner, bounds, chestUid: chest.uid, yard: camp.yard });
+  } else {
+    if (room.agents.navigation !== camp.navigation) return fail('The work camp navigation is no longer active. Use a fresh room for /work.');
+    const b = camp.bounds;
+    if (target.x < b.minX + 1 || target.x > b.maxX - 1 || target.z < b.minZ + 1 || target.z > b.maxZ - 1) return fail('A work camp already exists elsewhere in this room. Restart into a fresh room to test another location.');
+  }
+  const inUse = new Set();
+  for (const id of room.agents.worker.lastByBot.keys()) {
+    const t = room.botTask(id);
+    if (!t || (t.status !== 'running' && t.status !== 'interrupted')) continue;
+    for (const s of t.steps) if (s.type === 'gather' && s.resourceId) inUse.add(s.resourceId);
+  }
+  const candidates = validResources.filter((r) => camp.resourceIds.has(r.id) && (r.x >= camp.bounds.minX && r.x <= camp.bounds.maxX && r.z >= camp.bounds.minZ && r.z <= camp.bounds.maxZ)).map((r) => ({ ...view.resourceState(r.id), info: r }));
+  const available = candidates.filter((r) => r && r.alive && !inUse.has(r.id)).sort((a, b) => Math.hypot(a.x - target.x, a.z - target.z) - Math.hypot(b.x - target.x, b.z - target.z));
+  if (!available.length) return fail(inUse.size ? 'Every nearby ore node is already assigned to a working bot. Wait for one to finish.' : 'No live ore node remains in this work camp. Pick a fresh ore field/room.');
+  const node = available[0];
+  if (Math.hypot(node.x - target.x, node.z - target.z) < node.radius + 0.8) return fail('Aim at open ground beside the ore boulder, not on top of it.');
+  if ([...room.world.players.values()].some((q) => q.alive !== false && Math.abs(Number(q.y) - groundY) < 2 && Math.hypot(Number(q.x) - target.x, Number(q.z) - target.z) < 0.8)) {
+    return fail('Someone is already standing on that spot. Aim at another open patch beside the ore.');
+  }
+  const primary = Object.keys(rules.RESOURCE_TYPES[node.type].rewards)[0];
+  const name = cleanText(typeof args === 'string' ? args.trim() : '', 18, 'Miner');
+  const yaw = Math.atan2(-(node.x - target.x), -(node.z - target.z));
+  const bot = room.spawnBot({ name, teamId: 'blue', position: [target.x, groundY, target.z], yaw, loadout: { tool: 'axe', items: [{ id: 'axe', count: 1 }, { id: 'pickaxe', count: 1 }] } });
+  if (!bot) return fail('Bot limit reached (64).');
+  const steps = [
+    { type: 'equip', tool: 'pickaxe', label: 'Take pickaxe' },
+    { type: 'gather', resourceId: node.id, hits: WORK_HITS, label: 'Mine ' + node.id },
+    { type: 'goto', point: [target.x, 0, target.z], label: 'Return to yard' },
+    { type: 'deposit', containerUid: camp.chestUid, itemId: primary, label: 'Store ' + primary },
+  ];
+  const started = room.botRunScript(bot.id, { name: node.type + ' work loop', speed: WORK_SPEED, steps });
+  if (!started.ok) { room.removeBot(bot.id); return fail('Could not start the worker: ' + (started.reason || 'unknown_error') + '.'); }
+  const message = 'Started ' + bot.name + ' (' + bot.id + '): ' + WORK_HITS + ' pickaxe hits on ' + node.type + ' node ' + node.id + ', return to the yard, deposit ' + primary + '.';
+  systemMessage(room, null, message, true);
+  room.agents.record('command:work', { by: client.id, botId: bot.id, nodeId: node.id, chestUid: camp.chestUid, itemId: primary });
+  return { handled: true, command: 'work', ok: true, bot, run: started, nodeId: node.id, itemId: primary, chestUid: camp.chestUid, message };
+}
+
 // Returns {handled:true, command, ok, ...}; non-slash text is not handled here.
 function handleChatCommand(room, client, text, payload = {}) {
   const raw = typeof text === 'string' ? text.trim() : '';
@@ -109,8 +233,9 @@ function handleChatCommand(room, client, text, payload = {}) {
   }
   const command = match[1].toLowerCase(), args = (match[2] || '').trim();
   if (command === 'spawnbot') return spawnBotCommand(room, client, args, payload && typeof payload === 'object' ? payload : {});
+  if (command === 'work') return workerCommand(room, client, args, payload && typeof payload === 'object' ? payload : {});
   if (command === 'help') {
-    const message = 'Commands: /spawnbot [name] - spawn a bot on the ground you are looking at. /help - show this.';
+    const message = 'Commands: /spawnbot [name] - spawn a standing bot where you look. /work [name] - beside an ore node, spawn a visible Miner that gathers, returns and deposits in a new yard chest. /help - show this.';
     systemMessage(room, client, message);
     return { handled: true, command: 'help', ok: true, message };
   }
@@ -119,4 +244,4 @@ function handleChatCommand(room, client, text, payload = {}) {
   return { handled: true, command, ok: false, reason: 'unknown_command', message };
 }
 
-module.exports = { handleChatCommand, groundHeightAt, pointInPoly, readTarget, DEFAULT_SPAWN_NAME, SPAWN_REACH, GROUND_TOLERANCE };
+module.exports = { handleChatCommand, groundHeightAt, pointInPoly, readTarget, validateGroundTarget, DEFAULT_SPAWN_NAME, SPAWN_REACH, GROUND_TOLERANCE, WORK_ORE_RADIUS, WORK_HITS };
