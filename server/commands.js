@@ -15,6 +15,9 @@ const SPAWN_REACH = 120;
 const GROUND_TOLERANCE = 0.22;
 const SYSTEM_NAME = 'Dust';
 const SYSTEM_COLOR = '#8fd5ff';
+// Chat clock commands jump the shared day/night cycle to true noon/midnight.
+const DAY_COMMAND_TIME = 0.25;
+const NIGHT_COMMAND_TIME = 0.75;
 const WORK_ORE_RADIUS = 18;
 const WORK_HITS = 5;
 const WORK_SPEED = 2.5;
@@ -289,6 +292,22 @@ function kickBotsCommand(room, client) {
   return { handled: true, command: 'kickbots', ok: true, count: ids.length, ids, message: text };
 }
 
+// `/day` and `/night` set the room's authoritative shared clock. The normal
+// clock tick resumes from the new time, every client receives the immediate
+// `clock` update (sun/moon, sky, lights and viewmodel darkness follow it), and
+// the chosen time is included in persistence like any other clock change.
+function timeCommand(room, client, command) {
+  const daytime = command === 'day';
+  const timeOfDay = daytime ? DAY_COMMAND_TIME : NIGHT_COMMAND_TIME;
+  room.world.timeOfDay = timeOfDay;
+  room.broadcast({ t: 'clock', timeOfDay });
+  const message = daytime ? 'Time set to day (noon).' : 'Time set to night (midnight).';
+  systemMessage(room, client, message);
+  room.agents.record('command:' + command, { by: client.id, timeOfDay });
+  room.changed(true);
+  return { handled: true, command, ok: true, timeOfDay, message };
+}
+
 // `/give [item] [amount]`: case-insensitive item ids and display names resolve
 // through one compact key (`high_quality_metal`, `High Quality Metal`,
 // `high quality metal` all mean the same item). Amount defaults to one and is
@@ -375,6 +394,7 @@ function handleChatCommand(room, client, text, payload = {}) {
   if (command === 'spawnhemp') return spawnHempCommand(room, client, args, payload && typeof payload === 'object' ? payload : {});
   if (command === 'kickbots') return kickBotsCommand(room, client);
   if (command === 'give') return giveCommand(room, client, args);
+  if (command === 'day' || command === 'night') return timeCommand(room, client, command);
   if (command === 'noclip') {
     client.noclip = !client.noclip;
     const message = 'Noclip ' + (client.noclip ? 'enabled - WASD fly horizontally, Space/Ctrl up/down, Shift faster.' : 'disabled.');
@@ -384,7 +404,7 @@ function handleChatCommand(room, client, text, payload = {}) {
     return { handled: true, command: 'noclip', ok: true, enabled: !!client.noclip, message };
   }
   if (command === 'help') {
-    const message = 'Commands: /spawnbot [name] - standing bot where you look. /work [name] - Miner job beside ore. /spawnnode [stone|metal|sulfur|high_quality_metal] - ore where you look. /spawntree [pine|birch|maple|spruce] - tree where you look. /spawnhemp - hemp where you look. /noclip - toggle collision-free flying (WASD, Space/Ctrl, Shift faster). /kickbots - remove every bot. /give [item] [amount] - give yourself any item at any stack size (amount defaults to 1). /help - show this.';
+    const message = 'Commands: /spawnbot [name] - standing bot where you look. /work [name] - Miner job beside ore. /spawnnode [stone|metal|sulfur|high_quality_metal] - ore where you look. /spawntree [pine|birch|maple|spruce] - tree where you look. /spawnhemp - hemp where you look. /noclip - toggle collision-free flying (WASD, Space/Ctrl, Shift faster). /kickbots - remove every bot. /give [item] [amount] - give yourself any item at any stack size (amount defaults to 1). /day - make it daytime. /night - make it nighttime. /help - show this.';
     systemMessage(room, client, message);
     return { handled: true, command: 'help', ok: true, message };
   }
@@ -393,4 +413,4 @@ function handleChatCommand(room, client, text, payload = {}) {
   return { handled: true, command, ok: false, reason: 'unknown_command', message };
 }
 
-module.exports = { handleChatCommand, groundHeightAt, pointInPoly, readTarget, validateGroundTarget, parseGiveArgs, resolveGiveItem, giveCommand, DEFAULT_SPAWN_NAME, SPAWN_REACH, GROUND_TOLERANCE, WORK_ORE_RADIUS, WORK_HITS };
+module.exports = { handleChatCommand, groundHeightAt, pointInPoly, readTarget, validateGroundTarget, parseGiveArgs, resolveGiveItem, giveCommand, timeCommand, DAY_COMMAND_TIME, NIGHT_COMMAND_TIME, DEFAULT_SPAWN_NAME, SPAWN_REACH, GROUND_TOLERANCE, WORK_ORE_RADIUS, WORK_HITS };

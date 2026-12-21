@@ -74,6 +74,8 @@ back to gameplay as with ordinary chat):
 /work Rigin            same, with a custom bot name
 /help                  list the available commands
 /give [item] [amount]  give yourself any item at any stack size (amount defaults to 1)
+/day                   make the shared world daytime (noon)
+/night                 make the shared world nighttime (midnight)
 /spawnnode [stone|metal|sulfur|high_quality_metal]   spawn an ore node where you look
 /spawntree [pine|birch|maple|spruce]                 spawn a real tree where you look
 /spawnhemp                                           spawn a hemp bush where you look
@@ -2644,3 +2646,25 @@ invalid reply, reload preserves exact oversized stacks, zero page errors).
 Inspected screenshots: `dbg/task68_give_autocomplete.png` (white `/give clo`
 and grey `th` in the open composer) and `dbg/task68_give_inventory.png` (the
 open inventory with Cloth x1000000, High Quality Metal x4321 and Arrow x5040).
+
+## Day/night chat commands
+
+While alive or dead, any player can type `/day` or `/night` in chat. `/day`
+jumps the room's authoritative clock to true noon (`timeOfDay = 0.25`) and
+`/night` to true midnight (`0.75`). The room immediately broadcasts a `clock`
+update to every connected client; the sun/moon, sky/fog/stars, lights, terrain
+dimming and dark viewmodels follow it within the next frame. The requester gets
+a private Dust confirmation (`Time set to day (noon).` or `Time set to night
+(midnight).`). The normal day/night cycle keeps advancing from the new time
+and the value is persisted with the room clock. Both commands are listed by
+`/help`.
+
+`SHOT=1 node dbg/task69_day_night_commands.js` passes **11/11**: authoritative
+Room broadcasts/refusals, export/restore, and two real Edge clients (one sends
+`/day` then `/night`, the other sees each shared change and later sends `/day`
+itself). Day renders brightness/night factor 0 with bright sky; night renders
+darkness factor 1 with the starfield; the clock resumes its normal ≈1/600 per
+second advance. Inspected screenshots: `dbg/task69_day_command.png` (sunny
+island with `Dust Time set to day (noon).`) and
+`dbg/task69_night_command.png` (same view under stars with both Dust
+confirmations).
