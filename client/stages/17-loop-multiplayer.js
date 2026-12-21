@@ -1303,7 +1303,16 @@ function createGameMultiplayer() {
   function setClock(t) { if (client.online) client.op('clock:set', { timeOfDay: t }); }
   function sendChat(text) {
     if (!client.online) return false;
-    return client.op('chat:send', { text: String(text == null ? '' : text).slice(0, CHAT_CLIENT_MAX) });
+    const raw = String(text == null ? '' : text).slice(0, CHAT_CLIENT_MAX);
+    const payload = { text: raw };
+    // /spawnbot needs a real world-space look-ray hit. screenToGround's normal
+    // build-aim fallback would invent a point when looking at the sky, so use
+    // strict mode: no hit simply sends no target and the server explains why.
+    if (/^\/spawnbot(?:\s|$)/i.test(raw.trim())) {
+      const hit = screenToGround(window.innerWidth / 2, window.innerHeight / 2, { strict: true });
+      if (hit) payload.target = [+hit.x.toFixed(4), +hit.y.toFixed(4), +hit.z.toFixed(4)];
+    }
+    return client.op('chat:send', payload);
   }
 
   function sendPlayerStateNow() {

@@ -175,12 +175,12 @@ function addChatMessage(raw) {
     id, from: typeof raw.from === 'string' ? raw.from : (MP && MP.id) || 'local',
     name: typeof raw.name === 'string' && raw.name ? raw.name : 'Wanderer',
     color: typeof raw.color === 'string' ? raw.color : '#9dd8ff',
-    text, at: Number(raw.at) || Date.now(),
+    text, at: Number(raw.at) || Date.now(), system: raw.system === true,
   };
   chatMessages.push(rec);
   while (chatMessages.length > CHAT_CLIENT_HISTORY) chatMessages.shift();
   const line = document.createElement('div');
-  line.className = 'chat-line' + (MP && rec.from === MP.id ? ' own' : '');
+  line.className = 'chat-line' + (MP && rec.from === MP.id ? ' own' : '') + (rec.system ? ' system' : '');
   const name = document.createElement('span');
   name.className = 'chat-name';
   name.textContent = rec.name;
