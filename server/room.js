@@ -966,10 +966,11 @@ class Room {
         return;
       }
       case 'c4:arm': {
-        // A thrown C4 belongs to its thrower until the room freezes it onto
-        // the named real target and starts the authoritative 7-second fuse.
+        // Only a live C4 thrown from the hand (drop:add c4Live:true) can be
+        // armed. A stack dragged out of inventory is an inert ordinary drop,
+        // so a forged/accidental arm request for it is ignored.
         const rec = w.drops.get(cleanText(msg.uid, 96, ''));
-        if (!rec || rec.owner !== c.id || rec.id !== 'c4' || rec.c4Armed) return;
+        if (!rec || rec.owner !== c.id || rec.id !== 'c4' || rec.c4Armed || rec.c4Live !== true) return;
         const kind = msg.targetKind === 'build' || msg.targetKind === 'door' ? msg.targetKind : 'ground';
         const uid = cleanText(msg.targetUid, 96, '');
         if (kind === 'build' && !w.builds.has(uid)) return;
@@ -1022,6 +1023,10 @@ class Room {
       uid, owner, id, count, pos: vec3(msg.pos), quat: vec4(msg.quat),
       sleeping: !!msg.sleeping, stuck: !!msg.stuck, arrow: !!msg.arrow,
     };
+    // Client-reported liveness marker for a charge thrown from the hand. It is
+    // the only drop-side gate for c4:arm; absent/false means inert inventory
+    // drag-out which can be picked up again and never starts a fuse.
+    if (id === 'c4' && msg.c4Live === true) rec.c4Live = true;
     // An arrow records where it bit into world geometry and what kind of host
     // that was, so every client can notice when the host disappears and drop
     // the arrow under gravity. These are inert metadata, never authority.
@@ -1478,6 +1483,7 @@ class Room {
     if (Array.isArray(raw.embedQuat)) rec.embedQuat = vec4(raw.embedQuat); else delete rec.embedQuat;
     if (raw.detached) rec.detached = true; else delete rec.detached;
     if (raw.playerHit) rec.playerHit = true; else delete rec.playerHit;
+    if (rec.id === 'c4' && raw.c4Live === true) rec.c4Live = true; else delete rec.c4Live;
     return rec;
   }
 }

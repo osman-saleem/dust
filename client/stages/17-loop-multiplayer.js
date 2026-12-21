@@ -312,6 +312,9 @@ function createGameMultiplayer() {
       ...(rec.stuckTo ? { stuckTo: rec.stuckTo, embedPos: rec.embedPos, embedQuat: rec.embedQuat } : {}),
       ...(rec.supportPoint ? { supportPoint: rec.supportPoint, supportKind: rec.supportKind } : {}),
       ...(rec.detached ? { detached: true } : {}),
+      // Only a live C4 thrown from the hand may ever be armed. A stack dragged
+      // out of inventory is serialized as a plain inert drop (flag absent).
+      ...(rec.c4Live === true ? { c4Live: true } : {}),
     };
   }
 
@@ -673,17 +676,23 @@ function createGameMultiplayer() {
     if (rec.arrow && recMsg.detached) {
       rec.detached = true; rec.stuck = false; rec.sleeping = !!recMsg.sleeping;
     }
-    if (rec.id === 'c4') {
-      rec.explosive = true; rec.fuseMs = C4_FUSE_MS;
-      if (recMsg.c4Armed) {
-        rec.c4Phase = 'armed'; rec.c4TargetKind = recMsg.c4TargetKind || 'ground';
-        rec.c4TargetUid = recMsg.c4TargetUid || null;
-        rec.endsAt = performance.now() + Math.max(0, Number(recMsg.c4EndsAt) - Date.now());
-        rec.fuseRemainingMs = Math.max(0, rec.endsAt - performance.now());
-        rec.stuck = rec.c4TargetKind !== 'ground'; rec.sleeping = true;
-        attachC4ToTarget(rec);
-      } else { rec.c4Phase = 'flying'; rec.endsAt = 0; }
+    if (rec.id === 'c4' && recMsg.c4Armed) {
+      rec.c4Live = true; rec.explosive = true; rec.fuseMs = C4_FUSE_MS;
+      rec.c4Phase = 'armed'; rec.c4TargetKind = recMsg.c4TargetKind || 'ground';
+      rec.c4TargetUid = recMsg.c4TargetUid || null;
+      rec.endsAt = performance.now() + Math.max(0, Number(recMsg.c4EndsAt) - Date.now());
+      rec.fuseRemainingMs = Math.max(0, rec.endsAt - performance.now());
+      rec.stuck = rec.c4TargetKind !== 'ground'; rec.sleeping = true;
+      attachC4ToTarget(rec);
+    } else if (rec.id === 'c4' && recMsg.c4Live === true) {
+      // Live charge thrown by the owner's left click; the owner simulates its
+      // flight and this replica simply follows the streamed transform.
+      rec.c4Live = true; rec.explosive = true; rec.fuseMs = C4_FUSE_MS;
+      rec.c4Phase = 'flying'; rec.fuseRemainingMs = C4_FUSE_MS; rec.endsAt = 0;
+      rec.stuck = false; rec.sleeping = !!recMsg.sleeping;
     }
+    // A C4 with neither flag is an inert stack dragged out of a backpack or
+    // inventory: no phase, never arms, and stays eligible for E pickup.
     dropped.push(rec);
     return rec;
   }
