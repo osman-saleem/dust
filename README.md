@@ -2105,9 +2105,15 @@ This is a working small-arena tactical slice, **not full Phase 6**. Opt in with
   `room.botFireGun` path after applying deterministic per-shot aim error
   (default2.5°, configurable to zero for controlled tests). Actual hits use
   normal server gun ray/damage. Magazine count is tracked and a fighter
-  pauses firing ~2.5s to reload. This slice does not consume reserve ammo
-  from bot inventory, does not implement tactical grenade/C4 planting or
-  authentic weapon spread/recoil beyond the deterministic angular error.
+  pauses firing ~2.5s to reload. Reloads now draw real rounds from the bot's
+  physical inventory reserve (`GUN_SPECS[weapon].ammoId`): partial reloads are
+  allowed, an empty reserve ends in `out_of_ammo` with zero invented shots,
+  and putting real rounds back in the inventory lets the fighter reload again.
+  Taking a real hit sets a damage-sized aim flinch window that multiplies the
+  deterministic shot error (default 450 ms at 20 damage → ×2, capped ×4).
+  Authentic weapon spread/recoil beyond the deterministic angular error is
+  still not modelled. Tactical C4 planting is covered by the breach
+  paragraphs above.
 - **Priority interrupts.** `Room.fireGunFor` and arrow hits stamp authoritative
   `lastHitBy/lastHitAt` on the victim. At the next AI tick an armed fighter
   that has a running Phase4 job calls `WorkerRunner.interrupt('combat:<id>')`:
@@ -2127,6 +2133,26 @@ This is a working small-arena tactical slice, **not full Phase 6**. Opt in with
   stop returning fire. Orders attack/hold/retreat are recorded on the squad
   board. The deterministic probe uses an actual built wall for cover and
   verifies a critically hurt bot moves farther away then holds.
+- **Reserve ammo and damage flinch.** Reload completion physically moves
+  rounds from the bot inventory into the magazine (`removeInventory`), fills
+  partial amounts when only a few rounds remain, and ends `out_of_ammo` when
+  the reserve is dry (`reloads`, `roundsLoaded`, `dryReloads` counters and
+  `tactic:reloaded` records; `reloadMs` default 2500). A new real hit computes
+  the health drop, sets `flinchDmg`/`flinchErrorScale` (1 + damage/20, capped
+  ×4) and `flinchUntil` (default `flinchMs` 450 scaled by damage); while the
+  window is active the next shots' deterministic aim error is multiplied by
+  that factor. `node dbg/tactics_fire_discipline_unit.js` **9/9** verifies:
+  full-magazine start leaves 20-round reserve untouched; after the 16th shot
+  the 2500 ms reload window invents no shot, keeps reserve 20 and magazine 0;
+  completion draws 16 (reserve 4, roundsLoaded 16) and firing resumes; next
+  reload loads the remaining 4 (partial magazine, reserve 0); the third reload
+  is dry (`dryReloads` 1, `out_of_ammo`, 36 real shots total: 16+16+4, target
+  health −720); out_of_ammo stays silent for 6 s; adding 5 real rounds lets a
+  fresh reload load them and fire again (37th shot, magazine 4, roundsLoaded
+  25). Flinch: a real 20-damage body hit (100→80) sets dmg 20, scale 2,
+  `flinchUntil`=hit+450, stats.flinches 1; measured deviation for shots 2–3
+  inside the window is ≈2× the identical control-room shots (spherical
+  rounding 1.9993/1.9946) and shot 4 after expiry matches the control exactly.
 - **Verification.** `node dbg/tactics_unit.js` **15/15**: registration/tool/
   inventory validation, squad contact expiry, reaction window with zero
   premature shots, real aim/fire body20 damage/magazine/stats, hold suppress,
@@ -2135,13 +2161,13 @@ This is a working small-arena tactical slice, **not full Phase 6**. Opt in with
   retreat physical distance/holding, detached state, invalid order rejection.
   Existing regressions are listed in the ledger. This is deterministic server
   simulation only; no Phase6-specific browser/HUD or spectator UI was added.
-- **Still missing for full Phase6.** No bot C4 throw/plant/fuse workflow yet;
-  no cover suppression, flanking, tactical advance/search patterns, squad
-  formations/role assignment, call-out-driven movement to help, ammo-reserve
-  consumption, damage-sensitive aim flinch, or real fight-balance tuning.
-  Breach order is not implemented. Tactical movement and retreat currently use only
-  rifle/Uzi bot API; bow bots are rejected by register. Squad orders are
-  authoritative server APIs/board state, not yet in-game chat/HUD commands.
+- **Still missing for full Phase6.** Cover suppression, flanking, tactical
+  advance/search patterns, squad formations/role assignment, call-out-driven
+  movement to help, and real fight-balance tuning are still missing. Tactical
+  movement and retreat currently use only the rifle/Uzi bot API; bow bots are
+  rejected by register. Squad orders are authoritative server APIs/board state,
+  not yet in-game chat/HUD commands. Bot C4 planting and the breach order are
+  implemented (see the breach paragraphs above).
 
 ## Persistent world state
 

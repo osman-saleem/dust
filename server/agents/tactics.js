@@ -5,6 +5,7 @@
 // Room.botFireGun path, and planning jobs stay in WorkerRunner.
 const rules = require('../../shared/game-rules');
 const { clampNum } = require('../util');
+const { countInventory, removeInventory } = require('./actions');
 
 class SquadBlackboard {
   constructor(teamId) { this.teamId = teamId; this.contacts = new Map(); this.orders = new Map(); this.revision = 0; }
@@ -21,8 +22,9 @@ class TacticalRuntime {
     this.room = room; this.runtime = runtime;
     this.squads = new Map(); this.fighters = new Map();
     this.defaults = { reactionMs: options.reactionMs ?? 280, aimErrorDeg: options.aimErrorDeg ?? 2.5, sightRange: options.sightRange ?? 36,
-      attackRange: options.attackRange ?? 28, forgetMs: options.forgetMs ?? 1800, coverRange: options.coverRange ?? 9, retreatHealth: options.retreatHealth ?? 35, retreatDistance: options.retreatDistance ?? 6, contactTtlMs: options.contactTtlMs ?? 8000 };
-    this.stats = { registered: 0, contacts: 0, interruptions: 0, resumed: 0, shots: 0, hits: 0, retreats: 0, coverMoves: 0 };
+      attackRange: options.attackRange ?? 28, forgetMs: options.forgetMs ?? 1800, coverRange: options.coverRange ?? 9, retreatHealth: options.retreatHealth ?? 35, retreatDistance: options.retreatDistance ?? 6, contactTtlMs: options.contactTtlMs ?? 8000,
+      reloadMs: options.reloadMs ?? 2500, flinchMs: options.flinchMs ?? 450, flinchMaxMs: options.flinchMaxMs ?? 1500 };
+    this.stats = { registered: 0, contacts: 0, interruptions: 0, resumed: 0, shots: 0, hits: 0, retreats: 0, coverMoves: 0, reloads: 0, roundsLoaded: 0, dryReloads: 0, flinches: 0 };
   }
   squad(id) { const key = String(id || 'default'); if (!this.squads.has(key)) this.squads.set(key, new SquadBlackboard(key)); return this.squads.get(key); }
   register(botId, options = {}) {
@@ -34,7 +36,8 @@ class TacticalRuntime {
     const spec = rules.GUN_SPECS[weapon];
     const st = { botId: rec.id, squadId: String(options.squadId || rec.player.teamId || 'default'), weapon, magazine: spec.magazine, status: 'idle', order: 'attack', targetId: null,
       lastSeen: null, lastSeenAt: null, alertedAt: null, reactAt: null, lastThreatAt: null, lastShotAt: -Infinity, lastHitAt: 0, reloadUntil: 0, shots: 0, hits: 0, interruptions: 0, resumed: 0,
-      cover: null, orderedNav: false, goal: null, pausedWorker: false, heardCallout: false, orderTarget: null, breachRunId: null, breachStarted: false, reactionMs: clampNum(options.reactionMs, 0, 10000, this.defaults.reactionMs), aimErrorDeg: clampNum(options.aimErrorDeg, 0, 45, this.defaults.aimErrorDeg),
+      cover: null, orderedNav: false, goal: null, pausedWorker: false, heardCallout: false, orderTarget: null, breachRunId: null, breachStarted: false,
+      reloads: 0, roundsLoaded: 0, dryReloads: 0, flinchUntil: 0, flinchDmg: 0, flinchErrorScale: 1, lastHealth: rec.player.health, reactionMs: clampNum(options.reactionMs, 0, 10000, this.defaults.reactionMs), aimErrorDeg: clampNum(options.aimErrorDeg, 0, 45, this.defaults.aimErrorDeg),
       sightRange: clampNum(options.sightRange, 1, 180, this.defaults.sightRange), attackRange: clampNum(options.attackRange, 1, 180, this.defaults.attackRange), retreatHealth: clampNum(options.retreatHealth, 0, 100, this.defaults.retreatHealth) };
     this.fighters.set(rec.id, st); this.stats.registered++; return { ok: true, ...this._public(st) };
   }
@@ -70,6 +73,12 @@ class TacticalRuntime {
     this.nowValue = now; const p = rec.player; if (p.alive === false || !(p.health > 0)) return;
     const board = this.squad(st.squadId);
     if (p.lastHitBy && p.lastHitAt && p.lastHitAt > st.lastHitAt && p.lastHitBy !== rec.id) {
+      // Damage-sensitive aim flinch: the real health drop sizes a short window
+      // in which this fighter's deterministic shot error is scaled up.
+      const dmg = Math.max(1, (Number.isFinite(st.lastHealth) ? st.lastHealth : p.health) - p.health);
+      st.flinchDmg = dmg; st.flinchErrorScale = Math.min(4, 1 + dmg / 20);
+      st.flinchUntil = now + clampNum(Math.round(this.defaults.flinchMs * (0.5 + dmg / 40)), 100, this.defaults.flinchMaxMs);
+      this.stats.flinches++; this.runtime.record('tactic:flinch', { botId: rec.id, damage: dmg, until: st.flinchUntil, errorScale: st.flinchErrorScale });
       st.lastHitAt = p.lastHitAt; this._contact(board, st, p.lastHitBy, now); st.alertedAt = now; st.reactAt = now + st.reactionMs;
       st.status = 'reacting';
       const ctx = this.runtime.worker.active.get(rec.id);
@@ -78,6 +87,7 @@ class TacticalRuntime {
       if (this.runtime.navigation && this.runtime.navigation.isNavigating(rec.id) && !ctx) { this.runtime.navigation.cancel(rec.id, 'combat_interrupt'); st.orderedNav = false; }
       this.runtime.record('tactic:damaged', { botId: rec.id, attacker: p.lastHitBy, health: p.health });
     }
+    st.lastHealth = p.health;
   }
   findCover(botId, threatId, options = {}) {
     const rec = this.runtime.get(botId), threat = this.room.world.players.get(String(threatId)); const st = this.fighters.get(String(botId));
@@ -95,18 +105,43 @@ class TacticalRuntime {
   }
   _aimAndFire(st, rec, target, now) {
     const p = rec.player, spec = rules.GUN_SPECS[st.weapon];
+    if (st.magazine <= 0) {
+      // An empty magazine can only be refilled from the fighter's real
+      // inventory reserve. No reserve → out_of_ammo (no invented shots).
+      if (!(countInventory(rec, spec.ammoId) > 0)) { st.status = 'out_of_ammo'; return; }
+      if (now >= (st.reloadUntil || 0)) { st.status = 'reloading'; st.reloadUntil = now + this.defaults.reloadMs; }
+      return;
+    }
     if (now - st.lastShotAt < spec.intervalMs) return;
     st.lastShotAt = now;
     this.runtime.aimGunAt(p, target, 'body');
     // Deterministic human-like error (no runtime randomness): each shot uses a
     // low-discrepancy pair scaled by configured degrees. Zero error is allowed
     // for controlled tests; production defaults intentionally include several.
-    const h = ((st.shots + 1) * 2654435761) >>> 0, rad = st.aimErrorDeg * Math.PI / 180;
+    // While recovering from a real hit the configured error is multiplied by
+    // the damage-sized flinch factor.
+    const flinching = now < (st.flinchUntil || 0);
+    const errorDeg = st.aimErrorDeg * (flinching ? (st.flinchErrorScale || 1) : 1);
+    const h = ((st.shots + 1) * 2654435761) >>> 0, rad = errorDeg * Math.PI / 180;
     p.yaw += Math.sin(h) * rad; p.headYaw = p.yaw; p.pitch = clampNum(p.pitch + Math.cos(h * 1.37) * rad, -1.6, 1.6);
     const result = this.room.botFireGun(rec.id, { weapon: st.weapon });
     if (!result.accepted) return;
     st.shots++; this.stats.shots++; st.magazine--; if (result.hit) { st.hits++; this.stats.hits++; }
-    if (st.magazine <= 0) { st.status = 'reloading'; st.reloadUntil = now + 2500; }
+    if (st.magazine <= 0) { st.status = 'reloading'; st.reloadUntil = now + this.defaults.reloadMs; }
+  }
+  // Reload completion: move real rounds from the bot inventory into the
+  // magazine (partial reload allowed). With no reserve left the fighter ends
+  // out_of_ammo rather than receiving free bullets.
+  _finishReload(st, rec) {
+    const spec = rules.GUN_SPECS[st.weapon];
+    const need = Math.max(0, spec.magazine - st.magazine);
+    const take = Math.min(need, countInventory(rec, spec.ammoId));
+    if (take > 0) removeInventory(rec, spec.ammoId, take);
+    st.magazine += take; st.reloads++; st.roundsLoaded += take;
+    this.stats.reloads++; this.stats.roundsLoaded += take;
+    if (st.magazine <= 0) { st.status = 'out_of_ammo'; st.dryReloads++; this.stats.dryReloads++; st.reloadUntil = 0; }
+    else st.status = 'engaged';
+    this.runtime.record('tactic:reloaded', { botId: rec.id, weapon: st.weapon, loaded: take, magazine: st.magazine, reserve: countInventory(rec, spec.ammoId) });
   }
   _startMove(st, rec, goal) {
     if (!this.runtime.navigation) return false;
@@ -117,7 +152,7 @@ class TacticalRuntime {
     const st = this.fighters.get(rec.id); if (!st) return false;
     this.nowValue = now; const p = rec.player; if (p.alive === false || !(p.health > 0)) return false;
     if (now < st.reloadUntil) { st.status = 'reloading'; return true; }
-    if (st.status === 'reloading' && now >= st.reloadUntil) { st.magazine = rules.GUN_SPECS[st.weapon].magazine; st.status = 'engaged'; }
+    if (st.status === 'reloading' && now >= st.reloadUntil) this._finishReload(st, rec);
     // Explicit breach order owns its physical WorkerRunner job. Combat damage
     // above sets pausedWorker and cancels it; after disengage the same run is
     // resumed below/then normal worker ticking continues it from the real pose.
