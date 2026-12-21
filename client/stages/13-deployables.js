@@ -424,6 +424,10 @@ function buildChestModel(kind, opts = {}) {
   const addBox = (parent, w, h, d, x, y, z, material) => {
     const mesh = new THREE.Mesh(unitBox, mat(material));
     mesh.scale.set(w, h, d); mesh.position.set(x, y, z);
+    // The same solid multi-part model is also the held viewmodel. Its opaque
+    // planks, iron bands and hinges must use real depth testing/writing so a
+    // nearer front face always hides the rear parts behind it.
+    mesh.userData.vmDepthTest = !ghost;
     parent.add(mesh); meshes.push(mesh); return mesh;
   };
   const lidPivot = new THREE.Group();
@@ -513,6 +517,7 @@ function buildChestModel(kind, opts = {}) {
       rope.name = root.name + '-rope-handle';
       rope.position.set(sx * (W / 2 + 0.024), 0.44, 0);
       rope.rotation.set(0, Math.PI / 2, Math.PI);
+      rope.userData.vmDepthTest = !ghost;
       root.add(rope); meshes.push(rope);
       for (const sz of [-1, 1]) addBox(root, 0.032, 0.06, 0.06, sx * (W / 2 + 0.014), 0.44, sz * 0.112, chestMats.ironDark);
     }
