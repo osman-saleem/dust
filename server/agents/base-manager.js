@@ -253,6 +253,12 @@ class BaseManager {
       }
       if (planned.blocked) { bill.status = 'blocked'; bill.gap = planned.blocked; bill.gapDetail = planned.gaps || planned.rawNeeds || (planned.steps ? { steps: planned.steps } : null); continue; }
       if (planned.alreadyStocked) { bill.status = 'complete'; bill.completedAt = Date.now(); bill.gap = null; bill.gapDetail = null; this.stats.billsCompleted++; this.room.agents.record('manager:bill_done', { manager: this.id, billId: bill.id, itemId: bill.itemId, alreadyStocked: true }); continue; }
+      // A real furnace can only run one burn plan at a time: bills needing
+      // smelt/burn ops hold an exclusive `furnace_use` reservation for its
+      // duration. A second bill (even from another chest) waits with an
+      // explicit gap; craft-only bills are unaffected by a busy furnace.
+      const needsFurnace = planned.ops.some((o) => o.kind === 'smelt' || o.kind === 'burn');
+      if (needsFurnace && this.board.activeReservations().some((r) => r.kind === 'furnace_use' && r.key === bill.furnaceUid)) { bill.status = 'blocked'; bill.gap = 'furnace_busy'; bill.gapDetail = { furnaceUid: bill.furnaceUid }; continue; }
       const deps = rawItems ? this._activeJobs().filter((j) => j.type === 'gather_deliver' && j.params.containerUid === bill.containerUid && rawItems[j.params.itemId] > 0).map((j) => j.id) : [];
       const job = this.board.addJob({ type: 'craft_bill', label: 'Craft ' + bill.itemId + ' ×' + bill.count + ' in ' + bill.containerUid,
         priority: this.plan.priority, plan: this.id, deps, params: { billId: bill.id, containerUid: bill.containerUid, itemId: bill.itemId, recipeId: bill.recipeId, count: bill.count,
@@ -260,6 +266,10 @@ class BaseManager {
       if (!job) continue;
       const reservation = this.board.reserve({ jobId: job.id, kind: 'craft_container', key: bill.containerUid, quantity: 1, ttlMs: this.plan.ttlMs });
       if (!reservation) { this.board.cancel(job.id, 'container_busy'); continue; }
+      if (needsFurnace) {
+        const furnaceReservation = this.board.reserve({ jobId: job.id, kind: 'furnace_use', key: bill.furnaceUid, quantity: 1, ttlMs: this.plan.ttlMs });
+        if (!furnaceReservation) { this.board.cancel(job.id, 'furnace_busy'); bill.status = 'blocked'; bill.gap = 'furnace_busy'; bill.gapDetail = null; continue; }
+      }
       bill.status = 'queued'; bill.jobId = job.id; bill.gap = null; bill.gapDetail = null; bill.attempts++;
       this.stats.jobsCreated++; this.cycle++;
       this.room.agents.record('manager:bill_job_created', { manager: this.id, jobId: job.id, billId: bill.id, itemId: bill.itemId, batches: planned.batches, containerUid: bill.containerUid, deps });

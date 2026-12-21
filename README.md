@@ -2010,7 +2010,12 @@ output plus charcoal coproduct → deposit both. When a following craft needs
 more charcoal than the smelt coproduct plus chest stock, the manager adds an
 explicit `burn` op (the same furnace, wood only) to make the deficit before
 that craft. Ops still run bottom-up in one `craft_bill` job under the same
-`craft_container` reservation.
+`craft_container` reservation. A bill whose plan contains a `smelt` or `burn`
+op also takes an exclusive **`furnace_use` reservation** on its `furnaceUid`
+for the job's duration. Another smelt/burn bill (even on a different chest)
+sees the furnace busy and reports gap `furnace_busy` until it is released;
+craft-only bills are not blocked by a busy furnace. The reservation is renewed
+with the job lease and released on completion/failure/cancel.
 
 Verified in `node dbg/smelt_bill_unit.js` **10/10**:
 
@@ -2066,11 +2071,24 @@ sulfur source node to gunpowder in one manager:
   `raw_materials_needed`; restoring the source posts fresh gather+craft jobs
   and completes the full chain physically (attempts2, one failed job recorded).
 
+`node dbg/furnace_reservation_unit.js` **3/3** verifies furnace contention: two
+metal:10 smelt bills on different chests (ya, yb) plus a build_plan craft bill
+on a third chest (yc) sharing the plan furnace `kiln` and two workers. First
+tick: metal-a holds `furnace_use kiln` + `craft_container ya` and runs; metal-b
+is blocked `furnace_busy` with no job; the craft-only make-plan bill is not
+blocked and runs concurrently on the second worker (two craft_container
+reservations, one furnace_use). After a real-clock drive all three jobs/bills
+complete, metal-b's job only starts after metal-a's job ended, the furnace
+reservation is released and the one real furnace produced metal20 charcoal27
+(second burn carries fractional progress → charcoal14 in yb) with both worker
+inventories tools-only and chests ya=metal10+charcoal13+wood283,
+yb=metal10+charcoal14+wood283, yc=build_plan1.
+
 **Still not full Phase 5.** BaseManager still does not generate multi-level
 ingredient subjob chains beyond raw-need gathers (a bill's smelt/craft steps
 are one ordered job script), build or place furnaces/chests, reserve furnace
-inputs/outputs or chest slots, or execute the two-worker end-to-end
-C4/rifle-ammunition raid package. Raw subjobs come only from configured
+ore/fuel slots, chest slots or item quantities, or execute the two-worker
+end-to-end C4/rifle-ammunition raid package. Raw subjobs come only from configured
 `plan.sources` (ore/stone nodes), not trees/wood or hemp/cloth; tree/log
 gathering and fuel-wood sourcing are not planned. A smelt op is limited to
 one ore stack (≤ MAX_STACK ore, ≤ furnace fuel capacity wood); larger plans
