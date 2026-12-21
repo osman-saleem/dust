@@ -78,8 +78,9 @@ There are no circular dependencies. `config.js` and `util.js` are leaves.
   server player volumes and alone decides player damage/embedded drops.
   Legacy `player:hit` ops are ignored. Non-player world stops are deferred to
   the next tick and cannot cancel a player hit.
-- Trap-door/owner state: health can only be lowered by owner state, never healed
-  except explicit `player:respawn`; hunger/water fixed100.
+- Trap-door/owner state: health and hunger/water can only be lowered by owner
+  state, never healed except explicit room actions (`player:respawn` reset,
+  `player:eat` fixed +5 hunger for a real stored berry); hunger/water persist.
 - Door code locks live in the door deployable's replicated `data.lock` (`locked`,
   four-digit `code`, unique authorized client-id list, mount `side`). The room
   validates `lock:code`/`lock:authorize`, unions successful authorizations,

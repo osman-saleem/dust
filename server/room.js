@@ -7,7 +7,7 @@ const furnace = require('./furnace');
 const combat = require('./combat');
 const { AgentRuntime } = require('./agents/runtime');
 const { handleChatCommand } = require('./commands');
-const { ROOT, DEFAULT_PORT, WS_GUID, DAY_LENGTH, CHOP_HITS, LOG_HITS, RESOURCE_HITS, ARROW_SPEED, ARROW_GRAVITY, ARROW_LEN, ARROW_EMBED, ARROW_MAX_AGE, ARROW_STEP_METERS, ARROW_EYE_HEIGHT, ARROW_DAMAGE_BODY, ARROW_DAMAGE_HEADSHOT, GUN_SPECS, BANDAGE_APPLY_MS, BANDAGE_HEAL, C4_FUSE_MS, C4_BUILD_DAMAGE, C4_DOOR_DAMAGE, BERRY_REGROW_MS, BACKPACK_LIFETIME_MS, BACKPACK_SLOTS, MAX_PLAYER_PROFILES, MAX_STACK, CHEST_GRIDS, CHAT_MAX_LENGTH, CHAT_HISTORY_LIMIT, FURNACE_WOOD_CAPACITY, FURNACE_WOOD_PER_SECOND, FURNACE_CHARCOAL_PER_WOOD, FURNACE_SIM_STEP, FURNACE_ORE_KINDS, FURNACE_OUTPUT_KINDS, FURNACE_RECIPES, PLAYER_COLORS, MIME } = config;
+const { ROOT, DEFAULT_PORT, WS_GUID, DAY_LENGTH, CHOP_HITS, LOG_HITS, RESOURCE_HITS, ARROW_SPEED, ARROW_GRAVITY, ARROW_LEN, ARROW_EMBED, ARROW_MAX_AGE, ARROW_STEP_METERS, ARROW_EYE_HEIGHT, ARROW_DAMAGE_BODY, ARROW_DAMAGE_HEADSHOT, GUN_SPECS, BANDAGE_APPLY_MS, BANDAGE_HEAL, C4_FUSE_MS, C4_BUILD_DAMAGE, C4_DOOR_DAMAGE, BERRY_REGROW_MS, BERRY_HUNGER_RESTORE, BACKPACK_LIFETIME_MS, BACKPACK_SLOTS, MAX_PLAYER_PROFILES, MAX_STACK, CHEST_GRIDS, CHAT_MAX_LENGTH, CHAT_HISTORY_LIMIT, FURNACE_WOOD_CAPACITY, FURNACE_WOOD_PER_SECOND, FURNACE_CHARCOAL_PER_WOOD, FURNACE_SIM_STEP, FURNACE_ORE_KINDS, FURNACE_OUTPUT_KINDS, FURNACE_RECIPES, PLAYER_COLORS, MIME } = config;
 const { clampNum, vec3, vec4, cleanText, sanitizeHit, sanitizeRoom, sanitizePlayerToken, normalizeStack, sanitizeInventory, cloneStacks, zeroMap, normalizeChestState, cloneChestState } = util;
 const DEPLOY_TYPES = ['door', 'ladder', 'furnace', 'chest', 'small_chest'];
 function isChestType(type) { return Object.prototype.hasOwnProperty.call(CHEST_GRIDS, type); }
@@ -383,11 +383,13 @@ class Room {
     // (normal local damage / legacy debug hooks) but never heal it here:
     // server-confirmed arrow hits are authoritative, and a stale packet sent
     // before the hit must not roll the wound back. Only player:respawn heals.
-    // Hunger and water have no mechanics yet and stay fixed at 100.
+    // The owner client drains hunger/water on game time and reports the
+    // rounded values. Like health, stale state can only LOWER these values;
+    // healing/feeding raises them solely through explicit room APIs below.
     const wasAlive = p.health > 0;
         p.health = Math.min(p.health, clampNum(s.health, 0, 100, p.health));
-        p.hunger = 100;
-        p.water = 100;
+    p.hunger = Math.min(p.hunger, clampNum(s.hunger, 0, 100, p.hunger));
+    p.water = Math.min(p.water, clampNum(s.water, 0, 100, p.water));
         p.alive = p.health > 0;
         if (!p.alive) delete client.bandageUse;
     if (!p.alive && wasAlive) p.diedAt = Date.now();
@@ -530,6 +532,22 @@ class Room {
         if (!pr.inventory.some((s) => s && s.id === 'bandage' && s.count > 0)) return;
         const now = Date.now();
         c.bandageUse = { startedAt: now, endsAt: now + BANDAGE_APPLY_MS };
+        return;
+      }
+      case 'player:eat': {
+        // Eaten food is validated and consumed against the stored physical
+        // profile inventory. Berries restore the shared fixed +5 hunger (cap
+        //100) even though the client already showed its one-second result.
+        const p = c.player, pr = c.profile;
+        if (!p.alive || !(p.health > 0) || !pr || !Array.isArray(pr.inventory)) return;
+        if (msg.food !== 'berries') return;
+        const stack = pr.inventory.find((s) => s && s.id === 'berries' && s.count > 0);
+        if (!stack) return;
+        stack.count--; if (stack.count <= 0) { const i = pr.inventory.indexOf(stack); if (i >= 0) pr.inventory[i] = null; }
+        const applied = Math.min(BERRY_HUNGER_RESTORE, 100 - p.hunger);
+        p.hunger = Math.min(100, p.hunger + BERRY_HUNGER_RESTORE);
+        this.broadcast({ t: 'player:fed', target: c.id, food: 'berries', amount: applied, hunger: p.hunger, water: p.water, by: c.id });
+        this.broadcast({ t: 'player:state', state: { ...p } });
         return;
       }
       case 'player:bandage:cancel': {
@@ -1386,7 +1404,7 @@ class Room {
         ...rp, id, name, color,
         x: clampNum(rp.x, -10000, 10000, 0), y: clampNum(rp.y, -1000, 5000, 0), z: clampNum(rp.z, -10000, 10000, 0),
         yaw: clampNum(rp.yaw, -1e6, 1e6, 0), headYaw: clampNum(rp.headYaw, -1e6, 1e6, 0), pitch: clampNum(rp.pitch, -1.6, 1.6, 0),
-        ready: rp.ready === true, health, hunger: 100, water: 100, alive,
+        ready: rp.ready === true, health, hunger: clampNum(rp.hunger, 0, 100, 100), water: clampNum(rp.water, 0, 100, 100), alive,
         diedAt: alive ? null : (Number.isFinite(Number(rp.diedAt)) ? Number(rp.diedAt) : null),
         tool: typeof rp.tool === 'string' ? rp.tool.slice(0, 24) : '',
       };

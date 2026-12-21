@@ -292,8 +292,9 @@ work. `/work` creates the worker and starts its script.
   over the icon, early no consumption and final 94→99 hunger. Screenshots
   `dbg/task62_berry_bush.png`, `task62_berries_picked.png`,
   `task62_berries_holding.png`, `task62_berries_eating.png` inspected. The
-  probe seeds hunger=94 only for the cap/heal arithmetic check; live natural
-  hunger/water depletion is the next backlog item.
+  probe seeds hunger=94 for its arithmetic check; the later survival item
+  makes natural depletion live, and the final held-berry check now uses the
+  real draining hunger value.
 
 ## Resource density and island stewardship (respawn)
 
@@ -375,9 +376,30 @@ overlap.
   vitals at 100 and restores hidden-cursor camera control.
   `window.__island.respawnPlayer()` exposes the same reset for tests, and
   `window.__island.vitals` reports the current values and last damage.
-- **Water** and **Hunger** are fixed at 100 for now: no decay, eating,
-  drinking, or other mechanic controls either one yet. Their bars stay full
-  while running, taking damage, dying, and respawning.
+- **Water** and **Hunger** are live 0–100 mechanics. From the first real click
+  both continuously drain on game time at **1 point per minute normally** and
+  **10 points per minute while genuinely sprinting** (holding Shift while
+  moving forward; standing still or walking is the normal rate). Both use the
+  same rate, preserve fractional values in state, round only the HUD display
+  to 0.1, clamp at 0 and stop draining while dead. Damage does not reset
+  them. Respawn resets both to fresh 100s as a new character. States travel at
+  20 Hz with the existing owner player state so observers, late joiners and
+  persistent profiles see the same values. The room accepts only decreases
+  from the owner's state packets, preventing stale packets rolling back a
+  drain; the explicit `player:eat` room action consumes a physical berry and
+  raises hunger by the shared +5. `window.__island.survival` exposes
+  `snapshot()`, `hunger`, `water`, `config`, `stats` and `advance(seconds,
+  {sprinting})` for deterministic game-time checks. `node
+  dbg/task63_survival_rates.js` passes 12/12: authoritative room monotonic
+  sync/feeding/persistence, real stationary 2.2 s measured ~1.0004/min on
+  both bars, real held Shift+W moved >11 m and measured ~9.5/min (~9.5×,
+  both bars), observer live updates, real held berry +5 feeding to observer,
+  integrated exact −1,−1,−10 per-minute deltas and clamp0. Updated
+  `node dbg/task19_vitals.js` to expect draining near-full hunger/water while
+  retaining all health/death assertions: PASS 28/28. `node
+  dbg/task62_berries.js` again PASS 14/14. Not added: starvation/dehydration
+  damage, thirst drinking, or water restoration sources; these were not
+  requested here.
 
 The HUD provides the live damage/death/respawn path. Arrow hits use it too
 (see below); fall damage remains a separate backlog item.
