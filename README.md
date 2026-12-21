@@ -1976,28 +1976,72 @@ manager, and bill/job/reservation records stay derived and are not exported.
 `attempts` and `completedAt`.
 
 Honest gaps: missing ingredients are reported as `raw_materials_needed`;
-smelt-dependent recipes (for example gunpowder from sulfur ore and wood) are
-reported as `smelting_not_supported` until real smelt jobs exist; a recipe with
-no production route reports `no_production_route`; a plan needing more
-ingredients/batches than the WorkerRunner step limit reports `bill_too_large`.
-If a human steals a reserved ingredient mid-job, the real withdraw fails, the
-job is recorded failed and the bill reopens and reports the real gap; restoring
-the ingredients lets a new live-stock plan retry and finish (bounded by
-`maxAttempts`). A bill completes once its wanted output count is physically in
-the chest, so pre-existing output stock counts. `node dbg/craft_bill_unit.js`
-**10/10** covers a one-craft bill (20 wood → 1 plan, conservation, tools-only
-worker), two-batch scaling (40 wood → 2 plans, two 5 s craft actions), missing
-material gap → restock → completion, smelting gap → real sulfur/charcoal →
-gunpowder craft, stolen ingredient failure → restore → retry, and two bills
-sharing one chest running serialized. `node dbg/jobs_unit.js` **14/14** remains
-green.
+a recipe with no production route reports `no_production_route`; a plan
+needing more ingredients/batches than the WorkerRunner step limit reports
+`bill_too_large`; a smelt-dependent bill without a real furnace reports
+`unknown_furnace` (the smelt-bill slice below executes those when a real
+furnace is provided). If a human steals a reserved ingredient mid-job, the
+real withdraw fails, the job is recorded failed and the bill reopens and
+reports the real gap; restoring the ingredients lets a new live-stock plan
+retry and finish (bounded by `maxAttempts`). A bill completes once its wanted
+output count is physically in the chest, so pre-existing output stock counts.
+`node dbg/craft_bill_unit.js` **10/10** covers a one-craft bill (20 wood → 1
+plan, conservation, tools-only worker), two-batch scaling (40 wood → 2 plans,
+two 5 s craft actions), missing material gap → restock → completion, missing
+furnace gap → real sulfur/charcoal intermediates → gunpowder craft, stolen
+ingredient failure → restore → retry, and two bills sharing one chest running
+serialized. `node dbg/jobs_unit.js` **14/14** remains green.
 
-**Still not full Phase 5.** BaseManager does not yet generate ingredient
-subjobs or dependency chains, build/place furnaces or chests, load/operate/
-unload real furnaces, reserve chest slots, or execute two-worker end-to-end
-gunpowder→C4/rifle-ammunition raid-package production. Planning can describe
-smelt chains, but this execution slice only runs hand-craft bills from
-already-stocked ingredients.
+### Phase 5 progress — BaseManager smelt bills and the raw→gunpowder chain
+
+Smelt bills extend the same `bills` contract. A bill may name a
+`FURNACE_RECIPES` output (`itemId: 'metal' | 'sulfur' | 'high_quality_metal'`)
+or a craft bill whose ingredients need smelting (for example `gunpowder`).
+The plan needs a real existing furnace: set `furnaceUid` on the `BasePlan` or
+on the bill. `WorkerRunner` gained a real `waitFurnace` step (validated uid,
+optional item id/count, bounded `timeoutMs`): the worker stands at the furnace
+and waits until the Room's own furnace simulation reports it off and the
+wanted output is physically in the output slots — it never advances or writes
+furnace state itself.
+
+A smelt op becomes a real script: withdraw ore + fuel wood from the chest →
+load wood fuel → load ore → operate on → `waitFurnace` → unload the real
+output plus charcoal coproduct → deposit both. When a following craft needs
+more charcoal than the smelt coproduct plus chest stock, the manager adds an
+explicit `burn` op (the same furnace, wood only) to make the deficit before
+that craft. Ops still run bottom-up in one `craft_bill` job under the same
+`craft_container` reservation.
+
+Verified in `node dbg/smelt_bill_unit.js` **10/10**:
+
+- Direct `metal:10` bill from chest metal_ore20 + wood300: one smelt op
+  (metal_ore10, 30 s, fuel wood17). The real furnace ends off/empty with
+  produced metal10 + charcoal13; chest ends metal10, charcoal13, metal_ore10,
+  wood283; worker tools-only.
+- Full intermediate chain: chest sulfur_ore40 + wood300 with `gunpowder:1`
+  expands to `smelt:sulfur` (sulfur_ore20, fuel17, 30 s) →
+  `burn:charcoal` (extra charcoal17 from wood22) → `craft:gunpowder`
+  (sulfur20 + charcoal30). The real worker runs 19 steps through two furnace
+  burns and a timed craft; the chest ends gunpowder1, sulfur_ore20, wood261,
+  charcoal1 and the furnace recorded sulfur20 + charcoal31 (the planner
+  credited 30; real fractional charcoal progress carries one whole extra unit).
+- `unknown_furnace` when no real furnace; `raw_materials_needed` with
+  `gapDetail.wood` when fuel wood is short. Removing the furnace mid-job makes
+  the real worker fail `unknown_furnace`, the bill reopens/blocks, and putting
+  the furnace back retries from live chest stock and completes — withdrawn ore
+  and wood physically stay in the worker inventory (no duplication/teleport).
+- `craft_bill_unit.js` **10/10** remains green (its no-furnace gunpowder case
+  now reports `unknown_furnace`; with real intermediates it still crafts
+  without a smelt op).
+
+**Still not full Phase 5.** BaseManager does not yet generate separate
+ingredient subjobs or dependency chains (a bill is one ordered job script),
+build or place furnaces/chests, reserve furnace inputs/outputs or chest slots,
+or execute the two-worker end-to-end C4/rifle-ammunition raid package. Smelt
+inputs (ore and fuel wood) must already be in the bill chest; raw-resource
+gathering for smelt bills is not planned as subjobs. A smelt op is limited to
+one ore stack (≤ MAX_STACK ore, ≤ furnace fuel capacity wood); larger plans
+report `smelt_too_large`.
 
 ### Phase 6 — first tactical combat slice
 
