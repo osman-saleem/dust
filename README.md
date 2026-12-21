@@ -128,9 +128,9 @@ back to gameplay as with ordinary chat):
    blue Miner walks to the real ore, equips a pickaxe, physically swings five
    times, carries the ore back, and deposits it into the yard chest. The panel
    shows `WORKING`, the current activity (`Walking — 4.2 m left`,
-   `Mining sulfur-50`, `Depositing sulfur_ore`), a progress bar, hit count
+   `Pickaxe mining sulfur-50`, `Depositing sulfur_ore → chest at x, z`), a progress bar, hit count
    `0 / 5 … 5 / 5 hits`, ore gained, and step progress. The final card turns
-   green: `DONE — Work complete — deposited 107 sulfur_ore`.
+   green: `DONE — Stored 107 sulfur_ore in yard chest at x, z`. The Dust start message explicitly names the newly built yard chest and its coordinates; HUD tool text follows the actual held tool and deposit/final text names the real chest destination. Stored is shown only after the real container slot contents changed.
 4. `/work` is a **sandbox demo command**, not a resource-free survival
    recipe: it registers the real nearby client-rendered ore/tree locations,
    creates a local navigation arena, and provisions a foundation + empty chest

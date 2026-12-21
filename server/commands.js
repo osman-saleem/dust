@@ -216,7 +216,7 @@ function workerCommand(room, client, args, payload) {
   ];
   const started = room.botRunScript(bot.id, { name: node.type + ' work loop', speed: WORK_SPEED, steps });
   if (!started.ok) { room.removeBot(bot.id); return fail('Could not start the worker: ' + (started.reason || 'unknown_error') + '.'); }
-  const message = 'Started ' + bot.name + ' (' + bot.id + '): ' + WORK_HITS + ' pickaxe hits on ' + node.type + ' node ' + node.id + ', return to the yard, deposit ' + primary + '.';
+  const message = 'Started ' + bot.name + ' (' + bot.id + '): ' + WORK_HITS + ' pickaxe hits on ' + node.type + ' node ' + node.id + '. Built a yard chest for the deposit at ' + camp.yard.x.toFixed(1) + ', ' + camp.yard.top.toFixed(1) + ', ' + camp.yard.z.toFixed(1) + '.';
   systemMessage(room, null, message, true);
   room.agents.record('command:work', { by: client.id, botId: bot.id, nodeId: node.id, chestUid: camp.chestUid, itemId: primary });
   return { handled: true, command: 'work', ok: true, bot, run: started, nodeId: node.id, itemId: primary, chestUid: camp.chestUid, message };
