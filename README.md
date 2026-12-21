@@ -68,10 +68,53 @@ Press **T**, type a slash command, and press **Enter** (the chat composer closes
 back to gameplay as with ordinary chat):
 
 ```text
-/spawnbot              spawn a bot named Scout
+/spawnbot              spawn a standing bot named Scout
 /spawnbot Nova Prime   spawn a bot with a custom display name
+/work                  beside an ore node, spawn a Miner with a visible job
+/work Rigin            same, with a custom bot name
 /help                  list the available commands
 ```
+
+### Watch a working bot in-game: `/work [name]`
+
+1. Walk up to any visible ore boulder (stone, sulfur, metal, or the pale
+   high-quality metal). The nearest sulfur field to the usual spawn is about
+   100 m away, around `x=150.9, z=34.3`.
+2. Stand beside it, aim the reticle at **open ground next to the boulder** (not
+   on the ore itself), press **T**, type `/work` or `/work Rigin`, and press
+   **Enter**.
+3. Watch the bot and the **BOT WORK** panel under the ONLINE roster. The new
+   blue Miner walks to the real ore, equips a pickaxe, physically swings five
+   times, carries the ore back, and deposits it into the yard chest. The panel
+   shows `WORKING`, the current activity (`Walking — 4.2 m left`,
+   `Mining sulfur-50`, `Depositing sulfur_ore`), a progress bar, hit count
+   `0 / 5 … 5 / 5 hits`, ore gained, and step progress. The final card turns
+   green: `DONE — Work complete — deposited 107 sulfur_ore`.
+4. `/work` is a **sandbox demo command**, not a resource-free survival
+   recipe: it registers the real nearby client-rendered ore/tree locations,
+   creates a local navigation arena, and provisions a foundation + empty chest
+   yard behind the bot for that loop. Those are real world records/messages
+   visible to every client. It works for an ore field; `/work` with no ore
+   within18 m explains how to use it. The first camp in a room is reusable for
+   later `/work` runs once its node is no longer assigned—aim at another open
+   patch, since the previous Miner still stands on its yard stop. A different
+   ore field needs a fresh room/server run because one Phase3 arena exists per
+   room.
+
+```powershell
+# Fresh ephemeral real-browser demo (does not touch your running server)
+$env:SHOT='1'; node dbg/work_chat_browser.js; Remove-Item Env:SHOT
+# Fast server-only command/camp/HUD projection probe
+node dbg/work_command_unit.js
+```
+
+The real-browser probe prints **7/7** and writes
+`dbg/agents_worker_hud_gathering.png` (Miner mid-swing at sulfur with the blue
+HUD showing `Mining sulfur-50`, `2 / 5 hits`, `+42 sulfur_ore`) and
+`dbg/agents_worker_hud_complete.png` (green `DONE`, `107 sulfur_ore`, `4 / 4`
+steps beside the actual yard chest). Normal `/spawnbot` remains useful for
+placing a standing actor where you look; it intentionally does not assign
+work. `/work` creates the worker and starts its script.
 
 - **Where it spawns.** Aim the centre reticle at terrain or at a live
   structural floor/wall top, then open chat and send `/spawnbot [name]`.
@@ -102,8 +145,23 @@ back to gameplay as with ordinary chat):
   `Try /help` reply.
 - **Normal chat is unchanged.** Text not starting with `/` still broadcasts
   normally. Commands are case-insensitive. The composer placeholder now hints
-  at `/spawnbot [name]`. A command-spawned bot starts standing at its spot; it
-  has no automatic navigation route or planner.
+  at `/work [name]`. `/spawnbot` still creates a standing actor with no
+  automatic route/task. `/work` gives one bot an explicit four-step physical
+  loop and publishes its live progress to the HUD; no general planner/job
+  board exists yet.
+- **Live bot-work HUD.** Every `WorkerRunner` transition/progress update
+  broadcasts transient `{t:'worker:task', task}` to all clients. The task
+  projection is bounded public text/numbers: bot id, run name, status/reason,
+  current step/type/tool/ore/item, hit counts/gained primary reward, walking
+  distance, cycle/step counts and final actual result. No inventory, sockets,
+  paths or private lock data is included. The client stores it at
+  `MP.botTasks`, includes snapshots in `welcome.tasks`, clears on leave, and
+  renders `#worker-hud` under the roster with textContent-only dynamic values.
+  Statuses are WORKING (blue), INTERRUPTED/PAUSED (amber), DONE (green),
+  FAILED/STALLED (red), CANCELLED. Updates are limited to ~5 Hz on the same
+  authoritative clock; final/interrupt events publish immediately. Manual
+  `botRunScript` calls, not only `/work`, get the same in-game cards. The card
+  remains as the last run status for that bot until replaced/removed.
 
 ## Source layout
 
@@ -1240,9 +1298,11 @@ room.botStopNavigation('bot-alice'); // stop now and clear moving/speed
 `server/agents/world-view.js` and `server/agents/worker.js` add the handoff's
 Phase 4 slice. `AgentRuntime` attaches a read-only `WorldView` at
 `room.worldView` and an interruptible `WorkerRunner` at `room.agents.worker`.
-They are available without enabling extra client code. A worker is still a
-script runner: it executes explicit steps; it is not the Phase 5 job board or
-an autonomous base planner.
+The runner is now directly usable in-game: `/work [name]` beside a real ore
+node provisions a small sandbox work camp and starts a visible Miner loop, and
+every worker publishes live progress to the client's **BOT WORK** HUD. A worker
+is still a script runner: it executes explicit steps; it is not the Phase 5
+job board or an autonomous base planner.
 
 ```js
 // Static ore/tree locations are registered by the server adapter that owns
@@ -1387,8 +1447,49 @@ room.botCancelTask('bot-miner', 'shift_over');     // terminal
   rendered chest on its foundation in the same forest). The probe authors a
   physical foundation+chest fixture through normal `build:add`/`deploy:add`
   records because this slice tests the worker, not placement again.
+- **In-game work camp + progress HUD.** `/work [name]` in chat (stage17
+  attaches its strict look-ray ground target and bounded actual nearby
+  resource/tree metadata) is handled by `server/commands.js` `workerCommand`.
+  It registers the real client-rendered ore/tree catalog in WorldView, enables
+  one local real-terrain navigation arena (cell1, min/max bounds around target
+  and nearest ore with10 m pad, real tree/node obstacles), selects the nearest
+  live unassigned ore within18 m, and provisions a sampled foundation+real
+ 48-slot chest yard behind the spawner via ordinary `build:add`/`deploy:add`
+  fixture records. It spawns an ordinary blue Miner with axe+pickaxe and runs
+  the explicit loop equip→five pickaxe hits→goto spawn→deposit primary reward
+  in that yard chest. This is a sandbox demo provision: it creates the yard
+  rather than requiring crafted chest/foundation, and accepts bounded scenery
+  observations from the calling local client because there is no automatic
+  global server catalog yet. Only one camp/arena per room; same camp reusable
+  sequentially at another unoccupied open patch; assigned nodes reject concurrent second workers. No ore near
+  the target gives private guidance. `/spawnbot` remains the general standing
+  actor command.
+- **Published progress.** `WorkerRunner` broadcasts bounded transient
+  `worker:task` projections (`_summary`) at start/step changes/action results/
+  interrupt/resume/final, plus throttled (~180 ms authoritative action clock)
+  movement updates. Fields include bot/run/name/status/reason, step index/count/
+  type/label/tool/resource/item, gather `current/total/unit='hits'` and gained
+  totals, walking remaining/initial distance, deposit count queued, cycle/
+  repeat/interruption counts and final physical deposit result. No inventory
+  array, path, socket or secrets are sent. Welcome includes `tasks` for live
+  runs; client `MP.botTasks` stores them, `worker:task` updates them, leave
+  clears them. Stage17 renders `#worker-hud` below the roster as click-through
+  blue cards with textContent-only values and clamped width bars. WORKING,
+  PAUSED/INTERRUPTED amber, DONE green, STALLED/FAILED red, CANCELLED; activity
+  shows Equipping, Walking distance, Mining id with `n / 5 hits` and gained
+  reward, Depositing item, then completed deposited count. Completed cards
+  remain as last status until the bot is removed/replaced. The HUD is driven by
+  real runner messages for any server API script, not hard-coded to `/work`.
+  `dbg/work_command_unit.js` **11/11** covers actual sulfur/tree command camp,
+  rendered fixture messages, real five-hit107 ore loop and progress messages;
+  `SHOT=1 node dbg/work_chat_browser.js` **7/7** real Edge types `/work Rigin`,
+  observes live HUD transitions/pickaxe swings/bar growth and green DONE,
+  producing inspected `dbg/agents_worker_hud_gathering.png` and
+  `dbg/agents_worker_hud_complete.png`.
 - **Limits/next.** This is one scripted worker loop over one registered small
-  arena/resource catalog, not Phase 5. No job records/priorities/reservations/
+  arena/resource catalog per room, not Phase 5. `/work` is a sandbox demo
+  provision rather than a survival construction flow or general command to
+  choose arbitrary recipes. No job records/priorities/reservations/
   BaseManager, no automatic multi-resource chooser or self-directed retries,
   no tree/log gathering through the runner, no full procedural server catalog
   generation, no general visibility for foliage/transparent windows, and no
@@ -1625,6 +1726,30 @@ Additional gameplay regressions:
   ordinary typed chat still reaches both. `agents_spawnbot_chat.png` inspected:
   clear third-person observer view shows Scout facing Alice with axe and name
   tag on real grass, Bob/Alice/Scout roster and blue Dust spawned line.
+- `node dbg/work_command_unit.js` — **11/11** deterministic `/work Rigin`
+  checks on actual sulfur-area catalog data: no-nearby-ore private guidance
+  with no mutations; real-terrain arena/catalog registration; spawned blue
+  Miner with physical tools at target; provisioned foundation and 48-slot
+  chest in world/messages; four-step five-hit task plus first public
+  worker:task; assigned-node rejection for concurrent second worker; actual
+  simulation completes 107 sulfur ore deposited, bot tools-only, node 9/14
+  health/hitsTaken5; progress messages include hit counts0..4/5, gained
+  values, walk remaining distance and deposit count; final done projection
+  bounded/no internals; reuse same camp after completion with no rebuild;
+  interrupted and cancelled projections update HUD state; removed bot absent
+  from listTasks.
+- `SHOT=1 node dbg/work_chat_browser.js` — **7/7** real Edge interactive
+  `/work Rigin`: human beside actual sulfur field warps/aims at real terrain,
+  presses T, types command, Enter. Server derives nearby actual ore/trees,
+  builds arena, spawns Rigin, renders provisioned yard fixture. DOM HUD visible
+  under roster as live blue card; sampled real progress shows Equipping,
+  Walking with distance, Mining sulfur-50, hits0..4 of5, changing bar, gained
+  ore text and Depositing sulfur_ore; final green DONE card `Work complete —
+  deposited 107 sulfur_ore`,100% bar,4/4 steps. Browser node9 health/5 hits,
+  rendered chest107 ore on real foundation, remote idle pickaxe bot at yard,
+  observer health100/zero errors. New inspected evidence
+  `dbg/agents_worker_hud_gathering.png` and
+  `dbg/agents_worker_hud_complete.png` show HUD live/green and actual world.
 - `node dbg/world_view_unit.js` — **22/22** deterministic server checks:
   validated resource/tree catalogs; detached sorted fresh snapshots with
   consumed health/hits/estimated remaining rewards; fallen trees only when

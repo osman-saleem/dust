@@ -87,13 +87,20 @@ small, cohesive stages under `client/stages/`.
   `shared/terrain-height.js`; stage01 only consumes `DustTerrain`, and Node's
   navigation browser probe checks the rendered/client samples agree.
 - Chat slash commands: stage17 `MP.sendChat` attaches the strict centre-screen
-  ground hit only for `/spawnbot`; stage08 renders blue `system:true` Dust
-  replies. Server parsing/validation lives in `server/commands.js`.
-- Phase 4 world view/worker runner is entirely server-side and uses existing
-  replication: pickaxe `equip` updates bot `tool`; `gather` sends the normal
-  `resource:hit`/swing poses; real navigation sends `player:state`; `deposit`
-  sends `chest:set`. No new client-stage protocol was needed. The browser
-  proof observes these ordinary avatar/world updates and does not drive the bot.
+  ground hit for `/spawnbot` and `/work`. For `/work` it also attaches bounded
+  `scene.resources`/`scene.trees` rows from the actual client-rendered
+  deterministic nearby scenery; server validates/uses them only to establish
+  the sandbox work camp. Stage08 renders blue `system:true` Dust replies.
+  Server parsing/validation lives in `server/commands.js`.
+- Phase 4 bot work still uses ordinary replication for physical effects:
+  pickaxe `equip` updates bot `tool`; `gather` sends normal `resource:hit` and
+  swing poses; navigation sends `player:state`; `deposit` sends `chest:set`.
+  Live HUD-only progress is a new transient `worker:task` message handled in
+  stage17 `S.tasks`/`MP.botTasks`; it is not persisted or part of player
+  inventory. Stage17 renders `#worker-hud` (index styles) with textContent-only
+  dynamic activity/counts and progress fill. Room welcome includes current
+  task projections; leave removes them. World effects remain ordinary world
+  messages and the browser proof never drives the bot.
 - Movement/ladders/vitals: stage 06 (render HUD in 08; network state in 17).
 - Escape options/mouse look: stage06 holds `MOUSE_LOOK_BASE=0.0022`,
   `MOUSE_SENSITIVITY {min:.2,max:3,step:.05,default:1}` and live
