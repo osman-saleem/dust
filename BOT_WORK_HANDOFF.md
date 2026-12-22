@@ -23,6 +23,16 @@ the old Phase 1–7 "done" labels below mean done to showcase/acceptance scope;
 the new plan starts with making WorkerRunner, tactics and missions share the
 new navigator instead of extending their arena-only movement.
 
+**Slice A progress (branch `feature/bot-shared-activities`, 2026-12-22):**
+first implementation is in the isolated worktree `.qwen/worktrees/bot-slice-a`.
+Read the README "Bot Slice A" section and current `todo-progress.md` entry.
+`room.enableActivities()` / `AgentActivityRuntime` now advances the layered
+`TerrainWalker` once for worker/tactical movement, with shared approach
+selection, per-door leases/queueing and cancel/interrupt cleanup. Temporary
+`/actdemo queue|guard`, `/actstatus`, `/actstop` commands exist to inspect this
+progress and must be removed later. Slices B–F remain open; do not treat the
+showcase `/basegen` materializer as bot construction.
+
 ---
 
 ## 1. Short answer: where are we?

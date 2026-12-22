@@ -193,9 +193,9 @@ function workerCommand(room, client, args, payload) {
     if (info) validTrees.push(info);
   }
   let camp = room._workerCamp || null;
-  const nav = room.agents.navigation;
+  if (room.agents.navigation) return fail('This room uses a legacy test arena. /work needs a fresh room for the shared work camp.');
+  room.enableActivities();
   if (!camp) {
-    if (nav) return fail('This room already uses a custom navigation arena. /work needs a fresh room so it can build its local work camp.');
     const node = validResources.slice().sort((a, b) => Math.hypot(a.x - target.x, a.z - target.z) - Math.hypot(b.x - target.x, b.z - target.z))[0];
     if (Math.hypot(node.x - target.x, node.z - target.z) < node.radius + 0.8) return fail('Aim at open ground beside the ore boulder, not on top of it.');
     const pad = 10;
@@ -203,7 +203,6 @@ function workerCommand(room, client, args, payload) {
     const obstacles = validResources.filter((r) => Math.hypot(r.x - target.x, r.z - target.z) <= WORK_ORE_RADIUS)
       .map((r) => ({ id: r.id, x: r.x, z: r.z, radius: r.radius }))
       .concat(validTrees.filter((t) => t.x >= bounds.minX - 2 && t.x <= bounds.maxX + 2 && t.z >= bounds.minZ - 2 && t.z <= bounds.maxZ + 2).map((t) => ({ id: 'tree-' + t.index, x: t.x, z: t.z, radius: t.radius })));
-    const createdNav = room.enableNavigation({ bounds, cell: 1, heightAt: terrain.sampleTerrain, obstacles, agentRadius: 0.36, maxSlope: 1, maxSlideSlope: 1.8 });
     // A paved yard is placed behind the spawn point, opposite the ore, with a
     // real chest on a sampled structural top. Ordinary build/deploy messages
     // let every connected real client render it.
@@ -223,10 +222,10 @@ function workerCommand(room, client, args, payload) {
     const slots = new Array(CHEST_GRIDS.chest.cols * CHEST_GRIDS.chest.rows).fill(null);
     const chest = { uid: owner + ':e1', owner, nid: 1, type: 'chest', data: { hostNid: 1, x: yard.x, z: yard.z, base: top, yaw: 0, supportType: 'foundation_sq' }, state: { items: slots }, updatedAt: Date.now() };
     room.world.deployables.set(chest.uid, chest); room.broadcast({ t: 'deploy:add', uid: chest.uid, owner, nid: 1, type: 'chest', data: chest.data, state: { items: slots.map((s) => s && { ...s }) } });
-    camp = room._workerCamp = { bounds, owner, buildUid: build.uid, chestUid: chest.uid, yard: { x: yard.x, z: yard.z, top }, resourceIds: new Set(validResources.map((r) => r.id)), navigation: createdNav };
+    camp = room._workerCamp = { bounds, owner, buildUid: build.uid, chestUid: chest.uid, yard: { x: yard.x, z: yard.z, top }, resourceIds: new Set(validResources.map((r) => r.id)) };
     room.agents.record('command:workcamp', { by: client.id, owner, bounds, chestUid: chest.uid, yard: camp.yard });
   } else {
-    if (room.agents.navigation !== camp.navigation) return fail('The work camp navigation is no longer active. Use a fresh room for /work.');
+    if (!room.agents.activities.enabled) return fail('Shared activities are not active for this work camp. Use a fresh room for /work.');
     const b = camp.bounds;
     if (target.x < b.minX + 1 || target.x > b.maxX - 1 || target.z < b.minZ + 1 || target.z > b.maxZ - 1) return fail('A work camp already exists elsewhere in this room. Restart into a fresh room to test another location.');
   }
@@ -480,20 +479,6 @@ function squadRoleCommand(room, client, args) {
 // payload.target for them in sendChat()).
 const SHOWCASE_RANGE = 44;
 
-// Ensure a local real-terrain navigation arena containing the aimed point.
-// An existing arena (from /work, /tactics or /base) is reused when the target
-// is inside its bounds; otherwise a new arena is built around the target.
-function ensureShowcaseNavigation(room, target, pad = 11) {
-  const nav = room.agents.navigation;
-  if (nav) {
-    const b = (nav.mesh && nav.mesh.bounds) || nav.bounds || null;
-    if (!b) return null;
-    if (target.x < b.minX + 1 || target.x > b.maxX - 1 || target.z < b.minZ + 1 || target.z > b.maxZ - 1) return null;
-    return nav;
-  }
-  const bounds = { minX: Math.floor(target.x - pad), maxX: Math.ceil(target.x + pad), minZ: Math.floor(target.z - pad), maxZ: Math.ceil(target.z + pad) };
-  return room.enableNavigation({ bounds, cell: 1, heightAt: terrain.sampleTerrain, obstacles: [], agentRadius: 0.36, maxSlope: 1, maxSlideSlope: 1.8 });
-}
 function showcaseGround(x, z) { const y = terrain.sampleTerrain(x, z); return y > 0.2 ? y : null; }
 
 // `/tactics [rifle|bow|patrol]` starts the Phase 6 tactical runtime in this
@@ -537,7 +522,8 @@ function tacticsDemoCommand(room, client, args, payload) {
   }
   if (room.agents.bots.size + specs.length > 64) return fail('Bot limit reached (64).');
   for (const s of specs) { const gy = showcaseGround(s.x, s.z); if (gy === null) return fail('Aim at open solid ground: the tactical demo needs dry land around that spot.'); s.y = gy; }
-  if (!ensureShowcaseNavigation(room, target, 11)) return fail('Aim inside the existing arena, or restart into a fresh room for another tactical demo.');
+  if (room.agents.navigation) return fail('This room has a legacy test arena. Use a fresh room for the shared-navigation tactical demo.');
+  room.enableActivities();
   const tactics = room.enableTactics({});
   const spawned = [];
   const faceDist = mode === 'bow' ? 5 : 6;
@@ -591,7 +577,8 @@ function baseDemoCommand(room, client, args, payload) {
     const y = showcaseGround(x, z); if (y === null) return fail('Not enough dry ground around that spot for the worker line. Aim at open land.');
     spots.push({ x, y, z });
   }
-  if (!ensureShowcaseNavigation(room, target, 12)) return fail('Aim inside the existing arena, or restart into a fresh room for another base demo.');
+  if (room.agents.navigation) return fail('This room has a legacy test arena. Use a fresh room for the shared-navigation base demo.');
+  room.enableActivities();
   const top = yardGround + 0.3, bottom = yardGround - 0.6;
   const seq = room._baseDemoSeq = (room._baseDemoSeq || 0) + 1;
   const owner = 'base-demo-' + seq, buildUid = owner + ':b1', chestUid = owner + ':e1', furnaceUid = owner + ':e2';
@@ -706,13 +693,8 @@ function missionDemoCommand(room, client, args, payload) {
   for (const pt of [target, blueLeader, blueBreacher, redGuard, redWatch, blueChestPt, redChestPt, stagingLeader, stagingBreacher, travelLeader, travelBreacher]) foundationChecks.push(pt);
   for (const pt of foundationChecks) if (showcaseGround(pt.x, pt.z) === null) return fail('Aim at open dry ground: the mission needs dry land for two bases and the approach between them.');
   for (const pt of [B, R, Fw]) for (const c of foundationPoly('foundation_sq', pt.x, pt.z, yaw)) if (showcaseGround(c[0], c[1]) === null) return fail('Not enough dry ground around that spot for the two bases. Aim at open land.');
-  const nav = ensureShowcaseNavigation(room, target, 15);
-  if (!nav) return fail('Aim inside the existing arena, or restart into a fresh room for the mission demo.');
-  const bounds = (nav.mesh && nav.mesh.bounds) || nav.bounds;
-  const needed = [B, R, Fw, blueLeader, blueBreacher, redGuard, redWatch, blueChestPt, redChestPt, stagingLeader, stagingBreacher, travelLeader, travelBreacher];
-  if (!bounds || needed.some((pt) => pt.x <= bounds.minX + 1 || pt.x >= bounds.maxX - 1 || pt.z <= bounds.minZ + 1 || pt.z >= bounds.maxZ - 1)) {
-    return fail('The existing navigation arena is too small for /mission (it needs about 20 m around the aim point). Use a fresh room (?room=name).');
-  }
+  if (room.agents.navigation) return fail('This room has a legacy test arena. Use a fresh room (?room=name) for the shared-navigation mission demo.');
+  room.enableActivities();
   const seq = room._missionDemoSeq = (room._missionDemoSeq || 0) + 1;
   const ownerBlue = 'mission-' + seq + '-blue', ownerRed = 'mission-' + seq + '-red';
   const buildUid = (owner, nid) => owner + ':b' + nid;
@@ -897,10 +879,8 @@ function campaignDemoCommand(room, client, args, payload) {
       placements.push(found);
     }
   }
-  const obstacles = placements.map((q, i) => ({ id: 'campaign-' + i + '-' + q.kind, x: q.x, z: q.z, radius: q.r }));
-  let nav;
-  try { nav = room.enableNavigation({ bounds, cell: 1, heightAt: terrain.sampleTerrain, obstacles, agentRadius: 0.36, maxSlope: 1, maxSlideSlope: 1.8 }); } catch (e) { nav = null; }
-  if (!nav) return fail('Could not build the campaign navigation arena around that spot. Try smoother open ground.');
+  if (room.agents.navigation) return fail('This room has a legacy test arena. Use a fresh room for the shared-navigation campaign demo.');
+  room.enableActivities();
   const w = room.world, view = room.worldView, resourcesByTeam = { blue: {}, red: {} };
   for (const q of placements) {
     if (q.kind === 'wood') {
@@ -1444,6 +1424,166 @@ function navMeshCommand(room, client, args) {
   return { handled: true, command: 'navmesh', ok: true, on: true, radius, total, revision: msg.revision, message };
 }
 
+// ---- TEMPORARY Slice A progress commands ---------------------------------
+// User-requested visibility for testing the shared activity/mover work. These
+// are deliberately provisional and should be removed once the slice has been
+// inspected in-game. They are not the future organic living-world interface.
+const ACTIVITY_DEMO_HELP = 'Temporary Slice A activity demos: /actdemo queue (default) aims at open ground, sandbox-places a small generated hut there, and starts two workers carrying 2 wood each on a real deposit to its inside chest; watch them share the real door. /actdemo guard spawns an armed Guard Worker and a tougher Yard Raider on open ground: the worker is interrupted by the visible threat, fights, then resumes its same walk. Use /actstatus [botId] for activity/mover/door/tactical detail and /actstop [botId|all] to cancel. These temporary demos seed the carried wood or weapons and are not yet organic gathering, building or combat.';
+
+function activityStatusText(info) {
+  if (!info) return 'Unknown bot.';
+  const a = info.activity, m = info.movement;
+  let text = (info.name || info.botId) + ' (' + info.botId + '): ' + a.kind + ' - ' + (a.label || '') + ' [' + a.status + ']';
+  if (a.kind === 'work') {
+    text += ', step ' + (Number.isInteger(a.stepIndex) ? (a.stepIndex + 1) + '/' + a.stepCount : '?') + ' ' + (a.stepType || '') + (a.stepLabel ? ' (' + a.stepLabel + ')' : '') + (a.reason ? ', reason ' + a.reason : '');
+  } else if (a.kind === 'tactical') {
+    text += ', target ' + (a.targetId || 'none') + (a.pausedWork ? ', work paused' : '') + (a.defending ? ', defending' : '');
+  }
+  if (m) {
+    text += '; mover ' + m.phase + ', ' + m.waypoints + ' waypoints, goal ' + Number(m.goal.x).toFixed(1) + ',' + Number(m.goal.z).toFixed(1) + ', replans ' + m.replans + ', door policy ' + m.doorPolicy;
+    if (m.phase === 'queued_door') text += ', waiting for door ' + m.gateWaitUid + ' held by ' + (m.leaseHolder || 'nobody') + ' (' + m.doorQueueMs + ' ms)';
+    else if (m.gates) text += ', ' + m.gates + ' door gate(s)' + (m.activeDoorLease ? ', holds door ' + m.activeDoorLease.uid : '');
+    text += ', shared ' + (info.shared ? 'ON' : 'off');
+  } else text += '; not moving';
+  return text + '.';
+}
+
+function activityDemoCommand(room, client, args, payload) {
+  const fail = (text) => { systemMessage(room, client, text); return { handled: true, command: 'actdemo', ok: false, reason: text, message: text }; };
+  const mode = String(args || '').trim().toLowerCase() || 'queue';
+  if (mode === 'help' || mode === '?') {
+    systemMessage(room, client, ACTIVITY_DEMO_HELP);
+    return { handled: true, command: 'actdemo', ok: true, help: true, message: ACTIVITY_DEMO_HELP };
+  }
+  if (mode !== 'queue' && mode !== 'guard') return fail('Usage: /actdemo [queue|guard], /actstatus [botId], /actstop [botId|all]. ' + ACTIVITY_DEMO_HELP);
+  if (room.agents.navigation) return fail('This room uses the old test arena. Use a fresh room (?room=actdemo) for the shared-activity demo.');
+  if (mode === 'guard' && room.agents.tactics && room.agents.tactics.fighters.size > 0) return fail('This room already has tactical fighters. Use a fresh room (?room=actguard) for the temporary guard demo.');
+  if (room.agents.bots.size + 2 > 64) return fail('Bot limit reached (64).');
+  const checked = validateGroundTarget(room, client, payload, '/actdemo');
+  if (!checked.ok) return fail(checked.message);
+  const target = checked.target, p = client.player, dh = Math.hypot(target.x - p.x, target.z - p.z);
+  if (dh > 48) return fail('Aim at open dry ground within 48 m for the temporary activity demo.');
+  room.enableActivities();
+  const seq = room._activityDemoSeq = (room._activityDemoSeq || 0) + 1;
+  if (mode === 'guard') {
+    const dirX = (target.x - p.x) / (dh || 1), dirZ = (target.z - p.z) / (dh || 1);
+    const dist = Math.max(3.2, Math.min(6.5, dh * 0.55));
+    const goal = { x: target.x - dirX * dist, z: target.z - dirZ * dist };
+    if (showcaseGround(goal.x, goal.z) === null) return fail('Aim at open dry ground for the guard demo.');
+    const sideX = -dirZ, sideZ = dirX;
+    let redPt = null;
+    for (const side of [1, -1]) for (const reach of [4.6, 5.6, 6.6, 3.8]) {
+      const x = target.x + sideX * side * reach, z = target.z + sideZ * side * reach;
+      if (showcaseGround(x, z) === null) continue;
+      if (!redPt || Math.hypot(x - target.x, z - target.z) > Math.hypot(redPt.x - target.x, redPt.z - target.z)) redPt = { x, z, y: showcaseGround(x, z) };
+      break;
+    }
+    if (!redPt) return fail('Not enough dry ground beside the aim point for the guard demo intruder.');
+    const ty = checked.groundY;
+    const blue = room.spawnBot({ name: 'Guard Worker', teamId: 'blue', position: [target.x, ty, target.z], yaw: Math.atan2(-dirX, -dirZ),
+      loadout: { tool: 'rifle', items: [{ id: 'rifle', count: 1 }, { id: 'rifle_bullets', count: 30 }, { id: 'axe', count: 1 }, { id: 'pickaxe', count: 1 }] } });
+    if (!blue) return fail('Could not spawn the guard demo worker.');
+    const blueRec = room.agents.get(blue.id); blueRec.player.health = 150;
+    const started = room.botRunScript(blue.id, { name: 'Temporary Slice A: guard the walk', speed: 2.4, steps: [
+      { type: 'goto', x: goal.x, z: goal.z, label: 'Walk out on guard duty' },
+      { type: 'goto', x: target.x, z: target.z, label: 'Walk back to the guard post' },
+    ] });
+    if (!started.ok) { room.removeBot(blue.id); return fail('Could not start the guard demo job: ' + started.reason); }
+    const tactics = room.enableTactics({ forgetMs: 700 });
+    room.registerFighter(blue.id, { weapon: 'rifle', squadId: 'actguard-blue', reactionMs: 150, aimErrorDeg: 3, retreatHealth: 0 });
+    const red = room.spawnBot({ name: 'Yard Raider', teamId: 'red', position: [redPt.x, redPt.y, redPt.z], yaw: Math.atan2(-(target.x - redPt.x), -(target.z - redPt.z)),
+      loadout: { tool: 'rifle', items: [{ id: 'rifle', count: 1 }, { id: 'rifle_bullets', count: 30 }] } });
+    if (!red) { room.removeBot(blue.id); return fail('Could not spawn the guard demo intruder.'); }
+    room.agents.get(red.id).player.health = 220;
+    room.registerFighter(red.id, { weapon: 'rifle', squadId: 'actguard-red', reactionMs: 1600, aimErrorDeg: 20, retreatHealth: 0 });
+    const runs = [{ botId: blue.id, name: blue.name, runId: started.runId, started: true, reason: null }, { botId: red.id, name: red.name, runId: null, started: true, reason: null }];
+    const record = { seq, mode: 'guard', bots: runs, startedAt: Date.now(), temporary: true };
+    room._activityDemoRecord = record;
+    const message = 'TEMPORARY Slice A guard demo [' + seq + '] started. Guard Worker (' + blue.id + ') walks a two-leg goto with a real rifle while Yard Raider (' + red.id + ') appears beside it. The worker should interrupt its work, fight back, then return to the same job. Use /actstatus every few seconds to watch activity and movement; /actstop all cancels. This is a sandbox-seeded tactical showcase, not general combat or autonomous raiding.';
+    systemMessage(room, null, message, true);
+    room.agents.record('command:actdemo', { by: client.id, seq, mode: 'guard', bots: runs.map((b) => b.botId) });
+    return { handled: true, command: 'actdemo', ok: true, mode, seq, bots: runs, message };
+  }
+  // Sandbox fixture only: the generated base supplies a real doorway, floors
+  // and an interior chest so the temporary demo can focus on shared movement.
+  const generated = basegenCommand(room, client, 'hut actdemo-' + seq, payload);
+  if (!generated || !generated.ok) return fail('Could not place the demo hut here: ' + (generated && generated.reason || 'basegen failed'));
+  const install = generated.install, chest = (generated.deployables || []).find((d) => d.type === 'chest' || d.type === 'small_chest');
+  if (!install || !chest) return fail('The temporary demo hut did not produce its interior chest.');
+  const yaw = Number(install.origin.yaw) || 0, nx = Math.sin(yaw), nz = Math.cos(yaw), sx = -nz, sz = nx;
+  const spots = [];
+  for (const dist of [3.8, 4.7, 5.6, 6.5, 7.4]) {
+    for (const lateral of [-0.55, 0.55, 0]) {
+      const x = install.origin.x + nx * dist + sx * lateral, z = install.origin.z + nz * dist + sz * lateral;
+      const y = showcaseGround(x, z);
+      if (y === null || spots.some((q) => Math.hypot(q.x - x, q.z - z) < 1.2)) continue;
+      spots.push({ x, y, z });
+      if (spots.length >= 2) break;
+    }
+    if (spots.length >= 2) break;
+  }
+  if (spots.length < 2) return fail('Not enough dry ground outside the demo hut for two workers. Aim at a more open spot.');
+  const spawned = [];
+  for (let i = 0; i < 2; i++) {
+    const spot = spots[i];
+    const bot = room.spawnBot({ name: 'Act Worker ' + (i === 0 ? 'A' : 'B'), teamId: 'blue', position: [spot.x, spot.y, spot.z], yaw: Math.atan2(-nx, -nz),
+      loadout: { tool: 'axe', items: [{ id: 'axe', count: 1 }, { id: 'pickaxe', count: 1 }, { id: 'wood', count: 2 }] } });
+    if (!bot) break;
+    spawned.push(bot);
+  }
+  if (spawned.length !== 2) { for (const b of spawned) room.removeBot(b.id); return fail('Could not spawn the two temporary demo workers.'); }
+  const runs = [];
+  for (const bot of spawned) {
+    const started = room.botRunScript(bot.id, { name: 'Temporary Slice A: share the hut door and deposit', speed: 2.6, steps: [
+      { type: 'goto', x: Number(chest.data.x), z: Number(chest.data.z), label: 'Walk through the shared door to the interior chest' },
+      { type: 'deposit', containerUid: chest.uid, itemId: 'wood', count: 2, label: 'Deposit 2 wood inside the demo hut' },
+    ] });
+    runs.push({ botId: bot.id, name: bot.name, runId: started.ok ? started.runId : null, started: !!started.ok, reason: started.ok ? null : started.reason });
+  }
+  const record = { seq, baseOwner: generated.owner, chestUid: chest.uid, bots: runs, startedAt: Date.now(), temporary: true };
+  room._activityDemoRecord = record;
+  const message = 'TEMPORARY Slice A demo [' + seq + '] started with the shared activity/mover ON. Generated hut ' + generated.owner + ' and spawned ' + spawned.map((b) => b.name + ' (' + b.id + ')').join(', ') + '. Each carries 2 wood, must walk through the real hut door to the interior chest ' + chest.uid + ', then deposit it. Watch the one-door bottleneck. Type /actstatus for live activity, path, wait and door-lease detail; /actstop all cancels. This demo seeds only those carried wood stacks via a sandbox fixture; it is not the final base-building or gathering system.';
+  systemMessage(room, null, message, true);
+  room.agents.record('command:actdemo', { by: client.id, seq, baseOwner: generated.owner, chestUid: chest.uid, bots: spawned.map((b) => b.id) });
+  return { handled: true, command: 'actdemo', ok: true, mode, seq, baseOwner: generated.owner, chestUid: chest.uid, bots: runs, message };
+}
+
+function activityStatusCommand(room, client, args) {
+  const id = String(args || '').trim();
+  const record = room._activityDemoRecord || null;
+  if (id) {
+    const info = room.botActivity(id);
+    if (!info) { const message = 'Unknown bot "' + id + '".'; systemMessage(room, client, message); return { handled: true, command: 'actstatus', ok: false, reason: message, message }; }
+    const text = activityStatusText(info);
+    systemMessage(room, client, text);
+    return { handled: true, command: 'actstatus', ok: true, botId: id, activity: info, message: text };
+  }
+  const ids = record ? record.bots.map((b) => b.botId).filter((x) => room.agents.get(x)) : [...room.agents.bots.keys()];
+  if (!ids.length) { const message = 'No bots to inspect. Aim at ground and try /actdemo.'; systemMessage(room, client, message); return { handled: true, command: 'actstatus', ok: true, message }; }
+  const states = ids.map((x) => room.botActivity(x)).filter(Boolean);
+  const leases = room.agents.terrainWalker.doorLeasesSnapshot();
+  const text = states.map(activityStatusText).join(' ') + (leases.length ? ' Door leases: ' + leases.map((l) => l.uid + ' -> ' + l.botId + (l.waiters.length ? ' (waiting: ' + l.waiters.join(', ') + ')' : '')).join('; ') + '.' : '');
+  systemMessage(room, client, text);
+  return { handled: true, command: 'actstatus', ok: true, states, leases, message: text };
+}
+
+function activityStopCommand(room, client, args) {
+  const token = String(args || '').trim();
+  const record = room._activityDemoRecord || null;
+  const ids = token && token !== 'all' ? [token] : (record ? record.bots.map((b) => b.botId) : [...room.agents.bots.keys()]);
+  const stopped = [];
+  for (const id of ids) {
+    const rec = room.agents.get(id); if (!rec) continue;
+    if (room.agents.tactics && room.agents.tactics.get(id)) room.setSquadOrder(id, 'hold');
+    if (room.agents.worker.isActive(id)) room.agents.worker.cancel(id, 'actstop');
+    room.agents.activities.cancelMove(id, 'actstop');
+    stopped.push(id);
+  }
+  const message = stopped.length ? 'Stopped temporary activity/movement for: ' + stopped.join(', ') + '.' : 'No matching bot to stop.';
+  systemMessage(room, client, message);
+  return { handled: true, command: 'actstop', ok: stopped.length > 0, stopped, message };
+}
+
 // Returns {handled:true, command, ok, ...}; non-slash text is not handled here.
 function handleChatCommand(room, client, text, payload = {}) {
   const raw = typeof text === 'string' ? text.trim() : '';
@@ -1470,6 +1610,9 @@ function handleChatCommand(room, client, text, payload = {}) {
   if (command === 'walkto') return walkToCommand(room, client, args, payload && typeof payload === 'object' ? payload : {});
   if (command === 'navstatus') return navStatusCommand(room, client, args);
   if (command === 'navmesh') return navMeshCommand(room, client, args);
+  if (command === 'actdemo') return activityDemoCommand(room, client, args, payload && typeof payload === 'object' ? payload : {});
+  if (command === 'actstatus') return activityStatusCommand(room, client, args);
+  if (command === 'actstop') return activityStopCommand(room, client, args);
   if (command === 'squad') return squadOrderCommand(room, client, args);
   if (command === 'formation') return squadFormationCommand(room, client, args);
   if (command === 'role') return squadRoleCommand(room, client, args);

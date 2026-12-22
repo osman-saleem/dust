@@ -1,8 +1,9 @@
 'use strict';
 // Phase 6 first tactical slice: perception, cover queries, squad contact
 // call-outs, human-like reaction delay, deterministic aim error and combat
-// priority interrupts/resume. Movement uses Phase 3, firing uses the real
-// Room.botFireGun path, and planning jobs stay in WorkerRunner.
+// priority interrupts/resume. Movement uses the shared activity/mover when it
+// is enabled (otherwise the explicit legacy arena test backend), firing uses
+// the real Room.botFireGun path, and planning jobs stay in WorkerRunner.
 const rules = require('../../shared/game-rules');
 const config = require('../config');
 const { clampNum } = require('../util');
@@ -28,6 +29,7 @@ class TacticalRuntime {
       suppressRadius: clampNum(options.suppressRadius, 0.2, 10, 2.2), suppressMs: clampNum(options.suppressMs, 100, 10000, 1400), suppressErrorScale: clampNum(options.suppressErrorScale, 1, 5, 1.6) };
     this.stats = { registered: 0, contacts: 0, interruptions: 0, resumed: 0, shots: 0, hits: 0, retreats: 0, coverMoves: 0, reloads: 0, roundsLoaded: 0, dryReloads: 0, flinches: 0, formationMoves: 0, calloutMoves: 0, searchMoves: 0, flankMoves: 0, suppressions: 0, defenseOrders: 0, defenseResumes: 0 };
   }
+  _shared() { return !!(this.runtime.activities && this.runtime.activities.enabled); }
   // Derived weapon/tuning baseline for balancing: shots to kill a 100 hp
   // target and time-to-kill (first shot at t=0, then weapon shot spacing or
   // bow nock time), plus the currently active tunables. Pure read-only copy.
@@ -118,12 +120,20 @@ class TacticalRuntime {
       st.flinchDmg = dmg; st.flinchErrorScale = Math.min(4, 1 + dmg / 20);
       st.flinchUntil = now + clampNum(Math.round(this.defaults.flinchMs * (0.5 + dmg / 40)), 100, this.defaults.flinchMaxMs);
       this.stats.flinches++; this.runtime.record('tactic:flinch', { botId: rec.id, damage: dmg, until: st.flinchUntil, errorScale: st.flinchErrorScale });
-      st.lastHitAt = p.lastHitAt; this._contact(board, st, p.lastHitBy, now); st.alertedAt = now; st.reactAt = now + st.reactionMs;
+      st.lastHitAt = p.lastHitAt; this._contact(board, st, p.lastHitBy, now); st.alertedAt = now;
+      // React once to the opening hit. Resetting the full reaction window on
+      // every landed shot would make a defender permanently unable to return
+      // fire against a fast automatic weapon; damage already adds flinch/suppression.
+      if (!(st.reactAt && st.reactAt >= now)) st.reactAt = now + st.reactionMs;
       st.status = 'reacting';
       const ctx = this.runtime.worker.active.get(rec.id);
       if (ctx && ctx.run.status === 'running' && this.runtime.worker.interrupt(rec.id, 'combat:' + p.lastHitBy)) { st.pausedWorker = true; st.interruptions++; this.stats.interruptions++; }
       if (this.runtime.actions.isBusy(rec.id) && !ctx) this.runtime.actions.cancel(rec.id, 'combat_interrupt');
-      if (this.runtime.navigation && this.runtime.navigation.isNavigating(rec.id) && !ctx) { this.runtime.navigation.cancel(rec.id, 'combat_interrupt'); st.orderedNav = false; }
+      if (!ctx) {
+        if (this._shared()) {
+          if (this.runtime.terrainWalker.isWalking(rec.id)) { this.runtime.activities.cancelMove(rec.id, 'combat_interrupt'); st.orderedNav = false; }
+        } else if (this.runtime.navigation && this.runtime.navigation.isNavigating(rec.id)) { this.runtime.navigation.cancel(rec.id, 'combat_interrupt'); st.orderedNav = false; }
+      }
       this.runtime.record('tactic:damaged', { botId: rec.id, attacker: p.lastHitBy, health: p.health });
     }
     // A working defender reacts to a *visible* hostile even while a timed
@@ -151,7 +161,24 @@ class TacticalRuntime {
   }
   findCover(botId, threatId, options = {}) {
     const rec = this.runtime.get(botId), threat = this.room.world.players.get(String(threatId)); const st = this.fighters.get(String(botId));
-    if (!rec || !threat || !st || !this.runtime.navigation) return [];
+    if (!rec || !threat || !st) return [];
+    if (this._shared()) {
+      const world = this.room.getNavWorld(), p = rec.player, radius = clampNum(options.radius, 1, 20, this.defaults.coverRange), found = [];
+      const overlay = typeof this.room.getTerrainObstacleOverlay === 'function' ? this.room.getTerrainObstacleOverlay() : null;
+      for (const r of [1.5, 2.5, 3.5, 5]) for (let i = 0; i < 12; i++) {
+        const a = i * Math.PI / 6, x = p.x + Math.cos(a) * r, z = p.z + Math.sin(a) * r;
+        if (Math.hypot(x - threat.x, z - threat.z) > radius) continue;
+        let y = world.supportAtOrBelow(x, z, p.y + 1.2);
+        if (y === null) y = this.runtime.terrainWalker.navigatorFor().heightAt(x, z);
+        if (!Number.isFinite(Number(y))) continue;
+        if (this.runtime.worldView.canSee(threat.id, { x, y: y + 1.1, z }, 80)) continue;
+        const path = world.findPath({ x: p.x, y: p.y, z: p.z }, { x, z, y }, { overlay, botId: rec.id });
+        if (!path.ok) continue;
+        found.push({ x, y, z, distance: path.cost, hiddenFrom: threat.id });
+      }
+      found.sort((a, b) => a.distance - b.distance); return found;
+    }
+    if (!this.runtime.navigation) return [];
     const mesh = this.runtime.navigation.mesh, p = rec.player, radius = clampNum(options.radius, 1, 20, this.defaults.coverRange), found = [];
     for (const r of [1.5, 2.5, 3.5, 5]) for (let i = 0; i < 12; i++) {
       const a = i * Math.PI / 6, x = p.x + Math.cos(a) * r, z = p.z + Math.sin(a) * r;
@@ -245,6 +272,12 @@ class TacticalRuntime {
     this.runtime.record('tactic:reloaded', { botId: rec.id, weapon: st.weapon, loaded: take, magazine: st.magazine, reserve: countInventory(rec, spec.ammoId) });
   }
   _startMove(st, rec, goal) {
+    if (this._shared()) {
+      const policy = st.order === 'retreat' || st.status === 'retreating' ? 'leave-open' : 'close';
+      const res = this.runtime.activities.requestMove(rec, goal, { speed: 3.2, doorPolicy: policy });
+      if (!res.ok) return false;
+      st.goal = res.goal ? { x: res.goal.x, z: res.goal.z } : { x: goal.x, z: goal.z }; st.orderedNav = true; return true;
+    }
     if (!this.runtime.navigation) return false;
     const res = this.room.botNavigateTo(rec.id, goal, { speed: 3.2 }); if (!res.ok) return false;
     st.goal = { x: goal.x, z: goal.z }; st.orderedNav = true; return true;
@@ -334,7 +367,12 @@ class TacticalRuntime {
       if (this._startMove(st, rec, goal)) { st.status = 'retreating'; this.stats.retreats++; }
     }
     if (st.orderedNav) {
-      if (!this.runtime.navigation) { st.orderedNav = false; } else {
+      if (this._shared()) {
+        if (!this.runtime.terrainWalker.isWalking(rec.id)) {
+          st.orderedNav = false; st.cover = st.status === 'retreating' ? st.goal : st.cover;
+          if (st.status === 'retreating') st.status = 'holding'; else if (st.status === 'taking_cover') st.status = 'in_cover'; else if (st.status === 'forming') st.status = 'idle'; else if (st.status === 'responding') st.status = 'alerted'; else if (st.status === 'searching') st.status = 'idle'; else if (st.status === 'flanking') { st.status = 'engaged'; st.flankSettled = true; st.flankGoal = null; }
+        } else return true;
+      } else if (!this.runtime.navigation) { st.orderedNav = false; } else {
         this.runtime.navigation.tickBot(rec, dt);
         if (this.runtime.navigation.isNavigating(rec.id)) return true;
         st.orderedNav = false; st.cover = st.status === 'retreating' ? st.goal : st.cover;

@@ -370,7 +370,18 @@ class Room {
     const { NavigationRuntime } = require('./agents/navigation');
     this.navigation = new NavigationRuntime(this, options);
     this.agents.navigation = this.navigation;
+    // Explicit old NavigationRuntime users are the legacy arena/test backend.
+    // New gameplay commands enable the shared activities/map navigator instead.
+    this.agents.activities.disableForLegacyArena();
     return this.navigation;
+  }
+  // Slice A: opt a room into the shared map/layered movement service used by
+  // WorkerRunner, tactical movement and missions. Safe to call repeatedly.
+  enableActivities() {
+    return this.agents.activities.enable();
+  }
+  botActivity(id) {
+    return this.agents.activities ? this.agents.activities.describe(id) : null;
   }
   botNavigateTo(id, goal, options = {}) {
     if (!this.agents.navigation) return { ok: false, reason: 'no_navigation' };

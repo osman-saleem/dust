@@ -3,8 +3,9 @@
 //
 // This is deliberately a script runner, not a job board or planner. A caller
 // gives one bot ordered steps such as equip -> gather -> return -> deposit.
-// The runner reads WorldView/room.world, asks the Phase 3 navigation runtime to
-// move the bot, and asks Phase 2 ActionRuntime to perform each physical action.
+// The runner reads WorldView/room.world, asks the active activity/movement
+// service to move the bot (shared layered navigator or an explicit legacy
+// arena test backend), and asks Phase 2 ActionRuntime to perform each physical action.
 // It never moves a bot or an item itself. All progress is derived/transient;
 // the durable facts remain the bot, its inventory and real world containers.
 const rules = require('../../shared/game-rules');
@@ -163,6 +164,12 @@ class WorkerRunner {
     this.nextRunId = 1;
     this.stats = { started: 0, completed: 0, failed: 0, cancelled: 0, interrupted: 0, resumed: 0, stepsDone: 0, actions: 0, navs: 0 };
   }
+  _shared() { return !!(this.runtime.activities && this.runtime.activities.enabled); }
+  _stopOwnedNav(botId, reason) {
+    if (this._shared()) return this.runtime.activities.cancelMove(botId, reason);
+    const nav = this.runtime.navigation;
+    return !!(nav && nav.isNavigating(botId) && nav.cancel(botId, reason));
+  }
 
   reset() {
     this.active.clear();
@@ -281,8 +288,7 @@ class WorkerRunner {
   _cancelOwned(ctx, rec, reason) {
     if (!rec) { ctx.actionId = null; ctx.navStarted = false; return; }
     if (ctx.actionId && this.runtime.actions.isBusy(rec.id)) this.runtime.actions.cancel(rec.id, reason || 'worker_stop');
-    const nav = this.runtime.navigation;
-    if (ctx.navStarted && nav && nav.isNavigating(rec.id)) nav.cancel(rec.id, reason || 'worker_stop');
+    if (ctx.navStarted) this._stopOwnedNav(rec.id, reason || 'worker_stop');
     ctx.actionId = null; ctx.navStarted = false; ctx.navGoal = null; ctx.navStartDistance = undefined; ctx.atTarget = false; ctx.aimed = false; ctx.approachGoal = null;
   }
 
@@ -357,10 +363,24 @@ class WorkerRunner {
 
   // Pick a reachable standing point around a target. Polygon statistics alone
   // choose among real findPath results; no coordinates are sent to the bot.
-  _approach(ctx, rec, step, targetX, targetZ, actionPoint, reach, standoff, speed, dt) {
-    const p = rec.player, nav = this.runtime.navigation;
+  _approach(ctx, rec, step, targetX, targetZ, actionPoint, reach, standoff, speed, dt, standY) {
+    const p = rec.player, shared = this._shared(), nav = this.runtime.navigation;
     if (!ctx.navStarted && this._inReach(rec, actionPoint, reach)) { ctx.navStarted = true; ctx.atTarget = true; return { ready: true }; }
     if (!ctx.navStarted) {
+      if (shared) {
+        const autoDoors = step.type !== 'openDoor' && !(step.type === 'plantC4' && step.targetKind === 'door') ? true : false;
+        const pick = this.runtime.activities.chooseApproach(rec, targetX, targetZ, actionPoint, reach, standoff, standY, { autoDoors });
+        if (!pick.ok) {
+          return { failed: this._failStep(ctx, rec, step, pick.reason || 'no_approach', { blockedGates: pick.blockedGates || [], phase: 'approach' }) };
+        }
+        const requested = this.runtime.activities.requestMove(rec, pick.goal, { speed, doorPolicy: 'close' });
+        this.stats.navs++;
+        if (!requested.ok) return { failed: this._failStep(ctx, rec, step, requested.reason || 'navigation_failed', { blockedGates: requested.blockedGates || [], phase: 'approach' }) };
+        ctx.navStarted = true; ctx.atTarget = false; ctx.navGoal = { x: requested.goal ? requested.goal.x : pick.goal.x, z: requested.goal ? requested.goal.z : pick.goal.z };
+        ctx.approachGoal = pick.goal;
+        this._publish(ctx, true);
+        return { wait: true };
+      }
       if (!nav) return { failed: this._failStep(ctx, rec, step, 'no_navigation') };
       const mesh = nav.mesh;
       let best = null, diagnostic = null;
@@ -397,6 +417,16 @@ class WorkerRunner {
       return { wait: true };
     }
     if (ctx.atTarget) return { ready: true };
+    if (shared) {
+      if (this.runtime.terrainWalker.isWalking(rec.id)) return { wait: true };
+      const state = this.runtime.terrainWalker.get(rec.id);
+      if (!state) return { failed: this._failStep(ctx, rec, step, 'navigation_lost', { phase: 'approach' }) };
+      if (state.status === 'arrived' && ctx.navGoal && Math.hypot(state.goal.x - ctx.navGoal.x, state.goal.z - ctx.navGoal.z) > 0.1) {
+        return { failed: this._failStep(ctx, rec, step, 'navigation_replaced', { phase: 'approach' }) };
+      }
+      if (state.status === 'arrived') { ctx.atTarget = true; return { ready: true }; }
+      return { failed: this._failStep(ctx, rec, step, state.reason || 'navigation_failed', { blockedGates: state.blockedGates || [], phase: 'approach' }) };
+    }
     if (!nav) return { failed: this._failStep(ctx, rec, step, 'no_navigation') };
     nav.tickBot(rec, dt);
     if (nav.isNavigating(rec.id)) {
@@ -426,8 +456,17 @@ class WorkerRunner {
   }
 
   _tickGoto(ctx, rec, step, dt) {
-    const nav = this.runtime.navigation, p = rec.player;
+    const shared = this._shared(), nav = this.runtime.navigation, p = rec.player;
     if (!ctx.navStarted) {
+      if (shared) {
+        const res = this.runtime.activities.requestMove(rec, { x: step.x, z: step.z }, { speed: ctx.run.speed, doorPolicy: 'close' });
+        this.stats.navs++;
+        if (!res.ok) return this._failStep(ctx, rec, step, res.reason || 'navigation_failed', { blockedGates: res.blockedGates || [] });
+        ctx.navStarted = true; ctx.navGoal = res.goal ? { x: res.goal.x, z: res.goal.z } : { x: step.x, z: step.z };
+        ctx.navStartDistance = Math.hypot(step.x - p.x, step.z - p.z);
+        this._publish(ctx, true);
+        return true;
+      }
       if (!nav) return this._failStep(ctx, rec, step, 'no_navigation');
       const res = this.room.botNavigateTo(rec.id, { x: step.x, z: step.z }, { speed: ctx.run.speed });
       this.stats.navs++;
@@ -436,6 +475,16 @@ class WorkerRunner {
       ctx.navStartDistance = Math.hypot(step.x - p.x, step.z - p.z);
       this._publish(ctx, true);
       return true;
+    }
+    if (shared) {
+      if (this.runtime.terrainWalker.isWalking(rec.id)) return true;
+      const state = this.runtime.terrainWalker.get(rec.id);
+      if (!state) return this._failStep(ctx, rec, step, 'navigation_lost');
+      if (state.status === 'arrived' && ctx.navGoal && Math.hypot(state.goal.x - ctx.navGoal.x, state.goal.z - ctx.navGoal.z) > 0.1) {
+        return this._failStep(ctx, rec, step, 'navigation_replaced');
+      }
+      if (state.status === 'arrived') return this._completeStep(ctx, rec, step, { x: p.x, y: p.y, z: p.z });
+      return this._failStep(ctx, rec, step, state.reason || 'navigation_failed', { blockedGates: state.blockedGates || [] });
     }
     if (!nav) return this._failStep(ctx, rec, step, 'no_navigation');
     nav.tickBot(rec, dt);
@@ -469,7 +518,7 @@ class WorkerRunner {
     if (rec.player.tool !== 'pickaxe') return this._failStep(ctx, rec, step, 'wrong_tool', { expected: 'pickaxe', held: rec.player.tool || null });
     if (countInventory(rec, 'pickaxe') < 1) return this._failStep(ctx, rec, step, 'missing_tool', { tool: 'pickaxe' });
     const point = [info.x, info.y + 0.5, info.z];
-    const ap = this._approach(ctx, rec, step, info.x, info.z, point, CHOP_REACH, info.radius + 1.2, ctx.run.speed, dt);
+    const ap = this._approach(ctx, rec, step, info.x, info.z, point, CHOP_REACH, info.radius + 1.2, ctx.run.speed, dt, info.y);
     if (ap.failed || ap.wait) return true;
     if (!ctx.aimed) { this.room.botAimAt(rec.id, point); ctx.aimed = true; }
     const res = this._startAction(ctx, rec, 'gather', { kind: 'resource', id: info.id, nodeType: info.type, point });
@@ -493,7 +542,7 @@ class WorkerRunner {
     if (rec.player.tool !== 'axe') return this._failStep(ctx, rec, step, 'wrong_tool', { expected: 'axe', held: rec.player.tool || null });
     if (countInventory(rec, 'axe') < 1) return this._failStep(ctx, rec, step, 'missing_tool', { tool: 'axe' });
     const point = [info.x, info.y + 0.5, info.z];
-    const ap = this._approach(ctx, rec, step, info.x, info.z, point, CHOP_REACH, info.radius + 1.2, ctx.run.speed, dt);
+    const ap = this._approach(ctx, rec, step, info.x, info.z, point, CHOP_REACH, info.radius + 1.2, ctx.run.speed, dt, info.y);
     if (ap.failed || ap.wait) return true;
     if (!ctx.aimed) { this.room.botAimAt(rec.id, point); ctx.aimed = true; }
     const res = this._startAction(ctx, rec, 'gather', { kind: 'tree', index: step.treeIndex, point });
@@ -529,7 +578,7 @@ class WorkerRunner {
       }
     }
     const d = chest.data, point = [Number(d.x), Number(d.base) + 0.4, Number(d.z)];
-    const ap = this._approach(ctx, rec, step, Number(d.x), Number(d.z), point, CONTAINER_REACH, 1.4, ctx.run.speed, dt);
+    const ap = this._approach(ctx, rec, step, Number(d.x), Number(d.z), point, CONTAINER_REACH, 1.4, ctx.run.speed, dt, Number(d.base));
     if (ap.failed || ap.wait) return true;
     if (!ctx.aimed) { this.room.botAimAt(rec.id, point); ctx.aimed = true; }
     const res = this._startAction(ctx, rec, 'deposit', { uid: chest.uid, itemId: step.itemId, count });
@@ -544,7 +593,7 @@ class WorkerRunner {
     let stored = 0; for (const s of items) if (s && s.id === step.itemId) stored += s.count;
     if (stored < step.count) return this._failStep(ctx, rec, step, 'insufficient_items', { stored, requested: step.count });
     const d = chest.data, point = [Number(d.x), Number(d.base) + 0.4, Number(d.z)];
-    const ap = this._approach(ctx, rec, step, Number(d.x), Number(d.z), point, CONTAINER_REACH, 1.4, ctx.run.speed, dt);
+    const ap = this._approach(ctx, rec, step, Number(d.x), Number(d.z), point, CONTAINER_REACH, 1.4, ctx.run.speed, dt, Number(d.base));
     if (ap.failed || ap.wait) return true;
     if (!ctx.aimed) { this.room.botAimAt(rec.id, point); ctx.aimed = true; }
     const res = this._startAction(ctx, rec, 'withdraw', { uid: chest.uid, itemId: step.itemId, count: step.count });
@@ -557,7 +606,7 @@ class WorkerRunner {
     if (!door || door.type !== 'door') return this._failStep(ctx, rec, step, 'unknown_door');
     if (door.data.open) { syncDoorGates(this.room); return this._completeStep(ctx, rec, step, { uid: door.uid, open: true, alreadyOpen: true }); }
     const d = door.data, point = [Number(d.x), Number(d.base) + 1, Number(d.z)];
-    const ap = this._approach(ctx, rec, step, Number(d.x), Number(d.z), point, DOOR_REACH, 1.7, ctx.run.speed, dt);
+    const ap = this._approach(ctx, rec, step, Number(d.x), Number(d.z), point, DOOR_REACH, 1.7, ctx.run.speed, dt, Number(d.base));
     if (ap.failed || ap.wait) return true;
     if (!ctx.aimed) { this.room.botAimAt(rec.id, point); ctx.aimed = true; }
     const res = this._startAction(ctx, rec, 'open_door', { uid: door.uid, open: true });
@@ -570,7 +619,7 @@ class WorkerRunner {
     const f = this.room.world.deployables.get(step.furnaceUid);
     if (!f || f.type !== 'furnace') return this._failStep(ctx, rec, step, 'unknown_furnace');
     const d = f.data, point = [Number(d.x), Number(d.base) + 0.6, Number(d.z)];
-    const ap = this._approach(ctx, rec, step, Number(d.x), Number(d.z), point, FURNACE_REACH, 1.8, ctx.run.speed, dt);
+    const ap = this._approach(ctx, rec, step, Number(d.x), Number(d.z), point, FURNACE_REACH, 1.8, ctx.run.speed, dt, Number(d.base));
     if (ap.failed || ap.wait) return true;
     if (!ctx.aimed) { this.room.botAimAt(rec.id, point); ctx.aimed = true; }
     let action, params;
@@ -597,7 +646,7 @@ class WorkerRunner {
     const f = this.room.world.deployables.get(step.furnaceUid);
     if (!f || f.type !== 'furnace') return this._failStep(ctx, rec, step, 'unknown_furnace');
     const d = f.data, point = [Number(d.x), Number(d.base) + 0.6, Number(d.z)];
-    const ap = this._approach(ctx, rec, step, Number(d.x), Number(d.z), point, FURNACE_REACH, 1.8, ctx.run.speed, dt);
+    const ap = this._approach(ctx, rec, step, Number(d.x), Number(d.z), point, FURNACE_REACH, 1.8, ctx.run.speed, dt, Number(d.base));
     if (ap.failed || ap.wait) return true;
     if (!ctx.aimed) { this.room.botAimAt(rec.id, point); ctx.aimed = true; }
     const state = f.state || {};
@@ -635,7 +684,7 @@ class WorkerRunner {
       const E = polyEdges(host.d.poly)[step.edge]; if (!E) return this._failStep(ctx, rec, step, 'bad_edge');
       tx = E.mid[0]; tz = E.mid[1]; point = [tx, host.d.top - 1, tz]; params = { piece: step.piece, hostUid: host.uid, edge: step.edge };
     }
-    const ap = this._approach(ctx, rec, step, tx, tz, point, BUILD_REACH, 2.2, ctx.run.speed, dt);
+    const ap = this._approach(ctx, rec, step, tx, tz, point, BUILD_REACH, 2.2, ctx.run.speed, dt, step.piece === 'foundation_sq' || step.piece === 'foundation_tri' ? p.y : Number(host.d.top));
     if (ap.failed || ap.wait) return true;
     if (!ctx.aimed) { this.room.botAimAt(rec.id, point); ctx.aimed = true; }
     const res = this._startAction(ctx, rec, 'build', params);
@@ -651,7 +700,7 @@ class WorkerRunner {
     if (!host || !host.d) return this._failStep(ctx, rec, step, 'unknown_host');
     if (countInventory(rec, step.kind) < 1) return this._failStep(ctx, rec, step, 'item_not_in_inventory', { item: step.kind });
     const point = [step.x, Number(host.d.top) + 0.5, step.z];
-    const ap = this._approach(ctx, rec, step, step.x, step.z, point, FURNACE_REACH, 1.6, ctx.run.speed, dt);
+    const ap = this._approach(ctx, rec, step, step.x, step.z, point, FURNACE_REACH, 1.6, ctx.run.speed, dt, Number(host.d.top));
     if (ap.failed || ap.wait) return true;
     if (!ctx.aimed) { this.room.botAimAt(rec.id, point); ctx.aimed = true; }
     const res = this._startAction(ctx, rec, 'place', { type: step.kind, hostUid: host.uid, x: step.x, z: step.z, yaw: step.yaw });
@@ -670,7 +719,8 @@ class WorkerRunner {
       const d = w.deployables.get(step.targetUid); if (!d || d.type !== 'door') return this._failStep(ctx, rec, step, 'unknown_breach_target');
       point = [Number(d.data.x), Number(d.data.base) + 0.8, Number(d.data.z)]; reach = DOOR_REACH; stand = 1.7;
     }
-    const ap = this._approach(ctx, rec, step, point[0], point[2], point, reach, stand, ctx.run.speed, dt);
+    const targetY = step.targetKind === 'build' ? (Number.isFinite(Number(w.builds.get(step.targetUid).d.base)) ? Number(w.builds.get(step.targetUid).d.base) : p.y) : Number(w.deployables.get(step.targetUid).data.base);
+    const ap = this._approach(ctx, rec, step, point[0], point[2], point, reach, stand, ctx.run.speed, dt, targetY);
     if (ap.failed || ap.wait) return true;
     if (!ctx.aimed) { this.room.botAimAt(rec.id, point); ctx.aimed = true; }
     const res = this._startAction(ctx, rec, 'plant_c4', { targetKind: step.targetKind, targetUid: step.targetUid });
@@ -764,8 +814,8 @@ class WorkerRunner {
       const act = this.runtime.actions.get(id);
       if (act && act.id === aid) this._reconcileCanceled(ctx, step, act);
     }
-    const nav = this.runtime.navigation;
-    if (ctx.navStarted && nav && nav.isNavigating(id)) nav.cancel(id, 'worker_interrupted:' + why);
+    if (ctx.navStarted) this._stopOwnedNav(id, 'worker_interrupted:' + why);
+    else if (this._shared()) this.runtime.activities.cancelMove(id, 'worker_interrupted:' + why);
     ctx.actionId = null; ctx.navStarted = false; ctx.navGoal = null; ctx.atTarget = false; ctx.aimed = false; ctx.approachGoal = null;
     run.status = 'interrupted'; run.reason = why; run.interruptions++; run.interruptedAt = Date.now(); run.endedAt = null;
     run.canResume = options.resume !== false;

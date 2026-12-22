@@ -1,6 +1,8 @@
 # Dust living bots: post-navigation integration plan
 
-**Status:** proposed roadmap; none of the slices below are implemented yet  
+**Status:** **Slice A has a first implementation and verification on branch
+`feature/bot-shared-activities`** (not yet merged into `master`). Slices B–F are
+still proposed.
 **Baseline:** `f242914` (2026-12-22), after terrain/building navigation, physical bot
 collision, door traversal and bot gravity landed  
 **Read with:** [`NAVIGATION_HANDOFF.md`](../NAVIGATION_HANDOFF.md),
@@ -271,7 +273,59 @@ construction gives the first bot group a durable purpose; resource search can
 then replace BaseManager's configured source lists. Raids come after ordinary
 bots can perceive, react, eat and defend.
 
-### Slice A — Shared movement and activities (do this next)
+### Slice A — Shared movement and activities (implemented on this branch)
+
+**Implementation state (2026-12-22):** first working slice on
+`feature/bot-shared-activities`. Keep the claims bounded:
+
+- `server/agents/activities.js` (`AgentActivityRuntime`) is the opt-in shared
+  activity/mover layer. `room.enableActivities()` turns it on. In this mode the
+  runtime advances `TerrainWalker` once, then lets tactical/worker controllers
+  observe the result; WorkerRunner and TacticalRuntime no longer tick a mover
+  themselves or start the old arena `runtime.navigation`.
+- `WorkerRunner` in shared mode chooses reach-interaction stances through the
+  real terrain/NavWorld planner, starts movement through the shared service, and
+  keeps the same run id through interrupt/resume. Cancel/interrupt/remove release
+  movement and door leases. Old arena tests opt into the legacy backend by
+  calling `room.enableNavigation(...)` directly; production chat commands no
+  longer do.
+- `Tactics` uses the shared mover for patrols, call-out help, cover moves,
+  retreats, flanking and formations in shared mode; its new cover search uses
+  actual layered/terrain reachability and terrain/structure heights. Fire,
+  reload, reactions, roles and squad logic are unchanged. The reaction window is
+  now set on the opening hit rather than reset to the end by every subsequent
+  hit, so a defender under automatic fire can eventually return fire.
+- Workers, `/work`, `/base`, `/tactics`, `/mission` and `/campaign` run with the
+  shared layer on ordinary rooms. Missions/major scripts move through the same
+  worker `goto`/approach path. Existing arena-only unit fixtures remain
+  intentionally on the old backend.
+- Door access has a per-door lease with owner/token, FIFO wait list and 5 s
+  authoritative-clock timeout. Closed doors are leased before the real open
+  action; the holder crosses and (by default) closes before release. A
+  `leave-open` policy is used by retreating tactical movement. Cancellation,
+  death, replanning, failure and removal clean up owned movement/leases. A door
+  currently opened/leased by another bot is treated as unavailable to the
+  planner in a way that still returns a gate, so other bots genuinely queue
+  instead of walking through the courtesy-open door out of turn.
+- `room.botActivity(id)` / `/actstatus` expose the current work/tactical/walk
+  activity, step, movement phase, gate wait/holder and lease. The temporary
+  user-facing commands are documented below.
+
+Temporary Slice A chat commands (remove after the owner has inspected this
+slice in-game): `/actdemo queue` creates a generated hut fixture at the aimed
+ground and starts two shared-mode workers carrying a seeded 2 wood each on a
+real walk to the inside chest and deposit; `/actdemo guard` spawns an armed
+worker and a tougher intruder to show the real visible-threat interrupt,
+gunfight and resume; `/actstatus [botId]` prints live activity/mover/door/tactics
+detail; `/actstop [botId|all]` cancels worker activity, movement and any
+tactical order for that temporary bot. They are explicitly sandbox showcases,
+not final gathering/building/combat systems.
+
+Verification for this implementation: `dbg/activity_slice_unit.js` 9/9;
+real-Edge `dbg/activity_slice_browser.js` 3/3; the 36-probe sweep (including
+new Slice A, worker/action/job/base/tactics/mission/nav) passed; required suite
+163/163. Details, commit hash and remaining boundaries are in `todo-progress.md`
+and the README Slice A section.
 
 **Goal:** every ordinary gameplay movement is made by the new navigator through
 one per-bot activity, with interruption and door coordination that can survive

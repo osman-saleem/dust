@@ -26,6 +26,17 @@ activities, then physical blueprint construction, discovery/survival, universal
 combat and adaptive raids. The advice below about navigation-only work describes
 the completed navigation phase; do not keep tuning polygons ahead of integration.
 
+**Slice A implementation status (2026-12-22, branch
+`feature/bot-shared-activities`):** `AgentActivityRuntime`
+(`server/agents/activities.js`) now routes ordinary worker/tactical movement
+through this navigator; see the README "Bot Slice A" section and
+`todo-progress.md` for scope, temporary `/actdemo`/`/actstatus`/`/actstop`
+commands, limits and verification. The old `NavigationRuntime` remains only as
+an explicit legacy arena/test backend via `enableNavigation`; production chat
+commands no longer call it. The worktree is
+`.qwen/worktrees/bot-slice-a` so the main checkout can be used by another agent.
+Do not implement Slice B construction in the navigation phase by accident.
+
 ---
 
 ## 1. What the user wants

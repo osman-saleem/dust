@@ -590,9 +590,12 @@ class NavWorld {
   }
 
   // ---- local layered graph for one cluster & door-passability variant -----
-  _getGraph(cluster, botId, autoDoors) {
+  _getGraph(cluster, botId, autoDoors, reservedDoors = null) {
     const passable = [];
-    for (const d of cluster.doors) if (d.open || (autoDoors && doorOperableBy(d, botId))) passable.push(d.uid);
+    for (const d of cluster.doors) {
+      const reserved = !!(reservedDoors && reservedDoors.has(d.uid));
+      if ((d.open && !reserved) || (autoDoors && doorOperableBy(d, botId))) passable.push(d.uid);
+    }
     const key = passable.slice().sort().join(',');
     let cache = this._graphCache.get(cluster.id);
     if (!cache) { cache = new Map(); this._graphCache.set(cluster.id, cache); }
@@ -603,14 +606,15 @@ class NavWorld {
     return graph;
   }
 
-  _getContext(botId, autoDoors) {
-    const key = (botId || '') + '|' + (autoDoors ? 1 : 0);
+  _getContext(botId, autoDoors, reservedDoors = null) {
+    const reservedKey = reservedDoors && reservedDoors.size ? [...reservedDoors].sort().join(',') : '';
+    const key = (botId || '') + '|' + (autoDoors ? 1 : 0) + (reservedKey ? '|r:' + reservedKey : '');
     let ctx = this._ctxCache.get(key);
     if (ctx) return ctx;
     const graphs = []; let total = 0;
     for (const cluster of this.clusters) {
       if (cluster.skipped) continue;
-      const g = this._getGraph(cluster, botId, autoDoors);
+      const g = this._getGraph(cluster, botId, autoDoors, reservedDoors);
       graphs.push({ graph: g, offset: total }); total += g.nodes.length;
     }
     const nodes = new Array(total), adj = new Array(total);
@@ -855,6 +859,7 @@ class NavWorld {
     if (Math.abs(sx) > nav.half || Math.abs(sz) > nav.half || Math.abs(gx) > nav.half || Math.abs(gz) > nav.half) return fail('out_of_bounds');
     const autoDoors = options.autoDoors !== false;
     const botId = options.botId !== undefined && options.botId !== null ? String(options.botId) : null;
+    const reservedDoors = options.reservedDoorUids ? new Set(Array.from(options.reservedDoorUids, String)) : null;
 
     if (!this.hasLocal) {
       // No usable structures: the slice-1 terrain planner answers unchanged.
@@ -862,7 +867,7 @@ class NavWorld {
       return { ...plain, structureAware: false, structureRevision: this.revision, localNodes: 0, gates: [], ...(plain.ok ? { goal: { x: gx, z: gz } } : {}) };
     }
 
-    const ctx = this._getContext(botId, autoDoors);
+    const ctx = this._getContext(botId, autoDoors, reservedDoors);
     const allowed = this._allowedFor(ctx, overlay);
     const gch = this._goalChoices(goal, ctx);
     if (!gch.ok) return fail(gch.reason);
@@ -998,7 +1003,7 @@ class NavWorld {
         let lockedUid = null, needsCodeUid = null;
         for (const d of this.doors) {
           if (relevantClusters.size && !relevantClusters.has(d.clusterId)) continue;
-          if (d.open || doorOperableBy(d, botId)) continue;
+          if ((d.open && !(reservedDoors && reservedDoors.has(d.uid))) || doorOperableBy(d, botId)) continue;
           if (d.lock && d.lock.locked) { if (!lockedUid) lockedUid = d.uid; }
           else if (d.lock && !d.lock.locked) { if (!needsCodeUid) needsCodeUid = d.uid; }
         }
@@ -1051,7 +1056,7 @@ class NavWorld {
       const gates = [];
       if (autoDoors) {
         for (const d of this.doors) {
-          if (d.open || !doorOperableBy(d, botId)) continue;
+          if ((d.open && !(reservedDoors && reservedDoors.has(d.uid))) || !doorOperableBy(d, botId)) continue;
           const sn = Math.sin(d.yaw), cs = Math.cos(d.yaw);
           const side = (p) => (p.x - d.x) * sn + (p.z - d.z) * cs;
           let crossIdx = -1, crossLat = 0;

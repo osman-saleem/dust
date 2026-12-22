@@ -20,9 +20,10 @@
 // Slice 2: the layered local building graph lives in nav-world.js (NavWorld).
 // TerrainWalker asks room.getNavWorld() to plan over [terrain grid + layered
 // local floors/stairs] and follows real floor/tread heights on those routes;
-// it also drives the authoritative door open/cross/close state machine. It
-// still only moves a free bot; it does not take over WorkerRunner/
-// TacticalRuntime-controlled bots.
+// it also drives the authoritative door open/cross/close state machine.
+// Slice A makes this the shared mover for AgentActivityRuntime (workers,
+// tactics and missions in shared mode) with short-lived per-door leases.
+// Explicit legacy arena probes still use their own NavigationRuntime.
 const terrain = require('../../shared/terrain-height');
 const { clampNum } = require('../util');
 
@@ -434,10 +435,14 @@ class TerrainWalker {
     this.runtime = runtime; this.room = runtime.room;
     this.navigator = options.navigator || null;
     this.paths = new Map(); this.lastResults = new Map();
+    this.doorLeases = new Map(); this.doorWaiters = new Map(); this.nextDoorLeaseToken = 1;
     this.stats = { started: 0, arrived: 0, cancelled: 0, failed: 0, worldsBuilt: 0 };
   }
   navigatorFor() { return this.navigator || getTerrainNavigator(); }
-  reset() { this.paths.clear(); this.lastResults.clear(); this.stats = { started: 0, arrived: 0, cancelled: 0, failed: 0, worldsBuilt: 0 }; }
+  reset() {
+    this.paths.clear(); this.lastResults.clear(); this.doorLeases.clear(); this.doorWaiters.clear();
+    this.stats = { started: 0, arrived: 0, cancelled: 0, failed: 0, worldsBuilt: 0 };
+  }
   isWalking(botId) { return this.paths.has(String(botId)); }
   get(botId) {
     const s = this.paths.get(String(botId)) || this.lastResults.get(String(botId));
@@ -445,6 +450,88 @@ class TerrainWalker {
   }
   _overlay() { return typeof this.room.getTerrainObstacleOverlay === 'function' ? this.room.getTerrainObstacleOverlay() : null; }
   _world() { return typeof this.room.getNavWorld === 'function' ? this.room.getNavWorld() : null; }
+
+  // ---- short-lived shared door leases -------------------------------------
+  // The navigation plan decides which door a body needs. This table decides who
+  // may operate that door and cross it right now. It is intentionally small:
+  // one lease per door, a FIFO waiter list, and an authoritative-clock timeout
+  // so a dead/cancelled bot cannot hold a doorway forever.
+  _leaseNow() { return Number(this.runtime.actions && this.runtime.actions.nowMs) || 0; }
+  _doorLeaseLive(uid) {
+    const lease = this.doorLeases.get(uid);
+    if (!lease) return null;
+    if (this._leaseNow() > lease.expiresAt) {
+      this.doorLeases.delete(uid);
+      this.runtime.record('nav:door_lease_expired', { uid, botId: lease.botId, token: lease.token });
+      return null;
+    }
+    return lease;
+  }
+  _expireDoorLeases() {
+    for (const uid of [...this.doorLeases.keys()]) this._doorLeaseLive(uid);
+  }
+  doorLease(uid) {
+    const lease = this._doorLeaseLive(String(uid));
+    return lease ? { ...lease } : null;
+  }
+  doorLeasesSnapshot() {
+    this._expireDoorLeases();
+    return [...this.doorLeases.values()].map((lease) => ({ ...lease, waiters: (this.doorWaiters.get(lease.uid) || []).slice() }));
+  }
+  _joinDoorQueue(uid, botId) {
+    let queue = this.doorWaiters.get(uid);
+    if (!queue) { queue = []; this.doorWaiters.set(uid, queue); }
+    if (!queue.includes(botId)) queue.push(botId);
+    return queue;
+  }
+  _leaveDoorQueue(botId, uid = null) {
+    const ids = uid === null ? [...this.doorWaiters.keys()] : [uid];
+    for (const key of ids) {
+      const queue = this.doorWaiters.get(key); if (!queue) continue;
+      const i = queue.indexOf(botId); if (i >= 0) queue.splice(i, 1);
+      if (!queue.length) this.doorWaiters.delete(key);
+    }
+  }
+  _acquireDoorLease(uid, botId, options = {}) {
+    this._expireDoorLeases();
+    const current = this.doorLeases.get(uid);
+    if (current && current.botId !== botId) return null;
+    const queue = this.doorWaiters.get(uid);
+    if (!current && queue && queue.length && queue[0] !== botId) return null;
+    let lease = current;
+    const ttl = Math.max(500, Math.min(30000, Number(options.ttlMs) || 5000));
+    if (!lease) {
+      lease = { uid, botId, token: this.nextDoorLeaseToken++, purpose: options.purpose || 'cross', policy: options.policy === 'leave-open' ? 'leave-open' : 'close',
+        issuedAt: this._leaseNow(), expiresAt: this._leaseNow() + ttl };
+      this.doorLeases.set(uid, lease);
+      this.runtime.record('nav:door_lease_acquired', { uid, botId, token: lease.token, policy: lease.policy });
+    } else {
+      lease.expiresAt = this._leaseNow() + ttl;
+      lease.policy = options.policy === 'leave-open' ? 'leave-open' : 'close';
+    }
+    this._leaveDoorQueue(botId, uid);
+    return lease;
+  }
+  _releaseDoorLease(uid, botId, token = null, reason = 'done') {
+    const lease = this.doorLeases.get(uid);
+    if (!lease || (botId && lease.botId !== botId) || (token !== null && lease.token !== token)) return false;
+    this.doorLeases.delete(uid);
+    this.runtime.record('nav:door_lease_released', { uid, botId: lease.botId, token: lease.token, reason });
+    return true;
+  }
+  _releaseBotLeases(botId, reason = 'stopped') {
+    this._leaveDoorQueue(botId);
+    for (const uid of [...this.doorLeases.keys()]) {
+      const lease = this.doorLeases.get(uid);
+      if (lease && lease.botId === botId) this._releaseDoorLease(uid, botId, lease.token, reason);
+    }
+  }
+  _reservedDoorsFor(botId) {
+    this._expireDoorLeases();
+    const reserved = new Set();
+    for (const lease of this.doorLeases.values()) if (lease.botId !== botId) reserved.add(lease.uid);
+    return reserved;
+  }
 
   walk(botId, goal, options = {}) {
     const rec = this.runtime.get(botId), id = String(botId), g = pointOf(goal);
@@ -470,21 +557,26 @@ class TerrainWalker {
     const nav = this.navigatorFor();
     const overlay = options.overlay !== undefined ? options.overlay : this._overlay();
     const world = this._world();
-    const planOptions = { ...options, overlay, botId: id, autoDoors: options.autoDoors !== undefined ? options.autoDoors : goalSpec.autoDoors };
+    const planOptions = { ...options, overlay, botId: id, autoDoors: options.autoDoors !== undefined ? options.autoDoors : goalSpec.autoDoors,
+      reservedDoorUids: this._reservedDoorsFor(id) };
     const path = world ? world.findPath({ x: p.x, y: p.y, z: p.z }, goalSpec, planOptions) : nav.findPath({ x: p.x, z: p.z }, goal, { ...options, overlay });
     if (!path.ok) return fail(path.reason, { expanded: path.expanded, ...(path.doorUid ? { doorUid: path.doorUid } : {}) });
     const speed = clampNum(Number(options.speed) || this.room.agents.defaultNavSpeed || 3.2, 0.1, 12);
     const prev = this.paths.get(id);
     if (prev) { prev.status = 'cancelled'; prev.reason = 'retargeted'; this.lastResults.set(id, prev); }
+    this._releaseBotLeases(id, 'retargeted');
     const catalogRevision = this.room.navObstacles ? this.room.navObstacles.revision : 0;
     const goalState = path.goal ? { ...path.goal } : { x: g.x, z: g.z };
     const gates = path.gates || [];
+    const doorPolicy = options.doorPolicy === 'leave-open' ? 'leave-open' : 'close';
+    const doorLeaseTtlMs = Math.max(500, Math.min(30000, Number(options.doorLeaseTtlMs) || 5000));
     const state = { botId: id, goal: goalState, requestedGoal: goalSpec, speed, waypoints: path.waypoints, index: 1, status: 'following',
       startedAt: Date.now(), cost: path.cost, nodes: path.nodes, rawNodes: path.rawNodes, expanded: path.expanded || 0, planMs: path.planMs || 0, gridStep: path.gridStep || nav.step,
       obstacleAware: !!overlay, obstacleCircles: overlay ? overlay.count : 0, obstacleRevision: overlay ? overlay.revision : 0, overlayBuildMs: overlay ? overlay.buildMs : 0,
       catalogRevision, replans: 0,
       structureAware: !!path.structureAware, structureRevision: world ? world.revision : 0, localNodes: path.localNodes || 0, localWaypoints: path.localWaypoints || 0,
       gates, gateCount: gates.length, doorsOpened: 0, doorsClosed: 0, phase: 'walking', doorWait: null, autoDoors: planOptions.autoDoors !== false,
+      doorPolicy, doorLeaseTtlMs, gateWaitUid: null, doorsLeftOpen: 0, doorQueueMs: 0,
       collisionRadius: BOT_BODY_RADIUS, collisionHits: 0, collisionReplans: 0, collisionChecks: 0, collisionBlockedMs: 0, checkedWaypointIndex: -1 };
     this.paths.set(id, state); this.lastResults.set(id, state); this.stats.started++;
     this.runtime.record('nav:terrain_started', { botId: id, destination: state.goal, waypoints: path.nodes, rawNodes: path.rawNodes, cost: Math.round(path.cost * 100) / 100, expanded: state.expanded, planMs: state.planMs,
@@ -493,10 +585,11 @@ class TerrainWalker {
     return { ok: true, botId: id, status: 'following', goal: state.goal, speed, waypoints: path.waypoints.map((q) => ({ ...q })), cost: path.cost, nodes: path.nodes, rawNodes: path.rawNodes, expanded: state.expanded, planMs: state.planMs,
       obstacleAware: state.obstacleAware, obstacleCircles: state.obstacleCircles, obstacleRevision: state.obstacleRevision, overlayBuildMs: state.overlayBuildMs,
       structureAware: state.structureAware, structureRevision: state.structureRevision, localNodes: state.localNodes, localWaypoints: state.localWaypoints,
-      gates: gates.map((q) => ({ ...q })) };
+      gates: gates.map((q) => ({ ...q })), doorPolicy, doorLeaseTtlMs };
   }
   cancel(botId, reason = 'cancelled') {
     const id = String(botId), state = this.paths.get(id);
+    this._releaseBotLeases(id, reason);
     if (!state) return false;
     this.paths.delete(id);
     state.status = 'cancelled'; state.reason = reason; this.lastResults.set(id, state); this.stats.cancelled++;
@@ -511,11 +604,14 @@ class TerrainWalker {
   // (piece placed/removed, door opened/closed/locked).
   _planFrom(p, state, overlay, world, nav) {
     const goal = state.requestedGoal || state.goal;
-    if (world) return world.findPath({ x: p.x, y: p.y, z: p.z }, goal, { overlay, botId: state.botId, autoDoors: state.autoDoors !== false });
+    if (world) return world.findPath({ x: p.x, y: p.y, z: p.z }, goal, { overlay, botId: state.botId, autoDoors: state.autoDoors !== false,
+      reservedDoorUids: this._reservedDoorsFor(state.botId) });
     return nav.findPath({ x: p.x, z: p.z }, state.goal, { overlay });
   }
   _failWalk(rec, state, reason, extra = {}) {
     const id = rec.id, p = rec.player;
+    this._releaseBotLeases(id, 'walk_failed');
+    if (state.gateWaitUid) { this._leaveDoorQueue(id, state.gateWaitUid); state.gateWaitUid = null; }
     this.paths.delete(id);
     state.status = 'failed'; state.reason = reason; state.endedAt = Date.now(); this.lastResults.set(id, state); this.stats.failed++;
     state.phase = 'failed'; state.doorWait = null;
@@ -525,6 +621,8 @@ class TerrainWalker {
   _replan(rec, state, cause, extra = {}) {
     const p = rec.player, nav = this.navigatorFor();
     const overlay = this._overlay(), world = this._world();
+    if (state.gateWaitUid) { this._leaveDoorQueue(rec.id, state.gateWaitUid); state.gateWaitUid = null; }
+    this._releaseBotLeases(rec.id, 'replanned');
     const next = this._planFrom(p, state, overlay, world, nav);
     if (!next.ok) {
       this._failWalk(rec, state, 'replan_' + next.reason, { cause, catalogRevision: state.catalogRevision, ...(next.doorUid ? { doorUid: next.doorUid } : {}), ...extra });
@@ -537,7 +635,7 @@ class TerrainWalker {
     state.catalogRevision = this.room.navObstacles ? this.room.navObstacles.revision : 0;
     state.structureAware = !!next.structureAware; state.structureRevision = world ? world.revision : 0;
     state.localNodes = next.localNodes || 0; state.localWaypoints = next.localWaypoints || 0;
-    state.gates = gates; state.gateCount = gates.length; state.phase = 'walking'; state.doorWait = null;
+    state.gates = gates; state.gateCount = gates.length; state.phase = 'walking'; state.doorWait = null; state.gateWaitUid = null;
     state.checkedWaypointIndex = -1; state.collisionBlockedMs = 0;
     if (next.goal) state.goal = { ...next.goal };
     this.runtime.record('nav:terrain_replanned', { botId: rec.id, reason: cause, catalogRevision: state.catalogRevision, waypoints: state.nodes, rawNodes: state.rawNodes, cost: Math.round(state.cost * 100) / 100,
@@ -576,7 +674,13 @@ class TerrainWalker {
     const doorRec = room.world.deployables.get(wait.uid);
     const doorOk = !!doorRec && doorRec.type === 'door';
     const done = same && act.status === 'done';
-    const finish = (stage) => { state.phase = 'walking'; state.doorWait = null; const g = (state.gates || []).find((x) => x.uid === wait.uid && (x.stage === 'opening' || x.stage === 'closing')); if (g) g.stage = stage; const w = this._world(); if (w) state.structureRevision = w.revision; };
+    const finish = (stage) => {
+      state.phase = 'walking'; state.doorWait = null;
+      const g = (state.gates || []).find((x) => x.uid === wait.uid && (x.stage === 'opening' || x.stage === 'closing'));
+      if (g) g.stage = stage;
+      if (wait.kind === 'close') this._releaseDoorLease(wait.uid, id, null, 'closed');
+      const w = this._world(); if (w) state.structureRevision = w.revision;
+    };
 
     if (wait.kind === 'open') {
       if (doorOk && doorRec.data.open) {
@@ -644,10 +748,33 @@ class TerrainWalker {
 
   // Returns true when the bot may keep walking; false when it must stand this
   // tick (door action started, awaiting, replanned or failed).
+  _waitForGate(rec, state, gate) {
+    const p = rec.player;
+    gate.stage = 'pending';
+    this._joinDoorQueue(gate.uid, rec.id);
+    state.phase = 'queued_door';
+    if (state.gateWaitUid !== gate.uid) {
+      state.gateWaitUid = gate.uid;
+      this.runtime.record('nav:door_wait', { botId: rec.id, uid: gate.uid, holder: (this._doorLeaseLive(gate.uid) || {}).botId || null });
+    }
+    if (p.moving || p.speed) {
+      p.moving = false; p.speed = 0;
+      this.runtime._broadcastState(p);
+    }
+    return false;
+  }
+  _grantGate(rec, state, gate) {
+    const lease = this._acquireDoorLease(gate.uid, rec.id, { purpose: 'cross', policy: state.doorPolicy, ttlMs: state.doorLeaseTtlMs });
+    if (!lease) return null;
+    if (state.gateWaitUid) { this._leaveDoorQueue(rec.id, state.gateWaitUid); state.gateWaitUid = null; }
+    state.phase = 'walking';
+    return lease;
+  }
   _processGates(rec, state) {
     const gates = state.gates;
     if (!gates || !gates.length) return true;
     const room = this.room;
+    const id = rec.id;
     for (let gi = 0; gi < gates.length; gi++) {
       const gate = gates[gi];
       if (gate.stage === 'done') continue;
@@ -656,15 +783,32 @@ class TerrainWalker {
         if (state.index <= gate.nearIndex) return true;
         const doorRec = room.world.deployables.get(gate.uid);
         if (!doorRec || doorRec.type !== 'door') { this._replan(rec, state, 'door_changed', { doorUid: gate.uid }); return false; }
-        if (doorRec.data.open) { gate.stage = 'done'; continue; } // opened by someone else meanwhile
+        const holder = this._doorLeaseLive(gate.uid);
+        if (holder && holder.botId !== id) return this._waitForGate(rec, state, gate);
+        if (doorRec.data.open) { gate.stage = 'done'; state.gateWaitUid = null; continue; } // opened by someone else meanwhile
+        if (!this._grantGate(rec, state, gate)) return this._waitForGate(rec, state, gate);
         this._beginDoorAction(rec, state, gate, 'open');
         return false;
       }
       if (gate.stage === 'open') {
         if (state.index <= gate.clearIndex) return true;
         const doorRec = room.world.deployables.get(gate.uid);
-        if (!doorRec || doorRec.type !== 'door') { gate.stage = 'done'; continue; }
-        if (!doorRec.data.open) { gate.stage = 'done'; continue; }
+        if (!doorRec || doorRec.type !== 'door') {
+          this._releaseDoorLease(gate.uid, id, null, 'door_gone'); gate.stage = 'done'; continue;
+        }
+        if (!doorRec.data.open) {
+          this._releaseDoorLease(gate.uid, id, null, 'already_closed'); gate.stage = 'done'; continue;
+        }
+        if (state.doorPolicy === 'leave-open') {
+          const lease = this._doorLeaseLive(gate.uid);
+          if (lease && lease.botId === id) {
+            this._releaseDoorLease(gate.uid, id, lease.token, 'leave_open');
+            state.doorsLeftOpen = (state.doorsLeftOpen || 0) + 1;
+            this.runtime.record('nav:door_left_open', { botId: id, uid: gate.uid, policy: 'leave-open' });
+          }
+          gate.stage = 'done'; continue;
+        }
+        if (!this._grantGate(rec, state, gate)) return this._waitForGate(rec, state, gate);
         this._beginDoorAction(rec, state, gate, 'close');
         return false;
       }
@@ -688,7 +832,9 @@ class TerrainWalker {
     const id = rec.id, state = this.paths.get(id);
     if (!state) return false;
     const p = rec.player, nav = this.navigatorFor(), room = this.room;
+    this._expireDoorLeases();
     if (!p.alive || !(p.health > 0)) {
+      this._releaseBotLeases(id, 'dead');
       this.paths.delete(id); state.status = 'failed'; state.reason = 'dead'; this.lastResults.set(id, state); this.stats.failed++;
       this.runtime.record('nav:terrain_failed', { botId: id, reason: 'dead' }); return true;
     }
@@ -698,6 +844,7 @@ class TerrainWalker {
       this._handleDoorWait(rec, state);
       if (!this.paths.has(id)) return true;
     }
+    if (state.phase === 'queued_door') state.doorQueueMs = (state.doorQueueMs || 0) + Math.max(0, dt) * 1000;
     // Dynamic world pieces (trees/nodes/logs/rocks) and constructed structures
     // (builds/deployables, door open/lock state) can change while walking.
     // Every complete client collision re-sync increments the scenery catalog
@@ -856,6 +1003,7 @@ class TerrainWalker {
       if (state.structureAware) { const lastWp = state.waypoints[state.waypoints.length - 1]; p.y = lastWp ? lastWp.y : nav.heightAt(p.x, p.z); }
       else p.y = nav.heightAt(p.x, p.z);
       p.moving = false; p.speed = 0;
+      this._releaseBotLeases(id, 'arrived');
       this.paths.delete(id); state.status = 'arrived'; state.endedAt = Date.now(); this.lastResults.set(id, state); this.stats.arrived++;
       this.runtime._broadcastState(p);
       this.runtime.record('nav:terrain_arrived', { botId: id, destination: state.goal, planMs: state.planMs, expanded: state.expanded, structureAware: state.structureAware, structureRevision: state.structureRevision });

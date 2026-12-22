@@ -51,12 +51,12 @@ function run(room, id, max = 2000) {
       { noOre, msgs: alice.sent, builds: room.world.builds.size });
     alice.sent.length = 0;
     const res = commands.handleChatCommand(room, alice, '/work Rigin', payload());
-    const bot = res.bot, rec = bot && room.agents.get(bot.id), camp = room._workerCamp, nav = room.agents.navigation;
-    check('/work registers the actual client-observed sulfur/tree locations, enables a local real-terrain arena, and spawns named blue Miner at the looked-at ground with physical tools',
+    const bot = res.bot, rec = bot && room.agents.get(bot.id), camp = room._workerCamp;
+    check('/work registers the actual client-observed sulfur/tree locations, enables the shared map/layered activity mover with no old arena, and spawns named blue Miner at the looked-at ground with physical tools',
       res.ok === true && res.command === 'work' && res.nodeId === 'sulfur-50' && res.itemId === 'sulfur_ore' && bot && bot.id === 'bot-1' && bot.name === 'Rigin' && bot.teamId === 'blue' && bot.isBot && rec.player.tool === 'axe' && rec.inventory.filter(Boolean).length === 2 &&
       rec.inventory.filter(Boolean).some((s) => s.id === 'pickaxe') && rec.inventory.filter(Boolean).some((s) => s.id === 'axe') && near(rec.player.x, target[0], 1e-9) && near(rec.player.z, target[2], 1e-9) && near(rec.player.y, target[1], 1e-12) &&
-      camp && camp.resourceIds.has('sulfur-50') && nav && nav.mesh.generation === 1 && nav.mesh.polygons.length > 800 && nav.mesh.obstacles.some((o) => o.id === 'sulfur-50') && room.worldView.resourceCatalog.size === beforeView + 1 && room.worldView.treeCatalog.size === 2,
-      { res, camp: camp && { ...camp, resourceIds: [...camp.resourceIds], navigation: !!camp.navigation }, nav: nav && { polygons: nav.mesh.polygons.length, obstacles: nav.mesh.obstacles }, catalog: [room.worldView.resourceCatalog.size, room.worldView.treeCatalog.size] });
+      camp && camp.resourceIds.has('sulfur-50') && room.agents.activities.enabled === true && room.agents.navigation === null && room.worldView.resourceCatalog.size === beforeView + 1 && room.worldView.treeCatalog.size === 2,
+      { res, camp: camp && { ...camp, resourceIds: [...camp.resourceIds] }, shared: room.agents.activities.enabled, legacyNavigation: room.agents.navigation, catalog: [room.worldView.resourceCatalog.size, room.worldView.treeCatalog.size] });
     const chest = camp && room.world.deployables.get(camp.chestUid), foundation = camp && room.world.builds.get(camp.buildUid);
     check('/work provisions a real rendered yard fixture through authoritative world records + ordinary build:add/deploy:add: square foundation sampled on actual terrain and an empty 48-slot chest behind the spawn toward the yard',
       chest && chest.type === 'chest' && chest.owner === camp.owner && chest.state.items.length === config.CHEST_GRIDS.chest.cols * config.CHEST_GRIDS.chest.rows && chest.state.items.every((s) => s === null) && foundation && foundation.type === 'foundation_sq' && foundation.owner === camp.owner &&
@@ -77,11 +77,15 @@ function run(room, id, max = 2000) {
     const gatherMsgs = taskMsgs.filter((t) => t.status === 'running' && t.stepType === 'gather');
     const currentSet = [...new Set(gatherMsgs.map((t) => t.current))].sort((a, b) => a - b);
     const finalMsg = taskMsgs[taskMsgs.length - 1];
-    check('the chat-started worker really completes on the actual terrain: five pickaxe hits yield107 sulfur ore, returns, deposits exactly107 in the yard chest, bot ends empty-handed with tools intact',
+    check('the chat-started worker really completes on the actual terrain through the shared layered mover: five pickaxe hits yield107 sulfur ore, returns to the yard within chest reach, deposits exactly107 in the yard chest, bot ends empty-handed with tools intact',
       end.status === 'done' && end.reason === null && finished.ticks > 100 && finished.ticks < 2000 && end.steps[1].result.hits === 5 && end.steps[1].result.gained.sulfur_ore === 107 && end.steps[1].result.depleted === false && end.steps[3].result.count === 107 && end.steps[3].result.uid === camp.chestUid &&
       chest.state.items.filter(Boolean).length === 1 && chest.state.items.filter(Boolean)[0].id === 'sulfur_ore' && chest.state.items.filter(Boolean)[0].count === 107 && rec.inventory.filter(Boolean).length === 2 && !rec.inventory.some((s) => s && s.id === 'sulfur_ore') && rec.player.tool === 'pickaxe' &&
-      room.world.resources.get('sulfur-50').hitsTaken === 5 && room.world.resources.get('sulfur-50').health === 9 && near(rec.player.x, target[0], 0.03) && near(rec.player.z, target[2], 0.03) && near(rec.player.y, terrain.sampleTerrain(rec.player.x, rec.player.z), 1e-9),
-      { ticks: finished.ticks, end, chest: chest.state.items.filter(Boolean), inv: rec.inventory.filter(Boolean), node: room.world.resources.get('sulfur-50'), pos: [rec.player.x, rec.player.y, rec.player.z] });
+      room.world.resources.get('sulfur-50').hitsTaken === 5 && room.world.resources.get('sulfur-50').health === 9 && near(rec.player.x, target[0], 0.03) && near(rec.player.z, target[2], 0.03) && Math.abs(rec.player.y - terrain.sampleTerrain(rec.player.x, rec.player.z)) < 0.12 && Math.hypot(rec.player.x - chest.data.x, rec.player.z - chest.data.z) < 2.3,
+      { ticks: finished.ticks, end, chest: chest.state.items.filter(Boolean), inv: rec.inventory.filter(Boolean), node: room.world.resources.get('sulfur-50'), pos: [rec.player.x, rec.player.y, rec.player.z], parts: {
+        status: end.status === 'done' && end.reason === null, ticks: finished.ticks > 100 && finished.ticks < 2000, hits: end.steps[1].result && end.steps[1].result.hits === 5, gained: end.steps[1].result && end.steps[1].result.gained && end.steps[1].result.gained.sulfur_ore === 107, notDepleted: end.steps[1].result && end.steps[1].result.depleted === false,
+        dep: end.steps[3].result && end.steps[3].result.count === 107 && end.steps[3].result.uid === camp.chestUid, chestOk: chest.state.items.filter(Boolean).length === 1 && chest.state.items.filter(Boolean)[0].id === 'sulfur_ore' && chest.state.items.filter(Boolean)[0].count === 107, invOk: rec.inventory.filter(Boolean).length === 2 && !rec.inventory.some((s) => s && s.id === 'sulfur_ore') && rec.player.tool === 'pickaxe',
+        nodeOk: room.world.resources.get('sulfur-50').hitsTaken === 5 && room.world.resources.get('sulfur-50').health === 9, posOk: near(rec.player.x, target[0], 0.03) && near(rec.player.z, target[2], 0.03) && Math.abs(rec.player.y - terrain.sampleTerrain(rec.player.x, rec.player.z)) < 0.12 && Math.hypot(rec.player.x - chest.data.x, rec.player.z - chest.data.z) < 2.3,
+      } });
     check('public progress updates show useful intermediate state in order: equip -> gather hit counts 0..4/5 with gained ore -> pending/return/deposit -> final done result; fields are bounded numeric/text projection without internals',
       currentSet.join(',') === '0,1,2,3,4' && gatherMsgs.some((t) => t.current === 2 && t.total === 5 && t.unit === 'hits' && t.gained.sulfur_ore === 42) && gatherMsgs.some((t) => t.current === 4 && t.gained.sulfur_ore === 85) &&
       taskMsgs.some((t) => t.status === 'running' && t.stepType === 'goto' && t.remainingDistance !== null && t.stepDistance > t.remainingDistance) && taskMsgs.some((t) => t.status === 'running' && t.stepType === 'deposit' && t.total === 107 && t.itemId === 'sulfur_ore') &&
@@ -99,9 +103,9 @@ function run(room, id, max = 2000) {
     const again = commands.handleChatCommand(room, alice, '/work Second', payload({ target: target2 }));
     const bot2 = again.bot;
     check('/work can be used again at the same camp by aiming at another open patch after a completed cycle; it reuses mesh/fixture with no rebuild and gives the new Miner its own task/progress identity',
-      again.ok && bot2 && bot2.id === 'bot-2' && bot2.name === 'Second' && room.agents.bots.size === 2 && room.world.builds.size === 1 && room.world.deployables.size === 1 && room.agents.navigation === nav && nav.mesh.generation === 1 && room._workerCamp === camp &&
+      again.ok && bot2 && bot2.id === 'bot-2' && bot2.name === 'Second' && room.agents.bots.size === 2 && room.world.builds.size === 1 && room.world.deployables.size === 1 && room.agents.activities.enabled === true && room.agents.navigation === null && room._workerCamp === camp &&
       again.run.ok && Math.abs(room.agents.get(bot2.id).player.x - target2[0]) < 1e-9 && Math.abs(room.agents.get(bot2.id).player.z - target2[2]) < 1e-9 && room.botTask(bot2.id).status === 'running' && room.botTask(bot2.id).steps[1].hits === 5 && alice.sent.some((m) => m.t === 'worker:task' && m.task.botId === bot2.id && m.task.status === 'running'),
-      { again, counts: [room.agents.bots.size, room.world.builds.size, room.world.deployables.size], generation: nav.mesh.generation });
+      { again, counts: [room.agents.bots.size, room.world.builds.size, room.world.deployables.size], legacyNavigation: room.agents.navigation });
     const paused = room.botInterruptTask(bot2.id, 'hud_pause_check');
     const pausedMsg = alice.sent.filter((m) => m.t === 'worker:task').map((m) => m.task).filter((t) => t.botId === bot2.id).slice(-1)[0];
     check('in-game progress broadcasts also reflect interrupt/resume/cancel state for HUD rendering', paused.ok && pausedMsg && pausedMsg.status === 'interrupted' && pausedMsg.reason === 'hud_pause_check' && pausedMsg.stepType === 'equip' && pausedMsg.total === null, { paused, pausedMsg });
