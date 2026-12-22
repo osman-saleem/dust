@@ -4,6 +4,7 @@
 // priority interrupts/resume. Movement uses Phase 3, firing uses the real
 // Room.botFireGun path, and planning jobs stay in WorkerRunner.
 const rules = require('../../shared/game-rules');
+const config = require('../config');
 const { clampNum } = require('../util');
 const { countInventory, removeInventory } = require('./actions');
 
@@ -23,8 +24,9 @@ class TacticalRuntime {
     this.squads = new Map(); this.fighters = new Map(); this.formations = new Map(); this.patrols = new Map();
     this.defaults = { reactionMs: options.reactionMs ?? 280, aimErrorDeg: options.aimErrorDeg ?? 2.5, sightRange: options.sightRange ?? 36,
       attackRange: options.attackRange ?? 28, forgetMs: options.forgetMs ?? 1800, coverRange: options.coverRange ?? 9, retreatHealth: options.retreatHealth ?? 35, retreatDistance: options.retreatDistance ?? 6, contactTtlMs: options.contactTtlMs ?? 8000,
-      reloadMs: options.reloadMs ?? 2500, flinchMs: options.flinchMs ?? 450, flinchMaxMs: options.flinchMaxMs ?? 1500, calloutStop: clampNum(options.calloutStop, 0.5, 12, 4), bowReloadMs: clampNum(options.bowReloadMs, 100, 10000, 900) };
-    this.stats = { registered: 0, contacts: 0, interruptions: 0, resumed: 0, shots: 0, hits: 0, retreats: 0, coverMoves: 0, reloads: 0, roundsLoaded: 0, dryReloads: 0, flinches: 0, formationMoves: 0, calloutMoves: 0, searchMoves: 0, flankMoves: 0 };
+      reloadMs: options.reloadMs ?? 2500, flinchMs: options.flinchMs ?? 450, flinchMaxMs: options.flinchMaxMs ?? 1500, calloutStop: clampNum(options.calloutStop, 0.5, 12, 4), bowReloadMs: clampNum(options.bowReloadMs, 100, 10000, 900),
+      suppressRadius: clampNum(options.suppressRadius, 0.2, 10, 2.2), suppressMs: clampNum(options.suppressMs, 100, 10000, 1400), suppressErrorScale: clampNum(options.suppressErrorScale, 1, 5, 1.6) };
+    this.stats = { registered: 0, contacts: 0, interruptions: 0, resumed: 0, shots: 0, hits: 0, retreats: 0, coverMoves: 0, reloads: 0, roundsLoaded: 0, dryReloads: 0, flinches: 0, formationMoves: 0, calloutMoves: 0, searchMoves: 0, flankMoves: 0, suppressions: 0 };
   }
   squad(id) { const key = String(id || 'default'); if (!this.squads.has(key)) this.squads.set(key, new SquadBlackboard(key)); return this.squads.get(key); }
   register(botId, options = {}) {
@@ -37,7 +39,7 @@ class TacticalRuntime {
     const st = { botId: rec.id, squadId: String(options.squadId || rec.player.teamId || 'default'), weapon, magazine: spec.magazine, status: 'idle', order: 'attack', targetId: null,
       lastSeen: null, lastSeenAt: null, alertedAt: null, reactAt: null, lastThreatAt: null, lastShotAt: -Infinity, lastHitAt: 0, reloadUntil: 0, shots: 0, hits: 0, interruptions: 0, resumed: 0,
       cover: null, orderedNav: false, goal: null, pausedWorker: false, heardCallout: false, orderTarget: null, breachRunId: null, breachStarted: false,
-      reloads: 0, roundsLoaded: 0, dryReloads: 0, flinchUntil: 0, flinchDmg: 0, flinchErrorScale: 1, lastHealth: rec.player.health, searchIndex: 0, flankTargetId: null, flankSettled: false, flankGoal: null, flankMoves: 0, reactionMs: clampNum(options.reactionMs, 0, 10000, this.defaults.reactionMs), aimErrorDeg: clampNum(options.aimErrorDeg, 0, 45, this.defaults.aimErrorDeg),
+      reloads: 0, roundsLoaded: 0, dryReloads: 0, flinchUntil: 0, flinchDmg: 0, flinchErrorScale: 1, suppressedUntil: 0, lastHealth: rec.player.health, searchIndex: 0, flankTargetId: null, flankSettled: false, flankGoal: null, flankMoves: 0, reactionMs: clampNum(options.reactionMs, 0, 10000, this.defaults.reactionMs), aimErrorDeg: clampNum(options.aimErrorDeg, 0, 45, this.defaults.aimErrorDeg),
       sightRange: clampNum(options.sightRange, 1, 180, this.defaults.sightRange), attackRange: clampNum(options.attackRange, 1, 180, this.defaults.attackRange), retreatHealth: clampNum(options.retreatHealth, 0, 100, this.defaults.retreatHealth) };
     // Role assignment: explicit leader/follower/flanker, otherwise the first
     // registered member of a squad leads and later members follow.
@@ -133,8 +135,10 @@ class TacticalRuntime {
     // for controlled tests; production defaults intentionally include several.
     // While recovering from a real hit the configured error is multiplied by
     // the damage-sized flinch factor.
-    const flinching = now < (st.flinchUntil || 0);
-    const errorDeg = st.aimErrorDeg * (flinching ? (st.flinchErrorScale || 1) : 1);
+    const flinching = now < (st.flinchUntil || 0), suppressed = now < (st.suppressedUntil || 0);
+    let errorMult = flinching ? (st.flinchErrorScale || 1) : 1;
+    if (suppressed) errorMult = Math.max(errorMult, this.defaults.suppressErrorScale);
+    const errorDeg = st.aimErrorDeg * errorMult;
     const h = ((st.shots + 1) * 2654435761) >>> 0, rad = errorDeg * Math.PI / 180;
     p.yaw += Math.sin(h) * rad; p.headYaw = p.yaw; p.pitch = clampNum(p.pitch + Math.cos(h * 1.37) * rad, -1.6, 1.6);
     if (spec.isBow) {
@@ -150,7 +154,29 @@ class TacticalRuntime {
     const result = this.room.botFireGun(rec.id, { weapon: st.weapon });
     if (!result.accepted) return;
     st.shots++; this.stats.shots++; st.magazine--; if (result.hit) { st.hits++; this.stats.hits++; }
+    if (!result.hit) this._suppressNearMiss(st, rec, p, now);
     if (st.magazine <= 0) { st.status = 'reloading'; st.reloadUntil = now + this._reloadMs(st); }
+  }
+  // Suppressing fire: a missed shot passing within suppressRadius of another
+  // registered fighter's body centre suppresses it for suppressMs, scaling
+  // its own deterministic aim error by suppressErrorScale until expiry.
+  _suppressNearMiss(st, rec, p, now) {
+    const cp = Math.cos(p.pitch), sp = Math.sin(p.pitch), sy = Math.sin(p.headYaw), cy = Math.cos(p.headYaw);
+    const dx = -sy * cp, dy = sp, dz = -cy * cp, ox = p.x, oy = p.y + config.ARROW_EYE_HEIGHT, oz = p.z;
+    for (const o of this.fighters.values()) {
+      if (o.botId === rec.id) continue;
+      const orec = this.runtime.get(o.botId), q = orec && orec.player;
+      if (!q || q.alive === false || !(q.health > 0)) continue;
+      const tx = q.x - ox, ty = q.y + 1.1 - oy, tz = q.z - oz, along = tx * dx + ty * dy + tz * dz;
+      if (along <= 0) continue;
+      const d = Math.hypot(q.x - (ox + dx * along), q.y + 1.1 - (oy + dy * along), q.z - (oz + dz * along));
+      if (d <= this.defaults.suppressRadius) {
+        const until = now + this.defaults.suppressMs;
+        if (until > (o.suppressedUntil || 0)) o.suppressedUntil = until;
+        this.stats.suppressions++;
+        this.runtime.record('tactic:suppressed', { by: rec.id, botId: o.botId, distance: Math.round(d * 100) / 100, until });
+      }
+    }
   }
   // Reload completion: move real rounds from the bot inventory into the
   // magazine (partial reload allowed). With no reserve left the fighter ends
