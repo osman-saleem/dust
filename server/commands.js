@@ -8,7 +8,7 @@ const terrain = require('../shared/terrain-height');
 const rules = require('../shared/game-rules');
 const { ARROW_EYE_HEIGHT, CHAT_HISTORY_LIMIT, CHEST_GRIDS, BACKPACK_SLOTS, GIVE_MAX_STACK } = require('./config');
 const { cleanText } = require('./util');
-const { foundationPoly } = require('./agents/actions');
+const { foundationPoly, polyEdges, edgeRect } = require('./agents/actions');
 const { normalizeFurnaceState, cloneFurnaceState } = require('./furnace');
 
 const DEFAULT_SPAWN_NAME = 'Scout';
@@ -595,6 +595,185 @@ function baseDemoCommand(room, client, args, payload) {
   return { handled: true, command: 'base', ok: true, mode, bots: bots.map((b) => b.id), chestUid, furnaceUid, managerId: manager.id, message };
 }
 
+// `/mission` is the playable Phase 7 entry point: a complete two-base raid
+// showcase around the aimed point. Blue starts with an empty-handed two-bot
+// squad and a real chest holding exactly a strike package (2 rifles, 24 rifle
+// bullets, 2 C4). Red owns a real walled yard with two registered defenders
+// and a loot chest. The MissionController checks the package against actual
+// chest slots, then the bots really withdraw/equip, stage, travel, plant the
+// C4, assault, loot, return and deposit. `/mission status` prints the live
+// phase. Nothing is granted to Blue outside the chest.
+const MISSION_RAID_LOOT = Object.freeze([{ itemId: 'high_quality_metal', count: 5 }, { itemId: 'metal', count: 20 }]);
+const MISSION_RAID_PACKAGE = Object.freeze([{ itemId: 'rifle', count: 2 }, { itemId: 'rifle_bullets', count: 24 }, { itemId: 'c4', count: 2 }]);
+const MISSION_PHASE_LINES = {
+  equipping: 'strike package verified in the real blue chest; squad withdrawing and equipping it',
+  staging: 'equipped from the chest; falling in at the blue yard',
+  travel: 'staged; moving up to the red wall',
+  breach: 'at the wall; the breacher is planting the real C4 charges',
+  assault: 'the wall is down; the squad is assaulting the red defenders',
+  loot: 'defenders are down; looting the red chest',
+  returning: 'loot in hand; returning to the blue yard',
+  depositing: 'back home; depositing the loot into the blue chest',
+  complete: 'mission complete - the loot is physically in the blue chest',
+  failed: 'mission failed',
+};
+
+function missionStatusText(m) {
+  const blueAlive = m.squad.filter((s) => s.alive).length;
+  const redAlive = m.objective.defenders.filter((d) => d.alive).length;
+  return 'Mission "' + m.name + '" [' + m.id + ']: ' + m.status + ', phase ' + m.phase +
+    '. Blue squad ' + blueAlive + '/' + m.squad.length + ' alive; red defenders ' + redAlive + '/' + m.objective.defenders.length +
+    ' alive; wall ' + (m.objective.wallAlive ? 'standing' : 'destroyed') +
+    (m.failureReason ? '; failure ' + m.failureReason : '') + '.';
+}
+
+function missionDemoCommand(room, client, args, payload) {
+  const fail = (text) => { systemMessage(room, client, text); return { handled: true, command: 'mission', ok: false, reason: text }; };
+  const mode = String(args || '').trim().toLowerCase();
+  if (mode === 'status') {
+    const list = room.listMissions();
+    if (!list.length) {
+      const message = 'No mission has been started in this room. Aim at open ground and use /mission.';
+      systemMessage(room, client, message);
+      return { handled: true, command: 'mission', ok: true, status: 'none', message };
+    }
+    const m = list[list.length - 1], message = missionStatusText(m);
+    systemMessage(room, client, message);
+    return { handled: true, command: 'mission', ok: true, status: m.status, phase: m.phase, missionId: m.id, message };
+  }
+  if (mode) return fail('Usage: /mission [status]');
+  if (room.agents.missions && room.agents.missions.missions.size > 0) return fail('This room already has a mission. Use a fresh room (?room=name) for /mission.');
+  if (room.agents.tactics && room.agents.tactics.fighters.size > 0) return fail('This room already has a tactical demo. Use a fresh room (?room=name) for /mission.');
+  const checked = validateGroundTarget(room, client, payload, '/mission');
+  if (!checked.ok) return fail(checked.message);
+  if (room.agents.bots.size + 4 > 64) return fail('Bot limit reached (64).');
+  const target = checked.target, p = client.player;
+  const dx = target.x - p.x, dz = target.z - p.z, dh = Math.hypot(dx, dz) || 1;
+  if (dh > SHOWCASE_RANGE) return fail('Aim at the ground closer to you (within ' + SHOWCASE_RANGE + ' m) for the mission demo.');
+  const dirX = dx / dh, dirZ = dz / dh;
+  // U runs from the blue base to the red base (perpendicular to the look
+  // direction, so the player and both bases do not overlap). V = look direction.
+  const ux = -dirZ, uz = dirX;
+  const at = (a, b) => ({ x: target.x + ux * a + dirX * b, z: target.z + uz * a + dirZ * b });
+  const B = at(-7, 0), R = at(7, 0), Fw = at(1.5, 0);
+  const blueLeader = at(-9.5, -0.8), blueBreacher = at(-9.5, 0.8);
+  const redGuard = at(8.9, -0.8), redWatch = at(8.9, 0.8);
+  const blueChestPt = at(-7.2, 0.8), redChestPt = at(7.2, 0.8);
+  // Staging stays inside the red wall's 3 m shadow as seen from the red yard,
+  // so the defenders do not get line of sight around its edge before breach.
+  const stagingLeader = at(-8.0, -1.7), stagingBreacher = at(-8.0, 1.7);
+  const travelLeader = at(-3.4, -0.75), travelBreacher = at(-3.4, 0.75);
+  const yaw = Math.atan2(ux, uz);
+  const foundationChecks = [B, R, Fw];
+  for (const pt of [target, blueLeader, blueBreacher, redGuard, redWatch, blueChestPt, redChestPt, stagingLeader, stagingBreacher, travelLeader, travelBreacher]) foundationChecks.push(pt);
+  for (const pt of foundationChecks) if (showcaseGround(pt.x, pt.z) === null) return fail('Aim at open dry ground: the mission needs dry land for two bases and the approach between them.');
+  for (const pt of [B, R, Fw]) for (const c of foundationPoly('foundation_sq', pt.x, pt.z, yaw)) if (showcaseGround(c[0], c[1]) === null) return fail('Not enough dry ground around that spot for the two bases. Aim at open land.');
+  const nav = ensureShowcaseNavigation(room, target, 15);
+  if (!nav) return fail('Aim inside the existing arena, or restart into a fresh room for the mission demo.');
+  const bounds = (nav.mesh && nav.mesh.bounds) || nav.bounds;
+  const needed = [B, R, Fw, blueLeader, blueBreacher, redGuard, redWatch, blueChestPt, redChestPt, stagingLeader, stagingBreacher, travelLeader, travelBreacher];
+  if (!bounds || needed.some((pt) => pt.x <= bounds.minX + 1 || pt.x >= bounds.maxX - 1 || pt.z <= bounds.minZ + 1 || pt.z >= bounds.maxZ - 1)) {
+    return fail('The existing navigation arena is too small for /mission (it needs about 20 m around the aim point). Use a fresh room (?room=name).');
+  }
+  const seq = room._missionDemoSeq = (room._missionDemoSeq || 0) + 1;
+  const ownerBlue = 'mission-' + seq + '-blue', ownerRed = 'mission-' + seq + '-red';
+  const buildUid = (owner, nid) => owner + ':b' + nid;
+  const addBuild = (build) => { room.world.builds.set(build.uid, build); room.broadcast({ t: 'build:add', ...build }); };
+  const foundation = (owner, nid, pt) => {
+    const gy = showcaseGround(pt.x, pt.z), top = gy + 0.3, bottom = gy - 0.6;
+    const poly = foundationPoly('foundation_sq', pt.x, pt.z, yaw);
+    return { uid: buildUid(owner, nid), owner, nid, type: 'foundation_sq', d: { type: 'foundation_sq', x: pt.x, z: pt.z, cx: pt.x, cz: pt.z, yaw, poly, top, bottom, minY: bottom, maxY: top } };
+  };
+  const blueFoundation = foundation(ownerBlue, 1, B);
+  const redFoundation = foundation(ownerRed, 1, R);
+  const wallFoundation = foundation(ownerRed, 2, Fw);
+  const fwEdges = polyEdges(wallFoundation.d.poly);
+  let wallEdge = -1, bestEdge = Infinity;
+  for (let i = 0; i < fwEdges.length; i++) { const d = Math.hypot(fwEdges[i].mid[0] - target.x, fwEdges[i].mid[1] - target.z); if (d < bestEdge) { bestEdge = d; wallEdge = i; } }
+  if (wallEdge < 0 || bestEdge > 0.05) return fail('Could not place the red wall at the aim point. Try a fresh room.');
+  const E = fwEdges[wallEdge];
+  const wallBase = wallFoundation.d.top, wallTop = wallBase + 3;
+  const wall = { uid: buildUid(ownerRed, 3), owner: ownerRed, nid: 3, type: 'wall', d: { type: 'wall', fid: 2, e: wallEdge, mid: E.mid.slice(), cx: E.mid[0], cz: E.mid[1], yaw: E.wallYaw, base: wallBase, top: wallTop, poly: edgeRect(E.mid, E.wallYaw), minY: wallBase, maxY: wallTop } };
+  const addChest = (uid, owner, pt, base, stacks) => {
+    const slots = new Array(CHEST_GRIDS.chest.cols * CHEST_GRIDS.chest.rows).fill(null);
+    let slot = 0;
+    for (const [id, count] of stacks) {
+      let left = count, stack = Math.max(1, (rules.ITEMS[id] && rules.ITEMS[id].stack) || 1);
+      while (left > 0) { const take = Math.min(left, stack); slots[slot++] = { id, count: take }; left -= take; }
+    }
+    const data = { hostNid: 1, x: pt.x, z: pt.z, base, yaw: 0, supportType: 'foundation_sq' };
+    const rec = { uid, owner, nid: 1, type: 'chest', data, state: { items: slots }, updatedAt: Date.now() };
+    room.world.deployables.set(uid, rec);
+    room.broadcast({ t: 'deploy:add', uid, owner, nid: 1, type: 'chest', data, state: { items: slots.map((s) => s && { ...s }) } });
+    return rec;
+  };
+  const blueChestUid = ownerBlue + ':e1', redChestUid = ownerRed + ':e1';
+  for (const b of [blueFoundation, redFoundation, wallFoundation, wall]) addBuild(b);
+  const blueChest = addChest(blueChestUid, ownerBlue, blueChestPt, blueFoundation.d.top, MISSION_RAID_PACKAGE.map((x) => [x.itemId, x.count]));
+  const redChest = addChest(redChestUid, ownerRed, redChestPt, redFoundation.d.top, MISSION_RAID_LOOT.map((x) => [x.itemId, x.count]));
+  const tactics = room.enableTactics({});
+  const blueYaw = Math.atan2(-ux, -uz), redYaw = Math.atan2(ux, uz);
+  const spawned = [];
+  const spawnOne = (name, teamId, pt, facing, loadout) => {
+    const gy = showcaseGround(pt.x, pt.z);
+    const bot = room.spawnBot({ name, teamId, position: [pt.x, gy, pt.z], yaw: facing, loadout });
+    if (bot) spawned.push(bot);
+    return bot;
+  };
+  const bLeader = spawnOne('Raid Leader', 'blue', blueLeader, blueYaw, { tool: '', items: [] });
+  const bBreacher = spawnOne('Raid Breacher', 'blue', blueBreacher, blueYaw, { tool: '', items: [] });
+  const rGuard = spawnOne('Red Guard', 'red', redGuard, redYaw, { tool: 'rifle', items: [{ id: 'rifle', count: 1 }, { id: 'rifle_bullets', count: 64 }] });
+  const rWatch = spawnOne('Red Watch', 'red', redWatch, redYaw, { tool: 'rifle', items: [{ id: 'rifle', count: 1 }, { id: 'rifle_bullets', count: 64 }] });
+  const rollback = () => {
+    for (const b of spawned) room.removeBot(b.id);
+    for (const uid of [blueFoundation.uid, redFoundation.uid, wallFoundation.uid, wall.uid]) room.world.builds.delete(uid);
+    for (const uid of [blueChestUid, redChestUid]) room.world.deployables.delete(uid);
+  };
+  if (!bLeader || !bBreacher || !rGuard || !rWatch) { rollback(); return fail('Could not spawn the mission bots.'); }
+  const redSpecs = [[rGuard, 'leader'], [rWatch, 'follower']];
+  for (const [bot, role] of redSpecs) {
+    // Red defenders are the authored opposing force: physically armed from
+    // their own loadout, registered in the real TacticalRuntime on squad red.
+    const rec = room.agents.get(bot.id);
+    rec.player.health = 90;
+    const reg = room.registerFighter(bot.id, { weapon: 'rifle', squadId: 'red', role, aimErrorDeg: 16, reactionMs: 650, retreatHealth: 0 });
+    if (!reg || !reg.ok) { rollback(); return fail('Could not register the red defenders.'); }
+    room.setSquadOrder(bot.id, 'attack');
+  }
+  const planId = 'mission-base-' + seq;
+  const packageMap = Object.fromEntries(MISSION_RAID_PACKAGE.map((x) => [x.itemId, x.count]));
+  let manager;
+  try {
+    manager = room.createBaseManager({ id: planId, name: 'Blue raid base', priority: 20, workers: [], targets: [{ containerUid: blueChestUid, items: packageMap }], bills: [] });
+  } catch (e) { rollback(); return fail('Could not create the raid BaseManager: ' + (e && e.message || e)); }
+  const missionId = 'mission-' + seq;
+  let mission;
+  try {
+    mission = room.createMission({
+      id: missionId, name: 'Raid Red base', campaign: 'Raid enemy base', teamId: 'blue', squadId: 'blue', managerId: manager.id,
+      strikePackage: MISSION_RAID_PACKAGE.map((x) => ({ ...x })), sourceChestUid: blueChestUid,
+      squad: [
+        { botId: bLeader.id, name: 'Raid Leader', role: 'leader', weapon: 'rifle', ammo: 12, charges: 0, aimErrorDeg: 3, reactionMs: 300, retreatHealth: 0, health: 150 },
+        { botId: bBreacher.id, name: 'Raid Breacher', role: 'breacher', weapon: 'rifle', ammo: 12, charges: 2, aimErrorDeg: 3, reactionMs: 300, retreatHealth: 0, health: 150 },
+      ],
+      breacherId: bBreacher.id,
+      stagingSlots: { [bLeader.id]: stagingLeader, [bBreacher.id]: stagingBreacher },
+      travelSlots: { [bLeader.id]: travelLeader, [bBreacher.id]: travelBreacher },
+      returnSlots: { [bLeader.id]: stagingLeader, [bBreacher.id]: stagingBreacher },
+      objective: { wallUid: wall.uid, chestUid: redChestUid, defenderIds: [rGuard.id, rWatch.id], loot: MISSION_RAID_LOOT.map((x) => ({ ...x })) },
+      moveSpeed: 3.4,
+      onPhase: (info) => {
+        const line = info.to === 'failed' ? 'mission failed (' + (info.reason || 'failed') + ')' : (MISSION_PHASE_LINES[info.to] || info.to);
+        systemMessage(room, null, 'Mission "' + info.name + '" [' + info.missionId + ']: ' + info.from + ' -> ' + info.to + ' - ' + line + '.', true);
+      },
+    });
+  } catch (e) { rollback(); return fail('Could not create the mission: ' + (e && e.message || e)); }
+  const message = 'Mission "Raid Red base" started [' + mission.id + ']: blue squad ' + bLeader.name + ' (' + bLeader.id + '), ' + bBreacher.name + ' (' + bBreacher.id + ') starts empty-handed beside the blue chest (' + blueChestUid + '). Strike package in that real chest: rifle x2, rifle_bullets x24, c4 x2. Red Guard + Red Watch defend the walled red yard and its loot chest (' + redChestUid + ', high_quality_metal x5 + metal x20). The campaign will verify readiness, then equip, stage, travel, breach the wall, assault, loot, return and deposit. Use /mission status to follow it.';
+  systemMessage(room, null, message, true);
+  room.agents.record('command:mission', { by: client.id, missionId: mission.id, bots: [bLeader.id, bBreacher.id, rGuard.id, rWatch.id], blueChestUid, redChestUid, wallUid: wall.uid, managerId: manager.id });
+  return { handled: true, command: 'mission', ok: true, missionId: mission.id, bots: [bLeader.id, bBreacher.id, rGuard.id, rWatch.id], blueBots: [bLeader.id, bBreacher.id], redBots: [rGuard.id, rWatch.id], blueChestUid, redChestUid, wallUid: wall.uid, managerId: manager.id, message };
+}
+
 // Returns {handled:true, command, ok, ...}; non-slash text is not handled here.
 function handleChatCommand(room, client, text, payload = {}) {
   const raw = typeof text === 'string' ? text.trim() : '';
@@ -615,6 +794,7 @@ function handleChatCommand(room, client, text, payload = {}) {
   if (command === 'day' || command === 'night') return timeCommand(room, client, command);
   if (command === 'tactics') return tacticsDemoCommand(room, client, args, payload && typeof payload === 'object' ? payload : {});
   if (command === 'base') return baseDemoCommand(room, client, args, payload && typeof payload === 'object' ? payload : {});
+  if (command === 'mission') return missionDemoCommand(room, client, args, payload && typeof payload === 'object' ? payload : {});
   if (command === 'squad') return squadOrderCommand(room, client, args);
   if (command === 'formation') return squadFormationCommand(room, client, args);
   if (command === 'role') return squadRoleCommand(room, client, args);
@@ -627,7 +807,7 @@ function handleChatCommand(room, client, text, payload = {}) {
     return { handled: true, command: 'noclip', ok: true, enabled: !!client.noclip, message };
   }
   if (command === 'help') {
-    const message = 'Commands: /spawnbot [name] - standing bot where you look. /work [name] - Miner job beside ore. /spawnnode [stone|metal|sulfur|high_quality_metal] - ore where you look. /spawntree [pine|birch|maple|spruce] - tree where you look. /spawnhemp - hemp where you look. /noclip - toggle collision-free flying (WASD, Space/Ctrl, Shift faster). /kickbots - remove every bot. /give [item] [amount] - give yourself any item at any stack size (amount defaults to 1). /day - make it daytime. /night - make it nighttime. /squad [squadId] <attack|hold|retreat> - set tactical squad orders. /formation <squadId> <line|column|wedge> [spacing] - set opt-in squad formation. /role <botId> <leader|follower|flanker> - assign a fighter role. /tactics [rifle|bow|patrol] - start a tactical bot demo where you look (default rifle skirmish; bow = archer vs rifleman; patrol = blue squad walking a loop). /base [quick|raid] - start a production demo yard where you look (quick = build_plan craft; raid = gunpowder x5 -> rifle_ammo x1 chain on a real furnace). /help - show this.';
+    const message = 'Commands: /spawnbot [name] - standing bot where you look. /work [name] - Miner job beside ore. /spawnnode [stone|metal|sulfur|high_quality_metal] - ore where you look. /spawntree [pine|birch|maple|spruce] - tree where you look. /spawnhemp - hemp where you look. /noclip - toggle collision-free flying (WASD, Space/Ctrl, Shift faster). /kickbots - remove every bot. /give [item] [amount] - give yourself any item at any stack size (amount defaults to 1). /day - make it daytime. /night - make it nighttime. /squad [squadId] <attack|hold|retreat> - set tactical squad orders. /formation <squadId> <line|column|wedge> [spacing] - set opt-in squad formation. /role <botId> <leader|follower|flanker> - assign a fighter role. /tactics [rifle|bow|patrol] - start a tactical bot demo where you look (default rifle skirmish; bow = archer vs rifleman; patrol = blue squad walking a loop). /base [quick|raid] - start a production demo yard where you look (quick = build_plan craft; raid = gunpowder x5 -> rifle_ammo x1 chain on a real furnace). /mission [status] - start a full two-base raid demo where you look (ready chest -> equip -> stage -> travel -> C4 breach -> assault -> loot -> return -> deposit); status prints its live phase. /help - show this.';
     systemMessage(room, client, message);
     return { handled: true, command: 'help', ok: true, message };
   }
@@ -636,4 +816,4 @@ function handleChatCommand(room, client, text, payload = {}) {
   return { handled: true, command, ok: false, reason: 'unknown_command', message };
 }
 
-module.exports = { handleChatCommand, groundHeightAt, pointInPoly, readTarget, validateGroundTarget, parseGiveArgs, resolveGiveItem, giveCommand, timeCommand, DAY_COMMAND_TIME, NIGHT_COMMAND_TIME, DEFAULT_SPAWN_NAME, SPAWN_REACH, GROUND_TOLERANCE, WORK_ORE_RADIUS, WORK_HITS };
+module.exports = { handleChatCommand, missionDemoCommand, groundHeightAt, pointInPoly, readTarget, validateGroundTarget, parseGiveArgs, resolveGiveItem, giveCommand, timeCommand, DAY_COMMAND_TIME, NIGHT_COMMAND_TIME, DEFAULT_SPAWN_NAME, SPAWN_REACH, GROUND_TOLERANCE, WORK_ORE_RADIUS, WORK_HITS };

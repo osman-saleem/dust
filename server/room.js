@@ -313,6 +313,15 @@ class Room {
   setSquadOrder(id, order, options = {}) { return this.tactics ? this.tactics.setOrder(id, order, options) : false; }
   squadSnapshot(id) { return this.tactics ? this.tactics.squad(id).snapshot(this.tactics.nowValue || Date.now()) : null; }
 
+  // ---- Phase 7: campaign / mission controller -------------------------------
+  enableMissions() {
+    if (!this.agents.missions) { const { MissionRuntime } = require('./agents/missions'); this.missions = this.agents.missions = new MissionRuntime(this, this.agents); }
+    return this.missions;
+  }
+  createMission(def) { return this.enableMissions().create(def); }
+  getMission(id) { return this.agents.missions ? this.agents.missions.snapshot(id) : null; }
+  listMissions() { return this.agents.missions ? this.agents.missions.list() : []; }
+
   // ---- Phase 3 server-side navigation --------------------------------------
   // Navigation is opt-in per room (small arena/prefab slice). installNavigation
   // returns the runtime; navigateBot returns a path or a concrete failure.

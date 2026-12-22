@@ -4,8 +4,9 @@ Dust is a Three.js island survival and building game. It now runs as a shared
 multiplayer world over WebSockets.
 
 > **Current bot-work handoff:** [`BOT_WORK_HANDOFF.md`](BOT_WORK_HANDOFF.md) —
-> status (Phases 1–6 done; 7–8 left), test commands, in-game showcase commands
-> and next steps for another agent.
+> status (Phases 1–6 done; the first Phase 7 mission-controller slice landed,
+> the rest of Phase 7 and Phase 8 left), test commands, in-game showcase
+> commands and next steps for another agent.
 
 ## Play
 
@@ -90,15 +91,17 @@ back to gameplay as with ordinary chat):
 /role <botId> <leader|follower|flanker>              assign a tactical fighter role
 /tactics [rifle|bow|patrol]                         start a tactical bot demo where you look
 /base [quick|raid]                                  start a production demo yard where you look
+/mission [status]                                   start a full two-base raid demo where you look
 ```
 
-### Bot showcase commands (`/tactics`, `/base`)
+### Bot showcase commands (`/tactics`, `/base`, `/mission`)
 
-These are the playable entry points for the Phase 5/6 bot systems (the same
-systems the `dbg/*_unit.js` probes drive). Both take the strict centre-screen
-ground hit like `/spawnbot`: press **T**, aim at open dry ground within 44 m,
-type the command, press **Enter**. They run through the normal room tick, so
-you can just watch the bots; everything is authoritative and replicated.
+These are the playable entry points for the Phase 5/6/7 bot systems (the same
+systems the `dbg/*_unit.js` probes drive). The start forms take the strict
+centre-screen ground hit like `/spawnbot`: press **T**, aim at open dry ground
+within 44 m, type the command, press **Enter**. They run through the normal
+room tick, so you can just watch the bots; everything is authoritative and
+replicated.
 
 - **`/tactics [rifle|bow|patrol]`** enables the TacticalRuntime in this room
   (if needed), builds/reuses a local real-terrain navigation arena around the
@@ -135,10 +138,44 @@ you can just watch the bots; everything is authoritative and replicated.
     gunpowder5 + metal10 → rifle_bullets3. The furnace lights up and produces
     sulfur100 + charcoal151; final chest is rifle_bullets3, wood211, charcoal1.
     This takes a few minutes of real time — watch the furnace and chest.
+- **`/mission [status]`** is the Phase 7 raid showcase; use a fresh room
+  (`?room=...`) for it. Around the aimed point it builds two real yards along
+  an axis perpendicular to your view so neither base sits under you: Blue's
+  foundation + 48-slot chest (`mission-1-blue:e1`) and Red's foundation, a
+  separate forward foundation carrying a real 3 m wall directly on the aim
+  point, and Red's loot chest (`mission-1-red:e1`). Blue starts with an
+  empty-handed `Raid Leader` + `Raid Breacher`; the real blue chest holds the
+  authored strike package `rifle` x2, `rifle_bullets` x24, `c4` x2. Red
+  `Red Guard` + `Red Watch` are a registered red TacticalRuntime squad with
+  real rifles/ammo (authored demo health 90, aim error 16°, reaction 650 ms).
+  Red's chest holds the loot `high_quality_metal` x5 + `metal` x20. Blue's
+  aim error is 3°, reaction 300 ms, demo health 150; both sides use
+  `retreatHealth: 0` in this showcase so the assault fights to a decision.
+  A real `BaseManager` (no bills/workers; plan target = the blue chest) gates
+  the campaign on actual chest stock. Then normal room ticks drive:
+  `preparing -> equipping` (both bots withdraw their real rifle + 12 bullets;
+  the breacher also withdraws both C4 and equips the rifle) `-> staging ->`
+  `travel` (real navmesh walking to the wall) `-> breach` (the breacher gets a
+  real tactical `breach` order, plants both C4 charges on the wall, waits for
+  each real fuse) `-> assault` (blue `attack` orders; both sides fire real
+  rounds; the wall survives the first explosion with `c4Damage 1` and breaks
+  on the second) `-> loot` (a living raider withdraws the red chest) `->`
+  `returning -> depositing -> complete` (the loot is physically in the blue
+  chest and no longer on a bot). Measured deterministic probe run: 839 x
+  50 ms ticks (~42 s simulated), both blue raiders alive at 150 hp, both red
+  defenders dead, 78 shots / 10 hits recorded by tactics, final blue chest
+  `high_quality_metal:5, metal:20`, red chest empty. The command broadcasts
+  one Dust chat line per phase and `/mission status` prints the live
+  status/phase, blue and red alive counts, wall state and failure reason.
+  Losing the breacher before the wall falls fails cleanly (`breacher_lost`)
+  and puts survivors on `hold`.
 - Arena sharing: `/tactics`/`/base` reuse an existing arena (e.g. from `/work`)
-  only when the aimed point is inside its bounds. `/work` itself needs a room
-  with no custom navigation arena yet, so run `/work` before `/tactics` or
-  `/base` in the same room, or use a fresh room (`?room=...`).
+  only when the aimed point is inside its bounds. `/mission` additionally
+  requires its whole two-base layout to fit inside the arena (about 20 m
+  around the aim point); an existing small arena is refused with fresh-room
+  guidance. `/work` itself needs a room with no custom navigation arena yet,
+  so run `/work` before `/tactics`, `/base` or `/mission` in the same room, or
+  use a fresh room (`?room=...`).
 - `node dbg/showcase_commands_unit.js` **11/11** covers: `/help` listing both;
   missing target / unknown modes refused with no side effects; `/tactics`
   rifle spawns/registers 4 fighters (leader+flanker vs leader+follower) with
@@ -148,6 +185,14 @@ you can just watch the bots; everything is authoritative and replicated.
   with real navigation (searchMoves>0, no shots); `/base` quick provisions the
   yard and completes build_plan1; `/base raid` completes the full
   gunpowder→rifle_ammo chain with the real furnace and expected final chest.
+  `node dbg/mission_unit.js` **13/13** covers `/mission`: help + client
+  look-ray target regex; no-target/unknown-mode guards; `BaseManager.readiness`
+  live stock report; the start state (real builds/chests/bots,
+  red squad registration, empty-handed blue); second-start refusal; the
+  missing-rifle readiness gate holding `preparing` then advancing after
+  restock; the full nine-transition run with physical withdrawals, staging
+  movement, two real C4 explosions, real gunfire hits, loot carry-back and
+  final chest contents; `/mission status`; and the `breacher_lost` failure.
 
 ### Administration and flight commands
 
@@ -2630,6 +2675,111 @@ This is a working small-arena tactical slice, **not full Phase 6**. Opt in with
   There is no dedicated tactical HUD beyond private chat replies and worker
   activity cards. Bot C4 planting and the breach order are implemented (see
   the breach paragraphs above).
+
+### Phase 7 — mission controller and first raid slice
+
+The first Phase 7 slice is implemented in `server/agents/missions.js`. This is
+not the whole roadmap phase; the remaining gaps are listed under **Phase 7
+status** below.
+
+- **Campaign state and readiness gate.** `MissionRuntime` /
+  `MissionController` attach lazily at `runtime.missions` through
+  `room.enableMissions()`; `room.createMission(def)` returns the controller,
+  and `room.getMission(id)` / `room.listMissions()` return detached snapshots.
+  A mission is created `active` in `preparing` with its campaign/name,
+  team/squad ids, strike-package items, source chest, objective wall / loot
+  chest / defender ids / loot list and an append-only `history` of phase
+  transitions. `BaseManager.readiness(requirements, options?)` is the Phase 7
+  readiness check: it rebuilds a detached report from real chest slots on
+  every call (`ready`, `checkedAt`, `containers`, `items: [{itemId, want,
+  have, missing}]`, `missing`), never reserves or moves anything, and never
+  trusts virtual counts. Requirements accept `[{itemId,count}]`,
+  `{itemId:count}` or `{items:[...]}`. By default it reads the real chest UIDs
+  already named by plan `targets` and bill `containerUid`/`containerUids`;
+  `options.containerUids` overrides that set. `MissionController` polls it in
+  `preparing`; a missing rifle keeps the campaign waiting with the deficit
+  reported, and restoring the actual rifle stacks lets the next ticks enter
+  `equipping` (probe G1).
+- **Phase state machine.** Allowed transitions are
+  `preparing -> equipping -> staging -> travel -> breach -> assault -> loot ->
+  returning -> depositing -> complete`, with `failed` reachable from every
+  live phase. `MISSION_TRANSITIONS` is enforced on every change; each change
+  records a `mission:phase` event (`from`, `to`, `reason`, `missionId`) and
+  calls the optional `onPhase` observer callback. The `/mission` chat demo
+  uses that hook to broadcast a Dust line per phase; snapshots and
+  `room.listMissions()` are the passive observer/read hook. There is no
+  dedicated spectator UI.
+- **Real actions per phase (the `/mission` showcase).** The demo provisions
+  only the authored sandbox stage: two real bases with three foundations (blue
+  yard, red yard, forward red wall foundation), one real 3 m wall on the aim
+  point, two real 48-slot chests, and four real bots. Blue's two bots start
+  empty-handed and the strike package (`rifle` x2, `rifle_bullets` x24, `c4`
+  x2) exists only as real stacks in the blue chest. A no-worker, no-bill
+  `BaseManager` whose target is that chest supplies the readiness gate. Then:
+  - `equipping`: WorkerRunner `withdraw` steps physically take each rifle, 12
+    bullets per raider, and both C4 for the breacher; `equip` holds the rifle;
+    only after checking each inventory does the controller register the blue
+    squad in the real TacticalRuntime and put it on `hold`. The probe sees the
+    chest empty, leader `rifle:1,rifle_bullets:12`, breacher
+    `rifle:1,rifle_bullets:12,c4:2` at the first `staging` tick (S3).
+  - `staging` then `travel`: real WorkerRunner `goto` navigation moves both
+    raiders to the blue yard assembly slots, then up to slots 3.4 m in front
+    of the wall. Staging slots are chosen inside the wall's shadow so Red's
+    line of sight stays blocked until breach.
+  - `breach`: the breacher receives a real TacticalRuntime `breach` order for
+    the wall. Its WorkerRunner `plantC4` action consumes the two real charges
+    in sequence; real armed drops tick on the Room's C4 fuse. The first
+    explosion sets `wall.c4Damage = 1` (wall still standing), the second
+    destroys the wall and broadcasts `build:remove`. While an armed charge for
+    the ordered target is counting down, `TacticalRuntime` now reports
+    `breach_armed` and waits for its detonation instead of starting another
+    planting run: a two-charge breacher therefore does not waste the third
+    attempt on an empty inventory, and still replants after a failed first
+    explosion if the wall survives. `dbg/breach_tactics_unit.js` stays 8/8.
+  - `assault`: blue gets real `attack` orders. Blue and Red registered
+    fighters see each other only after the wall is gone, aim with their
+    configured reaction/aim error through real `botFireGun`, consume real
+    reserve bullets on reload, flinch/suppress, and Red's two defenders die
+    (`health 0`). The probe observes both sides firing, real hits, blue raiders
+    still alive (S5).
+  - `loot`: the first living raider (leader in the measured run) withdraws
+    `high_quality_metal` x5 + `metal` x20 from the red chest; the red chest is
+    empty as the phase changes to `returning`.
+  - `returning` then `depositing`: living raiders navigate home and the looter
+    deposits both stacks into the blue chest through WorkerRunner
+    `deposit` actions. `complete` is only entered after the blue chest
+    actually holds the loot (S6). Final measured chest:
+    `high_quality_metal:5, metal:20`; red chest empty; no loot on any bot.
+- **Failure path in this slice.** `_fail` sets `failed` / `failureReason` /
+  `failureDetail`, cancels only WorkerRunner scripts the mission started, puts
+  living squad members on `hold`, and is terminal. Covered reasons include a
+  lost squad member, `strike_package_missing` at equip time, a lost breacher
+  (`breacher_lost`; F1 removes the breacher in `breach`: the wall remains
+  standing and the survivor is on `hold`), lost looter, failed script steps,
+  missing loot/chest, and per-phase timeouts. Missing real stock before equip
+  keeps the campaign in `preparing` instead of failing. Existing game rules
+  still drop a dead bot's physical items, but campaign-level recovery from
+  those drops is not implemented yet.
+- **Probe.** `node dbg/mission_unit.js` **13/13** (H1, V1, R1, S1, S1b, G1,
+  S2-S7, F1). The deterministic full `/mission` run completes in 839 x 50 ms
+  `Room.tick` steps (~42 s simulated; room runs normally at 20 Hz): both blue
+  raiders finish at 150 hp, both red defenders are dead, tactics records 78
+  shots / 10 hits, exactly two `c4:explode` broadcasts hit the wall (`destroyed
+  false` then `true`), and the final blue chest is the red loot exactly.
+- **Phase 7 status — first slice only.** Implemented: campaign record +
+  validated state machine, real-stock readiness, and an in-game sandbox raid
+  that physically equips from real chests, stages, travels, breaches with real
+  C4, fights with real tactics, loots, returns and deposits. **Not yet
+  implemented:** both factions starting from tools only and independently
+  gathering/building/crafting their own strike packages (the demo provisions
+  the bases, blue chest package, red loot and red defenders), autonomous red
+  production/defense preparation, a defending squad interrupting its own
+  WorkerRunner jobs to receive defense orders, scouting/unknown target
+  location, campaign rebuild/abort after death drops or theft (beyond the
+  terminal `failed` path above), a general mission-definition API for other
+  objective types, and a spectator UI. The Phase 7 done-when criterion (two
+  bases from tools only, both autonomous, one launches a real raid with no
+  human jobs) is therefore **not yet met**. Phase 8 remains not started.
 
 ## Persistent world state
 

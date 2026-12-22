@@ -140,6 +140,48 @@ class BaseManager {
     }
     return out;
   }
+  // Phase 7 readiness check: compare an authored requirement list (for example
+  // a raid strike package) with the live contents of this manager's real
+  // target containers. Nothing is reserved or moved; the result is a detached
+  // report rebuilt from room.world on every call. `requirements` accepts
+  // [{ itemId, count }], { itemId: count } or { items: [...] }.
+  readiness(requirements, options = {}) {
+    const wanted = [];
+    const add = (itemId, count) => {
+      if (typeof itemId !== 'string' || !rules.ITEMS[itemId]) return;
+      const n = Math.floor(Number(count));
+      if (!Number.isFinite(n) || n <= 0) return;
+      const found = wanted.find((w) => w.itemId === itemId);
+      if (found) found.want += n; else wanted.push({ itemId, want: n });
+    };
+    if (Array.isArray(requirements)) {
+      for (const r of requirements) if (r && typeof r === 'object') add(r.itemId !== undefined ? r.itemId : r.id, r.count !== undefined ? r.count : r.want);
+    } else if (requirements && typeof requirements === 'object') {
+      if (Array.isArray(requirements.items)) {
+        for (const r of requirements.items) if (r && typeof r === 'object') add(r.itemId !== undefined ? r.itemId : r.id, r.count !== undefined ? r.count : r.want);
+      } else {
+        for (const [itemId, count] of Object.entries(requirements)) add(itemId, count);
+      }
+    }
+    const listed = Array.isArray(options.containerUids) ? options.containerUids.filter((u) => typeof u === 'string' && u) : null;
+    let containers;
+    if (listed && listed.length) containers = [...new Set(listed)];
+    else {
+      // Stock managers may declare storage through plan.targets and/or through
+      // their bills' containerUid/containerUids. Use every real chest they
+      // already name; a manager with neither simply has no stock.
+      const uids = [];
+      for (const t of this.plan.targets) uids.push(t.containerUid);
+      for (const b of this.bills.values()) { uids.push(b.containerUid); if (Array.isArray(b.containerUids)) uids.push(...b.containerUids); }
+      containers = [...new Set(uids.filter((u) => typeof u === 'string' && u))];
+    }
+    const items = wanted.map(({ itemId, want }) => {
+      let have = 0;
+      for (const uid of containers) have += stockAt(this.room, uid, itemId);
+      return { itemId, want, have, missing: Math.max(0, want - have) };
+    });
+    return JSON.parse(JSON.stringify({ ready: items.every((i) => i.missing === 0), checkedAt: Date.now(), containers, items, missing: items.filter((i) => i.missing > 0) }));
+  }
   _activeJobs() { return this.board.list().filter((j) => j.planId === this.id && ['pending', 'ready', 'claimed', 'running'].includes(j.status)); }
   _failKey(sourceId, itemId) { return sourceId + '|' + itemId; }
   _allSources() { return this.plan.sources.concat(this.plan.treeSources || []); }
