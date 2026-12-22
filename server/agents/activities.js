@@ -88,6 +88,23 @@ class AgentActivityRuntime {
         const path = world.findPath(start, spec, { overlay, botId: rec.id, reservedDoorUids, ...(options.autoDoors === false ? { autoDoors: false } : {}) });
         if (!path.ok) { if (!diagnostic) diagnostic = path; continue; }
         const end = path.goal || spec;
+        // A working stance must be on the intended surface. The navigator
+        // accepts a nearby surface height within its 0.35 m goal tolerance;
+        // for physical work (standing on a foundation/floor, not on the
+        // terrain 0.3 m below it) require the actual resolved y to match.
+        if (Number.isFinite(Number(standY)) && Number.isFinite(Number(end.y)) && Math.abs(Number(end.y) - Number(standY)) > 0.06) {
+          if (!diagnostic) diagnostic = { reason: 'wrong_surface_height', wantedY: Number(standY), gotY: Number(end.y) };
+          continue;
+        }
+        // The navigator may snap a request to a nearby node on the same
+        // surface. Keep the returned working stance close to the requested
+        // ring: a goal snapped far inward would violate the caller's standoff
+        // (for example standing inside the furniture footprint it is placing).
+        const ringError = Math.abs(Math.hypot(end.x - targetX, end.z - targetZ) - r);
+        if (ringError > 0.28) {
+          if (!diagnostic) diagnostic = { reason: 'stance_ring_snap', wantedRing: r, gotDistance: Math.hypot(end.x - targetX, end.z - targetZ) };
+          continue;
+        }
         if (Math.hypot(end.x - targetX, end.z - targetZ) > reach - 0.04) continue;
         let score = path.cost + ring * 0.5;
         const agentRadius = 0.25;

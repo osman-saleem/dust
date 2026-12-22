@@ -1338,4 +1338,7 @@ function restoreInstall(raw) {
 module.exports = { BLUEPRINT_SCHEMA, BLUEPRINT_VERSION, STYLES, PIECE_TYPES, FURNITURE_RADIUS, STORAGE_KINDS, UTILITY_KINDS,
   generateBlueprint, generateHutBlueprint, fitSingleRoomHutToTerrain, validateBlueprint, materializeBlueprint, worldGeometry, installedSummary, availableSlots, restoreInstall,
   foundationPoly, polyEdges, edgeRect, stairsTopLayout, transformXZ, stabilityReport,
+  // Descriptor builders shared with the authoritative construction actions and
+  // ledger (pure target projection; no room mutation here).
+  worldDescriptor, stairDescriptor,
   _internals: { seedHash, makeRng, foundationPoly, polyEdges, edgeRect, stairsTopLayout, foundationDepth: FOUNDATION_DEPTH, foundRise: FOUND_RISE, buildCandidate, makeShell, furnitureIssues } };

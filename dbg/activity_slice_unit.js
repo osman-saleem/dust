@@ -1,8 +1,8 @@
 'use strict';
 // Slice A focused probe: shared activity/mover ownership, real work travel via
 // the layered navigator, per-door leases/queueing, interruption/resume,
-// cancellation cleanup, tactical movement/cover without the old arena, and the
-// temporary in-game progress commands. Run: node dbg/activity_slice_unit.js
+// cancellation cleanup and tactical movement/cover without the old arena.
+// Run: node dbg/activity_slice_unit.js
 const { Room } = require('../server/room');
 const terrain = require('../shared/terrain-height');
 const config = require('../server/config');
@@ -46,6 +46,39 @@ function baseFixture(room, client, target) {
 }
 function kit(extra = []) { return { tool: 'axe', items: [{ id: 'axe', count: 1 }, { id: 'pickaxe', count: 1 }, ...extra.map((x) => ({ ...x }))] }; }
 function chestCount(chest, id) { return (chest.state.items || []).reduce((n, s) => n + (s && s.id === id ? s.count : 0), 0); }
+// Same fixture the retired temporary /actdemo queue command used: an existing
+// generated hut (sandbox /basegen) plus two workers carrying seeded wood, each
+// walking through the real door to deposit in the interior chest. Slice A's
+// shared mover and door queueing remain under test without any temp command.
+function actQueueFixture(r, c, target) {
+  const fx = baseFixture(r, c, target);
+  r.enableActivities();
+  const yaw = Number(fx.install.origin.yaw) || 0, nx = Math.sin(yaw), nz = Math.cos(yaw), sx = -nz, sz = nx;
+  const spots = [];
+  for (const dist of [3.8, 4.7, 5.6, 6.5, 7.4]) {
+    for (const lateral of [-0.55, 0.55, 0]) {
+      const x = fx.install.origin.x + nx * dist + sx * lateral, z = fx.install.origin.z + nz * dist + sz * lateral;
+      const y = terrain.sampleTerrain(x, z);
+      if (!Number.isFinite(y) || y <= 0.2 || spots.some((q) => Math.hypot(q.x - x, q.z - z) < 1.2)) continue;
+      spots.push({ x, y, z });
+      if (spots.length >= 2) break;
+    }
+    if (spots.length >= 2) break;
+  }
+  if (spots.length < 2) throw new Error('not enough dry ground for the door-queue fixture');
+  const bots = [];
+  for (let i = 0; i < 2; i++) {
+    const spot = spots[i];
+    const bot = r.spawnBot({ name: 'Act Worker ' + (i === 0 ? 'A' : 'B'), teamId: 'blue', position: [spot.x, spot.y, spot.z], yaw: Math.atan2(-nx, -nz), loadout: kit([{ id: 'wood', count: 2 }]) });
+    const started = r.botRunScript(bot.id, { name: 'Shared door queue fixture', speed: 2.6, steps: [
+      { type: 'goto', x: Number(fx.chest.data.x), z: Number(fx.chest.data.z), label: 'Walk through the shared door to the interior chest' },
+      { type: 'deposit', containerUid: fx.chest.uid, itemId: 'wood', count: 2, label: 'Deposit 2 wood inside the hut' },
+    ] });
+    if (!started.ok) throw new Error('door-queue fixture run failed to start: ' + started.reason);
+    bots.push({ botId: bot.id, name: bot.name, runId: started.runId });
+  }
+  return { ok: true, bots, chestUid: fx.chest.uid };
+}
 
 (async () => {
   try {
@@ -86,8 +119,8 @@ function chestCount(chest, id) { return (chest.state.items || []).reduce((n, s) 
     {
       const r = mk('activity_door_queue');
       const c = human(r, TX, TZ + 7, TX, TZ);
-      const demo = commands.handleChatCommand(r, c, '/actdemo queue', { target: [TX, TY, TZ] });
-      let queued = null, maxLeases = 0, sawBothWaitAndHolder = false, statusAtQueue = null, tokenIssues = [];
+      const demo = actQueueFixture(r, c, [TX, TY, TZ]);
+      let queued = null, maxLeases = 0, sawBothWaitAndHolder = false, tokenIssues = [];
       const acquisitions = [];
       const realEvents = r.agents.events;
       tickRoom(r, 800, 100, () => {
@@ -100,7 +133,7 @@ function chestCount(chest, id) { return (chest.state.items || []).reduce((n, s) 
           const waiting = sts.find((s) => s.movement && s.movement.phase === 'queued_door');
           if (waiting) {
             queued = { botId: waiting.botId, phase: waiting.movement.phase, holder: waiting.movement.leaseHolder };
-            statusAtQueue = commands.handleChatCommand(r, c, '/actstatus').message;
+            queued.status = r.botActivity(waiting.botId);
           }
         }
         return demo.bots.some((b) => ['running', 'interrupted'].includes(r.botTask(b.botId).status));
@@ -112,9 +145,8 @@ function chestCount(chest, id) { return (chest.state.items || []).reduce((n, s) 
         demo.ok === true && !!queued && queued.holder && queued.holder !== queued.botId && maxLeases === 1 && sawBothWaitAndHolder && tokenIssues.length === 0 && acquisitions.length >= 2 &&
         acquisitions[0].token < acquisitions[1].token && tasks.every((t) => t.status === 'done') && chestCount(chest, 'wood') === 4 && leases.length === 0 &&
         r.agents.events.some((e) => e.type === 'nav:door_wait') &&
-        (r.world.deployables.get([...r.world.deployables.values()].find((d) => d.type === 'door').uid).data.open === false) &&
-        /waiting for door/.test(statusAtQueue || '') && /holds? door|held by/.test(statusAtQueue || ''),
-        { demo: demo.ok && demo.reason, queued, statusAtQueue, maxLeases, acquisitions, tasks: tasks.map((t) => [t.status, t.reason, t.stepIndex]), wood: chestCount(chest, 'wood'), leases });
+        (r.world.deployables.get([...r.world.deployables.values()].find((d) => d.type === 'door').uid).data.open === false),
+        { demo: demo.ok && demo.reason, queued, maxLeases, acquisitions, tasks: tasks.map((t) => [t.status, t.reason, t.stepIndex]), wood: chestCount(chest, 'wood'), leases });
     }
 
     // A3 — cancelling the worker that holds the door lease immediately releases
@@ -122,14 +154,14 @@ function chestCount(chest, id) { return (chest.state.items || []).reduce((n, s) 
     {
       const r = mk('activity_cancel_holder');
       const c = human(r, TX, TZ + 7, TX, TZ);
-      const demo = commands.handleChatCommand(r, c, '/actdemo queue', { target: [TX, TY, TZ] });
+      const demo = actQueueFixture(r, c, [TX, TY, TZ]);
       let holderId = null, waiterId = null, cancelledAt = null;
       tickRoom(r, 800, 100, () => {
         const leases = r.agents.terrainWalker.doorLeasesSnapshot();
         const held = leases.find((l) => l.waiters.length > 0);
         if (held && !holderId) {
           holderId = held.botId; waiterId = held.waiters[0];
-          const stop = commands.handleChatCommand(r, c, '/actstop ' + holderId);
+          const stop = r.botCancelTask(holderId, 'actstop');
           const leasesAfter = r.agents.terrainWalker.doorLeasesSnapshot();
           cancelledAt = { stop: stop.ok, holderId, waiterId, leasesAfter, task: r.botTask(holderId).status, walking: r.agents.terrainWalker.isWalking(holderId) };
           return true;
@@ -264,38 +296,6 @@ function chestCount(chest, id) { return (chest.state.items || []).reduce((n, s) 
         { patrolActive, atEnd, ps, pos: [ap.x, ap.z], covers: covers.slice(0, 3), dist: Math.hypot(ap.x - pts[2].x, ap.z - pts[2].z) });
     }
 
-    // A8 — temporary chat surface exists and its explicit help is honest.
-    {
-      const r = mk('activity_commands_help'), c = human(r, TX, TZ + 6, TX, TZ);
-      const h = commands.handleChatCommand(r, c, '/actdemo help');
-      const bad = commands.handleChatCommand(r, c, '/actstatus no-such-bot');
-      check('A8 temporary Slice A progress commands: /actdemo help documents the queue demo, status and stop, calls them temporary/sandbox-seeded, and bad bot ids are refused without side effects',
-        h.ok && /Temporary Slice A/i.test(h.message) && /\/actstatus/.test(h.message) && /\/actstop/.test(h.message) && /seed the carried wood or weapons/.test(h.message) && /not yet organic/.test(h.message) && bad.ok === false && r.agents.bots.size === 0 && r.world.builds.size === 0,
-        { h, bad });
-    }
-
-    // A9 — the temporary guard demo shows the real pre-empt/resume loop:
-    // walking armed worker -> visible threat pauses the job -> real gunfight ->
-    // same run resumes and finishes both workspace walk legs.
-    {
-      const gx = 160, gz = -160, gy = terrain.sampleTerrain(gx, gz);
-      const r = mk('activity_guard_demo'), c = human(r, gx, gz + 7, gx, gz);
-      const g = commands.handleChatCommand(r, c, '/actdemo guard', { target: [gx, gy, gz] });
-      let paused = null, sawMovingWork = false;
-      if (g.ok) tickRoom(r, 900, 100, () => {
-        const b = g.bots[0], a = r.botActivity(b.botId), t = r.botTask(b.botId), st = r.tactics && r.tactics.get(b.botId);
-        if (a && a.kind === undefined && a.activity && a.activity.kind === 'work' && a.movement) sawMovingWork = true;
-        if (!paused && t.status === 'interrupted' && st && st.pausedWorker && r.agents.terrainWalker.isWalking(b.botId) === false) paused = { runId: t.id, reason: t.reason, defending: st.defending, order: st.order, activity: a.activity.kind };
-        return ['running', 'interrupted'].includes(t.status);
-      });
-      const bres = g.ok ? g.bots[0] : null, t = bres && r.botTask(bres.botId), st = bres && r.tactics && r.tactics.get(bres.botId), red = g.ok ? r.agents.get(g.bots[1].botId) : null;
-      const guardRedId = g.ok ? g.bots[1].botId : null;
-      const redKilled = !!(guardRedId && !r.agents.get(guardRedId) && r.agents.events.some((e) => e.type === 'remove' && e.botId === guardRedId && e.cause === 'combat'));
-      check('A9 temporary /actdemo guard: the armed worker is really pre-empted while its job is running, the threat is fought with real shots until dead, and the SAME worker run then finishes its two-leg walking job on the shared mover',
-        g.ok === true && g.mode === 'guard' && paused && paused.runId === bres.runId && paused.activity === 'tactical' && paused.defending === true && paused.order === 'attack' &&
-        t && t.id === bres.runId && t.status === 'done' && t.interruptions >= 1 && st && st.defending === false && r.tactics.stats.shots > 0 && r.tactics.stats.hits > 0 && redKilled && r.agents.activities.enabled && !r.agents.navigation,
-        { g: g.ok && { mode: g.mode, reason: g.reason, bots: g.bots }, paused, sawMovingWork, task: t && { id: t.id, status: t.status, interruptions: t.interruptions, stepIndex: t.stepIndex }, st, stats: r.tactics && r.tactics.stats, redKilled });
-    }
   } catch (e) { check('probe completed without unexpected exception', false, e.stack || e); }
   const failed = checks.filter((c) => !c).length;
   console.log((failed ? failed + ' FAILURES ' : 'ALL PASS ') + (checks.length - failed) + '/' + checks.length);

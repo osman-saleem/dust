@@ -1650,7 +1650,7 @@ function createGameMultiplayer() {
     // /spawnbot needs a real world-space look-ray hit. screenToGround's normal
     // build-aim fallback would invent a point when looking at the sky, so use
     // strict mode: no hit simply sends no target and the server explains why.
-    if (/^\/(?:spawnbot|spawnnode|spawntree|spawnhemp|tactics|basegen|base|mission|campaign|walkto|actdemo)(?:\s|$)/i.test(raw.trim())) {
+    if (/^\/(?:spawnbot|spawnnode|spawntree|spawnhemp|tactics|basegen|base|mission|campaign|walkto|builddemo)(?:\s|$)/i.test(raw.trim())) {
       // /walkto aims at the surface really under the crosshair (real building
       // meshes first: a ground-floor slab inside a roofed hut, a stair tread,
       // or open ground); the other commands keep the strict height-field hit.
@@ -1659,18 +1659,20 @@ function createGameMultiplayer() {
         : screenToGround(window.innerWidth / 2, window.innerHeight / 2, { strict: true });
       if (hit) payload.target = [+hit.x.toFixed(4), +hit.y.toFixed(4), +hit.z.toFixed(4)];
     }
-    if (/^\/work(?:\s|$)/i.test(raw.trim())) {
+    if (/^\/(?:work|builddemo)(?:\s|$)/i.test(raw.trim())) {
       const hit = screenToGround(window.innerWidth / 2, window.innerHeight / 2, { strict: true });
       if (hit) {
         payload.target = [+hit.x.toFixed(4), +hit.y.toFixed(4), +hit.z.toFixed(4)];
+        const buildDemo = /^\/builddemo(?:\s|$)/i.test(raw.trim());
+        const resourceRadius = buildDemo ? 56 : 22, treeRadius = buildDemo ? 64 : 42;
         // The rendered deterministic scenery is the catalog source for this
         // sandbox command. Only nearby physical identities/locations are sent;
         // the server validates/registers them and owns all resulting state.
-        const resources = resourceNodes.filter((n) => n.alive && Math.hypot(n.x - hit.x, n.z - hit.z) <= 22)
-          .sort((a, b) => Math.hypot(a.x - hit.x, a.z - hit.z) - Math.hypot(b.x - hit.x, b.z - hit.z)).slice(0, 24)
+        const resources = resourceNodes.filter((n) => n.alive && Math.hypot(n.x - hit.x, n.z - hit.z) <= resourceRadius)
+          .sort((a, b) => Math.hypot(a.x - hit.x, a.z - hit.z) - Math.hypot(b.x - hit.x, b.z - hit.z)).slice(0, buildDemo ? 64 : 24)
           .map((n) => ({ id: n.id, type: n.type, x: n.x, y: n.y, z: n.z, radius: n.radius, scale: n.scale }));
-        const nearbyTrees = trees.filter((t) => t.state === 'alive' && Math.hypot(t.base.x - hit.x, t.base.z - hit.z) <= 42)
-          .sort((a, b) => Math.hypot(a.base.x - hit.x, a.base.z - hit.z) - Math.hypot(b.base.x - hit.x, b.base.z - hit.z)).slice(0, 64)
+        const nearbyTrees = trees.filter((t) => t.state === 'alive' && Math.hypot(t.base.x - hit.x, t.base.z - hit.z) <= treeRadius)
+          .sort((a, b) => Math.hypot(a.base.x - hit.x, a.base.z - hit.z) - Math.hypot(b.base.x - hit.x, b.base.z - hit.z)).slice(0, buildDemo ? 96 : 64)
           .map((t) => ({ index: t.netIndex, x: t.base.x, y: t.base.y, z: t.base.z, radius: t.col.r, species: t.sp }));
         payload.scene = { resources, trees: nearbyTrees };
       }

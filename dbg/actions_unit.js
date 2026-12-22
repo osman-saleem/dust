@@ -43,7 +43,10 @@ function finishCooldown(room, botId) {
     // -------------------- shared rules and server parity --------------------
     check('shared/game-rules.js is the single Node/browser catalog for items, recipes, resource yields, tool swings and core firearm specs',
       rules.MAX_STACK === 1000 && Object.keys(rules.ITEMS).length === 29 && rules.ITEMS.cloth.stack === 1000 && rules.ITEMS.bandage.stack === 1000 && rules.ITEMS.c4.stack === 1000 && rules.ITEMS.berries.food === true && rules.BERRY_REGROW_MS === 300000 && rules.BERRY_EAT_MS === 1000 && rules.ITEMS.rifle_bullets.stack === 128 && rules.ITEMS['9mm_bullets'].stack === 128 &&
-      rules.CRAFT_RECIPES.length === 13 && rules.CRAFT_RECIPES.find((r) => r.id === 'c4').cost.gunpowder === 2000 && rules.C4_FUSE_MS === 7000 && rules.C4_BUILD_DAMAGE === 2 && rules.C4_DOOR_DAMAGE === 1 && rules.CRAFT_RECIPES.find((r) => r.id === 'bandage').cost.cloth === 5 && rules.BANDAGE_APPLY_MS === 3000 && rules.BANDAGE_HEAL === 5 && rules.CRAFT_RECIPES.find((r) => r.id === 'furnace').cost.stone === 200 && rules.CRAFT_RECIPES.find((r) => r.id === 'furnace').cost.wood === 100 &&
+      rules.CRAFT_RECIPES.length === 16 && rules.CRAFT_RECIPES.find((r) => r.id === 'c4').cost.gunpowder === 2000 && rules.C4_FUSE_MS === 7000 && rules.C4_BUILD_DAMAGE === 2 && rules.C4_DOOR_DAMAGE === 1 && rules.CRAFT_RECIPES.find((r) => r.id === 'bandage').cost.cloth === 5 && rules.BANDAGE_APPLY_MS === 3000 && rules.BANDAGE_HEAL === 5 && rules.CRAFT_RECIPES.find((r) => r.id === 'furnace').cost.stone === 200 && rules.CRAFT_RECIPES.find((r) => r.id === 'furnace').cost.wood === 100 &&
+      // Slice B: doors/chests are ordinary producible items and structural pieces have shared real costs.
+      rules.CRAFT_RECIPES.find((r) => r.id === 'door').cost.wood === 100 && rules.CRAFT_RECIPES.find((r) => r.id === 'door').cost.metal === 10 && rules.CRAFT_RECIPES.find((r) => r.id === 'chest').cost.wood === 250 && rules.CRAFT_RECIPES.find((r) => r.id === 'small_chest').cost.wood === 100 &&
+      rules.BUILD_COSTS.foundation_sq.wood === 30 && rules.BUILD_COSTS.foundation_sq.stone === 30 && rules.BUILD_COSTS.wall.wood === 30 && rules.BUILD_COSTS.floor_sq.wood === 20 && rules.BUILD_COSTS.u_stairs.wood === 50 &&
       rules.CRAFT_RECIPES.every((r) => r.timeMs === 5000) && rules.CRAFT_RECIPES.find((r) => r.id === 'rifle_ammo').outCount === 3 &&
       rules.RESOURCE_NODE_HITS === 14 && rules.RESOURCE_TYPES.stone.rewards.stone === 1000 && rules.RESOURCE_TYPES.metal.rewards.metal_ore === 600 &&
       rules.RESOURCE_TYPES.high_quality_metal.rewards.high_quality_metal_ore === 20 && rules.TREE_WOOD_PER_HIT === 50 && rules.SWING_CFG.axe.interval === 1 && rules.SWING_CFG.pickaxe.impact === 0.46 &&
@@ -216,8 +219,14 @@ function finishCooldown(room, botId) {
     // -------------------- structural build: foundation + doorway wall --------------------
     const fndPoint = [0, 10.3, -2.4];
     r.botAimAt(bot.id, fndPoint);
-    const unsupported = act('build', { piece: 'floor_sq', x: 0, z: -2.4 });
+    const unsupported = act('build', { piece: 'ramp', x: 0, z: -2.4 });
     check('unsupported structural request is rejected cleanly and the build plan stays in inventory', unsupported.ok === false && unsupported.reason === 'unsupported_piece' && count(rec, 'build_plan') === 1, unsupported);
+    const noMats = act('build', { piece: 'foundation_sq', x: 0, z: -2.4, yaw: 0 });
+    check('Slice B shared build cost is authoritative: without enough physical materials the foundation wind-up never starts, the reason names the missing items and nothing is consumed', noMats.ok === false && noMats.reason === 'missing_materials' && noMats.detail.missing.stone === 16 && count(rec, 'stone') === 14 && count(rec, 'wood') === 50 && r.world.builds.size === 0, noMats);
+    // Fixture hands the bot exactly the public foundation material cost so the
+    // authoritative build itself still consumes real inventory items.
+    rec.inventory[rec.inventory.indexOf(null)] = { id: 'stone', count: 30 };
+    rec.inventory[rec.inventory.indexOf(null)] = { id: 'wood', count: 30 };
     const buildFnd = act('build', { piece: 'foundation_sq', x: 0, z: -2.4, yaw: 0 });
     advance(r, 325);
     const beforeFound = r.world.builds.size;
@@ -233,6 +242,7 @@ function finishCooldown(room, botId) {
     r.botAimAt(bot.id, wallPoint);
     const badHost = act('build', { piece: 'wall', hostUid: 'bot-builder:b999', edge: 2 });
     const badEdge = act('build', { piece: 'wall', hostUid: fnd.uid, edge: 99 });
+    rec.inventory[rec.inventory.indexOf(null)] = { id: 'wood', count: 30 };
     const buildWall = act('build', { piece: 'wall_doorway', hostUid: fnd.uid, edge: 2 });
     advance(r, 300);
     const wallsAtHalf = [...r.world.builds.values()].filter((b) => b.type === 'wall_doorway').length;
@@ -245,7 +255,6 @@ function finishCooldown(room, botId) {
       { badHost, badEdge, buildWall, wallsAtHalf, wall, action: last() });
     r.botAimAt(bot.id, wallPoint);
     check('the same foundation edge cannot be built twice', act('build', { piece: 'wall', hostUid: fnd.uid, edge: 2 }).reason === 'edge_occupied', r.world.builds.size);
-
     // -------------------- door, code lock, authorization, owner open --------------------
     const doorPoint = [0, 11.3, -0.9];
     r.botAimAt(bot.id, doorPoint);
@@ -449,6 +458,9 @@ function finishCooldown(room, botId) {
     try { assert.deepStrictEqual(r2.exportState().agents, saved.agents); } catch (e) { sameAgents = false; }
     check('export → restore → export leaves every durable bot/action-result field identical (no transient actions serialized)', sameAgents && !('active' in saved.agents), { saved: saved.agents.nextBotSeq, restored: r2.exportState().agents.nextBotSeq });
     r2.botAimAt(bot.id, [0, 10.3, 3.2]);
+    // The restored bot receives exactly the public foundation material cost in its physical pack.
+    rec2.inventory[rec2.inventory.indexOf(null)] = { id: 'stone', count: 30 };
+    rec2.inventory[rec2.inventory.indexOf(null)] = { id: 'wood', count: 30 };
     const afterRestore = r2.botAct(bot.id, 'build', { piece: 'foundation_sq', x: 0, z: 3.2, yaw: 0 });
     let afterActionNow = r2.agents.actions.nowMs;
     while (r2.agents.actions.nowMs - afterActionNow < 700) r2.agents.actions.tick(0.05);

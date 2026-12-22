@@ -11,6 +11,7 @@
 const rules = require('../../shared/game-rules');
 const { cleanText, clampNum } = require('../util');
 const { countInventory, CHOP_REACH, CONTAINER_REACH, DOOR_REACH, FURNACE_REACH, BUILD_REACH, polyEdges } = require('./actions');
+const blueprints = require('../base-blueprints');
 
 const { ITEMS } = rules;
 const MAX_STEPS = 64;
@@ -101,22 +102,30 @@ function normalizeSteps(raw) {
       if (src.timeoutMs !== undefined) { const timeout = Math.floor(Number(src.timeoutMs)); if (!Number.isSafeInteger(timeout) || timeout < 1000 || timeout > 3600000) return { ok: false, reason: 'bad_wait_timeout', index: i }; step.timeoutMs = timeout; }
     } else if (src.type === 'build') {
       const piece = src.piece;
-      if (!['foundation_sq', 'foundation_tri', 'wall', 'wall_window', 'wall_doorway'].includes(piece)) return { ok: false, reason: 'bad_build_piece', index: i };
+      if (!['foundation_sq', 'foundation_tri', 'wall', 'wall_window', 'wall_doorway', 'floor_sq', 'floor_tri', 'stairs', 'l_stairs', 'u_stairs'].includes(piece)) return { ok: false, reason: 'bad_build_piece', index: i };
       step = { type: 'build', piece };
       if (piece === 'foundation_sq' || piece === 'foundation_tri') {
         if (!Number.isFinite(Number(src.x)) || !Number.isFinite(Number(src.z))) return { ok: false, reason: 'bad_build_position', index: i };
         step.x = Number(src.x); step.z = Number(src.z); step.yaw = Number.isFinite(Number(src.yaw)) ? Number(src.yaw) : 0;
+        if (src.top !== undefined) { const top = Number(src.top); if (!Number.isFinite(top)) return { ok: false, reason: 'bad_build_position', index: i }; step.top = top; }
       } else {
         if (src.hostStep !== undefined) { const hs = Math.floor(Number(src.hostStep)); if (!Number.isInteger(hs) || hs < 0 || hs >= i) return { ok: false, reason: 'bad_host_step', index: i }; step.hostStep = hs; }
         else if (typeof src.hostUid === 'string' && src.hostUid) step.hostUid = src.hostUid;
         else return { ok: false, reason: 'bad_host_step', index: i };
-        const edge = Math.floor(Number(src.edge));
-        if (!Number.isInteger(edge) || edge < 0 || edge > 16) return { ok: false, reason: 'bad_build_edge', index: i };
-        step.edge = edge;
+        if (piece === 'wall' || piece === 'wall_window' || piece === 'wall_doorway') {
+          const edge = Math.floor(Number(src.edge));
+          if (!Number.isInteger(edge) || edge < 0 || edge > 16) return { ok: false, reason: 'bad_build_edge', index: i };
+          step.edge = edge;
+        } else if (piece === 'floor_sq' || piece === 'floor_tri') {
+          if (!Number.isFinite(Number(src.x)) || !Number.isFinite(Number(src.z))) return { ok: false, reason: 'bad_build_position', index: i };
+          step.x = Number(src.x); step.z = Number(src.z); step.yaw = Number.isFinite(Number(src.yaw)) ? Number(src.yaw) : 0;
+        } else {
+          step.yaw = Number.isFinite(Number(src.yaw)) ? Number(src.yaw) : 0;
+        }
       }
     } else if (src.type === 'place') {
       const kind = src.kind || src.item || src.deployable;
-      if (!['furnace', 'chest', 'small_chest'].includes(kind)) return { ok: false, reason: 'bad_place_kind', index: i };
+      if (!['furnace', 'chest', 'small_chest', 'door'].includes(kind)) return { ok: false, reason: 'bad_place_kind', index: i };
       if (!Number.isFinite(Number(src.x)) || !Number.isFinite(Number(src.z))) return { ok: false, reason: 'bad_place_position', index: i };
       step = { type: 'place', kind, x: Number(src.x), z: Number(src.z), yaw: Number.isFinite(Number(src.yaw)) ? Number(src.yaw) : 0 };
       if (src.hostStep !== undefined) { const hs = Math.floor(Number(src.hostStep)); if (!Number.isInteger(hs) || hs < 0 || hs >= i) return { ok: false, reason: 'bad_host_step', index: i }; step.hostStep = hs; }
@@ -135,6 +144,42 @@ function normalizeSteps(raw) {
 }
 
 function publicStep(step) { return JSON.parse(JSON.stringify(step)); }
+
+// Shared approach geometry for one build step: target x/z for stance search,
+// the world-space action point (also what the bot aims at), the surface height
+// the builder stands on, and the authoritative action params. Used by both the
+// worker runner and the construction dispatcher's reachability preflight.
+function buildLayout(step, host, p) {
+  if (step.piece === 'foundation_sq' || step.piece === 'foundation_tri') {
+    const fitted = step.top !== undefined;
+    const top = fitted ? Number(step.top) : p.y;
+    const params = { piece: step.piece, x: step.x, z: step.z, yaw: step.yaw };
+    if (fitted) params.top = top;
+    return { tx: step.x, tz: step.z, point: [step.x, fitted ? top : top + 0.3, step.z], standY: top, params };
+  }
+  if (!host || !host.d || !Array.isArray(host.d.poly)) return null;
+  const wall = step.piece === 'wall' || step.piece === 'wall_window' || step.piece === 'wall_doorway';
+  const slab = step.piece === 'floor_sq' || step.piece === 'floor_tri';
+  if (wall) {
+    const E = polyEdges(host.d.poly)[step.edge]; if (!E) return null;
+    return { tx: E.mid[0], tz: E.mid[1], point: [E.mid[0], host.d.top - 1, E.mid[1]], standY: Number(host.d.top),
+      params: { piece: step.piece, hostUid: host.uid, edge: step.edge } };
+  }
+  if (slab) {
+    const anchorWall = host.type === 'wall' || host.type === 'wall_window' || host.type === 'wall_doorway';
+    const top = anchorWall ? Number(host.d.top) : Number(host.d.top) + 3;
+    // A wall-top anchored slab (upper storeys) is built from the floor below
+    // the anchor wall; a ground slab is built from its support top.
+    return { tx: step.x, tz: step.z, point: [step.x, top - 0.2, step.z], standY: anchorWall ? Number(host.d.base) : Number(host.d.top),
+      params: { piece: step.piece, hostUid: host.uid, x: step.x, z: step.z, yaw: step.yaw } };
+  }
+  if (step.piece === 'stairs' || step.piece === 'l_stairs' || step.piece === 'u_stairs') {
+    const descriptor = blueprints.stairDescriptor(step.piece, { ...host.d, maxY: host.d.top }, step.yaw, host.nid);
+    return { tx: descriptor.cx, tz: descriptor.cz, point: [descriptor.cx, Number(host.d.top) + 1, descriptor.cz], standY: Number(host.d.top),
+      params: { piece: step.piece, hostUid: host.uid, yaw: step.yaw } };
+  }
+  return null;
+}
 
 // Keeps Phase 3 doorway links in step with real Phase 2 door leaves. Only gates
 // explicitly linked with `doorUid` participate; ordinary synthetic arena gates
@@ -363,9 +408,12 @@ class WorkerRunner {
 
   // Pick a reachable standing point around a target. Polygon statistics alone
   // choose among real findPath results; no coordinates are sent to the bot.
-  _approach(ctx, rec, step, targetX, targetZ, actionPoint, reach, standoff, speed, dt, standY) {
+  _approach(ctx, rec, step, targetX, targetZ, actionPoint, reach, standoff, speed, dt, standY, options = null) {
     const p = rec.player, shared = this._shared(), nav = this.runtime.navigation;
-    if (!ctx.navStarted && this._inReach(rec, actionPoint, reach)) { ctx.navStarted = true; ctx.atTarget = true; return { ready: true }; }
+    // Placements must not happen from on top of the footprint (the action
+    // rejects overlapping bodies); a too-close builder first walks to a clear ring.
+    const selfOk = !options || !(options.minSelfDist > 0) || Math.hypot(p.x - targetX, p.z - targetZ) >= options.minSelfDist;
+    if (!ctx.navStarted && selfOk && this._inReach(rec, actionPoint, reach)) { ctx.navStarted = true; ctx.atTarget = true; return { ready: true }; }
     if (!ctx.navStarted) {
       if (shared) {
         const autoDoors = step.type !== 'openDoor' && !(step.type === 'plantC4' && step.targetKind === 'door') ? true : false;
@@ -670,21 +718,22 @@ class WorkerRunner {
   }
 
   // Scripted construction through the real authoritative build action: walk
-  // near, face the target, and let ActionRuntime validate build_plan, reach,
-  // overlap and ownership. Foundation results carry the uid that a following
-  // `place` step references through hostStep.
+  // near, face the target, and let ActionRuntime validate build_plan, material
+  // cost, reach, support, overlap and ownership. Foundation/wall/slab/stairs
+  // results carry the uid that a following step references through hostStep.
   _tickBuild(ctx, rec, step, dt) {
     if (countInventory(rec, 'build_plan') < 1) return this._failStep(ctx, rec, step, 'missing_build_plan');
-    const p = rec.player; let tx, tz, point, params;
-    if (step.piece === 'foundation_sq' || step.piece === 'foundation_tri') {
-      tx = step.x; tz = step.z; point = [tx, p.y + 0.3, tz]; params = { piece: step.piece, x: step.x, z: step.z, yaw: step.yaw };
-    } else {
-      const hostUid = this._hostUidFromStep(ctx, step), host = hostUid ? this.room.world.builds.get(hostUid) : null;
+    const p = rec.player;
+    let host = null;
+    if (step.piece !== 'foundation_sq' && step.piece !== 'foundation_tri') {
+      const hostUid = this._hostUidFromStep(ctx, step);
+      host = hostUid ? this.room.world.builds.get(hostUid) : null;
       if (!host || !host.d || !host.d.poly) return this._failStep(ctx, rec, step, 'unknown_host');
-      const E = polyEdges(host.d.poly)[step.edge]; if (!E) return this._failStep(ctx, rec, step, 'bad_edge');
-      tx = E.mid[0]; tz = E.mid[1]; point = [tx, host.d.top - 1, tz]; params = { piece: step.piece, hostUid: host.uid, edge: step.edge };
     }
-    const ap = this._approach(ctx, rec, step, tx, tz, point, BUILD_REACH, 2.2, ctx.run.speed, dt, step.piece === 'foundation_sq' || step.piece === 'foundation_tri' ? p.y : Number(host.d.top));
+    const layout = buildLayout(step, host, p);
+    if (!layout) return this._failStep(ctx, rec, step, 'bad_edge');
+    const { tx, tz, point, standY, params } = layout;
+    const ap = this._approach(ctx, rec, step, tx, tz, point, BUILD_REACH, 2.2, ctx.run.speed, dt, standY);
     if (ap.failed || ap.wait) return true;
     if (!ctx.aimed) { this.room.botAimAt(rec.id, point); ctx.aimed = true; }
     const res = this._startAction(ctx, rec, 'build', params);
@@ -699,9 +748,21 @@ class WorkerRunner {
     const hostUid = this._hostUidFromStep(ctx, step), host = hostUid ? this.room.world.builds.get(hostUid) : null;
     if (!host || !host.d) return this._failStep(ctx, rec, step, 'unknown_host');
     if (countInventory(rec, step.kind) < 1) return this._failStep(ctx, rec, step, 'item_not_in_inventory', { item: step.kind });
-    const point = [step.x, Number(host.d.top) + 0.5, step.z];
-    const ap = this._approach(ctx, rec, step, step.x, step.z, point, FURNACE_REACH, 1.6, ctx.run.speed, dt, Number(host.d.top));
+    // Doors hang in a doorway wall at the floor beneath its base; furniture
+    // sits on the top surface of its foundation/floor host.
+    const door = step.kind === 'door';
+    const point = door ? [Number(host.d.cx), Number(host.d.base) + 1, Number(host.d.cz)] : [step.x, Number(host.d.top) + 0.5, step.z];
+    const standY = door ? Number(host.d.base) : Number(host.d.top);
+    const radius = step.kind === 'chest' ? 0.75 : 0.5;
+    const minSelfDist = (door ? 0.3 : radius) + 0.35;
+    const ap = this._approach(ctx, rec, step, step.x, step.z, point, door ? DOOR_REACH : FURNACE_REACH, door ? 1.7 : 1.6, ctx.run.speed, dt, standY, { minSelfDist });
     if (ap.failed || ap.wait) return true;
+    // A snapped goal must really leave the furniture footprint clear. If it
+    // does not, forget this approach and let the next tick pick another ring.
+    if (Math.hypot(rec.player.x - step.x, rec.player.z - step.z) < minSelfDist - 1e-3) {
+      ctx.navStarted = false; ctx.atTarget = false; ctx.navGoal = null; ctx.approachGoal = null;
+      return true;
+    }
     if (!ctx.aimed) { this.room.botAimAt(rec.id, point); ctx.aimed = true; }
     const res = this._startAction(ctx, rec, 'place', { type: step.kind, hostUid: host.uid, x: step.x, z: step.z, yaw: step.yaw });
     if (res.ok) return true;
@@ -846,4 +907,4 @@ class WorkerRunner {
   }
 }
 
-module.exports = { WorkerRunner, normalizeSteps, syncDoorGates, STEP_TYPES, MAX_STEPS, MAX_REPEATS };
+module.exports = { WorkerRunner, normalizeSteps, syncDoorGates, buildLayout, STEP_TYPES, MAX_STEPS, MAX_REPEATS };

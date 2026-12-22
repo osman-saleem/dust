@@ -14,6 +14,7 @@ const rules = require('../../shared/game-rules');
 const config = require('../config');
 const { clampNum, cleanText, cloneStacks } = require('../util');
 const furnace = require('../furnace');
+const blueprints = require('../base-blueprints');
 
 const { ITEMS, SWING_CFG, RESOURCE_TYPES, RESOURCE_NODE_HITS, TREE_WOOD_PER_HIT, LOG_WOOD_PER_HIT, HEMP_REWARD } = rules;
 const { CHOP_HITS, LOG_HITS, ARROW_EYE_HEIGHT, BACKPACK_SLOTS, MAX_STACK, FURNACE_WOOD_CAPACITY,
@@ -29,6 +30,7 @@ const WALL_H = 3;
 const WALL_T = 0.25;
 const FOUND_RISE = 0.3;
 const FOUND_SINK = 0.6;
+const FLOOR_T = 0.2;
 const ACTION_ID_RE = /^[A-Za-z0-9_:.-]{1,96}$/;
 
 const round3 = (n) => Math.round(Number(n) * 1000) / 1000;
@@ -601,79 +603,190 @@ class ActionRuntime {
     return { ok: true, result: { uid: d.uid, itemId: d.itemId, count: d.count } };
   }
 
-  _buildTargetPoint(rec, act, base) {
-    return [Number(act.params.x), base + 0.3, Number(act.params.z)];
+  // Slice B authoritative structural build. All piece kinds a generated
+  // blueprint can contain are built here through the same real action clock,
+  // reach/facing, ownership, support, overlap and shared material-cost rules.
+  // piece-specific params:
+  //   foundation_sq/tri            x, z, yaw
+  //   wall / wall_window / doorway hostUid (foundation or floor slab), edge
+  //   floor_sq / floor_tri         hostUid (foundation/floor below, or a wall
+  //                                top anchor), x, z, yaw
+  //   stairs / l_stairs / u_stairs hostUid (foundation or floor slab), yaw
+  _buildMissing(rec, piece) {
+    const cost = rules.BUILD_COSTS[piece];
+    const missing = {};
+    for (const [id, n] of Object.entries(cost || {})) {
+      const have = countInventory(rec, id);
+      if (have + 1e-9 < n) missing[id] = Math.round((n - have) * 1e6) / 1e6;
+    }
+    return missing;
+  }
+
+  // Terrain truth under a foundation footprint, sampled from the same height
+  // function the world view / navigator use. Returns the highest sample.
+  _terrainFit(poly) {
+    const sample = this.runtime.worldView && this.runtime.worldView.heightAt;
+    if (typeof sample !== 'function' || !Array.isArray(poly) || poly.length < 3) return { ok: false };
+    const xs = poly.map((p) => p[0]), zs = poly.map((p) => p[1]);
+    const minX = Math.min(...xs), maxX = Math.max(...xs), minZ = Math.min(...zs), maxZ = Math.max(...zs);
+    const points = poly.slice();
+    for (let i = 0; i < poly.length; i++) { const a = poly[i], b = poly[(i + 1) % poly.length]; points.push([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]); }
+    for (let x = minX; x <= maxX + 1e-6; x += 0.4) for (let z = minZ; z <= maxZ + 1e-6; z += 0.4) if (pointInPoly(x, z, poly)) points.push([x, z]);
+    let high = -Infinity;
+    for (const [x, z] of points) { const h = Number(sample(x, z)); if (!Number.isFinite(h)) return { ok: false }; if (h > high) high = h; }
+    return Number.isFinite(high) ? { ok: true, high } : { ok: false };
+  }
+
+  // Geometry the client/navigator already understands, mirrored exactly from
+  // the blueprint generator's world descriptor rules (not blueprint labels).
+  _buildGeometry(piece, host, params, p) {
+    const yaw = finite(params.yaw) ? Number(params.yaw) : 0;
+    if (piece === 'foundation_sq' || piece === 'foundation_tri') {
+      return { yaw, poly: foundationPoly(piece, Number(params.x), Number(params.z), yaw) };
+    }
+    if (piece === 'wall' || piece === 'wall_window' || piece === 'wall_doorway') {
+      const edge = Number(params.edge), E = polyEdges(host.d.poly)[edge];
+      if (!Number.isInteger(edge) || !E) return { error: 'bad_edge' };
+      const base = host.d.top, top = base + WALL_H;
+      const descriptor = { type: piece, e: edge, mid: E.mid.slice(), cx: E.mid[0], cz: E.mid[1], yaw: E.wallYaw,
+        base, top, poly: edgeRect(E.mid, E.wallYaw), minY: base, maxY: top };
+      if (host.type === 'foundation_sq' || host.type === 'foundation_tri') descriptor.fid = host.nid; else descriptor.sup = host.nid;
+      return { edge, E, base, top, descriptor };
+    }
+    if (piece === 'floor_sq' || piece === 'floor_tri') {
+      const x = Number(params.x), z = Number(params.z);
+      if (!finite(x) || !finite(z)) return { error: 'bad_position' };
+      const anchorWall = host.type === 'wall' || host.type === 'wall_window' || host.type === 'wall_doorway';
+      const lower = host.type === 'foundation_sq' || host.type === 'foundation_tri' || host.type === 'floor_sq' || host.type === 'floor_tri';
+      if (!anchorWall && !lower) return { error: 'invalid_support' };
+      const top = anchorWall ? host.d.top : host.d.top + WALL_H;
+      const poly = foundationPoly(piece === 'floor_sq' ? 'foundation_sq' : 'foundation_tri', x, z, yaw);
+      const descriptor = { type: piece, x, z, cx: x, cz: z, yaw, top, minY: top - FLOOR_T, maxY: top, poly };
+      if (anchorWall) descriptor.snapFloor = host.nid; else descriptor.fid = host.nid;
+      return { anchorWall, x, z, top, poly, descriptor };
+    }
+    if (piece === 'stairs' || piece === 'l_stairs' || piece === 'u_stairs') {
+      if (!['foundation_sq', 'foundation_tri', 'floor_sq', 'floor_tri'].includes(host.type)) return { error: 'invalid_support' };
+      // stairDescriptor is the exact layout used by the client/nav mesh. The
+      // authoritative world host already carries world-space cx/cz/top.
+      const descriptor = blueprints.stairDescriptor(piece, { ...host.d, maxY: host.d.top }, yaw, host.nid);
+      return { yaw, descriptor };
+    }
+    return { error: 'unsupported_piece' };
   }
 
   _prepareBuild(rec, act) {
     const piece = act.params.piece;
     const p = rec.player, w = this.room.world;
     if (countInventory(rec, 'build_plan') < 1) return { ok: false, reason: 'missing_build_plan' };
-    const yaw = finite(act.params.yaw) ? Number(act.params.yaw) : 0;
-    if (piece === 'foundation_sq' || piece === 'foundation_tri') {
-      const x = Number(act.params.x), z = Number(act.params.z);
+    if (!rules.BUILD_COSTS[piece]) return { ok: false, reason: 'unsupported_piece' };
+    const missing = this._buildMissing(rec, piece);
+    if (Object.keys(missing).length) return { ok: false, reason: 'missing_materials', detail: { piece, missing } };
+    const foundation = piece === 'foundation_sq' || piece === 'foundation_tri';
+    if (foundation) {
+      const x = Number(act.params.x), z = Number(act.params.z), yaw = finite(act.params.yaw) ? Number(act.params.yaw) : 0;
       if (!finite(x) || !finite(z)) return { ok: false, reason: 'bad_position' };
-      const point = [x, p.y + FOUND_RISE, z];
+      const poly = foundationPoly(piece, x, z, yaw);
+      let top = p.y + FOUND_RISE, bottom = p.y - FOUND_SINK;
+      // Blueprint construction passes the intended ground-storey base height.
+      // It is accepted only when it matches terrain truth under the actual
+      // footprint (highest ground sample + the ordinary 0.3 m foundation rise).
+      if (act.params.top !== undefined) {
+        const requested = Number(act.params.top);
+        if (!finite(requested)) return { ok: false, reason: 'bad_position' };
+        const fit = this._terrainFit(poly);
+        if (!fit.ok) return { ok: false, reason: 'no_terrain_support' };
+        if (Math.abs((fit.high + FOUND_RISE) - requested) > 0.06) return { ok: false, reason: 'bad_ground_fit', detail: { expected: fit.high + FOUND_RISE, got: requested } };
+        top = requested; bottom = requested - (FOUND_RISE + FOUND_SINK);
+      }
+      const point = [x, top, z];
       const near = this._nearTarget(rec, point, BUILD_REACH);
       if (near) return { ok: false, reason: near };
-      const poly = foundationPoly(piece, x, z, yaw);
       for (const b of w.builds.values()) {
-        const bp = b.d && (b.d.poly || b.d.type === 'foundation_tri' && b.d.poly);
+        const bp = b.d && b.d.poly;
         if (bp && polysOverlap(poly, bp)) return { ok: false, reason: 'overlaps_build' };
       }
-      act.data = { piece, x, z, yaw, poly };
+      act.data = { piece, x, z, yaw, poly, foundation: true, top, bottom };
       return { ok: true, windupMs: 650, durationMs: 650 };
     }
+    const host = this._ownedBuild(rec, act.params.hostUid !== undefined ? act.params.hostUid : act.params.hostNid);
+    if (!host) return { ok: false, reason: 'unknown_host' };
+    const geo = this._buildGeometry(piece, host, act.params, p);
+    if (geo.error) return { ok: false, reason: geo.error };
+    let point;
     if (piece === 'wall' || piece === 'wall_window' || piece === 'wall_doorway') {
-      const host = this._ownedBuild(rec, act.params.hostUid !== undefined ? act.params.hostUid : act.params.hostNid);
-      if (!host) return { ok: false, reason: 'unknown_host' };
-      if (host.type !== 'foundation_sq' && host.type !== 'foundation_tri') return { ok: false, reason: 'invalid_support' };
-      const edge = Number(act.params.edge);
-      const E = polyEdges(host.d.poly)[edge];
-      if (!Number.isInteger(edge) || !E) return { ok: false, reason: 'bad_edge' };
-      const point = [E.mid[0], host.d.top - 1, E.mid[1]];
-      const near = this._nearTarget(rec, point, BUILD_REACH);
-      if (near) return { ok: false, reason: near };
+      point = [geo.E.mid[0], host.d.top - 1, geo.E.mid[1]];
       for (const b of w.builds.values()) {
-        if (b.owner === rec.id && b.d && b.d.fid === host.nid && b.d.e === edge) return { ok: false, reason: 'edge_occupied' };
+        if (b.d && (b.d.fid === host.nid || b.d.sup === host.nid) && b.d.e === geo.edge) return { ok: false, reason: 'edge_occupied' };
       }
-      act.data = { piece, hostUid: host.uid, hostNid: host.nid, edge, E: { mid: E.mid, yaw: E.wallYaw } };
-      return { ok: true, windupMs: 600, durationMs: 600 };
+    } else if (piece === 'floor_sq' || piece === 'floor_tri') {
+      point = [geo.x, geo.top - 0.2, geo.z];
+      for (const b of w.builds.values()) {
+        if ((b.type === 'floor_sq' || b.type === 'floor_tri') && b.d && Math.abs(Number(b.d.top) - geo.top) < 0.01 && Array.isArray(b.d.poly) && polysOverlap(geo.poly, b.d.poly)) return { ok: false, reason: 'overlaps_build' };
+      }
+    } else {
+      point = [geo.descriptor.cx, host.d.top + 1, geo.descriptor.cz];
+      for (const b of w.builds.values()) {
+        if ((b.type === 'stairs' || b.type === 'l_stairs' || b.type === 'u_stairs') && b.d && Math.abs(Number(b.d.base) - Number(host.d.top)) < 0.01 && Array.isArray(b.d.polys) && Array.isArray(b.d.polys[0]) && Array.isArray(geo.descriptor.polys[0]) && polysOverlap(geo.descriptor.polys[0], b.d.polys[0])) return { ok: false, reason: 'overlaps_build' };
+      }
     }
-    return { ok: false, reason: 'unsupported_piece' };
+    const near = this._nearTarget(rec, point, BUILD_REACH);
+    if (near) return { ok: false, reason: near };
+    act.data = { piece, foundation: false, hostUid: host.uid, hostNid: host.nid, hostType: host.type, ...geo, point };
+    return { ok: true, windupMs: piece === 'wall' || piece === 'wall_window' || piece === 'wall_doorway' ? 600 : 600, durationMs: 600 };
   }
+
   _impactBuild(rec, act) {
     const d = act.data, p = rec.player, w = this.room.world;
+    const piece = act.params.piece;
     if (countInventory(rec, 'build_plan') < 1) return { ok: false, reason: 'missing_build_plan' };
-    if (act.params.piece === 'foundation_sq' || act.params.piece === 'foundation_tri') {
-      // The authoritative bot position supplies ground elevation. This is the
-      // flat/gentle-slope Phase 2 arena rule; a terrain raster belongs to the
-      // navigation phase, not to item/cost authority.
-      const top = p.y + FOUND_RISE, bottom = p.y - FOUND_SINK;
+    const cost = rules.BUILD_COSTS[piece];
+    if (!cost) return { ok: false, reason: 'unsupported_piece' };
+    const missing = this._buildMissing(rec, piece);
+    if (Object.keys(missing).length) return { ok: false, reason: 'missing_materials', detail: { piece, missing } };
+    // Revalidate the live support and occupancy at impact; the wind-up is real
+    // time in which a host can be destroyed or another builder can take the spot.
+    if (d.foundation) {
+      for (const b of w.builds.values()) if (b.d && Array.isArray(b.d.poly) && polysOverlap(d.poly, b.d.poly)) return { ok: false, reason: 'overlaps_build' };
+      for (const [id, n] of Object.entries(cost)) if (!removeInventory(rec, id, n)) return { ok: false, reason: 'missing_materials' };
+      const top = d.top, bottom = d.bottom;
       const nid = rec.nextBuildNid++;
-      const descriptor = {
-        type: d.piece, x: d.x, z: d.z, cx: d.x, cz: d.z, yaw: d.yaw, poly: d.poly,
-        top, bottom, minY: bottom, maxY: top,
-      };
+      const descriptor = { type: d.piece, x: d.x, z: d.z, cx: d.x, cz: d.z, yaw: d.yaw, poly: d.poly, top, bottom, minY: bottom, maxY: top };
       const uid = `${rec.id}:b${nid}`;
       const buildRec = { uid, owner: rec.id, nid, type: d.piece, d: descriptor };
       w.builds.set(uid, buildRec);
       this.room.broadcast({ t: 'build:add', ...buildRec });
-      return { ok: true, result: { uid, nid, type: d.piece, top, bottom } };
+      return { ok: true, result: { uid, nid, type: d.piece, top, bottom, consumed: { ...cost } } };
     }
     const host = w.builds.get(d.hostUid);
     if (!host || host.nid !== d.hostNid || host.owner !== rec.id) return { ok: false, reason: 'unknown_host' };
+    if (piece === 'wall' || piece === 'wall_window' || piece === 'wall_doorway') {
+      const geo = this._buildGeometry(piece, host, act.params, p);
+      if (geo.error) return { ok: false, reason: geo.error };
+      for (const b of w.builds.values()) if (b.d && (b.d.fid === host.nid || b.d.sup === host.nid) && b.d.e === geo.edge) return { ok: false, reason: 'edge_occupied' };
+      d.descriptor = geo.descriptor;
+    } else if (piece === 'floor_sq' || piece === 'floor_tri') {
+      const geo = this._buildGeometry(piece, host, act.params, p);
+      if (geo.error) return { ok: false, reason: geo.error };
+      for (const b of w.builds.values()) if ((b.type === 'floor_sq' || b.type === 'floor_tri') && b.d && Math.abs(Number(b.d.top) - geo.top) < 0.01 && Array.isArray(b.d.poly) && polysOverlap(geo.poly, b.d.poly)) return { ok: false, reason: 'overlaps_build' };
+      d.descriptor = geo.descriptor;
+    } else if (piece === 'stairs' || piece === 'l_stairs' || piece === 'u_stairs') {
+      const geo = this._buildGeometry(piece, host, act.params, p);
+      if (geo.error) return { ok: false, reason: geo.error };
+      for (const b of w.builds.values()) if ((b.type === 'stairs' || b.type === 'l_stairs' || b.type === 'u_stairs') && b.d && Math.abs(Number(b.d.base) - Number(host.d.top)) < 0.01 && Array.isArray(b.d.polys) && Array.isArray(geo.descriptor.polys) && polysOverlap(geo.descriptor.polys[0], b.d.polys[0])) return { ok: false, reason: 'overlaps_build' };
+      d.descriptor = geo.descriptor;
+    }
+    for (const [id, n] of Object.entries(cost)) if (!removeInventory(rec, id, n)) return { ok: false, reason: 'missing_materials' };
     const nid = rec.nextBuildNid++;
-    const yaw = d.E.yaw, mid = d.E.mid, base = host.d.top, top = base + WALL_H;
-    const descriptor = {
-      type: d.piece, fid: host.nid, e: d.edge, mid: mid.slice(), cx: mid[0], cz: mid[1], yaw,
-      base, top, poly: edgeRect(mid, yaw), minY: base, maxY: top,
-    };
+    const descriptor = JSON.parse(JSON.stringify(d.descriptor));
+    descriptor.type = piece;
     const uid = `${rec.id}:b${nid}`;
-    const buildRec = { uid, owner: rec.id, nid, type: d.piece, d: descriptor };
+    const buildRec = { uid, owner: rec.id, nid, type: piece, d: descriptor };
     w.builds.set(uid, buildRec);
     this.room.broadcast({ t: 'build:add', ...buildRec });
-    return { ok: true, result: { uid, nid, type: d.piece, hostUid: d.hostUid, edge: d.edge, base, top } };
+    const result = { uid, nid, type: piece, hostUid: d.hostUid, base: descriptor.base !== undefined ? descriptor.base : descriptor.minY, top: descriptor.maxY !== undefined ? descriptor.maxY : descriptor.top, consumed: { ...cost } };
+    if (d.edge !== undefined) result.edge = d.edge;
+    return { ok: true, result };
   }
 
   _preparePlace(rec, act) {
@@ -701,7 +814,10 @@ class ActionRuntime {
         if (Math.abs((other.data.base || 0) - base) < 2 && dx * dx + dz * dz < min * min) return { ok: false, reason: 'overlaps_deployable' };
       }
       for (const q of w.players.values()) {
-        if (!q.alive) continue;
+        // The placer's own body never blocks its placement preview (the
+        // worker runner also walks to a clear ring before placing). Other
+        // bodies still overlap-block as before.
+        if (!q.alive || q.id === rec.id) continue;
         const dx = x - q.x, dz = z - q.z, min = r + 0.28;
         if (Math.abs(q.y - base) < 2 && dx * dx + dz * dz < min * min) return { ok: false, reason: 'overlaps_entity' };
       }

@@ -77,6 +77,12 @@
     { id: 'build_plan', category: 'construction', label: 'Building Plan', outId: 'build_plan', outCount: 1, cost: { wood: 20 }, timeMs: CRAFT_DEFAULT_TIME_MS },
     { id: 'ladder', category: 'construction', label: 'Ladder', outId: 'ladder', outCount: 1, cost: { wood: 300 }, timeMs: CRAFT_DEFAULT_TIME_MS },
     { id: 'code_lock', category: 'construction', label: 'Code Lock', outId: 'code_lock', outCount: 1, cost: { metal: 100 }, timeMs: CRAFT_DEFAULT_TIME_MS },
+    // Slice B: the deployables a generated base requires are ordinary craftable
+    // items, priced in real raw/refined materials (door metal comes from a
+    // physical furnace smelt). No planner or blueprint path mints them for free.
+    { id: 'door', category: 'construction', label: 'Door', outId: 'door', outCount: 1, cost: { wood: 100, metal: 10 }, timeMs: CRAFT_DEFAULT_TIME_MS },
+    { id: 'chest', category: 'construction', label: 'Chest', outId: 'chest', outCount: 1, cost: { wood: 250 }, timeMs: CRAFT_DEFAULT_TIME_MS },
+    { id: 'small_chest', category: 'construction', label: 'Small Chest', outId: 'small_chest', outCount: 1, cost: { wood: 100 }, timeMs: CRAFT_DEFAULT_TIME_MS },
     { id: 'gunpowder', category: 'ammo', label: 'Gunpowder', outId: 'gunpowder', outCount: 1, cost: { sulfur: 20, charcoal: 30 }, timeMs: CRAFT_DEFAULT_TIME_MS },
     { id: '9mm', category: 'ammo', label: '9mm', outId: '9mm_bullets', outCount: 4, cost: { gunpowder: 5, metal: 10 }, timeMs: CRAFT_DEFAULT_TIME_MS },
     { id: 'rifle_ammo', category: 'ammo', label: 'Rifle Ammo', outId: 'rifle_bullets', outCount: 3, cost: { gunpowder: 5, metal: 10 }, timeMs: CRAFT_DEFAULT_TIME_MS },
@@ -85,6 +91,24 @@
     { id: 'bandage', category: 'medical', label: 'Bandage', outId: 'bandage', outCount: 1, cost: { cloth: 5 }, timeMs: CRAFT_DEFAULT_TIME_MS },
     { id: 'c4', category: 'weapons', label: 'C4', outId: 'c4', outCount: 1, cost: { gunpowder: 2000 }, timeMs: CRAFT_DEFAULT_TIME_MS },
   ];
+
+  // Slice B: shared material costs for structural build pieces. The
+  // authoritative bot build action consumes these physical items at impact;
+  // the construction ledger compiles its demand from the same table. Costs are
+  // deliberately simple (raw wood/stone) so the first physical loop stays
+  // readable; deployable pieces are the craftable items priced above.
+  const BUILD_COSTS = {
+    foundation_sq: { wood: 30, stone: 30 },
+    foundation_tri: { wood: 20, stone: 20 },
+    wall: { wood: 30 },
+    wall_window: { wood: 35 },
+    wall_doorway: { wood: 30 },
+    floor_sq: { wood: 20 },
+    floor_tri: { wood: 15 },
+    stairs: { wood: 40 },
+    l_stairs: { wood: 45 },
+    u_stairs: { wood: 50 },
+  };
 
   // Harvestable-node total yields over the node's 14 pickaxe hits. The last
   // hit breaks the node; per-hit awards use cumulative floor shares.
@@ -138,7 +162,7 @@
   };
 
   return {
-    MAX_STACK, GIVE_MAX_STACK, GRAVITY, ITEMS, CRAFT_DEFAULT_TIME_MS, CRAFT_CATEGORIES, CRAFT_RECIPES,
+    MAX_STACK, GIVE_MAX_STACK, GRAVITY, ITEMS, CRAFT_DEFAULT_TIME_MS, CRAFT_CATEGORIES, CRAFT_RECIPES, BUILD_COSTS,
     RESOURCE_NODE_HITS, RESOURCE_TYPES, TREE_WOOD_TOTAL, TREE_WOOD_PER_HIT,
     LOG_WOOD_PER_HIT, HEMP_REWARD, BANDAGE_APPLY_MS, BANDAGE_HEAL, C4_FUSE_MS, C4_BUILD_DAMAGE, C4_DOOR_DAMAGE,
     BERRY_REGROW_MS, BERRY_EAT_MS, BERRY_HUNGER_RESTORE, BERRY_WATER_RESTORE, SURVIVAL_RATES, SWING_CFG, GUN_SPECS,

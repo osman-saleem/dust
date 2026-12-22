@@ -176,9 +176,11 @@ function wall(r, on) {
       flatVisible.players.length === 1 && flatVisible.players[0].id === 'bot-high' && flatVisible.resources.length === 1 && tr.worldView.heightAt === terrain.sampleTerrain && view.heightAt === flat, flatVisible.players);
 
     check('unknown actors return null; category helpers return fresh cloned arrays; snapshots never mutate/write authoritative room state', (() => {
-      const jsonBefore = JSON.stringify(r.exportState());
+      // savedAt is a wall-clock export stamp, not room state; ignore it so this
+      // pure read check cannot flake when the millisecond crosses a second.
+      const jsonBefore = JSON.stringify(r.exportState(), (k, v) => k === 'savedAt' ? undefined : v);
       const result = view.snapshot('nobody') === null && view.nearbyResources('nobody') === null && view.recall('nobody').length === 0 && Array.isArray(view.doors('bot-observer'));
-      const jsonAfter = JSON.stringify(r.exportState());
+      const jsonAfter = JSON.stringify(r.exportState(), (k, v) => k === 'savedAt' ? undefined : v);
       return result && jsonBefore === jsonAfter &&
         r.worldView === view && r.worldView !== new WorldView(r, { heightAt: flat });
     })(), { before: beforeWorld.length });

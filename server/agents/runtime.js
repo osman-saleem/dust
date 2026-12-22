@@ -18,6 +18,7 @@ const { JobBoard } = require('./jobs');
 const { BaseManager } = require('./base-manager');
 const { TerrainWalker } = require('./terrain-navigation');
 const { AgentActivityRuntime } = require('./activities');
+const { ConstructionRuntime } = require('./construction');
 const rules = require('../../shared/game-rules');
 const { PLAYER_COLORS, BACKPACK_SLOTS, ARROW_SPEED, ARROW_GRAVITY, ARROW_EYE_HEIGHT } = config;
 
@@ -123,6 +124,7 @@ class AgentRuntime {
     this.worldView = new WorldView(room, {});
     this.worker = new WorkerRunner(room, this);
     this.jobs = new JobBoard();
+    this.constructions = new ConstructionRuntime(this); // Slice B physical construction ledgers
     this.baseManagers = new Map();
     this.tactics = null; // opt-in Phase 6 tactical runtime
     this.missions = null; // opt-in Phase 7 campaign / mission runtime
@@ -309,7 +311,7 @@ class AgentRuntime {
   tick(now, dt) {
     // Bound one server step so an event-loop stall cannot teleport a walker.
     const elapsed = clampNum(dt, 0, 0.1, 0);
-    if (!this.bots.size) { if (this.missions) this.missions.tick(now, elapsed); return; }
+    if (!this.bots.size) { if (this.missions) this.missions.tick(now, elapsed); if (this.constructions) this.constructions.tick(); return; }
     const world = this.room.world;
     // Action wind-ups/impacts/recovery share the authoritative Room clock.
     this.actions.tick(elapsed);
@@ -324,6 +326,9 @@ class AgentRuntime {
     // Phase 7 campaigns evaluate real stock and advance their current phase
     // before the bots below run the scripts/orders they just started.
     if (this.missions) this.missions.tick(now, elapsed);
+    // Slice B: construction ledgers reconcile from real world records, then
+    // dispatch at most one concrete physical work order to an idle builder.
+    if (this.constructions) this.constructions.tick();
     for (const rec of this.bots.values()) {
       const p = rec.player;
       if (world.players.get(rec.id) !== p) continue;
@@ -422,7 +427,7 @@ class AgentRuntime {
         player: { ...rec.player },
       });
     }
-    return { nextBotSeq: this.nextBotSeq, bots };
+    return { nextBotSeq: this.nextBotSeq, bots, constructions: this.constructions ? this.constructions.exportState() : [] };
   }
 
   restoreState(raw) {
@@ -436,6 +441,7 @@ class AgentRuntime {
     if (this.activities) this.activities.reset();
     if (this.worldView) this.worldView.resetMemory();
     this.jobs = new this.jobs.constructor();
+    if (this.constructions) this.constructions.reset();
     this.baseManagers.clear();
     if (this.missions) this.missions.reset();
     if (this.terrainWalker) this.terrainWalker.reset();
