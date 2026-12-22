@@ -48,7 +48,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     await say('/walkto'); await sleep(650);
     const w1 = room.botWalkState(bot.id);
     console.log('plain walk started', { status: w1.status, nodes: w1.nodes, obstacleAware: w1.obstacleAware, goal: w1.goal, pos: [p.x.toFixed(2), p.z.toFixed(2)] });
-    await sleep(950);
+    // Give the bot enough time to be right at the later tree spot when the
+    // catalog re-sync lands: the test checks depenetration of an r1.5 tree
+    // spawned onto the walking line. 950 ms was timing-borderline (the walk
+    // had not reached the inflated footprint when the sync arrived on slower
+    // runs, so the escape assertion failed even on the pre-fix commit).
+    await sleep(1250);
     const preTree = { x: p.x, z: p.z, hunger: p.hunger, water: p.water, tick: room.agents.events.filter((e) => e.type === 'nav:terrain_started').length };
     await aim(170, -160);
     await say('/spawntree pine'); await sleep(350);
