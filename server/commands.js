@@ -377,6 +377,62 @@ function giveCommand(room, client, args) {
   return { handled: true, command: 'give', ok: true, item: id, amount, slot, count: total, message };
 }
 
+// `/squad [squadId] <attack|hold|retreat>` applies real authoritative tactical
+// orders through room.setSquadOrder to every registered fighter in that squad
+// (all registered fighters when squadId is omitted).
+function squadOrderCommand(room, client, args) {
+  const fail = (text) => { systemMessage(room, client, text); return { handled: true, command: 'squad', ok: false, reason: text }; };
+  const tactics = room.tactics;
+  if (!tactics) return fail('Tactics are not enabled in this room.');
+  const tokens = String(args || '').trim().split(/\s+/).filter(Boolean);
+  let order = tokens.pop();
+  if (!order || !['attack', 'hold', 'retreat'].includes(order.toLowerCase())) return fail('Usage: /squad [squadId] <attack|hold|retreat>');
+  order = order.toLowerCase();
+  const squadId = tokens.length ? tokens.shift() : null;
+  if (tokens.length) return fail('Usage: /squad [squadId] <attack|hold|retreat>');
+  const members = [...tactics.fighters.values()].filter((st) => !squadId || st.squadId === squadId);
+  if (!members.length) return fail('No registered fighters' + (squadId ? ' in squad "' + squadId + '"' : '') + '.');
+  let count = 0; for (const st of members) if (room.setSquadOrder(st.botId, order)) count++;
+  const text = 'Squad order "' + order + '": ' + count + ' fighter(s)' + (squadId ? ' in squad ' + squadId : '') + '.';
+  systemMessage(room, client, text);
+  room.agents.record('command:squad', { by: client.id, order, squadId, count });
+  return { handled: true, command: 'squad', ok: count > 0, order, squadId, count, message: text };
+}
+
+// `/formation <squadId> <line|column|wedge> [spacing]` sets the opt-in squad
+// formation used by idle followers (TacticalRuntime.setFormation).
+function squadFormationCommand(room, client, args) {
+  const fail = (text) => { systemMessage(room, client, text); return { handled: true, command: 'formation', ok: false, reason: text }; };
+  const tactics = room.tactics;
+  if (!tactics) return fail('Tactics are not enabled in this room.');
+  const tokens = String(args || '').trim().split(/\s+/).filter(Boolean);
+  if (tokens.length < 2 || tokens.length > 3) return fail('Usage: /formation <squadId> <line|column|wedge> [spacing]');
+  const squadId = tokens[0], type = tokens[1].toLowerCase();
+  const spacing = tokens[2] !== undefined ? Number(tokens[2]) : undefined;
+  if (spacing !== undefined && !Number.isFinite(spacing)) return fail('Usage: /formation <squadId> <line|column|wedge> [spacing]');
+  if (!tactics.setFormation(squadId, { type, spacing })) return fail('Unknown formation "' + type + '". Use line, column or wedge.');
+  const text = 'Squad ' + squadId + ' formation: ' + type + (spacing !== undefined ? ' (spacing ' + spacing + ')' : '') + '.';
+  systemMessage(room, client, text);
+  room.agents.record('command:formation', { by: client.id, squadId, type, spacing: spacing === undefined ? null : spacing });
+  return { handled: true, command: 'formation', ok: true, squadId, type, spacing: spacing === undefined ? null : spacing, message: text };
+}
+
+// `/role <botId> <leader|follower|flanker>` assigns a fighter role through
+// TacticalRuntime.assignRole (new leader demotes the previous leader).
+function squadRoleCommand(room, client, args) {
+  const fail = (text) => { systemMessage(room, client, text); return { handled: true, command: 'role', ok: false, reason: text }; };
+  const tactics = room.tactics;
+  if (!tactics) return fail('Tactics are not enabled in this room.');
+  const tokens = String(args || '').trim().split(/\s+/).filter(Boolean);
+  if (tokens.length !== 2) return fail('Usage: /role <botId> <leader|follower|flanker>');
+  const botId = tokens[0], role = tokens[1].toLowerCase();
+  if (!tactics.assignRole(botId, role)) return fail('Unknown fighter or role. Use /role <botId> <leader|follower|flanker>.');
+  const text = botId + ' is now ' + role + '.';
+  systemMessage(room, client, text);
+  room.agents.record('command:role', { by: client.id, botId, role });
+  return { handled: true, command: 'role', ok: true, botId, role, message: text };
+}
+
 // Returns {handled:true, command, ok, ...}; non-slash text is not handled here.
 function handleChatCommand(room, client, text, payload = {}) {
   const raw = typeof text === 'string' ? text.trim() : '';
@@ -395,6 +451,9 @@ function handleChatCommand(room, client, text, payload = {}) {
   if (command === 'kickbots') return kickBotsCommand(room, client);
   if (command === 'give') return giveCommand(room, client, args);
   if (command === 'day' || command === 'night') return timeCommand(room, client, command);
+  if (command === 'squad') return squadOrderCommand(room, client, args);
+  if (command === 'formation') return squadFormationCommand(room, client, args);
+  if (command === 'role') return squadRoleCommand(room, client, args);
   if (command === 'noclip') {
     client.noclip = !client.noclip;
     const message = 'Noclip ' + (client.noclip ? 'enabled - WASD fly horizontally, Space/Ctrl up/down, Shift faster.' : 'disabled.');
@@ -404,7 +463,7 @@ function handleChatCommand(room, client, text, payload = {}) {
     return { handled: true, command: 'noclip', ok: true, enabled: !!client.noclip, message };
   }
   if (command === 'help') {
-    const message = 'Commands: /spawnbot [name] - standing bot where you look. /work [name] - Miner job beside ore. /spawnnode [stone|metal|sulfur|high_quality_metal] - ore where you look. /spawntree [pine|birch|maple|spruce] - tree where you look. /spawnhemp - hemp where you look. /noclip - toggle collision-free flying (WASD, Space/Ctrl, Shift faster). /kickbots - remove every bot. /give [item] [amount] - give yourself any item at any stack size (amount defaults to 1). /day - make it daytime. /night - make it nighttime. /help - show this.';
+    const message = 'Commands: /spawnbot [name] - standing bot where you look. /work [name] - Miner job beside ore. /spawnnode [stone|metal|sulfur|high_quality_metal] - ore where you look. /spawntree [pine|birch|maple|spruce] - tree where you look. /spawnhemp - hemp where you look. /noclip - toggle collision-free flying (WASD, Space/Ctrl, Shift faster). /kickbots - remove every bot. /give [item] [amount] - give yourself any item at any stack size (amount defaults to 1). /day - make it daytime. /night - make it nighttime. /squad [squadId] <attack|hold|retreat> - set tactical squad orders. /formation <squadId> <line|column|wedge> [spacing] - set opt-in squad formation. /role <botId> <leader|follower|flanker> - assign a fighter role. /help - show this.';
     systemMessage(room, client, message);
     return { handled: true, command: 'help', ok: true, message };
   }
