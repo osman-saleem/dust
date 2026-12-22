@@ -3,6 +3,11 @@
 Dust is a Three.js island survival and building game. It now runs as a shared
 multiplayer world over WebSockets.
 
+> **Plan for bots after navigation:** [`docs/living-bot-plan.md`](docs/living-bot-plan.md)
+> — what to reuse, what must change, and the ordered slices for shared movement,
+> physical blueprint construction, discovery and survival, universal combat,
+> adaptive raids, and long-lived organic variety.
+
 > **Current bot-work handoff:** [`BOT_WORK_HANDOFF.md`](BOT_WORK_HANDOFF.md) —
 > status (Phases 1�7 done, including the autonomous tools-only arms race;
 > base blueprint generation is merged; navigation slices 1 + 2 � whole-island

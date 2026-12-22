@@ -19,6 +19,13 @@ handoff is [`BOT_WORK_HANDOFF.md`](BOT_WORK_HANDOFF.md) §6.1; the user-facing
 record is `README.md` → “Navigation slice 2 — layered building navigation …”;
 `todo-progress.md` is the append-only verification ledger.
 
+**Next, now that navigation is working:** read
+[`docs/living-bot-plan.md`](docs/living-bot-plan.md). It defines the post-navigation
+progression: reuse the navigator as the shared movement layer for all bot
+activities, then physical blueprint construction, discovery/survival, universal
+combat and adaptive raids. The advice below about navigation-only work describes
+the completed navigation phase; do not keep tuning polygons ahead of integration.
+
 ---
 
 ## 1. What the user wants

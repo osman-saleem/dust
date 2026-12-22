@@ -16,6 +16,13 @@ next-agent brief for walking in constructed bases, current verification
 commands, scope boundaries and gotchas. Use this file for full historical
 context.
 
+**Plan for turning that foundation into living bots:** read
+[`docs/living-bot-plan.md`](docs/living-bot-plan.md). It records what to reuse,
+what needs to change and the ordered slices after navigation. In particular,
+the old Phase 1–7 "done" labels below mean done to showcase/acceptance scope;
+the new plan starts with making WorkerRunner, tactics and missions share the
+new navigator instead of extending their arena-only movement.
+
 ---
 
 ## 1. Short answer: where are we?

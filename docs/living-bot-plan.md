@@ -1,0 +1,532 @@
+# Dust living bots: post-navigation integration plan
+
+**Status:** proposed roadmap; none of the slices below are implemented yet  
+**Baseline:** `f242914` (2026-12-22), after terrain/building navigation, physical bot
+collision, door traversal and bot gravity landed  
+**Read with:** [`NAVIGATION_HANDOFF.md`](../NAVIGATION_HANDOFF.md),
+[`BOT_WORK_HANDOFF.md`](../BOT_WORK_HANDOFF.md), and
+[`AI_AGENT_HANDOFF.md`](../AI_AGENT_HANDOFF.md)
+
+This document is the plan for turning the existing bot machinery and the working
+layered navigator into agents that live in ordinary Dust rooms. It is not a
+replacement for the implemented-scope records in the handoffs. Those handoffs
+remain the source of truth for what works and how to verify it; this file says
+what to build next, in what order, and which existing pieces must not be rebuilt
+by accident.
+
+## 0. The result we are working toward
+
+The target experience is:
+
+- a small group starts in the real world with only ordinary starter tools, an
+  axe and a pickaxe; it receives no prebuilt base, stocked chest, placed furnace,
+  known resource list or free construction materials;
+- the group chooses a site, obtains a seeded blueprint target, and follows it
+  through real material collection, crafting, hauling and construction;
+- individual bots go looking for resources rather than being handed exact node
+  IDs, remember what they found, claim concrete targets and keep working through
+  ordinary interruptions;
+- a fight, a serious health problem or low food/water can pre-empt current work;
+  when it is safe, the bot resumes only what still makes sense;
+- groups scout and remember other groups, decide whether a raid is worth
+  preparing for, produce the real equipment, execute the raid in the actual
+  world, and adapt, retreat or defend when reality differs from the plan;
+- long-running worlds develop visible variety from different sites, resources,
+  plans, knowledge, relationships, leaders and histories, not from a collection
+  of separately authored showcase scripts.
+
+The near-term goal is not a complete strategy-game AI. It is a coherent
+foundation on which each of these behaviours can be added without creating
+another parallel bot controller.
+
+## 1. What is already in place
+
+### Navigation is now strong enough to build on
+
+The current navigator should be treated as a major existing asset:
+
+- whole-island dry/slope terrain routing and sampled string-pulling;
+- live scenery collision overlay for trees, nodes, logs and rocks;
+- a layered `NavWorld` derived from real placed build/deployable records, not
+  from blueprint metadata;
+- floors, foundations, walls, stairs, furniture, closed/open doors and storey
+  goals; mixed terrain/building routes and live replanning;
+- authoritative door opening/closing through real actions, including locks;
+- physical collision and floor support, with the same gravity falling behaviour
+  as players when a supporting piece is removed;
+- `/walkto`, `/navstatus` and `/navmesh` as visible in-game inspection tools.
+
+The `/navmesh` display is a nearby view of layered lattice nodes, not a polygon
+triangle mesh. That is an implementation detail, not a reason to rebuild it now.
+The current representation already answers the behaviourally important questions:
+where can this body stand, how does it reach another surface, what blocks it and
+what changed?
+
+### The existing bot stack supplies real building blocks
+
+- server-owned bots with replicated pose, inventory, health, hunger/water,
+  death loot and persistence of ordinary bot facts;
+- an authoritative timed-action runtime with real inventory, support, placement,
+  crafting, furnace, transfer, door, gun, bow and C4 rules;
+- `WorldView` visibility/occlusion queries and last-seen memory;
+- `WorkerRunner` as a low-level action sequence executor with cancellation,
+  interruption and resume;
+- a job board with priorities, dependencies, exclusive reservations and leases;
+- pure recipe expansion and furnace planning;
+- a BaseManager that can account for physical chest/furnace stock, make jobs,
+  monitor scripts, and check real readiness;
+- a seeded, validator-backed base-blueprint generator with real piece
+  descriptors, dependencies, entrances, storeys and furniture slots;
+- tactical aim error, reaction delay, fire discipline, cover, flinch, suppression,
+  roles, formations, callouts, flanking, retreat and defensive interruption;
+- mission phases, real raid readiness, death-drop invalidation, looting, return
+  and deposit, plus a deterministic tools-only campaign acceptance probe.
+
+These are the pieces to extend. Replacing them wholesale with a new architecture
+would lose a lot of tested behaviour.
+
+### Why the current autonomy is still a showcase, not a living world
+
+The existing successes are bounded by authored setups:
+
+- WorkerRunner and TacticalRuntime still move with the old small-arena
+  `runtime.navigation`. The new `TerrainWalker` is used for explicit `/walkto`;
+  it is not the common mover for gameplay controllers.
+- A bot's movement is owned by a priority chain in `AgentRuntime.tick` (tactics,
+  worker, old navigation, new walker, fixed route). Controllers directly tick
+  navigation and make decisions around whether a timed action is busy.
+- BaseManager is configured with exact resource IDs, trees, return stands,
+  chests, furnaces and authored build pads. It turns a job into a complete
+  action script up front from a stock snapshot.
+- Tactical threat response is an opt-in fighter path. A bot doing ordinary work
+  gets the useful automatic defense interrupt only when it is a registered
+  fighter in the appropriate order with an active WorkerRunner run. Tactics
+  supports guns and bows, not tool fighting, and its cover search uses the old
+  arena mesh.
+- `/basegen` produces and installs a finished, furnished, free structure. No bot
+  planner consumes its target. Bot build actions cover foundations and
+  ground-level walls, not the floors, upper walls, stairs and roofs required for
+  the generated multi-storey bases. The ordinary craft catalogue also has no
+  recipes for doors, chests or small chests, although the sandbox installer
+  places them.
+- `/campaign` is real production and fighting, but in a provisioned arena. The
+  campaign manager knows its sources and facilities and the mission knows its
+  target. `/mission` uses a pre-stocked strike package and a walled arena.
+- Bots drain hunger and water but cannot eat, do not suffer starvation effects,
+  and are not made less capable by low needs. Only human-fed `player:eat`
+  handling applies berry effects today.
+- Managers, missions and activities are cleared on restore; only the bot's
+  ordinary persisted facts survive. Restoring a saved room does not resume its
+  bot economy or plans.
+
+The gap is therefore not another pathfinder or a bigger mission state machine.
+It is an integration and decision layer that connects real plans, actions and
+perception to one body moving through the new world.
+
+## 2. Design rules for all following slices
+
+1. **One body, one movement owner, one current activity.** Normal gameplay
+   controllers request movement and actions; they do not each run a navigator.
+2. **Plans are intentions, not frozen scripts.** Store what the bot is trying to
+   achieve and its committed resources. Derive the next step from current world
+   state. Revalidate before resuming after an interruption.
+3. **Navigation reasons from real geometry.** Blueprint data may describe what a
+   group intends to build. Only actual builds, deployables, doors, scenery and
+   terrain determine where a body can go.
+4. **Items and facilities remain physical.** Withdraw, carry, consume, place and
+   deposit through the ordinary game rules. An index is a derived query over
+   real containers, not a second stockpile.
+5. **Agents have limited knowledge.** A manager may know its group's records and
+   a bot may know what it has perceived, been told or remembers. Neither gets a
+   free index of all resources, enemy layouts or unseen dangers.
+6. **Urgent behaviour pre-empts; it does not corrupt work.** Interrupt before an
+   irreversible action where the game rules allow it. Finish or resolve committed
+   timed actions correctly. Resume the same intention only after checking its
+   target, materials, destination, health and threat situation.
+7. **Start with explicit state machines, hierarchical tasks and utility
+   choices.** No GOAP/HTN framework, neural model or runtime LLM is needed for
+   the near-term goal. Use seeded randomness for reproducible variation.
+8. **Every slice is playable.** Each one needs an ordinary in-game way to start
+   and inspect it, a focused deterministic probe, a real-browser check where the
+   player sees it, honest limits, docs and the established test discipline.
+9. **Durability is designed in from the start.** New intents, reservations and
+   knowledge must be serializable or explicitly derived/rebuilt. Derived paths
+   and navigator geometry are never saved.
+
+## 3. Target architecture
+
+```text
+faction strategy and relationships
+    -> base site / blueprint target / production demands / raid or defence intent
+        -> JobBoard demands, physical reservations and construction ledger
+            -> individual bot activities and priority arbiter
+                -> authoritative actions + shared movement service
+                    -> terrain, actual structures, doors, bodies and inventory
+```
+
+Supporting views:
+
+- **World truth** is the Room's actual maps and game rules.
+- **Faction knowledge** is what that group has learned: known sites, resource
+  sightings, scouting reports, commitments and relationships.
+- **Individual knowledge** adds what this bot personally saw, did and remembers.
+- **Derived planning data** (stock indexes, reachable work positions, paths,
+  navigation worlds) is recomputed from those sources and can be discarded.
+
+### Body and actions
+
+`AgentRuntime` continues to own the authoritative bot record, gravity,
+replication, death and the action runtime. A bot can have only one normal
+activity. The current `actions.isBusy` gate remains an action-level fact, not
+the whole AI scheduler.
+
+The activity arbiter decides whether a bot should continue, suspend or replace
+its current activity. The selected activity proposes either a move request or an
+authoritative timed action. A short, genuine emergency can pre-empt at the next
+safe point; the old activity remains on a stack only when it is resumable.
+
+### Shared movement service
+
+Extract the useful walking and door mechanics around `TerrainWalker` into one
+service used by every gameplay controller. Its interface is behavioural, not
+world coordinates only:
+
+- move to a named destination or surface, at a requested speed/urgency;
+- approach an interactable using a reachable standing position on the correct
+  surface and storey;
+- report progress, arrival and actionable failure reasons;
+- cancel or redirect without leaving stale movement ownership behind;
+- replan from the body's real position after geometry, doors or the obstacle
+  catalogue change;
+- request and release door passage under a short-lived lease, with caller-owned
+  policy for normal close-behind versus urgent leave-open.
+
+The service may return the current route for UI/debugging. Callers never choose
+standing rings from an ancient mesh or tick route following themselves.
+
+### Activities and interruption
+
+An activity is a durable statement such as "harvest wood from this tree until
+I have a load", "make and deliver one foundation's materials", "build this wall
+from this side" or "return this item to the base". It owns semantic progress and
+references to physical targets/reservations. Its temporary move/action plan is
+replaceable.
+
+Activities provide a check for whether resuming is still valid. For example:
+
+- after combat, the same tree may be gone, so reacquire another or return to
+  the job board; if it still exists, the bot's remaining carry capacity is
+  unchanged and its reservation is still live, resume without replaying the
+  already-completed withdrawal;
+- a build activity waits or selects another side if someone built the next piece
+  first; it checks its delivered materials and the current site rather than
+  replaying the old wall placement;
+- eating or treating a wound is an urgent activity. After it ends, the bot
+  returns to the interrupted intention only if it still has a valid job claim and
+  the need is actually improved.
+
+Pre-emption uses hysteresis and a commitment cost, not a fresh full decision
+every tick. Otherwise a bot would oscillate between nearly equal goals or stop
+every swing to reconsider.
+
+### Jobs and managers
+
+Keep the demand/claim/reservation model, but separate three things that are
+currently mixed:
+
+1. **What the group wants** (storage targets, construction, raid preparation).
+2. **Concrete work offered to a bot** (a reachable tree to harvest, a required
+   delivery, a build operation that is currently possible).
+3. **How one bot executes its claimed work** (semantic activity and replaceable
+   movement/action steps).
+
+BaseManager should stop being the owner of every coordinate and precomputed
+withdrawal sequence. It becomes the group's construction/production ledger:
+what has actually been delivered, installed and consumed, and which demands are
+therefore ready. Workers find and claim eligible work; individual activities
+resolve targets, delivery stops and approaches against the live world.
+
+## 4. Reuse, change, and do not rebuild
+
+| Existing asset | Reuse | Change or boundary |
+|---|---|---|
+| `NavWorld`, terrain navigator, live scenery overlay, `resolveBody`, support/gravity | All pathfinding, layered surfaces, collision, terrain and building changes | Keep as the geometry/motion engine. Add/retain small queries for usable work stances and step-level reachability. Do not teach it blueprint semantics. |
+| `TerrainWalker` path following and door state machine | Route advancement, replanning, physical collision, door action sequence, height handling | Extract behind the shared mover; remove exclusive ownership by `/walkto`. Add leases/queueing, policy and clean interruption. Do not keep a second worker door machine. |
+| `/navmesh`, `/walkto`, `/navstatus` | Invaluable direct tests and debug views | Keep working across refactors. Add activity/job/decision visibility for autonomous slices rather than replacing the overlay. |
+| `AgentRuntime` body, action clock, replication, death/drop, vitals, gravity | Keep authoritative body and lifecycle | Replace the controller priority ladder with one activity/mover per bot. Widen threat/needs observation to ordinary bots. Add real bot consumption and consequences. |
+| `ActionRuntime` | All existing timed-action lifecycle, range, reach, inventory and permission enforcement | Add missing build pieces, consuming, tool melee if adopted, and any missing recipe rules. Do not let planners mutate the world directly. |
+| `WorldView` LOS/occlusion, resource snapshots and memory | Per-bot observation primitives and evidence for callouts | Build a separate knowledge/exploration layer above it. Caller registration is not world discovery. Remembered sightings must expire or be invalidated; unseen world state is not knowledge. |
+| `JobBoard` | Priorities, dependencies, leases, concrete reservations and worker claims | Let claims refer to live targets/work sites and release them cleanly on interruption, death and target loss. Add construction/resource claim kinds where needed. |
+| `ProductionPlanner` + shared rules | Recursive recipe expansion, raw/fuel/intermediate needs, deterministic plans | Extend the real item/recipe catalog where blueprints require items that cannot currently be produced. Keep one shared source for humans and bots. |
+| `BaseManager` stock/readiness/monitoring pattern | Physical stock accounting, shortage detection, jobs, retry policy, readiness | Replace authored source/target lists and frozen whole-job scripts with a live production and construction ledger. |
+| Base blueprint generator/validator | Seeded style/layout variety, real part descriptors and supports, slopes, entrances, storeys, final validation | Use `generate*`/`validateBlueprint` as the target. Bots must not use `materializeBlueprint`/`/basegen` as a construction shortcut. Add a builder-facing projection of the target if needed. |
+| Tactics | Perception, contact memory/callouts, aim error/reaction, fire discipline, cover scoring, roles, suppression, flanking, retreat, defense interrupts | Remove opt-in fighter wiring and old-nav cover/movement assumptions. Make threat response available to any bot; use the shared mover/arbiter. Add suitable early unarmed/tool responses. |
+| Missions and campaign orchestration | Phase patterns, physical equipping, readiness gates, staging/travel/breach/assault/loot/return, defense transition, failure checks, deterministic acceptance setup | Keep the arena runs as regression harnesses while the new planner is built. The real campaign layer must choose targets and adapt plans from beliefs; do not extend the authored world coordinates into the general solution. |
+| `/campaign`, `/mission`, `/work`, `/tactics` probes and `/basegen` probes | Regression evidence and small test fixtures | Once gameplay is migrated, assert that workers/tactics/missions use the common mover. Keep legacy navigation tests as isolated regression coverage, not a parallel production path. |
+
+## 5. Ordered work plan
+
+The order is deliberate. Construction before general search is useful because
+construction gives the first bot group a durable purpose; resource search can
+then replace BaseManager's configured source lists. Raids come after ordinary
+bots can perceive, react, eat and defend.
+
+### Slice A — Shared movement and activities (do this next)
+
+**Goal:** every ordinary gameplay movement is made by the new navigator through
+one per-bot activity, with interruption and door coordination that can survive
+real use.
+
+Work:
+
+1. Introduce the single movement service and per-bot activity/mover ownership.
+   Convert WorkerRunner `goto`/`_approach`, patrols and existing tactical/mission
+   movement away from `runtime.navigation`; retain an adapter only for isolated
+   old-arena tests if necessary.
+2. Move reachable-interaction selection to the new world:
+   choose a navigable standing position with correct surface/storey, reach and
+   physical clearance. Paths remain derived and replaceable.
+3. Make the controller/action boundary explicit. Controllers submit moves and
+   actions; replanning, cancellation and telemetry come back as results. Stop
+   multiple systems from ticking a walker or cancelling each other's state.
+4. Implement per-door leases/timeouts, queue or alternate-route behaviour, and a
+   leave-open/close-behind policy supplied by the current activity. Release a
+   lease on cancellation/death; a bot that intentionally leaves a door open for
+   an emergency must not be contradicted by a delayed courtesy close.
+5. Generalize the existing worker defense interrupt onto the new mover: stop the
+   current activity safely, let combat/evasion run, then revalidate and resume or
+   reacquire. Do not yet promise universal combat decisions or tool fighting.
+6. Define the minimal durable activity representation and restore path. A saved
+   bot may restore a job/activity reference, but never a saved route or geometry.
+
+**Visible acceptance:** in a generated multi-storey base, two tool-carrying
+workers walk through its real airlock and stairs, perform an ordinary
+gather/deposit or haul loop, queue instead of jamming at the doors, and are
+interrupted by a threat. The interrupted job resumes without duplicating items
+or replaying completed steps; if its target was removed, it reacquires work.
+The existing `/campaign` run must execute its ordinary movement through the new
+mover.
+
+**Do not include yet:** blueprint construction, target selection, universal
+combat, or new exploration/resource search.
+
+### Slice B — Blueprint to physical construction
+
+**Goal:** a tool-only group can choose a real site and build a generated base
+target through actual game processes, not sandbox installation.
+
+Work:
+
+1. Keep blueprint generation/validation as a pure target. Introduce a
+   construction ledger for a claimed blueprint instance: target parts/slots,
+   actual installed record UIDs, delivered materials, reservations, completed
+   optional work and failures. Final validator success is necessary but not
+   sufficient for each intermediate construction state.
+2. Extend authoritative bot building rules to all pieces the target requires:
+   foundations, lower and upper walls, floors, stairs, roofs, doors and required
+   deployables, with real support/stability, ownership and placement checks.
+   Where the real game should require materials, define and use those shared
+   costs instead of granting them in the bot path. Fill legitimate production
+   gaps (currently doors, chests and small chests have no ordinary server craft
+   recipe).
+3. Compile demands from target BOMs through the existing recipe planner, then
+   physical collection/crafting/delivery to job sites. Do not mint a finished
+   chest, furnace or building piece in the planner.
+4. Replace BaseManager build pads with live construction work: reserve a needed
+   installable part/material and a reachable stance in the current partial
+   structure. Choose another side/order when the next piece cannot be reached.
+   Rework or rebuild intermediate access routes when necessary; never trap a
+   worker inside a shell.
+5. Choose a valid site from several candidates using seeded preference,
+   terrain/door access, room to build, and (later) known resource access and
+   danger. A group without suitable knowledge may have to search. Provision a
+   test site for a fixture if needed, but do not preinstall its building.
+6. Make partially built targets durable and resumable. After restore, reconcile
+   planned part -> actual owned UID using real world records. Orphaned deliveries
+   and removed pieces must reopen work rather than being counted from blueprint
+   metadata.
+
+**Visible acceptance:** begin a fresh ordinary room instance with bots holding
+only axe and pickaxe and no stocked buildings. They choose/accept a seeded
+target, gather and produce real supplies, and complete at least a hut followed
+by a multi-storey target on valid ground. Stop/restart midway and finish the
+same ledger from real world state. A human removing a delivered or installed
+piece produces an intelligible recomputation.
+
+**Do not include yet:** free blueprint materialisation as the normal bot path,
+base expansion, or fully general architecture/design selection.
+
+### Slice C — Perception, discovery, survival and work choice
+
+**Goal:** bots find and choose their own work from limited knowledge, and
+survival needs motivate believable interruption rather than cosmetic stats.
+
+Work:
+
+1. Add per-bot and per-group knowledge records for resource sightings, last-seen
+   time, estimated depletion/claims, familiar structures and failed trips. Feed
+   them from actual perception and trusted group callouts/memory, never by giving
+   a worker the world resource map.
+2. Add search/exploration as a normal activity: choose a reachable promising
+   direction or remembered location, route there, look around, update knowledge
+   and claim concrete targets. Replace configured BaseManager resource/tree
+   registry with live discovery, claims and reacquisition after depletion.
+3. Let ordinary bots choose among available jobs by utility (need, role, distance
+   using current navigation, familiarity, commitment and some seeded variation)
+   rather than accepting only one authored manager order.
+4. Add authoritative bot consuming and shared low-need effects. A bot should
+   plan reserves, acquire/carry real food or water, interrupt work before a
+   critical level, consume, and resume with hysteresis. Berry hunger/water
+   handling is the current available item; decide shared starvation/dehydration
+   consequences and any additional water behaviour before promising more.
+
+**Visible acceptance:** with resources not listed in the manager setup, a bot
+leaves its base, discovers and harvests an actual useful target, remembers it,
+reacquires when another bot takes it, and feeds itself from real inventory when
+its need drops. The observer can see what the bot believes versus what is
+physically present.
+
+### Slice D — Combat for ordinary bots
+
+**Goal:** every bot, not only an assigned fighter in a tactical demo, can notice,
+communicate and respond appropriately to violence.
+
+Work:
+
+1. Run threat/health perception for all living bots through the shared body
+   pipeline. Store last-seen enemies, damage source, group alerts and an
+   appropriate threat level; no omniscient target list.
+2. Route the existing tactical action menu through the per-bot arbiter and shared
+   mover. Replace old-mesh cover checks with the new navigator and actual world
+   occlusion. Reuse firing/reaction/flinch/suppression behaviour.
+3. Add early-game choices for a bot with only tools: evade, break contact, seek
+   cover, call for help, or fight if a real tool attack exists. Generic gun/bow
+   fighting should equip actual carried weapons and use produced ammunition.
+   Do not assume an axe-only worker can use the existing firearm fighter path.
+4. Coordinate work pre-emption and door policy with combat. After a genuine
+   emergency, return to work only after revalidation. Let defenders who were
+   already fighting/assigned remain under their squad order rather than being
+   pulled back into a stale task.
+
+**Visible acceptance:** a bot doing construction or gathering is attacked by a
+real player or enemy. It interrupts plausibly, uses the available means to
+survive/counter, calls nearby allies, and resumes useful work or reacquires a
+job after the threat clears. Works across a generated doorway/stairs, not only
+in an open arena.
+
+### Slice E — Scouting, raid decisions and adaptive raids
+
+**Goal:** raids come from a group's assessment and preparation, not from an
+authored target and pre-stocked package.
+
+Work:
+
+1. Add a group belief about other groups: base location evidence, entrances or
+   defences actually observed, approximate stock/strength, past encounters and
+   relationships with confidence/timestamps. Scouting is an activity that can
+   fail, be detected, return partial facts and update this belief.
+2. Add a strategy layer that chooses among security, growth, construction and
+   raid intentions using expected value, readiness, risk, confidence and group
+   character. A raid request expresses the target outcome and acceptable risk;
+   it does not pre-write every movement.
+3. Build real raid packages from needs (weapons/ammo/breach tools/tools) with the
+   production ledger. Current C4 demonstrations are pre-stocked; the ordinary
+   economy must make any required breach package before a plan can rely on it.
+   A decision to raid without it must choose a different entry or wait.
+4. Reuse the mission phase patterns under a new plan executor: assemble/equip,
+   travel by the shared mover, choose entry/breach from live geometry and carried
+   tools, fight/defend, loot only actual containers, return and deposit. Replan
+   on destroyed walls/doors, losses, changed defenders or an unreachable plan;
+   abort/retreat when the risk exceeds what the group accepted.
+5. Connect home defence and retaliation to the same beliefs, alerts and
+   activities. A group that sees its base attacked should respond according to
+   available defenders and commitments, not a one-off mission-only flag.
+
+**Visible acceptance:** two ordinary starting groups in one real room can,
+without scripts naming targets or sources, scout, prepare and attack an enemy
+base, or choose not to when unready. Their observers can identify why the raid
+started, which facts it relied on and why it changed or aborted. Existing
+`/campaign` and `/mission` remain regression fixtures, not the only proof.
+
+### Slice F — Organic variety and living-world hardening
+
+**Goal:** make differences between groups and individuals persistent,
+observable and debuggable without making the simulation arbitrary or opaque.
+
+Work:
+
+- seeded group/leader traits influencing blueprint style, site taste, risk
+  threshold, exploration vs consolidation, scheduling, stock reserves, response
+  to insult or attack, and collective decision weights;
+- individual differences in job preference, pace, caution, memory, skills or
+  roles only where the underlying activity system supports them; values change
+  choices, not hard-coded behaviour scripts;
+- history: remembered raids, victories, losses, betrayals, abandoned bases and
+  recovered items that affect later relationships and plans;
+- deterministic seeded simulation, event/decision logs, time budget metrics for
+  planning/ticking, deadlock/stuck detection, replay and long soak runs across
+  seed samples; report variety (site/style/job ordering/conflict outcomes) as
+  well as success rate;
+- durable persistence/migrations for groups, intents, ledgers, claims and
+  knowledge, with safe rebuild after restore; time-sliced/staggered planning,
+  caching and LOD only where measurements justify them;
+- spectator/debug views for current activity, why it was selected, blockers,
+  knowledge and recent pre-emptions. Chat commands first; the browser HUD can
+  follow.
+
+Durability is not postponed entirely to this slice: every earlier slice must
+define how the state it introduces survives save/restore. Slice F supplies the
+general migration, soak and tuning lab around it.
+
+## 6. Concrete starting checklist for Slice A
+
+- Write down the current callers of `runtime.navigation`, `botNavigateTo` and
+  direct `TerrainWalker` ticking. Classify each as gameplay movement, a fixture
+  or a remove-me compatibility path.
+- Specify the move/activity results and ownership invariant in a focused unit
+  probe before replacing WorkerRunner approach code. One bot with two active
+  movement commands must be impossible, not resolved by tick order.
+- Preserve NavWorld's real-geometry and clearance invariants. Do not widen the
+  measured 0.28 m local clearance or replace the 0.25 m bot body with the human
+  capsule as part of a refactor.
+- Build the door lease as an explicit short-lived claim with expiry, owner,
+  direction/purpose, close/leave-open policy and release; test lock failures,
+  destroyed doors, a bot dying mid-pass, and an emergency interrupt while open.
+- Exercise at least two generated building clusters and multiple storeys. Test
+  real removals/additions while a worker travels; replanning must come from the
+  shared mover and job state must reflect the new world.
+- Convert WorkerRunner approach/goto first, prove the ordinary work loop and
+  interrupted resume, then convert tactics/missions/patrols. Delete or quarantine
+  the old gameplay path rather than silently keeping both.
+- Add an in-game demonstration/status extension that makes the new shared
+  movement, queueing and interruption observable; update handoffs and the
+  progress ledger with actual verification results.
+
+## 7. Open gameplay decisions, with sensible defaults
+
+These are game-design choices, not reasons to delay the integration work:
+
+- **Starting provisions:** default to axe + pickaxe and no food, materials,
+  tools, base or stock beyond what the ordinary world offers. Fixtures used by
+  deterministic probes may provision inputs, but the user-facing living-world
+  path must not.
+- **Site selection:** default to choosing from a seeded ranked list of valid
+  sites, based on terrain access, build room, local resources and faction taste.
+  Add strategy-aware site choice only once knowledge and needs systems exist.
+- **Survival consequences:** hunger/water drain already exists. Decide the
+  shared thresholds/effects for humans and bots together before adding
+  starvation damage or reduced work speed; do not give bots a private economy.
+- **Water:** berries currently affect both values. If that is not a sufficient
+  long-term water mechanic, add the shared source/consumption rule before
+  requiring complex water logistics.
+- **Tool fighting:** evasion and retreat are useful without it. If bots should
+  defend themselves with tools, add real tool attacks through the authoritative
+  action layer; do not let an AI compute imaginary melee damage.
+- **Respawn and group continuity:** decide what a living group retains after a
+  member dies. Real items must drop; knowledge/relationships may persist if that
+  is the intended identity model. Do not restore lost physical inventory for
+  convenience.
+- **Blueprint economics:** set real material and tool requirements for all
+  constructed pieces through shared game rules. The generated target should be
+  expensive in real play; the sandbox `/basegen` command can remain a deliberate
+  free placement tool distinct from bot construction.
