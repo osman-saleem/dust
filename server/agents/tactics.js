@@ -23,8 +23,8 @@ class TacticalRuntime {
     this.squads = new Map(); this.fighters = new Map(); this.formations = new Map();
     this.defaults = { reactionMs: options.reactionMs ?? 280, aimErrorDeg: options.aimErrorDeg ?? 2.5, sightRange: options.sightRange ?? 36,
       attackRange: options.attackRange ?? 28, forgetMs: options.forgetMs ?? 1800, coverRange: options.coverRange ?? 9, retreatHealth: options.retreatHealth ?? 35, retreatDistance: options.retreatDistance ?? 6, contactTtlMs: options.contactTtlMs ?? 8000,
-      reloadMs: options.reloadMs ?? 2500, flinchMs: options.flinchMs ?? 450, flinchMaxMs: options.flinchMaxMs ?? 1500 };
-    this.stats = { registered: 0, contacts: 0, interruptions: 0, resumed: 0, shots: 0, hits: 0, retreats: 0, coverMoves: 0, reloads: 0, roundsLoaded: 0, dryReloads: 0, flinches: 0, formationMoves: 0 };
+      reloadMs: options.reloadMs ?? 2500, flinchMs: options.flinchMs ?? 450, flinchMaxMs: options.flinchMaxMs ?? 1500, calloutStop: clampNum(options.calloutStop, 0.5, 12, 4) };
+    this.stats = { registered: 0, contacts: 0, interruptions: 0, resumed: 0, shots: 0, hits: 0, retreats: 0, coverMoves: 0, reloads: 0, roundsLoaded: 0, dryReloads: 0, flinches: 0, formationMoves: 0, calloutMoves: 0 };
   }
   squad(id) { const key = String(id || 'default'); if (!this.squads.has(key)) this.squads.set(key, new SquadBlackboard(key)); return this.squads.get(key); }
   register(botId, options = {}) {
@@ -209,6 +209,7 @@ class TacticalRuntime {
     } else if (!enemies.length) {
       const calls = board.contactsFresh(now).filter((c) => c.sourceId !== rec.id && c.targetId !== rec.id);
       if (calls.length) { const c = calls[calls.length - 1]; st.targetId = c.targetId; st.lastSeen = { x: c.x, y: c.y, z: c.z }; st.lastThreatAt = Math.max(st.lastThreatAt || 0, c.at); st.heardCallout = true; if (st.status === 'idle') st.status = 'alerted'; }
+      else if (st.heardCallout) st.heardCallout = false;
     }
     // Take/keep cover when hurt; otherwise retreat away from the threat when badly hurt.
     const target = st.targetId ? this.room.world.players.get(st.targetId) : null;
@@ -221,10 +222,21 @@ class TacticalRuntime {
         this.runtime.navigation.tickBot(rec, dt);
         if (this.runtime.navigation.isNavigating(rec.id)) return true;
         st.orderedNav = false; st.cover = st.status === 'retreating' ? st.goal : st.cover;
-        if (st.status === 'retreating') st.status = 'holding'; else if (st.status === 'taking_cover') st.status = 'in_cover'; else if (st.status === 'forming') st.status = 'idle';
+        if (st.status === 'retreating') st.status = 'holding'; else if (st.status === 'taking_cover') st.status = 'in_cover'; else if (st.status === 'forming') st.status = 'idle'; else if (st.status === 'responding') st.status = 'alerted';
       }
     }
     if (st.order === 'hold') { st.status = 'holding'; return st.heardCallout || !!st.targetId; }
+    // Call-out-driven help: an attack-order ally that only HEARD a contact
+    // (no personal line of sight) advances to a stand-off point near the
+    // called-out last-seen position. It still needs its own sight to fire;
+    // hold/retreat/paused/cover states are untouched.
+    if (st.heardCallout && st.order === 'attack' && !st.pausedWorker && !enemies.length && st.lastSeen && !st.orderedNav) {
+      const hdx = st.lastSeen.x - p.x, hdz = st.lastSeen.z - p.z, hdist = Math.hypot(hdx, hdz), stop = this.defaults.calloutStop;
+      if (hdist > stop + 0.05) {
+        const goal = { x: st.lastSeen.x - hdx / hdist * stop, z: st.lastSeen.z - hdz / hdist * stop };
+        if (this._startMove(st, rec, goal)) { st.status = 'responding'; this.stats.calloutMoves++; }
+      }
+    }
     if (target && p.health <= st.retreatHealth && st.order !== 'retreat') { this.setOrder(rec.id, 'retreat'); return true; }
     if (target && p.health < 65 && st.status === 'engaged' && !st.cover) {
       const covers = this.findCover(rec.id, target.id, { radius: this.defaults.coverRange });
