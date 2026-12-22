@@ -23,15 +23,10 @@ the old Phase 1–7 "done" labels below mean done to showcase/acceptance scope;
 the new plan starts with making WorkerRunner, tactics and missions share the
 new navigator instead of extending their arena-only movement.
 
-**Slice A progress (branch `feature/bot-shared-activities`, 2026-12-22):**
-first implementation is in the isolated worktree `.qwen/worktrees/bot-slice-a`.
-Read the README "Bot Slice A" section and current `todo-progress.md` entry.
-`room.enableActivities()` / `AgentActivityRuntime` now advances the layered
-`TerrainWalker` once for worker/tactical movement, with shared approach
-selection, per-door leases/queueing and cancel/interrupt cleanup. Temporary
-`/actdemo queue|guard`, `/actstatus`, `/actstop` commands exist to inspect this
-progress and must be removed later. Slices B–F remain open; do not treat the
-showcase `/basegen` materializer as bot construction.
+**Slice A landed (2026-12-22):** `feature/bot-shared-activities` was fast-forward merged on `master` as `e55804c` (implementation `1f07195`, ledger `e55804c`; `origin/master` could not be fetched/pushed from this session, local `origin/master` remains `f242914`). Required suite and focused probes were rerun on merged primary (163/163 required; activity_slice_unit 9/9, later 7/7; real-Edge activity_slice_browser 3/3). After review the temporary `/actdemo`, `/actstatus`, `/actstop` commands and the dedicated `activity_slice_browser.js` were removed; `activity_slice_unit` now builds the same fixture directly. Read the README "Bot Slice A" section and the Slice A ledger entry.
+
+**Slice B first loop (2026-12-22):** `server/agents/construction.js` now turns a validated generated blueprint into a live construction ledger and real WorkerRunner/JobBoard/ActionRuntime work orders. `shared/game-rules.js` has shared `BUILD_COSTS` and new craft recipes for `door`, `chest` and `small_chest`; `ActionRuntime.build` supports foundations, lower/upper walls, floors, stairs, roofs (slab pieces) with real support/ownership/overlap/cost checks, and `place` accepts doors. A tools-only builder gathers real wood/ore, crafts the plan/chest/furnace/door, smelts metal in the real furnace, delivers physical stock to the site chest and installs every piece. Sites live in `agents.constructions`, reconcile from actual installed UIDs/stock every tick, survive mid-build export/restore, and reopen work when pieces/stock are removed. Temporary progress commands: `/builddemo [style] [seed]`, `/buildstatus [siteId]`, `/buildstop [siteId|all]` (remove after owner review; they sandbox only the generated target/tools/known scene sites, never the base or materials). Verification and honest limits are in README "Bot Slice B" and `todo-progress.md`. Slice C (discovery/survival), D (universal combat), E (adaptive raids), F (variety/hardening) remain open; `/basegen` is still only a free sandbox showcase, never the bot construction path.
+
 
 ---
 

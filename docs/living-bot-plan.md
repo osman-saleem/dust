@@ -1,8 +1,6 @@
 # Dust living bots: post-navigation integration plan
 
-**Status:** **Slice A has a first implementation and verification on branch
-`feature/bot-shared-activities`** (not yet merged into `master`). Slices B–F are
-still proposed.
+**Status:** Slice A landed on `master` (`e55804c`, 2026-12-22); its temporary `/actdemo`/`/actstatus`/`/actstop` commands were removed after review. The first Slice B physical construction loop is implemented and verified for a tools-only generated hut and a two-storey townhouse; deeper Slice B polish and Slices C–F remain proposed.
 **Baseline:** `f242914` (2026-12-22), after terrain/building navigation, physical bot
 collision, door traversal and bot gravity landed  
 **Read with:** [`NAVIGATION_HANDOFF.md`](../NAVIGATION_HANDOFF.md),
