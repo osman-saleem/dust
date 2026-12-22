@@ -121,7 +121,7 @@ class BaseManager {
       maxAttempts: Math.max(1, Math.min(10, Math.floor(Number(plan.maxAttempts) || 2))),
       returnStand: plan.returnStand && Number.isFinite(Number(plan.returnStand.x)) && Number.isFinite(Number(plan.returnStand.z)) ? { x: Number(plan.returnStand.x), z: Number(plan.returnStand.z) } : null,
       returnStands: Object.fromEntries(Object.entries(plan.returnStands && typeof plan.returnStands === 'object' ? plan.returnStands : {}).filter(([, v]) => v && Number.isFinite(Number(v.x)) && Number.isFinite(Number(v.z))).map(([k, v]) => [k, { x: Number(v.x), z: Number(v.z) }])) };
-    for (const b of bills) this.bills.set(b.id, { ...b, status: 'open', jobId: null, attempts: 0, gap: null, gapDetail: null, completedAt: null });
+    for (const b of bills) this.bills.set(b.id, { ...b, status: 'open', jobId: null, attempts: 0, gap: null, gapDetail: null, completedAt: null, aggregate: false });
     for (const b of builds) this.buildOrders.set(b.id, { ...b, status: 'open', jobId: null, attempts: 0, gap: null, completedAt: null, resultUid: null });
     this.running = true; this.startedAt = Date.now(); this.runtime.baseManagers.set(id, this);
   }
@@ -293,7 +293,20 @@ class BaseManager {
         else if (p.blocked) rank = 2;
         if (rank < bestRank) { bestRank = rank; chosenUid = uid; planned = p; if (rank === 0) break; }
       }
+      // Cross-container aggregation: if no single free chest can execute the
+      // plan, try the summed live stock of all free candidates. On success the
+      // first free candidate becomes the primary (output/deposit) chest and
+      // every ingredient is withdrawn from whichever candidate chests hold it.
+      let aggregateContainers = null;
+      if (bestRank > 0 && candidates.length > 1) {
+        const aggStock = {};
+        for (const uid of candidates) { const st = this._chestStock(uid); for (const [it, q] of Object.entries(st)) aggStock[it] = (aggStock[it] || 0) + q; }
+        const primary = candidates[0];
+        const aggPlan = this._planBill({ ...bill, containerUid: primary }, aggStock);
+        if (!aggPlan.blocked && !aggPlan.alreadyStocked && aggPlan.ops && aggPlan.ops.length) { planned = aggPlan; chosenUid = primary; bestRank = 0; aggregateContainers = candidates.slice(); }
+      }
       if (chosenUid && chosenUid !== bill.containerUid) { bill.containerUid = chosenUid; this.room.agents.record('manager:bill_container', { manager: this.id, billId: bill.id, containerUid: chosenUid }); }
+      bill.aggregate = !!aggregateContainers;
       let rawItems = null;
       if (planned.blocked === 'raw_materials_needed') {
         // Missing raw inputs can come from configured real sources as gather
@@ -317,7 +330,7 @@ class BaseManager {
       const deps = rawItems ? this._activeJobs().filter((j) => j.type === 'gather_deliver' && j.params.containerUid === bill.containerUid && rawItems[j.params.itemId] > 0).map((j) => j.id) : [];
       const job = this.board.addJob({ type: 'craft_bill', label: 'Craft ' + bill.itemId + ' ×' + bill.count + ' in ' + bill.containerUid,
         priority: this.plan.priority, plan: this.id, deps, params: { billId: bill.id, containerUid: bill.containerUid, itemId: bill.itemId, recipeId: bill.recipeId, count: bill.count,
-          furnaceUid: bill.furnaceUid || null, batches: planned.batches, ops: planned.ops } });
+          furnaceUid: bill.furnaceUid || null, batches: planned.batches, ops: planned.ops, aggregateContainers: aggregateContainers || null } });
       if (!job) continue;
       const reservation = this.board.reserve({ jobId: job.id, kind: 'craft_container', key: bill.containerUid, quantity: 1, ttlMs: this.plan.ttlMs });
       if (!reservation) { this.board.cancel(job.id, 'container_busy'); continue; }
@@ -433,10 +446,25 @@ class BaseManager {
         // furnace purely to make the charcoal a later craft needs.
         const steps = [];
         const containerUid = job.params.containerUid, furnaceUid = job.params.furnaceUid;
+        // Aggregate mode withdraws each ingredient from whichever candidate
+        // chest holds it (authored order, tracked against a per-script stock
+        // snapshot); single-container mode behaves exactly as before.
+        const aggList = Array.isArray(job.params.aggregateContainers) && job.params.aggregateContainers.length ? job.params.aggregateContainers : [containerUid];
+        const avail = {}; for (const uid of aggList) avail[uid] = { ...this._chestStock(uid) };
+        const takeFrom = (itemId, count) => {
+          let left = count;
+          for (const uid of aggList) {
+            if (left <= 0) break;
+            const have = (avail[uid] && avail[uid][itemId]) || 0; if (have <= 0) continue;
+            const take = Math.min(have, left); avail[uid][itemId] -= take; left -= take;
+            steps.push({ type: 'withdraw', containerUid: uid, itemId, count: take, label: 'Take ' + take + ' ' + itemId });
+          }
+          if (left > 0) steps.push({ type: 'withdraw', containerUid, itemId, count: left, label: 'Take ' + left + ' ' + itemId });
+        };
         for (const op of job.params.ops) {
           if (op.kind === 'smelt') {
-            steps.push({ type: 'withdraw', containerUid, itemId: op.input, count: op.count, label: 'Take ' + op.count + ' ' + op.input });
-            steps.push({ type: 'withdraw', containerUid, itemId: 'wood', count: op.fuelWood, label: 'Take ' + op.fuelWood + ' wood' });
+            takeFrom(op.input, op.count);
+            takeFrom('wood', op.fuelWood);
             steps.push({ type: 'loadFurnace', furnaceUid, itemId: 'wood', count: op.fuelWood, label: 'Fuel furnace' });
             steps.push({ type: 'loadFurnace', furnaceUid, itemId: op.input, count: op.count, label: 'Load ' + op.count + ' ' + op.input });
             steps.push({ type: 'operateFurnace', furnaceUid, on: true, label: 'Light furnace' });
@@ -445,14 +473,14 @@ class BaseManager {
             steps.push({ type: 'deposit', containerUid, itemId: op.output, label: 'Store ' + op.output });
             if (op.charcoalProduced > 0) steps.push({ type: 'deposit', containerUid, itemId: 'charcoal', label: 'Store charcoal' });
           } else if (op.kind === 'burn') {
-            steps.push({ type: 'withdraw', containerUid, itemId: 'wood', count: op.wood, label: 'Take ' + op.wood + ' wood' });
+            takeFrom('wood', op.wood);
             steps.push({ type: 'loadFurnace', furnaceUid, itemId: 'wood', count: op.wood, label: 'Fuel furnace' });
             steps.push({ type: 'operateFurnace', furnaceUid, on: true, label: 'Light furnace' });
             steps.push({ type: 'waitFurnace', furnaceUid, itemId: 'charcoal', count: op.count, timeoutMs: Math.max(30000, Math.ceil(op.burnSeconds * 1000) + 30000), label: 'Wait for charcoal' });
             steps.push({ type: 'unloadFurnace', furnaceUid, label: 'Unload furnace' });
             steps.push({ type: 'deposit', containerUid, itemId: 'charcoal', label: 'Store charcoal' });
           } else {
-            for (const [itemId, count] of Object.entries(op.cost)) steps.push({ type: 'withdraw', containerUid, itemId, count, label: 'Take ' + count + ' ' + itemId });
+            for (const [itemId, count] of Object.entries(op.cost)) takeFrom(itemId, count);
             for (let b = 0; b < op.batches; b++) steps.push({ type: 'action', action: 'craft', params: { recipeId: op.recipeId }, label: 'Craft ' + op.output });
             steps.push({ type: 'deposit', containerUid, itemId: op.output, count: op.outputCount, label: 'Store ' + op.output });
           }
