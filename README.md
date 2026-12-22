@@ -2236,20 +2236,43 @@ job is created.
   no consumption. One worker then completes all three: ca build_plan1, cb
   build_plan1, jobsCompleted2/jobsFailed0/billsCompleted3, reservations empty.
 
+**Cross-container aggregation.** If no single free candidate chest can execute
+the bill (`bestRank > 0` with ≥2 free candidates), BaseManager sums the live
+stock of all free candidates and plans from that aggregate. On success the
+first free candidate becomes the primary/output chest, `bill.aggregate` is
+true and the job records `aggregateContainers`. The worker script then
+withdraws each needed item from whichever candidate chests hold it (authored
+order, tracked against a per-script stock snapshot, split into several
+`withdraw` steps as needed) and deposits every output into the primary chest.
+Single-container behavior is unchanged. `node dbg/cross_container_unit.js`
+**4/4**:
+
+- A: ca wood10 + cb wood10, build_plan needing 20 → aggregate plan is one
+  build_plan craft (cost wood20), job params aggregateContainers [ca,cb];
+  script withdraws 10 from ca and 10 from cb → timed craft → deposits
+  build_plan1 into primary ca; cb empty; jobsCompleted1, tools-only worker.
+- B: raw gunpowder with ca sulfur_ore40 + cb wood300 → aggregate ops
+  smelt:sulfur, burn:charcoal, craft:gunpowder; all ore from ca and all fuel
+  wood from cb (39 wood → cb wood261), outputs to primary ca → ca ends
+  gunpowder1 + charcoal1 + sulfur_ore20; real furnace produced sulfur20 +
+  charcoal31, off/empty; worker tools-only; attempts1, jobsFailed0.
+
 **Still not full Phase 5.** BaseManager still does not generate multi-level
 ingredient subjob chains beyond raw-need gathers (a bill's smelt/craft steps
 are one ordered job script), reserve furnace ore/fuel slots, chest slots or
-item quantities, or aggregate inputs across several containers/packs/ground
-piles (a bill chooses ONE container by rule). Build orders are authored
-coordinates (no auto-placement search), have no dependency on the bill that
-crafts the furnace and no reservations; build actions still do not consume
-construction materials. Raw subjobs now come from configured ore/stone nodes
-and explicit tree sources (wood); hemp/cloth and log harvesting are still not
-planned and there is no automatic tree discovery. A smelt op is limited to
-one ore stack (≤ MAX_STACK ore, ≤ furnace fuel capacity wood); larger plans
-report `smelt_too_large`. The two-worker end-to-end raid-package acceptance
-is now proven for rifle bullets; C4/9mm are the same mechanisms at larger
-scale (not run end-to-end in a probe).
+item quantities, or source from packs/ground piles (cross-container
+aggregation covers free candidate chests only, and only when it makes the
+plan fully executable from aggregate live stock — raw-need aggregation with
+gather subjobs is not combined). Build orders are authored coordinates (no
+auto-placement search), have no dependency on the bill that crafts the
+furnace and no reservations; build actions still do not consume construction
+materials. Raw subjobs now come from configured ore/stone nodes and explicit
+tree sources (wood); hemp/cloth and log harvesting are still not planned and
+there is no automatic tree discovery. A smelt op is limited to one ore stack
+(≤ MAX_STACK ore, ≤ furnace fuel capacity wood); larger plans report
+`smelt_too_large`. The two-worker end-to-end raid-package acceptance is now
+proven for rifle bullets; C4/9mm are the same mechanisms at larger scale
+(not run end-to-end in a probe).
 
 ### Phase 6 — first tactical combat slice
 
