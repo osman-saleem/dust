@@ -1,10 +1,13 @@
 # Dust navigation — next-agent handoff
 
-**Last updated:** 2026-12-21  
+**Last updated:** 2026-12-22  
 **Repository:** `C:\Users\Osman\Documents\deepseek-harness\default-workspace\qwen4-local\test_qwen_proj`  
 **Current branch/state:** `master` synced with `origin/master` after merging
-`feature/nav-interior-world` (slice 2). Clean worktree, no agent server
-running. Run `git log --oneline -12` for the exact merge/docs hashes.
+`feature/nav-interior-world` (slice 2, `f7cb80f`) and the user-testing
+follow-up `fix/nav-seams-far-height` (`725c628`; seam bridges, connector
+clearance, continuous stairs, far aimed `/walkto`), ledger `da59ba9`. Clean
+worktree, no agent server running. Run `git log --oneline -12` for exact
+hashes.
 
 This is the focused brief for picking up navigation work. The full historical
 handoff is [`BOT_WORK_HANDOFF.md`](BOT_WORK_HANDOFF.md) §6.1; the user-facing
