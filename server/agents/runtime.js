@@ -16,6 +16,7 @@ const { WorldView } = require('./world-view');
 const { WorkerRunner, syncDoorGates } = require('./worker');
 const { JobBoard } = require('./jobs');
 const { BaseManager } = require('./base-manager');
+const { TerrainWalker } = require('./terrain-navigation');
 const { PLAYER_COLORS, BACKPACK_SLOTS, ARROW_SPEED, ARROW_GRAVITY, ARROW_EYE_HEIGHT } = config;
 
 const MAX_BOTS = 64;
@@ -108,6 +109,7 @@ class AgentRuntime {
     this.events = [];
     this.actions = new ActionRuntime(room, this);
     this.navigation = null; // opt-in Phase 3 arena/hut runtime attached by enableNavigation()
+    this.terrainWalker = new TerrainWalker(this); // map-scale terrain-only walking for /walkto
     this.worldView = new WorldView(room, {});
     this.worker = new WorkerRunner(room, this);
     this.jobs = new JobBoard();
@@ -199,6 +201,7 @@ class AgentRuntime {
     if (this.worker && this.worker.isActive(id)) this.worker.cancel(id, 'removed');
     if (this.actions.isBusy(id)) this.actions.cancel(id, 'removed');
     if (this.navigation) this.navigation.cancel(id, 'removed');
+    if (this.terrainWalker) this.terrainWalker.cancel(id, 'removed');
     this.actions.cooldowns.delete(id);
     this.bots.delete(id);
     if (this.room.world.players.get(id) === rec.player) this.room.world.players.delete(id);
@@ -249,6 +252,9 @@ class AgentRuntime {
       if (this.worker && this.worker.tickBot(rec, elapsed)) continue;
       // Phase 3: an active navigation path supersedes the Phase 1 fixed route.
       if (this.navigation && this.navigation.tickBot(rec, elapsed)) continue;
+      // Map-scale terrain walking for explicitly commanded free bots (slice 1).
+      // Arena/worker/tactical controllers above keep priority while active.
+      if (this.terrainWalker && this.terrainWalker.tickBot(rec, elapsed)) continue;
       const route = rec.route;
       if (!route || !route.points.length || !(route.speed > 0)) continue;
       let remaining = Math.max(0, elapsed) * route.speed;
@@ -318,6 +324,7 @@ class AgentRuntime {
     this.jobs = new this.jobs.constructor();
     this.baseManagers.clear();
     if (this.missions) this.missions.reset();
+    if (this.terrainWalker) this.terrainWalker.reset();
     if (this.tactics) { this.tactics.fighters.clear(); this.tactics.squads.clear(); }
     this.nextBotSeq = Math.max(1, Math.floor(clampNum(saved.nextBotSeq, 1, 1e9, 1)));
     const list = Array.isArray(saved.bots) ? saved.bots.slice(0, MAX_BOTS) : [];

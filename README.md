@@ -5,8 +5,10 @@ multiplayer world over WebSockets.
 
 > **Current bot-work handoff:** [`BOT_WORK_HANDOFF.md`](BOT_WORK_HANDOFF.md) —
 > status (Phases 1–7 done, including the autonomous tools-only arms race;
-> Phase 8 hardening/tuning remains), test commands, in-game showcase commands
-> and next steps for another agent.
+> base blueprint generation is merged; navigation slice 1 — whole-island
+> terrain walking and `/walkto` — is in place; the rest of map/building/door
+> navigation and Phase 8 hardening remain), test commands, in-game showcase
+> commands and next steps for another agent.
 
 ## Play
 
@@ -94,6 +96,8 @@ back to gameplay as with ordinary chat):
 /mission [status]                                   start a full two-base raid demo where you look
 /campaign [status]                                  start the autonomous tools-only arms race in a fresh room
 /basegen [style] [seed]                             generate a base blueprint and place it on the ground you look at
+/walkto [botId] [x z|stop]                          walk a /spawnbot bot to the ground you aim at (or explicit world X Z)
+/navstatus [botId]                                  show that bot's terrain-walk status, distance and path stats
 ```
 
 ### Base blueprints (`/basegen`)
@@ -2927,6 +2931,79 @@ package, and one launches a real raid with no human job writes.
   Blue win, and the observer surface is chat/status/events/snapshots rather
   than a dedicated spectator window. Missions/defences are derived in-memory
   state; durable persistence is Phase 8, which remains not started.
+
+### Navigation slice 1 — whole-island terrain walking + `/walkto`
+
+The old Phase 3 navigation mesh is still a small hand-bounded arena for worker
+probes; it is not map navigation. Slice 1 adds a separate map-scale terrain
+navigator in `server/agents/terrain-navigation.js` and an in-game way to
+control a `/spawnbot` actor.
+
+- **Play it.** `/spawnbot [name]` places a real bot at the ground you aim at
+  (its id is shown in the chat reply, e.g. `bot-1`). Aim at a second walkable
+  ground point and type `/walkto` — with no id/coords it chooses the latest
+  bot you spawned. `/walkto <botId>` chooses a specific bot; `/walkto [botId]
+  <x> <z>` accepts explicit world coordinates (useful beyond the 120 m look
+  range); `/walkto [botId] stop` cancels. `/navstatus [botId]` prints
+  following/arrived/cancelled/failed, remaining distance and waypoint
+  index/total, planned route cost and last A* timings. Both commands give
+  private Dust chat replies; the walker is replicated through the ordinary
+  `player:state` stream and costs no client-side setup. `/spawnbot` now marks
+  the bot with the player who created it so the no-id forms are unambiguous.
+- **Global terrain graph.** The whole 8400 m × 8400 m island is sampled at
+  8 m spacing into 1051×1051 = 1,104,601 nodes. A node is walkable only above
+  water level (`> 0.2 m`) and where the local terrain surface gradient is at
+  most 1.0 (the same limit family as the arena mesh). Edges connect the 8
+  neighbours only when both endpoints are walkable, the rise over the full
+  step is at most `maxSlope * distance`, diagonal moves cannot cut a blocked
+  cardinal corner, and quarter/half/three-quarter samples along the edge are
+  dry and not on a steep strip. The deterministic bake yields 372,258
+  walkable nodes with edge bitmasks in about 0.9 s on the test machine; the
+  shared navigator is cached lazily once per server process, so only the first
+  `/walkto` pays the bake cost.
+- **Route planning.** A* uses a binary heap over those nodes with octile
+  distance, a small squared-slope movement penalty, and stamped reusable
+  typed arrays (~30 MB) rather than per-query graph objects. Typical local
+  queries expand tens–hundreds of nodes in 0–1 ms; a 1.86 km cross-map query
+  expands only its corridor. The resulting grid route is string-pulled with
+  continuous terrain sampling every ≤2 m: a shortcut is kept only if the
+  whole straight segment is dry and walkable under the same slope limit.
+  Output waypoints are the exact bot start, a few natural terrain corners,
+  and the exact requested destination (heights from `sampleTerrain`).
+  Measured: a short blocked-straight route `(-2432,-304) → (-2232,-240)`
+  becomes 3 waypoints / ~280 m via the real corner around the terrain barrier
+  (26 raw grid nodes); `(-432,-1168) → (-2064,-2024)` is a ~2.24 km route with
+  5 waypoints from 269 raw nodes. A deterministic 60-pair random sweep checks
+  all successful smoothed segments are terrain-walkable; separated terrain
+  islands return clean `unreachable`, not a fake path. Water, steep endpoints
+  and out-of-world points return `goal_not_walkable` / `start_not_walkable` /
+  `out_of_bounds`.
+- **Movement.** `AgentRuntime.terrainWalker` (`TerrainWalker`) owns transient
+  terrain walks for free bots. On normal 20 Hz `Room.tick` it advances the
+  real authoritative player position along the smoothed polyline at 3.2 m/s,
+  sets height from the shared terrain sampler every tick, updates yaw/moving/
+  speed and broadcasts state. It does not teleport to the goal, snap through
+  blocked cells, or claim a route it cannot sample. `/walkto stop` stops
+  exactly in place; a new valid `/walkto` retargets; remove/restore cancels/
+  clears derived walks. Only an idle plain `/spawnbot` bot is accepted:
+  WorkerRunner/action-busy bots, registered tactical fighters and bots on
+  arena paths are refused with a clear message.
+- **Slice boundary — terrain only.** Player-built walls, doors, foundations,
+  floors/stairs, furniture, trees and rocks are NOT in this graph yet, and
+  dynamic bot avoidance is not applied here. `/walkto` texts explicitly say
+  so. This slice is the map-scale base for the next slices: (2) synchronize
+  real builds/deployables/footprints and floors into navigation tiles, then
+  (3) door portals + approach/open/cross/close state machine, then full
+  integration with WorkerRunner/tactics and performance/LOD. The `/basegen`
+  blueprints are real world geometry ready to feed those dynamic slices; do
+  not assume `/walkto` walks through doors or around buildings yet.
+- **Probe.** `node dbg/terrain_navigation_unit.js` **11/11** (N1, N1b, N2, N3,
+  N4, N4b, N5, C1–C4). It covers the whole-island bake counts, water/slope/
+  bounds refusals, direct + winding + cross-map routes, random-pair path
+  validity, `/spawnbot` ownership, aimed `/walkto` with no arguments, real
+  room-tick arrival on terrain, `/navstatus`, stop, sea/unknown-bot refusals,
+  and an explicit-coordinate 280 m detour on a fresh `/spawnbot` actor that
+  passes every smoothed waypoint and never steps on unwalkable terrain.
 
 ## Persistent world state
 

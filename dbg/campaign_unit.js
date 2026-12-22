@@ -43,8 +43,10 @@ const billsLine = (snap) => snap ? snap.bills.map((b) => b.id + ':' + b.status).
       const r = mk('campaign_help'), c = human(r, 'Helper');
       const h = commands.handleChatCommand(r, c, '/help');
       const clientSrc = fs.readFileSync(path.join(__dirname, '..', 'client', 'stages', '17-loop-multiplayer.js'), 'utf8');
+      const targetLine = clientSrc.split('\n').find((l) => l.includes('i.test(raw.trim())') && l.includes('spawnbot'));
+      const targetTypes = targetLine ? targetLine.slice(targetLine.indexOf('(?:') + 3, targetLine.indexOf(')(?:')).split('|') : [];
       check('H1 /help lists /campaign [status] and client sendChat adds campaign to the strict look-ray target regex',
-        h.ok === true && h.message.includes('/campaign [status]') && /tactics\|base\|mission\|campaign/.test(clientSrc), { hasHelp: /\/campaign \[status\]/.test(h.message || ''), regex: /tactics\|base\|mission\|campaign/.test(clientSrc) });
+        h.ok === true && h.message.includes('/campaign [status]') && ['tactics', 'base', 'mission', 'campaign'].every((t) => targetTypes.includes(t)), { hasHelp: /\/campaign \[status\]/.test(h.message || ''), targetTypes });
       const noTarget = commands.handleChatCommand(r, c, '/campaign', {});
       const badMode = commands.handleChatCommand(r, c, '/campaign turbo', payload());
       const none = commands.handleChatCommand(r, c, '/campaign status');

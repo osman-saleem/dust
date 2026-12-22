@@ -48,8 +48,10 @@ const LOOT = { high_quality_metal: 5, metal: 20 };
       const r = mk('mission_help'), c = human(r, 'Helper');
       const h = commands.handleChatCommand(r, c, '/help');
       const clientSrc = fs.readFileSync(path.join(__dirname, '..', 'client', 'stages', '17-loop-multiplayer.js'), 'utf8');
+      const targetLine = clientSrc.split('\n').find((l) => l.includes('i.test(raw.trim())') && l.includes('spawnbot'));
+      const targetTypes = targetLine ? targetLine.slice(targetLine.indexOf('(?:') + 3, targetLine.indexOf(')(?:')).split('|') : [];
       check('H1 /help lists /mission [status] and client sendChat includes mission in the strict look-ray target regex',
-        h.ok === true && h.message.includes('/mission [status]') && /\/\^\\\/\(\?:spawnbot\|spawnnode\|spawntree\|spawnhemp\|tactics\|base\|mission\|campaign\)/.test(clientSrc), { help: h.message, hasRegex: /tactics\|base\|mission\|campaign/.test(clientSrc) });
+        h.ok === true && h.message.includes('/mission [status]') && ['tactics', 'base', 'mission'].every((t) => targetTypes.includes(t)), { help: h.message, targetTypes });
     }
     // V1 - invalid starts create nothing.
     {

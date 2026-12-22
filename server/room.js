@@ -374,6 +374,17 @@ class Room {
     if (ok) this.changed(false);
     return ok;
   }
+  botWalkTo(id, goal, options = {}) {
+    const result = this.agents.terrainWalker.walk(id, goal, options);
+    if (result.ok) this.changed(false);
+    return result;
+  }
+  botStopWalk(id, reason = 'stopped') {
+    const ok = this.agents.terrainWalker.cancel(id, reason);
+    if (ok) this.changed(false);
+    return ok;
+  }
+  botWalkState(id) { return this.agents.terrainWalker ? this.agents.terrainWalker.get(id) : null; }
 
   // A scripted controller asks the same room-owned gun action a human's
   // `gun:fire` op uses. `options` may be {weapon, targetId, zone}; targetId is
