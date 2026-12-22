@@ -2952,6 +2952,9 @@ control a `/spawnbot` actor.
   `player:state` stream and needs no manual client setup: once online, the
   page automatically sends its current collision catalog. `/spawnbot` marks
   the bot with the player who created it so the no-id forms are unambiguous.
+  `/navstatus` also prints a `Needs:` line (`hunger 99.86/100, water
+  99.86/100`) from the authoritative bot record, so you can watch its hunger
+  and water tick down while it walks (and continue to drain if it idles).
 - **Global terrain graph.** The whole 8400 m × 8400 m island is sampled at
   8 m spacing into 1051×1051 = 1,104,601 nodes. A node is walkable only above
   water level (`> 0.2 m`) and where the local terrain surface gradient is at
@@ -2997,7 +3000,7 @@ control a `/spawnbot` actor.
   nodes/furnaces as their real trunk circles; alive fallen logs and boulders
   as conservative bounding circles around their real XZ footprint vertices;
   and the original static cabin boxes as circles. Dynamic constructed walls/
-  foundations are deliberately not in this catalog yet. Each entry is
+  foundations/doors/chests are deliberately not in this catalog yet. Each entry is
   `[round(x*10), round(z*10), ceil(radius*100)]`. The page sends the catalog
   automatically shortly after welcome and re-hashes it twice a second; a
   changed signature (a `/spawntree`, `/spawnnode`, chopped/fallen tree, dead
@@ -3048,17 +3051,20 @@ control a `/spawnbot` actor.
   explicitly invents no starvation/dehydration damage yet, so health remains
   unaffected at zero; this mirrors that rule. A ~8.1 s obstacle-detour walk
   drained both hunger and water by ~0.135, health stayed 100, and the client's
-  remote-bot snapshot showed the lowered vitals.
+  remote-bot snapshot showed the lowered vitals. During a walk use
+  `/navstatus <botId>` to read the live `Needs:` values; the HUD bars are the
+  local human's own vitals, not the bot's.
 - **Slice boundary.** Terrain plus the live static-scenery collision catalog
   above is now avoided; player-built/dynamic walls, doors, foundations,
-  floors/stairs, furniture/building colliders, multi-level walkable surfaces
-  and pass-through door portals are NOT in this overlay yet. The original
-  cabin is approximated as circles; `/basegen` builds are not walkable-by-
-  doorway/interior navigation yet. The next slices remain: (2) real builds/
-  deployables/floors/doors from authoritative world records with a layered
-  navigation mesh, (3) door approach/open/cross/close state machine, then
-  full WorkerRunner/tactics integration and performance/LOD. A `/walkto` bot
-  still cannot enter a base through its door or climb its stairs.
+  floors/stairs and pass-through door portals are NOT in this overlay yet,
+  nor are chests or other constructed/deployed collider types beyond the
+  trunk-like type-0 circles listed above. The original cabin is approximated
+  as circles; `/basegen` builds are not walkable-by-doorway/interior
+  navigation yet. The next slices remain: (2) real builds/deployables/floors/
+  doors from authoritative world records with a layered navigation mesh,
+  (3) door approach/open/cross/close state machine, then full WorkerRunner/
+  tactics integration and performance/LOD. A `/walkto` bot still cannot enter
+  a base through its door or climb its stairs.
 - **Probes.** `node dbg/terrain_navigation_unit.js` **11/11** (N1, N1b, N2, N3,
   N4, N4b, N5, C1–C4) covers the terrain graph/bake, water/slope refusals,
   direct/winding/cross-map routes, random-pair validity, ownership, aimed
