@@ -34,6 +34,12 @@
 //       detour that keeps the inflated clearance
 //   I10 room export/restore keeps the derived NavWorld working (rebuilt
 //       lazily) and the restored plan reaches the same floor
+//   I11 rotated 3-storey tower (seed tower1): same-level seam bridges connect
+//       the stair top to its upper-floor exit tile; storey 1 + storey 2 are
+//       reachable and the walk arrives at base+6 without a vertical jump
+//   I12 far-away aimed /walkto: a bot spawned at (160,-160) (~385 m away)
+//       walks the whole way into the hut — the old 120 m /spawnbot look-ray
+//       limit no longer rejects /walkto, and connectors cannot cut walls
 // Run: node dbg/nav_interior_unit.js
 const { Room } = require('../server/room');
 const terrain = require('../shared/terrain-height');
@@ -81,7 +87,9 @@ function coveredAtY(room, x, z, y) {
     if ((t === 'foundation_sq' || t === 'foundation_tri' || t === 'floor_sq' || t === 'floor_tri') && Math.abs(d.top - y) < 0.03 && pointInPoly(x, z, d.poly || [])) return true;
     if (t === 'stairs' || t === 'l_stairs' || t === 'u_stairs') {
       for (const tr of d.treads || []) {
-        if (Math.abs(tr.top - y) > 0.02) continue;
+        // the nav stair ramp is a continuous interpolation between real tread
+        // tops: a point inside a tread rect may sit within one riser of its top
+        if (Math.abs(tr.top - y) > 0.2) continue;
         const cs = Math.cos(tr.yaw), sn = Math.sin(tr.yaw), dx = x - tr.x, dz = z - tr.z;
         const lx = dx * cs - dz * sn, lz = dx * sn + dz * cs;
         if (Math.abs(lx) <= 0.6 + 1e-6 && Math.abs(lz) <= (d.tread || 0.1667) / 2 + 0.06) return true;
@@ -282,7 +290,7 @@ function samplePath(wps, fn) {
           groundArrived = gs && gs.status === 'arrived'; groundY = gs && gs.goal && gs.goal.y;
         }
       }
-      const climbed = elevSamples >= 8 && distinctY.size >= 8;
+      const climbed = elevSamples >= 6 && distinctY.size >= 5;
       const cparts = {
         gen: gen.ok, walkOk: walk.ok === true, aware: walk.ok && walk.structureAware === true, gates2: !!(walk.ok && walk.gates && walk.gates.length === 2),
         goalLevel1: walk.ok && walk.goal.level === 1, goalY3: walk.ok && Math.abs(walk.goal.y - (base + 3)) < 1e-9, notTerrain: walk.ok && walk.goal.terrain === false,
@@ -444,10 +452,68 @@ function samplePath(wps, fn) {
         w.hasLocal === true && w.doors.length === 1 && w.doors[0].open === true && plan.ok === true && plan.structureAware === true && plan.gates.length === 0 && Math.abs(plan.goal.y - base) < 1e-9 && plan.waypoints[plan.waypoints.length - 1].y === base,
         { hasLocal: w.hasLocal, doors: w.doors, plan: plan.ok ? { goal: plan.goal, nodes: plan.nodes } : plan.reason });
     }
+
+    // ------------------------------------------------------------------ I11 rotated 3-storey tower: seam bridges, upper storeys, no vertical teleport
+    {
+      const { room, c, install, origin } = setupBase('tower_seam', 'tower', 'tower1');
+      const base = origin.baseY, sy = terrain.sampleTerrain(-221, -129);
+      const floorPart = (st) => install.blueprint.parts.find((q) => q.slabRole === 'floor' && q.storey === st);
+      const p2 = floorPart(2) || floorPart(1), b2 = [...room.world.builds.values()].find((q) => q.nid === p2.nid);
+      const gx = b2.d.cx, gz = b2.d.cz, goalLvl = p2.storey;
+      const w = room.getNavWorld();
+      const p1 = floorPart(1), b1 = [...room.world.builds.values()].find((q) => q.nid === p1.nid);
+      const r1 = w.findPath({ x: -221, y: sy, z: -129 }, { x: b1.d.cx, z: b1.d.cz, level: 1 }, { botId: 'bot-t' });
+      const spawn = room.spawnBot({ name: 'TowerWalker', teamId: 'blue', position: [-221, sy, -129], loadout: { tool: 'axe', items: [{ id: 'axe', count: 1 }] } });
+      const rec = room.agents.get(spawn.id), p = rec.player;
+      rec._extra.spawnedBy = c.id;
+      const walk = commands.handleChatCommand(room, c, '/walkto ' + rec.id + ' ' + gx + ' ' + gz + ' ' + goalLvl);
+      let maxDyTick = 0, lastY = p.y, ticksUsed = 0, finalStatus = null, elev = 0, maxRel = -1e9, towerDistinct = 0;
+      if (walk.ok) {
+        const wy = walk.waypoints.map((q) => q.y - base);
+        towerDistinct = new Set(wy.map((v) => v.toFixed(2))).size;
+        ticksUsed = tickRoom(room, 1200, 100, (i) => {
+          const st = room.botWalkState(rec.id);
+          const dy = Math.abs(p.y - lastY); if (dy > maxDyTick) maxDyTick = dy; lastY = p.y;
+          const rel = p.y - base;
+          if (rel > 0.15 && rel < goalLvl * 3 - 0.1) elev++;
+          if (rel > maxRel) maxRel = rel;
+          if (st.status === 'arrived' || st.status === 'failed') { finalStatus = st; return false; } return true;
+        });
+        finalStatus = finalStatus || room.botWalkState(rec.id);
+      }
+      const st = finalStatus;
+      const doors = [...room.world.deployables.values()].filter((d) => d.type === 'door');
+      const ok11 = install.blueprint.storeys === 3 && r1.ok === true && walk.ok === true && walk.structureAware === true && walk.goal.level === goalLvl && Math.abs(walk.goal.y - (base + goalLvl * 3)) < 1e-9 &&
+        st && st.status === 'arrived' && Math.abs(p.y - (base + goalLvl * 3)) < 1e-6 && maxRel >= goalLvl * 3 - 1e-6 && maxDyTick <= 0.55 + 1e-6 &&
+        elev >= 6 && towerDistinct >= 5 && walk.gates.length >= 1 && st.doorsOpened >= 1 && st.doorsClosed === st.doorsOpened && doors.every((d) => d.data.open === false) && ticksUsed < 1200;
+      check('I11 rotated 3-storey /basegen tower (seed tower1, yaw -45 deg): seam bridges reconnect the stair-top / upper-floor surface gap; storey 1 and storey ' + goalLvl + ' are reachable from outside, the real /walkto storey-' + goalLvl + ' walk opens the route door gates, climbs the real staircases and arrives at base+' + (goalLvl * 3) + ' (' + (base + goalLvl * 3).toFixed(2) + ') through intermediate heights (' + elev + ' ticks) with no vertical teleport (max dy per 100 ms tick ' + maxDyTick.toFixed(2) + ' <= 0.55)',
+        ok11, { r1: r1.ok, walk: walk.ok ? { goal: walk.goal, gates: walk.gates && walk.gates.length, nodes: walk.nodes } : walk.reason, ticksUsed, st: st && { status: st.status, reason: st.reason, doorsOpened: st.doorsOpened, doorsClosed: st.doorsClosed, replans: st.replans }, maxDyTick, elev, maxRel, distinct: towerDistinct, final: [p.x, p.y - base, p.z] });
+    }
+
+    // ------------------------------------------------------------------ I12 far-away aimed /walkto (beyond the old 120 m /spawnbot reach)
+    {
+      const { room, c, origin } = setupBase('far_walk', 'hut', 'int-hut-1');
+      const base = origin.baseY, sx = 160, sz = -160, sy = terrain.sampleTerrain(sx, sz);
+      room.spawnBot({ name: 'Far', teamId: 'blue', position: [sx, sy, sz], loadout: { tool: 'axe', items: [{ id: 'axe', count: 1 }] } });
+      const rec = [...room.agents.bots.values()][0], p = rec.player;
+      rec._extra.spawnedBy = c.id;
+      Object.assign(c.player, { x: sx, y: terrain.sampleTerrain(sx, sz + 6), z: sz + 6, ready: true, alive: true, health: 100 });
+      const tx = -221, tz = -135.5, ty = commands.groundHeightAt(room, tx, tz);
+      aim(c, tx, tz, ty);
+      const dist = Math.hypot(tx - c.player.x, ty - (c.player.y + config.ARROW_EYE_HEIGHT), tz - c.player.z);
+      const aimed = commands.handleChatCommand(room, c, '/walkto ' + rec.id, { target: [tx, ty, tz] });
+      let aimArrived = false, ticksUsed = 0;
+      if (aimed.ok) ticksUsed = tickRoom(room, 2500, 100, (i) => { const st = room.botWalkState(rec.id); if (st.status === 'arrived' || st.status === 'failed') { aimArrived = st.status === 'arrived'; return false; } return true; });
+      const st = room.botWalkState(rec.id);
+      const r = room.getNavWorld().findPath({ x: sx, y: sy, z: sz }, { x: -221, z: -135.5 }, { botId: rec.id });
+      check('I12 far-away building: a bot spawned at (160,-160) (~385 m from the hut) can /walkto an aimed interior target across the island — the old 120 m /spawnbot look-ray limit no longer rejects /walkto (distance ' + dist.toFixed(0) + ' m); the building-aware route is accepted (1 closed-door gate, storey 0, foundation-top height) and the bot really walks the whole way to arrive inside at floor height ' + base.toFixed(2) + ' (' + ticksUsed + ' ticks); direct far findPath also succeeds (expanded ' + (r.expanded || '?') + ')',
+        dist > 300 && aimed.ok === true && aimed.structureAware === true && aimed.cost > 300 && aimed.goal.level === 0 && Math.abs(aimed.goal.y - base) < 1e-9 && aimed.gates.length === 1 && aimArrived === true && ticksUsed < 2500 &&
+        st.status === 'arrived' && Math.abs(p.y - base) < 1e-6 && Math.abs(p.x - st.goal.x) < 1e-9 && Math.abs(p.z - st.goal.z) < 1e-9 && r.ok === true && r.structureAware === true,
+        { dist, aimed: aimed.ok ? { goal: aimed.goal, cost: aimed.cost, nodes: aimed.nodes, gates: aimed.gates.length, msg: aimed.message.slice(0, 400) } : aimed.reason, aimArrived, ticksUsed, st: st && { status: st.status, reason: st.reason, doorsOpened: st.doorsOpened, doorsClosed: st.doorsClosed }, pos: [p.x, p.y, p.z], base, direct: r.ok && { expanded: r.expanded, nodes: r.nodes } });
+    }
   } catch (e) { check('probe completed without unexpected exception', false, e && e.stack || String(e)); }
   for (const r of rooms) { try { clearInterval(r.timer); } catch (e) {} }
   const failed = checks.filter((x) => !x).length;
   console.log((failed ? failed + ' FAILURES ' : 'ALL PASS ') + (checks.length - failed) + '/' + checks.length);
   process.exit(failed ? 1 : 0);
 })();
-

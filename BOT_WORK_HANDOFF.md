@@ -478,7 +478,7 @@ navigation is good.**
   structure revision, local waypoints, gates, opened/closed counts and the
   `phase=await_door` kind/uid. `/help` updated. Existing terrain-only wording
   is preserved when the room has no usable structures (prior tests unchanged).
-- **Probes (slice 2).** `node dbg/nav_interior_unit.js` — ALL PASS 11/11
+- **Probes (slice 2).** `node dbg/nav_interior_unit.js` — ALL PASS 13/13
   (I1–I10 incl. I5b): real-record NavWorld/cache; hut geometry/clearances/
   doorway-only entry/floor height; full `/basegen hut`→`/spawnbot`→aimed
   `/walkto` auto door open/cross/close at exact foundation top; explicit
@@ -496,6 +496,13 @@ navigation is good.**
   second room `/basegen townhouse townhouse7` + `/walkto bot-1 -221 -138.5 1`
   → arrived (-221, 225.414, -138.5) (climb observed at +0.36 m), 2 gates
   opened/closed, zero page errors.
+- **Follow-up fixes (2026-12-22, after first user testing — branch `fix/nav-seams-far-height`).**
+  - **Rotated/offset stair seam bridges.** A −45° `/basegen tower` (seed tower1) has the staircase top tread and its upper-floor exit tile 0.2–0.4 m apart with no lattice cell centre on a surface in between (tower1/t2); the strict neighbour/diagonal rules left the staircase top disconnected → upper storeys were `unreachable`. `buildLocalGraph` now adds **same-level seam bridges** for nodes ≤0.45 m / 2 cells apart with |dy| ≤0.08 when the straight span is clear of every blocker by 0.9×CLEAR and no intermediate cell already links them (normal routes/obstacle corners untouched; intermediate-link candidates are pruned first for speed). Fuzz: tower seeds tower1,t2,t3,t4 + auto tower a1 now reach every storey. Probe I11 walks tower1 outside → storey 2 (base+6) through the real staircases.
+  - **Continuous stair ramp (no more “flying up”).** `stairHeightAt` now interpolates along the tread-centre polyline through real tread tops (true 45° slope, landing flat) instead of nearest-tread quantisation, whose compressed chord slopes reached 2.5× and y jumped ~0.5 m per 100 ms tick on tall/rotated stairs. Zero-horizontal same-cell steps are no longer collapsed by compression; when present they move y at walking speed (time-based, never an instant snap). I11 checks max dy per 100 ms tick ≤0.55 m while climbing.
+  - **Connector validation.** Local terrain → global terrain-grid connectors now sample every cluster's blockers at terrain height (`connectorClear`); previously a far route's connector could cut through the hut corner (symptom: `door_out_of_range` at the door from a waypoint 5 m away). I12: bot spawned at (160,-160) walks the ~404 m route into the hut and arrives inside at foundation-top height.
+  - **Far aimed `/walkto`.** Aimed `/walkto` had reused `validateGroundTarget`'s `SPAWN_REACH` 120 m (meant for `/spawnbot`). `/walkto` now uses `WALKTO_REACH = terrain.WORLD_SIZE` (8400 m); `/spawnbot` still caps at 120 m; explicit `x z [storey]` was never distance-limited. The 8 m terrain graph is whole-island and NavWorld clusters are built from every structure record in the room — not “only near spawn”. The only far blockers were this command limit plus the connector cut-through bug.
+  - **Height.** No building-height cap in the navigator: storeys matched geometrically (floorBase + level*3 ±0.8; aimed y ±0.35), optional storey arg 0..32 (96 m), aimed heights uncapped. Only size cap is area: 90k cells/cluster → `structure_too_large`.
+  - **Probes after follow-up:** `node dbg/nav_interior_unit.js` **ALL PASS 13/13** (I11 rotated tower storey 2; I12 far aimed walk from (160,-160)); real-Edge `node dbg/nav_interior_browser.js` **LIVE_BROWSER_OK true** with three flows — hut, townhouse storey 1, and rotated tower1 storey 2 (arrived at base+6, gateCount 2, opened 2/closed 2, max dy per poll 0.49 m, zero page errors). Established 38-probe sweep green on branch and merged primary (see `todo-progress.md`).
 - **Explicit approximations / not yet (slice 2).** 0.2 m lattice + 0.28 m
   navigation clearance < 0.6 m human capsule (see above); blockers are
   conservative boxes/circles; open door leaf swing area is not avoided (client

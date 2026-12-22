@@ -10,6 +10,10 @@
 //      `/walkto <bot> -221 -138.5 1` (storey 1). The bot must pass both real
 //      airlock doors, climb the real U staircase and arrive on the upper floor
 //      at base+3, with both doors closed again.
+//   C) /basegen tower tower1 (rotated -45°, 3 storeys, two staircases) ->
+//      /spawnbot outside -> `/walkto <bot> <upper floor> 2`: climbs both real
+//      staircases through the seam-bridged stair-top/exit-tile gaps and
+//      arrives at base+6 without a vertical jump.
 // Zero page errors. Run: node dbg/nav_interior_browser.js
 const { createDustServer } = require('../server.js');
 const terrain = require('../shared/terrain-height.js');
@@ -152,6 +156,54 @@ const near = (a, b, eps) => Number.isFinite(a) && Number.isFinite(b) && Math.abs
       summary.push({ scenario: 'townhouse-storey1', ok: !!townOk, made, spawned, status: st && st.status, reason: st && st.reason, pos: [p.x, p.y - base, p.z], baseY: base, goal: st && st.goal, gates: st && st.gateCount, opened: st && st.doorsOpened, closed: st && st.doorsClosed, maxRel, climbedAt, remote, errs: errs.slice(0, 4) });
       console.log('townhouse flow', JSON.stringify(summary[summary.length - 1]));
       ok = ok && !!townOk;
+      await page.close();
+    }
+
+    // ---------------------------------------------------- C: rotated 3-storey tower, storey 2
+    {
+      const { page, errs, room } = await openRoom('tower', 'NavInteriorTesterC');
+      await page.evaluate(async () => { const I = __island; I.warp(-221, -128); I.tick(0.01); I.multiplayer.syncNow(); await new Promise((r) => setTimeout(r, 280)); });
+      await aimAt(page, -221, -134);
+      await say(page, '/basegen tower tower1');
+      const made = await waitFor(() => room.baseBlueprints.length === 1 && room.world.builds.size === 103, 18000);
+      await sleep(1000);
+      const install = room.baseBlueprints[0], base = install.origin.baseY;
+      const part = install.blueprint.parts.find((q) => q.slabRole === 'floor' && q.storey === 2);
+      const bld = [...room.world.builds.values()].find((q) => q.nid === part.nid);
+      const gx = bld.d.cx, gz = bld.d.cz;
+      await aimAt(page, -221, -130);
+      await say(page, '/spawnbot Walker');
+      const spawned = await waitFor(() => room.agents.bots.size === 1, 8000);
+      const bot = [...room.agents.bots.values()][0], p = bot ? bot.player : null;
+      await say(page, '/walkto ' + bot.id + ' ' + gx.toFixed(3) + ' ' + gz.toFixed(3) + ' 2');
+      const started = await waitFor(() => { const st = room.botWalkState(bot.id); return !!st && (st.status === 'following' || st.status === 'failed'); }, 6000);
+      const st0 = room.botWalkState(bot.id);
+      let arrived = false, maxRel = -Infinity, sawElevated = 0, lastY = p.y, maxDy = 0;
+      for (let i = 0; i < 360 && !arrived; i++) {
+        await sleep(100);
+        const st = room.botWalkState(bot.id); if (!st) break;
+        const rel = p.y - base; if (rel > maxRel) maxRel = rel;
+        if (rel > 0.2 && rel < 5.9) sawElevated++;
+        const dy = Math.abs(p.y - lastY); if (dy > maxDy) maxDy = dy; lastY = p.y;
+        arrived = st.status === 'arrived' || st.status === 'failed';
+      }
+      const st = room.botWalkState(bot.id);
+      await sleep(700);
+      const remote = await page.evaluate((id) => { const r = __island.multiplayer.remotePlayers.find((x) => x.botId === id || x.id === id); return r ? { x: r.x, y: r.y, z: r.z } : null; }, bot.id);
+      const doors = [...room.world.deployables.values()].filter((d) => d.type === 'door');
+      const towerOk = made && spawned && started && st0 && st0.status === 'following' && st0.structureAware === true && st0.gateCount >= 1 && st0.goal.level === 2 && Math.abs(st0.goal.y - (base + 6)) < 1e-9 &&
+        st && st.status === 'arrived' && Math.abs(p.y - (base + 6)) < 1e-4 && Math.abs(p.x - st.goal.x) < 1e-6 && Math.abs(p.z - st.goal.z) < 1e-6 && Math.abs(p.x - gx) < 1e-3 && Math.abs(p.z - gz) < 1e-3 &&
+        st.doorsOpened >= 1 && st.doorsClosed === st.doorsOpened && doors.every((d) => d.data.open === false) && maxRel >= 5.9 && maxRel <= 6.0001 && sawElevated >= 6 && maxDy < 0.6 &&
+        remote && Math.abs(remote.y - (base + 6)) < 1e-3 && errs.length === 0;
+      const tparts = { made: !!made, spawned: !!spawned, started: !!started, st0following: !!(st0 && st0.status === 'following'), st0aware: !!(st0 && st0.structureAware === true), st0gates: st0 && st0.gateCount,
+        st0level: st0 && st0.goal && st0.goal.level, st0y: st0 && st0.goal && Math.abs(st0.goal.y - (base + 6)), arrived: !!(st && st.status === 'arrived'),
+        y: Math.abs(p.y - (base + 6)) < 1e-4, x: Math.abs(p.x - st.goal.x) < 1e-6 && Math.abs(p.x - gx) < 1e-3, z: Math.abs(p.z - st.goal.z) < 1e-6 && Math.abs(p.z - gz) < 1e-3, opened: st && st.doorsOpened,
+        closedMatch: !!(st && st.doorsClosed === st.doorsOpened), doorsClosed: doors.every((d) => d.data.open === false),
+        maxRel: maxRel >= 5.9 && maxRel <= 6.0001, elev: sawElevated >= 6, dy: maxDy < 0.6,
+        remote: !!(remote && Math.abs(remote.y - (base + 6)) < 1e-3), errs: errs.length === 0 };
+      summary.push({ scenario: 'tower-storey2', ok: !!towerOk, made, spawned, started, parts: tparts, status: st && st.status, reason: st && st.reason, pos: [p.x, p.y - base, p.z], baseY: base, goal: st && st.goal, gates: st && st.gateCount, opened: st && st.doorsOpened, closed: st && st.doorsClosed, maxRel, sawElevated, maxDy: +maxDy.toFixed(2), remote, errs: errs.slice(0, 4) });
+      console.log('tower flow', JSON.stringify(summary[summary.length - 1]));
+      ok = ok && !!towerOk;
       await page.close();
     }
   } catch (e) { console.error(e.stack || e); ok = false; }

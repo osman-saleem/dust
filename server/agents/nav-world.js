@@ -845,7 +845,9 @@ class NavWorld {
         if (b.keep) return false;
         const abx = b.x - a.x, abz = b.z - a.z, bcx = c.x - b.x, bcz = c.z - b.z;
         const ab = Math.hypot(abx, abz), bc = Math.hypot(bcx, bcz);
-        if (ab < 1e-9 || bc < 1e-9) return true;
+      // A zero-horizontal step (same-cell vertical link) is a real step of
+      // up to STEP_UP: keep it unless it is also the same height.
+      if (ab < 1e-9 || bc < 1e-9) return Math.abs(a.y - b.y) < 1e-6 && Math.abs(c.y - b.y) < 1e-6;
         if (abx * bcx + abz * bcz <= 0) return false;
         const perp = Math.abs(abx * bcz - abz * bcx) / Math.max(ab, bc);
         if (perp > 0.012) return false;
@@ -901,9 +903,25 @@ function totalLocalWaypoints(pts) { let n = 0; for (const p of pts) if (!p.terra
 function stairHeightAt(surface, x, z) {
   const lam = surface.land;
   if (lam) { const cs = Math.cos(lam.yaw), sn = Math.sin(lam.yaw); if (inRotRect(x, z, lam.x, lam.z, cs, sn, lam.hx, lam.hz, lam.ox, lam.oz)) return lam.top; }
-  let best = null, bestD = Infinity;
-  for (const tr of surface.treads) { const d = (x - tr.x) * (x - tr.x) + (z - tr.z) * (z - tr.z); if (d < bestD) { bestD = d; best = tr; } }
-  return best ? best.top : null;
+  const T = surface.treads;
+  if (!T.length) return null;
+  if (T.length === 1) return T[0].top;
+  // Continuous ramp following the tread-centre polyline. The treads array is
+  // in climb order (top ascending), so projecting onto the nearest centreline
+  // segment and interpolating its two real tread tops gives the true ~45 deg
+  // flight slope instead of a stair-stepped quantisation (which produced
+  // slopes up to 2.5x and made bots look like they were flying up stairs).
+  let bestT = 0, bestSeg = 0, bestD = Infinity;
+  for (let i = 0; i < T.length - 1; i++) {
+    const a = T[i], b = T[i + 1];
+    const vx = b.x - a.x, vz = b.z - a.z, vv = vx * vx + vz * vz;
+    let t = vv > 1e-12 ? ((x - a.x) * vx + (z - a.z) * vz) / vv : 0;
+    t = t < 0 ? 0 : (t > 1 ? 1 : t);
+    const dx = a.x + vx * t - x, dz = a.z + vz * t - z, d2 = dx * dx + dz * dz;
+    if (d2 < bestD) { bestD = d2; bestSeg = i; bestT = t; }
+  }
+  const a = T[bestSeg], b = T[bestSeg + 1];
+  return a.top + (b.top - a.top) * bestT;
 }
 function surfaceHeightAt(surface, x, z) {
   if (surface.kind === 'stair') {
@@ -1007,11 +1025,83 @@ function buildLocalGraph(world, cluster, passableSet) {
     }
   }
 
+  // Seam bridges: a rotated/offset building can have two real same-level
+  // surfaces separated by a thin lattice seam with no polygon centre in it —
+  // e.g. the top tread of an l_stairs and its upper-floor exit tile 0.2–0.4 m
+  // apart (tower seeds tower1 / t2), where the strict neighbour/corner rules
+  // leave no link. Allow a bridge between nodes at most 2 cells apart
+  // (horizontal <= 0.45 m, |dy| <= STEP_UP) when the straight span is clear
+  // of every blocker by most of the clearance: this is never a cut around a
+  // wall/furniture corner, only a small gap in the surface coverage.
+  for (let i = 0; i < nodes.length; i++) {
+    const a = nodes[i];
+    for (let dz = -2; dz <= 2; dz++) for (let dx = -2; dx <= 2; dx++) {
+      if (!dx && !dz) continue;
+      const nl = cellLookup(a.ix + dx, a.iz + dz); if (!nl) continue;
+      for (const j of nl) {
+        const b = nodes[j]; const dy = Math.abs(a.y - b.y);
+        if (dy > 0.08) continue; // seam gaps are within one surface level
+        const hdist = Math.hypot(b.x - a.x, b.z - a.z);
+        if (hdist > 0.46) continue;
+        if (adj[i].some((e) => e.to === j)) continue; // normal neighbour edge already linked
+        // If an intermediate cell already carries a level that links both
+        // endpoints (the normal two-step route), this is not a coverage seam.
+        // Only genuine gaps go on to the (blocker-costly) clearance sampling.
+        let linkedByMiddle = false;
+        for (let mz = Math.max(a.iz - 1, b.iz - 1); mz <= Math.min(a.iz + 1, b.iz + 1) && !linkedByMiddle; mz++) {
+          for (let mx = Math.max(a.ix - 1, b.ix - 1); mx <= Math.min(a.ix + 1, b.ix + 1); mx++) {
+            if ((mx === a.ix && mz === a.iz) || (mx === b.ix && mz === b.iz)) continue;
+            if (Math.abs(mx - a.ix) > 1 || Math.abs(mz - a.iz) > 1 || Math.abs(mx - b.ix) > 1 || Math.abs(mz - b.iz) > 1) continue;
+            const ml = cellLookup(mx, mz); if (!ml) continue;
+            for (const mi of ml) { const my = nodes[mi].y; if (Math.abs(my - a.y) <= STEP_UP + 1e-6 && Math.abs(my - b.y) <= STEP_UP + 1e-6) { linkedByMiddle = true; break; } }
+            if (linkedByMiddle) break;
+          }
+        }
+        if (linkedByMiddle) continue;
+        let clear = true;
+        for (const t of [0.15, 0.3, 0.45, 0.5, 0.55, 0.7, 0.85]) {
+          const x = a.x + (b.x - a.x) * t, z = a.z + (b.z - a.z) * t, y = a.y + (b.y - a.y) * t;
+          for (const bl of blockers) {
+            if (!bl.alwaysBlock && bl.y1 <= y + STEP_UP + 1e-6) continue;
+            if (bl.y0 >= y + BODY_H - 1e-6) continue;
+            if (bl.y1 <= y + 0.02) continue;
+            if (blockerDist(bl, x, z) < CLEAR * 0.9) { clear = false; break; }
+          }
+          if (!clear) break;
+        }
+        if (!clear) continue;
+        link(i, j, Math.hypot(hdist, dy));
+      }
+    }
+  }
+
   // terrain connectors: local terrain nodes <-> the global 8 m terrain grid
   const connectorTerrain = new Int32Array(nodes.length).fill(-1);
   const connectorCost = new Float64Array(nodes.length);
   const terrainLinks = new Map();
   const half = nav.half, step = nav.step, colsT = nav.cols;
+  // A connector is a straight walk from a local terrain node to the nearest
+  // terrain-grid node. Terrain sampling alone is not enough: the straight span
+  // can cross the structure itself (wall / raised slab), which previously let
+  // a far route cut through a hut corner. Check every sample against real
+  // structure blockers at the terrain height there.
+  const connectorClear = (ax, az, bx, bz) => {
+    const d = Math.hypot(bx - ax, bz - az), n = Math.max(1, Math.ceil(d / 0.2));
+    for (let k = 0; k <= n; k++) {
+      const t = k / n, x = ax + (bx - ax) * t, z = az + (bz - az) * t, h = heightAt(x, z);
+      for (const cl of world.clusters) {
+        if (!cl.solids.length) continue;
+        const list = cl.id === cluster.id ? blockers : cl.solids;
+        for (const b of list) {
+          if (!b.alwaysBlock && b.y1 <= h + STEP_UP + 1e-6) continue;
+          if (b.y0 >= h + BODY_H - 1e-6) continue;
+          if (b.y1 <= h + 0.02) continue;
+          if (blockerDist(b, x, z) < CLEAR - 1e-9) return false;
+        }
+      }
+    }
+    return true;
+  };
   for (let i = 0; i < nodes.length; i++) {
     const nd = nodes[i]; if (!nd.terrain) continue;
     const fx = (nd.x + half) / step, fz = (nd.z + half) / step;
@@ -1028,6 +1118,7 @@ function buildLocalGraph(world, cluster, passableSet) {
       const ix = c.id % colsT, iz = (c.id / colsT) | 0;
       const gp = { x: nav._x(ix), z: nav._z(iz) };
       if (!nav.segmentWalkable({ x: nd.x, z: nd.z }, gp)) continue;
+      if (!connectorClear(nd.x, nd.z, gp.x, gp.z)) continue;
       const cost = Math.hypot(c.d, nav.heights[c.id] - nd.y);
       if (linked === 0) { connectorTerrain[i] = c.id; connectorCost[i] = cost; }
       let arr = terrainLinks.get(c.id); if (!arr) { arr = []; terrainLinks.set(c.id, arr); }

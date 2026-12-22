@@ -168,12 +168,61 @@ supplies the level (`goal.y`); explicit x,z with no storey is storey 0;
   room has no usable structures. `client/stages/09-viewmodel-dragdrop.js`
   `screenToWalkSurface`; `client/stages/17-loop-multiplayer.js` sendChat uses
   it for `/walkto` only. `server/commands.js` `structuralSurfaceAt`.
-- Probes: `node dbg/nav_interior_unit.js` **ALL PASS 11/11** (I1–I10 incl.
+- Probes: `node dbg/nav_interior_unit.js` **ALL PASS 13/13** (I1–I12 incl.
   I5b); `node dbg/nav_interior_browser.js` real Edge **LIVE_BROWSER_OK true**
   (hut flow + townhouse storey-1 flow, zero page errors). Existing
   `terrain_navigation_unit` 11/11, `nav_obstacles_unit` 11/11,
   `nav_obstacles_browser.js` LIVE_BROWSER_OK true, `base_blueprints_unit`
   36/36 remain green.
+
+### Follow-up fixes after first user testing (2026-12-22 — `fix/nav-seams-far-height`)
+
+User feedback: a very tall build made `/walkto` bots appear to “fly up”; a far-away
+building (bot spawned near spawn) could not be walked to. Root causes found and
+fixed (all on top of slice 2; no API removal):
+
+- **Rotated stair seam bridges.** A −45° `/basegen tower` (seed `tower1`) has the
+  stair-top and its upper-floor exit tile separated by a 0.2–0.4 m seam with no
+  lattice cell centre on a surface between them; the strict neighbour/diagonal
+  rules left stair-top nodes disconnected → storey 1/2 were `unreachable`.
+  `buildLocalGraph` now adds same-level bridges between nodes ≤0.45 m / 2 cells
+  apart with `|dy| ≤ 0.08` when the straight span is blocker-clear by
+  0.9×CLEAR and no intermediate cell already links them (normal routes/corners
+  untouched; those pairs are pruned before clearance sampling for speed).
+  Fuzz: tower seeds `tower1,t2,t3,t4` + auto tower `a1` reach every storey.
+  Probe I11 walks tower1 outside → storey 2 (base+6) via the real staircases.
+- **Continuous stair ramp (the “flying up” appearance).** `stairHeightAt` now
+  interpolates along the tread-centre polyline through real tread tops (true
+  45° slope, flat landing) instead of nearest-tread quantisation, whose
+  compressed chord slopes reached 2.5× (≈0.5 m y per 100 ms tick). Zero-
+  horizontal same-cell steps are no longer collapsed by compression; when
+  present they move y at walking speed (time-based, never an instant snap).
+  I11 checks max dy per 100 ms tick ≤0.55 m while climbing.
+- **Connectors validated against structures.** Local terrain → global terrain
+  grid connectors previously only sampled terrain; a far route could use a
+  connector cutting through the hut corner (symptom: far walk failed at the
+  door with `door_out_of_range` from a “near” waypoint 5 m away). Connectors
+  now sample every cluster's blockers at terrain height (`connectorClear`).
+  I12: bot at `(160,-160)` walks the ~404 m route into the hut and arrives at
+  foundation-top height.
+- **Far aimed `/walkto`.** Aimed `/walkto` reused `/spawnbot`'s
+  `SPAWN_REACH = 120 m`. `/walkto` now uses `WALKTO_REACH =
+  terrain.WORLD_SIZE` (8400 m); `/spawnbot` still 120 m. Explicit
+  `x z [storey]` was never distance-limited. The 8 m terrain graph is
+  whole-island and NavWorld clusters are built from every structure record in
+  the room — **not** “only near spawn”. The only far blockers were the
+  command limit plus the connector bug.
+- **Height limits.** None in the navigator for building height: storeys are
+  matched geometrically (floorBase + level*3 ±0.8 m; aimed y ±0.35 m), the
+  optional storey arg accepts 0..32 (96 m), aimed heights uncapped. Only size
+  cap is area: >90k cells/cluster → `structure_too_large`.
+- **Probes now:** `node dbg/nav_interior_unit.js` **ALL PASS 13/13** (I11
+  tower, I12 far aimed walk); real-Edge `node dbg/nav_interior_browser.js`
+  **LIVE_BROWSER_OK true** with three flows (hut, townhouse storey 1, rotated
+  tower1 storey 2 → arrived base+6, gateCount 2, opened 2/closed 2, max dy per
+  poll 0.49 m, zero page errors). Established 38-probe sweep green on branch
+  and merged primary.
+
 
 ### Slice 1 / 1b summary (still valid, don't redo)
 
@@ -270,7 +319,7 @@ node --check server/agents/nav-world.js
 node --check server/agents/terrain-navigation.js
 node dbg/terrain_navigation_unit.js        # ALL PASS 11/11
 node dbg/nav_obstacles_unit.js             # ALL PASS 11/11
-node dbg/nav_interior_unit.js              # ALL PASS 11/11  (slice 2)
+node dbg/nav_interior_unit.js              # ALL PASS 13/13  (slice 2 + follow-up)
 node dbg/base_blueprints_unit.js           # ALL PASS 36/36
 node dbg/nav_obstacles_browser.js          # real Edge; exit 0, LIVE_BROWSER_OK true
 node dbg/nav_interior_browser.js           # real Edge; exit 0, LIVE_BROWSER_OK true (hut + townhouse storey 1)
