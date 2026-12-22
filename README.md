@@ -93,7 +93,12 @@ back to gameplay as with ordinary chat):
 /base [quick|raid]                                  start a production demo yard where you look
 /mission [status]                                   start a full two-base raid demo where you look
 /campaign [status]                                  start the autonomous tools-only arms race in a fresh room
+/basegen [style] [seed]                             generate a base blueprint and place it on the ground you look at
 ```
+
+### Base blueprints (`/basegen`)
+
+Aim at flat, dry, open ground, press **T**, type `/basegen [style] [seed]`, and press **Enter**. The aimed point is the outside entrance threshold; the base faces you and extends away from you. Styles: `auto`, `shed`, `lodge`, `townhouse`, `tower`. The same style and seed give the same blueprint; `/basegen help` lists the syntax. The server preflights terrain, door step-up, bounds and existing objects, then places the whole base or nothing as ordinary replicated, persistent building/deployable records. A generated base is a finished target built from real game pieces, with a supported multi-storey layout where applicable, sealed walls, real doors (including two-door airlocks on most styles), stairs, and required furnace/chest/door slots. Extra optional deployable spots start empty; optional spots are also checked as if every one were filled so later furniture cannot close a route. Blueprint data, invariants, future `expandbase` hooks and tests are documented in [docs/base-blueprints.md](docs/base-blueprints.md). This branch generates and places bases only; it does not add bot construction planning/actions or an expansion command.
 
 ### Bot showcase commands (`/tactics`, `/base`, `/mission`, `/campaign`)
 

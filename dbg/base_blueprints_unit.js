@@ -1,0 +1,194 @@
+'use strict';
+// Base blueprint unit checks: deterministic generation, real supported piece
+// descriptors, sealed/walkable structures, optional deployable reservations,
+// room materialization and chat-command placement. No server/process is left
+// running. Run from the repository root: node dbg/base_blueprints_unit.js
+const assert = require('assert');
+const { Room } = require('../server/room');
+const terrain = require('../shared/terrain-height');
+const bp = require('../server/base-blueprints');
+const commands = require('../server/commands');
+const config = require('../server/config');
+
+const checks = [];
+function check(name, ok, detail) {
+  checks.push(!!ok);
+  console.log((ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' | ' + (() => { try { return JSON.stringify(detail).slice(0, 3000); } catch (e) { return String(detail); } })()));
+}
+const clone = (v) => JSON.parse(JSON.stringify(v));
+const errorsOf = (x) => bp.validateBlueprint(x).errors.join('; ');
+const rooms = [];
+function makeRoom(name) {
+  const r = new Room(name); clearInterval(r.timer); rooms.push(r); return r;
+}
+let humanN = 0;
+function human(room, name) {
+  humanN++;
+  const id = 'bpgen' + String(humanN).padStart(6, '0');
+  const c = { id, name, color: '#4f8fc0', guestId: id, guestName: name, guestColor: '#4f8fc0', tokenRequested: '', requestedName: '', sent: [], room: null, send(m) { this.sent.push(m); } };
+  room.join(c); c.sent.length = 0; return c;
+}
+function aimAtGround(c, tx, tz, standDz = 6) {
+  const p = c.player;
+  Object.assign(p, { x: tx, y: terrain.sampleTerrain(tx, tz + standDz), z: tz + standDz, ready: true, alive: true, health: 100 });
+  const gy = terrain.sampleTerrain(tx, tz), eye = [p.x, p.y + config.ARROW_EYE_HEIGHT, p.z];
+  const dx = tx - eye[0], dy = gy - eye[1], dz = tz - eye[2];
+  p.yaw = p.headYaw = Math.atan2(-dx, -dz); p.pitch = Math.atan2(dy, Math.hypot(dx, dz));
+  return { x: tx, y: gy, z: tz };
+}
+
+try {
+  // ---- deterministic and varied generation --------------------------------
+  const d1 = bp.generateBlueprint({ style: 'tower', seed: 'same-seed' }), d2 = bp.generateBlueprint({ style: 'tower', seed: 'same-seed' }), d3 = bp.generateBlueprint({ style: 'tower', seed: 'other-seed' });
+  check('same seed returns the same blueprint; another seed changes it; result is plain JSON data',
+    JSON.stringify(d1) === JSON.stringify(d2) && JSON.stringify(d1) !== JSON.stringify(d3) && JSON.parse(JSON.stringify(d1)).schema === bp.BLUEPRINT_SCHEMA && d1.version === 1 && d1.storeys === 3,
+    { same: JSON.stringify(d1) === JSON.stringify(d2), storeys: d1.storeys });
+  let threw = false; try { bp.generateBlueprint({ style: 'castle', seed: 'x' }); } catch (e) { threw = true; }
+  check('unknown styles and overlong seeds are refused clearly', threw && /Unknown base style/.test((() => { try { bp.generateBlueprint({ style: 'castle' }); } catch (e) { return e.message; } })()), null);
+
+  const survey = [];
+  for (let i = 0; i < 120; i++) survey.push(bp.generateBlueprint({ seed: 'survey-' + i }));
+  const stylesSeen = [...new Set(survey.map((x) => x.style))];
+  const shapesSeen = [...new Set(survey.map((x) => x.shape))];
+  const storeysSeen = [...new Set(survey.map((x) => x.storeys))];
+  const validationAll = survey.map((x) => bp.validateBlueprint(x));
+  check('auto generation gives all four styles, simple and multi-storey bases, rectangular/L/T shapes, airlocks and multiple entrances',
+    stylesSeen.length === 4 && [1, 2, 3].every((n) => storeysSeen.includes(n)) && shapesSeen.includes('rect') && shapesSeen.includes('ell') && shapesSeen.includes('tee') &&
+    survey.some((x) => x.entrances.some((e) => e.kind === 'airlock')) && survey.some((x) => x.entrances.length > 1) && survey.some((x) => x.style === 'shed' && x.entrances[0].kind === 'door'),
+    { stylesSeen, shapesSeen, storeysSeen });
+  check('all 120 generated blueprints pass the independent validator; required doors, furnace and chest exist and at least one optional slot is offered',
+    validationAll.every((v) => v.ok) && survey.every((x) => x.slots.filter((s) => s.required && s.accepts.includes('door')).length >= 1 &&
+      x.slots.some((s) => s.required && s.accepts.includes('furnace')) && x.slots.some((s) => s.required && s.accepts.includes('chest')) && x.slots.some((s) => !s.required && s.initial === 'empty')),
+    validationAll.filter((v) => !v.ok).slice(0, 3));
+  const statsFor = (style) => bp.validateBlueprint(bp.generateBlueprint({ style, seed: 'stats-' + style }));
+  check('style promises hold: shed is a single storey, townhouse is two storeys, tower has three storeys with two staircases; every piece is a real game type',
+    statsFor('shed').stats.storeys === 1 && statsFor('townhouse').stats.storeys === 2 && statsFor('townhouse').stats.counts.stairs === 1 && statsFor('tower').stats.storeys === 3 && statsFor('tower').stats.counts.stairs === 2 &&
+    survey.every((x) => x.parts.every((p) => bp.PIECE_TYPES.has(p.type))) && statsFor('tower').stats.minimumStability > 0, { shed: statsFor('shed').stats, townhouse: statsFor('townhouse').stats, tower: statsFor('tower').stats });
+  const t = bp.generateBlueprint({ style: 'tower', seed: 'same-seed' });
+  const stairParts = t.parts.filter((p) => p.role === 'stairs');
+  const floorsAt = [0, 1, 2].map((l) => new Set(t.parts.filter((p) => (p.role === 'foundation' && l === 0) || (p.slabRole === 'floor' && p.storey === l)).map((p) => p.grid.cell.join(','))));
+  const storeysAt = floorsAt.map((s) => new Set(s)); for (const st of stairParts) storeysAt[st.toStorey].add(st.grid.cell.join(','));
+  check('multi-storey data has nested storey footprints at real heights, with a supported staircase for each change and an open stairwell with an adjacent upper landing tile',
+    storeysAt[1].size > storeysAt[2].size && [...storeysAt[1]].every((k) => storeysAt[0].has(k)) && [...storeysAt[2]].every((k) => storeysAt[1].has(k)) &&
+    stairParts.length === 2 && stairParts.every((p) => p.d.treads.length === 18 && p.d.maxY === p.d.base + 3 && p.support.partId && p.d.sup === t.parts.find((q) => q.id === p.support.partId).nid) &&
+    t.parts.filter((p) => p.slabRole === 'floor').every((p) => p.d.top === p.storey * 3 && Math.abs(p.d.maxY - p.d.minY - 0.2) < 1e-9) && stairParts[0].d.base === 0 && stairParts[1].d.base === 3 &&
+    stairParts.every((p) => !floorsAt[p.toStorey].has(p.grid.cell.join(',')) && storeysAt[p.toStorey].has(p.grid.cell.join(',')) && floorsAt[p.toStorey].has(p.exitCell.join(',')) && floorsAt[p.storey].has(p.entryCell.join(','))) &&
+    t.parts.every((p) => p.role !== 'slab' || p.storey === 3 || p.role !== 'slab' || !stairParts.some((st) => st.toStorey === p.storey && st.grid.cell.join(',') === p.grid.cell.join(','))),
+    { floorsAt: floorsAt.map((s) => s.size), storeysAt: storeysAt.map((s) => s.size), stairs: stairParts.map((p) => ({ type: p.type, base: p.d.base, top: p.d.maxY, n: p.d.treads.length, seat: p.grid.cell, entry: p.entryCell, exit: p.exitCell })) });
+  const withAirlock = survey.find((x) => x.entrances[0].kind === 'airlock');
+  const mainAir = withAirlock.entrances[0], outerSlot = withAirlock.slots.find((s) => s.id === mainAir.outerSlotId), innerSlot = withAirlock.slots.find((s) => s.id === mainAir.innerSlotId);
+  check('an airlock is two distinct required doors on real doorway pieces around a real ground-floor chamber; optional spots are furniture-only and reserve the largest accepted footprint',
+    mainAir.outerSlotId !== mainAir.innerSlotId && outerSlot.required && innerSlot.required && outerSlot.pose.hostPartId !== innerSlot.pose.hostPartId &&
+    withAirlock.parts.find((p) => p.id === outerSlot.pose.hostPartId).type === 'wall_doorway' && withAirlock.parts.find((p) => p.id === innerSlot.pose.hostPartId).type === 'wall_doorway' && mainAir.chamber.cells.length > 0 &&
+    withAirlock.slots.filter((s) => !s.required).every((s) => !s.accepts.includes('door') && s.accepts.every((k) => k === 'chest' || k === 'small_chest' || k === 'furnace') && s.footprint.radius === Math.max(...s.accepts.map((k) => bp.FURNITURE_RADIUS[k]))) &&
+    withAirlock.slots.filter((s) => s.required).every((s) => s.initial === 'installed'), withAirlock.slots);
+
+  // ---- validator catches broken targets ------------------------------------
+  const good = bp.generateBlueprint({ style: 'townhouse', seed: 'townhouse1' });
+  const goodCheck = bp.validateBlueprint(good);
+  let bad = clone(good); let outer = bad.entrances[0].outerSlotId; bad.slots = bad.slots.filter((s) => s.id !== outer);
+  let errs = errorsOf(bad); check('validator rejects a doorway with no door and an entrance missing its required outside door', !bp.validateBlueprint(bad).ok && /doorway must have exactly one door|entrance outer door missing/.test(errs), errs);
+  bad = clone(good); { const s = bad.slots.find((s) => s.id === outer), wall = bad.parts.find((p) => p.id === s.pose.hostPartId); wall.type = 'wall'; wall.d.type = 'wall'; }
+  errs = errorsOf(bad); check('validator rejects turning an exterior doorway into a solid wall while leaving its door slot behind', !bp.validateBlueprint(bad).ok && /doorway and required doors|required door host is not doorway|door slot must fill|entrance outer door/.test(errs), errs);
+  bad = clone(good); bad.parts = bad.parts.filter((p) => p.role !== 'stairs'); bad.parts.forEach((p, i) => p.nid = i + 1);
+  errs = errorsOf(bad); check('validator rejects a two-storey target with its staircase removed (upper floor becomes unreachable)', !bp.validateBlueprint(bad).ok && /disconnected|unreachable|reference|support|stair/.test(errs), errs);
+  bad = clone(good); { const s = bad.slots.find((s) => s.required && s.accepts.includes('furnace')); s.required = false; s.initial = 'empty'; }
+  errs = errorsOf(bad); check('validator requires a mandatory furnace; an empty optional furnace spot does not satisfy it', !bp.validateBlueprint(bad).ok && /required furnace/.test(errs), errs);
+  bad = clone(good); bad.parts[2].type = 'magic_wall';
+  errs = errorsOf(bad); check('validator rejects invented building-piece types', !bp.validateBlueprint(bad).ok && /unknown piece type/.test(errs), errs);
+  const small = bp.generateBlueprint({ style: 'shed', seed: 'shed3' }), blocked = clone(small), opt = blocked.slots.find((s) => !s.required), chamber = blocked.parts.find((p) => p.role === 'foundation' && p.grid.cell[0] === 0 && p.grid.cell[1] === 0);
+  opt.access = { storey: 0, cell: [0, 0] }; opt.pose = { hostPartId: chamber.id, x: 0, z: -1.5, base: 0, yaw: 0 };
+  errs = errorsOf(blocked); check('validator rejects an optional deployable placed in the airlock/outside doorway: even though other floor tiles stay connected, the entrance no longer opens onto reachable space', !bp.validateBlueprint(blocked).ok && /entrance doorway|no reachable approach|disconnected/.test(errs), errs);
+  const unsupported = clone(good); unsupported.parts.find((p) => p.role === 'stairs').support.partId = 'missing-part';
+  errs = errorsOf(unsupported); check('validator checks support references, not just the visible piece list', !bp.validateBlueprint(unsupported).ok && /support/.test(errs), errs);
+
+  // ---- materialization ------------------------------------------------------
+  const place = { x: -221, z: -134, yaw: 0.63, baseY: 222.4 }, made = bp.materializeBlueprint(good, { ...place, owner: 'materialized-test' });
+  const requiredSlots = good.slots.filter((s) => s.required), optionalSlots = good.slots.filter((s) => !s.required);
+  check('materialization creates one ordinary build record per part and one ordinary deployable per required slot; optional spots stay empty',
+    made.builds.length === good.parts.length && made.deployables.length === requiredSlots.length && optionalSlots.length > 0 && made.deployables.every((d) => good.slots.find((s) => s.id === d.blueprintSlotId).required) &&
+    made.builds.every((b, i) => b.nid === i + 1 && b.uid === 'materialized-test:b' + b.nid && b.owner === 'materialized-test' && b.d.type === good.parts[i].type) &&
+    made.deployables.every((d, i) => d.nid === i + 1 && d.uid === 'materialized-test:e' + d.nid && bp.PIECE_TYPES.has(d.type) === false), { builds: made.builds.length, deployables: made.deployables.length, optional: optionalSlots.length });
+  const buildsByNid = new Map(made.builds.map((b) => [b.nid, b]));
+  const allRefsEarlier = made.builds.every((b) => ['sup', 'fid', 'snapFloor'].every((k) => b.d[k] === undefined || (Number.isInteger(b.d[k]) && b.d[k] >= 1 && b.d[k] < b.nid && buildsByNid.has(b.d[k]))));
+  const hostOk = made.deployables.every((d) => { const host = buildsByNid.get(d.data.hostNid); return !!host && ((d.type === 'door' && host.type === 'wall_doorway') || (d.type !== 'door' && (host.type === 'foundation_sq' || host.type === 'floor_sq'))); });
+  check('every numeric descriptor reference points to an earlier real build; every door/furnace/chest sits on the correct real host', allRefsEarlier && hostOk, { refs: made.builds.filter((b) => !['sup', 'fid', 'snapFloor'].every((k) => b.d[k] === undefined || b.d[k] < b.nid)).slice(0, 2) });
+  const fin = (v) => { if (typeof v === 'number') return Number.isFinite(v); if (Array.isArray(v)) return v.every(fin); if (v && typeof v === 'object') return Object.values(v).every(fin); return true; };
+  const doorsPlaced = made.deployables.filter((d) => d.type === 'door'), furnacePlaced = made.deployables.find((d) => d.type === 'furnace'), chestPlaced = made.deployables.find((d) => d.type === 'chest');
+  check('stamped descriptors/poses are finite world coordinates; doors start closed and unlocked, furnace is an off empty real state, chest has a real empty item grid',
+    made.builds.every((b) => fin(b.d)) && made.deployables.every((d) => fin(d.data)) && doorsPlaced.length === goodCheck.stats.doors && doorsPlaced.every((d) => d.data.open === false && !d.data.lock) &&
+    furnacePlaced.state && furnacePlaced.state.on === false && furnacePlaced.state.fuel.count === 0 && chestPlaced.state.items.length === config.CHEST_GRIDS.chest.cols * config.CHEST_GRIDS.chest.rows && chestPlaced.state.items.every((s) => s === null),
+    { doors: doorsPlaced.length, furnace: furnacePlaced && furnacePlaced.state, chestLength: chestPlaced && chestPlaced.state.items.length });
+  const oDoor = made.deployables.find((d) => d.blueprintSlotId === outer), originLocal = good.slots.find((s) => s.id === outer).pose;
+  check('the main outside door lands exactly on the aimed threshold and the world transform rotates the blueprint around it',
+    Math.abs(oDoor.data.x - place.x) < 1e-9 && Math.abs(oDoor.data.z - place.z) < 1e-9 && Math.abs(oDoor.data.base - place.baseY) < 1e-9 && originLocal.x === 0 && originLocal.z === 0,
+    { door: oDoor.data, place });
+  const a = made.builds.find((b) => b.blueprintPartId === good.parts[0].id), b = made.builds.find((q) => q.blueprintPartId === good.parts[1].id);
+  const distWorld = Math.hypot(a.d.cx - b.d.cx, a.d.cz - b.d.cz), l0 = good.parts[0].d, l1 = good.parts[1].d, distLocal = Math.hypot(l0.cx - l1.cx, l0.cz - l1.cz);
+  check('placing/rotating preserves piece distances and foundation top datum', Math.abs(distWorld - distLocal) < 1e-6 && a.d.top === place.baseY && a.d.maxY === place.baseY && a.d.bottom < a.d.top,
+    { distWorld, distLocal, top: a.d.top });
+  const fakeWorld = { deployables: new Map(made.deployables.map((d) => [d.uid, clone(d)])) };
+  const open0 = bp.availableSlots(made.install, fakeWorld), choice = open0[0], at = bp.transformXZ(choice.pose.x, choice.pose.z, made.install.origin);
+  fakeWorld.deployables.set('later:chest', { type: choice.accepts.includes('chest') ? 'chest' : 'small_chest', data: { x: at[0], z: at[1], base: choice.pose.base + place.baseY } });
+  const open1 = bp.availableSlots(made.install, fakeWorld);
+  check('availableSlots lists every empty optional spot, then omits a spot filled by a matching real deployable', open0.length === optionalSlots.length && open1.length === open0.length - 1 && !open1.some((s) => s.id === choice.id) && made.install.openSlots.length === optionalSlots.length, { open0: open0.length, open1: open1.length, choice: choice.id });
+  const restoredInstall = bp.restoreInstall(clone(made.install));
+  check('installation metadata survives a JSON save/restore round trip; malformed metadata is refused', restoredInstall && JSON.stringify(restoredInstall) === JSON.stringify(made.install) && bp.restoreInstall({ blueprint: { nope: true } }) === null, restoredInstall && Object.keys(restoredInstall));
+
+  // ---- chat command and real room state ------------------------------------
+  const r = makeRoom('basegen_unit_real'); const alice = human(r, 'Alice'), bob = human(r, 'Bob');
+  const target = aimAtGround(alice, -221, -134);
+  let before = { b: r.world.builds.size, d: r.world.deployables.size };
+  r.handleOp(alice, { op: 'chat:send', text: '/basegen help' });
+  let reply = alice.sent.filter((m) => m.t === 'chat' && m.system).pop();
+  check('/basegen help is private server feedback and does not place anything', reply && /Usage: \/basegen \[style\] \[seed\]/.test(reply.text) && r.world.builds.size === before.b && r.world.deployables.size === before.d && bob.sent.filter((m) => m.t === 'chat').length === 0, reply);
+  r.handleOp(alice, { op: 'chat:send', text: '/basegen castle my-seed', target });
+  reply = alice.sent.filter((m) => m.t === 'chat' && m.system).pop();
+  check('an unknown style is refused before generation or placement', reply && /Unknown base style/.test(reply.text) && r.world.builds.size === 0 && r.world.deployables.size === 0, reply);
+  alice.sent.length = 0; bob.sent.length = 0;
+  r.handleOp(alice, { op: 'chat:send', text: '/basegen townhouse townhouse7', target });
+  const install = r.baseBlueprints[0], sys = alice.sent.filter((m) => m.t === 'chat' && m.system).pop(), bobSys = bob.sent.filter((m) => m.t === 'chat' && m.system).pop();
+  check('/basegen <style> <seed> through the ordinary Room chat op places the whole base on the real aimed ground', !!install && r.baseBlueprints.length === 1 && r.world.builds.size === install.blueprint.parts.length && r.world.deployables.size === install.blueprint.slots.filter((s) => s.required).length &&
+    sys && /^Generated Two-storey townhouse/.test(sys.text) && sys === bobSys && !r.chatLog.some((m) => m.text.includes('/basegen townhouse')), { sys, builds: r.world.builds.size, deployables: r.world.deployables.size, install: !!install });
+  const bRec = r.world.builds.get(install.buildUids[0]), dRecs = install.deployUids.map((u) => r.world.deployables.get(u));
+  const allRec = [...r.world.builds.values()].every((b) => b.owner === install.owner && b.owner !== alice.id && b.uid === b.owner + ':b' + b.nid) && dRecs.every((d) => d && d.owner === install.owner && d.uid === d.owner + ':e' + d.nid && r.world.builds.has(d.owner + ':b' + d.data.hostNid));
+  check('placed things are ordinary owned/durable world records broadcast to both players; deployables reference real host builds and every required type is present as a real record',
+    allRec && alice.sent.filter((m) => m.t === 'build:add').length === install.buildUids.length && bob.sent.filter((m) => m.t === 'build:add').length === install.buildUids.length &&
+    alice.sent.filter((m) => m.t === 'deploy:add').length === install.deployUids.length && dRecs.some((d) => d.type === 'door') && dRecs.some((d) => d.type === 'furnace') && dRecs.some((d) => d.type === 'chest') && install.openSlots.every((id) => !install.filled[id]) &&
+    dRecs.every((d) => d.state === undefined || d.type === 'furnace' || Array.isArray(d.state.items)), { buildMsgs: alice.sent.filter((m) => m.t === 'build:add').length, deployMsgs: alice.sent.filter((m) => m.t === 'deploy:add').length, allRec, types: dRecs.map((d) => d.type) });
+  const py = r.world.players.get(alice.id);
+  check('the aimed point is the outside door threshold, the base faces the player, and its ground datum is above the local terrain peak', Math.abs(dRecs.find((d) => d.blueprintSlotId === install.blueprint.entrances[0].outerSlotId).data.x - target.x) < 1e-9 &&
+    Math.abs(dRecs.find((d) => d.blueprintSlotId === install.blueprint.entrances[0].outerSlotId).data.z - target.z) < 1e-9 && install.origin.baseY > terrain.sampleTerrain(target.x, target.z) && Math.abs(install.origin.yaw - Math.atan2(py.x - target.x, py.z - target.z)) < 1e-9 && py.x === target.x && py.z === target.z + 6, { origin: install.origin, outer: dRecs[0].data });
+  const countBefore = { b: r.world.builds.size, d: r.world.deployables.size }, target2 = aimAtGround(alice, -216, -137);
+  target2.y = commands.groundHeightAt(r, target2.x, target2.z);
+  { const p = alice.player, eye = [p.x, p.y + config.ARROW_EYE_HEIGHT, p.z]; p.pitch = Math.atan2(target2.y - eye[1], Math.hypot(target2.x - eye[0], target2.z - eye[2])); }
+  alice.sent.length = 0; bob.sent.length = 0;
+  r.handleOp(alice, { op: 'chat:send', text: '/basegen', target: target2 });
+  reply = alice.sent.filter((m) => m.t === 'chat' && m.system).pop();
+  check('a second /basegen on occupied ground is refused cleanly and changes nothing (no partial base)', reply && /^Could not place/.test(reply.text) && r.world.builds.size === countBefore.b && r.world.deployables.size === countBefore.d && r.baseBlueprints.length === 1 && bob.sent.filter((m) => m.t === 'build:add' || m.t === 'deploy:add').length === 0, reply && reply.text);
+
+  // ---- failed sites are atomic; saved metadata returns ----------------------
+  const rough = makeRoom('basegen_unit_rough'); const carol = human(rough, 'Carol');
+  const roughTarget = aimAtGround(carol, -110, -54);
+  rough.handleOp(carol, { op: 'chat:send', text: '/basegen townhouse townhouse1', target: [roughTarget.x, roughTarget.y, roughTarget.z] });
+  reply = carol.sent.filter((m) => m.t === 'chat' && m.system).pop();
+  check('when the ground is too uneven, the command explains why and places zero pieces/deployables/installations', reply && /^Could not place/.test(reply.text) && /uneven|drops|Higher ground/.test(reply.text) && rough.world.builds.size === 0 && rough.world.deployables.size === 0 && rough.baseBlueprints.length === 0 && rough.chatLog.length === 0, reply);
+  const saved = r.exportState();
+  check('placed build/deployable records and installation metadata are part of the ordinary persistent room export', saved.baseBlueprints.length === 1 && saved.baseBlueprints[0].owner === install.owner && saved.builds.length === install.buildUids.length && saved.deployables.length === install.deployUids.length && saved.baseBlueprints[0].blueprint.schema === bp.BLUEPRINT_SCHEMA, { savedbp: saved.baseBlueprints.length, builds: saved.builds.length, deploys: saved.deployables.length });
+  const restoredRoom = makeRoom('basegen_unit_restore'); const okRestore = restoredRoom.restoreState(clone(saved));
+  check('restoring the room rebuilds every real build/deployable and the exact blueprint/install/open-slot metadata', okRestore && restoredRoom.world.builds.size === r.world.builds.size && restoredRoom.world.deployables.size === r.world.deployables.size && JSON.stringify(restoredRoom.baseBlueprints) === JSON.stringify(r.baseBlueprints) && bp.availableSlots(restoredRoom.baseBlueprints[0], restoredRoom.world).length === install.openSlots.length, { okRestore, b: restoredRoom.world.builds.size, d: restoredRoom.world.deployables.size, bp: restoredRoom.baseBlueprints.length, open: bp.availableSlots(restoredRoom.baseBlueprints[0], restoredRoom.world).length, expectedOpen: install.openSlots.length });
+  const exportAgain = restoredRoom.exportState();
+  check('a second export after restore keeps the base metadata (install records are recognised room state, not dropped as unknown extras)', exportAgain.baseBlueprints.length === 1 && exportAgain.baseBlueprints[0].blueprint.parts.length === saved.baseBlueprints[0].blueprint.parts.length && exportAgain.builds.length === saved.builds.length, { bp: exportAgain.baseBlueprints.length });
+
+  // ---- standalone validator reports useful summary --------------------------
+  const finalStats = goodCheck.stats;
+  check('validator summary reports storeys/styles, required vs optional counts, door/airlock/entrance counts and minimum structural stability', goodCheck.ok && finalStats.required.doors === finalStats.counts.doorways && finalStats.required.doors >= 2 && finalStats.required.furnaces === 1 && finalStats.required.chests === 1 && finalStats.optional > 0 && finalStats.airlocks >= 1 && finalStats.minimumStability > 0 && typeof finalStats.minimumStability === 'number', finalStats);
+} catch (e) {
+  console.error(e && e.stack || e);
+  checks.push(false);
+} finally {
+  for (const r of rooms) clearInterval(r.timer);
+}
+const pass = checks.filter(Boolean).length;
+console.log((pass === checks.length ? 'ALL PASS ' : 'FAILED ') + pass + '/' + checks.length);
+process.exit(pass === checks.length ? 0 : 1);

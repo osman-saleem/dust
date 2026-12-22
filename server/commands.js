@@ -10,6 +10,7 @@ const { ARROW_EYE_HEIGHT, CHAT_HISTORY_LIMIT, CHEST_GRIDS, BACKPACK_SLOTS, GIVE_
 const { cleanText } = require('./util');
 const { foundationPoly, polyEdges, edgeRect } = require('./agents/actions');
 const { normalizeFurnaceState, cloneFurnaceState } = require('./furnace');
+const baseBlueprints = require('./base-blueprints');
 
 const DEFAULT_SPAWN_NAME = 'Scout';
 const SPAWN_REACH = 120;
@@ -23,6 +24,8 @@ const WORK_ORE_RADIUS = 18;
 const WORK_HITS = 5;
 const WORK_SPEED = 2.5;
 const MAX_SCENE_ITEMS = 64;
+const BASEGEN_MAX_RELIEF = 0.9;       // foundation top is max terrain + 0.3
+const BASEGEN_MAX_ENTRY_RISE = 0.54;  // one-step threshold (game step-over is 0.55)
 
 function pointInPoly(x, z, poly) {
   if (!Array.isArray(poly) || poly.length < 3) return false;
@@ -89,7 +92,7 @@ function validateGroundTarget(room, client, payload, usage) {
   const limit = terrain.WORLD_SIZE / 2 - 2;
   if (Math.abs(target.x) > limit || Math.abs(target.z) > limit) return { ok: false, message: 'Aim at the ground inside the island.' };
   const groundY = groundHeightAt(room, target.x, target.z);
-  if (groundY <= 0) return { ok: false, message: 'Cannot spawn a bot underwater.' };
+  if (groundY <= 0) return { ok: false, message: usage === '/basegen' ? 'Cannot place a base underwater or on the shoreline.' : 'Cannot spawn a bot underwater.' };
   if (Math.abs(target.y - groundY) > GROUND_TOLERANCE) return { ok: false, message: 'Aim at solid ground.' };
   return { ok: true, target, groundY };
 }
@@ -981,6 +984,149 @@ function campaignDemoCommand(room, client, args, payload) {
     bots: [raider.id, blueHelper.id, redDefender.id, redHelper.id], blueBots: [raider.id, blueHelper.id], redBots: [redDefender.id, redHelper.id], blueChestUid, redChestUid, blueFurnaceUid, redFurnaceUid, message };
 }
 
+// ---- /basegen: procedural base blueprints --------------------------------
+function polygonDistance(x, z, poly) {
+  let inside = pointInPoly(x, z, poly), best = inside ? 0 : Infinity;
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i], b = poly[(i + 1) % poly.length], ex = b[0] - a[0], ez = b[1] - a[1], l2 = ex * ex + ez * ez || 1;
+    let t = ((x - a[0]) * ex + (z - a[1]) * ez) / l2; t = Math.max(0, Math.min(1, t));
+    best = Math.min(best, Math.hypot(x - a[0] - t * ex, z - a[1] - t * ez));
+  }
+  return best;
+}
+function convexPolygonsOverlap(A, B) {
+  for (const poly of [A, B]) for (let i = 0; i < poly.length; i++) {
+    const a = poly[i], b = poly[(i + 1) % poly.length], nx = b[1] - a[1], nz = a[0] - b[0];
+    let amin = Infinity, amax = -Infinity, bmin = Infinity, bmax = -Infinity;
+    for (const p of A) { const v = p[0] * nx + p[1] * nz; amin = Math.min(amin, v); amax = Math.max(amax, v); }
+    for (const p of B) { const v = p[0] * nx + p[1] * nz; bmin = Math.min(bmin, v); bmax = Math.max(bmax, v); }
+    if (amax <= bmin + 0.012 || bmax <= amin + 0.012) return false;
+  }
+  return true;
+}
+function siteObstacleCircles(room) {
+  const out = [], w = room.world;
+  const add = (label, rec, radius, pos) => {
+    if (!rec || typeof rec !== 'object') return;
+    const p = pos || [rec.x, rec.z];
+    if (p && Number.isFinite(Number(p[0])) && Number.isFinite(Number(p[1]))) out.push({ label, x: Number(p[0]), z: Number(p[1]), radius: Number(rec.radius) || radius });
+  };
+  for (const rec of w.trees.values()) if (rec.state !== 'gone' && rec.state !== 'dead' && !rec.gone) add('a tree', rec, 1.15);
+  for (const rec of w.resources.values()) if (rec.alive !== false) add('an ore node', rec, 1.0);
+  for (const rec of w.logs.values()) if (rec.alive !== false && !rec.gone) add('a log', rec, 0.65);
+  for (const rec of w.hemp.values()) if (rec.alive !== false) add('a hemp plant', rec, 0.55);
+  for (const rec of w.berries.values()) add('a berry bush', rec, 0.55);
+  for (const rec of w.drops.values()) add('a dropped item', rec, 0.45, Array.isArray(rec.pos) ? rec.pos : null);
+  for (const rec of w.deployables.values()) add('a deployable', rec.data || rec, baseBlueprints.FURNITURE_RADIUS[rec.type] || 0.5);
+  for (const p of w.players.values()) if (p.alive !== false) add('a player or bot', { x: p.x, z: p.z }, 0.72);
+  return out;
+}
+
+// Preflight the whole footprint against the real terrain and room before
+// placing a single record. The target is the outside threshold of the main
+// entrance; the base extends away from the player and faces its requester.
+function planBlueprintSite(room, blueprint, target, player, sampler = terrain.sampleTerrain) {
+  const dx = player.x - target.x, dz = player.z - target.z;
+  if (Math.hypot(dx, dz) < 0.05) return { ok: false, reason: 'Aim a little further in front of you.' };
+  const placement = { x: target.x, z: target.z, yaw: Math.atan2(dx, dz) };
+  const geo = baseBlueprints.worldGeometry(blueprint, placement);
+  const limit = terrain.WORLD_SIZE / 2 - 4;
+  let peak = -Infinity, low = Infinity;
+  for (const f of geo.foundations) {
+    const xs = f.poly.map((p) => p[0]), zs = f.poly.map((p) => p[1]), minX = Math.min(...xs), maxX = Math.max(...xs), minZ = Math.min(...zs), maxZ = Math.max(...zs);
+    if (minX < -limit || maxX > limit || minZ < -limit || maxZ > limit) return { ok: false, reason: 'The base would extend outside the island.' };
+    const samples = f.poly.slice();
+    for (let x = minX; x <= maxX + 1e-6; x += 0.5) for (let z = minZ; z <= maxZ + 1e-6; z += 0.5) {
+      if (pointInPoly(x, z, f.poly) || polygonDistance(x, z, f.poly) < 0.03) samples.push([x, z]);
+    }
+    for (const [x, z] of samples) {
+      const h = sampler(x, z);
+      if (!Number.isFinite(h) || h <= 0.2) return { ok: false, reason: 'The foundations would be underwater or on the shoreline.' };
+      if (h > peak) peak = h; if (h < low) low = h;
+    }
+  }
+  if (!Number.isFinite(peak) || peak - low > BASEGEN_MAX_RELIEF + 1e-9) return { ok: false, reason: 'The ground is too uneven for joined foundations here (height range ' + (peak - low).toFixed(2) + ' m).' };
+  const baseY = peak + 0.3;
+  for (const p of geo.approach) {
+    if (Math.abs(p.x) > limit || Math.abs(p.z) > limit) return { ok: false, reason: 'An entrance path would extend outside the island.' };
+    const h = sampler(p.x, p.z);
+    const rise = baseY - h;
+    if (!Number.isFinite(h) || h <= 0.2) return { ok: false, reason: 'An entrance would open onto water or shore.' };
+    if (rise > BASEGEN_MAX_ENTRY_RISE + 1e-9) return { ok: false, reason: 'The ground drops too far below an entrance for the 0.3 m foundation step. Try a flatter spot.' };
+    if (rise < -0.05) return { ok: false, reason: 'Higher ground blocks a doorway. Try a flatter spot.' };
+  }
+  for (const o of siteObstacleCircles(room)) {
+    for (const f of geo.foundations) if (polygonDistance(o.x, o.z, f.poly) < o.radius + 0.08) return { ok: false, reason: 'There is ' + o.label + ' in the way of the foundations.' };
+    for (const p of geo.approach) if (Math.hypot(o.x - p.x, o.z - p.z) < o.radius + 0.32) return { ok: false, reason: 'There is ' + o.label + ' blocking an entrance approach.' };
+  }
+  for (const rec of room.world.builds.values()) {
+    const d = rec && rec.d; if (!d) continue;
+    const polys = Array.isArray(d.polys) && d.polys.length ? d.polys : (Array.isArray(d.poly) ? [d.poly] : []);
+    for (const poly of polys) {
+      if (!Array.isArray(poly) || poly.length < 3) continue;
+      for (const f of geo.foundations) if (convexPolygonsOverlap(poly, f.poly)) return { ok: false, reason: 'An existing building is in the way at the aimed location.' };
+      for (const p of geo.approach) if (polygonDistance(p.x, p.z, poly) < 0.38) return { ok: false, reason: 'An existing building blocks an entrance approach.' };
+    }
+  }
+  return { ok: true, yaw: placement.yaw, baseY, peak, low, placement, geometry: geo };
+}
+
+function basegenHelpMessage() {
+  return 'Usage: /basegen [style] [seed]. Generates a base blueprint and places every piece on the ground you are looking at. Styles: ' + baseBlueprints.STYLES.join(', ') + '. auto (default) picks a style from the seed. A seed is any short text or number; the same style and seed make the same base. The aimed point is the outside threshold of the main entrance; the base extends away from you and faces you.';
+}
+
+function basegenCommand(room, client, args, payload) {
+  const fail = (text) => { systemMessage(room, client, text); return { handled: true, command: 'basegen', ok: false, reason: text }; };
+  const rawArgs = String(args || '').trim();
+  if (/^(help|\?)$/i.test(rawArgs) || rawArgs.toLowerCase() === 'styles') {
+    const message = basegenHelpMessage(); systemMessage(room, client, message); return { handled: true, command: 'basegen', ok: true, help: true, message };
+  }
+  let style = 'auto', seed;
+  if (rawArgs) {
+    const tokens = rawArgs.split(/\s+/);
+    const first = tokens[0].toLowerCase();
+    if (baseBlueprints.STYLES.includes(first)) { style = first; if (tokens.length > 1) seed = tokens.slice(1).join(' '); }
+    else if (tokens.length > 1) return fail('Unknown base style "' + tokens[0] + '". ' + basegenHelpMessage());
+    else seed = tokens[0];
+  }
+  const checked = validateGroundTarget(room, client, payload, '/basegen');
+  if (!checked.ok) return fail(checked.message);
+  let blueprint;
+  try { blueprint = baseBlueprints.generateBlueprint({ style, seed }); }
+  catch (e) { return fail('Could not generate that base: ' + (e && e.message || e)); }
+  const target = checked.target, p = client.player;
+  const site = planBlueprintSite(room, blueprint, target, p);
+  if (!site.ok) return fail('Could not place the ' + blueprint.title.toLowerCase() + ' here: ' + site.reason);
+  const w = room.world;
+  if (w.builds.size + blueprint.parts.length > 1000) return fail('Not enough room for more building pieces in this world (1000-piece limit).');
+  const requiredDeployables = blueprint.slots.filter((s) => s.required).length;
+  if (w.deployables.size + requiredDeployables > 2000) return fail('Not enough room for more deployables in this world (2000-item limit).');
+  let seq = room._baseBlueprintSeq || 0, owner;
+  do { seq++; owner = 'blueprint-' + seq; } while ([...w.builds.keys()].some((uid) => uid.startsWith(owner + ':')) || [...w.deployables.keys()].some((uid) => uid.startsWith(owner + ':')));
+  room._baseBlueprintSeq = seq;
+  let materialized;
+  try { materialized = baseBlueprints.materializeBlueprint(blueprint, { owner, installId: owner, x: target.x, z: target.z, yaw: site.yaw, baseY: site.baseY, now: Date.now() }); }
+  catch (e) { return fail('Could not materialize that base: ' + (e && e.message || e)); }
+  // Preflight is complete; these are the only world writes.
+  for (const b of materialized.builds) { w.builds.set(b.uid, b); room.broadcast({ t: 'build:add', ...b }); }
+  for (const d of materialized.deployables) {
+    w.deployables.set(d.uid, d);
+    const msg = { t: 'deploy:add', uid: d.uid, owner: d.owner, nid: d.nid, type: d.type, data: d.data };
+    if (d.type === 'furnace') msg.state = cloneFurnaceState(d.state);
+    else if (d.type === 'chest' || d.type === 'small_chest') msg.state = { items: d.state.items.map((s) => s && { ...s }) };
+    room.broadcast(msg);
+  }
+  room.baseBlueprints.push(materialized.install);
+  if (typeof room.changed === 'function') room.changed(true);
+  const summary = baseBlueprints.installedSummary(blueprint), opt = blueprint.slots.filter((s) => !s.required);
+  const where = target.x.toFixed(1) + ', ' + site.baseY.toFixed(1) + ', ' + target.z.toFixed(1);
+  const text = 'Generated ' + blueprint.title + ' [' + blueprint.style + ', seed "' + blueprint.seed + '"]: ' + summary + '. Placed at ' + where + ' (id ' + owner + ').' + (opt.length ? ' Open deployable spots: ' + opt.map((s) => s.id).join(', ') + '.' : '');
+  systemMessage(room, null, text, true);
+  if (room.agents && typeof room.agents.record === 'function') room.agents.record('command:basegen', { by: client.id, owner, style: blueprint.style, seed: blueprint.seed, shapes: blueprint.shape, storeys: blueprint.storeys, target: [target.x, site.baseY, target.z], parts: materialized.builds.length, deployables: materialized.deployables.length });
+  return { handled: true, command: 'basegen', ok: true, blueprint, install: materialized.install, builds: materialized.builds, deployables: materialized.deployables,
+    owner, position: { x: target.x, y: site.baseY, z: target.z, yaw: site.yaw }, stats: baseBlueprints.validateBlueprint(blueprint).stats, message: text };
+}
+
 // Returns {handled:true, command, ok, ...}; non-slash text is not handled here.
 function handleChatCommand(room, client, text, payload = {}) {
   const raw = typeof text === 'string' ? text.trim() : '';
@@ -1003,6 +1149,7 @@ function handleChatCommand(room, client, text, payload = {}) {
   if (command === 'base') return baseDemoCommand(room, client, args, payload && typeof payload === 'object' ? payload : {});
   if (command === 'mission') return missionDemoCommand(room, client, args, payload && typeof payload === 'object' ? payload : {});
   if (command === 'campaign') return campaignDemoCommand(room, client, args, payload && typeof payload === 'object' ? payload : {});
+  if (command === 'basegen') return basegenCommand(room, client, args, payload && typeof payload === 'object' ? payload : {});
   if (command === 'squad') return squadOrderCommand(room, client, args);
   if (command === 'formation') return squadFormationCommand(room, client, args);
   if (command === 'role') return squadRoleCommand(room, client, args);
@@ -1015,7 +1162,7 @@ function handleChatCommand(room, client, text, payload = {}) {
     return { handled: true, command: 'noclip', ok: true, enabled: !!client.noclip, message };
   }
   if (command === 'help') {
-    const message = 'Commands: /spawnbot [name] - standing bot where you look. /work [name] - Miner job beside ore. /spawnnode [stone|metal|sulfur|high_quality_metal] - ore where you look. /spawntree [pine|birch|maple|spruce] - tree where you look. /spawnhemp - hemp where you look. /noclip - toggle collision-free flying (WASD, Space/Ctrl, Shift faster). /kickbots - remove every bot. /give [item] [amount] - give yourself any item at any stack size (amount defaults to 1). /day - make it daytime. /night - make it nighttime. /squad [squadId] <attack|hold|retreat> - set tactical squad orders. /formation <squadId> <line|column|wedge> [spacing] - set opt-in squad formation. /role <botId> <leader|follower|flanker> - assign a fighter role. /tactics [rifle|bow|patrol] - start a tactical bot demo where you look (default rifle skirmish; bow = archer vs rifleman; patrol = blue squad walking a loop). /base [quick|raid] - start a production demo yard where you look (quick = build_plan craft; raid = gunpowder x5 -> rifle_ammo x1 chain on a real furnace). /mission [status] - start a full two-base raid demo where you look (ready chest -> equip -> stage -> travel -> C4 breach -> assault -> loot -> return -> deposit); status prints its live phase. /campaign [status] - start the full autonomous two-base arms race in a fresh room: both bots-only bases really gather raw nodes/trees, smelt and craft their own uzi+ammo package; Blue launches the raid when readiness passes and Red defends with its produced package; status reports both bases, production and defense. /help - show this.';
+    const message = 'Commands: /spawnbot [name] - standing bot where you look. /basegen [style] [seed] - generate a walkable base blueprint and place it on the ground where you look (styles: ' + baseBlueprints.STYLES.join(', ') + '; /basegen help for details). /work [name] - Miner job beside ore. /spawnnode [stone|metal|sulfur|high_quality_metal] - ore where you look. /spawntree [pine|birch|maple|spruce] - tree where you look. /spawnhemp - hemp where you look. /noclip - toggle collision-free flying (WASD, Space/Ctrl, Shift faster). /kickbots - remove every bot. /give [item] [amount] - give yourself any item at any stack size (amount defaults to 1). /day - make it daytime. /night - make it nighttime. /squad [squadId] <attack|hold|retreat> - set tactical squad orders. /formation <squadId> <line|column|wedge> [spacing] - set opt-in squad formation. /role <botId> <leader|follower|flanker> - assign a fighter role. /tactics [rifle|bow|patrol] - start a tactical bot demo where you look (default rifle skirmish; bow = archer vs rifleman; patrol = blue squad walking a loop). /base [quick|raid] - start a production demo yard where you look (quick = build_plan craft; raid = gunpowder x5 -> rifle_ammo x1 chain on a real furnace). /mission [status] - start a full two-base raid demo where you look (ready chest -> equip -> stage -> travel -> C4 breach -> assault -> loot -> return -> deposit); status prints its live phase. /campaign [status] - start the full autonomous two-base arms race in a fresh room: both bots-only bases really gather raw nodes/trees, smelt and craft their own uzi+ammo package; Blue launches the raid when readiness passes and Red defends with its produced package; status reports both bases, production and defense. /help - show this.';
     systemMessage(room, client, message);
     return { handled: true, command: 'help', ok: true, message };
   }
@@ -1024,4 +1171,4 @@ function handleChatCommand(room, client, text, payload = {}) {
   return { handled: true, command, ok: false, reason: 'unknown_command', message };
 }
 
-module.exports = { handleChatCommand, missionDemoCommand, campaignDemoCommand, groundHeightAt, pointInPoly, readTarget, validateGroundTarget, parseGiveArgs, resolveGiveItem, giveCommand, timeCommand, DAY_COMMAND_TIME, NIGHT_COMMAND_TIME, DEFAULT_SPAWN_NAME, SPAWN_REACH, GROUND_TOLERANCE, WORK_ORE_RADIUS, WORK_HITS };
+module.exports = { handleChatCommand, basegenCommand, planBlueprintSite, missionDemoCommand, campaignDemoCommand, groundHeightAt, pointInPoly, readTarget, validateGroundTarget, parseGiveArgs, resolveGiveItem, giveCommand, timeCommand, DAY_COMMAND_TIME, NIGHT_COMMAND_TIME, DEFAULT_SPAWN_NAME, SPAWN_REACH, GROUND_TOLERANCE, WORK_ORE_RADIUS, WORK_HITS, BASEGEN_MAX_RELIEF, BASEGEN_MAX_ENTRY_RISE };
