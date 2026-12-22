@@ -2,7 +2,9 @@
 
 **Last updated:** 2026-12-21  
 **Repository:** `C:\Users\Osman\Documents\deepseek-harness\default-workspace\qwen4-local\test_qwen_proj`  
-**Current branch/state:** `master` = `origin/master` = `21bc94b`, clean worktree, no agent server running.
+**Current branch/state:** `master` synced with `origin/master` (this handoff is
+a docs-only commit on top of code baseline `21bc94b`), clean worktree, no
+agent server running.
 
 This is the focused brief for picking up navigation work. The full historical
 handoff is [`BOT_WORK_HANDOFF.md`](BOT_WORK_HANDOFF.md) (read §6.1 at minimum).
@@ -339,7 +341,8 @@ below 100 on server and replicated bot snapshot with zero page errors.
 1. Read this file, then `BOT_WORK_HANDOFF.md` §6.1/§6.2, README “Navigation
    slice 1…” and the last two ledger entries.
 2. Run the three focused checks above from clean `master`. Confirm
-   `git status --short --branch` is clean and HEAD is `21bc94b` or later docs.
+   `git status --short --branch` is clean and HEAD is `21bc94b` or a later
+   docs-only commit.
 3. Inspect a real generated base without guessing: run `/basegen hut` (or use
    a probe with `baseBlueprints.install`/Room command on a fresh room),
    dump the actual `world.builds`/`world.deployables` records and compare
