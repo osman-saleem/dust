@@ -1,6 +1,13 @@
 # Dust — AI Agents, Living World, and Implementation Handoff
 
-**Status:** Design handoff written from the planning conversation on 2026-12-19.
+**Status (updated 2026-12-21, based on master e6daecf):** the current-state handoff is
+[`BOT_WORK_HANDOFF.md`](BOT_WORK_HANDOFF.md) — read that first for exact
+implemented scope, remaining Phase 5 polish limits, remaining Phase 6 caveats,
+verification workflow, in-game showcase commands and the untouched Phase 7–8
+roadmap. In short: Phases 1–6 are implemented (Phase 5/6 completion goal
+complete), Phases 7–8 are still design only. The original 2026-12-19 design
+handoff below is retained for design intent and the §6 roadmap done-when
+criteria; some of its "status" text below is historical.
 The original design and roadmap are kept below. **Phases 1–4 are now
 implemented as the incremental slices described in the root README.** Phase 1 supplies `server/agents/runtime.js` plus Room bot APIs,
 normal player replication, authoritative gun/bow targeting and attacks,

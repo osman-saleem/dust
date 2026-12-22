@@ -3,6 +3,10 @@
 Dust is a Three.js island survival and building game. It now runs as a shared
 multiplayer world over WebSockets.
 
+> **Current bot-work handoff:** [`BOT_WORK_HANDOFF.md`](BOT_WORK_HANDOFF.md) —
+> status (Phases 1–6 done; 7–8 left), test commands, in-game showcase commands
+> and next steps for another agent.
+
 ## Play
 
 1. Install Node.js 18 or newer (no npm packages are needed).
