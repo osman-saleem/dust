@@ -112,6 +112,7 @@ function spawnBotCommand(room, client, args, payload) {
     loadout: { tool: 'axe', items: [{ id: 'axe', count: 1 }] },
   });
   if (!bot) return fail('Bot limit reached (64).');
+  { const spawned = room.agents.get(bot.id); if (spawned) spawned._extra.spawnedBy = client.id; }
   const text = 'Spawned ' + bot.name + ' (' + bot.id + ') on the ground at ' +
     target.x.toFixed(1) + ', ' + groundY.toFixed(1) + ', ' + target.z.toFixed(1) + '.';
   systemMessage(room, null, text, true);
@@ -1225,6 +1226,91 @@ function basegenCommand(room, client, args, payload) {
     owner, requestedStyle: selected.requestedStyle, terrainFit: selected.terrainFit, position: { x: origin.x, y: site.baseY, z: origin.z, yaw: site.yaw, shift: shifted }, stats: baseBlueprints.validateBlueprint(blueprint).stats, message: text };
 }
 
+// ---- Map-scale terrain navigation slice 1 --------------------------------
+// `/walkto [botId] [x z | stop]` gives an ordinary /spawnbot bot a destination.
+// With no explicit coordinates the strict look-ray ground target is used.
+// `/navstatus [botId]` reports the planner/walker state. These commands use the
+// terrain-only global navigator in server/agents/terrain-navigation.js; they
+// do not claim walls/doors/buildings are in the mesh yet.
+const WALKTO_USAGE = 'Usage: /walkto [botId] - aim at the destination ground; /walkto [botId] <x> <z> - explicit world X Z; /walkto [botId] stop.';
+const latestOwnedBot = (room, client) => {
+  const bots = [...room.agents.bots.values()];
+  for (let i = bots.length - 1; i >= 0; i--) {
+    const rec = bots[i];
+    if (rec && rec.player && rec.player.alive !== false && rec._extra && rec._extra.spawnedBy === client.id) return rec;
+  }
+  return null;
+};
+function walkStatusText(room, rec, st) {
+  const p = rec.player, id = rec.id, name = p.name || id;
+  if (!st) return name + ' (' + id + ') has no terrain walk recorded.';
+  if (st.status === 'following') {
+    const remain = Math.hypot(st.goal.x - p.x, st.goal.z - p.z);
+    return name + ' (' + id + ') is walking: goal ' + st.goal.x.toFixed(1) + ', ' + st.goal.z.toFixed(1) + '; ' + remain.toFixed(1) + ' m to go, waypoint ' + Math.min(st.index + 1, st.waypoints.length) + '/' + st.waypoints.length + '; planned cost ' + st.cost.toFixed(1) + ' m, ' + st.nodes + ' smoothed nodes from ' + st.rawNodes + ' grid nodes, A* expanded ' + st.expanded + ' in ' + st.planMs + ' ms (terrain-only: walls/doors not modeled yet).';
+  }
+  if (st.status === 'arrived') return name + ' (' + id + ') arrived at ' + st.goal.x.toFixed(1) + ', ' + st.goal.z.toFixed(1) + ' (last terrain path: ' + st.cost.toFixed(1) + ' m, ' + st.nodes + ' smoothed nodes, expanded ' + st.expanded + ').';
+  if (st.status === 'cancelled') return name + ' (' + id + ') terrain walk cancelled (' + (st.reason || 'cancelled') + ').';
+  return name + ' (' + id + ') terrain walk failed: ' + (st.reason || 'failed') + '.';
+}
+function walkToCommand(room, client, args, payload) {
+  const fail = (text) => { systemMessage(room, client, text); return { handled: true, command: 'walkto', ok: false, reason: text }; };
+  const tokens = String(args || '').trim().split(/\s+/).filter(Boolean);
+  let rec = null, goal = null, stop = false;
+  const requestedId = tokens.length && !/^-?\d+(?:\.\d+)?$/.test(tokens[0]) && tokens[0] !== 'stop' ? tokens.shift() : null;
+  if (requestedId) {
+    rec = room.agents.get(requestedId);
+    if (!rec) return fail('Unknown bot "' + requestedId + '". ' + WALKTO_USAGE);
+  }
+  if (tokens.length && tokens[0].toLowerCase() === 'stop') {
+    stop = true; tokens.shift();
+    if (tokens.length) return fail(WALKTO_USAGE);
+  }
+  if (!rec) {
+    rec = latestOwnedBot(room, client);
+    if (!rec) return fail('No bot you spawned is available. Use /spawnbot first, or /walkto <botId>.');
+  }
+  const id = rec.id, p = rec.player;
+  if (stop) {
+    const cancelled = room.botStopWalk(id, 'command');
+    const text = cancelled ? 'Stopped ' + p.name + ' (' + id + ').' : p.name + ' (' + id + ') was not walking.';
+    systemMessage(room, client, text);
+    room.agents.record('command:walkto', { by: client.id, botId: id, action: 'stop', cancelled });
+    return { handled: true, command: 'walkto', ok: true, botId: id, action: 'stop', cancelled, message: text };
+  }
+  if (p.alive === false || !(p.health > 0)) return fail(p.name + ' (' + id + ') is dead.');
+  if (tokens.length === 2) {
+    const x = Number(tokens[0]), z = Number(tokens[1]);
+    if (!Number.isFinite(x) || !Number.isFinite(z)) return fail(WALKTO_USAGE);
+    goal = { x, z };
+  } else if (tokens.length === 0) {
+    const checked = validateGroundTarget(room, client, payload || {}, '/walkto');
+    if (!checked.ok) return fail(checked.message);
+    goal = { x: checked.target.x, z: checked.target.z };
+  } else return fail(WALKTO_USAGE);
+  const rt = room.agents;
+  if (rt.worker.isActive(id) || rt.actions.isBusy(id)) return fail(p.name + ' (' + id + ') is busy with a timed action or WorkerRunner job. Only a free /spawnbot bot can be walked in this slice.');
+  if (rt.tactics && rt.tactics.fighters.has(id)) return fail(p.name + ' (' + id + ') is controlled by the tactical runtime. Use a plain /spawnbot bot for /walkto in this slice.');
+  if (rt.navigation && rt.navigation.isNavigating(id)) return fail(p.name + ' (' + id + ') is already following an arena-navigation path.');
+  const result = room.botWalkTo(id, goal, { speed: 3.2 });
+  if (!result.ok) {
+    const reasonText = { start_not_walkable: p.name + ' (' + id + ') is standing on steep or non-dry terrain the terrain navigator cannot start from.', goal_not_walkable: 'That destination is not walkable dry land (water or too steep).', out_of_bounds: 'That destination is outside the island world.', unreachable: 'No walkable terrain route reaches that destination from ' + p.name + ' (' + id + ').', unknown_bot: 'Unknown bot.', dead_bot: p.name + ' (' + id + ') is dead.' }[result.reason] || ('Walk failed: ' + result.reason + '.');
+    return fail(reasonText);
+  }
+  const firstGoal = result.cost === 0;
+  const text = (firstGoal ? p.name + ' (' + id + ') is already at ' : 'Walking ' + p.name + ' (' + id + ') to ') + result.goal.x.toFixed(1) + ', ' + result.goal.z.toFixed(1) + ': terrain route ' + result.cost.toFixed(1) + ' m, ' + result.waypoints.length + ' waypoints (' + result.nodes + ' smoothed nodes from ' + result.rawNodes + ' raw, A* expanded ' + result.expanded + ' grid nodes in ' + result.planMs + ' ms). Terrain-only slice: walls, doors and trees are not modelled yet. Follow with /navstatus ' + id + '.';
+  systemMessage(room, client, text);
+  room.agents.record('command:walkto', { by: client.id, botId: id, goal: result.goal, waypoints: result.nodes, cost: Math.round(result.cost * 100) / 100, expanded: result.expanded });
+  return { handled: true, command: 'walkto', ok: true, botId: id, goal: result.goal, waypoints: result.waypoints, nodes: result.nodes, rawNodes: result.rawNodes, cost: result.cost, expanded: result.expanded, planMs: result.planMs, message: text };
+}
+function navStatusCommand(room, client, args) {
+  const token = String(args || '').trim();
+  const rec = token ? room.agents.get(token) : latestOwnedBot(room, client);
+  if (!rec) { const message = token ? 'Unknown bot "' + token + '".' : 'No bot you spawned is available. Use /spawnbot first, or /navstatus <botId>.'; systemMessage(room, client, message); return { handled: true, command: 'navstatus', ok: false, reason: message }; }
+  const st = room.botWalkState(rec.id), message = walkStatusText(room, rec, st);
+  systemMessage(room, client, message);
+  return { handled: true, command: 'navstatus', ok: true, botId: rec.id, status: st ? st.status : 'none', state: st, message };
+}
+
 // Returns {handled:true, command, ok, ...}; non-slash text is not handled here.
 function handleChatCommand(room, client, text, payload = {}) {
   const raw = typeof text === 'string' ? text.trim() : '';
@@ -1248,6 +1334,8 @@ function handleChatCommand(room, client, text, payload = {}) {
   if (command === 'mission') return missionDemoCommand(room, client, args, payload && typeof payload === 'object' ? payload : {});
   if (command === 'campaign') return campaignDemoCommand(room, client, args, payload && typeof payload === 'object' ? payload : {});
   if (command === 'basegen') return basegenCommand(room, client, args, payload && typeof payload === 'object' ? payload : {});
+  if (command === 'walkto') return walkToCommand(room, client, args, payload && typeof payload === 'object' ? payload : {});
+  if (command === 'navstatus') return navStatusCommand(room, client, args);
   if (command === 'squad') return squadOrderCommand(room, client, args);
   if (command === 'formation') return squadFormationCommand(room, client, args);
   if (command === 'role') return squadRoleCommand(room, client, args);
@@ -1260,7 +1348,7 @@ function handleChatCommand(room, client, text, payload = {}) {
     return { handled: true, command: 'noclip', ok: true, enabled: !!client.noclip, message };
   }
   if (command === 'help') {
-    const message = 'Commands: /spawnbot [name] - standing bot where you look. /basegen [style] [seed] - generate a walkable base blueprint and place it on the ground where you look (styles: ' + baseBlueprints.STYLES.join(', ') + '; /basegen help for details). /work [name] - Miner job beside ore. /spawnnode [stone|metal|sulfur|high_quality_metal] - ore where you look. /spawntree [pine|birch|maple|spruce] - tree where you look. /spawnhemp - hemp where you look. /noclip - toggle collision-free flying (WASD, Space/Ctrl, Shift faster). /kickbots - remove every bot. /give [item] [amount] - give yourself any item at any stack size (amount defaults to 1). /day - make it daytime. /night - make it nighttime. /squad [squadId] <attack|hold|retreat> - set tactical squad orders. /formation <squadId> <line|column|wedge> [spacing] - set opt-in squad formation. /role <botId> <leader|follower|flanker> - assign a fighter role. /tactics [rifle|bow|patrol] - start a tactical bot demo where you look (default rifle skirmish; bow = archer vs rifleman; patrol = blue squad walking a loop). /base [quick|raid] - start a production demo yard where you look (quick = build_plan craft; raid = gunpowder x5 -> rifle_ammo x1 chain on a real furnace). /mission [status] - start a full two-base raid demo where you look (ready chest -> equip -> stage -> travel -> C4 breach -> assault -> loot -> return -> deposit); status prints its live phase. /campaign [status] - start the full autonomous two-base arms race in a fresh room: both bots-only bases really gather raw nodes/trees, smelt and craft their own uzi+ammo package; Blue launches the raid when readiness passes and Red defends with its produced package; status reports both bases, production and defense. /help - show this.';
+    const message = 'Commands: /spawnbot [name] - standing bot where you look. /basegen [style] [seed] - generate a walkable base blueprint and place it on the ground where you look (styles: ' + baseBlueprints.STYLES.join(', ') + '; /basegen help for details). /work [name] - Miner job beside ore. /spawnnode [stone|metal|sulfur|high_quality_metal] - ore where you look. /spawntree [pine|birch|maple|spruce] - tree where you look. /spawnhemp - hemp where you look. /noclip - toggle collision-free flying (WASD, Space/Ctrl, Shift faster). /kickbots - remove every bot. /give [item] [amount] - give yourself any item at any stack size (amount defaults to 1). /day - make it daytime. /night - make it nighttime. /squad [squadId] <attack|hold|retreat> - set tactical squad orders. /formation <squadId> <line|column|wedge> [spacing] - set opt-in squad formation. /role <botId> <leader|follower|flanker> - assign a fighter role. /tactics [rifle|bow|patrol] - start a tactical bot demo where you look (default rifle skirmish; bow = archer vs rifleman; patrol = blue squad walking a loop). /base [quick|raid] - start a production demo yard where you look (quick = build_plan craft; raid = gunpowder x5 -> rifle_ammo x1 chain on a real furnace). /mission [status] - start a full two-base raid demo where you look (ready chest -> equip -> stage -> travel -> C4 breach -> assault -> loot -> return -> deposit); status prints its live phase. /campaign [status] - start the full autonomous two-base arms race in a fresh room: both bots-only bases really gather raw nodes/trees, smelt and craft their own uzi+ammo package; Blue launches the raid when readiness passes and Red defends with its produced package; status reports both bases, production and defense. /walkto [botId] [x z|stop] - walk a free /spawnbot bot to the ground you are aiming at or to explicit world X Z; with no botId uses the latest bot you spawned; stop cancels. /navstatus [botId] - show the terrain walk status of that bot, remaining waypoints/distance and last path stats. /help - show this.';
     systemMessage(room, client, message);
     return { handled: true, command: 'help', ok: true, message };
   }
@@ -1269,4 +1357,4 @@ function handleChatCommand(room, client, text, payload = {}) {
   return { handled: true, command, ok: false, reason: 'unknown_command', message };
 }
 
-module.exports = { handleChatCommand, basegenCommand, selectTerrainBlueprint, planBlueprintSite, missionDemoCommand, campaignDemoCommand, groundHeightAt, pointInPoly, readTarget, validateGroundTarget, parseGiveArgs, resolveGiveItem, giveCommand, timeCommand, DAY_COMMAND_TIME, NIGHT_COMMAND_TIME, DEFAULT_SPAWN_NAME, SPAWN_REACH, GROUND_TOLERANCE, WORK_ORE_RADIUS, WORK_HITS, BASEGEN_MAX_RELIEF, BASEGEN_MAX_ENTRY_RISE };
+module.exports = { handleChatCommand, basegenCommand, selectTerrainBlueprint, planBlueprintSite, missionDemoCommand, campaignDemoCommand, walkToCommand, navStatusCommand, groundHeightAt, pointInPoly, readTarget, validateGroundTarget, parseGiveArgs, resolveGiveItem, giveCommand, timeCommand, DAY_COMMAND_TIME, NIGHT_COMMAND_TIME, DEFAULT_SPAWN_NAME, SPAWN_REACH, GROUND_TOLERANCE, WORK_ORE_RADIUS, WORK_HITS, BASEGEN_MAX_RELIEF, BASEGEN_MAX_ENTRY_RISE };
