@@ -7,7 +7,10 @@
 follow-up 1 `fix/nav-seams-far-height` (`725c628`; seam bridges, connector
 clearance, continuous stairs, far aimed `/walkto`) and follow-up 2
 `fix/nav-multicluster-collision-navmesh` (`cc347ad`; multi-cluster A* offset,
-physical bot collision, `/navmesh` nearby points, faster connector clearance).
+physical bot collision, `/navmesh` nearby points, faster connector clearance),
+and follow-up 3 `fix/nav-bot-gravity` (`47a84de`; shared player/bot GRAVITY,
+real floor support, fall/landing and remote replication, probe I17/I18 +
+real-Edge gravity flow).
 Clean worktree, no agent server running. Run `git log --oneline -14` for exact
 hashes.
 
@@ -238,6 +241,18 @@ User report: a bot could not reach a plain foundation in the open (“No walkabl
 - **`/navmesh` overlay.** `/navmesh [on|off|toggle] [radius 4..80]`, default **12 m nearby window** around the player. `NavWorld.debugSnapshot({botId,overlay,focus,radius})` → local NavWorld nodes inside the true radius, categories 0 terrain green, 1..6 storey 0..5, 9 red = blocked by live scenery (`_allowedFor`), plus 8 m terrain-grid nodes inside the radius. Message `{t:'navmesh',on:true,revision,overlayRevision,radius,botId,nodes:[x,y,z,cat…],counts,pointSize:0.16}`. Client `17-loop-multiplayer.js`: `navmesh-debug-points` THREE.Points (vertexColors, depthTest false, renderOrder 100000), removed/disposed on `on:false` or disconnect. `Room.tick` resends when world/overlay revision or radius changes, or the player moved >3.5 m from the last focus (400 ms throttle). Tower1 default 12 m = 7,175 of 20,341 ctx nodes (35.3 %, max distance 11.99 m) — not the whole mesh; `/navmesh on 8` → 2,842 points (max 7.98 m). I16 tests toggle/radius/bounds/categories/invalid args/auto-refresh; real-Edge typed `/navmesh` → scene object count >500, far ≤13.5 m, depthTest false; `/navmesh off` → removed; zero page errors.
 - **Probes now:** `node dbg/nav_interior_unit.js` **ALL PASS 17/17** (I13 multi-cluster; I14 collision primitives; I15 forced illegal route: (a) look-ahead replan → arrives via real door with collisionHits 0, (b) lookahead budget exhausted → 80 hits/23 ticks, 0 penetration ticks, slides around the OUTSIDE corner, never inside, opens no door, failed collision_blocked; I16 `/navmesh`); real-Edge `node dbg/nav_interior_browser.js` **LIVE_BROWSER_OK true** (hut incl. `/navmesh` toggle, townhouse storey 1, rotated tower storey 2); `terrain_navigation_unit` 11/11, `nav_obstacles_unit` 11/11, `base_blueprints_unit` 36/36. Full 38-probe sweep green on branch and merged primary.
 
+### Follow-up 3 after user testing (2026-12-22 — bot gravity / falling after a floor is broken)
+
+User report: “if a bot is standing in a building and i break it, he stays floating in the air. so the bots need the same gravity applied to them as me.” There was no vertical body simulation for bots; a walker set planned heights while moving and idle bots simply kept the old y.
+
+- **Shared gravity.** `shared/game-rules.js` exports `GRAVITY = 25`; `client/stages/01-foundation.js` uses `globalThis.DustRules.GRAVITY`; `server/agents/runtime.js` uses `rules.GRAVITY`. One value, same semi-implicit integration as the player (`v -= GRAVITY*dt; y += v*dt`), with `BOT_GROUND_SNAP=0.6` mirroring client `SNAP_DIST` and `BOT_BODY_RADIUS=0.25`.
+- **Support query.** `NavWorld._supportIndex()` lazily buckets all piece surfaces from `this.pieces` (all foundations/floor tops/wall caps/stair treads/landing; importantly not `cluster.surfaces`, because skipped clusters still have real pieces) in 1 m cells. `supportAtOrBelow(x,z,maxY)` returns the highest such surface or terrain ≤ maxY; furniture/trees/rocks are not walkable. `supportUnderBody(x,z,maxY,radius=0.25)` takes centre + 12 rim samples, i.e. support under the bot's real circular footprint. It is derived from live world records (same revision as navigation) and never persisted.
+- **Per-bot vertical body.** `AgentRuntime._applyBotGravity(rec, elapsed)` runs for every living bot at the start of its loop iteration, before any controller. Grounded: a support within 0.6 m below is followed; support up to 0.6 m above still counts as ground, but is NOT snapped up here — the active walker owns stair/ramp interpolation. No support in that band → `onGround=false`, fall starts at rest, record `nav:gravity_fall_started`. Airborne: integrate gravity, query support under the footprint at the old feet height; if the next y reaches/crosses it, land on that real surface (`nav:gravity_landed` records fromY/y/fallMs/peakSpeed/ticks), set vy 0/onGround true; otherwise move down, increment fall ticks and broadcast. Every airborne y change sets `changed`, so `player:state` is sent each fall tick. `_vy`/`_fall` are transient and not saved. While `!p.onGround`, runtime pauses all controllers/routes after gravity (still ticks global actions/managers) and resumes when landed. A walk active at removal therefore lands, then its existing `structure_changed` replan runs from the new floor; scripted/tactics/worker bots also fall when their support disappears.
+- **Why `supportUnderBody`, not point support.** During a production 50 ms tick test of rotated `tower1`, the centre-only ground query at the stair-top → upper-floor seam returned only storey 0 while the bot was walking at base+5.94; the seam bridge is real but no polygon covers the centre for a few cm. Gravity wrongly began a fall at the stair top (paused walker, 2.84 m y jump when it resumed on the upper slab). With the 0.25 m footprint's rim samples the seam still supports the foot, tower flow stays at max dy ≤0.55 per tick (browser poll 0.49 m), and removing the whole 3 m floor tile under the standing bot still drops it to the next floor because no remaining support is within 0.25 m of the centre.
+- **Probes.** `nav_interior_unit.js` now **19/19**: I17 standing bot, real `build:remove` of its storey-1 floor → support upper → base; tick 1 drop 0.25 m/vy −2.5 at 100 ms, tick 2 drop 0.50 m, lands at real base floor after 5 ticks (drops 0.25,0.50,0.75,1.00,0.50), then 3 ticks onGround/vy 0; 4 airborne player:state broadcasts have successively lower y (this check would have caught the replication bug that the browser found). I18 active `/walkto` to ground after upper arrival, floor removed: first tick still following, moving=false, onGround=false, y −0.25; lands after 5 ticks; structure_changed replan event is AFTER landing; same walk arrives at lower ground goal in 25 more ticks, replans 1, no failure. `nav_interior_browser.js` now four flows: existing hut incl. `/navmesh` on/off, townhouse storey 1, rotated tower storey 2 all pass, plus D = townhouse storey1 → real build:remove → server falls → Edge remote target sees onGround=false with progressively lower targetY (midClient e.g. targetY=225.039, onGround=false while server is dropping) → display/target at lower base floor 222.414/onGround=true; zero page errors, `LIVE_BROWSER_OK true`.
+- **Verification.** Branch `fix/nav-bot-gravity` `47a84de` (parent `31245c1`) → merged `--no-ff` into master; full 38-probe sweep on branch `nav4-branch` green; focused on branch: `nav_interior_unit` 19/19; real Edge nav_interior + nav_obstacles browser `LIVE_BROWSER_OK true`. Docs (README, server README, handoff, ledger) then merged-primary sweep `nav4-merged` (see ledger). No server left running; ports free.
+- **Boundary.** Gravity only. Bots still do not jump, steer in air, use ladders/ropes, or take fall damage; dead bots do not fall; fixtures intentionally placed below the terrain height are ignored (never dragged further down). Bot support/collision footprint is 0.25 m, not the human's 0.6 m. All earlier navigation boundaries unchanged (WorkerRunner/tactics/missions still not wired to NavWorld; no multi-bot door lease; 90k-cell cap; no incremental tiles; scenery circles conservative; player/bot bodies not mutual obstacles).
+
 
 ### Slice 1 / 1b summary (still valid, don't redo)
 
@@ -281,7 +296,7 @@ Still **not** supported / approximated:
   bot just sees the real open/closed state (uses open door, or opens for
   itself when it arrives); no leave-open policy for combat/urgent; no
   closing of doors someone else already opened;
-- no ladders as vertical links, no jumping/dropping, no window traversal
+- no ladders as vertical links, no jumping or planned drop-down routes (accidental support loss now falls), no window traversal
   (glass gap unwalkable because sill is 1.0 m); straight `stairs` handled by
   geometry but basegen only emits L/U; unknown/malformed pieces skipped and
   counted in `NavWorld.unsupported`;
@@ -334,10 +349,10 @@ node --check server/agents/nav-world.js
 node --check server/agents/terrain-navigation.js
 node dbg/terrain_navigation_unit.js        # ALL PASS 11/11
 node dbg/nav_obstacles_unit.js             # ALL PASS 11/11
-node dbg/nav_interior_unit.js              # ALL PASS 17/17  (slice 2 + follow-ups 1&2)
+node dbg/nav_interior_unit.js              # ALL PASS 19/19  (slice 2 + follow-ups 1,2,3)
 node dbg/base_blueprints_unit.js           # ALL PASS 36/36
 node dbg/nav_obstacles_browser.js          # real Edge; exit 0, LIVE_BROWSER_OK true
-node dbg/nav_interior_browser.js           # real Edge; exit 0, LIVE_BROWSER_OK true (hut + townhouse storey 1)
+node dbg/nav_interior_browser.js           # real Edge; exit 0, LIVE_BROWSER_OK true (4 flows incl. gravity)
 ```
 
 Full sweep: the established **38-probe** list from the last ledger entry
