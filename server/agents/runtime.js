@@ -17,6 +17,7 @@ const { WorkerRunner, syncDoorGates } = require('./worker');
 const { JobBoard } = require('./jobs');
 const { BaseManager } = require('./base-manager');
 const { TerrainWalker } = require('./terrain-navigation');
+const rules = require('../../shared/game-rules');
 const { PLAYER_COLORS, BACKPACK_SLOTS, ARROW_SPEED, ARROW_GRAVITY, ARROW_EYE_HEIGHT } = config;
 
 const MAX_BOTS = 64;
@@ -159,7 +160,7 @@ class AgentRuntime {
       yaw: restored ? clampNum(rp.yaw, -1e6, 1e6, yaw) : yaw,
       headYaw: restored ? clampNum(rp.headYaw, -1e6, 1e6, yaw) : yaw,
       pitch: restored ? clampNum(rp.pitch, -1.6, 1.6, pitch) : pitch,
-      ready: true, health, hunger: 100, water: 100, alive, diedAt: null,
+      ready: true, health, hunger: restored ? clampNum(rp.hunger, 0, 100, 100) : 100, water: restored ? clampNum(rp.water, 0, 100, 100) : 100, alive, diedAt: null,
       moving: resumingWalk, sprinting: false, onGround: true, speed: resumingWalk ? route.speed : 0,
       tool: loadout.tool, swing: null, bow: null,
     };
@@ -239,6 +240,16 @@ class AgentRuntime {
     for (const rec of this.bots.values()) {
       const p = rec.player;
       if (world.players.get(rec.id) !== p) continue;
+      // Bots are alive game actors too: hunger and water drain on the same
+      // real game-time rates the owner client uses for a human (1 point/min
+      // walking/idle, 10/min sprinting), clamped at zero. There is no invented
+      // starvation damage, matching client survival semantics. Values are
+      // carried on player:state and persisted with the bot's player record.
+      if (p.alive && p.health > 0 && elapsed > 0) {
+        const perSec = (p.sprinting ? rules.SURVIVAL_RATES.sprintPerMinute : rules.SURVIVAL_RATES.normalPerMinute) / 60;
+        p.hunger = Math.max(0, p.hunger - perSec * elapsed);
+        p.water = Math.max(0, p.water - perSec * elapsed);
+      }
       if (!p.alive || !(p.health > 0)) {
         if (this.worker) this.worker.tickBot(rec, elapsed);
         if (p.moving || p.speed) { p.moving = false; p.speed = 0; this._broadcastState(p); }

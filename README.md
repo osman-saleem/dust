@@ -6,8 +6,9 @@ multiplayer world over WebSockets.
 > **Current bot-work handoff:** [`BOT_WORK_HANDOFF.md`](BOT_WORK_HANDOFF.md) —
 > status (Phases 1–7 done, including the autonomous tools-only arms race;
 > base blueprint generation is merged; navigation slice 1 — whole-island
-> terrain walking and `/walkto` — is in place; the rest of map/building/door
-> navigation and Phase 8 hardening remain), test commands, in-game showcase
+> terrain walking, live dynamic collision-obstacle avoidance and bot survival
+> vitals, with `/walkto` — is in place; the rest of building/door navigation
+> and Phase 8 hardening remain), test commands, in-game showcase
 > commands and next steps for another agent.
 
 ## Play
@@ -2932,7 +2933,7 @@ package, and one launches a real raid with no human job writes.
   than a dedicated spectator window. Missions/defences are derived in-memory
   state; durable persistence is Phase 8, which remains not started.
 
-### Navigation slice 1 — whole-island terrain walking + `/walkto`
+### Navigation slice 1 — whole-island terrain walking, dynamic collision avoidance, bot vitals + `/walkto`
 
 The old Phase 3 navigation mesh is still a small hand-bounded arena for worker
 probes; it is not map navigation. Slice 1 adds a separate map-scale terrain
@@ -2948,7 +2949,8 @@ control a `/spawnbot` actor.
   following/arrived/cancelled/failed, remaining distance and waypoint
   index/total, planned route cost and last A* timings. Both commands give
   private Dust chat replies; the walker is replicated through the ordinary
-  `player:state` stream and costs no client-side setup. `/spawnbot` now marks
+  `player:state` stream and needs no manual client setup: once online, the
+  page automatically sends its current collision catalog. `/spawnbot` marks
   the bot with the player who created it so the no-id forms are unambiguous.
 - **Global terrain graph.** The whole 8400 m × 8400 m island is sampled at
   8 m spacing into 1051×1051 = 1,104,601 nodes. A node is walkable only above
@@ -2988,22 +2990,93 @@ control a `/spawnbot` actor.
   clears derived walks. Only an idle plain `/spawnbot` bot is accepted:
   WorkerRunner/action-busy bots, registered tactical fighters and bots on
   arena paths are refused with a clear message.
-- **Slice boundary — terrain only.** Player-built walls, doors, foundations,
-  floors/stairs, furniture, trees and rocks are NOT in this graph yet, and
-  dynamic bot avoidance is not applied here. `/walkto` texts explicitly say
-  so. This slice is the map-scale base for the next slices: (2) synchronize
-  real builds/deployables/footprints and floors into navigation tiles, then
-  (3) door portals + approach/open/cross/close state machine, then full
-  integration with WorkerRunner/tactics and performance/LOD. The `/basegen`
-  blueprints are real world geometry ready to feed those dynamic slices; do
-  not assume `/walkto` walks through doors or around buildings yet.
-- **Probe.** `node dbg/terrain_navigation_unit.js` **11/11** (N1, N1b, N2, N3,
-  N4, N4b, N5, C1–C4). It covers the whole-island bake counts, water/slope/
-  bounds refusals, direct + winding + cross-map routes, random-pair path
-  validity, `/spawnbot` ownership, aimed `/walkto` with no arguments, real
-  room-tick arrival on terrain, `/navstatus`, stop, sea/unknown-bot refusals,
-  and an explicit-coordinate 280 m detour on a fresh `/spawnbot` actor that
-  passes every smoothed waypoint and never steps on unwalkable terrain.
+- **Dynamic collision obstacles (trees, resource nodes, logs, rocks, cabin).**
+  Trees, ore/resource rocks, logs and other pieces are dynamic world actors,
+  not a hard-coded obstacle list. The client derives a compact catalog from
+  the *current* rendered `colliders` array: type-0 trees/trunks/harvestable
+  nodes/furnaces as their real trunk circles; alive fallen logs and boulders
+  as conservative bounding circles around their real XZ footprint vertices;
+  and the original static cabin boxes as circles. Dynamic constructed walls/
+  foundations are deliberately not in this catalog yet. Each entry is
+  `[round(x*10), round(z*10), ceil(radius*100)]`. The page sends the catalog
+  automatically shortly after welcome and re-hashes it twice a second; a
+  changed signature (a `/spawntree`, `/spawnnode`, chopped/fallen tree, dead
+  log or respawn) is re-sent in ≤11 bounded chunks, and `/walkto` forces a
+  final freshness check before its chat op. On the live scene the catalog has
+  32,657 footprints (26,683 trees + 2,013 resource nodes/etc. type-0, 2,336
+  type-2 logs/branches, 1,598 boulders, 25 cabin boxes; ~580 KB compact JSON).
+  The server validates/bounds chunks, stores the catalog as derived per-room
+  data (never persisted), and increments `navObstacles.revision` atomically.
+  `TerrainNavigator.buildObstacleOverlay(circles)` inflates each circle by
+  agent clearance `0.36 + 0.04 = 0.40 m` and builds per-room typed
+  `blockedNodes`/`blockedEdges` over the shared terrain graph plus a sparse
+  bucket index for exact point/0.2 m-sampled segment tests. A* skips blocked
+  nodes and directed edges; string-pulled shortcuts must clear every obstacle
+  circle as well as the terrain. The first real-catalog overlay took ~88 ms
+  (24,237 blocked grid nodes / ~135k blocked outgoing edge bits); typical
+  local plans stay ~0–1 ms, a 1.86 km route with overlay took ~21 ms
+  (8 waypoints, ~2.25 km) and a 2.9 km route ~65 ms (18 waypoints). Obstacles
+  are circles, so logs/boulders over-approximate their footprint rather than
+  modelling their exact silhouette; narrow gaps may be treated as blocked.
+  `/walkto` replies say `Static collision avoidance ON` with catalog count/
+  revision and still warn that constructed walls/doors/floors are not
+  modelled yet. If no client catalog was ever synced (for example a raw
+  headless command probe), it falls back to the old terrain-only message.
+- **Live dynamic changes while a bot is walking.** `TerrainWalker` stores the
+  room catalog revision with each path. When a new revision arrives (a piece
+  spawned in, was removed or respawned), the next `Room.tick` rebuilds/uses
+  the new overlay and replans from the bot's real current position to the same
+  goal. If the new piece appeared on top of the bot, `nearestFreePoint`
+  resolves penetration to the nearest free walkable point (bounded ≤12 m,
+  normally the inflated circle boundary just outside the trunk), records
+  `nav:terrain_escaped_obstacle` with distance, then plans from there; a
+  normal replan records `nav:terrain_replanned` (`reason:
+  obstacle_catalog_changed`, `catalogRevision`, new nodes/cost/timing). If the
+  destination itself is now blocked, the state becomes failed with
+  `replan_goal_blocked`, the bot broadcasts moving=false/speed=0 immediately
+  and stays put instead of continuing into the new obstacle. Clearing an
+  obstacle re-syncs an empty catalog, clears the overlay and replans to the
+  direct route. `/navstatus` includes obstacle-aware/circle/replan info in the
+  walk state; `/walkto` refuses starts/goals inside a footprint with
+  `start_blocked`/`goal_blocked` guidance.
+- **Hunger/water for bots.** All living bots now deplete hunger and water on
+  the authoritative Room clock in `AgentRuntime.tick`, using the same
+  `SURVIVAL_RATES` as the human owner client: normal 1 point/minute walking or
+  idle (sprinting flag 10/minute), clamped at 0. Values are part of the real
+  bot `player` record, broadcast in ordinary `player:state` while the walker
+  moves, and persisted/restored instead of resetting to 100. Client survival
+  explicitly invents no starvation/dehydration damage yet, so health remains
+  unaffected at zero; this mirrors that rule. A ~8.1 s obstacle-detour walk
+  drained both hunger and water by ~0.135, health stayed 100, and the client's
+  remote-bot snapshot showed the lowered vitals.
+- **Slice boundary.** Terrain plus the live static-scenery collision catalog
+  above is now avoided; player-built/dynamic walls, doors, foundations,
+  floors/stairs, furniture/building colliders, multi-level walkable surfaces
+  and pass-through door portals are NOT in this overlay yet. The original
+  cabin is approximated as circles; `/basegen` builds are not walkable-by-
+  doorway/interior navigation yet. The next slices remain: (2) real builds/
+  deployables/floors/doors from authoritative world records with a layered
+  navigation mesh, (3) door approach/open/cross/close state machine, then
+  full WorkerRunner/tactics integration and performance/LOD. A `/walkto` bot
+  still cannot enter a base through its door or climb its stairs.
+- **Probes.** `node dbg/terrain_navigation_unit.js` **11/11** (N1, N1b, N2, N3,
+  N4, N4b, N5, C1–C4) covers the terrain graph/bake, water/slope refusals,
+  direct/winding/cross-map routes, random-pair validity, ownership, aimed
+  `/walkto`, arrival, `/navstatus`, stop, and a 280 m detour with no explicit
+  obstacle catalog. `node dbg/nav_obstacles_unit.js` **11/11** (O1–O6, V1–V4)
+  covers the inflated-circle overlay/detour/inside-goal refusals, chunk
+  protocol validation, real obstacle-following walking, dynamic spawn during
+  a walk, dynamic removal/direct replan, a real-size r1.5 tree spawning on the
+  bot with depenetration + replan, blocked-goal clean stop, walking/idle
+  vitals drain, zero clamp/no damage, broadcast values and restore
+  persistence. `node dbg/nav_obstacles_browser.js` is the real-Edge live
+  probe: it typed `/spawnbot Walker`, `/walkto`, then `/spawntree pine` aimed
+  at `(170,-160)` while the bot walked `(160,-160) → (180,-160)`; the scene's
+  automatic sync went 32,657→32,658 footprints / revision 1→2, the r1.5 pine
+  was in the new overlay, the bot resolved a 1.91 m penetration, replanned
+  once to 3 waypoints (22.49 m), passed the tree center at ≥1.9 m and arrived
+  exactly on terrain; server hunger/water fell below 100 and the remote-bot
+  snapshot replicated lowered values with zero page errors.
 
 ## Persistent world state
 
