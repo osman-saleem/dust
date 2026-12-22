@@ -26,6 +26,12 @@ const MAX_EVENTS = 200;
 const DEFAULT_SPEED = 2.4;
 const BOT_ID_RE = /^[A-Za-z0-9_-]{3,40}$/;
 const BOT_TOOLS = new Set(['', 'axe', 'pickaxe', 'bow', 'rifle', 'uzi']);
+// The same downward acceleration as the browser player (shared/game-rules.js).
+// BOT_GROUND_SNAP mirrors the client's SNAP_DIST: a floor within one step is
+// followed, a floor that disappears from under the feet by more means a fall.
+const BOT_GRAVITY = rules.GRAVITY;
+const BOT_GROUND_SNAP = 0.6;
+const BOT_BODY_RADIUS = 0.25; // same circular footprint the walker collides with
 
 function teamIdOf(value) {
   const s = typeof value === 'string' ? value : (typeof value === 'number' && Number.isFinite(value) ? String(value) : '');
@@ -219,6 +225,84 @@ class AgentRuntime {
     this.room.broadcast({ t: 'player:state', state: { ...player } });
   }
 
+  // Vertical body simulation for every living bot, independent of which
+  // controller currently owns it. The terrain walker already drives planned
+  // heights while walking; this pass is the physical floor underneath that:
+  // if the slab/floor/foundation stops existing, the bot loses support, falls
+  // under the player's gravity and lands on the next real surface (or the
+  // terrain). It runs before controllers, and while airborne controllers are
+  // paused in tick(), so no route can keep the body hanging at the old height.
+  _applyBotGravity(rec, elapsed) {
+    const p = rec.player;
+    if (!p.alive || !(p.health > 0) || !(elapsed > 0)) return false;
+    if (![p.x, p.y, p.z].every(Number.isFinite)) return false;
+    const nav = this.terrainWalker.navigatorFor();
+    const terrainY = nav.heightAt(p.x, p.z);
+    if (!Number.isFinite(terrainY)) return false;
+    // Arena probes and old test fixtures can place a bot below the terrain
+    // height field. That is not a reachable in-game position (real terrain is
+    // solid), so never drag such a fixture further down.
+    if (terrainY > p.y + BOT_GROUND_SNAP) { rec._vy = 0; return false; }
+    const world = this.room.getNavWorld();
+    let vy = Number.isFinite(rec._vy) ? rec._vy : 0;
+    let changed = false;
+    const now = Date.now();
+    if (p.onGround !== false) {
+      const support = world.supportUnderBody(p.x, p.z, p.y + BOT_GROUND_SNAP, BOT_BODY_RADIUS);
+      // Grounded: a surface within one step below holds the body and is
+      // followed down (terrain dips, stair ramps). A surface up to one step
+      // ABOVE also counts as ground — the bot is standing at the foot of a
+      // stair/step — but do not snap the body up to it here: an active walker
+      // owns that climb and interpolates y along its real stair/tread route.
+      // Yanking y up to the next slab would fight that interpolation at the
+      // top of a U-stair and make the following tick look unsupported.
+      if (support !== null && support >= p.y - BOT_GROUND_SNAP - 1e-9) {
+        if (support < p.y - 1e-9) { p.y = support; changed = true; }
+        if (p.onGround !== true) { p.onGround = true; changed = true; }
+        rec._vy = 0;
+        if (changed) this._broadcastState(p);
+        return changed;
+      }
+      // The highest surface below the feet is now more than one step down:
+      // there is nothing to stand on. Start the fall from rest.
+      p.onGround = false;
+      p.moving = false; p.speed = 0; p.sprinting = false;
+      rec._vy = 0; vy = 0;
+      rec._fall = { fromY: p.y, startedAt: now, peakSpeed: 0, ticks: 0 };
+      changed = true;
+      this.record('nav:gravity_fall_started', { botId: rec.id, fromY: p.y, x: p.x, z: p.z });
+    }
+    // Airborne, same semi-implicit step the player uses:
+    //   v -= GRAVITY * dt;  y += v * dt
+    vy -= BOT_GRAVITY * elapsed;
+    const oldY = p.y, nextY = oldY + vy * elapsed;
+    if (rec._fall) rec._fall.peakSpeed = Math.max(rec._fall.peakSpeed || 0, -vy);
+    // Sweep for the highest support at or below the old feet. Any surface the
+    // body crossed this tick stops it; it cannot tunnel through a lower floor.
+    const support = world.supportUnderBody(p.x, p.z, oldY + 1e-4, BOT_BODY_RADIUS);
+    let landed = false;
+    if (support !== null && nextY <= support + 1e-9) {
+      p.y = support; vy = 0; landed = true; p.onGround = true; changed = true;
+    } else {
+      if (p.y !== nextY) changed = true; // replicate every airborne step, not only start/land
+      p.y = nextY;
+      if (p.onGround !== false) { p.onGround = false; changed = true; }
+      if (rec._fall) rec._fall.ticks = (rec._fall.ticks || 0) + 1;
+    }
+    rec._vy = vy;
+    if (landed) {
+      const fall = rec._fall;
+      p.moving = false; p.speed = 0; p.sprinting = false;
+      this.record('nav:gravity_landed', { botId: rec.id, fromY: fall ? fall.fromY : oldY, y: p.y, fallMs: fall ? now - fall.startedAt : 0,
+        peakSpeed: fall ? fall.peakSpeed || 0 : 0, ticks: fall ? fall.ticks || 0 : 0 });
+      rec._fall = null; rec._vy = 0;
+    } else {
+      p.moving = false; p.speed = 0; p.sprinting = false;
+    }
+    if (changed) this._broadcastState(p);
+    return changed;
+  }
+
   tick(now, dt) {
     // Bound one server step so an event-loop stall cannot teleport a walker.
     const elapsed = clampNum(dt, 0, 0.1, 0);
@@ -255,7 +339,15 @@ class AgentRuntime {
         if (p.moving || p.speed) { p.moving = false; p.speed = 0; this._broadcastState(p); }
         continue;
       }
+      // Physical gravity owns the vertical body for every controller. While
+      // the bot is falling, pause its controller and the fixed route; it lands
+      // first, then the active controller resumes/replans from the new floor.
+      if (elapsed > 0) this._applyBotGravity(rec, elapsed);
       if (this.tactics) this.tactics.observe(rec, now);
+      if (!p.onGround) {
+        if (p.moving || p.speed) { p.moving = false; p.speed = 0; this._broadcastState(p); }
+        continue;
+      }
       if (this.actions.isBusy(rec.id)) continue;
       if (this.tactics && this.tactics.tickBot(rec, now, elapsed)) continue;
       // Phase 4: an explicit worker step list owns this bot while running or

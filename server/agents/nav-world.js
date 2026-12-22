@@ -396,6 +396,75 @@ class NavWorld {
     return this._solidIdx;
   }
 
+  // ---- standing support / gravity ------------------------------------------
+  // Lazily bucket every walkable surface (foundation/floor tops, wall caps,
+  // stair treads and landings) into 1 m cells. Deliberately built from
+  // `this.pieces`, not cluster.surfaces: a cluster skipped by the local graph
+  // builder is still real geometry a bot can stand on or fall past. Terrain is
+  // queried separately from the deterministic height sampler.
+  _supportIndex() {
+    if (this._supportIdx) return this._supportIdx;
+    const surfaces = [], buckets = new Map(), CELL = 1.0;
+    for (const piece of this.pieces) for (const s of piece.surfaces) {
+      let bb;
+      if (s.kind === 'stair') {
+        bb = { minX: Infinity, maxX: -Infinity, minZ: Infinity, maxZ: -Infinity };
+        for (const pts of s.polys) {
+          const b = shapeBBox(pts);
+          if (b.minX < bb.minX) bb.minX = b.minX; if (b.maxX > bb.maxX) bb.maxX = b.maxX;
+          if (b.minZ < bb.minZ) bb.minZ = b.minZ; if (b.maxZ > bb.maxZ) bb.maxZ = b.maxZ;
+        }
+      } else bb = shapeBBox(s.pts);
+      if (!Number.isFinite(bb.minX) || !Number.isFinite(bb.maxX) || !Number.isFinite(bb.minZ) || !Number.isFinite(bb.maxZ)) continue;
+      const index = surfaces.length; surfaces.push(s);
+      const ix0 = Math.floor(bb.minX / CELL), ix1 = Math.floor(bb.maxX / CELL);
+      const iz0 = Math.floor(bb.minZ / CELL), iz1 = Math.floor(bb.maxZ / CELL);
+      for (let iz = iz0; iz <= iz1; iz++) for (let ix = ix0; ix <= ix1; ix++) {
+        const key = ix * 100000 + iz; let arr = buckets.get(key); if (!arr) { arr = []; buckets.set(key, arr); } arr.push(index);
+      }
+    }
+    this._supportIdx = { surfaces, buckets, cell: CELL };
+    return this._supportIdx;
+  }
+
+  // Highest real standing surface at (x,z) whose top is at or below maxY.
+  // Includes terrain as the floor of last resort. Returns null only for a
+  // non-finite query; inside the island the deterministic terrain always has
+  // a height. Furniture, tree trunks and rocks are not standing surfaces.
+  supportAtOrBelow(x, z, maxY) {
+    if (!Number.isFinite(x) || !Number.isFinite(z) || !Number.isFinite(maxY)) return null;
+    let best = null;
+    const { surfaces, buckets, cell } = this._supportIndex();
+    const ix = Math.floor(x / cell), iz = Math.floor(z / cell);
+    const arr = buckets.get(ix * 100000 + iz);
+    if (arr) for (let k = 0; k < arr.length; k++) {
+      const y = surfaceHeightAt(surfaces[arr[k]], x, z);
+      if (y !== null && Number.isFinite(y) && y <= maxY + 1e-6 && (best === null || y > best)) best = y;
+    }
+    const th = this.heightAt(x, z);
+    if (Number.isFinite(th) && th <= maxY + 1e-6 && (best === null || th > best)) best = th;
+    return best;
+  }
+
+  // Support for a circular bot footprint: the highest surface under the
+  // centre or under any point of its rim. A small seam between modelled stair
+  // and floor polygons (the graph's own <=0.46 m seam bridges) can otherwise
+  // make a foot that is physically still resting on the edge look airborne;
+  // equivalently, a bot at the lip of a real hole stays up while part of its
+  // body is over solid floor and falls once its whole footprint is over the
+  // hole. `radius: 0` is the exact point query above.
+  supportUnderBody(x, z, maxY, radius = BOT_RADIUS) {
+    let best = this.supportAtOrBelow(x, z, maxY);
+    if (!(radius > 0)) return best;
+    const RINGS = 12;
+    for (let i = 0; i < RINGS; i++) {
+      const a = i * (Math.PI * 2 / RINGS);
+      const y = this.supportAtOrBelow(x + Math.cos(a) * radius, z + Math.sin(a) * radius, maxY);
+      if (y !== null && (best === null || y > best)) best = y;
+    }
+    return best;
+  }
+
   // Push a bot footprint (circle radius r at feet height y) out of overlap
   // with structure solids, closed doors and (if supplied) the live scenery
   // overlay circles. Iterates a few times so corner / overlapping pushes settle;
