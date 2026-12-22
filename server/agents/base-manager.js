@@ -81,15 +81,17 @@ class BaseManager {
         if (!Object.values(config.FURNACE_RECIPES).some((r) => r.output === candidate)) continue;
         itemId = candidate; recipeId = null;
       }
-      const containerUid = typeof raw.containerUid === 'string' && raw.containerUid ? raw.containerUid : (targets[0] && targets[0].containerUid);
+      const listed = Array.isArray(raw.containerUids) ? raw.containerUids.filter((u) => typeof u === 'string' && u) : null;
+      const containerUid = listed && listed.length ? listed[0] : (typeof raw.containerUid === 'string' && raw.containerUid ? raw.containerUid : (targets[0] && targets[0].containerUid));
       if (!containerUid) continue;
+      const containerUids = [...new Set([containerUid, ...(listed || [])])];
       const defaultCount = recipe ? recipe.outCount : 1;
       const count = raw.count !== undefined ? Math.floor(Number(raw.count)) : defaultCount;
       if (!Number.isSafeInteger(count) || count <= 0) continue;
       const bid = cleanText(raw.id || ('bill-' + (bills.length + 1)), 48, 'bill-' + (bills.length + 1));
       if (bills.some((b) => b.id === bid)) continue;
       const furnaceUid = typeof raw.furnaceUid === 'string' && raw.furnaceUid ? raw.furnaceUid : (typeof plan.furnaceUid === 'string' && plan.furnaceUid ? plan.furnaceUid : null);
-      bills.push({ id: bid, recipeId, itemId, count, containerUid, furnaceUid });
+      bills.push({ id: bid, recipeId, itemId, count, containerUid, containerUids, furnaceUid });
     }
     // Build orders: authored blueprint pads. Each builds a real foundation
     // (requires build_plan in the worker or its supply chest) and then places
@@ -273,11 +275,26 @@ class BaseManager {
       if (bill.status === 'complete') continue;
       if (this._activeJobs().some((j) => j.type === 'craft_bill' && j.params.billId === bill.id)) continue;
       if ((this.failures.get('bill|' + bill.id) || 0) >= this.plan.maxAttempts) { bill.status = 'failed'; bill.gap = bill.gap || 'attempts_exhausted'; continue; }
-      // One active craft bill per chest at a time: its plan is derived from
-      // settled live stock, and its reservation prevents a second bill from
-      // spending the same physical ingredients concurrently.
-      if (this.board.activeReservations().some((r) => r.kind === 'craft_container' && r.key === bill.containerUid)) continue;
-      let planned = this._planBill(bill), rawItems = null;
+      // Multi-container sourcing: candidates are the bill's authored
+      // containerUids (or just containerUid). Skip candidates another active
+      // bill already holds; rank the rest by rule — fully executable live
+      // stock first, then raw-need plans whose missing inputs are sourceable
+      // (gather deps), then other blocked plans (authored order breaks ties).
+      // The chosen chest becomes the bill's container for this attempt.
+      const candidates = (Array.isArray(bill.containerUids) && bill.containerUids.length ? bill.containerUids : [bill.containerUid])
+        .filter((uid) => !this.board.activeReservations().some((r) => r.kind === 'craft_container' && r.key === uid));
+      if (!candidates.length) { bill.status = 'blocked'; bill.gap = 'containers_busy'; bill.gapDetail = { containerUids: bill.containerUids || [bill.containerUid] }; continue; }
+      let chosenUid = null, planned = null, bestRank = 99;
+      for (const uid of candidates) {
+        const probe = uid === bill.containerUid ? bill : { ...bill, containerUid: uid };
+        const p = this._planBill(probe);
+        let rank = 0;
+        if (p.blocked === 'raw_materials_needed') rank = Object.keys(p.rawNeeds || {}).every((it) => this._allSources().some((s) => s.itemId === it)) ? 1 : 3;
+        else if (p.blocked) rank = 2;
+        if (rank < bestRank) { bestRank = rank; chosenUid = uid; planned = p; if (rank === 0) break; }
+      }
+      if (chosenUid && chosenUid !== bill.containerUid) { bill.containerUid = chosenUid; this.room.agents.record('manager:bill_container', { manager: this.id, billId: bill.id, containerUid: chosenUid }); }
+      let rawItems = null;
       if (planned.blocked === 'raw_materials_needed') {
         // Missing raw inputs can come from configured real sources as gather
         // subjobs. The bill job is created now against the projected incoming
