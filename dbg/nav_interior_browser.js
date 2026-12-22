@@ -107,14 +107,31 @@ const near = (a, b, eps) => Number.isFinite(a) && Number.isFinite(b) && Math.abs
       const st = room.botWalkState(bot.id);
       await sleep(700);
       const remote = await page.evaluate((id) => { const r = __island.multiplayer.remotePlayers.find((x) => x.botId === id || x.id === id); return r ? { x: r.x, y: r.y, z: r.z, alive: r.alive } : null; }, bot.id);
+      // /navmesh through the real chat: a nearby-only THREE.Points overlay must
+      // appear in the scene and disappear again on /navmesh off.
+      await say(page, '/navmesh');
+      let navState = null;
+      for (let i = 0; i < 50 && !navState; i++) {
+        await sleep(150);
+        navState = await page.evaluate(() => {
+          const o = __island.scene.getObjectByName('navmesh-debug-points'); if (!o) return null;
+          const a = o.geometry.attributes.position, cam = __island.camera.position; let far = 0;
+          for (let k = 0; k < a.count; k++) { const d = Math.hypot(a.getX(k) - cam.x, a.getZ(k) - cam.z); if (d > far) far = d; }
+          return { count: a.count, far, size: o.material.size, depthTest: o.material.depthTest };
+        });
+      }
+      await say(page, '/navmesh off');
+      let navOff = false;
+      for (let i = 0; i < 50 && !navOff; i++) { await sleep(100); navOff = await page.evaluate(() => !__island.scene.getObjectByName('navmesh-debug-points')); }
       const inHut = Math.abs(p.x + 221) < 1.5 && p.z < -134.25 && p.z > -137;
       const hutOk = made && spawned && started && st0 && st0.status === 'following' && st0.structureAware === true && st0.gateCount === 1 && st0.goal.level === 0 && Math.abs(st0.goal.y - base) < 1e-9 &&
         st && st.status === 'arrived' && Math.abs(p.y - base) < 1e-4 && inHut && Math.abs(p.x - st.goal.x) < 1e-6 && Math.abs(p.z - st.goal.z) < 1e-6 &&
         room.world.builds.size === 6 && rendered.pieces === 6 && rendered.doors.length === 1 && door.data.open === false && st.doorsOpened === 1 && st.doorsClosed === 1 && sawOpening && sawOpen && sawClosed && crossing && crossing.open === true &&
         remote && Math.abs(remote.y - base) < 1e-3 && Math.abs(remote.x - p.x) < 0.05 && Math.abs(remote.z - p.z) < 0.05 &&
         aimHit && Math.abs(aimHit.y - base) < 0.06 && Math.abs(aimHit.x + 221) < 0.7 && aimHit.z < -134.3 &&
+        navState && navState.count > 500 && navState.count < 40000 && navState.far <= 13.5 && navState.depthTest === false && navOff &&
         cmdEvt && cmdEvt.structureAware === true && errs.length === 0;
-      summary.push({ scenario: 'hut', ok: !!hutOk, made, spawned, status: st && st.status, reason: st && st.reason, pos: [p.x, p.y, p.z], baseY: base, goal: st && st.goal, gates: st && st.gateCount, opened: st && st.doorsOpened, closed: st && st.doorsClosed, sawOpening, sawOpen, sawClosed, crossing, aimHit, remote, errs: errs.slice(0, 4) });
+      summary.push({ scenario: 'hut', ok: !!hutOk, made, spawned, status: st && st.status, reason: st && st.reason, pos: [p.x, p.y, p.z], baseY: base, goal: st && st.goal, gates: st && st.gateCount, opened: st && st.doorsOpened, closed: st && st.doorsClosed, sawOpening, sawOpen, sawClosed, crossing, aimHit, remote, navmesh: { on: navState, off: navOff }, errs: errs.slice(0, 4) });
       console.log('hut flow', JSON.stringify(summary[summary.length - 1]));
       ok = ok && !!hutOk;
       await page.close();

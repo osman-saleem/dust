@@ -27,6 +27,10 @@ const terrain = require('../../shared/terrain-height');
 const { clampNum } = require('../util');
 
 const SQRT2 = Math.SQRT2;
+// Physical body radius used only while a walk is following a plan: slightly
+// below the planner's CLEAR (0.28) so every graph node/edge is free by
+// construction and the pushout only catches mismatches/compressed corners.
+const BOT_BODY_RADIUS = 0.25;
 const DIRS = [
   { dx: 1, dz: 0, dist: 1 },
   { dx: -1, dz: 0, dist: 1 },
@@ -480,7 +484,8 @@ class TerrainWalker {
       obstacleAware: !!overlay, obstacleCircles: overlay ? overlay.count : 0, obstacleRevision: overlay ? overlay.revision : 0, overlayBuildMs: overlay ? overlay.buildMs : 0,
       catalogRevision, replans: 0,
       structureAware: !!path.structureAware, structureRevision: world ? world.revision : 0, localNodes: path.localNodes || 0, localWaypoints: path.localWaypoints || 0,
-      gates, gateCount: gates.length, doorsOpened: 0, doorsClosed: 0, phase: 'walking', doorWait: null, autoDoors: planOptions.autoDoors !== false };
+      gates, gateCount: gates.length, doorsOpened: 0, doorsClosed: 0, phase: 'walking', doorWait: null, autoDoors: planOptions.autoDoors !== false,
+      collisionRadius: BOT_BODY_RADIUS, collisionHits: 0, collisionReplans: 0, collisionChecks: 0, collisionBlockedMs: 0, checkedWaypointIndex: -1 };
     this.paths.set(id, state); this.lastResults.set(id, state); this.stats.started++;
     this.runtime.record('nav:terrain_started', { botId: id, destination: state.goal, waypoints: path.nodes, rawNodes: path.rawNodes, cost: Math.round(path.cost * 100) / 100, expanded: state.expanded, planMs: state.planMs,
       obstacleAware: state.obstacleAware, obstacleCircles: state.obstacleCircles, obstacleRevision: state.obstacleRevision,
@@ -533,6 +538,7 @@ class TerrainWalker {
     state.structureAware = !!next.structureAware; state.structureRevision = world ? world.revision : 0;
     state.localNodes = next.localNodes || 0; state.localWaypoints = next.localWaypoints || 0;
     state.gates = gates; state.gateCount = gates.length; state.phase = 'walking'; state.doorWait = null;
+    state.checkedWaypointIndex = -1; state.collisionBlockedMs = 0;
     if (next.goal) state.goal = { ...next.goal };
     this.runtime.record('nav:terrain_replanned', { botId: rec.id, reason: cause, catalogRevision: state.catalogRevision, waypoints: state.nodes, rawNodes: state.rawNodes, cost: Math.round(state.cost * 100) / 100,
       expanded: state.expanded, planMs: state.planMs, structureRevision: state.structureRevision, gates: gates.length, ...extra });
@@ -726,9 +732,37 @@ class TerrainWalker {
     // Door approach / open / cross / close state machine.
     if (!this._processGates(rec, state)) return true;
 
+    // A pending gate's door is still closed in the world, but its near waypoint
+    // can sit inside the body radius of the panel (hut: 0.1 m). The walker
+    // opens it on reaching that waypoint, so body collision ignores only that
+    // gate's panel until the authoritative open action has run.
+    let ignoreDoors = null;
+    if (state.gates && state.gates.length) for (const g of state.gates) if (g.stage === 'pending' || g.stage === 'opening') { if (!ignoreDoors) ignoreDoors = new Set(); ignoreDoors.add(g.uid); }
+
+    // Proactive physical-collision look-ahead: once per new waypoint, test the
+    // straight leg p -> waypoint against the same solids the body collision
+    // uses. Normally this is clear (planner clearance 0.28 > body 0.25). If it
+    // is not (a compressed corner, or geometry not seen when planning), replan
+    // before pushing into it. The pushout below is the hard safety net.
+    if (world && typeof world.segmentBlocked === 'function' && state.index < state.waypoints.length && state.checkedWaypointIndex !== state.index) {
+      const wp = state.waypoints[state.index];
+      let blockedAhead = false;
+      try { blockedAhead = world.segmentBlocked(p, wp, { radius: BOT_BODY_RADIUS, overlay, ignoreDoors }); } catch (e) { blockedAhead = false; }
+      state.collisionChecks = (state.collisionChecks || 0) + 1;
+      state.checkedWaypointIndex = state.index;
+      if (blockedAhead && (state.collisionReplans || 0) < 4) {
+        state.collisionReplans = (state.collisionReplans || 0) + 1;
+        state.checkedWaypointIndex = -1;
+        this.runtime.record('nav:collision_ahead', { botId: id, wpIndex: state.index, x: Math.round(wp.x * 100) / 100, y: Math.round(wp.y * 100) / 100, z: Math.round(wp.z * 100) / 100 });
+        this._replan(rec, state, 'collision_ahead', { wpIndex: state.index });
+        return true;
+      }
+    }
+
     let remaining = Math.max(0, dt) * state.speed;
     if (!(remaining > 0)) return true;
-    let moved = false, lastHeading = null, gateStop = false;
+    const startX = p.x, startZ = p.z;
+    let moved = false, lastHeading = null, gateStop = false, collidedThisTick = false;
     while (remaining > 1e-9 && state.index < state.waypoints.length) {
       const wp = state.waypoints[state.index];
       const dx = wp.x - p.x, dz = wp.z - p.z, d = Math.hypot(dx, dz);
@@ -746,21 +780,65 @@ class TerrainWalker {
       }
       const step = Math.min(remaining, d);
       lastHeading = Math.atan2(-dx, -dz);
-      p.x += dx / d * step; p.z += dz / d * step;
-      if (!state.structureAware) p.y = nav.heightAt(p.x, p.z);
+      const ox = p.x, oz = p.z;
+      let nx = ox + dx / d * step, nz = oz + dz / d * step;
+      let ny;
+      if (!state.structureAware) ny = nav.heightAt(nx, nz);
       else {
         const prevWp = state.waypoints[state.index - 1];
-        if (prevWp && wp.terrain && prevWp.terrain) p.y = nav.heightAt(p.x, p.z);
+        if (prevWp && wp.terrain && prevWp.terrain) ny = nav.heightAt(nx, nz);
         else if (prevWp) {
           const tot = Math.hypot(wp.x - prevWp.x, wp.z - prevWp.z);
-          const f = tot > 1e-9 ? Math.min(1, Math.max(0, 1 - Math.hypot(wp.x - p.x, wp.z - p.z) / tot)) : 1;
-          p.y = prevWp.y + (wp.y - prevWp.y) * f;
-        } else p.y = wp.y;
+          const f = tot > 1e-9 ? Math.min(1, Math.max(0, 1 - Math.hypot(wp.x - nx, wp.z - nz) / tot)) : 1;
+          ny = prevWp.y + (wp.y - prevWp.y) * f;
+        } else ny = wp.y;
       }
-      remaining -= step; moved = true;
-      if (step >= d - 1e-9) state.index++;
+      // Hard physical collision against the same solids the planner uses (plus
+      // the live scenery circles): push the circular bot body out of any
+      // overlap. The component of motion along the obstacle face survives, so
+      // the bot slides instead of ghosting through. This is the safety net
+      // even when the look-ahead / planner missed the collidable.
+      let crushed = false;
+      if (world && typeof world.resolveBody === 'function') {
+        const res = world.resolveBody(nx, nz, ny, { radius: BOT_BODY_RADIUS, overlay, ignoreDoors });
+        if (res.hit) { nx = res.x; nz = res.z; crushed = true; }
+      }
+      p.x = nx; p.z = nz; p.y = ny;
+      if (crushed) {
+        if (!state.structureAware) p.y = nav.heightAt(p.x, p.z);
+        else { const prevWp = state.waypoints[state.index - 1]; if (prevWp && wp.terrain && prevWp.terrain) p.y = nav.heightAt(p.x, p.z); }
+        state.collisionHits = (state.collisionHits || 0) + 1; collidedThisTick = true;
+      }
+      const adv = ((p.x - ox) * dx + (p.z - oz) * dz) / d;
+      remaining -= Math.max(0, adv);
+      moved = true;
+      const remWp = Math.hypot(wp.x - p.x, wp.z - p.z);
+      if ((!crushed && step >= d - 1e-9) || remWp <= 1e-6) state.index++;
+      if (collidedThisTick && adv < 1e-4) break;
       if (this._gatesNeedAttention(state)) { gateStop = true; break; }
     }
+    // Stuck against collision long enough: replan from the real position (the
+    // pushout/slide alone may not find the way around). Bounded retries; if
+    // the planner keeps returning a blocked path, stop safely instead of ever
+    // walking through the obstacle.
+    if (!gateStop && collidedThisTick && state.index < state.waypoints.length) {
+      const prog = Math.hypot(p.x - startX, p.z - startZ);
+      if (prog < 0.02) state.collisionBlockedMs = (state.collisionBlockedMs || 0) + dt * 1000; else state.collisionBlockedMs = 0;
+      if (state.collisionBlockedMs >= 350) {
+        state.collisionBlockedMs = 0;
+        const blockedInfo = { blockedMs: 350, collisionHits: state.collisionHits || 0 };
+        if ((state.collisionReplans || 0) < 8) {
+          state.collisionReplans = (state.collisionReplans || 0) + 1;
+          state.checkedWaypointIndex = -1;
+          this.runtime.record('nav:collision_blocked', { botId: id, ...blockedInfo });
+          if (!this._replan(rec, state, 'collision_blocked', blockedInfo)) return true;
+          p.moving = false; p.speed = 0; this.runtime._broadcastState(p);
+          return true;
+        }
+        this._failWalk(rec, state, 'collision_blocked', blockedInfo);
+        return true;
+      }
+    } else if (moved) state.collisionBlockedMs = 0;
     if (gateStop) {
       // Reached a door trigger waypoint: stand there and let the state machine
       // either start the authoritative open/close action or resume next tick.

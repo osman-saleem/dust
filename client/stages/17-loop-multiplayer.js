@@ -1207,6 +1207,43 @@ function createGameMultiplayer() {
     return true;
   }
 
+  // ---- optional /navmesh nearby-points overlay -----------------------------
+  // The server sends only a local window of nodes (default 28 m around the
+  // player) plus a colour category per point: 0 terrain, 1..6 storey 0..5+,
+  // 9 = blocked by live scenery (trees/nodes/rocks). Drawn as one THREE.Points
+  // cloud with depthTest off so it is visible through walls; /navmesh off (or
+  // another snapshot) replaces/removes it. Never a whole-world mesh.
+  let navMeshPointsObject = null;
+  function clearNavMeshPoints() {
+    if (!navMeshPointsObject) return;
+    scene.remove(navMeshPointsObject);
+    if (navMeshPointsObject.geometry) navMeshPointsObject.geometry.dispose();
+    if (navMeshPointsObject.material) navMeshPointsObject.material.dispose();
+    navMeshPointsObject = null;
+  }
+  function applyNavMeshMessage(msg) {
+    if (!msg || msg.on === false || !Array.isArray(msg.nodes) || msg.nodes.length < 4) { clearNavMeshPoints(); return; }
+    clearNavMeshPoints();
+    const palette = [0x35e06a, 0x2aa7ff, 0xff9f1c, 0xff4fd8, 0xfff04a, 0x9a7bff, 0x30e0d0];
+    const arr = msg.nodes, count = Math.floor(arr.length / 4);
+    const pos = new Float32Array(count * 3), col = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      const x = arr[i * 4], y = arr[i * 4 + 1], z = arr[i * 4 + 2], cat = arr[i * 4 + 3] | 0;
+      pos[i * 3] = x; pos[i * 3 + 1] = y + 0.06; pos[i * 3 + 2] = z;
+      const c = cat === 9 ? 0xff2a2a : (palette[cat] !== undefined ? palette[cat] : 0xffffff);
+      col[i * 3] = ((c >> 16) & 255) / 255; col[i * 3 + 1] = ((c >> 8) & 255) / 255; col[i * 3 + 2] = (c & 255) / 255;
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    const mat = new THREE.PointsMaterial({ size: Number(msg.pointSize) || 0.16, vertexColors: true, sizeAttenuation: true, depthTest: false, depthWrite: false, transparent: true, opacity: 0.95 });
+    navMeshPointsObject = new THREE.Points(geo, mat);
+    navMeshPointsObject.name = 'navmesh-debug-points';
+    navMeshPointsObject.frustumCulled = false;
+    navMeshPointsObject.renderOrder = 100000;
+    scene.add(navMeshPointsObject);
+  }
+
   function handleMessage(msg) {
     switch (msg.t) {
       case 'welcome': applyWelcome(msg); break;
@@ -1228,6 +1265,7 @@ function createGameMultiplayer() {
         if (Number.isFinite(msg.timeOfDay)) timeOfDay = ((msg.timeOfDay % 1) + 1) % 1;
         break;
       case 'chat': addChatMessage(msg); break;
+      case 'navmesh': applyNavMeshMessage(msg); break;
       case 'tree:hit': applyTreeHit(msg); break;
       case 'tree:gone': finishTreeGone(findTreeByNetIndex(msg.i)); break;
       case 'tree:respawn': respawnNetworkApply('tree', msg); break;
@@ -1336,6 +1374,7 @@ function createGameMultiplayer() {
     S.online = false; S.hudDirty = true;
     clearRemotePlayers();
     clearRemoteArrows();
+    clearNavMeshPoints();
     renderHud();
   }
 
