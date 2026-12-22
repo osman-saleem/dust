@@ -14,11 +14,12 @@
 
 const config = require('./config');
 const { normalizeFurnaceState, cloneFurnaceState } = require('./furnace');
+const terrain = require('../shared/terrain-height');
 const { CHEST_GRIDS } = config;
 
 const BLUEPRINT_SCHEMA = 'dust.base-blueprint';
 const BLUEPRINT_VERSION = 1;
-const STYLES = Object.freeze(['auto', 'shed', 'lodge', 'townhouse', 'tower']);
+const STYLES = Object.freeze(['auto', 'shed', 'lodge', 'townhouse', 'tower', 'hut']);
 
 // Values mirrored from the building code. Tests also check the descriptors
 // they produce against the geometry the client needs to render and collide.
@@ -619,6 +620,75 @@ function buildCandidate(style, rng) {
   return { blueprint, validation };
 }
 
+// ---- terrain-fit single-room hut -------------------------------------------
+// This is the minimum base that is useful on a slope: one real foundation,
+// four walls, a real roof slab, a door, a chest and a furnace on the same
+// floor. Two deployables share the tile because they sit against opposite
+// sides and leave a real standing/entry strip inside the door. It is used by
+// the terrain-first generator when no larger flat layout fits the spot.
+const HUT_LAYOUT = 'single-room-hut';
+// Chest lies lengthwise along the left wall; furnace sits in the back-right
+// corner. The right-of-centre strip from the doorway to local (0.12, 0.35) is
+// therefore clear for a 0.6 m-radius player. Both pieces stay 15-25 mm inside
+// the inner wall faces and are far apart from each other.
+const HUT_FURNITURE = Object.freeze({ chest: Object.freeze({ x: -0.94, z: -0.6, yaw: Math.PI / 2 }), furnace: Object.freeze({ x: 0.9, z: -0.9, yaw: 0 }) });
+function generateHutBlueprint(seed) {
+  const parts = [], slots = [], foundationPoly4 = foundationPoly('foundation_sq', 0, -1.5, 0), F = polyEdges(foundationPoly4);
+  const foundation = { id: 'foundation:c0r0', role: 'foundation', type: 'foundation_sq', storey: 0, room: 'structure', grid: { cell: [0, 0] }, support: null,
+    d: { type: 'foundation_sq', x: 0, z: -1.5, cx: 0, cz: -1.5, yaw: 0, poly: foundationPoly4, top: 0, bottom: -FOUNDATION_DEPTH, minY: -FOUNDATION_DEPTH, maxY: 0 } };
+  const roof = { id: 'roof:1:c0r0', role: 'slab', slabRole: 'roof', type: 'floor_sq', storey: 1, room: 'roof', grid: { cell: [0, 0] },
+    support: { partId: foundation.id, kind: 'foundation' }, d: { type: 'floor_sq', x: 0, z: -1.5, cx: 0, cz: -1.5, yaw: 0, top: WALL_H, minY: WALL_H - FLOOR_T, maxY: WALL_H, poly: foundationPoly4, fid: 1 } };
+  parts.push(foundation, roof);
+  for (let e = 0; e < 4; e++) {
+    const E = F[e], type = e === 2 ? 'wall_doorway' : 'wall', id = 'wall:0:c0r0:e' + e;
+    parts.push({ id, role: 'wall', type, storey: 0, room: 'structure', grid: { cell: [0, 0], edge: e }, support: { partId: foundation.id, kind: 'edge', edge: e }, boundary: true,
+      d: { type, fid: 1, e, mid: E.mid.slice(), cx: E.mid[0], cz: E.mid[1], yaw: E.wallYaw, base: 0, top: WALL_H, poly: edgeRect(E.mid, E.wallYaw), minY: 0, maxY: WALL_H } });
+  }
+  parts.forEach((p, i) => { p.nid = i + 1; });
+  const doorHost = parts.find((p) => p.type === 'wall_doorway');
+  slots.push({ id: 'door-main', category: 'entrance', required: true, initial: 'installed', accepts: ['door'], role: 'main_door', entranceId: 'main',
+    pose: { hostPartId: doorHost.id, x: doorHost.d.cx, z: doorHost.d.cz, base: 0, yaw: doorHost.d.yaw }, footprint: { radius: FURNITURE_RADIUS.door }, access: null });
+  slots.push({ id: 'chest-required-1', category: 'storage', required: true, initial: 'installed', accepts: ['chest'], role: 'storage', entranceId: null,
+    pose: { hostPartId: foundation.id, ...HUT_FURNITURE.chest, base: 0 }, footprint: { radius: FURNITURE_RADIUS.chest }, access: { storey: 0, cell: [0, 0], local: { x: 0.12, z: 0.35 } }, shape: 'box' });
+  slots.push({ id: 'furnace-required-1', category: 'utility', required: true, initial: 'installed', accepts: ['furnace'], role: 'workshop', entranceId: null,
+    pose: { hostPartId: foundation.id, ...HUT_FURNITURE.furnace, base: 0 }, footprint: { radius: FURNITURE_RADIUS.furnace }, access: { storey: 0, cell: [0, 0], local: { x: 0.12, z: 0.35 } }, shape: 'circle' });
+  return { schema: BLUEPRINT_SCHEMA, version: BLUEPRINT_VERSION, seed, style: 'hut', shape: 'single-room', title: 'Compact hut', layout: HUT_LAYOUT,
+    grid: { unit: CELL, origin: 'centre of the main entrance threshold at ground-floor top level', right: '+X', front: '+Z', up: '+Y' },
+    storeys: 1, footprint: { minX: -1.5, maxX: 1.5, minZ: -3, maxZ: 0, width: 3, depth: 3 }, bounds: { minX: -1.5, maxX: 1.5, minY: 0, maxY: WALL_H, minZ: -3, maxZ: 0 },
+    parts, slots, entrances: [{ id: 'main', kind: 'door', storey: 0, outerSlotId: 'door-main', innerSlotId: null, chamber: null, outsideNormal: [0, 1] }],
+    spaces: [{ id: 'space-1-living-l0', role: 'living', storey: 0, cells: [[0, 0]] }],
+    expansionPorts: [0, 1, 3].map((e, i) => ({ id: 'port-' + (i + 1), storey: 0, wallPartId: 'wall:0:c0r0:e' + e, insideCell: [0, 0], edge: e,
+      outsideCell: NEXT_EDGE[e].slice(), width: CELL, reserved: true })),
+    rules: { realPiecesOnly: true, sealedStoreys: true, doorsOpenForRoutes: true, optionalSlotsValidatedWhenFull: true, entryStanceLocal: { x: 0.12, z: 0.35 } } };
+}
+function validateSingleRoomHut(blueprint) {
+  const errors = [];
+  let expected;
+  try { expected = generateHutBlueprint(blueprint.seed); } catch (e) { return { ok: false, errors: ['bad hut blueprint'], stats: null }; }
+  if (JSON.stringify(expected) !== JSON.stringify(blueprint)) errors.push('single-room hut geometry, supports, real descriptors or furniture/clearance slots do not match the supported template');
+  let stability = null;
+  if (!errors.length) {
+    stability = stabilityReport(blueprint);
+    for (const row of stability) if (!(row.stability > 0)) errors.push('unstable piece ' + row.id + ' (' + row.stability + '%)');
+    // The two furniture pieces share a tile but not volume. Check their real
+    // collision footprints: rotated chest box (extent .42 in X, .75 in Z) and
+    // furnace circle r=.46.
+    const c = expected.slots.find((s) => s.id === 'chest-required-1').pose, f = expected.slots.find((s) => s.id === 'furnace-required-1').pose;
+    const dx = Math.max(0, Math.abs(f.x - c.x) - 0.42), dz = Math.max(0, Math.abs(f.z - c.z) - 0.75);
+    if (Math.hypot(dx, dz) < 0.46) errors.push('hut chest and furnace collide');
+    // Real doorway passage: 1.5 m opening leaves centre range +-0.15 for a
+    // 0.6 m-radius body. Stance is inside that range and clear of both pieces.
+    const st = expected.rules.entryStanceLocal, clearance = 0.46 + 0.6;
+    const cdx = Math.max(0, Math.abs(st.x - c.x) - 0.42), cdz = Math.max(0, Math.abs(st.z - c.z) - 0.75);
+    if (Math.abs(st.x) > 0.15 || Math.hypot(st.x - f.x, st.z - f.z) <= clearance || Math.hypot(cdx, cdz) <= 0.6) errors.push('hut entry stance is not physically clear');
+    if (!(st.z < 1.5 && st.z > -0.5)) errors.push('hut entry stance is not inside the door');
+  }
+  const stats = { ok: errors.length === 0, style: 'hut', shape: 'single-room', storeys: 1, parts: expected.parts.length, doors: 1, entrances: 1, airlocks: 0,
+    required: { doors: 1, furnaces: 1, chests: 1, total: 3 }, optional: 0, optionalStorage: 0, optionalUtility: 0,
+    counts: { foundations: 1, walls: 4, doorways: 1, floors: 0, roofs: 1, stairs: 0, windows: 0 }, minimumStability: stability ? Math.min(...stability.filter((r) => r.type !== 'foundation_sq').map((r) => r.stability)) : null };
+  return { ok: errors.length === 0, errors, stats };
+}
+
 // The generation wrapper retries its own random choices (never the seed) if a
 // candidate is not structurally sound or cannot fit its required furniture.
 function generateBlueprint(options = {}) {
@@ -627,6 +697,7 @@ function generateBlueprint(options = {}) {
   if (!STYLES.includes(style)) throw new Error('Unknown base style "' + style + '". Use ' + STYLES.join(', ') + '.');
   const rawSeed = opts.seed === undefined || opts.seed === null || opts.seed === '' ? String(Date.now()) + ':' + Math.random() : String(opts.seed);
   if (rawSeed.length > 80) throw new Error('Seed is too long (maximum 80 characters).');
+  if (style === 'hut') return generateHutBlueprint(rawSeed);
   const rng = makeRng(seedHash(rawSeed));
   const chosen = style === 'auto' ? chooseStyle(rng) : style;
   let lastError = null;
@@ -801,6 +872,7 @@ function validateBlueprint(blueprint) {
   if (!blueprint || typeof blueprint !== 'object' || Array.isArray(blueprint)) return { ok: false, errors: ['not a blueprint object'], stats: null };
   if (blueprint.schema !== BLUEPRINT_SCHEMA) err('wrong schema');
   if (blueprint.version !== BLUEPRINT_VERSION) err('unsupported version');
+  if (blueprint.layout === HUT_LAYOUT) return validateSingleRoomHut(blueprint);
   const N = blueprint.storeys;
   if (!Number.isInteger(N) || N < 1 || N > 3) return { ok: false, errors: ['storeys must be 1..3'], stats: null };
   if (!Array.isArray(blueprint.parts) || !blueprint.parts.length || !Array.isArray(blueprint.slots)) return { ok: false, errors: ['parts/slots missing'], stats: null };
@@ -1101,7 +1173,12 @@ function materializeBlueprint(blueprint, options = {}) {
   if (![placement.x, placement.z, placement.yaw, baseY].every(Number.isFinite)) throw new Error('materializeBlueprint needs finite x, z, yaw and baseY');
   const owner = String(options.owner || 'blueprint-base');
   const parts = blueprint.parts, nidByPart = new Map(parts.map((p) => [p.id, p.nid]));
-  const builds = parts.map((p) => ({ uid: owner + ':b' + p.nid, owner, nid: p.nid, type: p.type, d: worldDescriptor(p, placement, baseY), blueprintPartId: p.id }));
+  const builds = parts.map((p) => {
+    const d = worldDescriptor(p, placement, baseY);
+    const customBottom = options.foundationBottoms && Number(options.foundationBottoms[p.id]);
+    if (p.type === 'foundation_sq' && Number.isFinite(customBottom) && customBottom < baseY) { d.bottom = customBottom; d.minY = customBottom; }
+    return { uid: owner + ':b' + p.nid, owner, nid: p.nid, type: p.type, d, blueprintPartId: p.id };
+  });
   const deployables = [], filled = {};
   let depNid = 0;
   const now = Number.isFinite(options.now) ? options.now : Date.now();
@@ -1145,6 +1222,70 @@ function worldGeometry(blueprint, placement) {
   return { foundations, approach };
 }
 
+// Choose an orientation for the terrain-fit hut at the aimed threshold. A
+// free foundation follows the terrain: its real top is the highest sampled
+// ground under its square + 0.3 m, and its stone skirt reaches down to the
+// lowest point. The door is turned toward a side where the outside ground is
+// within one game step of the floor. Player-facing is preferred when it is
+// already walkable; otherwise the most walkable uphill-facing orientation is
+// selected. Only dry land / island bounds / doorway reachability can refuse.
+function fitSingleRoomHutToTerrain(target, options = {}) {
+  const sampler = options.sampler || terrain.sampleTerrain;
+  const template = generateHutBlueprint(options.seed === undefined ? 'fit' : String(options.seed).slice(0, 80)), limit = terrain.WORLD_SIZE / 2 - 4;
+  const preferred = Number.isFinite(options.preferYaw) ? options.preferYaw : 0;
+  const angles = [preferred]; for (let i = 1; i < 32; i++) angles.push(preferred + i * Math.PI / 16);
+  const candidates = []; let reason = 'no single foundation fits at the aimed spot';
+  for (const yaw of angles) {
+    const placement = { x: Number(target.x), z: Number(target.z), yaw };
+    if (!Number.isFinite(placement.x) || !Number.isFinite(placement.z)) return { ok: false, reason: 'Aim at solid ground.' };
+    const geo = worldGeometry(template, placement), poly = geo.foundations[0].poly;
+    const xs = poly.map((v) => v[0]), zs = poly.map((v) => v[1]), minX = Math.min(...xs), maxX = Math.max(...xs), minZ = Math.min(...zs), maxZ = Math.max(...zs);
+    const points = poly.slice(), cx = xs.reduce((a, b) => a + b, 0) / xs.length, cz = zs.reduce((a, b) => a + b, 0) / zs.length;
+    points.push([cx, cz]); for (let i = 0; i < poly.length; i++) { const a = poly[i], b = poly[(i + 1) % poly.length]; points.push([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]); }
+    for (let x = minX; x <= maxX + 1e-6; x += 0.4) for (let z = minZ; z <= maxZ + 1e-6; z += 0.4) { const q = [x, z]; if (pointInPoly(x, z, poly)) points.push(q); }
+    // Duplicate samples at similar positions are harmless and keep this
+    // routine deterministic and simple.
+    let low = Infinity, high = -Infinity, wet = false, outside = false;
+    for (const [x, z] of points) {
+      const h = sampler(x, z);
+      if (!Number.isFinite(h)) wet = true; else { if (h < low) low = h; if (h > high) high = h; if (h <= 0.2) wet = true; }
+      if (Math.abs(x) > limit || Math.abs(z) > limit) outside = true;
+    }
+    if (wet) { reason = 'the foundation would be underwater or on the shoreline'; continue; }
+    if (outside) { reason = 'the foundation would extend outside the island'; continue; }
+    const baseY = high + FOUND_RISE;
+    let maxRise = -Infinity, clear = true, blocked = false;
+    for (let ai = 0; ai < geo.approach.length; ai++) {
+      const p = geo.approach[ai];
+      if (Math.abs(p.x) > limit || Math.abs(p.z) > limit) { outside = true; break; }
+      const h = sampler(p.x, p.z); if (!Number.isFinite(h) || h <= 0.2) { wet = true; break; }
+      const rise = baseY - h;
+      // Only the ground meeting the doorway matters for the step-up. Farther
+      // uphill the natural hillside may legitimately rise above the floor
+      // (the foundation side is tucked into the slope); that is not a wall in
+      // the doorway. The first two rows of samples cover 0.15 m and 0.40 m
+      // outside the threshold across the actual 1.5 m door opening.
+      if (ai < 6) {
+        if (rise > maxRise) maxRise = rise;
+        if (rise > 0.545 + 1e-9) clear = false;
+        if (rise < -0.12) blocked = true;
+      }
+    }
+    if (outside) { reason = 'the entrance path would extend outside the island'; continue; }
+    if (wet) { reason = 'the entrance would open onto water or shore'; continue; }
+    if (!clear) { reason = 'every entrance side drops too far below the foundation top for the 0.55 m step-over'; continue; }
+    if (blocked) { reason = 'the doorway is buried below higher ground on every entrance side'; continue; }
+    candidates.push({ yaw, baseY, low, high, maxRise, bottom: low - FOUND_SINK });
+  }
+  if (!candidates.length) return { ok: false, reason };
+  // Player-facing wins whenever it is already feasible; otherwise choose the
+  // orientation with the easiest doorway step (tie: closest to player-facing).
+  const preferredCandidate = candidates.find((c) => c.yaw === preferred);
+  const chosen = preferredCandidate || candidates.slice().sort((a, b) => a.maxRise - b.maxRise || a.yaw - b.yaw)[0];
+  return { ok: true, blueprint: template, yaw: chosen.yaw, baseY: chosen.baseY, peak: chosen.high, low: chosen.low, maxRise: chosen.maxRise,
+    placement: { x: Number(target.x), z: Number(target.z), yaw: chosen.yaw, baseY: chosen.baseY, foundationBottoms: { [template.parts[0].id]: chosen.bottom } } };
+}
+
 function installedSummary(blueprint) {
   const v = validateBlueprint(blueprint);
   if (!v.ok) return null;
@@ -1153,7 +1294,7 @@ function installedSummary(blueprint) {
   parts.push(s.storeys + (s.storeys === 1 ? ' storey' : ' storeys'));
   parts.push(s.entrances + (s.entrances === 1 ? ' entrance' : ' entrances') + (s.airlocks ? ' (' + s.airlocks + ' airlock' + (s.airlocks === 1 ? '' : 's') + ')' : ''));
   parts.push(s.parts + ' pieces');
-  parts.push(s.required.doors + ' doors, ' + s.required.furnaces + ' furnace' + (s.required.furnaces === 1 ? '' : 's') + ', ' + s.required.chests + ' chest' + (s.required.chests === 1 ? '' : 's'));
+  parts.push(s.required.doors + (s.required.doors === 1 ? ' door, ' : ' doors, ') + s.required.furnaces + ' furnace' + (s.required.furnaces === 1 ? '' : 's') + ', ' + s.required.chests + ' chest' + (s.required.chests === 1 ? '' : 's'));
   parts.push(s.optional + ' optional deployable spot' + (s.optional === 1 ? '' : 's') + (s.optional ? ' (' + s.optionalStorage + ' storage, ' + s.optionalUtility + ' utility)' : ''));
   return parts.filter(Boolean).join(', ');
 }
@@ -1194,6 +1335,6 @@ function restoreInstall(raw) {
 }
 
 module.exports = { BLUEPRINT_SCHEMA, BLUEPRINT_VERSION, STYLES, PIECE_TYPES, FURNITURE_RADIUS, STORAGE_KINDS, UTILITY_KINDS,
-  generateBlueprint, validateBlueprint, materializeBlueprint, worldGeometry, installedSummary, availableSlots, restoreInstall,
+  generateBlueprint, generateHutBlueprint, fitSingleRoomHutToTerrain, validateBlueprint, materializeBlueprint, worldGeometry, installedSummary, availableSlots, restoreInstall,
   foundationPoly, polyEdges, edgeRect, stairsTopLayout, transformXZ, stabilityReport,
   _internals: { seedHash, makeRng, foundationPoly, polyEdges, edgeRect, stairsTopLayout, foundationDepth: FOUNDATION_DEPTH, foundRise: FOUND_RISE, buildCandidate, makeShell, furnitureIssues } };

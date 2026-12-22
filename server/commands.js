@@ -1055,24 +1055,73 @@ function planBlueprintSite(room, blueprint, target, player, sampler = terrain.sa
     if (rise > BASEGEN_MAX_ENTRY_RISE + 1e-9) return { ok: false, reason: 'The ground drops too far below an entrance for the 0.3 m foundation step. Try a flatter spot.' };
     if (rise < -0.05) return { ok: false, reason: 'Higher ground blocks a doorway. Try a flatter spot.' };
   }
+  const obstacle = blueprintObstacleReason(room, geo);
+  if (obstacle) return { ok: false, reason: obstacle };
+  return { ok: true, yaw: placement.yaw, baseY, peak, low, placement, geometry: geo };
+}
+function blueprintObstacleReason(room, geo) {
   for (const o of siteObstacleCircles(room)) {
-    for (const f of geo.foundations) if (polygonDistance(o.x, o.z, f.poly) < o.radius + 0.08) return { ok: false, reason: 'There is ' + o.label + ' in the way of the foundations.' };
-    for (const p of geo.approach) if (Math.hypot(o.x - p.x, o.z - p.z) < o.radius + 0.32) return { ok: false, reason: 'There is ' + o.label + ' blocking an entrance approach.' };
+    for (const f of geo.foundations) if (polygonDistance(o.x, o.z, f.poly) < o.radius + 0.08) return 'There is ' + o.label + ' in the way of the foundations.';
+    for (const p of geo.approach) if (Math.hypot(o.x - p.x, o.z - p.z) < o.radius + 0.32) return 'There is ' + o.label + ' blocking an entrance approach.';
   }
   for (const rec of room.world.builds.values()) {
     const d = rec && rec.d; if (!d) continue;
     const polys = Array.isArray(d.polys) && d.polys.length ? d.polys : (Array.isArray(d.poly) ? [d.poly] : []);
     for (const poly of polys) {
       if (!Array.isArray(poly) || poly.length < 3) continue;
-      for (const f of geo.foundations) if (convexPolygonsOverlap(poly, f.poly)) return { ok: false, reason: 'An existing building is in the way at the aimed location.' };
-      for (const p of geo.approach) if (polygonDistance(p.x, p.z, poly) < 0.38) return { ok: false, reason: 'An existing building blocks an entrance approach.' };
+      for (const f of geo.foundations) if (convexPolygonsOverlap(poly, f.poly)) return 'An existing building is in the way at the aimed location.';
+      for (const p of geo.approach) if (polygonDistance(p.x, p.z, poly) < 0.38) return 'An existing building blocks an entrance approach.';
     }
   }
-  return { ok: true, yaw: placement.yaw, baseY, peak, low, placement, geometry: geo };
+  return null;
 }
 
 function basegenHelpMessage() {
-  return 'Usage: /basegen [style] [seed]. Generates a base blueprint and places every piece on the ground you are looking at. Styles: ' + baseBlueprints.STYLES.join(', ') + '. auto (default) picks a style from the seed. A seed is any short text or number; the same style and seed make the same base. The aimed point is the outside threshold of the main entrance; the base extends away from you and faces you.';
+  return 'Usage: /basegen [style] [seed]. Looks at the ground you are aiming at, chooses a foundation layout that terrain supports, generates the rest of the base from it, and places every piece. Styles: ' + baseBlueprints.STYLES.join(', ') + '. auto (default) tries varied normal bases first and falls back to a compact one-room hut (style hut) when the slope only supports one foundation. A requested normal style is a preference and degrades the same way on tight ground. The aimed point is the outside threshold of the main entrance; the base extends away from you. A seed is any short text or number; the same style, seed and site make the same base.';
+}
+
+// Terrain-first selection. Normal bases need one shared floor level, so try a
+// few generated layouts at the aimed site (and, for an explicit style, simpler
+// fallbacks). If the slope supports no such footprint, fit a real single-
+// foundation hut: it follows the local terrain and turns its door toward a
+// side that is actually reachable. Only dry land / bounds / doorway step-up /
+// live obstacles can refuse that last option.
+function selectTerrainBlueprint(room, target, player, style, seed) {
+  const actualSeed = seed !== undefined ? String(seed) : Date.now().toString(36) + '-' + Math.floor(Math.random() * 0xffffffff).toString(36);
+  const preferYaw = Math.atan2(player.x - target.x, player.z - target.z);
+  let lastReason = '';
+  const attemptStyle = (tryStyle, count) => {
+    for (let i = 0; i < count; i++) {
+      const variantSeed = i === 0 ? actualSeed : actualSeed.slice(0, 72) + '#' + i;
+      let candidate;
+      try { candidate = baseBlueprints.generateBlueprint({ style: tryStyle, seed: variantSeed }); } catch (e) { continue; }
+      const fit = planBlueprintSite(room, candidate, target, player);
+      if (fit.ok) return { ok: true, blueprint: candidate, site: { ...fit, compact: false }, requestedStyle: style, terrainFit: 'shared-level' };
+      lastReason = fit.reason;
+    }
+    return null;
+  };
+  if (style !== 'hut') {
+    if (style === 'auto') {
+      const chosen = attemptStyle('auto', 24);
+      if (chosen) return chosen;
+      const shed = attemptStyle('shed', 8);
+      if (shed) return shed;
+    } else {
+      const chains = { shed: ['shed'], lodge: ['lodge', 'shed'], townhouse: ['townhouse', 'lodge', 'shed'], tower: ['tower', 'townhouse', 'lodge', 'shed'] };
+      for (let i = 0; i < chains[style].length; i++) {
+        const chosen = attemptStyle(chains[style][i], i === 0 ? 14 : 8);
+        if (chosen) return { ...chosen, requestedStyle: style, terrainFit: i === 0 ? 'shared-level' : 'shared-level-downgraded' };
+      }
+    }
+  }
+  const fitted = baseBlueprints.fitSingleRoomHutToTerrain(target, { preferYaw, seed: actualSeed });
+  if (!fitted.ok) return { ok: false, reason: fitted.reason, requestedStyle: style, lastRegularReason: lastReason };
+  const geometry = baseBlueprints.worldGeometry(fitted.blueprint, fitted.placement);
+  const obstacle = blueprintObstacleReason(room, geometry);
+  if (obstacle) return { ok: false, reason: obstacle, requestedStyle: style };
+  return { ok: true, blueprint: fitted.blueprint, requestedStyle: style, terrainFit: 'single-foundation-hut',
+    site: { ok: true, yaw: fitted.yaw, baseY: fitted.baseY, peak: fitted.peak, low: fitted.low, maxRise: fitted.maxRise, geometry, compact: true, placement: fitted.placement } };
 }
 
 function basegenCommand(room, client, args, payload) {
@@ -1091,12 +1140,12 @@ function basegenCommand(room, client, args, payload) {
   }
   const checked = validateGroundTarget(room, client, payload, '/basegen');
   if (!checked.ok) return fail(checked.message);
-  let blueprint;
-  try { blueprint = baseBlueprints.generateBlueprint({ style, seed }); }
-  catch (e) { return fail('Could not generate that base: ' + (e && e.message || e)); }
   const target = checked.target, p = client.player;
-  const site = planBlueprintSite(room, blueprint, target, p);
-  if (!site.ok) return fail('Could not place the ' + blueprint.title.toLowerCase() + ' here: ' + site.reason);
+  let selected;
+  try { selected = selectTerrainBlueprint(room, target, p, style, seed); }
+  catch (e) { return fail('Could not generate a base for that ground: ' + (e && e.message || e)); }
+  if (!selected.ok) return fail('Could not place even one foundation here: ' + selected.reason + '.');
+  const blueprint = selected.blueprint, site = selected.site;
   const w = room.world;
   if (w.builds.size + blueprint.parts.length > 1000) return fail('Not enough room for more building pieces in this world (1000-piece limit).');
   const requiredDeployables = blueprint.slots.filter((s) => s.required).length;
@@ -1105,7 +1154,7 @@ function basegenCommand(room, client, args, payload) {
   do { seq++; owner = 'blueprint-' + seq; } while ([...w.builds.keys()].some((uid) => uid.startsWith(owner + ':')) || [...w.deployables.keys()].some((uid) => uid.startsWith(owner + ':')));
   room._baseBlueprintSeq = seq;
   let materialized;
-  try { materialized = baseBlueprints.materializeBlueprint(blueprint, { owner, installId: owner, x: target.x, z: target.z, yaw: site.yaw, baseY: site.baseY, now: Date.now() }); }
+  try { materialized = baseBlueprints.materializeBlueprint(blueprint, { owner, installId: owner, ...site.placement, baseY: site.baseY, now: Date.now() }); }
   catch (e) { return fail('Could not materialize that base: ' + (e && e.message || e)); }
   // Preflight is complete; these are the only world writes.
   for (const b of materialized.builds) { w.builds.set(b.uid, b); room.broadcast({ t: 'build:add', ...b }); }
@@ -1122,9 +1171,9 @@ function basegenCommand(room, client, args, payload) {
   const where = target.x.toFixed(1) + ', ' + site.baseY.toFixed(1) + ', ' + target.z.toFixed(1);
   const text = 'Generated ' + blueprint.title + ' [' + blueprint.style + ', seed "' + blueprint.seed + '"]: ' + summary + '. Placed at ' + where + ' (id ' + owner + ').' + (opt.length ? ' Open deployable spots: ' + opt.map((s) => s.id).join(', ') + '.' : '');
   systemMessage(room, null, text, true);
-  if (room.agents && typeof room.agents.record === 'function') room.agents.record('command:basegen', { by: client.id, owner, style: blueprint.style, seed: blueprint.seed, shapes: blueprint.shape, storeys: blueprint.storeys, target: [target.x, site.baseY, target.z], parts: materialized.builds.length, deployables: materialized.deployables.length });
+  if (room.agents && typeof room.agents.record === 'function') room.agents.record('command:basegen', { by: client.id, owner, style: blueprint.style, requestedStyle: selected.requestedStyle, terrainFit: selected.terrainFit, seed: blueprint.seed, shapes: blueprint.shape, storeys: blueprint.storeys, target: [target.x, site.baseY, target.z], parts: materialized.builds.length, deployables: materialized.deployables.length });
   return { handled: true, command: 'basegen', ok: true, blueprint, install: materialized.install, builds: materialized.builds, deployables: materialized.deployables,
-    owner, position: { x: target.x, y: site.baseY, z: target.z, yaw: site.yaw }, stats: baseBlueprints.validateBlueprint(blueprint).stats, message: text };
+    owner, requestedStyle: selected.requestedStyle, terrainFit: selected.terrainFit, position: { x: target.x, y: site.baseY, z: target.z, yaw: site.yaw }, stats: baseBlueprints.validateBlueprint(blueprint).stats, message: text };
 }
 
 // Returns {handled:true, command, ok, ...}; non-slash text is not handled here.
@@ -1171,4 +1220,4 @@ function handleChatCommand(room, client, text, payload = {}) {
   return { handled: true, command, ok: false, reason: 'unknown_command', message };
 }
 
-module.exports = { handleChatCommand, basegenCommand, planBlueprintSite, missionDemoCommand, campaignDemoCommand, groundHeightAt, pointInPoly, readTarget, validateGroundTarget, parseGiveArgs, resolveGiveItem, giveCommand, timeCommand, DAY_COMMAND_TIME, NIGHT_COMMAND_TIME, DEFAULT_SPAWN_NAME, SPAWN_REACH, GROUND_TOLERANCE, WORK_ORE_RADIUS, WORK_HITS, BASEGEN_MAX_RELIEF, BASEGEN_MAX_ENTRY_RISE };
+module.exports = { handleChatCommand, basegenCommand, selectTerrainBlueprint, planBlueprintSite, missionDemoCommand, campaignDemoCommand, groundHeightAt, pointInPoly, readTarget, validateGroundTarget, parseGiveArgs, resolveGiveItem, giveCommand, timeCommand, DAY_COMMAND_TIME, NIGHT_COMMAND_TIME, DEFAULT_SPAWN_NAME, SPAWN_REACH, GROUND_TOLERANCE, WORK_ORE_RADIUS, WORK_HITS, BASEGEN_MAX_RELIEF, BASEGEN_MAX_ENTRY_RISE };

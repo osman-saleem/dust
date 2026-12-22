@@ -64,6 +64,24 @@ try {
   check('style promises hold: shed is a single storey, townhouse is two storeys, tower has three storeys with two staircases; every piece is a real game type',
     statsFor('shed').stats.storeys === 1 && statsFor('townhouse').stats.storeys === 2 && statsFor('townhouse').stats.counts.stairs === 1 && statsFor('tower').stats.storeys === 3 && statsFor('tower').stats.counts.stairs === 2 &&
     survey.every((x) => x.parts.every((p) => bp.PIECE_TYPES.has(p.type))) && statsFor('tower').stats.minimumStability > 0, { shed: statsFor('shed').stats, townhouse: statsFor('townhouse').stats, tower: statsFor('tower').stats });
+  // ---- terrain-first single-foundation fallback ------------------------------
+  const hut = bp.generateBlueprint({ style: 'hut', seed: 'hut-unit' }), hutCheck = bp.validateBlueprint(hut);
+  const hutTampered = clone(hut); hutTampered.slots.find((s) => s.id === 'furnace-required-1').pose.x = 0;
+  check('hut style is a real supported one-foundation blueprint: one foundation, sealed by four walls/one door and roof, required furnace and chest share the tile without overlapping collision footprints, and a clear entry stance exists',
+    bp.STYLES.includes('hut') && hut.style === 'hut' && hut.layout === 'single-room-hut' && hutCheck.ok && hutCheck.stats.parts === 6 && hutCheck.stats.required.total === 3 && hut.parts.filter((p) => p.type === 'foundation_sq').length === 1 && hut.parts.some((p) => p.type === 'wall_doorway') && hut.parts.some((p) => p.slabRole === 'roof') && !bp.validateBlueprint(hutTampered).ok,
+    { hutCheck, tampered: bp.validateBlueprint(hutTampered).errors });
+  for (const [x, z, label] of [[216.25, 116.55, 'sloping spawn hillside'], [-110, -54, 'uneven slope'], [-221, -134, 'flat test field'], [0, 0, 'open slope']]) {
+    const fit = bp.fitSingleRoomHutToTerrain({ x, z }, { preferYaw: 0, seed: 'fit-' + label });
+    const checkFit = fit.ok && bp.validateBlueprint(fit.blueprint).ok && fit.maxRise <= 0.545 + 1e-9 && fit.maxRise > 0 && fit.baseY === fit.peak + 0.3 && fit.low <= fit.peak && fit.yaw !== undefined;
+    if (label === 'sloping spawn hillside') {
+      const stamped = bp.materializeBlueprint(fit.blueprint, { ...fit.placement, baseY: fit.baseY, owner: 'hut-probe' }), found = stamped.builds.find((b) => b.type === 'foundation_sq');
+      check('terrain-first fit on a real steep slope succeeds: rotates away from the blocked player-facing side, seats top above the local high point, extends the stone skirt to the local low point, and every materialized descriptor is finite/real',
+        checkFit && fit.yaw !== 0 && Math.abs(found.d.top - fit.baseY) < 1e-9 && Math.abs(found.d.bottom - fit.placement.foundationBottoms['foundation:c0r0']) < 1e-9 && found.d.bottom < fit.low - 0.59 && stamped.builds.length === 6 && stamped.deployables.length === 3 && bp.validateBlueprint(fit.blueprint).ok,
+        { fit: { ...fit, blueprint: undefined, placement: undefined }, found: found && found.d });
+    }
+  }
+  const ocean = bp.fitSingleRoomHutToTerrain({ x: 0, z: 0 }, { sampler: () => 0, seed: 'ocean' });
+  check('the last-resort hut still refuses where even one foundation cannot be placed: underwater returns a clear reason and no blueprint', ocean.ok === false && /underwater|shoreline/.test(ocean.reason) && ocean.blueprint === undefined, ocean);
   const t = bp.generateBlueprint({ style: 'tower', seed: 'same-seed' });
   const stairParts = t.parts.filter((p) => p.role === 'stairs');
   const floorsAt = [0, 1, 2].map((l) => new Set(t.parts.filter((p) => (p.role === 'foundation' && l === 0) || (p.slabRole === 'floor' && p.storey === l)).map((p) => p.grid.cell.join(','))));
@@ -167,12 +185,23 @@ try {
   reply = alice.sent.filter((m) => m.t === 'chat' && m.system).pop();
   check('a second /basegen on occupied ground is refused cleanly and changes nothing (no partial base)', reply && /^Could not place/.test(reply.text) && r.world.builds.size === countBefore.b && r.world.deployables.size === countBefore.d && r.baseBlueprints.length === 1 && bob.sent.filter((m) => m.t === 'build:add' || m.t === 'deploy:add').length === 0, reply && reply.text);
 
-  // ---- failed sites are atomic; saved metadata returns ----------------------
+  // ---- previously refused slopes now adapt; saved metadata returns ----------
   const rough = makeRoom('basegen_unit_rough'); const carol = human(rough, 'Carol');
   const roughTarget = aimAtGround(carol, -110, -54);
   rough.handleOp(carol, { op: 'chat:send', text: '/basegen townhouse townhouse1', target: [roughTarget.x, roughTarget.y, roughTarget.z] });
   reply = carol.sent.filter((m) => m.t === 'chat' && m.system).pop();
-  check('when the ground is too uneven, the command explains why and places zero pieces/deployables/installations', reply && /^Could not place/.test(reply.text) && /uneven|drops|Higher ground/.test(reply.text) && rough.world.builds.size === 0 && rough.world.deployables.size === 0 && rough.baseBlueprints.length === 0 && rough.chatLog.length === 0, reply);
+  const roughInstall = rough.baseBlueprints[0], roughFoundation = roughInstall && rough.world.builds.get(roughInstall.buildUids[0]);
+  check('on the uneven slope that used to be refused, /basegen townhouse is terrain-first: it downgrades to a valid compact single-foundation hut with real roof/walls/door/furnace/chest instead of failing', reply && /^Generated Compact hut \[hut, seed "townhouse1"\]/.test(reply.text) && rough.world.builds.size === 6 && rough.world.deployables.size === 3 && rough.baseBlueprints.length === 1 &&
+    roughInstall.blueprint.style === 'hut' && roughInstall.blueprint.seed === 'townhouse1' && roughInstall.blueprint.layout === 'single-room-hut' && bp.validateBlueprint(roughInstall.blueprint).ok && rough.chatLog.length === 1 &&
+    roughFoundation && roughFoundation.d.top === roughInstall.origin.baseY && roughFoundation.d.bottom < roughInstall.origin.baseY - 0.9, { reply, builds: rough.world.builds.size, deploys: rough.world.deployables.size, foundation: roughFoundation && roughFoundation.d });
+  // Same adaptive behaviour on the naturally sloping spawn hillside, with a
+  // requested multi-storey style that cannot fit as a joined footprint.
+  const slopeRoom = makeRoom('basegen_unit_spawn_slope'); const dave = human(slopeRoom, 'Dave');
+  const slopeTarget = aimAtGround(dave, 216.25, 116.55);
+  slopeRoom.handleOp(dave, { op: 'chat:send', text: '/basegen tower steep-test', target: [slopeTarget.x, slopeTarget.y, slopeTarget.z] });
+  reply = dave.sent.filter((m) => m.t === 'chat' && m.system).pop(); const slopeInstall = slopeRoom.baseBlueprints[0];
+  check('on the steep spawn hillside /basegen tower places without refusing: terrain chooses its own uphill-facing yaw and a tall terrain-following foundation, and all six pieces/four deployables are ordinary persisted world records', reply && /^Generated Compact hut \[hut, seed "steep-test"\]/.test(reply.text) && slopeRoom.world.builds.size === 6 && slopeRoom.world.deployables.size === 3 && slopeInstall && slopeInstall.origin.yaw !== 0 &&
+    slopeInstall.blueprint.parts.find((p) => p.type === 'foundation_sq').d.bottom === -1.5 && slopeRoom.world.builds.get(slopeInstall.buildUids[0]).d.bottom < slopeInstall.origin.baseY - 1.5, { reply, origin: slopeInstall && slopeInstall.origin, foundation: slopeRoom.world.builds.get(slopeInstall && slopeInstall.buildUids[0]) });
   const saved = r.exportState();
   check('placed build/deployable records and installation metadata are part of the ordinary persistent room export', saved.baseBlueprints.length === 1 && saved.baseBlueprints[0].owner === install.owner && saved.builds.length === install.buildUids.length && saved.deployables.length === install.deployUids.length && saved.baseBlueprints[0].blueprint.schema === bp.BLUEPRINT_SCHEMA, { savedbp: saved.baseBlueprints.length, builds: saved.builds.length, deploys: saved.deployables.length });
   const restoredRoom = makeRoom('basegen_unit_restore'); const okRestore = restoredRoom.restoreState(clone(saved));

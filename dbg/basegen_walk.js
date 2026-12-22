@@ -72,6 +72,49 @@ const near = (a, b, eps = 0.02) => Math.abs(a - b) <= eps;
       check(seed + ': real player climbs the ' + stair.type + ' via both flights and its mid landing, then walks onto the upper floor slab through the open stairwell (rose 3 m)', near(climb.atLanding.relY, 1.5, 0.04) && climb.reachedTop && arrivedOnUpper && errs.length === 0, { stair: stair.type, yaw: stair.yaw, seat: stair.grid.cell, entry: stair.entryCell, exit: stair.exitCell, climb, errs: errs.slice(0, 4) });
       await page.close();
     }
+    // ---- terrain-first fallback on the genuinely sloping spawn hillside ----
+    {
+      const page = await browser.newPage(); await page.setViewport({ width: 1280, height: 720 });
+      const errs = []; page.on('pageerror', (e) => errs.push(e.message)); page.on('console', (m) => { if (m.type() === 'error') errs.push(m.text()); });
+      const roomName = 'basewalk_hut_' + Date.now();
+      await page.goto('http://127.0.0.1:' + server.address().port + '/index.html?room=' + roomName + '&name=SlopeWalker', { waitUntil: 'domcontentloaded', timeout: 180000 });
+      await page.waitForFunction('window.__island && __island.multiplayer && __island.multiplayer.online === true && __island.chat && __island.build && __island.deploy', { timeout: 90000 });
+      await page.bringToFront(); await page.mouse.click(640, 360); await sleep(450);
+      const tx = 216.25, tz = 116.55, room = server.dustRooms.get(roomName);
+      const aim = await page.evaluate(async ({ tx, tz }) => {
+        const I = __island; I.warp(tx, tz + 6); I.tick(0.001); I.multiplayer.syncNow(); await new Promise((r) => setTimeout(r, 300));
+        I.camera.updateMatrixWorld(true); const gy = I.groundAt(tx, tz), c = I.camera.position, dx = tx - c.x, dy = gy - c.y, dz = tz - c.z;
+        I.setYaw(Math.atan2(-dx, -dz)); I.setPitch(Math.atan2(dy, Math.hypot(dx, dz))); I.tick(0.001); I.camera.updateMatrixWorld(true); I.multiplayer.syncNow(); await new Promise((r) => setTimeout(r, 200));
+        return { p: I.player.pos.toArray(), ground: I.groundAt(tx, tz) };
+      }, { tx, tz });
+      const client = [...room.clients.values()][0], target = [tx, terrain.sampleTerrain(tx, tz), tz];
+      room.handleOp(client, { op: 'chat:send', text: '/basegen tower steep-test', target });
+      await sleep(500);
+      const install = room.baseBlueprints[0];
+      check('slope: explicit /basegen tower on the sloping spawn hillside is terrain-first and downgrades to a valid compact single-foundation hut instead of refusing', !!install && install.blueprint.style === 'hut' && install.blueprint.layout === 'single-room-hut' && install.buildUids.length === 6 && install.deployUids.length === 3 && room.world.builds.size === 6 && room.world.deployables.size === 3 && bp.validateBlueprint(install.blueprint).ok, { made: !!install, style: install && install.blueprint.style, aim, builds: room.world.builds.size });
+      if (install) {
+        const f = room.world.builds.get(install.buildUids[0]);
+        check('slope: the chosen hut foundation follows local terrain (top above sampled high point, stone skirt below sampled low point) and the whole placement passed ordinary client rendering records', f && f.d.top === install.origin.baseY && f.d.bottom < f.d.top - 1 && install.origin.baseY > terrain.sampleTerrain(tx, tz) + 0.2, { origin: install.origin, top: f && f.d.top, bottom: f && f.d.bottom });
+        for (const uid of install.deployUids) { const d = room.world.deployables.get(uid); if (d.type === 'door') { d.data.open = true; room.broadcast({ t: 'door:set', uid, open: true, by: 'walk-probe' }); } }
+        await sleep(700);
+        const yaw = install.origin.yaw, out = [Math.sin(yaw), Math.cos(yaw)], tangent = [Math.cos(yaw), -Math.sin(yaw)];
+        // The chest lines the left wall, leaving the right-of-centre doorway
+        // lane open. Aim the body along local x=+0.12 (inside the 0.15 m
+        // doorway-centre margin for a 0.6 m radius body).
+        const start = [tx + out[0] * 0.9 + tangent[0] * 0.12, tz + out[1] * 0.9 + tangent[1] * 0.12];
+        await page.evaluate(({ start, yaw }) => { const I = __island; I.warp(start[0], start[1]); I.setYaw(yaw); I.setPitch(-0.25); I.tick(0.001); }, { start, yaw });
+        await page.screenshot({ path: 'dbg/basegen_slope.png' });
+        const walked = await page.evaluate(({ start, yaw }) => {
+          const I = __island; I.warp(start[0], start[1]); I.player.vel.set(0, 0, 0); I.setYaw(yaw); I.setPitch(0); I.tick(0.001);
+          const from = I.player.pos.toArray(), trace = []; I.keys.KeyW = true; for (let i = 0; i < 180; i++) { I.tick(1 / 60); if (i % 15 === 0) trace.push(I.player.pos.toArray().map((v) => +v.toFixed(3))); } I.keys.KeyW = false;
+          return { from, p: I.player.pos.toArray(), ground: I.onGround, trace, yawActual: I.yaw, doors: I.deploy.placed.filter((d) => d.type === 'door').map((d) => ({ open: d.open, active: d.colliderActive, host: d.hostId })) };
+        }, { start, yaw });
+        const center = [tx - out[0] * 1.5, tz - out[1] * 1.5];
+        const inward = -((walked.p[0] - tx) * out[0] + (walked.p[2] - tz) * out[1]);
+        check('slope: real physics climbs the natural uphill terrain, steps through the only door and stands on the hut floor beside the chest/furnace (tall foundation follows the slope)', near(walked.p[1], install.origin.baseY, 0.04) && walked.ground && inward > 0.1 && inward < 1.5 && Math.hypot(walked.p[0] - center[0], walked.p[2] - center[1]) < 2.15 && errs.length === 0, { yaw, walked, inward, baseY: install.origin.baseY, center, errs: errs.slice(0, 4) });
+      }
+      await page.close();
+    }
   } catch (e) { check('walk probe completed without an unexpected exception', false, e && e.stack || String(e)); }
   finally { if (browser) { try { await browser.close(); } catch (e) { /* ignore */ } } if (server && server.listening) await new Promise((r) => server.close(r)); }
   const failed = checks.filter((x) => !x).length;
