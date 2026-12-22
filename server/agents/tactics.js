@@ -26,7 +26,7 @@ class TacticalRuntime {
       attackRange: options.attackRange ?? 28, forgetMs: options.forgetMs ?? 1800, coverRange: options.coverRange ?? 9, retreatHealth: options.retreatHealth ?? 35, retreatDistance: options.retreatDistance ?? 6, contactTtlMs: options.contactTtlMs ?? 8000,
       reloadMs: options.reloadMs ?? 2500, flinchMs: options.flinchMs ?? 450, flinchMaxMs: options.flinchMaxMs ?? 1500, calloutStop: clampNum(options.calloutStop, 0.5, 12, 4), bowReloadMs: clampNum(options.bowReloadMs, 100, 10000, 900),
       suppressRadius: clampNum(options.suppressRadius, 0.2, 10, 2.2), suppressMs: clampNum(options.suppressMs, 100, 10000, 1400), suppressErrorScale: clampNum(options.suppressErrorScale, 1, 5, 1.6) };
-    this.stats = { registered: 0, contacts: 0, interruptions: 0, resumed: 0, shots: 0, hits: 0, retreats: 0, coverMoves: 0, reloads: 0, roundsLoaded: 0, dryReloads: 0, flinches: 0, formationMoves: 0, calloutMoves: 0, searchMoves: 0, flankMoves: 0, suppressions: 0 };
+    this.stats = { registered: 0, contacts: 0, interruptions: 0, resumed: 0, shots: 0, hits: 0, retreats: 0, coverMoves: 0, reloads: 0, roundsLoaded: 0, dryReloads: 0, flinches: 0, formationMoves: 0, calloutMoves: 0, searchMoves: 0, flankMoves: 0, suppressions: 0, defenseOrders: 0, defenseResumes: 0 };
   }
   // Derived weapon/tuning baseline for balancing: shots to kill a 100 hp
   // target and time-to-kill (first shot at t=0, then weapon shot spacing or
@@ -69,7 +69,7 @@ class TacticalRuntime {
     const spec = this._specFor(weapon);
     const st = { botId: rec.id, squadId: String(options.squadId || rec.player.teamId || 'default'), weapon, magazine: spec.magazine, status: 'idle', order: 'attack', targetId: null,
       lastSeen: null, lastSeenAt: null, alertedAt: null, reactAt: null, lastThreatAt: null, lastShotAt: -Infinity, lastHitAt: 0, reloadUntil: 0, shots: 0, hits: 0, interruptions: 0, resumed: 0,
-      cover: null, orderedNav: false, goal: null, pausedWorker: false, heardCallout: false, orderTarget: null, breachRunId: null, breachStarted: false,
+      cover: null, orderedNav: false, goal: null, pausedWorker: false, defending: false, defenseTargetId: null, heardCallout: false, orderTarget: null, breachRunId: null, breachStarted: false,
       reloads: 0, roundsLoaded: 0, dryReloads: 0, flinchUntil: 0, flinchDmg: 0, flinchErrorScale: 1, suppressedUntil: 0, lastHealth: rec.player.health, searchIndex: 0, flankTargetId: null, flankSettled: false, flankGoal: null, flankMoves: 0, reactionMs: clampNum(options.reactionMs, 0, 10000, this.defaults.reactionMs), aimErrorDeg: clampNum(options.aimErrorDeg, 0, 45, this.defaults.aimErrorDeg),
       sightRange: clampNum(options.sightRange, 1, 180, this.defaults.sightRange), attackRange: clampNum(options.attackRange, 1, 180, this.defaults.attackRange), retreatHealth: clampNum(options.retreatHealth, 0, 100, this.defaults.retreatHealth) };
     // Role assignment: explicit leader/follower/flanker, otherwise the first
@@ -126,7 +126,28 @@ class TacticalRuntime {
       if (this.runtime.navigation && this.runtime.navigation.isNavigating(rec.id) && !ctx) { this.runtime.navigation.cancel(rec.id, 'combat_interrupt'); st.orderedNav = false; }
       this.runtime.record('tactic:damaged', { botId: rec.id, attacker: p.lastHitBy, health: p.health });
     }
+    // A working defender reacts to a *visible* hostile even while a timed
+    // WorkerRunner action is in wind-up (the runtime skips tickBot while
+    // actions.isBusy, so detection has to live here). Only an attack-order
+    // fighter with a normal WorkerRunner run is interrupted this way; breach
+    // jobs keep their own dedicated priority path.
+    this._tryDefenseInterrupt(st, rec);
     st.lastHealth = p.health;
+  }
+  _tryDefenseInterrupt(st, rec) {
+    if (st.order !== 'attack' || st.defending || st.pausedWorker) return false;
+    const ctx = this.runtime.worker.active.get(rec.id);
+    if (!ctx || ctx.run.status !== 'running') return false;
+    const enemies = this._sees(st, rec);
+    if (!enemies.length) return false;
+    const threat = enemies.find((x) => x.id === st.targetId) || enemies[0];
+    const int = this.runtime.worker.interrupt(rec.id, 'combat:' + threat.id);
+    if (!int.ok) return false;
+    st.pausedWorker = true; st.defending = true; st.defenseTargetId = threat.id;
+    st.interruptions++; this.stats.interruptions++; this.stats.defenseOrders++;
+    this.runtime.record('tactic:defense_order', { botId: rec.id, squadId: st.squadId, threatId: threat.id, reason: 'visible_threat', runId: ctx.run.id, stepIndex: int.stepIndex });
+    this.runtime.record('tactic:worker_interrupted', { botId: rec.id, runId: ctx.run.id, reason: int.reason, source: 'defense_order', threatId: threat.id });
+    return true;
   }
   findCover(botId, threatId, options = {}) {
     const rec = this.runtime.get(botId), threat = this.room.world.players.get(String(threatId)); const st = this.fighters.get(String(botId));
@@ -364,7 +385,10 @@ class TacticalRuntime {
       st.status = 'idle'; st.targetId = null; st.cover = null; st.lastSeen = null; st.flankTargetId = null; st.flankSettled = false; st.flankGoal = null;
       if (st.pausedWorker) {
         const resumed = this.runtime.worker.resume(rec.id);
-        if (resumed.ok) { st.pausedWorker = false; st.resumed++; this.stats.resumed++; this.runtime.record('tactic:worker_resumed', { botId: rec.id }); }
+        if (resumed.ok) {
+          st.pausedWorker = false; st.resumed++; this.stats.resumed++; this.runtime.record('tactic:worker_resumed', { botId: rec.id });
+          if (st.defending) { st.defending = false; st.defenseTargetId = null; this.stats.defenseResumes++; this.runtime.record('tactic:defense_resumed', { botId: rec.id, runId: resumed.runId }); }
+        }
       }
       return false;
     }

@@ -191,9 +191,10 @@ class AgentRuntime {
     return { ...rec.player };
   }
 
-  remove(id) {
+  remove(id, options = {}) {
     const rec = this.bots.get(id);
     if (!rec) return false;
+    const dropped = options && options.dropItems && typeof this.room.dropBotLoot === 'function' ? this.room.dropBotLoot(rec) : [];
     if (this.tactics) this.tactics.fighters.delete(id);
     if (this.worker && this.worker.isActive(id)) this.worker.cancel(id, 'removed');
     if (this.actions.isBusy(id)) this.actions.cancel(id, 'removed');
@@ -201,7 +202,7 @@ class AgentRuntime {
     this.actions.cooldowns.delete(id);
     this.bots.delete(id);
     if (this.room.world.players.get(id) === rec.player) this.room.world.players.delete(id);
-    this.record('remove', { botId: id });
+    this.record('remove', { botId: id, cause: options && options.cause || 'removed', dropped: dropped.length });
     this.room.broadcast({ t: 'player:leave', id, reason: 'removed_bot' });
     return true;
   }
@@ -225,7 +226,9 @@ class AgentRuntime {
     // changes only edge state/revision, never polygon geometry.
     syncDoorGates(this.room);
     // Phase 5 managers observe live stock, lease jobs/reservations and start
-    // real worker scripts before this tick advances those workers.
+    // real worker scripts before this tick advances those workers. They get
+    // the first chance to observe a finished job (marking its bill complete)
+    // before a Phase 7 controller may start the next script on that worker.
     for (const manager of this.baseManagers.values()) manager.tick();
     // Phase 7 campaigns evaluate real stock and advance their current phase
     // before the bots below run the scripts/orders they just started.
