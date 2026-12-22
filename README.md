@@ -2427,6 +2427,23 @@ This is a working small-arena tactical slice, **not full Phase 6**. Opt in with
   0.2 m at the flank point, orderedNav clears, status engaged, flankSettled
   true, shots ≥1; follower never flanked. F3 1.5 s more combat ticks add
   shots but no second flank move and the flanker holds position.
+- **Cover suppression.** Suppressing fire: after a missed gun shot from a
+  registered fighter (accepted but not a hit), `_suppressNearMiss` measures the
+  closest distance from every other living registered fighter's body centre to
+  the shot ray. Within `suppressRadius` (default 2.2 m, clamped 0.2–10) the
+  target's `suppressedUntil = now + suppressMs` (default 1400 ms, clamped
+  100–10000) is set, `stats.suppressions` counts events and a
+  `tactic:suppressed` record is written. While `now < suppressedUntil` the
+  suppressed fighter's own deterministic aim error is multiplied by at least
+  `suppressErrorScale` (default 1.6, clamped 1–5; the max of this and any
+  flinch multiplier applies). Direct hits remain the flinch mechanic.
+  `node dbg/tactics_suppression_unit.js` **2/2**: a 30°-error gunner shot
+  misses a red fighter by <2.2 m → red `suppressedUntil=1000+1400`,
+  `stats.suppressions` 1 (control room with gunner on hold has none); red's
+  own 6 shots at 1000/1300/1600/1900/2200/2500 ms have measured aim deviation
+  ≈1.6× the identical control room shots for the first five (ratios
+  1.5997/1.5993/1.5962/1.5997/1.5994, spherical rounding) and exactly the
+  control deviation for shot 6 after expiry at 2500 ms.
 - **Verification.** `node dbg/tactics_unit.js` **15/15**: registration/tool/
   inventory validation, squad contact expiry, reaction window with zero
   premature shots, real aim/fire body20 damage/magazine/stats, hold suppress,
@@ -2435,8 +2452,8 @@ This is a working small-arena tactical slice, **not full Phase 6**. Opt in with
   retreat physical distance/holding, detached state, invalid order rejection.
   Existing regressions are listed in the ledger. This is deterministic server
   simulation only; no Phase6-specific browser/HUD or spectator UI was added.
-- **Still missing for full Phase6.** Cover suppression and real fight-balance
-  tuning are still missing.
+- **Still missing for full Phase6.** Real fight-balance tuning is still
+  missing (suppression now exists as near-miss accuracy pressure).
   Rifle, Uzi and bow fighters are supported; bow hit statistics are not tracked
   (only shot/nock counters). Squad orders/formations/roles are available
   through the `/squad`, `/formation` and `/role` chat commands; there is no
