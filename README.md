@@ -2200,20 +2200,53 @@ Three defects found by that integration run and fixed in this slice:
   points occupied by another body and cancels/replans the approach after 40
   ticks without actual movement (`approach_stuck`).
 
+### Phase 5 progress — multi-container sourcing and destination choice for bills
+
+A bill may now list several candidate chests: `containerUids: ['ca','cb']`
+(a single `containerUid` still works and is the first candidate when both are
+given). Each manager tick, before planning, the bill filters out candidates
+another active bill already holds with a `craft_container` reservation, then
+ranks the remaining candidates by rule:
+
+1. a chest whose **live stock can execute the plan now** (0 missing) wins;
+2. otherwise a chest whose missing raw inputs are all **coverable by the
+   plan's configured ore/tree sources** (gather subjobs);
+3. otherwise any other blocked plan; authored order breaks ties.
+
+The winning chest becomes the bill's `containerUid` for that attempt (a
+`manager:bill_container` record is added when it changes); all gather
+subjobs, the craft_bill job, reservations and deposits then target that
+chosen chest. If every candidate is held by another active bill, the bill
+reports blocked gap `containers_busy` with `gapDetail.containerUids` and no
+job is created.
+
+`node dbg/multi_container_unit.js` **6/6**:
+
+- A: chest ca has wood5 (insufficient), cb has wood20 → the bill picks cb
+  (executable live stock first), job targets cb; ca untouched, cb ends
+  build_plan1.
+- B: two empty chests + a tree source → both raw-coverable, authored order
+  tie-break keeps ca; tree gather subjob deposits into ca and the pending
+  bill job depends on it; ca ends build_plan1+wood180, cb empty, tree health16.
+- C: bill-a takes fixed ca; bill-b [ca,cb] skips busy ca and chooses free
+  executable cb; bill-c (only ca) is blocked containers_busy with no job and
+  no consumption. One worker then completes all three: ca build_plan1, cb
+  build_plan1, jobsCompleted2/jobsFailed0/billsCompleted3, reservations empty.
+
 **Still not full Phase 5.** BaseManager still does not generate multi-level
 ingredient subjob chains beyond raw-need gathers (a bill's smelt/craft steps
 are one ordered job script), reserve furnace ore/fuel slots, chest slots or
-item quantities, or choose among multiple source containers/packs/ground
-destinations. Build orders are authored coordinates (no auto-placement
-search), have no dependency on the bill that crafts the furnace and no
-reservations; build actions still do not consume construction materials.
-Raw subjobs now come from configured ore/stone nodes and explicit tree
-sources (wood); hemp/cloth and log harvesting are still not planned and there
-is no automatic tree discovery. A smelt op is limited to one ore stack
-(≤ MAX_STACK ore, ≤ furnace fuel capacity wood); larger plans report
-`smelt_too_large`. The two-worker end-to-end raid-package acceptance is now
-proven for rifle bullets; C4/9mm are the same mechanisms at larger scale
-(not run end-to-end in a probe).
+item quantities, or aggregate inputs across several containers/packs/ground
+piles (a bill chooses ONE container by rule). Build orders are authored
+coordinates (no auto-placement search), have no dependency on the bill that
+crafts the furnace and no reservations; build actions still do not consume
+construction materials. Raw subjobs now come from configured ore/stone nodes
+and explicit tree sources (wood); hemp/cloth and log harvesting are still not
+planned and there is no automatic tree discovery. A smelt op is limited to
+one ore stack (≤ MAX_STACK ore, ≤ furnace fuel capacity wood); larger plans
+report `smelt_too_large`. The two-worker end-to-end raid-package acceptance
+is now proven for rifle bullets; C4/9mm are the same mechanisms at larger
+scale (not run end-to-end in a probe).
 
 ### Phase 6 — first tactical combat slice
 
