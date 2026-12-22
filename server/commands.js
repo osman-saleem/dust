@@ -478,16 +478,22 @@ function tacticsDemoCommand(room, client, args, payload) {
   const at = (a, b) => ({ x: target.x + perpX * a + dirX * b, z: target.z + perpZ * a + dirZ * b });
   const RIFLE_ITEMS = [{ id: 'rifle', count: 1 }, { id: 'rifle_bullets', count: 64 }];
   const specs = [];
-  const add = (pt, teamId, squadId, name, weapon, role, items) => specs.push({ ...pt, teamId, squadId, name, weapon, role, items });
+  const add = (pt, teamId, squadId, name, weapon, role, items, tuning = {}) => specs.push({ ...pt, teamId, squadId, name, weapon, role, items, ...tuning });
+  // Showcase tuning: at point-blank range default-accuracy rifle bots hit
+  // almost every shot and the fight is over in ~1 s. The demo teams stand
+  // 12 m apart with demo HP 200 and a 10 degree aim error, which gives a
+  // watchable ~30-40 s skirmish with suppressions, flinches, reloads and
+  // retreats; bow stands 10 m apart with 6 degree error (~16 s) so the archer
+  // gets several real arrows into the air before the fight resolves.
   if (mode === 'rifle') {
-    add(at(2.4, 0), 'blue', 'blue', 'Rifle Leader', 'rifle', 'leader', RIFLE_ITEMS);
-    add(at(-2.4, 0), 'blue', 'blue', 'Flanker', 'rifle', 'flanker', RIFLE_ITEMS);
-    add(at(0, 4.6), 'red', 'red', 'Red Leader', 'rifle', 'leader', RIFLE_ITEMS);
-    add(at(1.9, 5.6), 'red', 'red', 'Red Wing', 'rifle', 'follower', RIFLE_ITEMS);
+    add(at(2.6, -6), 'blue', 'blue', 'Rifle Leader', 'rifle', 'leader', RIFLE_ITEMS, { aimErrorDeg: 10, health: 200 });
+    add(at(-2.6, -6), 'blue', 'blue', 'Flanker', 'rifle', 'flanker', RIFLE_ITEMS, { aimErrorDeg: 10, health: 200 });
+    add(at(0, 6), 'red', 'red', 'Red Leader', 'rifle', 'leader', RIFLE_ITEMS, { aimErrorDeg: 10, health: 200 });
+    add(at(2.2, 7), 'red', 'red', 'Red Wing', 'rifle', 'follower', RIFLE_ITEMS, { aimErrorDeg: 10, health: 200 });
   } else if (mode === 'bow') {
-    add(at(-1.8, 0), 'blue', 'blue', 'Archer', 'bow', 'leader', [{ id: 'bow', count: 1 }, { id: 'arrow', count: 24 }]);
-    add(at(2.4, 0), 'blue', 'blue', 'Guard', 'rifle', 'follower', RIFLE_ITEMS);
-    add(at(0, 4.6), 'red', 'red', 'Red Scout', 'rifle', 'leader', RIFLE_ITEMS);
+    add(at(-1.8, -5), 'blue', 'blue', 'Archer', 'bow', 'leader', [{ id: 'bow', count: 1 }, { id: 'arrow', count: 24 }], { aimErrorDeg: 6 });
+    add(at(2.4, -5), 'blue', 'blue', 'Guard', 'rifle', 'follower', RIFLE_ITEMS, { aimErrorDeg: 6 });
+    add(at(0, 5), 'red', 'red', 'Red Scout', 'rifle', 'leader', RIFLE_ITEMS, { aimErrorDeg: 6 });
   } else {
     add(at(2.4, 0), 'blue', 'blue', 'Patrol Leader', 'rifle', 'leader', RIFLE_ITEMS);
     add(at(-2.4, 0), 'blue', 'blue', 'Patrol Wing', 'rifle', 'follower', RIFLE_ITEMS);
@@ -497,20 +503,24 @@ function tacticsDemoCommand(room, client, args, payload) {
   if (!ensureShowcaseNavigation(room, target, 11)) return fail('Aim inside the existing arena, or restart into a fresh room for another tactical demo.');
   const tactics = room.enableTactics({});
   const spawned = [];
+  const faceDist = mode === 'bow' ? 5 : 6;
   for (const s of specs) {
-    const fp = s.teamId === 'blue' ? { x: target.x + dirX * 4.6, z: target.z + dirZ * 4.6 } : { x: target.x, z: target.z };
+    const fp = s.teamId === 'blue' ? { x: target.x + dirX * faceDist, z: target.z + dirZ * faceDist } : { x: target.x, z: target.z };
     const yaw = Math.atan2(-(fp.x - s.x), -(fp.z - s.z));
     const bot = room.spawnBot({ name: s.name, teamId: s.teamId, position: [s.x, s.y, s.z], yaw, loadout: { tool: s.weapon, items: s.items.map((it) => ({ ...it })) } });
     if (!bot) { for (const b of spawned) { room.tactics.fighters.delete(b.id); room.removeBot(b.id); } return fail('Could not spawn the tactical bots.'); }
-    const reg = room.registerFighter(bot.id, { weapon: s.weapon, squadId: s.squadId, role: s.role });
+    if (s.health) { const rec = room.agents.get(bot.id); if (rec && rec.player) rec.player.health = s.health; }
+    const opts = { weapon: s.weapon, squadId: s.squadId, role: s.role };
+    if (s.aimErrorDeg !== undefined) opts.aimErrorDeg = s.aimErrorDeg;
+    const reg = room.registerFighter(bot.id, opts);
     if (!reg || !reg.ok) { room.tactics.fighters.delete(bot.id); room.removeBot(bot.id); for (const b of spawned) { room.tactics.fighters.delete(b.id); room.removeBot(b.id); } return fail('Could not register the ' + s.weapon + ' fighter.'); }
     spawned.push({ ...bot, weapon: s.weapon, role: s.role });
   }
   if (mode === 'patrol') tactics.setPatrol('blue', [at(-4, -4), at(4, -4), at(4, 4), at(-4, 4)], { loop: true });
   const labels = spawned.map((b) => b.name + ' (' + b.id + ', ' + b.weapon + (b.role === 'flanker' ? ', flanker' : '') + ')').join(', ');
   let message;
-  if (mode === 'rifle') message = 'Tactical skirmish started: ' + labels + '. Blue faces Red: they react, aim, fire, reload, flinch/suppress and retreat on their own. Follow up with /squad blue hold, /formation blue wedge 2 or /role <botId> flanker.';
-  else if (mode === 'bow') message = 'Tactical archery demo started: ' + labels + ' (Blue Archer + Guard vs Red Scout). The archer draws, looses real arrows from its 24-arrow quiver and nocks again; at 0 arrows it ends out_of_ammo.';
+  if (mode === 'rifle') message = 'Tactical skirmish demo started: ' + labels + '. Teams are 12 m apart with demo HP 200 and 10 deg aim error, so the skirmish runs about 30-40 s instead of ending instantly; they still react, aim/fire, reload, flinch/suppress and retreat on their own. Follow up while it runs: /squad blue hold, /formation blue wedge 2 or /role <botId> flanker.';
+  else if (mode === 'bow') message = 'Tactical archery demo started: ' + labels + ' (Blue Archer + Guard vs Red Scout), 10 m apart with 6 deg aim error (~16 s fight). The archer draws, looses real arrows from its 24-arrow quiver and nocks again; at 0 arrows it ends out_of_ammo.';
   else message = 'Tactical patrol demo started: ' + labels + ' walk a 4-point loop around this spot with real navigation. Add opponents with /tactics rifle; /squad blue hold stops the patrol.';
   systemMessage(room, null, message, true);
   room.agents.record('command:tactics', { by: client.id, mode, bots: spawned.map((b) => b.id) });

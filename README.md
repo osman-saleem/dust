@@ -103,10 +103,15 @@ you can just watch the bots; everything is authoritative and replicated.
     role) vs Red `Red Leader` + `Red Wing`; each has a rifle and 64
     `rifle_bullets`. They react, aim/fire, reload from reserve, flinch when
     hit, get suppressed by near misses, take cover, retreat, call out and
-    flank on their own.
+    flank on their own. **Demo pacing:** the teams stand 12 m apart with demo
+    HP 200 and aim error 10° — the skirmish now runs ~30–40 s (first death
+    ~30 s, resolution ~35 s) instead of dying in ~3 s at point blank with
+    default stats. Suppressions, flinches, reloads and retreats still occur
+    during it. (Before this tune, 5 m apart / aim error 2.5° / 100 hp killed
+    the first bot at ~1 s and resolved at ~3 s.)
   - `bow`: Blue `Archer` (bow + 24 `arrow` quiver) + Blue `Guard` (rifle
-    follower) vs Red `Red Scout` (rifle leader) — watch real arrows launch and
-    the 900 ms nock/reload.
+    follower) vs Red `Red Scout` (rifle leader), 10 m apart with 6° aim error
+    (~16 s fight) — watch real arrows launch and the 900 ms nock/reload.
   - `patrol`: Blue leader + follower walk a looping 4-point patrol with real
     navigation and no opponents until you add some with `/tactics rifle`.
   The reply lists bot names and ids. Steer the same fighters with `/squad
