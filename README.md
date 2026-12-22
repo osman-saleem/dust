@@ -93,7 +93,12 @@ back to gameplay as with ordinary chat):
 /base [quick|raid]                                  start a production demo yard where you look
 /mission [status]                                   start a full two-base raid demo where you look
 /campaign [status]                                  start the autonomous tools-only arms race in a fresh room
+/basegen [style] [seed]                             generate a base blueprint and place it on the ground you look at
 ```
+
+### Base blueprints (`/basegen`)
+
+Aim at dry open ground, press **T**, type `/basegen [style] [seed]`, and press **Enter**. Generation is terrain-first: seeded normal layouts (`auto`, `shed`, `lodge`, `townhouse`, `tower`) are tried first and can rotate toward uphill ground, use deep per-foundation terraced stone skirts on a slope, and slide their anchor along your aim away from you when the full footprint would otherwise spawn through you. The reply reports any slide. If no shared-floor layout fits within those limits, it falls back to a real one-foundation `hut` with a terrain-following top/plinth and an uphill-facing door when needed; its furnace and small chest now sit fully inside with a clear center entry lane. It refuses only when even that one foundation/entry cannot fit (water, bounds, buried doorway, live obstruction or world limits), and places everything or nothing. Normal bases keep sealed walls, real doors/airlocks, supported multi-storey stairs with open stairwells, furnace/chest/door requirements and optional furniture spots validated when full. Everything is ordinary replicated/persistent world state. Blueprint data, terrain rules, future `expandbase` hooks and tests are in [docs/base-blueprints.md](docs/base-blueprints.md). This branch does not add bot construction planning/actions or an expansion command.
 
 ### Bot showcase commands (`/tactics`, `/base`, `/mission`, `/campaign`)
 

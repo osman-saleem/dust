@@ -7,6 +7,7 @@ const furnace = require('./furnace');
 const combat = require('./combat');
 const { AgentRuntime } = require('./agents/runtime');
 const { handleChatCommand } = require('./commands');
+const baseBlueprints = require('./base-blueprints');
 const { ROOT, DEFAULT_PORT, WS_GUID, DAY_LENGTH, CHOP_HITS, LOG_HITS, RESOURCE_HITS, ARROW_SPEED, ARROW_GRAVITY, ARROW_LEN, ARROW_EMBED, ARROW_MAX_AGE, ARROW_STEP_METERS, ARROW_EYE_HEIGHT, ARROW_DAMAGE_BODY, ARROW_DAMAGE_HEADSHOT, GUN_SPECS, BANDAGE_APPLY_MS, BANDAGE_HEAL, C4_FUSE_MS, C4_BUILD_DAMAGE, C4_DOOR_DAMAGE, BERRY_REGROW_MS, BERRY_HUNGER_RESTORE, BERRY_WATER_RESTORE, BACKPACK_LIFETIME_MS, BACKPACK_SLOTS, MAX_PLAYER_PROFILES, MAX_STACK, GIVE_MAX_STACK, CHEST_GRIDS, CHAT_MAX_LENGTH, CHAT_HISTORY_LIMIT, FURNACE_WOOD_CAPACITY, FURNACE_WOOD_PER_SECOND, FURNACE_CHARCOAL_PER_WOOD, FURNACE_SIM_STEP, FURNACE_ORE_KINDS, FURNACE_OUTPUT_KINDS, FURNACE_RECIPES, PLAYER_COLORS, MIME } = config;
 const { clampNum, vec3, vec4, cleanText, sanitizeHit, sanitizeRoom, sanitizePlayerToken, normalizeStack, sanitizeInventory, cloneStacks, zeroMap, normalizeChestState, cloneChestState } = util;
 const DEPLOY_TYPES = ['door', 'ladder', 'furnace', 'chest', 'small_chest'];
@@ -32,7 +33,7 @@ function restoreLock(raw) {
   return { ...raw, locked, code: locked ? code : null, authorized: locked ? authorized : [], side: raw.side === -1 ? -1 : 1 };
 }
 
-const ROOM_STATE_KEYS = new Set(['name', 'savedAt', 'clock', 'timeOfDay', 'trees', 'logs', 'resources', 'hemp', 'berries', 'builds', 'deployables', 'drops', 'arrows', 'backpacks', 'chat', 'chatSeq', 'chatLog', 'backpackSeq', 'profiles', 'agents']);
+const ROOM_STATE_KEYS = new Set(['name', 'savedAt', 'clock', 'timeOfDay', 'trees', 'logs', 'resources', 'hemp', 'berries', 'builds', 'deployables', 'drops', 'arrows', 'backpacks', 'chat', 'chatSeq', 'chatLog', 'backpackSeq', 'profiles', 'agents', 'baseBlueprints']);
 // Ops that do not change persistent room state on their own. Everything else
 // goes through handleOp as a durable mutation and schedules a quick save.
 const QUIET_OPS = new Set(['player:state', 'player:hit', 'arrow:update', 'lock:knock']);
@@ -60,6 +61,9 @@ class Room {
     // created on first join, updated live while its player is online, and kept
     // (offline) so the same browser token resumes the character after restart.
     this.profiles = new Map();
+    // Placed generated bases: blueprint + placement + which required slot owns
+    // each real deployable uid. Optional spots stay listed as open.
+    this.baseBlueprints = [];
     this._extra = {}; // unknown saved room-level fields, kept across saves
     this.agents = new AgentRuntime(this);
     this.worldView = this.agents.worldView;
@@ -1288,6 +1292,7 @@ class Room {
       backpackSeq: this.backpackSeq,
       profiles,
       agents: this.agents.exportState(),
+      baseBlueprints: this.baseBlueprints.map((rec) => ({ ...rec })),
     };
     // JSON round-trip gives a detached snapshot safe to keep in the store and
     // strips anything non-serialisable (all live values should already be JSON).
@@ -1305,6 +1310,11 @@ class Room {
     const now = Date.now();
     this._extra = {};
     for (const [key, value] of Object.entries(saved)) if (!ROOM_STATE_KEYS.has(key)) this._extra[key] = value;
+    this.baseBlueprints = [];
+    for (const raw of Array.isArray(saved.baseBlueprints) ? saved.baseBlueprints : []) {
+      const rec = baseBlueprints.restoreInstall(raw);
+      if (rec) this.baseBlueprints.push(rec);
+    }
 
     let tod = saved.clock && saved.clock.timeOfDay;
     if (!Number.isFinite(Number(tod)) && Number.isFinite(Number(saved.timeOfDay))) tod = saved.timeOfDay;
