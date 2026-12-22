@@ -2283,15 +2283,46 @@ stacks; reservations are released with the job like all JobBoard reservations.
   + cloth1 + 45 fillers, 1 free), completes with jobsCompleted1/jobsFailed0 and
   all reservations released.
 
-**Still not full Phase 5.** BaseManager still does not generate multi-level
-ingredient subjob chains beyond raw-need gathers (a bill's smelt/craft steps
-are one ordered job script), reserve fine-grained furnace ore/fuel-slot
-granularity or item quantities (the furnace is still held exclusively via
-`furnace_use`; chest output slots now have `chest_slots` reservations above),
-or source from packs/ground piles (cross-container aggregation covers free
-candidate chests only, and only when it makes the plan fully executable from
-aggregate live stock — raw-need aggregation with gather subjobs is not
-combined). Build orders are authored coordinates (no
+**Multi-level bill dependency chains.** Bills accept `after: [billId, ...]`
+(unique cleaned ids, copied into every bill snapshot). While any named
+prerequisite bill is not `complete` — including unknown ids — the dependent
+bill stays `status:'waiting'` with `gap:'waiting_deps'` and
+`gapDetail.after` listing the unmet ids; no job or reservation is created for
+it. Once all prerequisites complete, the next `_createBillJobs` tick plans the
+dependent bill normally against the same chest where the prerequisite's job
+deposited its outputs (stock, slots, furnace and container reservations all
+apply as usual). This gives multi-stage chains such as gunpowder bill →
+rifle_ammo bill on one real furnace. `node dbg/bill_dependency_unit.js`
+**3/3**:
+
+- D1: with `ammo-bill.after=['gp-bill']` only ONE craft_bill job exists
+  (gp-bill, queued/running); ammo-bill is waiting with gap waiting_deps,
+  gapDetail.after [gp-bill], attempts0/jobId null; no chest_slots for it;
+  chest untouched (sulfur_ore100, wood400, metal10); both bills keep their
+  authored `after` lists.
+- D2: the chain runs physically in order — gp-bill completes first: smelt
+  sulfur100 from sulfur_ore100 (fuel wood84), burn extra charcoal from wood105,
+  craft 5 gunpowder batches (100 sulfur + charcoal) → total wood189; then
+  ammo-bill is planned and consumes gunpowder5 + metal10 → deposits
+  rifle_bullets×3. Final ca = rifle_bullets:3 + wood:211 + charcoal:1 (the real
+  furnace yielded charcoal67 from the 84 fuel wood vs planner coproduct 66, so
+  1 charcoal remains); furnace produced sulfur100/charcoal151, off + empty;
+  jobsCompleted2/jobsFailed0/billsCompleted2; both attempts1; two jobs
+  (gp-bill job-1 ends before job-2 ammo-bill starts/ends); reservations empty;
+  worker tools-only.
+- D3: a bill with `after:['ghost-bill']` never runs: waiting/waiting_deps,
+  gapDetail.after [ghost-bill], zero jobs, no reservations, chest wood20
+  untouched, attempts0.
+
+**Still not full Phase 5.** Bill-to-bill prerequisite chains (`after`) now
+exist above, but one bill's own smelt/burn/craft stages still run as one
+ordered job script (no per-stage dependency subjobs are auto-generated), and
+BaseManager still does not reserve fine-grained furnace ore/fuel-slot
+granularity or item quantities (the furnace is held exclusively via
+`furnace_use`; chest output slots have `chest_slots` above), or source from
+packs/ground piles (cross-container aggregation covers free candidate chests
+only, and only when it makes the plan fully executable from aggregate live
+stock — raw-need aggregation with gather subjobs is not combined). Build orders are authored coordinates (no
 auto-placement search), have no dependency on the bill that crafts the
 furnace and no reservations; build actions still do not consume construction
 materials. Raw subjobs now come from configured ore/stone nodes and explicit

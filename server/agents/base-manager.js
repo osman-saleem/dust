@@ -91,7 +91,8 @@ class BaseManager {
       const bid = cleanText(raw.id || ('bill-' + (bills.length + 1)), 48, 'bill-' + (bills.length + 1));
       if (bills.some((b) => b.id === bid)) continue;
       const furnaceUid = typeof raw.furnaceUid === 'string' && raw.furnaceUid ? raw.furnaceUid : (typeof plan.furnaceUid === 'string' && plan.furnaceUid ? plan.furnaceUid : null);
-      bills.push({ id: bid, recipeId, itemId, count, containerUid, containerUids, furnaceUid });
+      const after = [...new Set((Array.isArray(raw.after) ? raw.after : []).map((x) => cleanText(x, 48, '')).filter(Boolean))];
+      bills.push({ id: bid, recipeId, itemId, count, containerUid, containerUids, furnaceUid, after });
     }
     // Build orders: authored blueprint pads. Each builds a real foundation
     // (requires build_plan in the worker or its supply chest) and then places
@@ -283,6 +284,14 @@ class BaseManager {
   _createBillJobs() {
     for (const bill of this.bills.values()) {
       if (bill.status === 'complete') continue;
+      // Multi-level bill dependency chains: a bill may name prerequisite
+      // bills in `after: [billId...]`. Until every prerequisite is complete
+      // (its outputs physically deposited in the shared chest by its own
+      // job), this bill stays `waiting` with gap waiting_deps and no job is
+      // created/reserved for it. Unknown prerequisite ids also stay waiting.
+      const after = Array.isArray(bill.after) ? bill.after.map(String) : [];
+      const unmet = after.filter((id) => { const d = this.bills.get(id); return !d || d.status !== 'complete'; });
+      if (unmet.length) { bill.status = 'waiting'; bill.gap = 'waiting_deps'; bill.gapDetail = { after: unmet }; continue; }
       if (this._activeJobs().some((j) => j.type === 'craft_bill' && j.params.billId === bill.id)) continue;
       if ((this.failures.get('bill|' + bill.id) || 0) >= this.plan.maxAttempts) { bill.status = 'failed'; bill.gap = bill.gap || 'attempts_exhausted'; continue; }
       // Multi-container sourcing: candidates are the bill's authored
