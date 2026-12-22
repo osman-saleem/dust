@@ -62,6 +62,7 @@ const OP_FP_CUSTOM = {
   sulfur: { p: [0.29, -0.16, -0.57], r: [0.08, -0.30, 0.04] },
   charcoal: { p: [0.29, -0.16, -0.57], r: [0.08, -0.30, 0.04] },
   gunpowder: { p: [0.29, -0.16, -0.57], r: [0.08, -0.30, 0.04] },
+  cloth: { p: [0.295, -0.18, -0.58], r: [0.10, -0.30, -0.15] },
 };
 for (const [id, pose] of Object.entries(OP_FP_CUSTOM)) {
   if (typeof ITEM_VIEWMODEL_BUILDERS !== 'undefined') ITEM_VIEWMODEL_BUILDERS[id] = { kind: 'operator', scale: 1 };
@@ -502,6 +503,16 @@ function opBuildLooseHeldModel(id) {
     opLooseMesh(g, new THREE.SphereGeometry(0.032, 8, 6), bag, 0.012, 0.155, 0, 0.2, 0, 0.25);
     return g;
   }
+  if (id === 'cloth') {
+    // A folded bolt of coarse hemp cloth, matching the inventory icon palette.
+    const light = opLooseMat(0xe9dcc0, 0.96, 0.0), mid = opLooseMat(0xd2c09a, 0.96, 0.0), edge = opLooseMat(0x9b8762, 0.97, 0.0);
+    const fold = new THREE.BoxGeometry(0.17, 0.055, 0.105);
+    opLooseMesh(g, fold, mid, 0.0, 0.032, 0.0, 0.0, 0.12, 0.03);
+    opLooseMesh(g, fold, light, -0.008, 0.084, 0.004, 0.02, 0.08, -0.03);
+    opLooseMesh(g, new THREE.BoxGeometry(0.174, 0.012, 0.109), edge, 0.0, 0.03, 0.0, 0.0, 0.12, 0.03);
+    opLooseMesh(g, new THREE.BoxGeometry(0.082, 0.004, 0.108), mid, 0.028, 0.114, 0.004, 0.02, 0.08, -0.03);
+    return g;
+  }
   if (id === 'rifle_bullets' || id === '9mm_bullets') {
     const big = id === 'rifle_bullets';
     const boxMat = opLooseMat(big ? 0x5b5b3e : 0x414b4e, 0.83, 0.12);
@@ -591,6 +602,12 @@ function opBuildHeldMaster(id) {
     raw = buildDroppedDeployable(id); raw.scale.multiplyScalar(id === 'door' ? 0.30 : 0.26); addRawAndGrip(null, true);
   } else if (id === 'code_lock') {
     raw = buildCodeLockModel({ ghost: false }).root; raw.scale.multiplyScalar(0.20); addRawAndGrip(null, true);
+  } else if (id === 'bandage' && typeof buildBandageMesh === 'function') {
+    raw = buildBandageMesh(0.78); addRawAndGrip(null, true);
+  } else if (id === 'c4' && typeof buildC4Mesh === 'function') {
+    raw = buildC4Mesh(0.55); addRawAndGrip(null, true);
+  } else if (id === 'berries' && typeof buildBerriesMesh === 'function') {
+    raw = buildBerriesMesh(0.52); addRawAndGrip(null, true);
   } else {
     raw = opBuildLooseHeldModel(id);
     if (raw) addRawAndGrip(null, true);
@@ -1004,9 +1021,23 @@ function opUpdateViewmodelAnimation(dt) {
     const p = opFiniteVec3(off.p), r = opFiniteVec3(off.r);
     if (p) { vmGroup.position.x += p[0]; vmGroup.position.y += p[1]; vmGroup.position.z += p[2]; }
     if (r) { vmGroup.rotation.x += r[0]; vmGroup.rotation.y += r[1]; vmGroup.rotation.z += r[2]; }
+    const s = opFiniteVec3(off.s);
+    if (s) { vmGroup.scale.x += s[0]; vmGroup.scale.y += s[1]; vmGroup.scale.z += s[2]; }
     vmGroup.updateMatrixWorld(true);
   }
   if (typeof opApplyPartsToModel === 'function') opApplyPartsToModel(vmMesh, opPartsResolved('view', id, animPose));
+  // Keep the nocked arrow attached to the bowstring after item pose/part edits.
+  if (id === 'bow' && typeof vmBowArrow !== 'undefined' && vmBowArrow && vmBowArrow.visible &&
+      vmMesh && vmMesh.userData && vmMesh.userData.bow) {
+    const nockCam = vmMesh.userData.bow.nockLocal.clone().multiplyScalar(vmGroup.scale.x).applyQuaternion(vmGroup.quaternion).add(vmGroup.position);
+    const aimTip = new THREE.Vector3(0, 0, -BOW_AIM_TIP_Z);
+    const dir = aimTip.sub(nockCam);
+    if (dir.lengthSq() < 1e-10) dir.set(0, 0, -1);
+    dir.normalize();
+    const arrowLen = vmBowArrow.scale.x * 1.1;
+    vmBowArrow.position.copy(nockCam).addScaledVector(dir, arrowLen * 0.5);
+    vmBowArrow.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), dir);
+  }
   OP_VIEW_ANIM.log = { carry: carryKey, clip: clipName, action: action ? action.name : null, time: Math.max(0, Math.min(1, tNorm)) };
 }
 
@@ -1122,9 +1153,168 @@ function opAnimSampleKeys(keys, t) {
   }
   return opPoseClone(keys[keys.length - 1].pose);
 }
+
+// ---------------------------------------------------------------------------
+// Built-in item animation as editable stock keyframes.
+// The game predates the Pose Editor and animates a few held items procedurally:
+// tool swings come from SWING_ANIM's Windup / Hit / Follow controls and the bow
+// draw is the smooth blend between its resting and aiming poses. These helpers
+// expose those existing poses on the same timeline as authored overrides. The
+// stored override stays additive, so a stock key with no edits is the untouched
+// game animation, while a dragged slider writes only the difference from it.
+// ---------------------------------------------------------------------------
+function opStockRestPose(id) {
+  const rest = opViewRest(id);
+  const gunScale = (id === 'rifle' || id === 'uzi') && GUN_VIEW_POSES[id] && Number.isFinite(GUN_VIEW_POSES[id].scale)
+    ? GUN_VIEW_POSES[id].scale : 1;
+  return { p: rest.p.slice(), r: rest.r.slice(), s: [gunScale, gunScale, gunScale] };
+}
+function opStockDrawPose(id, t) {
+  const isBow = id === 'bow';
+  const gunPose = (id === 'rifle' || id === 'uzi') ? GUN_VIEW_POSES[id] : null;
+  const customPose = ITEM_VIEWMODEL_POSES[id];
+  const start = isBow ? VM_BOW_START : gunPose ? gunPose.start : ((customPose && customPose.start) || VM_START);
+  const rest = opStockRestPose(id);
+  const e = 1 - Math.pow(1 - t, 3);
+  const mix = (a, b) => a + (b - a) * e;
+  return {
+    p: [mix(start.p[0], rest.p[0]), mix(start.p[1], rest.p[1]), mix(start.p[2], rest.p[2])],
+    r: [mix(start.r[0], rest.r[0]), mix(start.r[1], rest.r[1]), mix(start.r[2], rest.r[2])],
+    s: rest.s.slice(),
+  };
+}
+function opStockBowPose(clip, t) {
+  const phase = clip === 'bow_release' ? 1 - t : t;
+  const ep = phase * phase * (3 - 2 * phase);
+  const a = VM_BOW_REST, b = VM_BOW_AIM;
+  const mix = (x, y) => x + (y - x) * ep;
+  const scale = mix(1, VM_BOW_AIM_SCALE);
+  return {
+    p: [mix(a.p[0], b.p[0]), mix(a.p[1], b.p[1]), mix(a.p[2], b.p[2])],
+    r: [mix(a.r[0], b.r[0]), mix(a.r[1], b.r[1]), mix(a.r[2], b.r[2])],
+    s: [scale, scale, scale],
+  };
+}
+function opStockViewPose(id, clip, t) {
+  t = Math.max(0, Math.min(1, Number(t) || 0));
+  if (/^draw_/.test(clip || '')) return opStockDrawPose(id, t);
+  if (clip === 'swing_tool' && (id === 'axe' || id === 'pickaxe') &&
+      typeof swingPose === 'function' && typeof SWING_ANIM !== 'undefined' && SWING_ANIM[id]) {
+    if (t >= 1) return opStockRestPose(id);
+    const P = swingPose(id, t);
+    if (P) return { p: P.p.slice(), r: P.r.slice(), s: P.s.slice() };
+  }
+  if (id === 'bow' && (clip === 'bow_draw' || clip === 'bow_release')) return opStockBowPose(clip, t);
+  return opStockRestPose(id);
+}
+function opStockViewParts(id, clip, t) {
+  if (id !== 'bow' || (clip !== 'bow_draw' && clip !== 'bow_release')) return {};
+  t = Math.max(0, Math.min(1, Number(t) || 0));
+  const phase = clip === 'bow_release' ? 1 - t : t;
+  const ep = phase * phase * (3 - 2 * phase);
+  const d = vmMesh && vmMesh.userData && vmMesh.userData.bow;
+  // The first-person bow is built at S=1, so the nock chord offset is simply
+  // the rest->drawn vector scaled by the same eased draw phase.
+  const dx = d && d.nockRest && d.nockDrawn ? (d.nockDrawn.x - d.nockRest.x) * ep : (-0.165 - 0.115) * ep;
+  const dz = d && d.nockRest && d.nockDrawn ? (d.nockDrawn.z - d.nockRest.z) * ep : (0.325 - 0.06) * ep;
+  return { '@bow-nock': { p: [dx, 0, dz], r: [0, 0, 0] } };
+}
+function opStockViewKeyframes(id, clip) {
+  if (/^draw_/.test(clip || '')) {
+    return [
+      { t: 0, label: 'Raised', pose: { ...opStockDrawPose(id, 0), parts: {} } },
+      { t: 1, label: 'Resting', pose: { ...opStockDrawPose(id, 1), parts: {} } },
+    ];
+  }
+  if (clip === 'swing_tool' && (id === 'axe' || id === 'pickaxe') &&
+      typeof SWING_CFG !== 'undefined' && typeof SWING_ANIM !== 'undefined' && SWING_ANIM[id]) {
+    const A = SWING_ANIM[id], cfg = SWING_CFG[id];
+    const impact = cfg.impact, windup = impact * 0.54, follow = Math.min(0.90, impact + 0.19);
+    const rest = { p: VM_REST.p.slice(), r: VM_REST.r.slice(), s: [1, 1, 1] };
+    const pose = (a) => ({ p: a.p.slice(), r: a.r.slice(), s: a.s.slice(), parts: {} });
+    return [
+      { t: 0, label: 'Rest', pose: opPoseClone(rest) },
+      { t: windup, label: 'Windup', pose: pose(A.windup) },
+      { t: impact, label: 'Hit', pose: pose(A.hit) },
+      { t: follow, label: 'Follow-through', pose: pose(A.follow) },
+      { t: 1, label: 'Rest', pose: opPoseClone(rest) },
+    ];
+  }
+  if (id === 'bow' && (clip === 'bow_draw' || clip === 'bow_release')) {
+    const names = clip === 'bow_draw'
+      ? ['Rest', 'Quarter draw', 'Half draw', 'Three-quarter draw', 'Full draw']
+      : ['Full draw', 'Three-quarter release', 'Half release', 'Quarter release', 'Rest'];
+    return [0, 0.25, 0.5, 0.75, 1].map((t, i) => ({
+      t, label: names[i],
+      pose: { ...opStockViewPose(id, clip, t), parts: opStockViewParts(id, clip, t) },
+    }));
+  }
+  return [];
+}
+function opAnimTimeline(id, clip) {
+  if (!clip) return [];
+  const stock = opStockViewKeyframes(id, clip);
+  const raw = (OP_ANIM.view && OP_ANIM.view[id] && OP_ANIM.view[id][clip]) || [];
+  const used = new Set();
+  const out = [];
+  for (const sk of stock) {
+    let index = -1;
+    for (let i = 0; i < raw.length; i++) {
+      if (!used.has(i) && Math.abs(raw[i].t - sk.t) < 1e-4) { index = i; used.add(i); break; }
+    }
+    let edited = false;
+    if (index >= 0) {
+      const p = raw[index].pose || {}, off = p.viewOffset || {};
+      edited = ['p', 'r', 's'].some((axis) => Array.isArray(off[axis]) && off[axis].some((n) => Math.abs(Number(n) || 0) > 1e-9)) ||
+        Object.keys(p.parts || {}).length > 0;
+    }
+    out.push({ t: sk.t, label: sk.label, stock: true, materialized: index >= 0, edited, index });
+  }
+  for (let i = 0; i < raw.length; i++) {
+    if (!used.has(i)) out.push({ t: raw[i].t, label: 'Custom', stock: false, materialized: true, edited: true, index: i });
+  }
+  out.sort((a, b) => a.t - b.t || Number(a.stock) - Number(b.stock));
+  return out;
+}
+// Materialise zero-delta keys at every built-in control pose before the first
+// stock edit. They anchor the additive offsets to zero at the other stock keys,
+// so editing Hit does not accidentally translate the rest/wind-up poses too.
+// If the user later resets a stock key, its zero entry stays harmlessly as an
+// anchor until the whole clip is reset (or Reset everything).
+function opAnimSeedStock(id, clip) {
+  const stock = opStockViewKeyframes(id, clip);
+  if (!stock.length) return 0;
+  const bag = OP_ANIM.view || (OP_ANIM.view = {});
+  const item = bag[id] || (bag[id] = {});
+  const raw = item[clip] || (item[clip] = []);
+  let added = 0;
+  for (const sk of stock) {
+    if (raw.some((k) => Math.abs(k.t - sk.t) < 1e-4)) continue;
+    raw.push({ t: sk.t, pose: opAnimSnapshot('view', id) });
+    added++;
+  }
+  raw.sort((a, b) => a.t - b.t);
+  return added;
+}
 function opAnimResolve(kind, id, clip, t) {
-  const keys = OP_ANIM[kind] && OP_ANIM[kind][id] && OP_ANIM[kind][id][clip];
+  let keys = OP_ANIM[kind] && OP_ANIM[kind][id] && OP_ANIM[kind][id][clip];
   if (!keys || !keys.length) return null;
+  if (kind === 'view') {
+    // Old saved keys (and the minimal zero snapshots) omit untouched axes.
+    // Treat an omitted position/rotation/scale vector as zero before sampling,
+    // otherwise a scale present only on one neighbouring key would hold its
+    // full value until the other key instead of interpolating back to zero.
+    keys = keys.map((k) => {
+      const kk = opPoseClone(k);
+      if (!kk.pose || typeof kk.pose !== 'object') kk.pose = {};
+      const off = kk.pose.viewOffset && typeof kk.pose.viewOffset === 'object' ? kk.pose.viewOffset : {};
+      for (const axis of ['p', 'r', 's']) {
+        if (!Array.isArray(off[axis]) || off[axis].length !== 3) off[axis] = [0, 0, 0];
+      }
+      kk.pose.viewOffset = off;
+      return kk;
+    });
+  }
   return opAnimSampleKeys(keys, Math.max(0, Math.min(1, Number(t) || 0)));
 }
 function opAnimSnapshot(kind, id) {
@@ -1429,7 +1619,24 @@ function opTunerFp() {
   camera.rotation.set(pitch, headYaw, 0);
   camera.fov = 72; camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
   camera.updateMatrixWorld(true);
-  for (let i = 0; i < 3; i++) { updateViewmodel(1 / 60); updateOperatorLocal(1 / 60); }
+  const forced = OP_TUNER_ACTION && OP_TUNER_ACTION.name ? OP_TUNER_ACTION : null;
+  const step = 1 / 60;
+  const forcedDraw = !!(forced && /^draw_/.test(forced.name));
+  if (!forcedDraw) vmT = 1;
+  for (let i = 0; i < 3; i++) {
+    if (forcedDraw) {
+      // updateViewmodel advances the equip raise and bow return timers itself;
+      // pre-compensate its one-step decay so the frozen preview lands exactly
+      // on the scrubbed clip time instead of a few frames later.
+      vmT = Math.max(-step / 0.22, forced.t - step / 0.22);
+    }
+    if (forced) {
+      if (forced.name === 'bow_release' && typeof BOW !== 'undefined') {
+        BOW.returnT = 1 - forced.t + step / BOW.returnTime;
+      }
+    }
+    updateViewmodel(step); updateOperatorLocal(step);
+  }
   I.renderer.autoClear = true; I.renderer.render(I.scene, camera);
   if (vmGroup.parent === gunViewCamera) {
     gunViewCamera.aspect = innerWidth / innerHeight; gunViewCamera.updateProjectionMatrix();
@@ -1439,7 +1646,13 @@ function opTunerFp() {
 }
 function opTunerSetClip(clipName, t) {
   if (typeof swingT !== 'undefined') { swingT = -1; swingTool = null; }
-  if (typeof BOW !== 'undefined') { BOW.drawing = false; BOW.drawT = 0; BOW.ready = false; BOW.returnT = 0; BOW.rmbHeld = false; }
+  if (typeof BOW !== 'undefined') {
+    BOW.drawing = false; BOW.drawT = 0; BOW.ready = false; BOW.returnT = 0; BOW.rmbHeld = false;
+    // In play the bow consumes a real arrow when RMB starts a pull. The frozen
+    // tuner skips gameplay input, so present that same chambered state for its
+    // bow_draw preview (and an empty nock for the post-shot release clip).
+    BOW.chambered = clipName === 'bow_draw' ? 1 : 0;
+  }
   if (typeof GUN !== 'undefined') { GUN.reloading.rifle = null; GUN.reloading.uzi = null; }
   if (typeof OP_CHAR_SHOT !== 'undefined') OP_CHAR_SHOT.active = false;
   OP_TUNER_ACTION = null;
@@ -1477,6 +1690,11 @@ window.__operatorPoseTuner = {
   saveLocal: () => { localStorage.setItem(OP_POSE_STORAGE_KEY, JSON.stringify(opPoseExportConfig())); return true; },
   clearLocal: () => { localStorage.removeItem(OP_POSE_STORAGE_KEY); return true; },
   animList: (id) => opPoseClone((OP_ANIM.view && OP_ANIM.view[id]) || {}),
+  animTimeline: (id, clip) => opAnimTimeline(id, clip),
+  animStockPose: (id, clip, t) => opStockViewPose(id, clip, t),
+  animStockParts: (id, clip, t) => opStockViewParts(id, clip, t),
+  animStockKeyframes: (id, clip) => opPoseClone(opStockViewKeyframes(id, clip)),
+  animSeedStock: (id, clip) => opAnimSeedStock(id, clip),
   animClips: opAnimClipsFor,
   animSnapshot: (id) => opAnimSnapshot('view', id),
   animSetKey: (id, clip, t, pose) => opAnimSetKey('view', id, clip, t, pose),

@@ -50,7 +50,7 @@ const D2R = Math.PI / 180;
       iframeFrame: I.renderer.info.render.frame,
     };
   });
-  check('pose editor page boots the real game runtime and reaches ready state', info.ready && info.id === 'rifle' && info.items.length === 25 && !!info.current && info.iframeFrame > 0, { id: info.id, items: info.items.length });
+  check('pose editor page boots the real game runtime and reaches ready state with every current holdable', info.ready && info.id === 'rifle' && info.items.length >= 29 && info.items.includes('cloth') && info.items.includes('bandage') && !!info.current && info.iframeFrame > 0, { id: info.id, items: info.items.length });
   check('editor has only the default item pose and keyframe editor cards', info.cardIds.includes('pose-card') && info.cardIds.includes('anim-card') && !info.fpCard && !info.worldCard && !info.orientCard && !info.viewTabs && !info.outfitCheck && !info.angleSelect, { cardIds: info.cardIds });
   check('no hand/grip/world-avatar inputs or labels exist anywhere in the editor UI', info.handInputs === 0 && !/PALM TARGET|HAND ROTATION|FOREARM|FINGER CURL|ANCHOR OFFSET|HAND ORIENTATION|FULL OUTFIT|WORLD \/ THIRD/i.test(info.sidebarText), { handInputs: info.handInputs });
   const forbiddenApi = ['setHand', 'resetHand', 'setFp', 'setWorld', 'useManualFp', 'useAutoFp', 'tp', 'setOutfit', 'forceAction'];
@@ -163,6 +163,7 @@ const D2R = Math.PI / 180;
     const j = t.exportConfig();
     return {
       keys: Object.keys(j).sort(), version: j.version, viewPoseCount: Object.keys(j.viewPose || {}).length,
+      holdableCount: window.poseTuner.tuner.state('rifle').holdables.length,
       axePose: j.viewPose.axe.p, animTopKeys: Object.keys(j.anim || {}).sort(), partsTopKeys: Object.keys(j.parts || {}).sort(),
       viewKey: j.anim.view.axe.swing_tool[0], jsonLen: JSON.stringify(j).length,
       legacyTop: ['hand', 'fp', 'world'].filter((k) => k in j),
@@ -170,7 +171,7 @@ const D2R = Math.PI / 180;
     };
   });
   check('exportConfig is item-only: version 2 with viewPose + additive view keyframes (no hand/fp/world data)',
-    exp.version === 2 && exp.keys.includes('viewPose') && exp.keys.includes('anim') && exp.keys.includes('parts') && exp.legacyTop.length === 0 && exp.viewPoseCount === 25 && exp.axePose[0] === 0.41 &&
+    exp.version === 2 && exp.keys.includes('viewPose') && exp.keys.includes('anim') && exp.keys.includes('parts') && exp.legacyTop.length === 0 && exp.viewPoseCount === exp.holdableCount && exp.holdableCount >= 29 && exp.axePose[0] === 0.41 &&
     JSON.stringify(exp.animTopKeys) === JSON.stringify(['view']) && JSON.stringify(exp.partsTopKeys) === JSON.stringify(['view']) &&
     exp.viewKey.t === 0.5 && JSON.stringify(exp.viewKey.pose.viewOffset) === JSON.stringify({ p: [0.01, 0.02, 0.03], r: [0, 0.1, 0] }) && exp.legacyKey.length === 0 && exp.jsonLen > 500,
     exp);

@@ -1362,8 +1362,8 @@ First-person viewmodels keep every holdable item and its own animation.
 recoil, bow draw/aim and tool swing pose. After it runs, stage 17b's
 `opUpdateViewmodelAnimation(dt)` resolves authored first-person item keyframes
 for the current clip/time (`opAnimResolve('view', id, clip, t)`) and layers
-their additive position/rotation offsets and keyed movable-part transforms on
-top of that motion. The previously missing 11 item ids are built by
+their additive position/rotation/scale offsets and keyed movable-part transforms on
+top of that motion. The previously missing 11 item ids (plus foraged cloth) are built by
 `operatorBuildFpModel` (`kind:'operator'` in `ITEM_VIEWMODEL_BUILDERS`), which
 clones the same calibrated master held models used by world avatars. Night
 tinting, sway, recoil, muzzle flashes, casings, the bow arrow overlay, ammo
@@ -1402,10 +1402,11 @@ and HUD behaviour are unchanged.
   from the removed first-person hands, and are unchanged.
 - **Held-item models and world-avatar grips.** Every hotbar-holdable item has a
   calibrated held model (used by the third-person/remote avatars and cloned for
-  the first-person item viewmodel). The 25 non-clothing items are covered:
+  the first-person item viewmodel). All 29 non-clothing holdables are covered:
   Rifle, Uzi, Axe, Pickaxe, Bow, Wood, raw ores, Building Plan, Door, Ladder,
   Furnace, Chest, Small Chest, Code Lock, Arrow, the two bullet boxes, Metal,
-  High Quality Metal, Sulfur, Charcoal and Gunpowder. Clothing is
+  High Quality Metal, Sulfur, Charcoal, Gunpowder, Cloth, Bandage, C4 and
+  Berries. Clothing is
   equipment-only and is kept out of the hotbar rather than being treated as an
   invisible held tool.
   - `opBuildHeldMaster` in stage 17b builds one shared item model per id with
@@ -1414,8 +1415,9 @@ and HUD behaviour are unchanged.
     Bow uses the leather grip; one-handed items use a lower-right/front cradle
     point on their real model. Furnace/chest/door/ladder/code-lock now use
     hand-held model scales instead of their full world-drop size. Arrow, the
-    bullet boxes, two refined metals, sulfur, charcoal and gunpowder got small
-    authored 3D held models (no more box placeholder).
+    bullet boxes, two refined metals, sulfur, charcoal, gunpowder and cloth got
+    small authored 3D held models (no more box placeholder); bandage, C4 and
+    berries reuse the item-specific models added with those gameplay systems.
   - World hands (local V preview and all remote Operator avatars only):
     `OP_HAND_ORIENT` specifies each grip's knuckle direction and back-of-hand
     direction in the root frame (`pistolR`, `supportL`, `verticalR`, `bowL`,
@@ -1469,31 +1471,53 @@ and `opUpdateViewmodelAnimation()` running, and no hands.
 
 The editor only touches first-person **item** data. It has two jobs:
 
-1. **Default item pose** — pick any of the **25 holdables** and drag the
-   **POSITION** (camera-local metres, +X right · +Y up · −Z forward) and
-   **ROTATION** (Euler XYZ degrees) sliders. These edit the resting pose the
-   item returns to with no key selected: `GUN_VIEW_POSES[id].rest` for
-   Rifle/Uzi, `VM_BOW_REST` for Bow, per-item `ITEM_VIEWMODEL_POSES[id].rest`
-   for everyone else (Axe and Pickaxe have their own copies instead of sharing
+1. **Default item pose** — pick any of the **29 holdables** (including the
+   newer Cloth, Bandage, C4 and Berries) and drag the **POSITION**
+   (camera-local metres, +X right · +Y up · −Z forward) and **ROTATION**
+   (Euler XYZ degrees) sliders. These edit the resting pose the item returns
+   to with no key selected: `GUN_VIEW_POSES[id].rest` for Rifle/Uzi,
+   `VM_BOW_REST` for Bow, per-item `ITEM_VIEWMODEL_POSES[id].rest` for
+   everyone else (Axe and Pickaxe have their own copies instead of sharing
    `VM_REST`). Gun recoil/sway, bow aim and tool swing layer on top of the
    resting pose. The Default Item Pose card always edits this default, even
    while a keyframe is selected.
 2. **Keyframe Editor** — choose an animation clip the selected item actually
-   has (carry cycle, draw, tool swing, bow draw/release, rifle/Uzi reload/fire),
-   scrub normalised clip time, **Play / Pause**, Loop and change Speed. Every
-   key is an **additive item offset** at a normalised clip time:
-   - **KEY POSITION OFFSET** (metres) and **KEY ROTATION OFFSET** (degrees
-     Euler XYZ), shown in the Keyframe Editor only while a ◆ key is selected.
-     The offset is added to the clip's own first-person item animation. A key
-     starts at zero, so adding it does not change the authored animation; move
-     the sliders to push/pull or turn the item at that moment. The game's
-     non-linear held-item motion (e.g. the tool swing arc or bow draw pose)
-     keeps playing underneath.
-   - Offsets are interpolated linearly between the surrounding keys and clamp
-     before the first/after the last key. Add another zero key later in the
-     clip to return the item to the authored animation. Use **+ Add key at
-     time**, click a ◆ chip to edit that key (the preview parks at its time),
-     **Zero this key's offset**, **Delete selected key** or **Clear clip keys**.
+   has, scrub normalised clip time, **Play / Pause**, Loop and change Speed.
+   The timeline shows the game's **built-in stock keys** alongside any edits:
+   - **Axe and Pickaxe `swing_tool`** show the real Windup, Hit and
+     Follow-through controls from `SWING_ANIM` at their existing times
+     (Windup at `impact * 0.54`, Hit at `impact`, Follow-through at
+     `impact + 0.19`, plus Rest at 0% and 100%). Axe and Pickaxe therefore
+     have different key times and pose values.
+   - **Bow `bow_draw` and `bow_release`** show five stock poses sampled from
+     the real `VM_BOW_REST` ↔ `VM_BOW_AIM` smoothstep blend: Rest, Quarter,
+     Half, Three-quarter and Full draw (reversed for release). They include
+     the existing aim scale and the existing `@bow-nock` bowstring pull, so
+     editing the stock Full draw key starts from the actual aim pose and
+     nocked-arrow state rather than an empty track.
+   - **`draw_*` clips** show the existing equip raise as Raised (0%) and
+     Resting (100%) keys for every item; the preview matches those poses at
+     their exact times.
+   - A clip with no built-in first-person item motion (for example
+     `reload_rifle`) starts with an empty timeline. **+ Add key at time**
+     creates a Custom key using the item's real resting pose (including the
+     Rifle/Uzi hand scale), ready for an entirely new animation.
+   - Clicking a ◆ stock chip parks the preview at that key and shows its
+     resulting **KEY POSITION** (camera-local metres), **KEY ROTATION**
+     (degrees, Euler XYZ) and **KEY SCALE** in the Keyframe Editor. Those
+     sliders display the full pose, including built-in motion. Moving one
+     stores only the difference from the original animation at that key.
+   - The first stock edit also writes zero-delta anchors at the other stock
+     control times. Editing Pickaxe Hit therefore affects the wind-up→hit and
+     hit→follow sections while Rest, Windup and Follow-through stay exactly
+     as shipped. Offsets interpolate linearly between keys and clamp before
+     the first/after the last key; untouched stock keys continue to play the
+     game's original non-linear motion underneath.
+   - The buttons adapt to the selection: **Reset this stock key** resets a
+     built-in key's edits; **Delete selected key** removes a custom key;
+     **Reset clip to stock** clears every authored key and restores the clean
+     built-in timeline. The key panel also has **Reset this key to its
+     built-in pose** or **Reset key to rest pose** as appropriate.
    - **Keyframe Movable Parts** (visible only while a key is selected): pick any
      named node prefix of the item's model (for example `SR_Mag` for the whole
      rifle magazine family, a longer prefix for one piece, or
@@ -1501,13 +1525,16 @@ The editor only touches first-person **item** data. It has two jobs:
      model-local; all matching nodes move rigidly around their shared pivot.
      Part tracks are stored on that key only. The picker comes from the real
      model node names. For the Bow, **Bow string nock — pull point**
-     (`@bow-nock`) is a special deforming part: its position offset reshapes
-     both string halves and moves the nock point; keyframe it in `bow_draw` /
-     `bow_release` to author the pull. Other uses: magazine during reload,
-     bolt/slide/barrel piece during fire, trigger, sight, any node group.
+     (`@bow-nock`) starts at the existing stock pull offset at that time;
+     editing it reshapes both string halves and moves the nock point (the
+     nocked arrow follows). Other uses: magazine during reload, bolt/slide/
+     barrel piece during fire, trigger, sight, any node group.
    - Clip data is stored per item and per clip under `OP_ANIM.view[id][clip]`
-     as `{ t, pose: { viewOffset: { p, r }, parts } }`; the runtime samples it
-     in normal play, the Pose Editor preview and via the file/browser override
+     as `{ t, pose: { viewOffset: { p, r, s? }, parts } }`. `viewOffset`
+     remains an additive item-space delta over the clip's own first-person
+     animation (missing axes are zero), and stock keys are derived live from
+     the unmodified game tables. The runtime samples authored offsets in
+     normal play, the Pose Editor preview and via the file/browser override
      hooks. Keyframes only move the held item — they never create hands or
      touch the third-person avatar. World-avatar animation tracks in imported
      data remain runtime-only and are not exposed by the editor.
@@ -1540,20 +1567,25 @@ are no number spinners and no hand/world controls. Files: `pose-tuner.html`,
 `pose-tuner.js`, the item tuning + animation methods on
 `window.__operatorPoseTuner` at the end of stage 17b, the `opUpdateViewmodelAnimation`
 runtime pass, and the boot-time `operatorGripOverrides` hook in
-`client/boot.js`. Probes: `dbg/operator_pose_tuner_probe.js` (editor boots,
-only item pose + keyframe cards/sliders exist, no hand/arms API or scene nodes,
-default item pose moves the real viewmodel, item switching, slider audit,
-browser save/reload/forget, reset, item-only export and legacy-section ignore;
-19/19 checks), `dbg/operator_studio_probe.js` (clip preview, additive
-position/rotation keyframes unchanged at zero, non-linear authored swing kept
-under offsets, interpolation, playback, chip selection, delete/clear,
-persistence, bow draw offset layering; 24/24 checks),
-`dbg/operator_parts_probe.js` (keyframe-only part card, keyed bowstring nock
-pull, keyed magazine rigid move/rotation, persistence and replay; 13/13
-checks) and `dbg/operator_override_probe.js` (override file item poses and
-additive keyframe applied in the normal game loop, legacy hand sections
-ignored; 7/7 checks). Screenshots are under `dbg/operator_pose_tuner_shots/`
-and `dbg/operator_fp_shots/`.
+`client/boot.js`. Probes: `dbg/pose_tuner_keyframes_probe.js` (**33/33**) is
+the end-to-end keyframe check: every current holdable builds a visible item
+model; Axe and Pickaxe show their distinct built-in Rest/Windup/Hit/
+Follow-through keys; Bow draw/release show built-in aim, scale and bowstring
+pull; draw clips show the existing raise; edited Pickaxe Hit keeps other stock
+poses untouched and blends correctly mid-strike; Bow edits persist without
+touching Pickaxe; custom Rifle reload keys animate position, rotation and
+scale and interpolate back to rest; save + reload restores every item
+separately and reset restores stock. `dbg/operator_pose_tuner_probe.js`
+(editor UI is item-only, no hand/arms controls, default pose moves the real
+viewmodel, slider audit, persistence, reset, exports; 19/19 checks),
+`dbg/operator_studio_probe.js` (custom key between stock Axe keys, real
+Play/Pause, save/reload, delete and reset to stock; 12/12 checks),
+`dbg/operator_parts_probe.js` (built-in bowstring pull, keyed nock edit,
+magazine rigid move/rotation, persistence and replay; 13/13 checks) and
+`dbg/operator_override_probe.js` (override file item poses and additive
+keyframe applied in the normal game loop, legacy hand sections ignored; 7/7
+checks). Screenshots are under `dbg/pose_tuner_keyframe_shots/`,
+`dbg/operator_pose_tuner_shots/` and `dbg/operator_fp_shots/`.
 
 ## Controls
 

@@ -4,7 +4,7 @@
 // recovery. Run: node dbg/task6_hit_animation.js (expects http://localhost:8021 serving)
 const puppeteer = require('./virtual_input');
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
-const URL = 'http://localhost:8021/index.html';
+const URL = (process.env.BASE_URL || 'http://localhost:8021') + '/index.html';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const near = (a, b, tol) => typeof a === 'number' && typeof b === 'number' && Math.abs(a - b) <= tol;
 const dist2 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);

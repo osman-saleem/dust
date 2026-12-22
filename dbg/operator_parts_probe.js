@@ -59,12 +59,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const nock0 = await page.evaluate(() => {
     const w = window.poseTuner.win;
     const b = JSON.parse(w.eval('JSON.stringify({nock:vmMesh.userData.bow.nockLocal.toArray(),rest:vmMesh.userData.bow.nockRest.toArray(),upper:vmMesh.userData.bow.stringUpper.position.toArray(),upperScale:vmMesh.userData.bow.stringUpper.scale.toArray()})'));
-    const t = window.poseTuner.tuner; const key = t.animList('bow').bow_draw[0];
-    return { b, keyPart: key && key.pose.parts && key.pose.parts['@bow-nock'], baseParts: t.state('bow').parts.view, vecKeys: [...new Set([...document.querySelectorAll('input[data-vec]')].map((i) => i.dataset.vec))].sort() };
+    const t = window.poseTuner.tuner, s = window.poseTuner.state; const key = t.animList('bow').bow_draw[s.keyIndex];
+    return { b, keyIndex: s.keyIndex, keyPart: key && key.pose.parts && key.pose.parts['@bow-nock'], stockPart: t.animStockParts('bow', 'bow_draw', 0.5)['@bow-nock'], baseParts: t.state('bow').parts.view, vecKeys: [...new Set([...document.querySelectorAll('input[data-vec]')].map((i) => i.dataset.vec))].sort() };
   });
-  check('Selecting the bowstring nock adds a zero-offset part track to the selected keyframe (not a static track)',
-    nock0.keyPart && nock0.keyPart.p.length === 3 && nock0.keyPart.p.every((v) => v === 0) && nock0.keyPart.r.length === 3 && Object.keys(nock0.baseParts).length === 0 &&
-    JSON.stringify(nock0.vecKeys) === JSON.stringify(['key-p', 'key-r', 'part-p', 'view-p', 'view-r']), { keyPart: nock0.keyPart, baseParts: nock0.baseParts, vecKeys: nock0.vecKeys });
+  check('Selecting Bowstring nock on the built-in Half draw key starts from its existing pull offset (not zero) and adds no static track',
+    nock0.keyIndex === 2 && nock0.keyPart && nock0.keyPart.p.length === 3 && Math.abs(nock0.keyPart.p[0] + 0.14) < 0.001 && Math.abs(nock0.keyPart.p[2] - 0.1325) < 0.001 && nock0.keyPart.r.length === 3 &&
+    Math.abs(nock0.keyPart.p[2] - nock0.stockPart.p[2]) < 1e-9 && Object.keys(nock0.baseParts).length === 0 &&
+    JSON.stringify(nock0.vecKeys) === JSON.stringify(['key-p', 'key-r', 'key-s', 'part-p', 'view-p', 'view-r']), { keyIndex: nock0.keyIndex, keyPart: nock0.keyPart, stockPart: nock0.stockPart, baseParts: nock0.baseParts, vecKeys: nock0.vecKeys });
 
   const nockBefore = nock0.b.nock, nockRest = nock0.b.rest;
   const targetOffset = Math.round(((nockBefore[2] - nockRest[2]) + 0.06) * 1000) / 1000;
@@ -72,14 +73,16 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const nock1 = await page.evaluate(() => {
     const w = window.poseTuner.win;
     const b = JSON.parse(w.eval('JSON.stringify({nock:vmMesh.userData.bow.nockLocal.toArray(),rest:vmMesh.userData.bow.nockRest.toArray(),upper:vmMesh.userData.bow.stringUpper.position.toArray(),upperScale:vmMesh.userData.bow.stringUpper.scale.toArray()})'));
-    const t = window.poseTuner.tuner; const key = t.animList('bow').bow_draw[0];
-    return { b, keyPart: key.pose.parts['@bow-nock'], resolved: t.animResolve('bow', 'bow_draw', 0.5).parts['@bow-nock'], state: window.poseTuner.state, currentParts: window.poseTuner.current.parts };
+    const t = window.poseTuner.tuner, s = window.poseTuner.state; const key = t.animList('bow').bow_draw[s.keyIndex];
+    return { b, keyPart: key.pose.parts['@bow-nock'], stockPart: t.animStockParts('bow', 'bow_draw', 0.5)['@bow-nock'], resolved: t.animResolve('bow', 'bow_draw', 0.5).parts['@bow-nock'], state: window.poseTuner.state, currentParts: window.poseTuner.current.parts };
   });
   const nockMoved = dist(nockBefore, nock1.b.nock);
-  check('Animating the bowstring nock reshapes the string and moves the nock on the bow model',
-    Math.abs(nock1.keyPart.p[2] - targetOffset) <= 0.003 && Math.abs(nock1.b.nock[2] - (nockRest[2] + nock1.keyPart.p[2])) < 0.002 && nockMoved > 0.03 && dist(nock0.b.upper, nock1.b.upper) > 0.005 && Array.isArray(nock1.b.upperScale),
-    { before: nockBefore, after: nock1.b.nock, rest: nockRest, targetOffset, keyPart: nock1.keyPart, nockMoved });
-  check('The keyed nock track resolves from the bow_draw keyframe and shows on the selected key', nock1.resolved && Math.abs(nock1.resolved.p[2] - nock1.keyPart.p[2]) < 0.0012 && nock1.state.clip === 'bow_draw' && nock1.state.keyIndex === 0 && nock1.currentParts['@bow-nock'] && Math.abs(nock1.currentParts['@bow-nock'].p[2] - nock1.keyPart.p[2]) < 1e-6, { resolved: nock1.resolved, state: nock1.state });
+  check('Animating the bowstring nock reshapes the string and moves it beyond the built-in Half draw pull',
+    Math.abs(nock1.keyPart.p[2] - targetOffset) <= 0.003 && Math.abs(nock1.keyPart.p[2] - nock1.stockPart.p[2] - 0.06) <= 0.003 && Math.abs(nock1.b.nock[2] - (nockRest[2] + nock1.keyPart.p[2])) < 0.002 && nockMoved > 0.03 && dist(nock0.b.upper, nock1.b.upper) > 0.005 && Array.isArray(nock1.b.upperScale),
+    { before: nockBefore, after: nock1.b.nock, rest: nockRest, targetOffset, keyPart: nock1.keyPart, stockPart: nock1.stockPart, nockMoved });
+  check('The keyed nock track resolves from the bow_draw keyframe and shows on the selected built-in Half draw key',
+    !!(nock1.resolved && Math.abs(nock1.resolved.p[2] - nock1.keyPart.p[2]) < 0.0012 && nock1.state.clip === 'bow_draw' && nock1.state.keyIndex === 2 && nock1.currentParts['@bow-nock'] && Math.abs(nock1.currentParts['@bow-nock'].p[2] - nock1.keyPart.p[2]) < 1e-6),
+    { resolved: nock1.resolved, state: nock1.state });
   await page.screenshot({ path: path.join(OUT, '06_bow_nock_keyframed.png'), type: 'png' });
 
   // ------------------------------------------- rifle magazine: viewmodel keyframe
@@ -118,7 +121,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await load();
   const saved = await page.evaluate(() => {
     const t = window.poseTuner.tuner;
-    const bowKey = t.animList('bow').bow_draw[0];
+    const bowKey = (t.animList('bow').bow_draw || []).find((k) => Math.abs(k.t - 0.5) < 1e-4);
     const rifleKey = t.animList('rifle').reload_rifle[0];
     const ex = t.exportConfig();
     return { bowNock: bowKey && bowKey.pose.parts && bowKey.pose.parts['@bow-nock'], rifleMag: rifleKey && rifleKey.pose.parts && rifleKey.pose.parts.SR_Mag, hasLocal: window.poseTuner.current.hasLocal, baseParts: t.state('rifle').parts.view, expAnimKeys: Object.keys(ex.anim.view || {}).sort(), expPartsKeys: Object.keys((ex.parts && ex.parts.view) || {}) };

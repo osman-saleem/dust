@@ -80,6 +80,9 @@
   .key-chip { background: #101713; border: 1px solid var(--line); border-radius: 3px; color: var(--muted); padding: 4px 7px; font: 11px/1.2 ui-monospace, Consolas, monospace; cursor: pointer; }
   .key-chip:hover { border-color: var(--accent2); color: #fff; }
   .key-chip.active { border-color: var(--accent); color: var(--accent); background: #253128; }
+  .key-chip.stock { color: var(--accent2); border-style: dashed; }
+  .key-chip.stock.active { color: var(--accent); border-style: solid; }
+  .edited-mark { color: var(--accent); font-size: 9px; letter-spacing: .4px; text-transform: uppercase; }
   .key-empty { color: var(--dim); font-size: 11px; }
   #anim-status { color: var(--accent2); font-size: 11px; line-height: 1.45; margin-top: 4px; }
   #anim-status.default { color: var(--muted); }
@@ -125,7 +128,7 @@
       <div class="card">
         <div class="section-head"><span>HELD ITEM</span><small id="item-count">first-person viewmodel</small></div>
         <label><span class="tiny-label">ITEM</span><select id="item-select" aria-label="Holdable item"></select></label>
-        <div class="subnote">Edit the held item's resting pose below, or author its motion in the Keyframe Editor with clips from the rig.</div>
+        <div class="subnote">Edit the held item's resting pose below. Choose a clip in the Keyframe Editor to see its built-in keyframes, change them, or author new motion.</div>
       </div>
 
       <div class="card accent" id="pose-card"></div>
