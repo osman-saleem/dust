@@ -113,6 +113,7 @@ class AgentRuntime {
     this.jobs = new JobBoard();
     this.baseManagers = new Map();
     this.tactics = null; // opt-in Phase 6 tactical runtime
+    this.missions = null; // opt-in Phase 7 campaign / mission runtime
   }
 
   record(type, data = {}) {
@@ -214,10 +215,10 @@ class AgentRuntime {
   }
 
   tick(now, dt) {
-    if (!this.bots.size) return;
-    const world = this.room.world;
     // Bound one server step so an event-loop stall cannot teleport a walker.
     const elapsed = clampNum(dt, 0, 0.1, 0);
+    if (!this.bots.size) { if (this.missions) this.missions.tick(now, elapsed); return; }
+    const world = this.room.world;
     // Action wind-ups/impacts/recovery share the authoritative Room clock.
     this.actions.tick(elapsed);
     // Phase 4: optional real-door linkage for Phase 3 gate permissions. This
@@ -226,6 +227,9 @@ class AgentRuntime {
     // Phase 5 managers observe live stock, lease jobs/reservations and start
     // real worker scripts before this tick advances those workers.
     for (const manager of this.baseManagers.values()) manager.tick();
+    // Phase 7 campaigns evaluate real stock and advance their current phase
+    // before the bots below run the scripts/orders they just started.
+    if (this.missions) this.missions.tick(now, elapsed);
     for (const rec of this.bots.values()) {
       const p = rec.player;
       if (world.players.get(rec.id) !== p) continue;
@@ -310,6 +314,7 @@ class AgentRuntime {
     if (this.worldView) this.worldView.resetMemory();
     this.jobs = new this.jobs.constructor();
     this.baseManagers.clear();
+    if (this.missions) this.missions.reset();
     if (this.tactics) { this.tactics.fighters.clear(); this.tactics.squads.clear(); }
     this.nextBotSeq = Math.max(1, Math.floor(clampNum(saved.nextBotSeq, 1, 1e9, 1)));
     const list = Array.isArray(saved.bots) ? saved.bots.slice(0, MAX_BOTS) : [];
