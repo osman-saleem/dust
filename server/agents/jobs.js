@@ -74,9 +74,12 @@ class JobBoard {
     j.status = 'running'; j.startedAt = this.now(); j.runId = runId; this._event('job:started', { jobId: j.id, workerId: j.assignee, runId }); return true;
   }
   renew(jobId, ttlMs = this.defaultTtlMs) {
-    this.refresh(); const j = this.jobs.get(String(jobId)); if (!j || !['claimed', 'running'].includes(j.status)) return false;
-    const now = this.now(); j.leaseExpiresAt = now + Math.max(1, Number(ttlMs) || this.defaultTtlMs);
-    for (const rid of j.reservationIds) { const r = this.reservations.get(rid); if (r && r.active) r.expiresAt = now + Math.max(1, Number(ttlMs) || this.defaultTtlMs); }
+    this.refresh(); const j = this.jobs.get(String(jobId)); if (!j || ['done', 'failed', 'cancelled', 'blocked'].includes(j.status)) return false;
+    const now = this.now(), ttl = Math.max(1, Number(ttlMs) || this.defaultTtlMs);
+    // Pending/ready jobs with dependencies or waiting for a worker keep their
+    // reserved sources alive too; only claimed/running jobs carry a lease.
+    if (j.status === 'claimed' || j.status === 'running') j.leaseExpiresAt = now + ttl;
+    for (const rid of j.reservationIds) { const r = this.reservations.get(rid); if (r && r.active) r.expiresAt = now + ttl; }
     return true;
   }
   reserve({ jobId, kind, key, quantity = 1, ttlMs = this.defaultTtlMs } = {}) {

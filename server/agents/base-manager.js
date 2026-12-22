@@ -214,9 +214,7 @@ class BaseManager {
     if (extraCharcoal > 0) {
       const wood = Math.ceil(extraCharcoal / config.FURNACE_CHARCOAL_PER_WOOD - 1e-9);
       if (wood > config.FURNACE_WOOD_CAPACITY) return { blocked: 'smelt_too_large' };
-      let at = ops.findIndex((o) => o.kind === 'craft' && o.cost && o.cost.charcoal);
-      if (at < 0) at = ops.length;
-      ops.splice(at, 0, { kind: 'burn', output: 'charcoal', count: extraCharcoal, wood, burnSeconds: wood / config.FURNACE_WOOD_PER_SECOND });
+      ops.push({ kind: 'burn', output: 'charcoal', count: extraCharcoal, wood, burnSeconds: wood / config.FURNACE_WOOD_PER_SECOND });
       steps += 6;
     }
     if (ops.some((o) => o.kind === 'smelt' || o.kind === 'burn')) {
@@ -224,7 +222,11 @@ class BaseManager {
       if (!furnace || furnace.type !== 'furnace') return { blocked: 'unknown_furnace' };
     }
     if (steps > MAX_STEPS) return { blocked: 'bill_too_large', steps };
-    return { ops, steps, batches: craftBatches };
+    // Run every smelt + charcoal burn before any craft: the planner credits the
+    // charcoal coproduct of ALL smelts (e.g. the metal smelt for rifle ammo)
+    // toward gunpowder crafts, so the physical charcoal must exist first.
+    const ordered = [...ops.filter((o) => o.kind === 'smelt'), ...ops.filter((o) => o.kind === 'burn'), ...ops.filter((o) => o.kind === 'craft')];
+    return { ops: ordered, steps, batches: craftBatches };
   }
 
   // Cover a bill's missing raw inputs with real gather_deliver subjobs against
@@ -327,6 +329,10 @@ class BaseManager {
   }
 
   _monitor() {
+    // Jobs waiting on dependencies (pending), a free worker (ready) or a
+    // start (claimed) must keep their lease/reservations alive too; otherwise
+    // a long gather dependency can outlive the TTL and strand a blocked bill.
+    for (const j of this._activeJobs()) if (j.status !== 'running') this.board.renew(j.id, this.plan.ttlMs);
     for (const j of this._activeJobs().filter((j) => j.status === 'running')) {
       const task = this.room.botTask(j.assignee);
       if (!task || task.id !== j.runId) { this._jobFailed(j, 'worker_task_lost', task); continue; }
