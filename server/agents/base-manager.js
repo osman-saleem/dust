@@ -182,6 +182,16 @@ class BaseManager {
   // chest's current stock first. Only plans whose inputs are already physically
   // present are executable here; everything else is an explicit bill gap
   // rather than a fabricated job.
+  // Chest output-slot reservation helper: how many NEW chest slots the final
+  // bill output still needs (partial stacks of the same item absorb part).
+  _billOutputSlots(uid, itemId, count) {
+    const box = this.room.world.deployables.get(uid);
+    const items = box && box.state && Array.isArray(box.state.items) ? box.state.items : [];
+    const stack = Math.max(1, (rules.ITEMS[itemId] && rules.ITEMS[itemId].stack) || 1);
+    let need = count;
+    for (const s of items) if (s && s.id === itemId && s.count < stack) need -= Math.min(stack - s.count, need);
+    return need > 0 ? Math.ceil(need / stack) : 0;
+  }
   _chestStock(containerUid) {
     const chest = this.room.world.deployables.get(containerUid), stock = {};
     if (chest && chest.state && Array.isArray(chest.state.items)) for (const s of chest.state.items) if (s && s.id) stock[s.id] = (stock[s.id] || 0) + s.count;
@@ -338,6 +348,11 @@ class BaseManager {
         const furnaceReservation = this.board.reserve({ jobId: job.id, kind: 'furnace_use', key: bill.furnaceUid, quantity: 1, ttlMs: this.plan.ttlMs });
         if (!furnaceReservation) { this.board.cancel(job.id, 'furnace_busy'); bill.status = 'blocked'; bill.gap = 'furnace_busy'; bill.gapDetail = null; continue; }
       }
+      // Fine-grained chest slot reservation: keep enough free slots in the
+      // primary chest for this bill's final output; deposits from other jobs
+      // must leave those slots free (WorkerRunner._tickDeposit enforces it).
+      const outSlots = this._billOutputSlots(bill.containerUid, bill.itemId, bill.count || 1);
+      if (outSlots > 0) this.board.reserve({ jobId: job.id, kind: 'chest_slots', key: bill.containerUid, quantity: outSlots, ttlMs: this.plan.ttlMs });
       bill.status = 'queued'; bill.jobId = job.id; bill.gap = null; bill.gapDetail = null; bill.attempts++;
       this.stats.jobsCreated++; this.cycle++;
       this.room.agents.record('manager:bill_job_created', { manager: this.id, jobId: job.id, billId: bill.id, itemId: bill.itemId, batches: planned.batches, containerUid: bill.containerUid, deps });

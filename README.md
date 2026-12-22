@@ -2257,13 +2257,41 @@ Single-container behavior is unchanged. `node dbg/cross_container_unit.js`
   gunpowder1 + charcoal1 + sulfur_ore20; real furnace produced sulfur20 +
   charcoal31, off/empty; worker tools-only; attempts1, jobsFailed0.
 
+**Chest output-slot reservations.** When a craft bill job is created, the
+manager computes `_billOutputSlots(containerUid, itemId, count)` — the number
+of NEW chest slots the final output needs after filling partial stacks of the
+same item — and reserves that many as a `chest_slots` reservation on the bill
+job (key = primary chest uid, quantity = slots) alongside `craft_container`.
+While a `chest_slots` reservation is active, `WorkerRunner._tickDeposit`
+checks reservations for the deposit chest that belong to OTHER jobs (the
+owning job is found via `job.runId === ctx.run.id` and exempt): if
+freeSlots − newSlotsNeeded < reservedOther the deposit step fails with reason
+`reserved_slots` before any item moves; otherwise it proceeds. New slots
+account for partial stacks of the same item (stack size) and existing partial
+stacks; reservations are released with the job like all JobBoard reservations.
+`node dbg/slot_reservation_unit.js` **3/3**:
+
+- R1: chest ca has wood20 + 45 filler stacks (46/48 slots used, 2 free); the
+  queued build_plan bill job gets a `chest_slots` reservation key ca, quantity
+  1, jobId = the craft_bill job, alongside `craft_container`.
+- R2: a hauler next to ca deposits cloth1 into the last-but-one free slot
+  (allowed: free2−1=1 ≥ reserved1), then its bow deposit would leave 0 < 1 →
+  step fails with `reserved_slots`; bow stays in inventory, ca still has 1 free
+  slot and wood20 intact.
+- R3: the owning bill job is exempt (own runId): it withdraws wood20, crafts
+  and deposits build_plan1 into ca with the reserved slot (final ca: build_plan1
+  + cloth1 + 45 fillers, 1 free), completes with jobsCompleted1/jobsFailed0 and
+  all reservations released.
+
 **Still not full Phase 5.** BaseManager still does not generate multi-level
 ingredient subjob chains beyond raw-need gathers (a bill's smelt/craft steps
-are one ordered job script), reserve furnace ore/fuel slots, chest slots or
-item quantities, or source from packs/ground piles (cross-container
-aggregation covers free candidate chests only, and only when it makes the
-plan fully executable from aggregate live stock — raw-need aggregation with
-gather subjobs is not combined). Build orders are authored coordinates (no
+are one ordered job script), reserve fine-grained furnace ore/fuel-slot
+granularity or item quantities (the furnace is still held exclusively via
+`furnace_use`; chest output slots now have `chest_slots` reservations above),
+or source from packs/ground piles (cross-container aggregation covers free
+candidate chests only, and only when it makes the plan fully executable from
+aggregate live stock — raw-need aggregation with gather subjobs is not
+combined). Build orders are authored coordinates (no
 auto-placement search), have no dependency on the bill that crafts the
 furnace and no reservations; build actions still do not consume construction
 materials. Raw subjobs now come from configured ore/stone nodes and explicit

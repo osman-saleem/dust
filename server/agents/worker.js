@@ -509,6 +509,25 @@ class WorkerRunner {
     const count = step.count === undefined ? have : step.count;
     ctx.depositCount = count;
     if (!(count > 0) || have < count) return this._failStep(ctx, rec, step, 'insufficient_items', { have, requested: count });
+    // Fine-grained chest slot reservations: a bill job reserves free slots in
+    // its primary chest for the final output. Deposits from any OTHER job must
+    // leave those reserved slots free (the owning job may fill them).
+    const board = this.room.agents && this.room.agents.jobs;
+    if (board && typeof board.activeReservations === 'function') {
+      const slotRes = board.activeReservations().filter((r) => r.kind === 'chest_slots' && r.key === chest.uid);
+      if (slotRes.length) {
+        const ownJob = (board.list ? board.list() : []).find((j) => j.runId === ctx.run.id);
+        const reservedOther = slotRes.reduce((n, r) => n + ((!ownJob || r.jobId !== ownJob.id) ? (r.quantity || 0) : 0), 0);
+        if (reservedOther > 0) {
+          const items = chest.state && Array.isArray(chest.state.items) ? chest.state.items : [];
+          const stack = Math.max(1, (rules.ITEMS[step.itemId] && rules.ITEMS[step.itemId].stack) || 1);
+          let mergeRoom = 0; for (const s of items) if (s && s.id === step.itemId && s.count < stack) mergeRoom += stack - s.count;
+          const newSlots = Math.max(0, Math.ceil((count - mergeRoom) / stack));
+          const free = items.filter((s) => !s).length;
+          if (free - newSlots < reservedOther) return this._failStep(ctx, rec, step, 'reserved_slots', { free, needed: newSlots, reserved: reservedOther });
+        }
+      }
+    }
     const d = chest.data, point = [Number(d.x), Number(d.base) + 0.4, Number(d.z)];
     const ap = this._approach(ctx, rec, step, Number(d.x), Number(d.z), point, CONTAINER_REACH, 1.4, ctx.run.speed, dt);
     if (ap.failed || ap.wait) return true;
