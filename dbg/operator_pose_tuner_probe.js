@@ -53,8 +53,11 @@ const D2R = Math.PI / 180;
   check('pose editor page boots the real game runtime and reaches ready state with every current holdable', info.ready && info.id === 'rifle' && info.items.length >= 29 && info.items.includes('cloth') && info.items.includes('bandage') && !!info.current && info.iframeFrame > 0, { id: info.id, items: info.items.length });
   check('editor has only the default item pose and keyframe editor cards', info.cardIds.includes('pose-card') && info.cardIds.includes('anim-card') && !info.fpCard && !info.worldCard && !info.orientCard && !info.viewTabs && !info.outfitCheck && !info.angleSelect, { cardIds: info.cardIds });
   check('no hand/grip/world-avatar inputs or labels exist anywhere in the editor UI', info.handInputs === 0 && !/PALM TARGET|HAND ROTATION|FOREARM|FINGER CURL|ANCHOR OFFSET|HAND ORIENTATION|FULL OUTFIT|WORLD \/ THIRD/i.test(info.sidebarText), { handInputs: info.handInputs });
-  const forbiddenApi = ['setHand', 'resetHand', 'setFp', 'setWorld', 'useManualFp', 'useAutoFp', 'tp', 'setOutfit', 'forceAction'];
-  check('tuner API exposes item pose/keyframe methods only (no hand, grip, world or third-person methods)', !forbiddenApi.some((k) => info.apiKeys.includes(k)) && ['setViewPose', 'animSetKey', 'animPatchKey', 'animRemoveKeyPart', 'exportConfig', 'select', 'fp'].every((k) => info.apiKeys.includes(k)), info.apiKeys);
+  const forbiddenApi = ['setHand', 'resetHand', 'setFp', 'useManualFp', 'useAutoFp', 'tp', 'setOutfit', 'forceAction'];
+  const viewApi = ['setViewPose', 'animSetKey', 'animPatchKey', 'animRemoveKeyPart', 'animSeedStock', 'animDeleteKey', 'exportConfig', 'select', 'fp'];
+  const worldApi = ['worldState', 'setWorld', 'worldSetCfg', 'worldAnimSetKey', 'worldAnimPatchKey', 'worldAnimDeleteKey', 'worldAnimSeedStock', 'worldAnimClearClip', 'world'];
+  check('tuner API exposes first-person and world-avatar item methods but no character hand, outfit or force-action controls',
+    !forbiddenApi.some((k) => info.apiKeys.includes(k)) && viewApi.concat(worldApi).every((k) => info.apiKeys.includes(k)), info.apiKeys);
   check('runtime exposes the first-person item viewmodel and no firstPerson arms API', !info.hasFirstPersonApi && info.hasViewmodelApi && info.viewmodelVisible === true && info.viewmodelState && info.viewmodelState.carry === 'rifle', info.viewmodelState);
   check('no first-person arms nodes, module, asset or globals are loaded into the page', info.armNodes === 0 && info.armScript === false && info.armsGlobal === false && info.fpGlobals === 'undefined', { armNodes: info.armNodes, armScript: info.armScript, armsGlobal: info.armsGlobal, fpGlobals: info.fpGlobals });
   check('editor state has only item fields (viewPose + parts), with no fp/world/handStyles data', info.current && !('fp' in info.current) && !('world' in info.current) && !('handStyles' in info.current) && !('lastFp' in info.current) && Array.isArray(info.current.viewPose.p), info.current.keys);
@@ -165,14 +168,15 @@ const D2R = Math.PI / 180;
       keys: Object.keys(j).sort(), version: j.version, viewPoseCount: Object.keys(j.viewPose || {}).length,
       holdableCount: window.poseTuner.tuner.state('rifle').holdables.length,
       axePose: j.viewPose.axe.p, animTopKeys: Object.keys(j.anim || {}).sort(), partsTopKeys: Object.keys(j.parts || {}).sort(),
+      worldCfgKeys: Object.keys(j.worldCfg || {}).sort(),
       viewKey: j.anim.view.axe.swing_tool[0], jsonLen: JSON.stringify(j).length,
       legacyTop: ['hand', 'fp', 'world'].filter((k) => k in j),
       legacyKey: ['fp', 'viewPose', 'world'].filter((k) => k in j.anim.view.axe.swing_tool[0].pose),
     };
   });
-  check('exportConfig is item-only: version 2 with viewPose + additive view keyframes (no hand/fp/world data)',
-    exp.version === 2 && exp.keys.includes('viewPose') && exp.keys.includes('anim') && exp.keys.includes('parts') && exp.legacyTop.length === 0 && exp.viewPoseCount === exp.holdableCount && exp.holdableCount >= 29 && exp.axePose[0] === 0.41 &&
-    JSON.stringify(exp.animTopKeys) === JSON.stringify(['view']) && JSON.stringify(exp.partsTopKeys) === JSON.stringify(['view']) &&
+  check('exportConfig is item-only: version 2 with view poses/keyframes plus world grip, world offsets and world parts (no legacy hand/fp/world data)',
+    exp.version === 2 && exp.keys.includes('viewPose') && exp.keys.includes('anim') && exp.keys.includes('parts') && exp.keys.includes('worldCfg') && exp.legacyTop.length === 0 && exp.viewPoseCount === exp.holdableCount && exp.holdableCount >= 29 && exp.axePose[0] === 0.41 &&
+    JSON.stringify(exp.animTopKeys) === JSON.stringify(['deletedStock', 'view', 'world']) && JSON.stringify(exp.partsTopKeys) === JSON.stringify(['view', 'world']) && exp.worldCfgKeys.length === exp.holdableCount &&
     exp.viewKey.t === 0.5 && JSON.stringify(exp.viewKey.pose.viewOffset) === JSON.stringify({ p: [0.01, 0.02, 0.03], r: [0, 0.1, 0] }) && exp.legacyKey.length === 0 && exp.jsonLen > 500,
     exp);
 

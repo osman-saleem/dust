@@ -38,6 +38,10 @@
   #stage-veil b { font: 700 15px/1 ui-monospace, Consolas, monospace; letter-spacing: 2px; color: var(--accent); }
   .card { border: 1px solid var(--line); background: var(--panel2); border-radius: 4px; padding: 11px 12px; margin-bottom: 12px; }
   .card.accent { border-color: rgba(215,189,125,.32); }
+  .mode-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 0 0 10px; }
+  .mode-btn { border: 1px solid var(--line); background: var(--input); color: var(--muted); border-radius: 3px; padding: 7px 6px; font: 700 10.5px/1.2 ui-monospace, Consolas, monospace; letter-spacing: .7px; }
+  .mode-btn:hover { border-color: var(--accent2); color: #fff; }
+  .mode-btn.active { background: #253128; border-color: var(--accent); color: var(--accent); }
   .section-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px;
     font: 700 12px/1.2 ui-monospace, Consolas, monospace; letter-spacing: 1.2px; color: var(--accent); margin: 0 0 9px; }
   .section-head small { color: var(--dim); font: 500 10px/1.2 ui-monospace, Consolas, monospace; letter-spacing: .2px; }
@@ -127,8 +131,12 @@
     <aside id="sidebar">
       <div class="card">
         <div class="section-head"><span>HELD ITEM</span><small id="item-count">first-person viewmodel</small></div>
+        <div class="mode-tabs" role="tablist" aria-label="Tuning target">
+          <button type="button" class="mode-btn active" id="mode-view" data-mode="view" role="tab" aria-selected="true">FIRST-PERSON ITEM</button>
+          <button type="button" class="mode-btn" id="mode-world" data-mode="world" role="tab" aria-selected="false">WORLD AVATAR</button>
+        </div>
         <label><span class="tiny-label">ITEM</span><select id="item-select" aria-label="Holdable item"></select></label>
-        <div class="subnote">Edit the held item's resting pose below. Choose a clip in the Keyframe Editor to see its built-in keyframes, change them, or author new motion.</div>
+        <div class="subnote" id="mode-note">Edit how the item looks and animates in first person. Switch to WORLD AVATAR to tune how player rigs hold and animate it in third person.</div>
       </div>
 
       <div class="card accent" id="pose-card"></div>

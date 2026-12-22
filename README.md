@@ -1355,7 +1355,7 @@ item in first person. The earlier first-person arm rig — `viewmodel-arms.js`,
 forearm fallback and every first-person palm target, grip style, hand
 rotation, forearm hint, finger-curl and arm-visibility control — has been
 removed from the project. No first-person hand or arm meshes or skeleton are
-loaded, created, shown or animated, and the pose editor has no hand controls.
+loaded, created, shown or animated, and the pose editor has no first-person hand controls.
 
 First-person viewmodels keep every holdable item and its own animation.
 `updateViewmodel()` still computes the resting pose, locomotion/look sway, gun
@@ -1363,7 +1363,9 @@ recoil, bow draw/aim and tool swing pose. After it runs, stage 17b's
 `opUpdateViewmodelAnimation(dt)` resolves authored first-person item keyframes
 for the current clip/time (`opAnimResolve('view', id, clip, t)`) and layers
 their additive position/rotation/scale offsets and keyed movable-part transforms on
-top of that motion. The previously missing 11 item ids (plus foraged cloth) are built by
+top of that motion. If a user deletes a built-in key, the same resolver samples the
+remaining effective keys as an absolute timeline so the removed control no longer
+influences playback. The previously missing 11 item ids (plus foraged cloth) are built by
 `operatorBuildFpModel` (`kind:'operator'` in `ITEM_VIEWMODEL_BUILDERS`), which
 clones the same calibrated master held models used by world avatars. Night
 tinting, sway, recoil, muzzle flashes, casings, the bow arrow overlay, ammo
@@ -1424,9 +1426,11 @@ and HUD behaviour are unchanged.
     `bowLfp`, `stringR`, `cradleR`). `opHandAxes` converts these into world
     quaternions; `solveArmIK` takes the hand's palm direction into account and
     stage 17b writes the hand quaternion explicitly after the elbow solve.
-    Finger curls come from the carry/action clip. These world-avatar grip
-    tables remain runtime code for third-person avatars; they are no longer
-    exposed or editable in the pose editor.
+    Finger curls come from the carry/action clip. The pose editor's **WORLD
+    AVATAR** tab exposes the right-hand grip preset and left-hand support mode
+    for held items, plus each item's holder anchor/offset/orientation, look
+    response and palm offset. Custom finger-curvature coefficients and outfit
+    controls are not exposed.
   - The world anchors the prop to the animated right palm before IK; for the
     Bow it anchors to the left grip. The Rifle's left hand is re-solved onto
     the fore-end and follows the authored magazine gesture during reload; the
@@ -1434,6 +1438,8 @@ and HUD behaviour are unchanged.
     and releases; tool swings use the swing arc. For one-handed items the
     unused left arm is restored from the `carry_unarmed` clip each frame so it
     hangs relaxed at the side for both the local preview and remote avatars.
+    `OP_WORLD_CFG[id]` holds those per-item placements, and world keyframes
+    layer additional holder offsets on top of them.
   - First person clones those items with `operatorBuildFpModel` and renders the
     item alone. Its authored motion is item-level: the resting viewmodel pose
     plus sway, recoil, bow and swing layers, and the optional additive item
@@ -1465,11 +1471,14 @@ studio; `gun-studio.html` remains the gun/icon studio.
 
 Open **`http://localhost:8021/pose-tuner.html`** while the game server is
 running (same host/port as the game). The page embeds the real game runtime in
-an iframe with its animation loop frozen, so the preview is the real
-first-person held-item renderer: the actual viewmodel item with `updateViewmodel()`
-and `opUpdateViewmodelAnimation()` running, and no hands.
+an iframe with its animation loop frozen. **FIRST-PERSON ITEM** shows the real
+first-person held-item renderer (`updateViewmodel()` and
+`opUpdateViewmodelAnimation()`, item only, no hands). **WORLD AVATAR** shows
+the real local rigged player from the same third-person camera used by the
+**V** preview, and edits the exact holder values used by local preview and
+remote Operator avatars.
 
-The editor only touches first-person **item** data. It has two jobs:
+The editor only touches held-item data. It has three jobs:
 
 1. **Default item pose** — pick any of the **29 holdables** (including the
    newer Cloth, Bandage, C4 and Berries) and drag the **POSITION**
@@ -1513,11 +1522,17 @@ The editor only touches first-person **item** data. It has two jobs:
      as shipped. Offsets interpolate linearly between keys and clamp before
      the first/after the last key; untouched stock keys continue to play the
      game's original non-linear motion underneath.
-   - The buttons adapt to the selection: **Reset this stock key** resets a
-     built-in key's edits; **Delete selected key** removes a custom key;
-     **Reset clip to stock** clears every authored key and restores the clean
-     built-in timeline. The key panel also has **Reset this key to its
-     built-in pose** or **Reset key to rest pose** as appropriate.
+   - **Delete selected key** really deletes either a custom key or a built-in
+     stock key. Deleting a stock key records a per-clip deletion, removes its
+     row from the timeline and switches that clip to an absolute timeline
+     sampled from the remaining effective keys: deleting Axe Hit makes the
+     swing interpolate Windup → Follow-through instead of still playing the
+     hit pose. Remaining untouched stock keys stay anchored, and **Reset clip
+     to stock** clears the deletions and restores the original timeline and
+     nonlinear game motion. Deletion survives Save in this browser + reload
+     (exported under `anim.deletedStock`). For a stock key the key panel's
+     other action remains **Reset this key to its built-in pose**; custom
+     keys offer **Reset key to rest pose**.
    - **Keyframe Movable Parts** (visible only while a key is selected): pick any
      named node prefix of the item's model (for example `SR_Mag` for the whole
      rifle magazine family, a longer prefix for one piece, or
@@ -1535,9 +1550,43 @@ The editor only touches first-person **item** data. It has two jobs:
      animation (missing axes are zero), and stock keys are derived live from
      the unmodified game tables. The runtime samples authored offsets in
      normal play, the Pose Editor preview and via the file/browser override
-     hooks. Keyframes only move the held item — they never create hands or
-     touch the third-person avatar. World-avatar animation tracks in imported
-     data remain runtime-only and are not exposed by the editor.
+     hooks. First-person keyframes only move the first-person held item; world
+     avatar keyframes are the separate `OP_ANIM.world` track below.
+3. **WORLD AVATAR — held-item grip + animation** for every current holdable
+   (29 items, including Cloth/Bandage/C4/Berries). This restores tuning of how
+   items sit in the hands and move with the rigged player models:
+   - **World Held Item** edits the item's per-id `OP_WORLD_CFG`: anchor hand
+     (right/left), right-hand grip preset (`pistolR`, `supportL`, `verticalR`,
+     `bowL`, `bowLfp`, `stringR`, `cradleR` or none), left-hand support mode
+     (none, foregrip or bow grip), holder position offset (`off`, avatar-root
+     metres), holder orientation (`orient`, degrees/radians internally),
+     look-pitch response (`pitchK`) and `palmOffset`. The real third-person
+     rig updates live; **Reset world grip to code default** restores that
+     item's grip. These values are no longer shared by unknown ids: every
+     non-clothing holdable has its own editable config.
+   - **World Item Keyframes** offers the same clip list and the same clip-phase
+     anchors (Rest/Wind-up/Hit/Follow-through for tool swing, draw steps for
+     Bow, equip raise for `draw_*`). Clicking a phase key seeds zero-offset
+     anchors; **+ Add key at time** adds a custom world key. The key panel
+     edits **WORLD POSITION OFFSET** (metres), **WORLD ROTATION OFFSET**
+     (degrees) and **WORLD SCALE OFFSET**, layered after the avatar's
+     hand/rig carry/draw/swing/bow animation. Interpolation uses the same
+     linear key samplers; values are stored under `OP_ANIM.world[id][clip]`
+     as `{ t, pose: { worldOffset: { p, r, s? }, parts } }`. The same
+     **Delete selected key / Reset clip to stock** workflow applies here.
+   - **World Movable Parts** edits model-local parts of the actual world held
+     mesh for that world key (`parts.world` and `OP_ANIM.world...pose.parts`).
+     For Bow `@bow-nock`, the editor seeds the existing pull scaled to the
+     world held-bow model's `0.72` scale, so editing it reshapes the
+     third-person bowstring correctly rather than pasting a first-person
+     value.
+   - **Save + reload / export** include `worldCfg`, `anim.world`,
+     `anim.deletedStock.world` and `parts.world`. The normal gameplay loop
+     reads these values, so saved tuning applies to the local **V** preview
+     and to every remote Operator avatar rendered by that browser. Shipping
+     the exported file applies it to everyone using the build. Legacy
+     top-level `world`/`hand`/`fp` keys from the removed older hand editor
+     remain ignored; the supported item schema is `worldCfg`.
 
 How edits are saved:
 
@@ -1548,26 +1597,37 @@ How edits are saved:
    removes it; the preview keeps its current values until this page is
    reloaded.
 2. **Download overrides JSON** produces `operator_grip_overrides.json`
-   (version 2): `{ version, savedAt, viewPose, anim: { view }, parts: { view } }`.
+   (version 2): `{ version, savedAt, viewPose, worldCfg, anim: { view, world,
+   deletedStock: { view, world } }, parts: { view, world } }`. `worldCfg`
+   contains every holdable's grip/anchor settings; `anim.world...worldOffset`
+   and `parts.world` contain world-avatar item animation.
    Replace `assets/operator/operator_grip_overrides.json` with it; `boot.js`
    fetches that file before stages and stage 17b applies it for everyone using
    this build. Clear the browser save afterwards so it does not mask the file.
    The shipped default is `{}` (no overrides). Legacy `hand`, `fp` and `world`
-   sections from the removed hand editor are ignored on import/boot; they
-   cannot change world-avatar hands either.
-3. **Reset this item / Reset everything** restores the code-default item poses
-   and clears the view keyframes and keyed part tracks. Reset everything does
-   not alter the saved browser override; click Save in this browser afterwards
-   if you want that reset to persist.
+   sections from the removed hand editor are ignored on import/boot; the
+   supported item schema is `worldCfg`.
+3. **Reset this item / Reset everything** restores the code-default first-person
+   poses and world grips and clears view/world keyframes, deleted-key records
+   and part tracks. Reset everything does not alter the saved browser override;
+   click Save in this browser afterwards if you want that reset to persist.
 4. **Import overrides JSON** loads an exported item-pose file into the live
    preview.
 
 Every editable number is a range slider with a live numeric readout; there
-are no number spinners and no hand/world controls. Files: `pose-tuner.html`,
-`pose-tuner.js`, the item tuning + animation methods on
-`window.__operatorPoseTuner` at the end of stage 17b, the `opUpdateViewmodelAnimation`
-runtime pass, and the boot-time `operatorGripOverrides` hook in
-`client/boot.js`. Probes: `dbg/pose_tuner_keyframes_probe.js` (**33/33**) is
+are no number spinners and no first-person arm, finger-curl, outfit or
+free-form skeleton controls. Files: `pose-tuner.html`, `pose-tuner.js`, the
+view/world item tuning + animation methods on `window.__operatorPoseTuner` at
+the end of stage 17b, `opUpdateViewmodelAnimation`, `opUpdateHeldProp` and the
+boot-time `operatorGripOverrides` hook in `client/boot.js`. Probes:
+`dbg/pose_tuner_delete_world_probe.js` (**32/32**) covers real deletion of a
+built-in key (timeline removal, Windup→Follow-through interpolation, persistence,
+reset) and the restored world-avatar tab: grip anchor/preset/offset/rotation/
+pitch/palm tuning on the real rig, switching between the first-person and world
+preview modes, world Hit key position/rotation/scale after the hand motion,
+interpolation at 35%, scaled world Bow nock editing, browser save/reload,
+export shape and live application in the normal game loop.
+`dbg/pose_tuner_keyframes_probe.js` (**33/33**) is
 the end-to-end keyframe check: every current holdable builds a visible item
 model; Axe and Pickaxe show their distinct built-in Rest/Windup/Hit/
 Follow-through keys; Bow draw/release show built-in aim, scale and bowstring
@@ -1576,15 +1636,18 @@ poses untouched and blends correctly mid-strike; Bow edits persist without
 touching Pickaxe; custom Rifle reload keys animate position, rotation and
 scale and interpolate back to rest; save + reload restores every item
 separately and reset restores stock. `dbg/operator_pose_tuner_probe.js`
-(editor UI is item-only, no hand/arms controls, default pose moves the real
-viewmodel, slider audit, persistence, reset, exports; 19/19 checks),
+(editor UI is item-focused with no character hand/outfit controls, default
+pose moves the real viewmodel, slider audit, persistence, reset, first-person
+and world APIs/exports; 19/19 checks),
 `dbg/operator_studio_probe.js` (custom key between stock Axe keys, real
 Play/Pause, save/reload, delete and reset to stock; 12/12 checks),
 `dbg/operator_parts_probe.js` (built-in bowstring pull, keyed nock edit,
 magazine rigid move/rotation, persistence and replay; 13/13 checks) and
 `dbg/operator_override_probe.js` (override file item poses and additive
 keyframe applied in the normal game loop, legacy hand sections ignored; 7/7
-checks). Screenshots are under `dbg/pose_tuner_keyframe_shots/`,
+checks). World/deletion screenshots `06_world_avatar_axe_grip.png`,
+`07_world_avatar_axe_animated.png`, `08_world_avatar_bow_nock.png` are under
+`dbg/pose_tuner_keyframe_shots/` alongside view screenshots; other shots are under
 `dbg/operator_pose_tuner_shots/` and `dbg/operator_fp_shots/`.
 
 ## Controls

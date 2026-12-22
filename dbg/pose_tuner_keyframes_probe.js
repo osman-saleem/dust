@@ -255,7 +255,7 @@ const D2R = Math.PI / 180;
   st = await snapshot();
   const emptyText = await page.evaluate(() => document.getElementById('anim-keys').textContent.trim());
   check('Rifle reload has no built-in first-person item motion, so its timeline starts empty and ready for custom keys',
-    st.raw.length === 0 && (await chips()).length === 0 && /No built-in item motion/.test(emptyText), { emptyText });
+    st.raw.length === 0 && (await chips()).length === 0 && /No built-in clip phases/.test(emptyText), { emptyText });
   const rifleRest = await stockPose('rifle', 'reload_rifle', 0.5);
   await setTime(0.5);
   await page.evaluate(() => document.getElementById('anim-add-key').click()); await sleep(650);

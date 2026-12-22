@@ -1,13 +1,13 @@
-// DUST Pose Editor — live editor for first-person held-item poses and item keyframes.
+// DUST Pose Editor — live editor for first-person held-item poses/keyframes and
+// world-avatar held-item placement, grips and per-clip keyframes.
 // The real game runs in an iframe with its animation loop frozen. All edits
 // mutate the same stage-17b tables the game uses and render through the same
 // deterministic preview functions, so the preview matches gameplay.
 //
-// The editor only owns ITEM data: the resting viewmodel pose (position/rotation)
-// and keyframed item animation. Built-in swing/bow keys are shown alongside
-// authored edits; the stored override is an additive layer over those stock
-// animations plus absolute movable-part transforms. There are no hand, grip or
-// third-person avatar controls.
+// The editor owns ITEM data only: resting first-person poses, first-person
+// keyframes and how the same items are held/animated by world avatars. Built-in
+// keys are shown alongside authored edits. There are no character outfit,
+// skeleton or first-person hand controls.
 (() => {
   'use strict';
   const $ = (id) => document.getElementById(id);
@@ -15,7 +15,7 @@
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   const ITEM_ORDER = ['rifle', 'uzi', 'axe', 'pickaxe', 'bow', 'wood', 'stone', 'metal_ore', 'high_quality_metal_ore', 'sulfur_ore', 'build_plan', 'door', 'ladder', 'furnace', 'chest', 'small_chest', 'code_lock', 'arrow', 'rifle_bullets', '9mm_bullets', 'metal', 'high_quality_metal', 'sulfur', 'charcoal', 'gunpowder'];
-  const state = { id: 'rifle', clip: '', time: 0, playing: false, loop: true, speed: 1, keyIndex: -1, partKey: '' };
+  const state = { id: 'rifle', mode: 'view', clip: '', time: 0, playing: false, loop: true, speed: 1, keyIndex: -1, partKey: '' };
   let win = null, tuner = null, ready = false;
   let current = null, names = {}, ids = [];
   let animData = {}, animKey = null, availableClips = [];
@@ -50,15 +50,16 @@
     return out;
   }
 
-  // `current` is the view of the selected item used to draw the controls:
-  //   viewPose   the item's resting default pose (always editable)
-  //   parts      default + built-in + keyed part transforms
-  //   keyOffset  the stored additive override on the selected key
-  //   keyPose    the resulting absolute pose shown by the sliders (stock + override)
+  const isWorld = () => state.mode === 'world';
+  // `current` is the view of the selected item used to draw the controls.
+  // First-person mode has viewPose + keyOffset (delta) + keyPose (resulting pose);
+  // world mode has cfg (held-item attachment values) + keyOffset (worldOffset).
   function refreshCurrent() {
     if (!tuner) return null;
-    const base = tuner.state(state.id);
-    animData = tuner.animList(state.id) || {};
+    const world = isWorld();
+    const base = world ? tuner.worldState(state.id) : tuner.state(state.id);
+    if (!base || !base.id) return null;
+    animData = (world ? tuner.worldAnimList(state.id) : tuner.animList(state.id)) || {};
     availableClips = tuner.animClips(state.id) || [];
     if (state.clip && !availableClips.includes(state.clip)) { state.clip = ''; state.keyIndex = -1; state.playing = false; state.time = 0; state.partKey = ''; }
     animKey = null;
@@ -67,28 +68,29 @@
       if (state.keyIndex >= keys.length) state.keyIndex = -1;
       if (state.keyIndex >= 0) animKey = keys[state.keyIndex] || null;
     } else state.keyIndex = -1;
-    const defaultParts = (base.parts && base.parts.view) || {};
-    current = {
-      ...base,
-      viewPose: { p: base.viewPose.p.slice(), r: base.viewPose.r.slice() },
-      parts: mergeDeep({}, defaultParts),
-      keyOffset: null, keyPose: null, stockParts: null, keyParts: null, __keyMode: false,
-    };
+    const defaultParts = world ? ((base.parts && base.parts.world) || {}) : ((base.parts && base.parts.view) || {});
+    current = world
+      ? { ...base, ...(base.cfg ? { cfg: mergeDeep({}, base.cfg) } : {}), parts: mergeDeep({}, defaultParts), mode: 'world', keyOffset: null, keyPose: null, stockParts: null, keyParts: null, __keyMode: false }
+      : { ...base, viewPose: { p: base.viewPose.p.slice(), r: base.viewPose.r.slice() }, parts: mergeDeep({}, defaultParts), mode: 'view', keyOffset: null, keyPose: null, stockParts: null, keyParts: null, __keyMode: false };
     if (animKey) {
       const kp = animKey.pose || {};
-      const off = kp.viewOffset || {};
+      const off = world ? (kp.worldOffset || {}) : (kp.viewOffset || {});
       current.keyOffset = {
         p: Array.isArray(off.p) && off.p.length === 3 ? off.p.slice(0, 3) : [0, 0, 0],
         r: Array.isArray(off.r) && off.r.length === 3 ? off.r.slice(0, 3) : [0, 0, 0],
         s: Array.isArray(off.s) && off.s.length === 3 ? off.s.slice(0, 3) : [0, 0, 0],
       };
-      const stock = tuner.animStockPose(state.id, state.clip, animKey.t) || { p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] };
-      current.keyPose = {
-        p: stock.p.map((n, i) => n + current.keyOffset.p[i]),
-        r: stock.r.map((n, i) => n + current.keyOffset.r[i]),
-        s: stock.s.map((n, i) => n + current.keyOffset.s[i]),
-      };
-      current.stockParts = tuner.animStockParts(state.id, state.clip, animKey.t) || {};
+      if (!world) {
+        const stock = tuner.animStockPose(state.id, state.clip, animKey.t) || { p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] };
+        current.keyPose = {
+          p: stock.p.map((n, i) => n + current.keyOffset.p[i]),
+          r: stock.r.map((n, i) => n + current.keyOffset.r[i]),
+          s: stock.s.map((n, i) => n + current.keyOffset.s[i]),
+        };
+        current.stockParts = tuner.animStockParts(state.id, state.clip, animKey.t) || {};
+      } else {
+        current.stockParts = tuner.worldStockParts(state.id, state.clip, animKey.t) || {};
+      }
       current.keyParts = kp.parts || {};
       current.parts = mergeDeep(mergeDeep(mergeDeep({}, defaultParts), current.stockParts), current.keyParts);
       current.__keyMode = true;
@@ -101,13 +103,26 @@
 
   // Default pose is always the item's resting pose, even while a key is selected.
   function applyViewPosePatch(patch) {
-    tuner.setViewPose(state.id, patch);
+    if (isWorld()) tuner.worldSetCfg(state.id, patch);
+    else tuner.setViewPose(state.id, patch);
   }
   // The sliders show the resulting absolute item pose. The saved override is
   // the difference from the built-in motion at this key's time, so dragging a
   // stock key edits it without baking or changing any untouched stock keys.
   function applyKeyPosePatch(patch) {
     if (!isKeyMode() || !current || !current.keyOffset) return;
+    if (isWorld()) {
+      const liveKeys = (tuner.worldAnimList(state.id)[state.clip]) || [];
+      const liveKey = liveKeys[state.keyIndex];
+      const liveOff = (liveKey && liveKey.pose && liveKey.pose.worldOffset) || {};
+      const out = {
+        p: patch.p ? patch.p.slice() : (Array.isArray(liveOff.p) ? liveOff.p.slice() : [0, 0, 0]),
+        r: patch.r ? patch.r.slice() : (Array.isArray(liveOff.r) ? liveOff.r.slice() : [0, 0, 0]),
+      };
+      if (Array.isArray(liveOff.s) || patch.s) out.s = patch.s ? patch.s.slice() : (Array.isArray(liveOff.s) ? liveOff.s.slice() : [0, 0, 0]);
+      tuner.worldAnimPatchKey(state.id, state.clip, state.keyIndex, { worldOffset: out });
+      return;
+    }
     // Merge against the live key (not the last rendered snapshot) so two
     // sliders changed between animation frames never overwrite each other.
     const liveKeys = (tuner.animList(state.id)[state.clip]) || [];
@@ -126,7 +141,8 @@
   }
   function applyPartPatch(key, patch) {
     if (!key || !isKeyMode()) return;
-    tuner.animPatchKey(state.id, state.clip, state.keyIndex, { parts: { [key]: patch } });
+    if (isWorld()) tuner.worldAnimPatchKey(state.id, state.clip, state.keyIndex, { parts: { [key]: patch } });
+    else tuner.animPatchKey(state.id, state.clip, state.keyIndex, { parts: { [key]: patch } });
   }
   function escapeAttr(s) { return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;'); }
   function opts(list, chosen) { return list.map(([v, l]) => `<option value="${escapeAttr(v)}"${v === chosen ? ' selected' : ''}>${l}</option>`).join(''); }
@@ -259,6 +275,13 @@
   }
 
   function wireStaticControls() {
+    for (const btn of document.querySelectorAll('.mode-btn')) btn.addEventListener('click', () => {
+      if (state.mode === btn.dataset.mode) return;
+      stopPlayback(); state.mode = btn.dataset.mode === 'world' ? 'world' : 'view';
+      state.clip = ''; state.time = 0; state.keyIndex = -1; state.partKey = ''; animKey = null;
+      updateModeUi();
+      queueRender(false, true);
+    });
     $('item-select').addEventListener('change', (e) => {
       stopPlayback();
       state.id = e.target.value;
@@ -270,13 +293,13 @@
       stopPlayback(); tuner.resetItem(state.id);
       state.clip = ''; state.time = 0; state.keyIndex = -1; state.partKey = ''; animKey = null;
       refreshCurrent(); queueRender(false, true);
-      toast('Reset ' + names[state.id].name + ' to its code default: resting pose, keyframes and part tracks.');
+      toast('Reset ' + names[state.id].name + ' to code defaults in both views: pose, world grip, keyframes and part tracks.');
     });
     $('reset-all').addEventListener('click', () => {
       stopPlayback(); tuner.resetAll();
       state.clip = ''; state.time = 0; state.keyIndex = -1; state.partKey = ''; animKey = null;
       refreshCurrent(); queueRender(false, true);
-      toast('Reset every item pose, keyframe and part track. The saved browser override is unchanged.');
+      toast('Reset every item pose, world grip, keyframe and part track. The saved browser override is unchanged.');
     });
     $('save-local').addEventListener('click', () => { tuner.saveLocal(); refreshCurrent(); updateOverrideBadge(); scheduleJsonPreview(); toast('Saved in this browser. It now applies in normal play on reload. Use Download overrides JSON to ship it.'); });
     $('forget-local').addEventListener('click', () => { tuner.clearLocal(); refreshCurrent(); updateOverrideBadge(); toast('Browser save removed. The preview still shows your edits until this page is reloaded.'); });
@@ -285,6 +308,18 @@
     $('import-file').addEventListener('change', importJson);
     $('copy-json').addEventListener('click', copyJson);
     window.addEventListener('resize', () => { fitFrame(); queueRender(false, false); });
+    updateModeUi();
+  }
+
+  function updateModeUi() {
+    for (const btn of document.querySelectorAll('.mode-btn')) {
+      const on = btn.dataset.mode === state.mode;
+      btn.classList.toggle('active', on); btn.setAttribute('aria-selected', on ? 'true' : 'false');
+    }
+    const note = $('mode-note');
+    if (note) note.textContent = isWorld()
+      ? 'Tune how player world models hold and animate this item — used by the V third-person preview and every remote Operator avatar.'
+      : 'Edit how the item looks and animates in first person. Switch to WORLD AVATAR to tune how player rigs hold and animate it in third person.';
   }
 
   function updateOverrideBadge() { $('override-badge').classList.toggle('on', !!(current && current.hasLocal)); }
@@ -339,11 +374,11 @@
         tuner.select(state.id);
       }
       if (state.clip) tuner.setClip(state.clip, state.time); else tuner.setClip(null, 0);
-      tuner.fp();
+      if (isWorld()) tuner.world(); else tuner.fp();
       refreshCurrent();
       if (rebuild || !current) buildDynamicControls(); else { scheduleJsonPreview(); updateOverrideBadge(); updateAnimTransportUi(); }
       $('status').className = 'ok';
-      setStatus('Preview ready · loop frozen · ' + (current.hasLocal ? 'browser override loaded' : 'code defaults loaded'));
+      setStatus('Preview ready · loop frozen · ' + (isWorld() ? 'world-avatar item' : 'first-person item') + ' · ' + (current.hasLocal ? 'browser override loaded' : 'code defaults loaded'));
       window.__poseTunerReady = true;
     } catch (e) {
       console.error(e);
@@ -356,7 +391,7 @@
     $('item-select').value = state.id;
     buildAnimSection();
     buildPartsSection();
-    buildPoseSection();
+    if (isWorld()) buildWorldPoseSection(); else buildPoseSection();
     scheduleJsonPreview(); updateOverrideBadge();
   }
 
@@ -401,55 +436,75 @@
 
   function buildAnimSection() {
     const el = $('anim-card'); if (!el) return;
+    const W = isWorld();
     const keys = state.clip && animData[state.clip] ? animData[state.clip] : [];
-    const timeline = state.clip ? (tuner.animTimeline(state.id, state.clip) || []) : [];
+    const timeline = state.clip ? ((W ? tuner.worldAnimTimeline(state.id, state.clip) : tuner.animTimeline(state.id, state.clip)) || []) : [];
+    const deletedCount = state.clip ? ((W ? tuner.worldAnimDeletedStock(state.id, state.clip) : tuner.animDeletedStock(state.id, state.clip)) || []).length : 0;
     const stockCount = timeline.filter((e) => e.stock).length;
     const customCount = timeline.filter((e) => !e.stock).length;
     const selectedEntry = timeline.find((e) => e.index >= 0 && e.index === state.keyIndex) || null;
     const selectedIsStock = !!(selectedEntry && selectedEntry.stock);
     const clipOptions = [['', 'Default hold — authored item motion']];
     for (const c of availableClips) clipOptions.push([c, clipLabel(c)]);
-    let h = `<div class="section-head"><span>KEYFRAME EDITOR</span><small>clip playback · item keyframes</small></div>`;
+    let h = `<div class="section-head"><span>${W ? 'WORLD ITEM KEYFRAMES' : 'KEYFRAME EDITOR'}</span><small>${W ? 'avatar clip · hand-relative offsets' : 'clip playback · item keyframes'}</small></div>`;
     h += `<label><span class="tiny-label">ANIMATION CLIP</span><select id="anim-clip-select">${opts(clipOptions, state.clip)}</select></label>`;
     if (!state.clip) {
-      h += `<div class="subnote" style="margin-top:7px">The item plays its normal first-person motion: the default item pose below, plus the game's own sway, recoil, bow and swing animation. Pick a clip above to see its built-in keyframes and edit them, or add keys to any clip.</div>`;
+      h += `<div class="subnote" style="margin-top:7px">${W
+        ? 'The avatar plays the rig\'s normal carry, draw, swing or bow clip. Pick a clip above to add world-item offset keyframes after the hand/rig motion.'
+        : "The item plays its normal first-person motion: the default item pose below, plus the game's own sway, recoil, bow and swing animation. Pick a clip above to see its built-in keyframes and edit them, or add keys to any clip."}</div>`;
     } else {
       h += `<div class="transport-row"><button type="button" class="btn primary" id="anim-play">${state.playing ? '❚❚ Pause' : '▶ Play'}</button><label class="check"><input type="checkbox" id="anim-loop"${state.loop ? ' checked' : ''}> Loop</label><label class="grow"><span class="tiny-label">SPEED</span><select id="anim-speed">${[0.25, 0.5, 1, 1.5, 2].map((s) => `<option value="${s}"${s === state.speed ? ' selected' : ''}>${s}×</option>`).join('')}</select></label></div>`;
       h += `<div class="field-label">CLIP TIME <small>normalised 0–100%</small></div><div class="slider-single"><input id="anim-time" type="range" min="0" max="1" step="0.001" value="${round(state.time, 3)}" aria-label="Animation clip time"><output id="anim-time-out">${round(state.time * 100, 1)}%</output></div>`;
       h += `<div class="key-timeline" id="anim-keys">`;
-      if (!timeline.length) h += `<span class="key-empty">No built-in item motion for this clip yet — add a key at the current time to start authoring this item's animation.</span>`;
+      if (!timeline.length) h += `<span class="key-empty">No built-in clip phases for this clip yet — add a key at the current time to start authoring this item's ${W ? 'world' : 'first-person'} animation.</span>`;
       else timeline.forEach((e) => {
         const active = e.index >= 0 && e.index === state.keyIndex;
         const cls = `key-chip${active ? ' active' : ''}${e.stock ? ' stock' : ''}${e.stock && e.edited ? ' edited' : ''}`;
         const label = e.stock ? e.label : 'Custom';
         const mark = e.stock && e.edited ? ' <span class="edited-mark">edited</span>' : '';
-        h += `<button type="button" class="${cls}" data-key-index="${e.index}" data-key-t="${e.t}" title="${e.stock ? 'Built-in' : 'Custom'} keyframe at ${round(e.t * 100, 1)}%">◆ ${escapeAttr(label)} ${round(e.t * 100, 1)}%${mark}</button>`;
+        h += `<button type="button" class="${cls}" data-key-index="${e.index}" data-key-t="${e.t}" title="${e.stock ? (W ? 'Clip phase anchor' : 'Built-in') : 'Custom'} keyframe at ${round(e.t * 100, 1)}%">◆ ${escapeAttr(label)} ${round(e.t * 100, 1)}%${mark}</button>`;
       });
       h += `</div>`;
-      h += `<div class="row"><button type="button" class="btn primary mini-btn" id="anim-add-key">+ Add key at time</button><button type="button" class="btn mini-btn" id="anim-del-key"${state.keyIndex >= 0 ? '' : ' disabled'}>${selectedIsStock ? 'Reset this stock key' : 'Delete selected key'}</button><button type="button" class="btn mini-btn danger" id="anim-clear-clip">${stockCount ? 'Reset clip to stock' : 'Clear clip keys'}</button></div>`;
+      h += `<div class="row"><button type="button" class="btn primary mini-btn" id="anim-add-key">+ Add key at time</button><button type="button" class="btn mini-btn danger" id="anim-del-key"${state.keyIndex >= 0 ? '' : ' disabled'}>Delete selected key</button><button type="button" class="btn mini-btn danger" id="anim-clear-clip">${(stockCount || deletedCount) ? 'Reset clip to stock' : 'Clear clip keys'}</button></div>`;
       let st;
       if (state.keyIndex >= 0 && keys[state.keyIndex] && selectedEntry) {
-        st = selectedEntry.stock
-          ? `Editing built-in “${selectedEntry.label}” keyframe at ${round(selectedEntry.t * 100, 1)}% — the sliders below show its resulting pose. Changes are layered over the original animation; untouched stock keys stay intact. The preview is parked at this key's time.`
-          : `Editing custom keyframe at ${round(selectedEntry.t * 100, 1)}% — the sliders below show its resulting pose. The preview is parked at this key's time.`;
+        st = W
+          ? `Editing world ${selectedEntry.stock ? `“${selectedEntry.label}” phase` : 'custom'} key at ${round(selectedEntry.t * 100, 1)}% — position, rotation and scale offsets below are added after the avatar's hand/rig motion.`
+          : selectedEntry.stock
+            ? `Editing built-in “${selectedEntry.label}” keyframe at ${round(selectedEntry.t * 100, 1)}% — the sliders below show its resulting pose. Changes are layered over the original animation; untouched stock keys stay intact. The preview is parked at this key's time.`
+            : `Editing custom keyframe at ${round(selectedEntry.t * 100, 1)}% — the sliders below show its resulting pose. The preview is parked at this key's time.`;
       } else if (timeline.length) {
         st = stockCount
-          ? `Showing ${stockCount} built-in keyframe${stockCount === 1 ? '' : 's'} for this clip${customCount ? ` plus ${customCount} custom key${customCount === 1 ? '' : 's'}` : ''}. Click a ◆ chip to edit that key's pose; with no chip selected the game animation plays underneath your authored offsets.`
+          ? (W
+            ? `Showing ${stockCount} clip phase anchor${stockCount === 1 ? '' : 's'}${customCount ? ` plus ${customCount} custom key${customCount === 1 ? '' : 's'}` : ''}${deletedCount ? ` · ${deletedCount} deleted (Reset clip to stock to restore)` : ''}. Click a ◆ chip to add hand-relative world offsets at that moment; with no chip selected the game's world animation plays as authored.`
+            : `Showing ${stockCount} built-in keyframe${stockCount === 1 ? '' : 's'} for this clip${customCount ? ` plus ${customCount} custom key${customCount === 1 ? '' : 's'}` : ''}${deletedCount ? ` · ${deletedCount} deleted (Reset clip to stock to restore)` : ''}. Click a ◆ chip to edit that key's pose; with no chip selected the game animation plays underneath your authored offsets.`)
           : `Playing this clip with ${customCount} custom keyframe${customCount === 1 ? '' : 's'}. Click a ◆ chip to edit that key's pose; with no chip selected the clip plays as authored.`;
-      } else st = `Playing the clip as authored. Add a key at the current time to start authoring this item's animation.`;
+      } else st = deletedCount
+        ? `All ${deletedCount} built-in keyframe${deletedCount === 1 ? ' is' : 's are'} deleted — ${W ? 'no world offsets remain' : 'the item stays at its resting pose'}. Add a key to author motion, or Reset clip to stock to restore.`
+        : `Playing the clip as authored. Add a key at the current time to start authoring this item's animation.`;
       h += `<div id="anim-status">${st}</div>`;
       if (state.keyIndex >= 0 && keys[state.keyIndex] && current && current.__keyMode) {
         const pose = current.keyPose || current.keyOffset || { p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] };
         h += `<div class="key-offset">`;
-        h += `<div class="field-label">KEY POSITION <small>camera-local metres · resulting pose</small></div><div class="vec-grid">${vecHtml(pose.p, 'key-p', 0.001, 3, -1.5, 1.5)}</div>`;
-        h += `<div class="field-label">KEY ROTATION <small>degrees · Euler XYZ · resulting pose</small></div><div class="vec-grid">${vecHtml(pose.r.map(rad2deg), 'key-r', 0.1, 2, -180, 180)}</div>`;
-        h += `<div class="field-label">KEY SCALE <small>model scale · resulting pose</small></div><div class="vec-grid">${vecHtml(pose.s, 'key-s', 0.01, 2, 0.05, 4)}</div>`;
-        h += `<div class="subnote">These sliders show the full pose at this key, including any built-in animation. Edits are interpolated as offsets over the clip's own motion; untouched built-in keys stay exactly as shipped.</div>`;
-        h += `<div class="row" style="margin-top:7px"><button type="button" class="btn mini-btn" id="anim-zero-key">${selectedIsStock ? 'Reset this key to its built-in pose' : 'Reset key to rest pose'}</button></div>`;
+        if (W) {
+          h += `<div class="field-label">WORLD POSITION OFFSET <small>metres · added after hand/rig motion</small></div><div class="vec-grid">${vecHtml(pose.p, 'key-p', 0.001, 3, -0.5, 0.5)}</div>`;
+          h += `<div class="field-label">WORLD ROTATION OFFSET <small>degrees · added after hand/rig motion</small></div><div class="vec-grid">${vecHtml(pose.r.map(rad2deg), 'key-r', 0.5, 1, -180, 180)}</div>`;
+          h += `<div class="field-label">WORLD SCALE OFFSET <small>added to holder scale</small></div><div class="vec-grid">${vecHtml(pose.s, 'key-s', 0.01, 2, -0.9, 2)}</div>`;
+          h += `<div class="subnote">World offsets are relative to the avatar's animated hand and the held-item grip above. They layer after carry/draw/swing/bow motion and are interpolated between these keys.</div>`;
+          h += `<div class="row" style="margin-top:7px"><button type="button" class="btn mini-btn" id="anim-zero-key">Zero these world offsets</button></div>`;
+        } else {
+          h += `<div class="field-label">KEY POSITION <small>camera-local metres · resulting pose</small></div><div class="vec-grid">${vecHtml(pose.p, 'key-p', 0.001, 3, -1.5, 1.5)}</div>`;
+          h += `<div class="field-label">KEY ROTATION <small>degrees · Euler XYZ · resulting pose</small></div><div class="vec-grid">${vecHtml(pose.r.map(rad2deg), 'key-r', 0.1, 2, -180, 180)}</div>`;
+          h += `<div class="field-label">KEY SCALE <small>model scale · resulting pose</small></div><div class="vec-grid">${vecHtml(pose.s, 'key-s', 0.01, 2, 0.05, 4)}</div>`;
+          h += `<div class="subnote">These sliders show the full pose at this key, including any built-in animation. Edits are interpolated as offsets over the clip's own motion; untouched built-in keys stay exactly as shipped.</div>`;
+          h += `<div class="row" style="margin-top:7px"><button type="button" class="btn mini-btn" id="anim-zero-key">${selectedIsStock ? 'Reset this key to its built-in pose' : 'Reset key to rest pose'}</button></div>`;
+        }
         h += `</div>`;
       }
     }
-    h += `<div class="subnote">Keyframes only move the held item: position, rotation, scale and movable model parts. Built-in tool swings and bow draw/release appear as stock keys; every item and clip can also take custom keys. Data is stored per item and per clip.</div>`;
+    h += `<div class="subnote">${W
+      ? 'World keyframes tune how the held item moves on Operator player models. The avatar rig keeps playing its clip underneath; offsets and movable parts are stored per item and clip.'
+      : "Keyframes only move the held item: position, rotation, scale and movable model parts. Built-in tool swings and bow draw/release appear as stock keys; every item and clip can also take custom keys. Data is stored per item and per clip."}</div>`;
     el.innerHTML = h;
 
     const clipSel = el.querySelector('#anim-clip-select');
@@ -471,11 +526,11 @@
     for (const chip of el.querySelectorAll('.key-chip')) chip.addEventListener('click', () => {
       const t = Number(chip.dataset.keyT);
       if (!Number.isFinite(t)) return;
-      if (chip.classList.contains('stock')) tuner.animSeedStock(state.id, state.clip);
-      const nowTimeline = tuner.animTimeline(state.id, state.clip) || [];
+      if (chip.classList.contains('stock')) (W ? tuner.worldAnimSeedStock(state.id, state.clip) : tuner.animSeedStock(state.id, state.clip));
+      const nowTimeline = (W ? tuner.worldAnimTimeline(state.id, state.clip) : tuner.animTimeline(state.id, state.clip)) || [];
       const entry = nowTimeline.find((e) => Math.abs(e.t - t) < 1e-4);
       let idx = entry ? entry.index : Number(chip.dataset.keyIndex);
-      if (!(idx >= 0)) idx = tuner.animSetKey(state.id, state.clip, t, null);
+      if (!(idx >= 0)) idx = W ? tuner.worldAnimSetKey(state.id, state.clip, t, null) : tuner.animSetKey(state.id, state.clip, t, null);
       if (!(idx >= 0)) return;
       stopPlayback(); state.keyIndex = idx; state.time = t; state.partKey = '';
       queueRender(false, true);
@@ -483,50 +538,61 @@
     el.querySelector('#anim-add-key').addEventListener('click', () => {
       if (!state.clip) return;
       stopPlayback();
-      const initialTimeline = tuner.animTimeline(state.id, state.clip) || [];
+      const initialTimeline = (W ? tuner.worldAnimTimeline(state.id, state.clip) : tuner.animTimeline(state.id, state.clip)) || [];
       const hadStock = initialTimeline.some((e) => e.stock);
-      if (hadStock) tuner.animSeedStock(state.id, state.clip);
-      const nowTimeline = tuner.animTimeline(state.id, state.clip) || [];
+      if (hadStock) (W ? tuner.worldAnimSeedStock(state.id, state.clip) : tuner.animSeedStock(state.id, state.clip));
+      const nowTimeline = (W ? tuner.worldAnimTimeline(state.id, state.clip) : tuner.animTimeline(state.id, state.clip)) || [];
       const existing = nowTimeline.find((e) => Math.abs(e.t - state.time) < 1e-4);
       if (existing) {
         let idx = existing.index;
-        if (!(idx >= 0)) idx = tuner.animSetKey(state.id, state.clip, existing.t, null);
+        if (!(idx >= 0)) idx = W ? tuner.worldAnimSetKey(state.id, state.clip, existing.t, null) : tuner.animSetKey(state.id, state.clip, existing.t, null);
         if (!(idx >= 0)) { toast('Could not select this keyframe.', true); return; }
         state.keyIndex = idx; state.time = existing.t; state.partKey = '';
         queueRender(false, true);
         toast(existing.stock ? `Selected the built-in “${existing.label}” keyframe for editing.` : 'A keyframe already exists here — selected it for editing.');
         return;
       }
-      const idx = tuner.animSetKey(state.id, state.clip, state.time, null);
+      const idx = W ? tuner.worldAnimSetKey(state.id, state.clip, state.time, null) : tuner.animSetKey(state.id, state.clip, state.time, null);
       if (idx < 0) { toast('Could not add a keyframe here.', true); return; }
       state.keyIndex = idx; state.partKey = ''; refreshCurrent(); queueRender(false, true);
-      toast(hadStock ? 'Custom keyframe added at the current clip pose — adjust its values below.' : 'Keyframe added — adjust its position, rotation, scale or movable parts below.');
+      toast(hadStock
+        ? (W ? 'Custom world key added with zero offsets — adjust the hand-relative values below.' : 'Custom keyframe added at the current clip pose — adjust its values below.')
+        : 'Keyframe added — adjust its position, rotation, scale or movable parts below.');
     });
     el.querySelector('#anim-del-key').addEventListener('click', () => {
       if (state.keyIndex < 0) return;
       stopPlayback();
       const key = keys[state.keyIndex];
-      const wasStock = !!(key && tuner.animStockKeyframes(state.id, state.clip).some((k) => Math.abs(k.t - key.t) < 1e-4));
-      if (tuner.animDeleteKey(state.id, state.clip, state.keyIndex)) {
+      const stockKeys = W ? tuner.worldAnimTimeline(state.id, state.clip) : tuner.animStockKeyframes(state.id, state.clip);
+      const wasStock = !!key && (W ? !!(selectedEntry && selectedEntry.stock) : stockKeys.some((k) => Math.abs(k.t - key.t) < 1e-4));
+      if ((W ? tuner.worldAnimDeleteKey(state.id, state.clip, state.keyIndex) : tuner.animDeleteKey(state.id, state.clip, state.keyIndex))) {
         state.keyIndex = -1; state.partKey = ''; animKey = null; queueRender(false, true);
-        toast(wasStock ? 'Built-in key restored to its original pose.' : 'Keyframe deleted.');
+        toast(wasStock
+          ? (W ? 'World key deleted — use Reset clip to stock to restore its phase anchor.' : 'Keyframe deleted — the remaining keys now drive this clip. Use Reset clip to stock to restore it.')
+          : 'Keyframe deleted.');
       }
     });
     el.querySelector('#anim-clear-clip').addEventListener('click', () => {
-      const hadStock = tuner.animStockKeyframes(state.id, state.clip).length > 0;
-      stopPlayback(); tuner.animClearClip(state.id, state.clip); state.keyIndex = -1; state.partKey = ''; animKey = null; queueRender(false, true);
-      toast(hadStock ? 'All edits removed — built-in keyframes restored.' : 'Cleared all keyframes for this clip.');
+      const hadStock = W
+        ? tuner.worldAnimTimeline(state.id, state.clip).some((e) => e.stock) || tuner.worldAnimDeletedStock(state.id, state.clip).length > 0
+        : tuner.animStockKeyframes(state.id, state.clip).length > 0 || tuner.animDeletedStock(state.id, state.clip).length > 0;
+      stopPlayback(); (W ? tuner.worldAnimClearClip(state.id, state.clip) : tuner.animClearClip(state.id, state.clip)); state.keyIndex = -1; state.partKey = ''; animKey = null; queueRender(false, true);
+      toast(hadStock ? 'Clip reset to the game defaults — built-in keyframes restored.' : 'Cleared all keyframes for this clip.');
     });
     const zeroBtn = el.querySelector('#anim-zero-key');
     if (zeroBtn) zeroBtn.addEventListener('click', () => {
       if (!isKeyMode()) return;
       stopPlayback();
-      const liveOff = (tuner.animList(state.id)[state.clip][state.keyIndex].pose || {}).viewOffset || {};
-      const resetOff = { p: [0, 0, 0], r: [0, 0, 0] };
-      if (Array.isArray(liveOff.s)) resetOff.s = [0, 0, 0];
-      tuner.animPatchKey(state.id, state.clip, state.keyIndex, { viewOffset: resetOff });
+      if (W) {
+        tuner.worldAnimPatchKey(state.id, state.clip, state.keyIndex, { worldOffset: { p: [0, 0, 0], r: [0, 0, 0], s: [0, 0, 0] } });
+      } else {
+        const liveOff = (tuner.animList(state.id)[state.clip][state.keyIndex].pose || {}).viewOffset || {};
+        const resetOff = { p: [0, 0, 0], r: [0, 0, 0] };
+        if (Array.isArray(liveOff.s)) resetOff.s = [0, 0, 0];
+        tuner.animPatchKey(state.id, state.clip, state.keyIndex, { viewOffset: resetOff });
+      }
       queueRender(false, true);
-      toast(selectedIsStock ? 'Key reset to its built-in pose.' : 'Key offsets reset — this key now uses the resting pose.');
+      toast(W ? 'World offsets zeroed — this key leaves the avatar animation unchanged.' : (selectedIsStock ? 'Key reset to its built-in pose.' : 'Key offsets reset — this key now uses the resting pose.'));
     });
     wireVec(el, 'key-p', (v) => applyKeyPosePatch({ p: v }));
     wireVec(el, 'key-r', (v) => applyKeyPosePatch({ r: v.map(deg2rad) }));
@@ -539,15 +605,16 @@
     const el = $('parts-card'); if (!el) return;
     if (!isKeyMode()) { el.style.display = 'none'; el.innerHTML = ''; state.partKey = ''; return; }
     el.style.display = '';
+    const W = isWorld();
     const parts = current.parts || {};
     const keyParts = current.keyParts || {};
-    const pg = tuner.partGroups(state.id) || { special: [], groups: [] };
+    const pg = (W ? tuner.worldPartGroups(state.id) : tuner.partGroups(state.id)) || { special: [], groups: [] };
     const labels = {};
     for (const sp of pg.special) labels[sp.key] = sp.label;
     for (const g of pg.groups) if (!(g.key in labels)) labels[g.key] = g.key;
     for (const k of Object.keys(parts)) if (!(k in labels)) labels[k] = k;
     if (state.partKey && !(state.partKey in parts) && !(state.partKey in labels)) state.partKey = '';
-    let h = `<div class="section-head"><span>KEYFRAME MOVABLE PARTS</span><small>model-local · this key only</small></div>`;
+    let h = `<div class="section-head"><span>${W ? 'WORLD MOVABLE PARTS' : 'KEYFRAME MOVABLE PARTS'}</span><small>model-local · this key only</small></div>`;
     h += `<div class="hint-line">Animate named pieces of this item's 3D model at this keyframe — bowstring nock, magazine, barrel/bolt parts, anything with a node-name prefix. Tracks are model-local offsets from the part's rest transform.</div>`;
     let optionHtml = `<option value="">— choose a part / node prefix —</option>`;
     const seen = new Set();
@@ -594,7 +661,8 @@
     if (!isNock) wireVec(el, 'part-r', (v) => applyPartPatch(state.partKey, { r: v.map(deg2rad) }));
     el.querySelector('#part-remove').addEventListener('click', () => {
       stopPlayback();
-      tuner.animRemoveKeyPart(state.id, state.clip, state.keyIndex, state.partKey);
+      if (W) tuner.worldAnimRemoveKeyPart(state.id, state.clip, state.keyIndex, state.partKey);
+      else tuner.animRemoveKeyPart(state.id, state.clip, state.keyIndex, state.partKey);
       state.partKey = ''; queueRender(false, true); toast('Part override removed from this keyframe.');
     });
   }
@@ -612,6 +680,55 @@
     el.innerHTML = h;
     wireVec(el, 'view-p', (v) => applyViewPosePatch({ p: v }));
     wireVec(el, 'view-r', (v) => applyViewPosePatch({ r: v.map(deg2rad) }));
+  }
+
+  function singleSliderHtml(value, key, step, decimals, min, max, label) {
+    const val = round(clamp(Number(value) || 0, min, max), decimals);
+    return `<div class="slider-single"><input type="range" id="${key}" min="${min}" max="${max}" step="${step}" value="${val}" data-decimals="${decimals}" aria-label="${escapeAttr(label)}"><output>${val}</output></div>`;
+  }
+
+  // World-avatar held-item grip/placement controls. These mutate the same
+  // OP_WORLD_CFG values used by updateOperatorLocal (V preview) and every
+  // remote Operator avatar, then the frozen preview renders the real rig.
+  function buildWorldPoseSection() {
+    const el = $('pose-card');
+    if (!el || !current) return;
+    const cfg = current.cfg || tuner.worldCfg(state.id) || {};
+    const presets = tuner.worldHandPresets() || [];
+    const anchorOptions = [['r', 'Right hand (r)'], ['l', 'Left hand (l)']];
+    const orientOptions = (cfg.rOrient ? [] : [['', '— none (clip hand) —']]).concat(presets.map((n) => [n, n]));
+    const leftOptions = [['', 'None'], ['foregrip', 'Foregrip support'], ['bow', 'Bow grip (left anchors handle)']];
+    let h = `<div class="section-head"><span>WORLD HELD ITEM</span><small>Operator rig · V preview + remote players</small></div>`;
+    h += `<div class="hint-line">How this item attaches to an animated player model. Position/rotation are in the avatar-root frame before the rig's carry and action motion; the real third-person avatar on the right updates live.</div>`;
+    h += `<label><span class="tiny-label">ANCHOR HAND</span><select id="world-anchor">${opts(anchorOptions, cfg.anchor || 'r')}</select></label>`;
+    h += `<label style="display:block;margin-top:8px"><span class="tiny-label">RIGHT HAND GRIP POSE</span><select id="world-r-orient">${opts(orientOptions, cfg.rOrient || '')}</select></label>`;
+    h += `<label style="display:block;margin-top:8px"><span class="tiny-label">LEFT HAND SUPPORT</span><select id="world-left-mode">${opts(leftOptions, cfg.leftMode || '')}</select></label>`;
+    h += `<div class="field-label">HOLDER POSITION OFFSET <small>avatar-root metres · X right · Y up · Z forward</small></div><div class="vec-grid">${vecHtml(cfg.off || [0, 0, 0], 'world-p', 0.001, 3, -0.5, 0.5)}</div>`;
+    h += `<div class="field-label">HOLDER ROTATION <small>degrees · Euler XYZ · root frame</small></div><div class="vec-grid">${vecHtml((cfg.orient || [0, 0, 0]).map(rad2deg), 'world-r', 0.5, 1, -180, 180)}</div>`;
+    h += `<div class="field-label">LOOK-PITCH RESPONSE <small>radians per radian of camera pitch</small></div>${singleSliderHtml(Number(cfg.pitchK) || 0, 'world-pitch', 0.01, 2, 0, 1.2, 'World item look pitch response')}`;
+    h += `<div class="field-label">PALM OFFSET <small>metres along the solved palm direction</small></div>${singleSliderHtml(Number(cfg.palmOffset) || 0.064, 'world-palm', 0.001, 3, 0, 0.15, 'World item palm offset')}`;
+    if (current.__keyMode) h += `<div class="subnote" style="color:#d7bd7d">A world keyframe is selected above. These controls always edit the item's base grip in <code>OP_WORLD_CFG</code>; the selected key's extra offsets are in WORLD ITEM KEYFRAMES.</div>`;
+    h += `<div class="row" style="margin-top:8px"><button type="button" class="btn mini-btn" id="world-reset-grip">Reset world grip to code default</button></div>`;
+    h += `<div class="subnote">Applied immediately to the local third-person preview and to other players through <code>OP_WORLD_CFG</code>. Saved in browser overrides under <code>worldCfg</code>.</div>`;
+    el.innerHTML = h;
+    const applyCfg = (patch, rebuild = false) => {
+      if (!tuner.worldSetCfg(state.id, patch)) return;
+      if (rebuild) queueRender(false, true); else queueRender(false, false);
+    };
+    el.querySelector('#world-anchor').addEventListener('change', (e) => applyCfg({ anchor: e.target.value }, true));
+    el.querySelector('#world-r-orient').addEventListener('change', (e) => applyCfg({ rOrient: e.target.value }, true));
+    el.querySelector('#world-left-mode').addEventListener('change', (e) => applyCfg({ leftMode: e.target.value }, true));
+    wireVec(el, 'world-p', (v) => applyCfg({ off: v }));
+    wireVec(el, 'world-r', (v) => applyCfg({ orient: v.map(deg2rad) }));
+    for (const [key, prop] of [['world-pitch', 'pitchK'], ['world-palm', 'palmOffset']]) {
+      const inp = el.querySelector('#' + key);
+      if (!inp) continue;
+      inp.addEventListener('input', () => { syncOutputs(el); applyCfg({ [prop]: Number(inp.value) }); });
+    }
+    el.querySelector('#world-reset-grip').addEventListener('click', () => {
+      stopPlayback(); tuner.resetWorld(state.id); refreshCurrent(); queueRender(false, true);
+      toast('World grip reset to the code default for ' + names[state.id].name + '.');
+    });
   }
 
   // Exposed for automated probes and curious users; the UI itself only uses DOM events.

@@ -34,6 +34,10 @@ const OP_LAST_GROUND = { onGround: true };
 //          viewOffset is added on top of the clip's own held-item animation.
 //   world: { [itemId]: { [clipName]: [{ t, pose:{ world, parts } }] } }
 let OP_ANIM = { view: {}, world: {} };
+// Built-in view control keys the user explicitly removed. While a clip has
+// entries here, opAnimResolve('view') emits absolute poses from the remaining
+// effective keys instead of letting the stock procedural animation run.
+let OP_DELETED_STOCK = { view: {}, world: {} };
 // Per-item movable-part poses (model-local transforms, used as defaults and
 // inside animation keyframes): { view:{[id]:{[partKey]:{p,r}}}, world:{...} }.
 let OP_PARTS = { view: {}, world: {} };
@@ -650,6 +654,13 @@ const OP_WORLD_CFG = {
   arrow: { anchor: 'r', off: [0.015, 0.02, -0.015], orient: [0.62, 0.22, 0.20], rOrient: 'cradleR', hintR: [0.88, -0.42, 0.15], palmOffset: 0.062 },
 };
 const OP_WORLD_DEFAULT = { anchor: 'r', off: [0.015, 0.015, 0.0], orient: [0.04, 0.16, 0.04], rOrient: 'cradleR', hintR: [0.88, -0.42, 0.15], palmOffset: 0.064 };
+// Give every non-clothing item its own editable world-avatar config (unknown
+// ids used to share OP_WORLD_DEFAULT by reference, which would leak one item's
+// tuning into every other item). Keep a pristine snapshot for Reset.
+for (const id of Object.keys(ITEMS)) {
+  if (!ITEMS[id].wearSlot && !OP_WORLD_CFG[id]) OP_WORLD_CFG[id] = JSON.parse(JSON.stringify(OP_WORLD_DEFAULT));
+}
+const OP_WORLD_CFG_DEFAULTS = JSON.parse(JSON.stringify(OP_WORLD_CFG));
 function opWorldCfg(id) {
   return OP_WORLD_CFG[id] || OP_WORLD_DEFAULT;
 }
@@ -696,6 +707,14 @@ function opUpdateHeldProp(avatar, state) {
   }
   holder.rotation.order = 'YXZ';
   holder.rotation.set(rX, rY, rZ);
+  holder.scale.set(1, 1, 1);
+  if (animPose && animPose.worldOffset) {
+    const off = animPose.worldOffset;
+    const p = off.p, r = off.r, s = off.s;
+    if (Array.isArray(p) && p.length === 3) { holder.position.x += p[0]; holder.position.y += p[1]; holder.position.z += p[2]; }
+    if (Array.isArray(r) && r.length === 3) { holder.rotation.x += r[0]; holder.rotation.y += r[1]; holder.rotation.z += r[2]; }
+    if (Array.isArray(s) && s.length === 3) { holder.scale.x += s[0]; holder.scale.y += s[1]; holder.scale.z += s[2]; }
+  }
   holder.updateMatrixWorld(true);
   const raw = holder.userData.mesh;
   if (raw && raw.userData && raw.userData.bow) {
@@ -1016,7 +1035,14 @@ function opUpdateViewmodelAnimation(dt) {
   }
   let animPose = null;
   try { if (typeof opAnimResolve === 'function') animPose = opAnimResolve('view', id, clipName, tNorm); } catch (e) { animPose = null; }
-  if (animPose && animPose.viewOffset) {
+  if (animPose && animPose.viewPose) {
+    const pose = animPose.viewPose;
+    const p = opFiniteVec3(pose.p), r = opFiniteVec3(pose.r), s = opFiniteVec3(pose.s);
+    if (p) vmGroup.position.set(p[0], p[1], p[2]);
+    if (r) vmGroup.rotation.set(r[0], r[1], r[2]);
+    if (s) vmGroup.scale.set(s[0], s[1], s[2]);
+    vmGroup.updateMatrixWorld(true);
+  } else if (animPose && animPose.viewOffset) {
     const off = animPose.viewOffset;
     const p = opFiniteVec3(off.p), r = opFiniteVec3(off.r);
     if (p) { vmGroup.position.x += p[0]; vmGroup.position.y += p[1]; vmGroup.position.z += p[2]; }
@@ -1073,12 +1099,11 @@ function operatorPublicAPI() {
 }
 
 // ---------------------------------------------------------------------------
-// Pose editor support: per-item default viewmodel poses and keyframed item
-// animation as plain editable values, browser persistence, JSON import/export
-// and deterministic previews. pose-tuner.html drives this API through an
-// iframe; normal gameplay ignores it. There are no hand/grip fields here:
-// the editor only owns first-person item placement and item keyframes.
-// (World-avatar hand configs live above and are never touched by the editor.)
+// Pose editor support: per-item first-person viewmodel poses/keyframes and
+// world-avatar held-item placement/keyframes as plain editable values, browser
+// persistence, JSON import/export and deterministic previews. pose-tuner.html
+// drives this API through an iframe. The editor owns item placement/animation
+// only — no character outfit, skeleton or first-person hand controls.
 // ---------------------------------------------------------------------------
 const OP_POSE_STORAGE_KEY = 'dust.operator.poseOverrides.v1';
 const opPoseClone = (x) => JSON.parse(JSON.stringify(x));
@@ -1251,13 +1276,18 @@ function opStockViewKeyframes(id, clip) {
   }
   return [];
 }
+function opDeletedStockTimes(kind, id, clip) {
+  return (OP_DELETED_STOCK[kind] && OP_DELETED_STOCK[kind][id] && OP_DELETED_STOCK[kind][id][clip]) || [];
+}
 function opAnimTimeline(id, clip) {
   if (!clip) return [];
   const stock = opStockViewKeyframes(id, clip);
+  const deleted = opDeletedStockTimes('view', id, clip);
   const raw = (OP_ANIM.view && OP_ANIM.view[id] && OP_ANIM.view[id][clip]) || [];
   const used = new Set();
   const out = [];
   for (const sk of stock) {
+    if (deleted.some((t) => Math.abs(t - sk.t) < 1e-4)) continue;
     let index = -1;
     for (let i = 0; i < raw.length; i++) {
       if (!used.has(i) && Math.abs(raw[i].t - sk.t) < 1e-4) { index = i; used.add(i); break; }
@@ -1284,11 +1314,13 @@ function opAnimTimeline(id, clip) {
 function opAnimSeedStock(id, clip) {
   const stock = opStockViewKeyframes(id, clip);
   if (!stock.length) return 0;
+  const deleted = opDeletedStockTimes('view', id, clip);
   const bag = OP_ANIM.view || (OP_ANIM.view = {});
   const item = bag[id] || (bag[id] = {});
   const raw = item[clip] || (item[clip] = []);
   let added = 0;
   for (const sk of stock) {
+    if (deleted.some((t) => Math.abs(t - sk.t) < 1e-4)) continue;
     if (raw.some((k) => Math.abs(k.t - sk.t) < 1e-4)) continue;
     raw.push({ t: sk.t, pose: opAnimSnapshot('view', id) });
     added++;
@@ -1296,7 +1328,85 @@ function opAnimSeedStock(id, clip) {
   raw.sort((a, b) => a.t - b.t);
   return added;
 }
+function opStockWorldParts(id, clip, t) {
+  if (id !== 'bow' || (clip !== 'bow_draw' && clip !== 'bow_release')) return {};
+  const base = opStockViewParts(id, clip, t);
+  const master = OP_HOLD_MASTER[id];
+  const S = master && master.userData && Number.isFinite(master.userData.bowS) ? master.userData.bowS : 0.72;
+  return { '@bow-nock': { p: base['@bow-nock'].p.map((n) => n * S), r: [0, 0, 0] } };
+}
+// World-avatar item offsets use the same clip phase times as the first-person
+// timeline (tool wind-up/hit/follow, bow draw steps, equip raise). Their stock
+// offset is zero because the rig's hand motion and procedural swing already
+// run underneath; authored worldOffset keys layer on top after that motion.
+function opStockWorldKeyframes(id, clip) {
+  return opStockViewKeyframes(id, clip).map((k) => ({ t: k.t, label: k.label }));
+}
+function opWorldAnimTimeline(id, clip) {
+  if (!clip) return [];
+  const stock = opStockWorldKeyframes(id, clip);
+  const deleted = opDeletedStockTimes('world', id, clip);
+  const raw = (OP_ANIM.world && OP_ANIM.world[id] && OP_ANIM.world[id][clip]) || [];
+  const used = new Set();
+  const out = [];
+  for (const sk of stock) {
+    if (deleted.some((t) => Math.abs(t - sk.t) < 1e-4)) continue;
+    let index = -1;
+    for (let i = 0; i < raw.length; i++) {
+      if (!used.has(i) && Math.abs(raw[i].t - sk.t) < 1e-4) { index = i; used.add(i); break; }
+    }
+    let edited = false;
+    if (index >= 0) {
+      const p = raw[index].pose || {}, off = p.worldOffset || {};
+      edited = !!p.world || ['p', 'r', 's'].some((axis) => Array.isArray(off[axis]) && off[axis].some((n) => Math.abs(Number(n) || 0) > 1e-9)) ||
+        Object.keys(p.parts || {}).length > 0;
+    }
+    out.push({ t: sk.t, label: sk.label, stock: true, materialized: index >= 0, edited, index });
+  }
+  for (let i = 0; i < raw.length; i++) {
+    if (!used.has(i)) out.push({ t: raw[i].t, label: 'Custom', stock: false, materialized: true, edited: true, index: i });
+  }
+  out.sort((a, b) => a.t - b.t || Number(a.stock) - Number(b.stock));
+  return out;
+}
+function opWorldAnimSeedStock(id, clip) {
+  const stock = opStockWorldKeyframes(id, clip);
+  if (!stock.length) return 0;
+  const deleted = opDeletedStockTimes('world', id, clip);
+  const bag = OP_ANIM.world || (OP_ANIM.world = {});
+  const item = bag[id] || (bag[id] = {});
+  const raw = item[clip] || (item[clip] = []);
+  let added = 0;
+  for (const sk of stock) {
+    if (deleted.some((t) => Math.abs(t - sk.t) < 1e-4)) continue;
+    if (raw.some((k) => Math.abs(k.t - sk.t) < 1e-4)) continue;
+    raw.push({ t: sk.t, pose: opAnimSnapshot('world', id) });
+    added++;
+  }
+  raw.sort((a, b) => a.t - b.t);
+  return added;
+}
 function opAnimResolve(kind, id, clip, t) {
+  t = Math.max(0, Math.min(1, Number(t) || 0));
+  if (kind === 'view' && opDeletedStockTimes('view', id, clip).length) {
+    // A built-in key was deleted. From then on the effective timeline is a
+    // normal absolute item track: sample the remaining stock/edited/custom
+    // poses directly so the removed control no longer influences playback.
+    const raw = (OP_ANIM.view && OP_ANIM.view[id] && OP_ANIM.view[id][clip]) || [];
+    const effective = opAnimTimeline(id, clip);
+    const fullKeys = effective.map((entry) => {
+      const base = opStockViewPose(id, clip, entry.t);
+      const rawPose = entry.index >= 0 && raw[entry.index] && raw[entry.index].pose ? raw[entry.index].pose : {};
+      const off = rawPose.viewOffset || {};
+      const axis = (name, fallback) => Array.isArray(off[name]) && off[name].length === 3 && off[name].every((n) => typeof n === 'number' && Number.isFinite(n))
+        ? off[name].map((n, i) => base[name][i] + n) : fallback.slice();
+      const parts = { ...opStockViewParts(id, clip, entry.t), ...(rawPose.parts && typeof rawPose.parts === 'object' ? opPoseClone(rawPose.parts) : {}) };
+      return { t: entry.t, pose: { viewPose: { p: axis('p', base.p), r: axis('r', base.r), s: axis('s', base.s) }, parts } };
+    });
+    if (!fullKeys.length) return { viewPose: opStockRestPose(id), parts: opStockViewParts(id, clip, t) };
+    const sampled = opAnimSampleKeys(fullKeys, t);
+    return { viewPose: sampled.viewPose, parts: sampled.parts || {} };
+  }
   let keys = OP_ANIM[kind] && OP_ANIM[kind][id] && OP_ANIM[kind][id][clip];
   if (!keys || !keys.length) return null;
   if (kind === 'view') {
@@ -1315,14 +1425,31 @@ function opAnimResolve(kind, id, clip, t) {
       return kk;
     });
   }
-  return opAnimSampleKeys(keys, Math.max(0, Math.min(1, Number(t) || 0)));
+  if (kind === 'world') {
+    // World item animation offsets may be sparse across keys; omitted axes are
+    // zero just like the first-person track (legacy full-config world overrides
+    // are left untouched and still merge in opUpdateHeldProp).
+    keys = keys.map((k) => {
+      const kk = opPoseClone(k);
+      if (!kk.pose || typeof kk.pose !== 'object') kk.pose = {};
+      if (kk.pose.worldOffset && typeof kk.pose.worldOffset === 'object') {
+        const off = kk.pose.worldOffset;
+        for (const axis of ['p', 'r', 's']) {
+          if (!Array.isArray(off[axis]) || off[axis].length !== 3) off[axis] = [0, 0, 0];
+        }
+        kk.pose.worldOffset = off;
+      }
+      return kk;
+    });
+  }
+  return opAnimSampleKeys(keys, t);
 }
 function opAnimSnapshot(kind, id) {
   if (kind === 'view') {
     // Zero offset: the clip's own held-item animation keeps playing unchanged.
     return { viewOffset: { p: [0, 0, 0], r: [0, 0, 0] }, parts: opPoseClone(opPartsBase('view', id)) };
   }
-  return { world: opPoseClone(opWorldCfg(id)), parts: opPoseClone(opPartsBase('world', id)) };
+  return { worldOffset: { p: [0, 0, 0], r: [0, 0, 0] }, parts: opPoseClone(opPartsBase('world', id)) };
 }
 function opAnimSetKey(kind, id, clip, t, pose) {
   if (!ITEMS[id] || ITEMS[id].wearSlot || !clip) return -1;
@@ -1330,6 +1457,10 @@ function opAnimSetKey(kind, id, clip, t, pose) {
   const item = bag[id] || (bag[id] = {});
   const keys = item[clip] || (item[clip] = []);
   const tt = Math.max(0, Math.min(1, Number(t) || 0));
+  if (kind === 'view' || kind === 'world') {
+    const deleted = opDeletedStockTimes(kind, id, clip);
+    for (let i = deleted.length - 1; i >= 0; i--) if (Math.abs(deleted[i] - tt) < 1e-4) deleted.splice(i, 1);
+  }
   const clean = opPoseClone(pose || opAnimSnapshot(kind, id));
   const same = keys.findIndex((k) => Math.abs(k.t - tt) < 1e-6);
   if (same >= 0) { keys[same].pose = clean; return same; }
@@ -1358,6 +1489,21 @@ function opAnimPatchKey(kind, id, clip, index, patch) {
 function opAnimDeleteKey(kind, id, clip, index) {
   const keys = OP_ANIM[kind] && OP_ANIM[kind][id] && OP_ANIM[kind][id][clip];
   if (!keys || !keys[index]) return false;
+  if (kind === 'view' || kind === 'world') {
+    const t = keys[index].t;
+    // Deleting a key that represents a built-in control pose is a real
+    // deletion: remember a tombstone so the stock procedural control cannot
+    // keep influencing playback, while the remaining effective keys are
+    // sampled as the new authored timeline.
+    const stockKeys = kind === 'world' ? opStockWorldKeyframes(id, clip) : opStockViewKeyframes(id, clip);
+    if (stockKeys.some((k) => Math.abs(k.t - t) < 1e-4)) {
+      const bag = OP_DELETED_STOCK[kind] || (OP_DELETED_STOCK[kind] = {});
+      const item = bag[id] || (bag[id] = {});
+      const deleted = item[clip] || (item[clip] = []);
+      if (!deleted.some((x) => Math.abs(x - t) < 1e-4)) deleted.push(t);
+      deleted.sort((a, b) => a - b);
+    }
+  }
   keys.splice(index, 1);
   if (!keys.length) { delete OP_ANIM[kind][id][clip]; if (!Object.keys(OP_ANIM[kind][id]).length) delete OP_ANIM[kind][id]; }
   return true;
@@ -1366,6 +1512,10 @@ function opAnimClearClip(kind, id, clip) {
   if (OP_ANIM[kind] && OP_ANIM[kind][id]) {
     delete OP_ANIM[kind][id][clip];
     if (!Object.keys(OP_ANIM[kind][id]).length) delete OP_ANIM[kind][id];
+  }
+  if ((kind === 'view' || kind === 'world') && OP_DELETED_STOCK[kind] && OP_DELETED_STOCK[kind][id]) {
+    delete OP_DELETED_STOCK[kind][id][clip];
+    if (!Object.keys(OP_DELETED_STOCK[kind][id]).length) delete OP_DELETED_STOCK[kind][id];
   }
   return true;
 }
@@ -1521,7 +1671,7 @@ function opApplyPartsToModel(root, partsMap) {
   }
   if (any || hadTouched) root.updateMatrixWorld(true);
 }
-function opAnimPartGroups(id) {
+function opAnimPartGroups(id, kind = 'view') {
   const special = [];
   if (id === 'bow') special.push({ key: '@bow-nock', label: 'Bow string nock — pull point', count: 1 });
   const counts = new Map();
@@ -1540,10 +1690,67 @@ function opAnimPartGroups(id) {
       for (const k of keys) counts.set(k, (counts.get(k) || 0) + 1);
     });
   };
-  collect(vmMesh);
+  if (kind !== 'world') collect(vmMesh);
   collect(OP_HOLD_MASTER[id] || null);
   const groups = [...counts].map(([key, count]) => ({ key, count })).sort((a, b) => a.key.localeCompare(b.key));
   return { special, groups };
+}
+
+// ---------------------------------------------------------------------------
+// World-avatar held-item tuning. These are the item's grip/attachment values
+// used by local third-person preview and remote Operator avatars. We expose
+// only item-level placement values here (not clothing or first-person hands).
+// ---------------------------------------------------------------------------
+function opWorldCfgFor(id) {
+  return OP_WORLD_CFG[id] || OP_WORLD_CFG_DEFAULTS[id] || OP_WORLD_DEFAULT;
+}
+function opWorldCfgClone(id) {
+  return opPoseClone(opWorldCfgFor(id));
+}
+function opWorldSetCfg(id, patch) {
+  if (!ITEMS[id] || ITEMS[id].wearSlot || !patch || typeof patch !== 'object') return null;
+  const out = opWorldCfgClone(id);
+  if (patch.anchor === 'r' || patch.anchor === 'l') out.anchor = patch.anchor;
+  for (const k of ['off', 'orient', 'hintR', 'hintL']) {
+    const v = opFiniteVec3(patch[k]);
+    if (v) out[k] = v;
+  }
+  if (typeof patch.pitchK === 'number' && Number.isFinite(patch.pitchK)) out.pitchK = Math.max(-2, Math.min(2, patch.pitchK));
+  if (typeof patch.palmOffset === 'number' && Number.isFinite(patch.palmOffset)) out.palmOffset = Math.max(0, Math.min(0.25, patch.palmOffset));
+  if ('rOrient' in patch) {
+    if (typeof patch.rOrient === 'string' && OP_HAND_ORIENT[patch.rOrient]) out.rOrient = patch.rOrient;
+    else if (!patch.rOrient) delete out.rOrient;
+  }
+  if ('lOrient' in patch) {
+    if (typeof patch.lOrient === 'string' && OP_HAND_ORIENT[patch.lOrient]) out.lOrient = patch.lOrient;
+    else if (!patch.lOrient) delete out.lOrient;
+  }
+  if ('leftMode' in patch) {
+    if (patch.leftMode === 'foregrip' || patch.leftMode === 'bow') {
+      out.leftMode = patch.leftMode;
+      if (!out.lOrient) out.lOrient = patch.leftMode === 'bow' ? 'bowL' : 'supportL';
+      if (patch.leftMode === 'foregrip' && !out.hintL) out.hintL = [-0.74, -0.56, 0.25];
+    } else {
+      delete out.leftMode;
+      delete out.lOrient;
+    }
+  }
+  OP_WORLD_CFG[id] = out;
+  return opPoseClone(out);
+}
+function opWorldResetGrip(id) {
+  if (!ITEMS[id] || ITEMS[id].wearSlot) return;
+  OP_WORLD_CFG[id] = opPoseClone(OP_WORLD_CFG_DEFAULTS[id] || OP_WORLD_DEFAULT);
+}
+function opWorldResetItem(id) {
+  if (!ITEMS[id] || ITEMS[id].wearSlot) return;
+  opWorldResetGrip(id);
+  if (OP_ANIM.world && OP_ANIM.world[id]) delete OP_ANIM.world[id];
+  if (OP_PARTS.world && OP_PARTS.world[id]) delete OP_PARTS.world[id];
+  if (OP_DELETED_STOCK.world && OP_DELETED_STOCK.world[id]) delete OP_DELETED_STOCK.world[id];
+}
+function opWorldDefaultsAll() {
+  for (const [id, cfg] of Object.entries(OP_WORLD_CFG_DEFAULTS)) OP_WORLD_CFG[id] = opPoseClone(cfg);
 }
 
 function opApplyPoseOverrides(raw) {
@@ -1558,16 +1765,46 @@ function opApplyPoseOverrides(raw) {
       if (p) rest.p = p; if (r) rest.r = r; changed = true;
     }
   }
-  if (raw.anim && typeof raw.anim === 'object') { OP_ANIM = opAnimSanitize(raw.anim); changed = true; }
+  if (raw.worldCfg && typeof raw.worldCfg === 'object') {
+    for (const [id, src] of Object.entries(raw.worldCfg)) {
+      if (ITEMS[id] && !ITEMS[id].wearSlot && src && typeof src === 'object' && opWorldSetCfg(id, src)) changed = true;
+    }
+  }
+  if (raw.anim && typeof raw.anim === 'object') {
+    OP_ANIM = opAnimSanitize(raw.anim);
+    OP_DELETED_STOCK = opDeletedStockSanitize(raw.anim.deletedStock);
+    changed = true;
+  }
   if (raw.parts && typeof raw.parts === 'object') { OP_PARTS = opPartsSanitize(raw.parts); changed = true; }
   return changed;
+}
+function opDeletedStockSanitize(raw) {
+  const out = { view: {}, world: {} };
+  if (!raw || typeof raw !== 'object') return out;
+  for (const kind of ['view', 'world']) {
+    if (!raw[kind] || typeof raw[kind] !== 'object') continue;
+    for (const [id, clips] of Object.entries(raw[kind])) {
+      if (!ITEMS[id] || ITEMS[id].wearSlot || !clips || typeof clips !== 'object') continue;
+      for (const [clip, times] of Object.entries(clips)) {
+        if (!Array.isArray(times)) continue;
+        const clean = [...new Set(times.filter((t) => typeof t === 'number' && Number.isFinite(t)).map((t) => Math.max(0, Math.min(1, t))))].sort((a, b) => a - b);
+        if (clean.length) (out[kind][id] || (out[kind][id] = {}))[clip] = clean;
+      }
+    }
+  }
+  return out;
 }
 function opPoseExportConfig() {
   return {
     version: 2, savedAt: new Date().toISOString(),
     viewPose: Object.fromEntries(OP_VIEW_POSE_IDS.map((id) => { const r = opViewRest(id); return [id, { p: r.p.slice(), r: r.r.slice() }]; })),
-    anim: { view: opPoseClone(OP_ANIM.view || {}) },
-    parts: { view: opPoseClone(OP_PARTS.view || {}) },
+    anim: {
+      view: opPoseClone(OP_ANIM.view || {}),
+      world: opPoseClone(OP_ANIM.world || {}),
+      deletedStock: { view: opPoseClone(OP_DELETED_STOCK.view || {}), world: opPoseClone(OP_DELETED_STOCK.world || {}) },
+    },
+    parts: { view: opPoseClone(OP_PARTS.view || {}), world: opPoseClone(OP_PARTS.world || {}) },
+    worldCfg: Object.fromEntries(OP_VIEW_POSE_IDS.map((id) => [id, opWorldCfgClone(id)])),
   };
 }
 function opPoseResetItem(id) {
@@ -1575,11 +1812,15 @@ function opPoseResetItem(id) {
   if (OP_POSE_DEFAULTS.viewPose[id]) { const rest = opViewRest(id), d = OP_POSE_DEFAULTS.viewPose[id]; rest.p = d.p.slice(); rest.r = d.r.slice(); }
   if (OP_ANIM.view[id]) delete OP_ANIM.view[id];
   if (OP_PARTS.view[id]) delete OP_PARTS.view[id];
+  if (OP_DELETED_STOCK.view[id]) delete OP_DELETED_STOCK.view[id];
+  opWorldResetItem(id);
 }
 function opPoseResetAll() {
   for (const id of OP_VIEW_POSE_IDS) { const rest = opViewRest(id), d = OP_POSE_DEFAULTS.viewPose[id]; rest.p = d.p.slice(); rest.r = d.r.slice(); }
   OP_ANIM = { view: {}, world: {} };
   OP_PARTS = { view: {}, world: {} };
+  OP_DELETED_STOCK = { view: {}, world: {} };
+  opWorldDefaultsAll();
 }
 function opPoseTunerState(id) {
   const idKey = ITEMS[id] && !ITEMS[id].wearSlot ? id : null;
@@ -1587,6 +1828,16 @@ function opPoseTunerState(id) {
     id: idKey,
     viewPose: idKey ? { p: opViewRest(idKey).p.slice(), r: opViewRest(idKey).r.slice() } : null,
     parts: { view: opPoseClone((OP_PARTS.view && OP_PARTS.view[idKey]) || {}) },
+    hasLocal: (() => { try { return !!localStorage.getItem(OP_POSE_STORAGE_KEY); } catch (e) { return false; } })(),
+    holdables: Object.keys(ITEMS).filter((k) => !ITEMS[k].wearSlot),
+  };
+}
+function opWorldTunerState(id) {
+  const idKey = ITEMS[id] && !ITEMS[id].wearSlot ? id : null;
+  return {
+    id: idKey,
+    cfg: idKey ? opWorldCfgClone(idKey) : null,
+    parts: { world: opPoseClone((OP_PARTS.world && OP_PARTS.world[idKey]) || {}) },
     hasLocal: (() => { try { return !!localStorage.getItem(OP_POSE_STORAGE_KEY); } catch (e) { return false; } })(),
     holdables: Object.keys(ITEMS).filter((k) => !ITEMS[k].wearSlot),
   };
@@ -1644,6 +1895,32 @@ function opTunerFp() {
   }
   return { viewmodel: O.viewmodel.state };
 }
+function opTunerWorld() {
+  const I = window.__island, O = I.operator;
+  O.setThirdPerson(true);
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  for (let i = 0; i < 4; i++) updateOperatorLocal(1 / 60);
+  // A closer inspection camera for the tuner only (normal V preview stays at
+  // OP_TP_CAM.distance). The avatar/item placement itself is unchanged.
+  const tpDist = 2.1, tpPitch = Math.max(-1.05, Math.min(1.05, pitch));
+  const tfx = -Math.sin(yaw), tfz = -Math.cos(yaw), trx = Math.cos(yaw), trz = -Math.sin(yaw);
+  const crouchDrop = (typeof playerCrouchBlend === 'number' ? playerCrouchBlend : 0) * 0.42;
+  camera.position.set(
+    pos.x - tfx * tpDist + trx * OP_TP_CAM.shoulder,
+    pos.y + EYE_HEIGHT + OP_TP_CAM.height - crouchDrop * 0.35 - tpPitch * 0.55,
+    pos.z - tfz * tpDist + trz * OP_TP_CAM.shoulder);
+  camera.lookAt(pos.x + trx * 0.24 + tfx * 0.45, pos.y + EYE_HEIGHT - 0.22 - crouchDrop + Math.tan(tpPitch) * 1.9, pos.z + trz * 0.24 + tfz * 0.45);
+  camera.updateMatrixWorld(true);
+  I.renderer.autoClear = true; I.renderer.render(I.scene, camera);
+  const avatar = OP_LOCAL_AVATAR;
+  const holder = avatar && avatar._opProps && avatar._opProps[vmId];
+  return {
+    world: true, id: vmId, cfg: opWorldCfgClone(vmId),
+    holder: holder ? { position: holder.position.toArray(), rotation: holder.rotation.toArray().slice(0, 3), scale: holder.scale.toArray(), visible: holder.visible } : null,
+    viewmodelVisible: !!vmMesh && vmGroup.visible !== false && !OP_THIRD_PERSON,
+  };
+}
 function opTunerSetClip(clipName, t) {
   if (typeof swingT !== 'undefined') { swingT = -1; swingTool = null; }
   if (typeof BOW !== 'undefined') {
@@ -1680,11 +1957,19 @@ function opTunerSetClip(clipName, t) {
 try { if (globalThis.operatorGripOverrides) opApplyPoseOverrides(globalThis.operatorGripOverrides); } catch (e) { console.warn('[Dust] bad pose override file', e); }
 try { const _rawLocal = localStorage.getItem(OP_POSE_STORAGE_KEY); if (_rawLocal) opApplyPoseOverrides(JSON.parse(_rawLocal)); } catch (e) { console.warn('[Dust] bad local pose override', e); }
 
-// The pose editor only touches first-person item data: default item poses,
-// per-clip additive item view offsets + keyed part tracks. There is no hand API.
+// Pose Editor API. View methods keep their original item-only shape; world
+// methods tune how the same held item is positioned/animated on Operator world
+// avatars (local V preview and remote players).
 window.__operatorPoseTuner = {
   state: opPoseTunerState,
+  worldState: opWorldTunerState,
   setViewPose: opPoseSetViewPose,
+  worldCfg: (id) => opWorldCfgClone(id),
+  worldDefaults: (id) => opPoseClone(OP_WORLD_CFG_DEFAULTS[id] || OP_WORLD_DEFAULT),
+  worldHandPresets: () => Object.keys(OP_HAND_ORIENT),
+  setWorld: (id, patch) => opWorldSetCfg(id, patch),
+  worldSetCfg: (id, patch) => opWorldSetCfg(id, patch),
+  resetWorld: (id) => opWorldResetGrip(id),
   resetItem: opPoseResetItem, resetAll: opPoseResetAll,
   exportConfig: opPoseExportConfig, applyConfig: (raw) => opApplyPoseOverrides(raw),
   saveLocal: () => { localStorage.setItem(OP_POSE_STORAGE_KEY, JSON.stringify(opPoseExportConfig())); return true; },
@@ -1695,6 +1980,7 @@ window.__operatorPoseTuner = {
   animStockParts: (id, clip, t) => opStockViewParts(id, clip, t),
   animStockKeyframes: (id, clip) => opPoseClone(opStockViewKeyframes(id, clip)),
   animSeedStock: (id, clip) => opAnimSeedStock(id, clip),
+  animDeletedStock: (id, clip) => opPoseClone(opDeletedStockTimes('view', id, clip)),
   animClips: opAnimClipsFor,
   animSnapshot: (id) => opAnimSnapshot('view', id),
   animSetKey: (id, clip, t, pose) => opAnimSetKey('view', id, clip, t, pose),
@@ -1704,7 +1990,20 @@ window.__operatorPoseTuner = {
   animRemoveKeyPart: (id, clip, index, key) => opAnimRemoveKeyPart('view', id, clip, index, key),
   animDuration: (clip) => { const c = operatorCharacter && operatorCharacter.clips && operatorCharacter.clips.get(clip); return c ? c.duration : 1; },
   animResolve: (id, clip, t) => opAnimResolve('view', id, clip, t),
+  worldAnimList: (id) => opPoseClone((OP_ANIM.world && OP_ANIM.world[id]) || {}),
+  worldAnimTimeline: (id, clip) => opWorldAnimTimeline(id, clip),
+  worldAnimSeedStock: (id, clip) => opWorldAnimSeedStock(id, clip),
+  worldAnimSnapshot: (id) => opAnimSnapshot('world', id),
+  worldAnimSetKey: (id, clip, t, pose) => opAnimSetKey('world', id, clip, t, pose),
+  worldAnimPatchKey: (id, clip, index, patch) => opAnimPatchKey('world', id, clip, index, patch),
+  worldAnimDeleteKey: (id, clip, index) => opAnimDeleteKey('world', id, clip, index),
+  worldAnimClearClip: (id, clip) => opAnimClearClip('world', id, clip),
+  worldAnimRemoveKeyPart: (id, clip, index, key) => opAnimRemoveKeyPart('world', id, clip, index, key),
+  worldAnimDeletedStock: (id, clip) => opPoseClone(opDeletedStockTimes('world', id, clip)),
+  worldStockParts: (id, clip, t) => opStockWorldParts(id, clip, t),
+  worldPartGroups: (id) => opAnimPartGroups(id, 'world'),
+  worldAnimResolve: (id, clip, t) => opAnimResolve('world', id, clip, t),
   partGroups: (id) => opAnimPartGroups(id),
-  select: opTunerSelect, fp: opTunerFp, setClip: opTunerSetClip,
+  select: opTunerSelect, fp: opTunerFp, world: opTunerWorld, setClip: opTunerSetClip,
   storageKey: OP_POSE_STORAGE_KEY,
 };
