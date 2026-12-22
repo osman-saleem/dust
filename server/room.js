@@ -8,6 +8,7 @@ const combat = require('./combat');
 const { AgentRuntime } = require('./agents/runtime');
 const { handleChatCommand } = require('./commands');
 const baseBlueprints = require('./base-blueprints');
+const terrain = require('../shared/terrain-height');
 const { ROOT, DEFAULT_PORT, WS_GUID, DAY_LENGTH, CHOP_HITS, LOG_HITS, RESOURCE_HITS, ARROW_SPEED, ARROW_GRAVITY, ARROW_LEN, ARROW_EMBED, ARROW_MAX_AGE, ARROW_STEP_METERS, ARROW_EYE_HEIGHT, ARROW_DAMAGE_BODY, ARROW_DAMAGE_HEADSHOT, GUN_SPECS, BANDAGE_APPLY_MS, BANDAGE_HEAL, C4_FUSE_MS, C4_BUILD_DAMAGE, C4_DOOR_DAMAGE, BERRY_REGROW_MS, BERRY_HUNGER_RESTORE, BERRY_WATER_RESTORE, BACKPACK_LIFETIME_MS, BACKPACK_SLOTS, MAX_PLAYER_PROFILES, MAX_STACK, GIVE_MAX_STACK, CHEST_GRIDS, CHAT_MAX_LENGTH, CHAT_HISTORY_LIMIT, FURNACE_WOOD_CAPACITY, FURNACE_WOOD_PER_SECOND, FURNACE_CHARCOAL_PER_WOOD, FURNACE_SIM_STEP, FURNACE_ORE_KINDS, FURNACE_OUTPUT_KINDS, FURNACE_RECIPES, PLAYER_COLORS, MIME } = config;
 const { clampNum, vec3, vec4, cleanText, sanitizeHit, sanitizeRoom, sanitizePlayerToken, normalizeStack, sanitizeInventory, cloneStacks, zeroMap, normalizeChestState, cloneChestState } = util;
 const DEPLOY_TYPES = ['door', 'ladder', 'furnace', 'chest', 'small_chest'];
@@ -64,6 +65,11 @@ class Room {
     // Placed generated bases: blueprint + placement + which required slot owns
     // each real deployable uid. Optional spots stay listed as open.
     this.baseBlueprints = [];
+    // Client-synced static collision footprints for map-scale terrain walking.
+    // Derived navigation data: never persisted or serialized with the room.
+    this.navObstacles = { revision: 0, circles: [], rawCount: 0, receivedAt: 0, source: null };
+    this._navObstacleBuffer = null;
+    this._terrainObstacleOverlay = null; this._terrainObstacleOverlayRevision = -1;
     this._extra = {}; // unknown saved room-level fields, kept across saves
     this.agents = new AgentRuntime(this);
     this.worldView = this.agents.worldView;
@@ -385,6 +391,53 @@ class Room {
     return ok;
   }
   botWalkState(id) { return this.agents.terrainWalker ? this.agents.terrainWalker.get(id) : null; }
+  // Receive one chunk of a client's compact static-collision catalog. Each
+  // circle is [quantizedX*10, quantizedZ*10, ceil(radiusMetres*100)]. The
+  // catalog is advisory server-side navigation data derived from the same
+  // deterministic world the client renders; it is bounded, validated, and
+  // never persisted. A complete snapshot atomically replaces the previous one.
+  receiveNavObstaclePart(c, msg) {
+    if (!c || !msg || msg.v !== 1) return false;
+    const seq = Number(msg.seq), parts = Number(msg.parts), part = Number(msg.part), total = Number(msg.total);
+    if (!Number.isSafeInteger(seq) || seq <= 0 || !Number.isSafeInteger(parts) || parts < 1 || parts > 16 || !Number.isSafeInteger(part) || part < 0 || part >= parts || !Number.isSafeInteger(total) || total < 0 || total > 48000) return false;
+    if (!Array.isArray(msg.circles) || msg.circles.length % 3 !== 0 || msg.circles.length / 3 > 3000) return false;
+    let buf = this._navObstacleBuffer;
+    if (!buf || buf.from !== c.id || buf.seq !== seq || buf.parts !== parts || buf.total !== total) {
+      if (part !== 0) return false;
+      buf = this._navObstacleBuffer = { from: c.id, seq, parts, total, chunks: new Array(parts).fill(null), received: 0, bytes: 0 };
+    }
+    if (buf.chunks[part]) return false;
+    buf.chunks[part] = msg.circles.slice(); buf.received++; buf.bytes += msg.circles.length;
+    if (buf.received < parts) return true;
+    this._navObstacleBuffer = null;
+    if (buf.bytes !== total * 3) return false;
+    const circles = [];
+    const half = terrain.WORLD_SIZE / 2 + 64;
+    for (let i = 0; i < parts; i++) {
+      const chunk = buf.chunks[i];
+      for (let k = 0; k < chunk.length; k += 3) {
+        const xq = chunk[k], zq = chunk[k + 1], rq = chunk[k + 2];
+        if (!Number.isFinite(xq) || !Number.isFinite(zq) || !Number.isFinite(rq) || rq <= 0 || rq > 6000) return false;
+        const x = xq / 10, z = zq / 10; if (!Number.isFinite(x) || !Number.isFinite(z) || Math.abs(x) > half || Math.abs(z) > half) return false;
+        circles.push({ x, z, r: rq / 100 });
+      }
+    }
+    if (circles.length !== total) return false;
+    this.navObstacles = { revision: this.navObstacles.revision + 1, circles, rawCount: total, receivedAt: Date.now(), source: c.id };
+    this._terrainObstacleOverlay = null; this._terrainObstacleOverlayRevision = -1;
+    this.agents.record('nav:obstacles_synced', { from: c.id, count: circles.length, revision: this.navObstacles.revision });
+    return true;
+  }
+  getTerrainObstacleOverlay() {
+    const cat = this.navObstacles;
+    if (!cat || !cat.circles.length) return null;
+    if (this._terrainObstacleOverlay && this._terrainObstacleOverlayRevision === cat.revision) return this._terrainObstacleOverlay;
+    const nav = this.agents.terrainWalker.navigatorFor();
+    this._terrainObstacleOverlay = nav.buildObstacleOverlay(cat.circles, { revision: cat.revision, agentRadius: 0.36, padding: 0.04 });
+    this._terrainObstacleOverlayRevision = cat.revision;
+    this.agents.record('nav:obstacle_overlay_built', { revision: cat.revision, circles: cat.circles.length, ms: this._terrainObstacleOverlay.buildMs });
+    return this._terrainObstacleOverlay;
+  }
 
   // A scripted controller asks the same room-owned gun action a human's
   // `gun:fire` op uses. `options` may be {weapon, targetId, zone}; targetId is
@@ -560,6 +613,7 @@ class Room {
     const w = this.world;
     switch (msg.op) {
       case 'player:state': this.playerState(c, msg); return;
+      case 'nav:obstacles': return this.receiveNavObstaclePart(c, msg);
       case 'player:loadout': {
         // The owner is authoritative for its carried inventory, selected
         // hotbar slot and tiny weapon magazines (client stage 17 snapshots
@@ -1326,6 +1380,12 @@ class Room {
       const rec = baseBlueprints.restoreInstall(raw);
       if (rec) this.baseBlueprints.push(rec);
     }
+    // Static collision catalogs are client-scene-derived navigation data, not
+    // durable room facts. A restored world starts without them until a client
+    // re-syncs the (deterministic) current scene.
+    this._navObstacleBuffer = null;
+    this.navObstacles = { revision: this.navObstacles.revision + 1, circles: [], rawCount: 0, receivedAt: 0, source: null };
+    this._terrainObstacleOverlay = null; this._terrainObstacleOverlayRevision = -1;
 
     let tod = saved.clock && saved.clock.timeOfDay;
     if (!Number.isFinite(Number(tod)) && Number.isFinite(Number(saved.timeOfDay))) tod = saved.timeOfDay;

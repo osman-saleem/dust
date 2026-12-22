@@ -30,6 +30,8 @@ function createGameMultiplayer() {
     localSeq: 1, stateTimer: 0, hudTimer: 0, hudDirty: true,
     remoteArrows: new Map(), localDropUpdates: 0, lastSendAt: 0, furnaceSeq: 0,
     lastLoadoutKey: '', loadoutTimer: 0,
+    navSyncSeq: 0, navBaseColliders: null, navCircleCache: new WeakMap(), navSyncLast: null,
+    navSyncTimer: 0, navSyncSig: null, navSyncCount: 0,
   };
   let statusEl = null, countEl = null, playersEl = null, roomEl = null, hudEl = null, workerEl = null, workerListEl = null;
 
@@ -1026,6 +1028,12 @@ function createGameMultiplayer() {
     const wasWelcomed = S.everWelcomed;
     S.id = msg.id; S.name = msg.name; S.color = msg.color; S.room = msg.room;
     S.online = true; S.everWelcomed = true; S.hudDirty = true;
+    // The deterministic static scenery colliders (including the original
+    // cabin boxes) exist before any restored/spawned dynamic structures are
+    // applied below. Remember the original type-4 cabin-only set for /walkto
+    // static-obstacle sync; types 0/2/3 are always current terrain obstacles.
+    if (!S.navBaseColliders) S.navBaseColliders = new Set(colliders.filter((c) => c && c.t === 4));
+    S.navSyncSig = null; S.navSyncTimer = 0;
     resetChatHistory(msg.chat || []);
     resetWorkerTasks(msg.tasks || []);
     S.localSeq = 1; S.peerBuilds.clear(); S.peerDeploys.clear(); clearRemotePlayers();
@@ -1543,6 +1551,59 @@ function createGameMultiplayer() {
     client.op('log:gone', { i: c.netIndex });
   }
   function setClock(t) { if (client.online) client.op('clock:set', { timeOfDay: t }); }
+  // Compact conservative circle approximation of a static scene collider for
+  // the server's map-scale /walkto obstacle overlay. Trees/resources/furnace
+  // type-0 are already circles. Fallen logs (t2), boulders (t3) and the original
+  // cabin boxes (t4) are reduced to a bounding circle around their real XZ
+  // footprint so the server needs no THREE geometry to avoid them.
+  function navObstacleTriple(c) {
+    if (!c) return null;
+    if (c.t === 2 && c.alive === false) return null;
+    if (c.t !== 0 && c.t !== 2 && c.t !== 3 && c.t !== 4) return null;
+    if (c.t === 4 && !(S.navBaseColliders && S.navBaseColliders.has(c))) return null;
+    const cached = S.navCircleCache.get(c); if (cached !== undefined) return cached;
+    let x = Number(c.x), z = Number(c.z), r = 0;
+    if (c.t === 0) r = Number(c.r) || 0;
+    else if (c.t === 2 || c.t === 3) {
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      const pts = [];
+      const take = (p) => { if (!p) return; const px = Number(p[0]), pz = Number(p[1]); if (!Number.isFinite(px) || !Number.isFinite(pz)) return; pts.push([px, pz]); if (px < minX) minX = px; if (px > maxX) maxX = px; if (pz < minZ) minZ = pz; if (pz > maxZ) maxZ = pz; };
+      if (c.t === 2) { for (const p of c.poly || []) take(p); }
+      else { for (const lv of c.levels || []) for (const p of lv.poly || []) take(p); }
+      if (minX < maxX) { x = (minX + maxX) / 2; z = (minZ + maxZ) / 2; for (const p of pts) { const rr = Math.hypot(p[0] - x, p[1] - z); if (rr > r) r = rr; } }
+    } else if (c.t === 4) r = Math.hypot(Number(c.hx) || 0, Number(c.hz) || 0);
+    let out = null;
+    if ([x, z, r].every(Number.isFinite) && r > 0) {
+      out = [Math.round(x * 10), Math.round(z * 10), Math.ceil(r * 100)];
+      if (!Number.isFinite(out[0]) || !Number.isFinite(out[1]) || out[2] <= 0 || out[2] > 6000 || Math.abs(out[0]) > 50000 || Math.abs(out[1]) > 50000) out = null;
+    }
+    S.navCircleCache.set(c, out); return out;
+  }
+  // Send the current collision catalog to the server in bounded chunks when
+  // its compact signature changes. The catalog is derived scene data, not
+  // saved room state; every real change gets a fresh sequence number. It is
+  // checked shortly after online, re-checked twice a second in update(), and
+  // forced before a /walkto chat message so a newly spawned piece is included
+  // in that very route. add/remove of dynamic trees, resource nodes, logs or
+  // rocks therefore revises the server's walkable overlay live.
+  function syncNavObstaclesNow() {
+    if (!client.online || !S.online) return null;
+    const circles = [];
+    for (const c of colliders) { const triple = navObstacleTriple(c); if (triple) circles.push(triple); }
+    const flat = [];
+    for (const t of circles) { flat.push(t[0], t[1], t[2]); }
+    let hash = 2166136261;
+    for (let i = 0; i < flat.length; i++) { hash ^= flat[i] | 0; hash = Math.imul(hash, 16777619); }
+    const sig = flat.length + ':' + (hash >>> 0);
+    if (sig === S.navSyncSig) return S.navSyncLast;
+    const seq = ++S.navSyncSeq, parts = Math.max(1, Math.ceil(circles.length / 3000));
+    for (let part = 0; part < parts; part++) {
+      client.op('nav:obstacles', { v: 1, seq, total: circles.length, parts, part, circles: flat.slice(part * 9000, (part + 1) * 9000) });
+    }
+    S.navSyncSig = sig; S.navSyncCount++;
+    S.navSyncLast = { seq, total: circles.length, parts, sig, at: performance.now() };
+    return S.navSyncLast;
+  }
   function sendChat(text) {
     if (!client.online) return false;
     const raw = String(text == null ? '' : text).slice(0, CHAT_CLIENT_MAX);
@@ -1570,6 +1631,11 @@ function createGameMultiplayer() {
         payload.scene = { resources, trees: nearbyTrees };
       }
     }
+    // /walkto ships the current compact static collision catalog first (same
+    // ordered WebSocket: all chunks arrive before chat:send). The server's
+    // planner then avoids trees, ore/resource rocks, logs, boulders and cabin
+    // boxes; dynamic constructed bases/doors are a later navigation slice.
+    if (/^\/walkto(?:\s|$)/i.test(raw.trim())) syncNavObstaclesNow();
     return client.op('chat:send', payload);
   }
 
@@ -1599,6 +1665,11 @@ function createGameMultiplayer() {
       // the client code without needing a hook at each mutation site.
       S.loadoutTimer -= dt;
       if (S.loadoutTimer <= 0) { S.loadoutTimer = 0.1; syncLoadoutNow(false); }
+      // Dynamic scenery collision feed: first check shortly after welcome and
+      // twice a second thereafter. The hash comparison is cheap; messages go
+      // out only when a real collider footprint was added/changed/removed.
+      S.navSyncTimer -= dt;
+      if (S.navSyncTimer <= 0) { S.navSyncTimer = 0.5; syncNavObstaclesNow(); }
       const now = performance.now();
       for (const rec of dropped) {
         if (rec.remote || rec.sleeping || !rec.netUid) continue;
@@ -1637,7 +1708,7 @@ function createGameMultiplayer() {
     },
     get remoteArrows() { return [...S.remoteArrows.values()]; },
     get botTasks() { return [...S.tasks.values()].map((t) => JSON.parse(JSON.stringify(t))); },
-    get stats() { return { localDropUpdates: S.localDropUpdates, lastSendAt: S.lastSendAt, status: client.status }; },
+    get stats() { return { localDropUpdates: S.localDropUpdates, lastSendAt: S.lastSendAt, status: client.status, navSync: S.navSyncLast ? { ...S.navSyncLast } : null, navSyncCount: S.navSyncCount }; },
     get chat() { return { open: chatOpen, messages: chatMessages.map((m) => ({ ...m })), input: chatInputEl ? chatInputEl.value : '' }; },
     client,
     update,
