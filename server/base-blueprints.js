@@ -627,11 +627,13 @@ function buildCandidate(style, rng) {
 // sides and leave a real standing/entry strip inside the door. It is used by
 // the terrain-first generator when no larger flat layout fits the spot.
 const HUT_LAYOUT = 'single-room-hut';
-// Chest lies lengthwise along the left wall; furnace sits in the back-right
-// corner. The right-of-centre strip from the doorway to local (0.12, 0.35) is
-// therefore clear for a 0.6 m-radius player. Both pieces stay 15-25 mm inside
-// the inner wall faces and are far apart from each other.
-const HUT_FURNITURE = Object.freeze({ chest: Object.freeze({ x: -0.94, z: -0.6, yaw: Math.PI / 2 }), furnace: Object.freeze({ x: 0.9, z: -0.9, yaw: 0 }) });
+// The tiny hut uses a small chest (1.0 x 0.58 m box) on the right of the back
+// wall and a furnace in the back-left corner. The full-size chest was too deep:
+// even against the wall its collision face plus the player's radius reached
+// past the threshold and blocked entry. Both pieces now sit inside the inner
+// wall faces with visible gaps and leave the central entry strip and a standing
+// area in front of them clear for a 0.6 m-radius player.
+const HUT_FURNITURE = Object.freeze({ chest: Object.freeze({ x: 0.72, z: -1.04, yaw: 0 }), furnace: Object.freeze({ x: -0.85, z: -0.85, yaw: 0 }) });
 function generateHutBlueprint(seed) {
   const parts = [], slots = [], foundationPoly4 = foundationPoly('foundation_sq', 0, -1.5, 0), F = polyEdges(foundationPoly4);
   const foundation = { id: 'foundation:c0r0', role: 'foundation', type: 'foundation_sq', storey: 0, room: 'structure', grid: { cell: [0, 0] }, support: null,
@@ -648,10 +650,10 @@ function generateHutBlueprint(seed) {
   const doorHost = parts.find((p) => p.type === 'wall_doorway');
   slots.push({ id: 'door-main', category: 'entrance', required: true, initial: 'installed', accepts: ['door'], role: 'main_door', entranceId: 'main',
     pose: { hostPartId: doorHost.id, x: doorHost.d.cx, z: doorHost.d.cz, base: 0, yaw: doorHost.d.yaw }, footprint: { radius: FURNITURE_RADIUS.door }, access: null });
-  slots.push({ id: 'chest-required-1', category: 'storage', required: true, initial: 'installed', accepts: ['chest'], role: 'storage', entranceId: null,
-    pose: { hostPartId: foundation.id, ...HUT_FURNITURE.chest, base: 0 }, footprint: { radius: FURNITURE_RADIUS.chest }, access: { storey: 0, cell: [0, 0], local: { x: 0.12, z: 0.35 } }, shape: 'box' });
+  slots.push({ id: 'chest-required-1', category: 'storage', required: true, initial: 'installed', accepts: ['small_chest'], role: 'storage', entranceId: null,
+    pose: { hostPartId: foundation.id, ...HUT_FURNITURE.chest, base: 0 }, footprint: { radius: FURNITURE_RADIUS.chest }, access: { storey: 0, cell: [0, 0], local: { x: 0, z: 0.3 } }, shape: 'box' });
   slots.push({ id: 'furnace-required-1', category: 'utility', required: true, initial: 'installed', accepts: ['furnace'], role: 'workshop', entranceId: null,
-    pose: { hostPartId: foundation.id, ...HUT_FURNITURE.furnace, base: 0 }, footprint: { radius: FURNITURE_RADIUS.furnace }, access: { storey: 0, cell: [0, 0], local: { x: 0.12, z: 0.35 } }, shape: 'circle' });
+    pose: { hostPartId: foundation.id, ...HUT_FURNITURE.furnace, base: 0 }, footprint: { radius: FURNITURE_RADIUS.furnace }, access: { storey: 0, cell: [0, 0], local: { x: 0, z: 0.3 } }, shape: 'circle' });
   return { schema: BLUEPRINT_SCHEMA, version: BLUEPRINT_VERSION, seed, style: 'hut', shape: 'single-room', title: 'Compact hut', layout: HUT_LAYOUT,
     grid: { unit: CELL, origin: 'centre of the main entrance threshold at ground-floor top level', right: '+X', front: '+Z', up: '+Y' },
     storeys: 1, footprint: { minX: -1.5, maxX: 1.5, minZ: -3, maxZ: 0, width: 3, depth: 3 }, bounds: { minX: -1.5, maxX: 1.5, minY: 0, maxY: WALL_H, minZ: -3, maxZ: 0 },
@@ -659,7 +661,7 @@ function generateHutBlueprint(seed) {
     spaces: [{ id: 'space-1-living-l0', role: 'living', storey: 0, cells: [[0, 0]] }],
     expansionPorts: [0, 1, 3].map((e, i) => ({ id: 'port-' + (i + 1), storey: 0, wallPartId: 'wall:0:c0r0:e' + e, insideCell: [0, 0], edge: e,
       outsideCell: NEXT_EDGE[e].slice(), width: CELL, reserved: true })),
-    rules: { realPiecesOnly: true, sealedStoreys: true, doorsOpenForRoutes: true, optionalSlotsValidatedWhenFull: true, entryStanceLocal: { x: 0.12, z: 0.35 } } };
+    rules: { realPiecesOnly: true, sealedStoreys: true, doorsOpenForRoutes: true, optionalSlotsValidatedWhenFull: true, entryStanceLocal: { x: 0, z: 0.3 } } };
 }
 function validateSingleRoomHut(blueprint) {
   const errors = [];
@@ -671,15 +673,14 @@ function validateSingleRoomHut(blueprint) {
     stability = stabilityReport(blueprint);
     for (const row of stability) if (!(row.stability > 0)) errors.push('unstable piece ' + row.id + ' (' + row.stability + '%)');
     // The two furniture pieces share a tile but not volume. Check their real
-    // collision footprints: rotated chest box (extent .42 in X, .75 in Z) and
-    // furnace circle r=.46.
+    // collision footprints: small-chest box (.50 in X, .29 in Z) and furnace circle r=.46.
     const c = expected.slots.find((s) => s.id === 'chest-required-1').pose, f = expected.slots.find((s) => s.id === 'furnace-required-1').pose;
-    const dx = Math.max(0, Math.abs(f.x - c.x) - 0.42), dz = Math.max(0, Math.abs(f.z - c.z) - 0.75);
+    const dx = Math.max(0, Math.abs(f.x - c.x) - 0.50), dz = Math.max(0, Math.abs(f.z - c.z) - 0.29);
     if (Math.hypot(dx, dz) < 0.46) errors.push('hut chest and furnace collide');
     // Real doorway passage: 1.5 m opening leaves centre range +-0.15 for a
     // 0.6 m-radius body. Stance is inside that range and clear of both pieces.
     const st = expected.rules.entryStanceLocal, clearance = 0.46 + 0.6;
-    const cdx = Math.max(0, Math.abs(st.x - c.x) - 0.42), cdz = Math.max(0, Math.abs(st.z - c.z) - 0.75);
+    const cdx = Math.max(0, Math.abs(st.x - c.x) - 0.50), cdz = Math.max(0, Math.abs(st.z - c.z) - 0.29);
     if (Math.abs(st.x) > 0.15 || Math.hypot(st.x - f.x, st.z - f.z) <= clearance || Math.hypot(cdx, cdz) <= 0.6) errors.push('hut entry stance is not physically clear');
     if (!(st.z < 1.5 && st.z > -0.5)) errors.push('hut entry stance is not inside the door');
   }

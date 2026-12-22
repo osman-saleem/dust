@@ -24,7 +24,7 @@ const WORK_ORE_RADIUS = 18;
 const WORK_HITS = 5;
 const WORK_SPEED = 2.5;
 const MAX_SCENE_ITEMS = 64;
-const BASEGEN_MAX_RELIEF = 0.9;       // foundation top is max terrain + 0.3
+const BASEGEN_MAX_RELIEF = 4.5;       // per-base shared top; each foundation gets its own deep terrain-following skirt
 const BASEGEN_MAX_ENTRY_RISE = 0.54;  // one-step threshold (game step-over is 0.55)
 
 function pointInPoly(x, z, poly) {
@@ -1025,39 +1025,87 @@ function siteObstacleCircles(room) {
 // Preflight the whole footprint against the real terrain and room before
 // placing a single record. The target is the outside threshold of the main
 // entrance; the base extends away from the player and faces its requester.
-function planBlueprintSite(room, blueprint, target, player, sampler = terrain.sampleTerrain) {
-  const dx = player.x - target.x, dz = player.z - target.z;
-  if (Math.hypot(dx, dz) < 0.05) return { ok: false, reason: 'Aim a little further in front of you.' };
-  const placement = { x: target.x, z: target.z, yaw: Math.atan2(dx, dz) };
+function planBlueprintSiteAtYaw(room, blueprint, target, yaw, sampler) {
+  const placement = { x: target.x, z: target.z, yaw };
   const geo = baseBlueprints.worldGeometry(blueprint, placement);
   const limit = terrain.WORLD_SIZE / 2 - 4;
   let peak = -Infinity, low = Infinity;
+  const foundationBottoms = {};
   for (const f of geo.foundations) {
     const xs = f.poly.map((p) => p[0]), zs = f.poly.map((p) => p[1]), minX = Math.min(...xs), maxX = Math.max(...xs), minZ = Math.min(...zs), maxZ = Math.max(...zs);
     if (minX < -limit || maxX > limit || minZ < -limit || maxZ > limit) return { ok: false, reason: 'The base would extend outside the island.' };
     const samples = f.poly.slice();
-    for (let x = minX; x <= maxX + 1e-6; x += 0.5) for (let z = minZ; z <= maxZ + 1e-6; z += 0.5) {
+    for (let x = minX; x <= maxX + 1e-6; x += 0.4) for (let z = minZ; z <= maxZ + 1e-6; z += 0.4) {
       if (pointInPoly(x, z, f.poly) || polygonDistance(x, z, f.poly) < 0.03) samples.push([x, z]);
     }
+    let localLow = Infinity;
     for (const [x, z] of samples) {
       const h = sampler(x, z);
       if (!Number.isFinite(h) || h <= 0.2) return { ok: false, reason: 'The foundations would be underwater or on the shoreline.' };
-      if (h > peak) peak = h; if (h < low) low = h;
+      if (h > peak) peak = h; if (h < low) low = h; if (h < localLow) localLow = h;
     }
+    // Normal foundations bury 0.6 m below the lowest ground under their own
+    // footprint. A shared-level base on a hill therefore gets a tall stone
+    // skirt on its downhill cells, each extending to its own local ground.
+    foundationBottoms[f.partId] = localLow - 0.6;
   }
-  if (!Number.isFinite(peak) || peak - low > BASEGEN_MAX_RELIEF + 1e-9) return { ok: false, reason: 'The ground is too uneven for joined foundations here (height range ' + (peak - low).toFixed(2) + ' m).' };
+  if (!Number.isFinite(peak) || peak - low > BASEGEN_MAX_RELIEF + 1e-9) return { ok: false, reason: 'The ground is too steep for one shared floor level here (height range ' + (peak - low).toFixed(2) + ' m).' };
   const baseY = peak + 0.3;
+  let maxRise = -Infinity;
+  const seenPerEntrance = new Map();
   for (const p of geo.approach) {
     if (Math.abs(p.x) > limit || Math.abs(p.z) > limit) return { ok: false, reason: 'An entrance path would extend outside the island.' };
     const h = sampler(p.x, p.z);
     const rise = baseY - h;
     if (!Number.isFinite(h) || h <= 0.2) return { ok: false, reason: 'An entrance would open onto water or shore.' };
-    if (rise > BASEGEN_MAX_ENTRY_RISE + 1e-9) return { ok: false, reason: 'The ground drops too far below an entrance for the 0.3 m foundation step. Try a flatter spot.' };
-    if (rise < -0.05) return { ok: false, reason: 'Higher ground blocks a doorway. Try a flatter spot.' };
+    const sampleIndex = seenPerEntrance.get(p.entranceId) || 0; seenPerEntrance.set(p.entranceId, sampleIndex + 1);
+    // Only the first two 3-sample rows (0.15 m and 0.40 m outside the
+    // threshold) decide the step at this doorway. A hillside may rise above
+    // the floor farther uphill; that is a retaining slope, not a blocked door.
+    if (sampleIndex < 6) {
+      if (rise > maxRise) maxRise = rise;
+      if (rise > BASEGEN_MAX_ENTRY_RISE + 1e-9) return { ok: false, reason: 'A doorway opens onto ground too far below its threshold for the 0.55 m step-over.' };
+      if (rise < -0.12) return { ok: false, reason: 'A doorway is buried below higher ground.' };
+    }
   }
   const obstacle = blueprintObstacleReason(room, geo);
   if (obstacle) return { ok: false, reason: obstacle };
-  return { ok: true, yaw: placement.yaw, baseY, peak, low, placement, geometry: geo };
+  placement.foundationBottoms = foundationBottoms;
+  return { ok: true, yaw: placement.yaw, baseY, peak, low, maxRise, placement, geometry: geo };
+}
+
+// A joined multi-tile base can be rotated independently of the player. Try
+// facing the player first; if its downhill doorway is not walkable, search the
+// other orientations and prefer the one with the easiest uphill-side entry.
+// Each foundation then follows its own local ground depth under the shared
+// finished floor, so slopes become retaining plinths instead of refusals.
+function planBlueprintSite(room, blueprint, target, player, sampler = terrain.sampleTerrain) {
+  const dx = player.x - target.x, dz = player.z - target.z;
+  if (Math.hypot(dx, dz) < 0.05) return { ok: false, reason: 'Aim a little further in front of you.' };
+  const preferredYaw = Math.atan2(dx, dz), yaws = [preferredYaw];
+  for (let i = 1; i <= 8; i++) { yaws.push(preferredYaw + i * Math.PI / 8); yaws.push(preferredYaw - i * Math.PI / 8); }
+  // If the whole footprint would spawn through the requester (common on a
+  // slope, where the door turns uphill and the building extends downhill),
+  // slide the anchor farther along the aim direction, away from the player.
+  // The nearest workable offset wins; zero offset is always tried first.
+  const awayLen = Math.hypot(dx, dz), awayX = -dx / awayLen, awayZ = -dz / awayLen;
+  let last = null;
+  for (const distance of [0, 1.5, 3, 4.5, 6]) {
+    const origin = { x: target.x + awayX * distance, z: target.z + awayZ * distance };
+    const candidates = [];
+    for (const yaw of yaws) {
+      const fit = planBlueprintSiteAtYaw(room, blueprint, origin, yaw, sampler);
+      if (!fit.ok) { last = fit; continue; }
+      fit.shift = distance;
+      if (yaw === preferredYaw) return fit;
+      candidates.push(fit);
+    }
+    if (candidates.length) {
+      candidates.sort((a, b) => a.maxRise - b.maxRise || Math.abs(a.yaw - preferredYaw) - Math.abs(b.yaw - preferredYaw));
+      return candidates[0];
+    }
+  }
+  return last || { ok: false, reason: 'No orientation fits.' };
 }
 function blueprintObstacleReason(room, geo) {
   for (const o of siteObstacleCircles(room)) {
@@ -1077,7 +1125,7 @@ function blueprintObstacleReason(room, geo) {
 }
 
 function basegenHelpMessage() {
-  return 'Usage: /basegen [style] [seed]. Looks at the ground you are aiming at, chooses a foundation layout that terrain supports, generates the rest of the base from it, and places every piece. Styles: ' + baseBlueprints.STYLES.join(', ') + '. auto (default) tries varied normal bases first and falls back to a compact one-room hut (style hut) when the slope only supports one foundation. A requested normal style is a preference and degrades the same way on tight ground. The aimed point is the outside threshold of the main entrance; the base extends away from you. A seed is any short text or number; the same style, seed and site make the same base.';
+  return 'Usage: /basegen [style] [seed]. Looks at the ground you are aiming at, chooses a foundation layout that terrain supports, generates the rest of the base from it, and places every piece. Styles: ' + baseBlueprints.STYLES.join(', ') + '. auto (default) tries varied normal bases first: on slopes they can rotate uphill, give each foundation a deep terrain-following stone skirt, or slide the anchor along your aim away from you (the reply reports the move). If no larger layout fits, it falls back to a compact one-room hut (style hut). A requested normal style is a preference. A seed is any short text or number; the same style, seed and site make the same base.';
 }
 
 // Terrain-first selection. Normal bases need one shared floor level, so try a
@@ -1168,12 +1216,13 @@ function basegenCommand(room, client, args, payload) {
   room.baseBlueprints.push(materialized.install);
   if (typeof room.changed === 'function') room.changed(true);
   const summary = baseBlueprints.installedSummary(blueprint), opt = blueprint.slots.filter((s) => !s.required);
-  const where = target.x.toFixed(1) + ', ' + site.baseY.toFixed(1) + ', ' + target.z.toFixed(1);
-  const text = 'Generated ' + blueprint.title + ' [' + blueprint.style + ', seed "' + blueprint.seed + '"]: ' + summary + '. Placed at ' + where + ' (id ' + owner + ').' + (opt.length ? ' Open deployable spots: ' + opt.map((s) => s.id).join(', ') + '.' : '');
+  const origin = materialized.install.origin, where = origin.x.toFixed(1) + ', ' + site.baseY.toFixed(1) + ', ' + origin.z.toFixed(1);
+  const shifted = Math.hypot(origin.x - target.x, origin.z - target.z);
+  const text = 'Generated ' + blueprint.title + ' [' + blueprint.style + ', seed "' + blueprint.seed + '"]: ' + summary + '. Placed at ' + where + (shifted > 0.05 ? ' (anchor moved ' + shifted.toFixed(1) + ' m along your aim to keep the base off you)' : '') + ' (id ' + owner + ').' + (opt.length ? ' Open deployable spots: ' + opt.map((s) => s.id).join(', ') + '.' : '');
   systemMessage(room, null, text, true);
-  if (room.agents && typeof room.agents.record === 'function') room.agents.record('command:basegen', { by: client.id, owner, style: blueprint.style, requestedStyle: selected.requestedStyle, terrainFit: selected.terrainFit, seed: blueprint.seed, shapes: blueprint.shape, storeys: blueprint.storeys, target: [target.x, site.baseY, target.z], parts: materialized.builds.length, deployables: materialized.deployables.length });
+  if (room.agents && typeof room.agents.record === 'function') room.agents.record('command:basegen', { by: client.id, owner, style: blueprint.style, requestedStyle: selected.requestedStyle, terrainFit: selected.terrainFit, seed: blueprint.seed, shapes: blueprint.shape, storeys: blueprint.storeys, target: [target.x, site.baseY, target.z], origin: [origin.x, site.baseY, origin.z], parts: materialized.builds.length, deployables: materialized.deployables.length });
   return { handled: true, command: 'basegen', ok: true, blueprint, install: materialized.install, builds: materialized.builds, deployables: materialized.deployables,
-    owner, requestedStyle: selected.requestedStyle, terrainFit: selected.terrainFit, position: { x: target.x, y: site.baseY, z: target.z, yaw: site.yaw }, stats: baseBlueprints.validateBlueprint(blueprint).stats, message: text };
+    owner, requestedStyle: selected.requestedStyle, terrainFit: selected.terrainFit, position: { x: origin.x, y: site.baseY, z: origin.z, yaw: site.yaw, shift: shifted }, stats: baseBlueprints.validateBlueprint(blueprint).stats, message: text };
 }
 
 // Returns {handled:true, command, ok, ...}; non-slash text is not handled here.
