@@ -12,10 +12,17 @@
 // string-pulled with continuous terrain line-of-sight sampling so the bot
 // walks natural straight runs instead of grid staircases.
 //
-// Scope of this slice: terrain only. Player-built walls/doors/floors, trees,
-// rocks and dynamic actor avoidance are NOT in this mesh yet; those are the
-// following navigation slices. TerrainWalker only moves a free bot; it does
-// not take over WorkerRunner/TacticalRuntime-controlled bots.
+// Slice 1b adds the per-room live scenery obstacle overlay (trees, resource
+// nodes, logs, boulders, original cabin circles) built by
+// buildObstacleOverlay(); TerrainWalker avoids it, replans on catalog
+// revisions and can depenetrate from a freshly spawned footprint.
+//
+// Slice 2: the layered local building graph lives in nav-world.js (NavWorld).
+// TerrainWalker asks room.getNavWorld() to plan over [terrain grid + layered
+// local floors/stairs] and follows real floor/tread heights on those routes;
+// it also drives the authoritative door open/cross/close state machine. It
+// still only moves a free bot; it does not take over WorkerRunner/
+// TacticalRuntime-controlled bots.
 const terrain = require('../../shared/terrain-height');
 const { clampNum } = require('../util');
 
@@ -423,15 +430,18 @@ class TerrainWalker {
     this.runtime = runtime; this.room = runtime.room;
     this.navigator = options.navigator || null;
     this.paths = new Map(); this.lastResults = new Map();
-    this.stats = { started: 0, arrived: 0, cancelled: 0, failed: 0 };
+    this.stats = { started: 0, arrived: 0, cancelled: 0, failed: 0, worldsBuilt: 0 };
   }
   navigatorFor() { return this.navigator || getTerrainNavigator(); }
-  reset() { this.paths.clear(); this.lastResults.clear(); this.stats = { started: 0, arrived: 0, cancelled: 0, failed: 0 }; }
+  reset() { this.paths.clear(); this.lastResults.clear(); this.stats = { started: 0, arrived: 0, cancelled: 0, failed: 0, worldsBuilt: 0 }; }
   isWalking(botId) { return this.paths.has(String(botId)); }
   get(botId) {
     const s = this.paths.get(String(botId)) || this.lastResults.get(String(botId));
     return s ? JSON.parse(JSON.stringify(s)) : null;
   }
+  _overlay() { return typeof this.room.getTerrainObstacleOverlay === 'function' ? this.room.getTerrainObstacleOverlay() : null; }
+  _world() { return typeof this.room.getNavWorld === 'function' ? this.room.getNavWorld() : null; }
+
   walk(botId, goal, options = {}) {
     const rec = this.runtime.get(botId), id = String(botId), g = pointOf(goal);
     const fail = (reason, extra = {}) => {
@@ -445,22 +455,40 @@ class TerrainWalker {
     const p = rec.player;
     if (p.alive === false || !(p.health > 0)) return fail('dead_bot');
     if (!g) return fail('bad_goal');
+    // Level-aware goal spec: explicit `y` (aimed look-ray surface height) or an
+    // optional 0-based `level` index among the surfaces at that (x,z) column.
+    const goalSpec = { x: g.x, z: g.z };
+    if (goal && typeof goal === 'object') {
+      if (goal.y !== undefined && goal.y !== null && Number.isFinite(Number(goal.y))) goalSpec.y = Number(goal.y);
+      if (goal.level !== undefined && goal.level !== null && Number.isFinite(Number(goal.level))) goalSpec.level = Number(goal.level);
+      if (goal.autoDoors === false) goalSpec.autoDoors = false;
+    }
     const nav = this.navigatorFor();
-    const overlay = options.overlay !== undefined ? options.overlay : (typeof this.room.getTerrainObstacleOverlay === 'function' ? this.room.getTerrainObstacleOverlay() : null);
-    const path = nav.findPath({ x: p.x, z: p.z }, g, { ...options, overlay });
-    if (!path.ok) return fail(path.reason, { expanded: path.expanded });
+    const overlay = options.overlay !== undefined ? options.overlay : this._overlay();
+    const world = this._world();
+    const planOptions = { ...options, overlay, botId: id, autoDoors: options.autoDoors !== undefined ? options.autoDoors : goalSpec.autoDoors };
+    const path = world ? world.findPath({ x: p.x, y: p.y, z: p.z }, goalSpec, planOptions) : nav.findPath({ x: p.x, z: p.z }, goal, { ...options, overlay });
+    if (!path.ok) return fail(path.reason, { expanded: path.expanded, ...(path.doorUid ? { doorUid: path.doorUid } : {}) });
     const speed = clampNum(Number(options.speed) || this.room.agents.defaultNavSpeed || 3.2, 0.1, 12);
     const prev = this.paths.get(id);
     if (prev) { prev.status = 'cancelled'; prev.reason = 'retargeted'; this.lastResults.set(id, prev); }
     const catalogRevision = this.room.navObstacles ? this.room.navObstacles.revision : 0;
-    const state = { botId: id, goal: { x: g.x, z: g.z }, speed, waypoints: path.waypoints, index: 1, status: 'following',
+    const goalState = path.goal ? { ...path.goal } : { x: g.x, z: g.z };
+    const gates = path.gates || [];
+    const state = { botId: id, goal: goalState, requestedGoal: goalSpec, speed, waypoints: path.waypoints, index: 1, status: 'following',
       startedAt: Date.now(), cost: path.cost, nodes: path.nodes, rawNodes: path.rawNodes, expanded: path.expanded || 0, planMs: path.planMs || 0, gridStep: path.gridStep || nav.step,
       obstacleAware: !!overlay, obstacleCircles: overlay ? overlay.count : 0, obstacleRevision: overlay ? overlay.revision : 0, overlayBuildMs: overlay ? overlay.buildMs : 0,
-      catalogRevision, replans: 0 };
+      catalogRevision, replans: 0,
+      structureAware: !!path.structureAware, structureRevision: world ? world.revision : 0, localNodes: path.localNodes || 0, localWaypoints: path.localWaypoints || 0,
+      gates, gateCount: gates.length, doorsOpened: 0, doorsClosed: 0, phase: 'walking', doorWait: null, autoDoors: planOptions.autoDoors !== false };
     this.paths.set(id, state); this.lastResults.set(id, state); this.stats.started++;
-    this.runtime.record('nav:terrain_started', { botId: id, destination: state.goal, waypoints: path.nodes, rawNodes: path.rawNodes, cost: Math.round(path.cost * 100) / 100, expanded: state.expanded, planMs: state.planMs, obstacleAware: state.obstacleAware, obstacleCircles: state.obstacleCircles, obstacleRevision: state.obstacleRevision });
+    this.runtime.record('nav:terrain_started', { botId: id, destination: state.goal, waypoints: path.nodes, rawNodes: path.rawNodes, cost: Math.round(path.cost * 100) / 100, expanded: state.expanded, planMs: state.planMs,
+      obstacleAware: state.obstacleAware, obstacleCircles: state.obstacleCircles, obstacleRevision: state.obstacleRevision,
+      structureAware: state.structureAware, structureRevision: state.structureRevision, localNodes: state.localNodes, gates: gates.length });
     return { ok: true, botId: id, status: 'following', goal: state.goal, speed, waypoints: path.waypoints.map((q) => ({ ...q })), cost: path.cost, nodes: path.nodes, rawNodes: path.rawNodes, expanded: state.expanded, planMs: state.planMs,
-      obstacleAware: state.obstacleAware, obstacleCircles: state.obstacleCircles, obstacleRevision: state.obstacleRevision, overlayBuildMs: state.overlayBuildMs };
+      obstacleAware: state.obstacleAware, obstacleCircles: state.obstacleCircles, obstacleRevision: state.obstacleRevision, overlayBuildMs: state.overlayBuildMs,
+      structureAware: state.structureAware, structureRevision: state.structureRevision, localNodes: state.localNodes, localWaypoints: state.localWaypoints,
+      gates: gates.map((q) => ({ ...q })) };
   }
   cancel(botId, reason = 'cancelled') {
     const id = String(botId), state = this.paths.get(id);
@@ -472,72 +500,276 @@ class TerrainWalker {
     this.runtime.record('nav:terrain_cancelled', { botId: id, reason });
     return true;
   }
+
+  // Replan from the bot's authoritative current position to its unchanged
+  // goal. Used for scenery catalog revisions and structure-world revisions
+  // (piece placed/removed, door opened/closed/locked).
+  _planFrom(p, state, overlay, world, nav) {
+    const goal = state.requestedGoal || state.goal;
+    if (world) return world.findPath({ x: p.x, y: p.y, z: p.z }, goal, { overlay, botId: state.botId, autoDoors: state.autoDoors !== false });
+    return nav.findPath({ x: p.x, z: p.z }, state.goal, { overlay });
+  }
+  _failWalk(rec, state, reason, extra = {}) {
+    const id = rec.id, p = rec.player;
+    this.paths.delete(id);
+    state.status = 'failed'; state.reason = reason; state.endedAt = Date.now(); this.lastResults.set(id, state); this.stats.failed++;
+    state.phase = 'failed'; state.doorWait = null;
+    p.moving = false; p.speed = 0; p.onGround = true; this.runtime._broadcastState(p);
+    this.runtime.record('nav:terrain_failed', { botId: id, reason, ...extra });
+  }
+  _replan(rec, state, cause, extra = {}) {
+    const p = rec.player, nav = this.navigatorFor();
+    const overlay = this._overlay(), world = this._world();
+    const next = this._planFrom(p, state, overlay, world, nav);
+    if (!next.ok) {
+      this._failWalk(rec, state, 'replan_' + next.reason, { cause, catalogRevision: state.catalogRevision, ...(next.doorUid ? { doorUid: next.doorUid } : {}), ...extra });
+      return false;
+    }
+    const gates = next.gates || [];
+    state.waypoints = next.waypoints; state.index = 1; state.cost = next.cost; state.nodes = next.nodes; state.rawNodes = next.rawNodes;
+    state.expanded = next.expanded || 0; state.planMs = next.planMs || 0; state.replans = (state.replans || 0) + 1;
+    state.obstacleAware = !!overlay; state.obstacleCircles = overlay ? overlay.count : 0; state.obstacleRevision = overlay ? overlay.revision : 0; state.overlayBuildMs = overlay ? overlay.buildMs : 0;
+    state.catalogRevision = this.room.navObstacles ? this.room.navObstacles.revision : 0;
+    state.structureAware = !!next.structureAware; state.structureRevision = world ? world.revision : 0;
+    state.localNodes = next.localNodes || 0; state.localWaypoints = next.localWaypoints || 0;
+    state.gates = gates; state.gateCount = gates.length; state.phase = 'walking'; state.doorWait = null;
+    if (next.goal) state.goal = { ...next.goal };
+    this.runtime.record('nav:terrain_replanned', { botId: rec.id, reason: cause, catalogRevision: state.catalogRevision, waypoints: state.nodes, rawNodes: state.rawNodes, cost: Math.round(state.cost * 100) / 100,
+      expanded: state.expanded, planMs: state.planMs, structureRevision: state.structureRevision, gates: gates.length, ...extra });
+    return true;
+  }
+
+  // ---- door state machine -------------------------------------------------
+  _beginDoorAction(rec, state, gate, kind) {
+    const p = rec.player, room = this.room, id = rec.id;
+    const dx = gate.x - p.x, dz = gate.z - p.z;
+    const yaw = Math.atan2(-dx, -dz);
+    p.yaw = yaw; p.headYaw = yaw; p.pitch = 0;
+    const res = room.agents.actions.start(id, 'open_door', { uid: gate.uid, open: kind === 'open' });
+    if (!res.ok) {
+      if (kind === 'open') { this._failWalk(rec, state, 'door_' + res.reason, { doorUid: gate.uid, cause: 'door_action' }); }
+      else { gate.stage = 'done'; this.runtime.record('nav:door_close_skipped', { botId: id, uid: gate.uid, reason: res.reason }); }
+      return false;
+    }
+    state.phase = 'await_door';
+    state.doorWait = { actionId: res.id, uid: gate.uid, kind };
+    gate.stage = kind === 'open' ? 'opening' : 'closing';
+    this.runtime.record(kind === 'open' ? 'nav:door_open_started' : 'nav:door_close_started', { botId: id, uid: gate.uid, actionId: res.id });
+    return true;
+  }
+
+  // The authoritative timed action has run and the runtime has ticked it to
+  // completion: reconcile the walker with real room state.
+  _handleDoorWait(rec, state) {
+    const id = rec.id, p = rec.player, room = this.room, wait = state.doorWait;
+    if (!wait) { state.phase = 'walking'; return true; }
+    const actions = room.agents.actions;
+    if (actions.isBusy(id)) return true;
+    const act = actions.get(id);
+    const same = !!act && act.id === wait.actionId;
+    const doorRec = room.world.deployables.get(wait.uid);
+    const doorOk = !!doorRec && doorRec.type === 'door';
+    const done = same && act.status === 'done';
+    const finish = (stage) => { state.phase = 'walking'; state.doorWait = null; const g = (state.gates || []).find((x) => x.uid === wait.uid && (x.stage === 'opening' || x.stage === 'closing')); if (g) g.stage = stage; const w = this._world(); if (w) state.structureRevision = w.revision; };
+
+    if (wait.kind === 'open') {
+      if (doorOk && doorRec.data.open) {
+        finish('open');
+        state.doorsOpened = (state.doorsOpened || 0) + 1;
+        state.lastDoorUid = wait.uid;
+        this.runtime.record('nav:door_opened', { botId: id, uid: wait.uid });
+        return true;
+      }
+      if (!doorOk) {
+        // Door destroyed while the open action was running: drop the stale
+        // gate, rebuild the world from reality and replan from here.
+        state.phase = 'walking'; state.doorWait = null;
+        this.runtime.record('nav:door_failed', { botId: id, uid: wait.uid, kind: 'open', reason: 'door_gone' });
+        const ok = this._replan(rec, state, 'door_changed', { doorUid: wait.uid });
+        return ok;
+      }
+      if (same && (act.reason === 'locked' || act.reason === 'needs_code')) {
+        this._failWalk(rec, state, 'door_' + act.reason, { doorUid: wait.uid, cause: 'door_action' });
+        return false;
+      }
+      if (same && act.status === 'failed') {
+        this._failWalk(rec, state, 'door_' + (act.reason || 'action_failed'), { doorUid: wait.uid, cause: 'door_action' });
+        return false;
+      }
+      if (same && act.status === 'cancelled') {
+        this._failWalk(rec, state, 'door_cancelled', { doorUid: wait.uid, cause: 'door_action' });
+        return false;
+      }
+      if (done && !doorRec.data.open) {
+        this._failWalk(rec, state, 'door_open_not_applied', { doorUid: wait.uid, cause: 'door_action' });
+        return false;
+      }
+      // Still in progress or the action record was replaced: keep waiting; the
+      // runtime only calls tickBot when actions are not busy, so a missing
+      // matching record is a real inconsistency.
+      if (!same) { this._failWalk(rec, state, 'door_action_lost', { doorUid: wait.uid }); return false; }
+      return true;
+    }
+
+    // kind === 'close': closing behind is courtesy; never fail the walk over it.
+    if (!doorOk) {
+      finish('done'); state.doorsClosed = (state.doorsClosed || 0) + 1;
+      this.runtime.record('nav:door_gone', { botId: id, uid: wait.uid, kind: 'close' });
+      return true;
+    }
+    if (!doorRec.data.open) {
+      finish('done'); state.doorsClosed = (state.doorsClosed || 0) + 1;
+      this.runtime.record('nav:door_closed', { botId: id, uid: wait.uid });
+      return true;
+    }
+    if (same && act.status === 'done') {
+      finish('done');
+      this.runtime.record('nav:door_close_skipped', { botId: id, uid: wait.uid, reason: 'still_open' });
+      return true;
+    }
+    if (!same || act.status === 'failed' || act.status === 'cancelled') {
+      const reason = same ? (act.reason || act.status) : 'action_lost';
+      finish('done');
+      this.runtime.record('nav:door_close_skipped', { botId: id, uid: wait.uid, reason });
+      return true;
+    }
+    return true;
+  }
+
+  // Returns true when the bot may keep walking; false when it must stand this
+  // tick (door action started, awaiting, replanned or failed).
+  _processGates(rec, state) {
+    const gates = state.gates;
+    if (!gates || !gates.length) return true;
+    const room = this.room;
+    for (let gi = 0; gi < gates.length; gi++) {
+      const gate = gates[gi];
+      if (gate.stage === 'done') continue;
+      if (gate.stage === 'opening' || gate.stage === 'closing') return false;
+      if (gate.stage === 'pending') {
+        if (state.index <= gate.nearIndex) return true;
+        const doorRec = room.world.deployables.get(gate.uid);
+        if (!doorRec || doorRec.type !== 'door') { this._replan(rec, state, 'door_changed', { doorUid: gate.uid }); return false; }
+        if (doorRec.data.open) { gate.stage = 'done'; continue; } // opened by someone else meanwhile
+        this._beginDoorAction(rec, state, gate, 'open');
+        return false;
+      }
+      if (gate.stage === 'open') {
+        if (state.index <= gate.clearIndex) return true;
+        const doorRec = room.world.deployables.get(gate.uid);
+        if (!doorRec || doorRec.type !== 'door') { gate.stage = 'done'; continue; }
+        if (!doorRec.data.open) { gate.stage = 'done'; continue; }
+        this._beginDoorAction(rec, state, gate, 'close');
+        return false;
+      }
+    }
+    return true;
+  }
+  _gatesNeedAttention(state) {
+    const gates = state.gates;
+    if (!gates || !gates.length) return false;
+    for (const gate of gates) {
+      if (gate.stage === 'pending' && state.index > gate.nearIndex) return true;
+      if (gate.stage === 'open' && state.index > gate.clearIndex) return true;
+    }
+    return false;
+  }
+
   // Called before the fixed-route fallback. Moves the real player position on
-  // the authoritative Room clock along the terrain-sampled waypoint polyline.
+  // the authoritative Room clock along the planned (terrain and/or layered
+  // building) waypoint polyline.
   tickBot(rec, dt) {
     const id = rec.id, state = this.paths.get(id);
     if (!state) return false;
-    const p = rec.player, nav = this.navigatorFor();
+    const p = rec.player, nav = this.navigatorFor(), room = this.room;
     if (!p.alive || !(p.health > 0)) {
       this.paths.delete(id); state.status = 'failed'; state.reason = 'dead'; this.lastResults.set(id, state); this.stats.failed++;
       this.runtime.record('nav:terrain_failed', { botId: id, reason: 'dead' }); return true;
     }
-    // Dynamic world pieces (trees/nodes/logs/rocks) can spawn, be chopped,
-    // destroyed or respawn while the bot is walking. Every complete client
-    // collision re-sync increments the room catalog revision; rebuild/use the
-    // new overlay, then replan from the bot's authoritative current position.
-    const catalogRevision = this.room.navObstacles ? this.room.navObstacles.revision : 0;
-    if (state.catalogRevision !== catalogRevision) {
-      const overlay = typeof this.room.getTerrainObstacleOverlay === 'function' ? this.room.getTerrainObstacleOverlay() : null;
+    // Phase 1: an authoritative door action is not running (the runtime skips
+    // busy-action bots) — reconcile its outcome with the real world state.
+    if (state.phase === 'await_door') {
+      this._handleDoorWait(rec, state);
+      if (!this.paths.has(id)) return true;
+    }
+    // Dynamic world pieces (trees/nodes/logs/rocks) and constructed structures
+    // (builds/deployables, door open/lock state) can change while walking.
+    // Every complete client collision re-sync increments the scenery catalog
+    // revision; structure geometry changes the NavWorld revision.
+    const overlay = this._overlay();
+    const catalogRevision = room.navObstacles ? room.navObstacles.revision : 0;
+    const world = this._world();
+    const structureRevision = world ? world.revision : 0;
+    const structureChanged = state.structureRevision !== undefined && state.structureRevision !== structureRevision;
+    if (structureChanged || state.catalogRevision !== catalogRevision) {
+      const cause = structureChanged ? 'structure_changed' : 'obstacle_catalog_changed';
       let escapedM = 0;
       // A new tree/node/large rock can appear on top of the moving bot before
       // the client sync lands. Resolve that penetration to the nearest free
       // walkable point (small, bounded depenetration), never keep walking from
       // inside the new solid footprint. Record it separately as an escape.
-      if (overlay && !nav._pointObstacleFree(p.x, p.z, overlay)) {
-        const escape = nav.nearestFreePoint({ x: p.x, z: p.z }, overlay, { maxRadius: 12 });
+      const inNewObstacle = overlay && (state.structureAware && world && typeof world._localPointFree === 'function' ? !world._localPointFree(p.x, p.z, overlay) : !nav._pointObstacleFree(p.x, p.z, overlay));
+      if (inNewObstacle) {
+        let escape = null;
+        if (world && state.structureAware) escape = typeof world.nearestFreeLocalPoint === 'function' ? world.nearestFreeLocalPoint({ x: p.x, y: p.y, z: p.z }, { overlay, botId: id }) : null;
+        if (!escape && Math.abs(p.y - nav.heightAt(p.x, p.z)) <= 0.6) escape = nav.nearestFreePoint({ x: p.x, z: p.z }, overlay, { maxRadius: 12 });
         if (escape && escape.distance > 0) {
-          escapedM = escape.distance; p.x = escape.x; p.z = escape.z; p.y = nav.heightAt(p.x, p.z);
+          escapedM = escape.distance; p.x = escape.x; p.z = escape.z; p.y = escape.y !== undefined ? escape.y : nav.heightAt(p.x, p.z);
           state.escapes = (state.escapes || 0) + 1; state.lastEscapeM = escapedM;
           this.runtime.record('nav:terrain_escaped_obstacle', { botId: id, reason: 'obstacle_appeared_on_bot', catalogRevision, distance: Math.round(escapedM * 100) / 100, position: [Math.round(p.x * 100) / 100, Math.round(p.z * 100) / 100] });
         }
       }
-      const next = nav.findPath({ x: p.x, z: p.z }, state.goal, { overlay });
-      if (!next.ok) {
-        this.paths.delete(id);
-        state.status = 'failed'; state.reason = 'replan_' + next.reason; state.endedAt = Date.now(); this.lastResults.set(id, state); this.stats.failed++;
-        p.moving = false; p.speed = 0; p.onGround = true; this.runtime._broadcastState(p);
-        this.runtime.record('nav:terrain_failed', { botId: id, reason: state.reason, cause: 'obstacle_catalog_changed', catalogRevision });
-        return true;
-      }
-      state.waypoints = next.waypoints; state.index = 1; state.cost = next.cost; state.nodes = next.nodes; state.rawNodes = next.rawNodes;
-      state.expanded = next.expanded || 0; state.planMs = next.planMs || 0; state.replans = (state.replans || 0) + 1;
-      state.catalogRevision = catalogRevision; state.obstacleAware = !!overlay; state.obstacleCircles = overlay ? overlay.count : 0;
-      state.obstacleRevision = overlay ? overlay.revision : 0; state.overlayBuildMs = overlay ? overlay.buildMs : 0;
-      this.runtime.record('nav:terrain_replanned', { botId: id, reason: 'obstacle_catalog_changed', catalogRevision, waypoints: state.nodes, rawNodes: state.rawNodes, cost: Math.round(state.cost * 100) / 100, expanded: state.expanded, planMs: state.planMs, escapedM: Math.round(escapedM * 100) / 100 });
+      const ok = this._replan(rec, state, cause, { catalogRevision, structureRevision, ...(escapedM ? { escapedM: Math.round(escapedM * 100) / 100 } : {}) });
+      if (!ok) return true;
+      if (escapedM) state.lastEscapeM = escapedM;
     }
+    // Door approach / open / cross / close state machine.
+    if (!this._processGates(rec, state)) return true;
+
     let remaining = Math.max(0, dt) * state.speed;
     if (!(remaining > 0)) return true;
-    let moved = false, lastHeading = null;
+    let moved = false, lastHeading = null, gateStop = false;
     while (remaining > 1e-9 && state.index < state.waypoints.length) {
       const wp = state.waypoints[state.index];
       const dx = wp.x - p.x, dz = wp.z - p.z, d = Math.hypot(dx, dz);
-      if (d <= 1e-7) { state.index++; continue; }
+      if (d <= 1e-7) { state.index++; if (this._gatesNeedAttention(state)) { gateStop = true; break; } continue; }
       const step = Math.min(remaining, d);
       lastHeading = Math.atan2(-dx, -dz);
-      p.x += dx / d * step; p.z += dz / d * step; p.y = nav.heightAt(p.x, p.z);
+      p.x += dx / d * step; p.z += dz / d * step;
+      if (!state.structureAware) p.y = nav.heightAt(p.x, p.z);
+      else {
+        const prevWp = state.waypoints[state.index - 1];
+        if (prevWp && wp.terrain && prevWp.terrain) p.y = nav.heightAt(p.x, p.z);
+        else if (prevWp) {
+          const tot = Math.hypot(wp.x - prevWp.x, wp.z - prevWp.z);
+          const f = tot > 1e-9 ? Math.min(1, Math.max(0, 1 - Math.hypot(wp.x - p.x, wp.z - p.z) / tot)) : 1;
+          p.y = prevWp.y + (wp.y - prevWp.y) * f;
+        } else p.y = wp.y;
+      }
       remaining -= step; moved = true;
       if (step >= d - 1e-9) state.index++;
+      if (this._gatesNeedAttention(state)) { gateStop = true; break; }
+    }
+    if (gateStop) {
+      // Reached a door trigger waypoint: stand there and let the state machine
+      // either start the authoritative open/close action or resume next tick.
+      p.moving = false; p.speed = 0;
+      if (moved && lastHeading !== null) { p.yaw = lastHeading; p.headYaw = lastHeading; p.pitch = 0; p.onGround = true; }
+      if (moved) this.runtime._broadcastState(p);
+      this._processGates(rec, state);
+      return true;
     }
     if (moved && lastHeading !== null) {
       p.yaw = lastHeading; p.headYaw = lastHeading; p.pitch = 0; p.moving = true; p.speed = state.speed; p.onGround = true; p.sprinting = false;
     }
     if (state.index >= state.waypoints.length) {
-      p.x = state.goal.x; p.z = state.goal.z; p.y = nav.heightAt(p.x, p.z);
+      p.x = state.goal.x; p.z = state.goal.z;
+      if (state.structureAware) { const lastWp = state.waypoints[state.waypoints.length - 1]; p.y = lastWp ? lastWp.y : nav.heightAt(p.x, p.z); }
+      else p.y = nav.heightAt(p.x, p.z);
       p.moving = false; p.speed = 0;
       this.paths.delete(id); state.status = 'arrived'; state.endedAt = Date.now(); this.lastResults.set(id, state); this.stats.arrived++;
       this.runtime._broadcastState(p);
-      this.runtime.record('nav:terrain_arrived', { botId: id, destination: state.goal, planMs: state.planMs, expanded: state.expanded });
+      this.runtime.record('nav:terrain_arrived', { botId: id, destination: state.goal, planMs: state.planMs, expanded: state.expanded, structureAware: state.structureAware, structureRevision: state.structureRevision });
       return true;
     }
     if (moved) this.runtime._broadcastState(p);
@@ -546,4 +778,4 @@ class TerrainWalker {
   }
 }
 
-module.exports = { TerrainNavigator, TerrainWalker, getTerrainNavigator, DIRS };
+module.exports = { TerrainNavigator, TerrainWalker, getTerrainNavigator, DIRS, MinHeap };

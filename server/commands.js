@@ -93,8 +93,37 @@ function validateGroundTarget(room, client, payload, usage) {
   if (Math.abs(target.x) > limit || Math.abs(target.z) > limit) return { ok: false, message: 'Aim at the ground inside the island.' };
   const groundY = groundHeightAt(room, target.x, target.z);
   if (groundY <= 0) return { ok: false, message: usage === '/basegen' ? 'Cannot place a base underwater or on the shoreline.' : 'Cannot spawn a bot underwater.' };
-  if (Math.abs(target.y - groundY) > GROUND_TOLERANCE) return { ok: false, message: 'Aim at solid ground.' };
+  const onSurface = Math.abs(target.y - groundY) <= GROUND_TOLERANCE || (usage === '/walkto' && structuralSurfaceAt(room, target.x, target.z, target.y));
+  if (!onSurface) return { ok: false, message: 'Aim at solid ground.' };
   return { ok: true, target, groundY };
+}
+
+// Any real walkable structure top at (x,z) within GROUND_TOLERANCE of y:
+// foundation/floor tops (their descriptor polygons), stair treads and landing.
+// Used only by /walkto's aimed target: the crosshair can be on a lower floor
+// even though groundHeightAt reports the topmost slab at that column.
+function structuralSurfaceAt(room, x, z, y) {
+  if (!room || !room.world || !room.world.builds) return false;
+  for (const rec of room.world.builds.values()) {
+    const d = rec && rec.d; if (!d) continue;
+    const t = rec.type || d.type;
+    if (Array.isArray(d.poly) && Number.isFinite(Number(d.top)) && Math.abs(Number(d.top) - y) <= GROUND_TOLERANCE && pointInPoly(x, z, d.poly)) return true;
+    if (t === 'stairs' || t === 'l_stairs' || t === 'u_stairs') {
+      for (const tr of Array.isArray(d.treads) ? d.treads : []) {
+        if (!tr || Math.abs(Number(tr.top) - y) > GROUND_TOLERANCE) continue;
+        const cs = Math.cos(tr.yaw), sn = Math.sin(tr.yaw), dx = x - tr.x, dz = z - tr.z;
+        const lx = dx * cs - dz * sn, lz = dx * sn + dz * cs;
+        if (Math.abs(lx) <= 0.6 + 1e-6 && Math.abs(lz) <= (Number(d.tread) || 1 / 6) / 2 + 0.02) return true;
+      }
+      const L = d.land;
+      if (L && Math.abs(Number(L.top) - y) <= GROUND_TOLERANCE) {
+        const cs = Math.cos(L.yaw), sn = Math.sin(L.yaw), dx = x - L.x, dz = z - L.z;
+        const lx = dx * cs - dz * sn - (L.ox || 0), lz = dx * sn + dz * cs - (L.oz || 0);
+        if (Math.abs(lx) <= L.hx + 1e-6 && Math.abs(lz) <= L.hz + 1e-6) return true;
+      }
+    }
+  }
+  return false;
 }
 
 function spawnBotCommand(room, client, args, payload) {
@@ -1230,9 +1259,10 @@ function basegenCommand(room, client, args, payload) {
 // `/walkto [botId] [x z | stop]` gives an ordinary /spawnbot bot a destination.
 // With no explicit coordinates the strict look-ray ground target is used.
 // `/navstatus [botId]` reports the planner/walker state. These commands use the
-// terrain-only global navigator in server/agents/terrain-navigation.js; they
-// do not claim walls/doors/buildings are in the mesh yet.
-const WALKTO_USAGE = 'Usage: /walkto [botId] - aim at the destination ground; /walkto [botId] <x> <z> - explicit world X Z; /walkto [botId] stop.';
+// global terrain navigator in server/agents/terrain-navigation.js and, when
+// room.getNavWorld() finds real structures, the layered NavWorld local graph
+// (server/agents/nav-world.js) with real floor heights, stairs and door gates.
+const WALKTO_USAGE = 'Usage: /walkto [botId] - aim at the destination ground (a building floor works; the aimed surface picks its storey); /walkto [botId] <x> <z> [storey] - explicit world X Z, optional 0-based storey (0 = ground); /walkto [botId] stop.';
 const latestOwnedBot = (room, client) => {
   const bots = [...room.agents.bots.values()];
   for (let i = bots.length - 1; i >= 0; i--) {
@@ -1245,11 +1275,22 @@ function walkStatusText(room, rec, st) {
   const p = rec.player, id = rec.id, name = p.name || id;
   const needs = ' Needs: hunger ' + Number(p.hunger).toFixed(2) + '/100, water ' + Number(p.water).toFixed(2) + '/100 (same 1/min walking-or-idle drain as players; no starvation damage yet).';
   if (!st) return name + ' (' + id + ') has no terrain walk recorded.' + needs;
+  const goalExtra = st.goal && st.goal.y !== undefined
+    ? ' (storey ' + (st.goal.level | 0) + ', surface ' + Number(st.goal.y).toFixed(2) + (st.goal.snapped ? ', snapped ' + Number(st.goal.snapped).toFixed(2) + ' m' : '') + (st.goal.adjusted ? ', adjusted from unreachable aimed surface' : '') + ')'
+    : '';
+  const structureNote = st.structureAware
+    ? ' Layered building nav: structure revision ' + st.structureRevision + ', ' + (st.localWaypoints || 0) + ' local floor/stair waypoints of ' + st.nodes + ' total; ' + (st.gateCount || 0) + ' closed-door gate(s)' + (st.doorsOpened ? ', opened ' + st.doorsOpened : '') + (st.doorsClosed ? ', closed ' + st.doorsClosed : '') + '.' + (st.phase === 'await_door' && st.doorWait ? ' Door ' + st.doorWait.kind + ' action running (' + st.doorWait.uid + ').' : '')
+    : '';
+  const collisionNote = st.obstacleAware
+    ? (st.structureAware
+      ? 'static collision avoidance ON: ' + st.obstacleCircles + ' circle footprints rev ' + st.obstacleRevision + '; layered building nav ON (structure rev ' + st.structureRevision + ')'
+      : 'static collision avoidance ON: ' + st.obstacleCircles + ' circle footprints rev ' + st.obstacleRevision + '; constructed walls/doors/floors not modeled yet')
+    : (st.structureAware ? 'layered building nav ON (structure rev ' + st.structureRevision + '); scenery collision catalog not synced' : 'terrain-only: walls/doors/trees not modeled yet');
   if (st.status === 'following') {
     const remain = Math.hypot(st.goal.x - p.x, st.goal.z - p.z);
-    return name + ' (' + id + ') is walking: goal ' + st.goal.x.toFixed(1) + ', ' + st.goal.z.toFixed(1) + '; ' + remain.toFixed(1) + ' m to go, waypoint ' + Math.min(st.index + 1, st.waypoints.length) + '/' + st.waypoints.length + '; planned cost ' + st.cost.toFixed(1) + ' m, ' + st.nodes + ' smoothed nodes from ' + st.rawNodes + ' grid nodes, A* expanded ' + st.expanded + ' in ' + st.planMs + ' ms (' + (st.obstacleAware ? 'static collision avoidance ON: ' + st.obstacleCircles + ' circle footprints rev ' + st.obstacleRevision + '; constructed walls/doors/floors not modeled yet' : 'terrain-only: walls/doors/trees not modeled yet') + ').' + (st.replans ? ' Live obstacle replans: ' + st.replans + (st.escapes ? ', depenetration escapes: ' + st.escapes : '') + '.' : '') + needs;
+    return name + ' (' + id + ') is walking: goal ' + st.goal.x.toFixed(1) + ', ' + st.goal.z.toFixed(1) + goalExtra + '; ' + remain.toFixed(1) + ' m to go, waypoint ' + Math.min(st.index + 1, st.waypoints.length) + '/' + st.waypoints.length + '; planned cost ' + st.cost.toFixed(1) + ' m, ' + st.nodes + ' smoothed nodes from ' + st.rawNodes + ' grid nodes, A* expanded ' + st.expanded + ' in ' + st.planMs + ' ms (' + collisionNote + ').' + (st.replans ? ' Live replans: ' + st.replans + (st.escapes ? ', depenetration escapes: ' + st.escapes : '') + '.' : '') + structureNote + needs;
   }
-  if (st.status === 'arrived') return name + ' (' + id + ') arrived at ' + st.goal.x.toFixed(1) + ', ' + st.goal.z.toFixed(1) + ' (last terrain path: ' + st.cost.toFixed(1) + ' m, ' + st.nodes + ' smoothed nodes, expanded ' + st.expanded + (st.replans ? ', live replans ' + st.replans : '') + ').' + needs;
+  if (st.status === 'arrived') return name + ' (' + id + ') arrived at ' + st.goal.x.toFixed(1) + ', ' + st.goal.z.toFixed(1) + goalExtra + ' (last ' + (st.structureAware ? 'building-aware' : 'terrain') + ' path: ' + st.cost.toFixed(1) + ' m, ' + st.nodes + ' smoothed nodes, expanded ' + st.expanded + (st.replans ? ', live replans ' + st.replans : '') + ').' + structureNote + needs;
   if (st.status === 'cancelled') return name + ' (' + id + ') terrain walk cancelled (' + (st.reason || 'cancelled') + ').' + needs;
   return name + ' (' + id + ') terrain walk failed: ' + (st.reason || 'failed') + '.' + needs;
 }
@@ -1279,14 +1320,21 @@ function walkToCommand(room, client, args, payload) {
     return { handled: true, command: 'walkto', ok: true, botId: id, action: 'stop', cancelled, message: text };
   }
   if (p.alive === false || !(p.health > 0)) return fail(p.name + ' (' + id + ') is dead.');
-  if (tokens.length === 2) {
+  if (tokens.length === 2 || tokens.length === 3) {
     const x = Number(tokens[0]), z = Number(tokens[1]);
     if (!Number.isFinite(x) || !Number.isFinite(z)) return fail(WALKTO_USAGE);
     goal = { x, z };
+    if (tokens.length === 3) {
+      const level = Number(tokens[2]);
+      if (!Number.isInteger(level) || level < 0 || level > 32) return fail(WALKTO_USAGE + ' The optional storey is a whole number (0 = ground storey).');
+      goal.level = level;
+    }
   } else if (tokens.length === 0) {
     const checked = validateGroundTarget(room, client, payload || {}, '/walkto');
     if (!checked.ok) return fail(checked.message);
-    goal = { x: checked.target.x, z: checked.target.z };
+    // Aimed targets carry the client's look-ray ground height: it selects the
+    // surface storey (ground floor vs upper floor at the same x,z).
+    goal = { x: checked.target.x, z: checked.target.z, y: checked.target.y };
   } else return fail(WALKTO_USAGE);
   const rt = room.agents;
   if (rt.worker.isActive(id) || rt.actions.isBusy(id)) return fail(p.name + ' (' + id + ') is busy with a timed action or WorkerRunner job. Only a free /spawnbot bot can be walked in this slice.');
@@ -1294,17 +1342,37 @@ function walkToCommand(room, client, args, payload) {
   if (rt.navigation && rt.navigation.isNavigating(id)) return fail(p.name + ' (' + id + ') is already following an arena-navigation path.');
   const result = room.botWalkTo(id, goal, { speed: 3.2 });
   if (!result.ok) {
-    const reasonText = { start_not_walkable: p.name + ' (' + id + ') is standing on steep or non-dry terrain the terrain navigator cannot start from.', goal_not_walkable: 'That destination is not walkable dry land (water or too steep).', start_blocked: p.name + ' (' + id + ') is standing inside a solid obstacle footprint (tree/rock/log/etc.); move or respawn it clear before walking.', goal_blocked: 'That destination is inside a solid static obstacle footprint (tree/rock/log/etc.). Aim at clear ground near it.', out_of_bounds: 'That destination is outside the island world.', unreachable: 'No walkable terrain route reaches that destination from ' + p.name + ' (' + id + ') while avoiding static obstacles.', unknown_bot: 'Unknown bot.', dead_bot: p.name + ' (' + id + ') is dead.' }[result.reason] || ('Walk failed: ' + result.reason + '.');
+    const reasonText = { start_not_walkable: p.name + ' (' + id + ') is standing on steep or non-dry terrain the terrain navigator cannot start from.', goal_not_walkable: 'That destination is not walkable dry land (water or too steep).', start_blocked: p.name + ' (' + id + ') is standing inside a solid obstacle footprint (tree/rock/log, building wall/furniture/closed door); move or respawn it clear before walking.', goal_blocked: 'That destination is inside a solid obstacle footprint (tree/rock/log, or a building wall/furniture/closed door) with no walkable surface of that storey within reach.', out_of_bounds: 'That destination is outside the island world.', unreachable: 'No walkable route reaches that destination from ' + p.name + ' (' + id + ') while avoiding obstacles and structures.', goal_level_missing: 'There is no walkable surface on that storey at that point.', door_locked: 'A locked door blocks the route and ' + p.name + ' (' + id + ') is not authorized to use it.', door_needs_code: 'A door with an unlocked code lock blocks the route; the bot cannot set or enter a code.', structure_too_large: 'That building cluster is too large for the local layered navigator (not supported yet).', unknown_bot: 'Unknown bot.', dead_bot: p.name + ' (' + id + ') is dead.' }[result.reason] || ('Walk failed: ' + result.reason + '.');
     return fail(reasonText);
   }
   const firstGoal = result.cost === 0;
-  const obstacleNote = result.obstacleAware
-    ? 'Static collision avoidance ON: ' + result.obstacleCircles + ' synced collision footprints avoided as conservative circles (trees, ore/resource rocks, logs, boulders, cabin; revision ' + result.obstacleRevision + ', overlay ' + result.overlayBuildMs + ' ms). Constructed walls/doors/floors and other dynamic structures are not modelled yet.'
-    : 'Terrain-only slice: walls, doors and trees are not modelled yet (no client collision catalog was synced for this command).';
-  const text = (firstGoal ? p.name + ' (' + id + ') is already at ' : 'Walking ' + p.name + ' (' + id + ') to ') + result.goal.x.toFixed(1) + ', ' + result.goal.z.toFixed(1) + ': terrain route ' + result.cost.toFixed(1) + ' m, ' + result.waypoints.length + ' waypoints (' + result.nodes + ' smoothed nodes from ' + result.rawNodes + ' raw, A* expanded ' + result.expanded + ' grid nodes in ' + result.planMs + ' ms). ' + obstacleNote + ' Follow with /navstatus ' + id + '.';
+  const goalBits = [];
+  if (result.goal && result.goal.y !== undefined) {
+    goalBits.push('storey ' + (result.goal.level | 0), 'surface height ' + Number(result.goal.y).toFixed(2));
+    if (result.goal.snapped) goalBits.push('snapped ' + Number(result.goal.snapped).toFixed(2) + ' m to the nearest walkable point of that storey');
+    if (result.goal.adjusted) goalBits.push('the aimed surface was unreachable, so the nearest reachable surface at that point was chosen');
+  }
+  const goalText = result.goal.x.toFixed(1) + ', ' + result.goal.z.toFixed(1) + (goalBits.length ? ' (' + goalBits.join(', ') + ')' : '');
+  const routeText = result.structureAware
+    ? 'building-aware route ' + result.cost.toFixed(1) + ' m, ' + result.waypoints.length + ' waypoints (' + (result.localWaypoints || 0) + ' on layered floors/stairs, ' + result.nodes + ' compressed from ' + result.rawNodes + ' raw, A* expanded ' + result.expanded + ' states in ' + result.planMs + ' ms)'
+    : 'terrain route ' + result.cost.toFixed(1) + ' m, ' + result.waypoints.length + ' waypoints (' + result.nodes + ' smoothed nodes from ' + result.rawNodes + ' raw, A* expanded ' + result.expanded + ' grid nodes in ' + result.planMs + ' ms)';
+  let note;
+  if (result.structureAware) {
+    const building = 'Layered building navigation ON: structure revision ' + result.structureRevision + ', ' + result.localNodes + ' local grid nodes, ' + (result.localWaypoints || 0) + ' floor/stair waypoints on this route' +
+      (result.gates && result.gates.length ? '; ' + result.gates.length + ' closed door' + (result.gates.length === 1 ? '' : 's') + ' on the route will be opened on approach and closed behind the bot' : '') + '.';
+    const scenery = result.obstacleAware
+      ? ' Static collision avoidance ON: ' + result.obstacleCircles + ' synced collision footprints avoided as conservative circles (trees, ore/resource rocks, logs, boulders, cabin; revision ' + result.obstacleRevision + ', overlay ' + result.overlayBuildMs + ' ms).'
+      : ' No client scenery collision catalog was synced for this command.';
+    note = building + scenery;
+  } else {
+    note = result.obstacleAware
+      ? 'Static collision avoidance ON: ' + result.obstacleCircles + ' synced collision footprints avoided as conservative circles (trees, ore/resource rocks, logs, boulders, cabin; revision ' + result.obstacleRevision + ', overlay ' + result.overlayBuildMs + ' ms). Constructed walls/doors/floors and other dynamic structures are not modelled yet.'
+      : 'Terrain-only slice: walls, doors and trees are not modelled yet (no client collision catalog was synced for this command).';
+  }
+  const text = (firstGoal ? p.name + ' (' + id + ') is already at ' : 'Walking ' + p.name + ' (' + id + ') to ') + goalText + ': ' + routeText + '. ' + note + ' Follow with /navstatus ' + id + '.';
   systemMessage(room, client, text);
-  room.agents.record('command:walkto', { by: client.id, botId: id, goal: result.goal, waypoints: result.nodes, cost: Math.round(result.cost * 100) / 100, expanded: result.expanded, obstacleAware: result.obstacleAware, obstacleCircles: result.obstacleCircles, obstacleRevision: result.obstacleRevision });
-  return { handled: true, command: 'walkto', ok: true, botId: id, goal: result.goal, waypoints: result.waypoints, nodes: result.nodes, rawNodes: result.rawNodes, cost: result.cost, expanded: result.expanded, planMs: result.planMs, obstacleAware: result.obstacleAware, obstacleCircles: result.obstacleCircles, obstacleRevision: result.obstacleRevision, overlayBuildMs: result.overlayBuildMs, message: text };
+  room.agents.record('command:walkto', { by: client.id, botId: id, goal: result.goal, waypoints: result.nodes, cost: Math.round(result.cost * 100) / 100, expanded: result.expanded, obstacleAware: result.obstacleAware, obstacleCircles: result.obstacleCircles, obstacleRevision: result.obstacleRevision, structureAware: result.structureAware, structureRevision: result.structureRevision, localNodes: result.localNodes, gates: (result.gates || []).length });
+  return { handled: true, command: 'walkto', ok: true, botId: id, goal: result.goal, waypoints: result.waypoints, nodes: result.nodes, rawNodes: result.rawNodes, cost: result.cost, expanded: result.expanded, planMs: result.planMs, obstacleAware: result.obstacleAware, obstacleCircles: result.obstacleCircles, obstacleRevision: result.obstacleRevision, overlayBuildMs: result.overlayBuildMs, structureAware: result.structureAware, structureRevision: result.structureRevision, localNodes: result.localNodes, localWaypoints: result.localWaypoints, gates: result.gates, message: text };
 }
 function navStatusCommand(room, client, args) {
   const token = String(args || '').trim();
@@ -1352,7 +1420,7 @@ function handleChatCommand(room, client, text, payload = {}) {
     return { handled: true, command: 'noclip', ok: true, enabled: !!client.noclip, message };
   }
   if (command === 'help') {
-    const message = 'Commands: /spawnbot [name] - standing bot where you look. /basegen [style] [seed] - generate a walkable base blueprint and place it on the ground where you look (styles: ' + baseBlueprints.STYLES.join(', ') + '; /basegen help for details). /work [name] - Miner job beside ore. /spawnnode [stone|metal|sulfur|high_quality_metal] - ore where you look. /spawntree [pine|birch|maple|spruce] - tree where you look. /spawnhemp - hemp where you look. /noclip - toggle collision-free flying (WASD, Space/Ctrl, Shift faster). /kickbots - remove every bot. /give [item] [amount] - give yourself any item at any stack size (amount defaults to 1). /day - make it daytime. /night - make it nighttime. /squad [squadId] <attack|hold|retreat> - set tactical squad orders. /formation <squadId> <line|column|wedge> [spacing] - set opt-in squad formation. /role <botId> <leader|follower|flanker> - assign a fighter role. /tactics [rifle|bow|patrol] - start a tactical bot demo where you look (default rifle skirmish; bow = archer vs rifleman; patrol = blue squad walking a loop). /base [quick|raid] - start a production demo yard where you look (quick = build_plan craft; raid = gunpowder x5 -> rifle_ammo x1 chain on a real furnace). /mission [status] - start a full two-base raid demo where you look (ready chest -> equip -> stage -> travel -> C4 breach -> assault -> loot -> return -> deposit); status prints its live phase. /campaign [status] - start the full autonomous two-base arms race in a fresh room: both bots-only bases really gather raw nodes/trees, smelt and craft their own uzi+ammo package; Blue launches the raid when readiness passes and Red defends with its produced package; status reports both bases, production and defense. /walkto [botId] [x z|stop] - walk a free /spawnbot bot to the ground you are aiming at or to explicit world X Z; with no botId uses the latest bot you spawned; stop cancels. /navstatus [botId] - show the terrain walk status of that bot, remaining waypoints/distance and last path stats. /help - show this.';
+    const message = 'Commands: /spawnbot [name] - standing bot where you look. /basegen [style] [seed] - generate a walkable base blueprint and place it on the ground where you look (styles: ' + baseBlueprints.STYLES.join(', ') + '; /basegen help for details). /work [name] - Miner job beside ore. /spawnnode [stone|metal|sulfur|high_quality_metal] - ore where you look. /spawntree [pine|birch|maple|spruce] - tree where you look. /spawnhemp - hemp where you look. /noclip - toggle collision-free flying (WASD, Space/Ctrl, Shift faster). /kickbots - remove every bot. /give [item] [amount] - give yourself any item at any stack size (amount defaults to 1). /day - make it daytime. /night - make it nighttime. /squad [squadId] <attack|hold|retreat> - set tactical squad orders. /formation <squadId> <line|column|wedge> [spacing] - set opt-in squad formation. /role <botId> <leader|follower|flanker> - assign a fighter role. /tactics [rifle|bow|patrol] - start a tactical bot demo where you look (default rifle skirmish; bow = archer vs rifleman; patrol = blue squad walking a loop). /base [quick|raid] - start a production demo yard where you look (quick = build_plan craft; raid = gunpowder x5 -> rifle_ammo x1 chain on a real furnace). /mission [status] - start a full two-base raid demo where you look (ready chest -> equip -> stage -> travel -> C4 breach -> assault -> loot -> return -> deposit); status prints its live phase. /campaign [status] - start the full autonomous two-base arms race in a fresh room: both bots-only bases really gather raw nodes/trees, smelt and craft their own uzi+ammo package; Blue launches the raid when readiness passes and Red defends with its produced package; status reports both bases, production and defense. /walkto [botId] [x z [storey]|stop] - walk a free /spawnbot bot to the ground you are aiming at or to explicit world X Z; optional 0-based storey picks a building floor (0=ground); with no botId uses the latest bot you spawned; stop cancels. It enters /basegen bases through their real doors (auto open/cross/close), follows real floor heights and stairs. /navstatus [botId] - show the walk status of that bot including storey/surface, door state, remaining waypoints/distance and last path stats. /help - show this.';
     systemMessage(room, client, message);
     return { handled: true, command: 'help', ok: true, message };
   }
