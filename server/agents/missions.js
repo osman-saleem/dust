@@ -12,18 +12,19 @@ const { cleanText } = require('../util');
 const { countInventory } = require('./actions');
 const { stockAt } = require('./base-manager');
 
-const MISSION_PHASES = Object.freeze(['preparing', 'equipping', 'staging', 'travel', 'breach', 'assault', 'loot', 'returning', 'depositing', 'complete', 'failed']);
+const MISSION_PHASES = Object.freeze(['preparing', 'equipping', 'scouting', 'staging', 'travel', 'breach', 'assault', 'loot', 'returning', 'depositing', 'complete', 'failed']);
 const TERMINAL_PHASES = new Set(['complete', 'failed']);
 const AMMO_BY_WEAPON = { rifle: 'rifle_bullets', uzi: '9mm_bullets', bow: 'arrow' };
-const PHASE_TIMEOUTS_MS = { equipping: 90000, staging: 120000, travel: 180000, breach: 180000, assault: 300000, loot: 120000, returning: 120000, depositing: 120000 };
+const PHASE_TIMEOUTS_MS = { equipping: 90000, scouting: 180000, staging: 120000, travel: 180000, breach: 180000, assault: 300000, loot: 120000, returning: 120000, depositing: 120000 };
 const FIGHTER_OPTION_KEYS = ['reactionMs', 'aimErrorDeg', 'sightRange', 'attackRange', 'retreatHealth'];
 
 // Allowed state transitions. `failed` is reachable from every live phase.
 const MISSION_TRANSITIONS = Object.freeze({
   preparing: Object.freeze(['equipping', 'failed']),
-  equipping: Object.freeze(['staging', 'failed']),
+  equipping: Object.freeze(['scouting', 'staging', 'failed']),
+  scouting: Object.freeze(['staging', 'failed']),
   staging: Object.freeze(['travel', 'failed']),
-  travel: Object.freeze(['breach', 'failed']),
+  travel: Object.freeze(['breach', 'assault', 'failed']),
   breach: Object.freeze(['assault', 'failed']),
   assault: Object.freeze(['loot', 'failed']),
   loot: Object.freeze(['returning', 'failed']),
@@ -82,12 +83,14 @@ class MissionRuntime {
   constructor(room, runtime) {
     this.room = room; this.runtime = runtime;
     this.missions = new Map();
+    this.defenses = new Map();
     this.nextMissionSeq = 1;
-    this.stats = { created: 0, completed: 0, failed: 0, phaseChanges: 0 };
+    this.nextDefenseSeq = 1;
+    this.stats = { created: 0, completed: 0, failed: 0, phaseChanges: 0, defensesCreated: 0, defensesArmed: 0 };
   }
   reset() {
-    this.missions.clear(); this.nextMissionSeq = 1;
-    this.stats = { created: 0, completed: 0, failed: 0, phaseChanges: 0 };
+    this.missions.clear(); this.defenses.clear(); this.nextMissionSeq = 1; this.nextDefenseSeq = 1;
+    this.stats = { created: 0, completed: 0, failed: 0, phaseChanges: 0, defensesCreated: 0, defensesArmed: 0 };
   }
   create(def) {
     if (!def || typeof def !== 'object' || Array.isArray(def)) throw new Error('mission definition required');
@@ -100,12 +103,29 @@ class MissionRuntime {
     this.runtime.record('mission:created', { missionId: mission.id, name: mission.name, teamId: mission.teamId, managerId: mission.managerId, squad: mission.squad.map((m) => m.botId) });
     return mission;
   }
+  createDefense(def) {
+    if (!def || typeof def !== 'object' || Array.isArray(def)) throw new Error('defense definition required');
+    const baseId = cleanText(typeof def.id === 'string' ? def.id : 'defense-' + this.nextDefenseSeq++, 48, 'defense');
+    let id = baseId, n = 2;
+    while (this.defenses.has(id)) id = baseId.slice(0, 44) + '-' + (n++);
+    const defense = new DefenseController(this, { ...def, id });
+    this.defenses.set(defense.id, defense);
+    this.stats.defensesCreated++;
+    this.runtime.record('defense:created', { defenseId: defense.id, teamId: defense.teamId, managerId: defense.managerId, defenders: defense.defenders.map((m) => m.botId) });
+    return defense;
+  }
   // Called by AgentRuntime.tick before individual bots advance. A finished or
   // failed mission is a passive record; only active campaigns are evaluated.
-  tick(now, dt) { for (const m of this.missions.values()) if (m.status === 'active') m.tick(now, dt); }
+  tick(now, dt) {
+    for (const m of this.missions.values()) if (m.status === 'active') m.tick(now, dt);
+    for (const d of this.defenses.values()) if (d.state !== 'disbanded') d.tick(now, dt);
+  }
   get(id) { return this.missions.get(String(id)) || null; }
   snapshot(id) { const m = this.get(id); return m ? m.snapshot() : null; }
   list() { return [...this.missions.values()].map((m) => m.snapshot()); }
+  getDefense(id) { return this.defenses.get(String(id)) || null; }
+  defenseSnapshot(id) { const d = this.getDefense(id); return d ? d.snapshot() : null; }
+  listDefenses() { return [...this.defenses.values()].map((d) => d.snapshot()); }
 }
 
 class MissionController {
@@ -133,7 +153,25 @@ class MissionController {
       chestUid: typeof obj.chestUid === 'string' && obj.chestUid ? obj.chestUid : null,
       defenderIds: Array.isArray(obj.defenderIds) ? obj.defenderIds.filter((x) => typeof x === 'string' && x) : [],
       loot: normalizeItems(obj.loot),
+      targetKnown: true,
     };
+    // Optional scouting: when the target location is not known at campaign
+    // creation, the squad must physically search the authored points before
+    // moving on. Discovery is a real proximity check to the hidden target; the
+    // snapshot redacts target ids until then. Missions with a known target do
+    // not use this phase at all.
+    const scoutRaw = obj.scout && typeof obj.scout === 'object' ? obj.scout : (def.scout && typeof def.scout === 'object' ? def.scout : null);
+    this.scout = null;
+    if (scoutRaw) {
+      const points = (Array.isArray(scoutRaw.points) ? scoutRaw.points : []).map(pointOf).filter(Boolean).slice(0, 32);
+      const targetPoint = pointOf(scoutRaw.target || obj.targetPoint);
+      if (points.length && targetPoint) {
+        this.scout = { points, target: targetPoint, radius: Math.max(0.5, Math.min(20, Number(scoutRaw.radius) || 2)),
+          botId: typeof scoutRaw.botId === 'string' && scoutRaw.botId ? scoutRaw.botId : null, index: 0, discovered: false, discoveredBy: null };
+        this.objective.targetKnown = false;
+        this.objective.targetPoint = { x: targetPoint.x, z: targetPoint.z };
+      }
+    }
     this.slots = { staging: {}, travel: {}, return: {} };
     for (const m of this.squad) {
       for (const phase of ['staging', 'travel', 'return']) {
@@ -259,6 +297,7 @@ class MissionController {
     switch (this.phase) {
       case 'preparing': return this._tickPreparing();
       case 'equipping': return this._tickEquipping();
+      case 'scouting': return this._tickScouting();
       case 'staging': return this._tickStaging();
       case 'travel': return this._tickTravel();
       case 'breach': return this._tickBreach();
@@ -304,10 +343,56 @@ class MissionController {
     }
     this.equippedAt = this.now;
     this.agentRuntime.record('mission:equipped', { missionId: this.id, bots: this.squad.map((m) => ({ botId: m.botId, weapon: m.weapon, ammo: m.ammo, charges: m.charges })) });
-    this._transition('staging', 'equipped_from_real_chest');
+    if (this.scout && !this.scout.discovered) this._transition('scouting', 'equipped_target_location_unknown');
+    else this._transition('staging', 'equipped_from_real_chest');
   }
 
   _slot(phase, botId) { return this.slots[phase][botId] || null; }
+
+  _scoutFinder() {
+    if (!this.scout) return null;
+    for (const m of this._livingSquad()) {
+      const rec = this.agentRuntime.get(m.botId), p = rec && rec.player;
+      if (p && Math.hypot(p.x - this.scout.target.x, p.z - this.scout.target.z) <= this.scout.radius) return m.botId;
+    }
+    return null;
+  }
+
+  _finishScoutDiscovery(botId) {
+    this.scout.discovered = true; this.scout.discoveredBy = botId; this.objective.targetKnown = true;
+    this.agentRuntime.record('mission:scout_found', { missionId: this.id, by: botId, target: { ...this.scout.target }, at: this.now });
+    this._transition('staging', 'target_located', { by: botId, target: { ...this.scout.target } });
+  }
+
+  // Optional scouting phase: a real squad member walks authored search
+  // waypoints with WorkerRunner goto until a living squad member is physically
+  // within `radius` of the hidden target. Only then are the objective ids
+  // revealed and the mission allowed to proceed to staging.
+  _tickScouting() {
+    if (!this.scout) { this._fail('scouting_not_configured'); return; }
+    const living = this._livingSquad();
+    if (!living.length) { this._fail('squad_wiped'); return; }
+    if (!this._batch.started) {
+      const finder = this._scoutFinder();
+      if (finder) { this._finishScoutDiscovery(finder); return; }
+      if (this.scout.index >= this.scout.points.length) { this._fail('target_not_found', { searched: this.scout.points.length }); return; }
+      const chosen = (this.scout.botId && living.find((m) => m.botId === this.scout.botId)) || living[0];
+      this.scout.scoutId = chosen.botId;
+      const pt = this.scout.points[this.scout.index];
+      this._startBatch('scout waypoint ' + (this.scout.index + 1), [{ botId: chosen.botId, steps: [{ type: 'goto', point: [pt.x, 0, pt.z], label: 'Scout waypoint ' + (this.scout.index + 1) }] }]);
+      return;
+    }
+    const state = this._batchState();
+    if (state.status === 'failed' || state.status === 'lost') { this._fail('scouting_failed', state); return; }
+    if (state.status !== 'done') return;
+    const botId = this.scout.scoutId;
+    this.agentRuntime.record('mission:scout_point', { missionId: this.id, botId, index: this.scout.index, point: { ...this.scout.points[this.scout.index] }, at: this.now });
+    this.scout.index++;
+    this._resetBatch();
+    const finder = this._scoutFinder();
+    if (finder) { this._finishScoutDiscovery(finder); return; }
+    if (this.scout.index >= this.scout.points.length) this._fail('target_not_found', { searched: this.scout.points.length });
+  }
 
   _tickStaging() {
     const missing = this._missingSquad(); if (missing.length) { this._fail('squad_member_lost', { botIds: missing }); return; }
@@ -328,7 +413,10 @@ class MissionController {
     }
     const state = this._batchState();
     if (state.status === 'failed' || state.status === 'lost') { this._fail('travel_failed', state); return; }
-    if (state.status === 'done') this._transition('breach', 'squad_at_the_wall');
+    if (state.status === 'done') {
+      if (this.objective.wallUid) this._transition('breach', 'squad_at_the_wall');
+      else this._transition('assault', 'squad_in_position');
+    }
   }
 
   _tickBreach() {
@@ -428,6 +516,14 @@ class MissionController {
         inventory: rec ? rec.inventory.filter(Boolean).map((s) => ({ id: s.id, count: s.count })) : [] };
     });
     const defenders = this.objective.defenderIds.map((id) => { const rec = this.agentRuntime.get(id); const p = rec && rec.player; return { botId: id, alive: !!(p && p.alive !== false && p.health > 0), health: p ? p.health : 0 }; });
+    const targetKnown = this.objective.targetKnown !== false;
+    const objective = { ...this.objective, targetKnown,
+      wallAlive: !!(targetKnown && this.objective.wallUid && this.room.world.builds.has(this.objective.wallUid)),
+      chestAlive: !!(targetKnown && this.objective.chestUid && this.room.world.deployables.has(this.objective.chestUid)), defenders,
+      lootRemaining: targetKnown && this.objective.chestUid ? this.objective.loot.map((l) => ({ itemId: l.itemId, count: stockAt(this.room, this.objective.chestUid, l.itemId) })) : [] };
+    if (!targetKnown) { objective.wallUid = null; objective.chestUid = null; delete objective.targetPoint; }
+    const scout = this.scout ? { searched: this.scout.index, total: this.scout.points.length, radius: this.scout.radius, discovered: this.scout.discovered,
+      discoveredBy: this.scout.discoveredBy, target: this.scout.discovered ? { ...this.scout.target } : null } : null;
     return JSON.parse(JSON.stringify({
       id: this.id, name: this.name, campaign: this.campaign, teamId: this.teamId, squadId: this.squadId,
       status: this.status, phase: this.phase, managerId: this.managerId, sourceChestUid: this.sourceChestUid,
@@ -435,13 +531,151 @@ class MissionController {
       completedAt: this.completedAt, endedAt: this.endedAt, failedAt: this.failedAt,
       failureReason: this.failureReason, failureDetail: this.failureDetail,
       strikePackage: this.strikePackage, readiness: this.readiness, squad, breacherId: this.breacherId, looterId: this.looterId,
-      objective: { ...this.objective, wallAlive: !!(this.objective.wallUid && this.room.world.builds.has(this.objective.wallUid)),
-        chestAlive: !!(this.objective.chestUid && this.room.world.deployables.has(this.objective.chestUid)), defenders,
-        lootRemaining: this.objective.loot.map((l) => ({ itemId: l.itemId, count: stockAt(this.room, this.objective.chestUid, l.itemId) })) },
+      objective, scout,
       batch: { started: this._batch.started, label: this._batch.label, runs: Object.fromEntries(this._batch.runs) },
       history: this.history, stats: this.stats, equippedAt: this.equippedAt, assaultAt: this.assaultAt, lootedAt: this.lootedAt,
     }));
   }
 }
 
-module.exports = { MissionRuntime, MissionController, MISSION_PHASES, MISSION_TRANSITIONS, TERMINAL_PHASES, normalizeItems };
+// Phase 7 defending squad: waits until its base's real production manager has
+// put a defence package in the real chest, then has those workers physically
+// withdraw/equip it and registers them in TacticalRuntime with a standing
+// attack (defend) order. After that the workers return to ordinary
+// BaseManager/WorkerRunner jobs; TacticalRuntime interrupts those jobs when
+// the defender personally sees a threat and resumes them after it clears.
+class DefenseController {
+  constructor(runtime, def) {
+    this.runtime = runtime; this.agentRuntime = runtime.runtime; this.room = runtime.room;
+    this.id = def.id;
+    this.name = cleanText(typeof def.name === 'string' ? def.name : 'Defenders', 64, 'Defenders');
+    this.teamId = cleanText(typeof def.teamId === 'string' ? def.teamId : 'red', 24, 'red');
+    this.squadId = cleanText(typeof def.squadId === 'string' ? def.squadId : this.teamId, 24, this.teamId);
+    const manager = this.agentRuntime.baseManagers.get(String(def.managerId || ''));
+    if (!manager) throw new Error('defense requires an existing BaseManager');
+    this.manager = manager; this.managerId = manager.id;
+    this.strikePackage = normalizeItems(def.strikePackage);
+    if (!this.strikePackage.length) throw new Error('defense strikePackage required');
+    this.defenders = normalizeSquad(def.squad, null);
+    if (!this.defenders.length) throw new Error('defense squad required');
+    this.sourceChestUid = typeof def.sourceChestUid === 'string' && def.sourceChestUid ? def.sourceChestUid : (manager.plan.targets[0] && manager.plan.targets[0].containerUid);
+    if (!this.sourceChestUid) throw new Error('defense sourceChestUid required');
+    this.armOrder = ['attack', 'hold'].includes(def.order) ? def.order : 'attack';
+    this.onArmed = typeof def.onArmed === 'function' ? def.onArmed : null;
+    this.alerted = false;
+    this.moveSpeed = Math.max(0.5, Math.min(8, Number(def.moveSpeed) || 3.4));
+    this.startedAt = Date.now(); this.now = this.startedAt; this.armedAt = null;
+    this.state = 'waiting'; this.failureReason = null; this.failureDetail = null; this.readiness = null;
+    this._batch = { started: false, label: null, runs: new Map() };
+  }
+  _alive(botId) { const rec = this.agentRuntime.get(botId); return !!(rec && rec.player.alive !== false && rec.player.health > 0); }
+  _resetBatch() { this._batch = { started: false, label: null, runs: new Map() }; }
+  _fail(reason, detail) {
+    if (this.state === 'failed' || this.state === 'armed') return;
+    this.state = 'failed'; this.failureReason = reason || 'defense_failed'; this.failureDetail = detail === undefined ? null : detail;
+    for (const [botId, runId] of this._batch.runs) {
+      const task = this.room.botTask(botId);
+      if (task && task.id === runId && (task.status === 'running' || task.status === 'interrupted')) this.room.botCancelTask(botId, 'defense:' + this.failureReason);
+    }
+    this.agentRuntime.record('defense:failed', { defenseId: this.id, reason: this.failureReason });
+  }
+  _equipSteps(m) {
+    const steps = [];
+    steps.push({ type: 'withdraw', containerUid: this.sourceChestUid, itemId: m.weapon, count: 1, label: 'Take ' + m.weapon + ' from the defence chest' });
+    if (m.ammo > 0 && m.ammoId) steps.push({ type: 'withdraw', containerUid: this.sourceChestUid, itemId: m.ammoId, count: m.ammo, label: 'Take ' + m.ammo + ' ' + m.ammoId });
+    if (m.charges > 0) steps.push({ type: 'withdraw', containerUid: this.sourceChestUid, itemId: 'c4', count: m.charges, label: 'Take ' + m.charges + ' C4 charges' });
+    steps.push({ type: 'equip', tool: m.weapon, label: 'Equip ' + m.weapon });
+    return steps;
+  }
+  _batchState() {
+    const total = this._batch.runs.size;
+    if (!this._batch.started) return { status: 'not_started', done: 0, total: 0 };
+    let done = 0;
+    for (const [botId, runId] of this._batch.runs) {
+      const task = this.room.botTask(botId);
+      if (!task || task.id !== runId) return { status: 'lost', botId, done, total };
+      if (task.status === 'done') { done++; continue; }
+      if (task.status === 'running' || task.status === 'interrupted') continue;
+      return { status: 'failed', botId, taskStatus: task.status, reason: task.reason || task.status, done, total };
+    }
+    return done === total ? { status: 'done', done, total } : { status: 'active', done, total };
+  }
+  tick(now, dt) {
+    this.now = Number.isFinite(Number(now)) ? Number(now) : Date.now();
+    if (this.state === 'waiting') {
+      let report;
+      try { report = this.manager.readiness(this.strikePackage); } catch (e) { this._fail('readiness_failed', { message: String(e && e.message || e) }); return; }
+      this.readiness = report;
+      if (!report.ready) return;
+      this.state = 'arming';
+      this.agentRuntime.record('defense:arming', { defenseId: this.id, teamId: this.teamId, managerId: this.managerId, items: report.items });
+    }
+    if (this.state !== 'arming') return;
+    if (!this._batch.started) {
+      let report;
+      try { report = this.manager.readiness(this.strikePackage); } catch (e) { this._fail('readiness_failed', { message: String(e && e.message || e) }); return; }
+      this.readiness = report;
+      if (!report.ready) { this.state = 'waiting'; return; }
+      for (const m of this.defenders) if (!this._alive(m.botId)) { this._fail('defender_lost', { botId: m.botId }); return; }
+      for (const m of this.defenders) if (this.agentRuntime.worker.isActive(m.botId) || this.agentRuntime.actions.isBusy(m.botId)) return;
+      for (const m of this.defenders) {
+        const res = this.room.botRunScript(m.botId, { name: this.name + ' · arm', speed: this.moveSpeed, steps: this._equipSteps(m) });
+        if (!res.ok) { this._fail('script_start_failed', { botId: m.botId, reason: res.reason || null }); return; }
+        this._batch.runs.set(m.botId, res.runId);
+      }
+      this._batch.started = true; this._batch.label = 'arm';
+      this.agentRuntime.record('defense:scripts', { defenseId: this.id, bots: [...this._batch.runs.keys()] });
+      return;
+    }
+    const state = this._batchState();
+    if (state.status === 'failed' || state.status === 'lost') { this._fail('arming_failed', state); return; }
+    if (state.status !== 'done') return;
+    for (const m of this.defenders) {
+      const rec = this.agentRuntime.get(m.botId);
+      if (!rec || countInventory(rec, m.weapon) < 1 || (m.ammo > 0 && m.ammoId && countInventory(rec, m.ammoId) < m.ammo)) { this._fail('arm_incomplete', { botId: m.botId }); return; }
+    }
+    if (!this.room.tactics) this.room.enableTactics({});
+    for (const m of this.defenders) {
+      const rec = this.agentRuntime.get(m.botId);
+      if (rec && rec.player && m.health !== undefined) rec.player.health = m.health;
+      const opts = { weapon: m.weapon, squadId: this.squadId, role: m.role === 'leader' ? 'leader' : 'follower' };
+      for (const k of FIGHTER_OPTION_KEYS) if (m[k] !== undefined) opts[k] = m[k];
+      const reg = this.room.registerFighter(m.botId, opts);
+      if (!reg || !reg.ok) { this._fail('register_failed', { botId: m.botId, reason: reg && reg.reason || null }); return; }
+      this.room.setSquadOrder(m.botId, this.armOrder);
+    }
+    this.state = 'armed'; this.armedAt = this.now; this.runtime.stats.defensesArmed++;
+    this.agentRuntime.record('defense:armed', { defenseId: this.id, teamId: this.teamId, squadId: this.squadId, bots: this.defenders.map((m) => ({ botId: m.botId, weapon: m.weapon, ammo: m.ammo })) });
+    this.agentRuntime.record('defense:order', { defenseId: this.id, squadId: this.squadId, order: this.armOrder, bots: this.defenders.map((m) => m.botId) });
+    if (this.onArmed) { try { this.onArmed({ defenseId: this.id, teamId: this.teamId, squadId: this.squadId, bots: this.defenders.map((m) => m.botId) }); } catch (e) { /* observer must never break the controller */ } }
+  }
+  // Defend order: only an explicit alert switches an armed squad from its
+  // standing hold/post to attack. Campaign controllers call this when the
+  // raider reaches the yard, so a working defender does not open fire on
+  // distant staging squad members before the raid's assault phase begins.
+  alert(options = {}) {
+    if (this.state !== 'armed') return false;
+    let count = 0;
+    for (const m of this.defenders) if (this._alive(m.botId) && this.room.setSquadOrder(m.botId, 'attack', options || {})) count++;
+    this.alerted = true;
+    this.agentRuntime.record('defense:alert', { defenseId: this.id, teamId: this.teamId, squadId: this.squadId, order: 'attack', count, reason: options && options.reason || null });
+    return count > 0;
+  }
+  snapshot() {
+    const defenders = this.defenders.map((m) => {
+      const rec = this.agentRuntime.get(m.botId); const p = rec && rec.player;
+      const st = this.room.tactics ? this.room.tactics.get(m.botId) : null;
+      return { ...m, name: p ? p.name : m.name, alive: !!(p && p.alive !== false && p.health > 0), health: p ? p.health : 0,
+        x: p ? Math.round(p.x * 100) / 100 : null, z: p ? Math.round(p.z * 100) / 100 : null, tool: p ? p.tool : null,
+        inventory: rec ? rec.inventory.filter(Boolean).map((s) => ({ id: s.id, count: s.count })) : [],
+        order: st ? st.order : null, tacticalStatus: st ? st.status : null, defending: st ? !!st.defending : false,
+        pausedWorker: st ? !!st.pausedWorker : false, defenseOrders: st ? this.room.tactics.stats.defenseOrders : 0 };
+    });
+    return JSON.parse(JSON.stringify({ id: this.id, name: this.name, teamId: this.teamId, squadId: this.squadId, managerId: this.managerId,
+      sourceChestUid: this.sourceChestUid, strikePackage: this.strikePackage, state: this.state, failureReason: this.failureReason,
+      failureDetail: this.failureDetail, readiness: this.readiness, startedAt: this.startedAt, armedAt: this.armedAt, alerted: this.alerted,
+      defenders, stats: { defenseOrders: this.room.tactics ? this.room.tactics.stats.defenseOrders : 0, defenseResumes: this.room.tactics ? this.room.tactics.stats.defenseResumes : 0 } }));
+  }
+}
+
+module.exports = { MissionRuntime, MissionController, DefenseController, MISSION_PHASES, MISSION_TRANSITIONS, TERMINAL_PHASES, normalizeItems };

@@ -235,10 +235,32 @@ class Room {
     return bot;
   }
 
-  removeBot(id) {
-    if (!this.agents.remove(id)) return false;
+  removeBot(id, options = {}) {
+    if (!this.agents.remove(id, options)) return false;
     this.changed(true);
     return true;
+  }
+
+  // Death loot: every real inventory stack a bot carries becomes an ordinary
+  // physical world drop at its body position. Called only for lethal combat
+  // removal (not /kickbots or other administrative removal).
+  dropBotLoot(rec) {
+    if (!rec || !rec.inventory || !rec.player) return [];
+    const w = this.world, p = rec.player, dropped = [];
+    let i = 0;
+    for (const stack of rec.inventory) {
+      if (!stack || !stack.id || !(stack.count > 0) || w.drops.size >= 5000) continue;
+      let uid;
+      do { uid = rec.id + ':death-' + (++this._botDropSeq || (this._botDropSeq = 1)); } while (w.drops.has(uid));
+      const a = i * 0.7, r = i === 0 ? 0 : 0.18;
+      const drop = { uid, owner: rec.id, id: stack.id, count: stack.count,
+        pos: [p.x + Math.cos(a) * r, p.y + 0.25, p.z + Math.sin(a) * r], quat: [0, 0, 0, 1], sleeping: false, stuck: false, arrow: false };
+      w.drops.set(uid, drop);
+      this.broadcast({ t: 'drop:add', rec: { ...drop, pos: drop.pos.slice(), quat: drop.quat.slice() } });
+      dropped.push(uid); i++;
+    }
+    if (dropped.length) this.changed(true);
+    return dropped;
   }
 
   // ---- Phase 2 semantic bot actions ----------------------------------------
@@ -321,6 +343,9 @@ class Room {
   createMission(def) { return this.enableMissions().create(def); }
   getMission(id) { return this.agents.missions ? this.agents.missions.snapshot(id) : null; }
   listMissions() { return this.agents.missions ? this.agents.missions.list() : []; }
+  createDefense(def) { return this.enableMissions().createDefense(def); }
+  getDefense(id) { return this.agents.missions ? this.agents.missions.defenseSnapshot(id) : null; }
+  listDefenses() { return this.agents.missions ? this.agents.missions.listDefenses() : []; }
 
   // ---- Phase 3 server-side navigation --------------------------------------
   // Navigation is opt-in per room (small arena/prefab slice). installNavigation
@@ -478,7 +503,7 @@ class Room {
       health: target.health, alive: target.alive, point: hit.point, dir, weapon, shotId: seq,
       serverHit: true, diedAt: target.diedAt || null,
     });
-    if (!target.alive && target.isBot) this.removeBot(target.id);
+    if (!target.alive && target.isBot) this.removeBot(target.id, { dropItems: true, cause: 'combat' });
     return { accepted: true, shotId: seq, hit: true, target: target.id, zone, damage: requested, applied, health: target.health, alive: target.alive };
   }
 
@@ -1089,7 +1114,7 @@ class Room {
     // Bots are disposable server actors: a lethal human arrow/gun hit removes
     // their actor, inventory/actions and roster entry instead of leaving a
     // dead bot occupying a player slot forever. Human corpses/backpacks stay.
-    if (!target.alive && target.isBot) this.removeBot(target.id);
+    if (!target.alive && target.isBot) this.removeBot(target.id, { dropItems: true, cause: 'combat' });
   }
 
   commitArrowWorldStick(a, pending) {

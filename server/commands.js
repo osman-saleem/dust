@@ -607,6 +607,7 @@ const MISSION_RAID_LOOT = Object.freeze([{ itemId: 'high_quality_metal', count: 
 const MISSION_RAID_PACKAGE = Object.freeze([{ itemId: 'rifle', count: 2 }, { itemId: 'rifle_bullets', count: 24 }, { itemId: 'c4', count: 2 }]);
 const MISSION_PHASE_LINES = {
   equipping: 'strike package verified in the real blue chest; squad withdrawing and equipping it',
+  scouting: 'target location is unknown; the equipped squad is scouting authored waypoints with real navigation',
   staging: 'equipped from the chest; falling in at the blue yard',
   travel: 'staged; moving up to the red wall',
   breach: 'at the wall; the breacher is planting the real C4 charges',
@@ -774,6 +775,212 @@ function missionDemoCommand(room, client, args, payload) {
   return { handled: true, command: 'mission', ok: true, missionId: mission.id, bots: [bLeader.id, bBreacher.id, rGuard.id, rWatch.id], blueBots: [bLeader.id, bBreacher.id], redBots: [rGuard.id, rWatch.id], blueChestUid, redChestUid, wallUid: wall.uid, managerId: manager.id, message };
 }
 
+// `/campaign [status]` is the complete Phase 7 autonomous arms race. In a
+// fresh room it provisions two real bases, each with a real chest/furnace and
+// four authored raw resource nodes/trees. Every worker starts with only an
+// axe + pickaxe and both chests are empty (except for Red's non-ingredient
+// loot). Two real BaseManagers must gather raw ore/wood, smelt metal/HQM/
+// sulfur and craft a complete uzi + 9mm_bullets x4 strike package for each
+// side. No jobs are written after the command. When Blue's package exists,
+// its MissionController withdraws/equips it and launches the raid; Red's
+// DefenceController withdraws/equips its own produced package, then Red goes
+// back to a real BaseManager job. TacticalRuntime interrupts that job when
+// Blue arrives and resumes it if the defender survives.
+const CAMPAIGN_PACKAGE = Object.freeze([{ itemId: 'uzi', count: 1 }, { itemId: '9mm_bullets', count: 4 }]);
+const CAMPAIGN_LOOT = Object.freeze([{ itemId: 'bandage', count: 3 }, { itemId: 'berries', count: 12 }]);
+
+function campaignDemoCommand(room, client, args, payload) {
+  const fail = (text) => { systemMessage(room, client, text); return { handled: true, command: 'campaign', ok: false, reason: text }; };
+  const mode = String(args || '').trim().toLowerCase();
+  const chestCount = (uid, id) => {
+    const c = room.world.deployables.get(uid);
+    return c && c.state && Array.isArray(c.state.items) ? c.state.items.reduce((n, s) => n + (s && s.id === id ? s.count : 0), 0) : 0;
+  };
+  if (mode === 'status') {
+    const records = room._campaignDemoRecords || [];
+    if (!records.length) { const message = 'No autonomous campaign has been started in this room. Use /campaign in a fresh room.'; systemMessage(room, client, message); return { handled: true, command: 'campaign', ok: true, status: 'none', message }; }
+    const rec = records[records.length - 1];
+    const m = room.getMission(rec.missionId), d = room.getDefense(rec.defenseId), bm = room.getBaseManager(rec.blueManagerId), rm = room.getBaseManager(rec.redManagerId);
+    const bills = (snap) => snap && snap.bills ? snap.bills.map((b) => b.id + ' ' + b.status + (b.gap ? '(' + b.gap + ')' : '')).join(', ') : 'missing';
+    const defender = d && d.defenders && d.defenders[0];
+    const defense = d ? d.state + (defender ? '; defender ' + defender.name + ' tool ' + (defender.tool || 'none') + ', tactical ' + (defender.tacticalStatus || 'unregistered') + (defender.defending ? ' DEFENDING' : '') : '') : 'missing';
+    const message = 'Campaign "' + rec.name + '" [' + rec.id + ']: Blue mission ' + (m ? m.status + '/' + m.phase : 'missing') +
+      '; blue chest uzi ' + chestCount(rec.blueChestUid, 'uzi') + ', 9mm ' + chestCount(rec.blueChestUid, '9mm_bullets') +
+      '; red chest uzi ' + chestCount(rec.redChestUid, 'uzi') + ', 9mm ' + chestCount(rec.redChestUid, '9mm_bullets') +
+      '; Blue bills [' + bills(bm) + ']; Red bills [' + bills(rm) + ']; Red defense ' + defense +
+      (m && m.failureReason ? '; mission failure ' + m.failureReason : '') + '.';
+    systemMessage(room, client, message);
+    return { handled: true, command: 'campaign', ok: true, status: m ? m.status : 'missing', phase: m ? m.phase : null, message };
+  }
+  if (mode) return fail('Usage: /campaign [status]');
+  const occupied = room.agents.bots.size > 0 || room.agents.baseManagers.size > 0 || !!room.agents.navigation || room.world.builds.size > 0 || room.world.deployables.size > 0 ||
+    (room.agents.tactics && room.agents.tactics.fighters.size > 0) || (room.agents.missions && (room.agents.missions.missions.size > 0 || room.agents.missions.defenses.size > 0));
+  if (occupied) return fail('This room already has bots, buildings, production, a navigation arena or a campaign. Use a fresh room (?room=name) for /campaign.');
+  if (room.agents.bots.size + 4 > 64) return fail('Bot limit reached (64).');
+  const checked = validateGroundTarget(room, client, payload, '/campaign');
+  if (!checked.ok) return fail(checked.message);
+  const target = checked.target, p = client.player;
+  const dx = target.x - p.x, dz = target.z - p.z, dh = Math.hypot(dx, dz) || 1;
+  if (dh > SHOWCASE_RANGE) return fail('Aim at the ground closer to you (within ' + SHOWCASE_RANGE + ' m) for the campaign demo.');
+  const dirX = dx / dh, dirZ = dz / dh, ux = -dirZ, uz = dirX;
+  const at = (u, v) => ({ x: target.x + ux * u + dirX * v, z: target.z + uz * u + dirZ * v });
+  const B = at(-10, 0), R = at(10, 0);
+  // Red's chest/furnace are the exact point-reflection of Blue's around the
+  // aim point (as are the four worker spawn spots), so the starting bases are
+  // mirrored; only the later combat tuning differs for a watchable raid.
+  const blueChestPt = at(-10, 0.8), blueFurnacePt = at(-10, -0.9), redChestPt = at(10, -0.8), redFurnacePt = at(10, 0.9);
+  const spots = {
+    blueRaider: at(-10.9, -2.4), blueHelper: at(-9.1, -2.4), redDefender: at(10.9, 2.4), redHelper: at(9.1, 2.4),
+    staging: at(-8.0, -2.4), travel: at(7.4, -0.4), return: at(-8.0, -2.4),
+  };
+  const bases = [B, R, blueChestPt, blueFurnacePt, redChestPt, redFurnacePt], slotList = Object.values(spots);
+  for (const pt of bases.concat(slotList)) if (showcaseGround(pt.x, pt.z) === null) return fail('Aim at open dry ground: /campaign needs dry land for two full bases, their workers and resource fields.');
+  for (const base of [B, R]) for (const c of foundationPoly('foundation_sq', base.x, base.z, 0)) if (showcaseGround(c[0], c[1]) === null) return fail('Not enough dry ground around that spot for two campaign bases. Aim at open land.');
+  const bounds = { minX: Math.floor(target.x - 22), maxX: Math.ceil(target.x + 22), minZ: Math.floor(target.z - 22), maxZ: Math.ceil(target.z + 22) };
+  const used = [{ x: B.x, z: B.z, r: 2.3 }, { x: R.x, z: R.z, r: 2.3 }];
+  for (const pt of slotList) used.push({ x: pt.x, z: pt.z, r: 0.7 });
+  const placements = [];
+  for (const side of [-1, 1]) {
+    const team = side < 0 ? 'blue' : 'red', base = side < 0 ? B : R;
+    const outward = Math.atan2(side * uz, side * ux);
+    for (const [kind, pref] of [['metal', 0], ['sulfur', -0.8], ['high_quality_metal', 0.8], ['wood', 1.55]]) {
+      let found = null;
+      for (const spread of [0, 0.32, -0.32, 0.64, -0.64, 0.96, -0.96, 1.28, -1.28]) {
+        for (const rad of [5.6, 6.6, 7.6, 8.6, 4.9]) {
+          const ang = outward + pref + spread, x = base.x + Math.cos(ang) * rad, z = base.z + Math.sin(ang) * rad, r = kind === 'wood' ? 0.9 : 0.66;
+          if (x <= bounds.minX + 1.5 || x >= bounds.maxX - 1.5 || z <= bounds.minZ + 1.5 || z >= bounds.maxZ - 1.5) continue;
+          const ground = showcaseGround(x, z); if (ground === null) continue;
+          if (used.some((u) => Math.hypot(x - u.x, z - u.z) < r + u.r + 0.95)) continue;
+          found = { team, kind, type: kind === 'wood' ? 'tree' : kind, x, z, r, ground }; break;
+        }
+        if (found) break;
+      }
+      if (!found) return fail('Not enough dry open land around that spot for both campaign resource fields (three ore nodes and a tree per base). Try open ground in a fresh room.');
+      used.push({ x: found.x, z: found.z, r: found.r });
+      placements.push(found);
+    }
+  }
+  const obstacles = placements.map((q, i) => ({ id: 'campaign-' + i + '-' + q.kind, x: q.x, z: q.z, radius: q.r }));
+  let nav;
+  try { nav = room.enableNavigation({ bounds, cell: 1, heightAt: terrain.sampleTerrain, obstacles, agentRadius: 0.36, maxSlope: 1, maxSlideSlope: 1.8 }); } catch (e) { nav = null; }
+  if (!nav) return fail('Could not build the campaign navigation arena around that spot. Try smoother open ground.');
+  const w = room.world, view = room.worldView, resourcesByTeam = { blue: {}, red: {} };
+  for (const q of placements) {
+    if (q.kind === 'wood') {
+      let i = Math.max(30000, room._spawnTreeSeq || 30000);
+      do { i++; } while (w.trees.has(i));
+      room._spawnTreeSeq = i;
+      const yaw = (i * 0.731) % (Math.PI * 2);
+      const rec = { health: 20, state: 'alive', spawned: true, sp: 0, x: q.x, y: q.ground - 1.0, z: q.z, scale: 5.0, yaw, by: client.id };
+      w.trees.set(i, rec);
+      if (!view.addTree({ index: i, x: q.x, z: q.z, y: q.ground, radius: q.r, species: 0 })) return fail('Could not register a campaign tree.');
+      room.broadcast({ t: 'tree:spawn', i, sp: 0, type: 'pine', x: rec.x, y: rec.y, z: rec.z, scale: rec.scale, yaw: rec.yaw, by: client.id });
+      resourcesByTeam[q.team].wood = { treeIndex: i };
+    } else {
+      let seq = room._campaignResourceSeq || 50000, id;
+      do { id = q.type + '-' + (++seq); } while (w.resources.has(id));
+      room._campaignResourceSeq = seq;
+      const rec = { health: rules.RESOURCE_NODE_HITS, hitsTaken: 0, alive: true, type: q.type, spawned: true, x: q.x, y: q.ground, z: q.z, scale: 1, by: client.id };
+      w.resources.set(id, rec);
+      if (!view.addResource({ id, type: q.type, x: q.x, y: q.ground, z: q.z, radius: q.r, scale: 1 })) return fail('Could not register a campaign resource node.');
+      room.broadcast({ t: 'resource:spawn', id, type: q.type, x: q.x, y: q.ground, z: q.z, scale: 1, by: client.id });
+      resourcesByTeam[q.team][q.type] = { resourceId: id };
+    }
+  }
+  const seq = room._campaignSeq = (room._campaignSeq || 0) + 1;
+  const ownerBlue = 'campaign-' + seq + '-blue', ownerRed = 'campaign-' + seq + '-red';
+  const addFoundation = (owner, pt) => {
+    const gy = showcaseGround(pt.x, pt.z), top = gy + 0.3, bottom = gy - 0.6, poly = foundationPoly('foundation_sq', pt.x, pt.z, 0);
+    const build = { uid: owner + ':b1', owner, nid: 1, type: 'foundation_sq', d: { type: 'foundation_sq', x: pt.x, z: pt.z, cx: pt.x, cz: pt.z, yaw: 0, poly, top, bottom, minY: bottom, maxY: top } };
+    w.builds.set(build.uid, build); room.broadcast({ t: 'build:add', ...build });
+    return build;
+  };
+  const addChest = (uid, owner, pt, base, stacks = []) => {
+    const slots = new Array(CHEST_GRIDS.chest.cols * CHEST_GRIDS.chest.rows).fill(null);
+    let slot = 0;
+    for (const [id, count] of stacks) {
+      let left = count, stack = Math.max(1, (rules.ITEMS[id] && rules.ITEMS[id].stack) || 1);
+      while (left > 0) { const take = Math.min(left, stack); slots[slot++] = { id, count: take }; left -= take; }
+    }
+    const data = { hostNid: 1, x: pt.x, z: pt.z, base, yaw: 0, supportType: 'foundation_sq' };
+    const rec = { uid, owner, nid: 1, type: 'chest', data, state: { items: slots }, updatedAt: Date.now() };
+    w.deployables.set(uid, rec); room.broadcast({ t: 'deploy:add', uid, owner, nid: 1, type: 'chest', data, state: { items: slots.map((s) => s && { ...s }) } });
+    return rec;
+  };
+  const addFurnace = (uid, owner, pt, base) => {
+    const data = { hostNid: 1, x: pt.x, z: pt.z, base, yaw: 0, supportType: 'foundation_sq' };
+    const fstate = normalizeFurnaceState(null);
+    const rec = { uid, owner, nid: 2, type: 'furnace', data, state: fstate, lastTick: Date.now() };
+    w.deployables.set(uid, rec); room.broadcast({ t: 'deploy:add', uid, owner, nid: 2, type: 'furnace', data, state: cloneFurnaceState(fstate) });
+    return rec;
+  };
+  const blueFoundation = addFoundation(ownerBlue, B), redFoundation = addFoundation(ownerRed, R);
+  const blueChestUid = ownerBlue + ':e1', blueFurnaceUid = ownerBlue + ':e2', redChestUid = ownerRed + ':e1', redFurnaceUid = ownerRed + ':e2';
+  addChest(blueChestUid, ownerBlue, blueChestPt, blueFoundation.d.top);
+  addFurnace(blueFurnaceUid, ownerBlue, blueFurnacePt, blueFoundation.d.top);
+  addChest(redChestUid, ownerRed, redChestPt, redFoundation.d.top, CAMPAIGN_LOOT.map((x) => [x.itemId, x.count]));
+  addFurnace(redFurnaceUid, ownerRed, redFurnacePt, redFoundation.d.top);
+  const blueYaw = Math.atan2(-ux, -uz), redYaw = Math.atan2(ux, uz);
+  const kit = () => ({ tool: 'axe', items: [{ id: 'axe', count: 1 }, { id: 'pickaxe', count: 1 }] });
+  const spawnWorker = (name, teamId, spot, facing) => room.spawnBot({ name, teamId, position: [spot.x, showcaseGround(spot.x, spot.z), spot.z], yaw: facing, loadout: kit() });
+  const raider = spawnWorker('Blue Raider', 'blue', spots.blueRaider, blueYaw);
+  // Helpers are neutral civilians so registered tactics only target the
+  // armed opposing combatant; they still do all the same BaseManager work.
+  const blueHelper = spawnWorker('Blue Quartermaster', 'neutral', spots.blueHelper, blueYaw);
+  const redDefender = spawnWorker('Red Sentinel', 'red', spots.redDefender, redYaw);
+  const redHelper = spawnWorker('Red Forgehand', 'neutral', spots.redHelper, redYaw);
+  if (!raider || !blueHelper || !redDefender || !redHelper) return fail('Could not spawn the four campaign workers (bot limit or duplicate id).');
+  const sourcesFor = (team) => {
+    const r = resourcesByTeam[team];
+    return [
+      { resourceId: r.metal.resourceId, itemId: 'metal_ore' }, { resourceId: r.sulfur.resourceId, itemId: 'sulfur_ore' },
+      { resourceId: r.high_quality_metal.resourceId, itemId: 'high_quality_metal_ore' }, { treeIndex: r.wood.treeIndex, itemId: 'wood' },
+    ];
+  };
+  const packageStack = CAMPAIGN_PACKAGE.map((x) => ({ ...x }));
+  let blueManager, redManager;
+  try {
+    blueManager = room.createBaseManager({ id: 'campaign-' + seq + '-blue-base', name: 'Blue autonomous base', priority: 20, speed: 4, workers: [raider.id, blueHelper.id], batchHits: 8, furnaceUid: blueFurnaceUid, ttlMs: 30000,
+      sources: sourcesFor('blue'), bills: [{ id: 'blue-uzi-bill', recipeId: 'uzi', count: 1, containerUid: blueChestUid }, { id: 'blue-ammo-bill', recipeId: '9mm', count: 1, containerUid: blueChestUid }] });
+    redManager = room.createBaseManager({ id: 'campaign-' + seq + '-red-base', name: 'Red autonomous base', priority: 20, speed: 4, workers: [redDefender.id, redHelper.id], batchHits: 8, furnaceUid: redFurnaceUid, ttlMs: 30000, maxAttempts: 1,
+      sources: sourcesFor('red'), bills: [{ id: 'red-uzi-bill', recipeId: 'uzi', count: 1, containerUid: redChestUid }, { id: 'red-ammo-bill', recipeId: '9mm', count: 1, containerUid: redChestUid }] });
+  } catch (e) { return fail('Could not create the campaign BaseManagers: ' + (e && e.message || e)); }
+  const mission = room.createMission({
+    id: 'campaign-' + seq + '-blue-raid', name: 'Raid Red base', campaign: 'Autonomous arms race', teamId: 'blue', squadId: 'blue', managerId: blueManager.id,
+    strikePackage: packageStack, sourceChestUid: blueChestUid, moveSpeed: 5,
+    squad: [{ botId: raider.id, name: 'Blue Raider', role: 'leader', weapon: 'uzi', ammo: 4, charges: 0, aimErrorDeg: 5, reactionMs: 300, retreatHealth: 0, health: 150 }],
+    stagingSlots: { [raider.id]: spots.staging }, travelSlots: { [raider.id]: spots.travel }, returnSlots: { [raider.id]: spots.staging },
+    objective: { chestUid: redChestUid, defenderIds: [redDefender.id], loot: CAMPAIGN_LOOT.map((x) => ({ ...x })) },
+    onPhase: (info) => {
+      const line = info.to === 'failed' ? 'raid failed (' + (info.reason || 'failed') + ')' : (info.to === 'travel' ? 'staged; the armed raider is moving into the red yard' : (MISSION_PHASE_LINES[info.to] || info.to));
+      systemMessage(room, null, 'Campaign "Autonomous arms race" [' + info.missionId + ']: ' + info.from + ' -> ' + info.to + ' - ' + line + '.', true);
+      // Defend order: the alert is issued only when the raid reaches the
+      // assault phase. The armed worker is on hold while doing its job, then
+      // switching to attack lets TacticalRuntime interrupt the job on sight.
+      if (info.to === 'assault') defense.alert({ reason: 'raider_reached_yard' });
+    },
+  });
+  const defense = room.createDefense({
+    id: 'campaign-' + seq + '-red-defense', name: 'Red Sentinel defence', teamId: 'red', squadId: 'red', managerId: redManager.id,
+    strikePackage: packageStack, sourceChestUid: redChestUid, order: 'hold', moveSpeed: 4,
+    squad: [{ botId: redDefender.id, name: 'Red Sentinel', role: 'leader', weapon: 'uzi', ammo: 4, charges: 0, aimErrorDeg: 10, reactionMs: 400, retreatHealth: 0, health: 110 }],
+    onArmed: () => {
+      const added = redManager.addBill({ id: 'red-reserve-bill', recipeId: 'build_plan', count: 5, containerUid: redChestUid });
+      systemMessage(room, null, 'Campaign "Autonomous arms race": Red Sentinel withdrew the Red-produced uzi + 4 9mm rounds from the real red chest, equipped it and is standing by on hold. ' + (added ? 'The Red BaseManager added a real build_plan x5 reserve bill and sent Red Sentinel back to work; a defend (attack) alert will interrupt that job when Blue reaches the yard.' : 'No reserve job could be added.'), true);
+    },
+  });
+  const record = { id: 'campaign-' + seq, name: 'Autonomous arms race', blueManagerId: blueManager.id, redManagerId: redManager.id, missionId: mission.id, defenseId: defense.id,
+    blueChestUid, redChestUid, blueFurnaceUid, redFurnaceUid, raiderId: raider.id, redDefenderId: redDefender.id, blueHelperId: blueHelper.id, redHelperId: redHelper.id, startedAt: Date.now() };
+  (room._campaignDemoRecords = room._campaignDemoRecords || []).push(record);
+  room.changed(true);
+  const message = 'Autonomous arms race started [' + record.id + '] in a fresh-room tools-only setup: Blue Raider + Blue Quartermaster and Red Sentinel + Red Forgehand each hold only an axe + pickaxe; both chests start empty of ingredients. Each base has a real furnace and its own metal/sulfur/high-quality ore nodes + tree. No jobs are written by hand: Blue and Red BaseManagers independently gather, smelt metal/HQM/sulfur and craft a full uzi + 9mm_bullets x4 package. Blue\'s MissionController launches the raid only when its real chest readiness passes; Red\'s DefenceController withdraws its own produced package, arms Red Sentinel on hold, then the Red BaseManager sends that same bot back to a real build_plan x5 job. When Blue reaches the yard a defend alert switches Red to attack: TacticalRuntime interrupts its worker job to fight and would resume it after the threat clears. Full normal-speed run takes roughly 16-17 minutes (~976 s simulated); watch the furnaces/bots or use /campaign status.';
+  systemMessage(room, null, message, true);
+  room.agents.record('command:campaign', { by: client.id, campaignId: record.id, missionId: mission.id, defenseId: defense.id, blueManagerId: blueManager.id, redManagerId: redManager.id,
+    bots: [raider.id, blueHelper.id, redDefender.id, redHelper.id], blueChestUid, redChestUid, blueFurnaceUid, redFurnaceUid, resources: resourcesByTeam });
+  return { handled: true, command: 'campaign', ok: true, campaignId: record.id, missionId: mission.id, defenseId: defense.id, blueManagerId: blueManager.id, redManagerId: redManager.id,
+    bots: [raider.id, blueHelper.id, redDefender.id, redHelper.id], blueBots: [raider.id, blueHelper.id], redBots: [redDefender.id, redHelper.id], blueChestUid, redChestUid, blueFurnaceUid, redFurnaceUid, message };
+}
+
 // Returns {handled:true, command, ok, ...}; non-slash text is not handled here.
 function handleChatCommand(room, client, text, payload = {}) {
   const raw = typeof text === 'string' ? text.trim() : '';
@@ -795,6 +1002,7 @@ function handleChatCommand(room, client, text, payload = {}) {
   if (command === 'tactics') return tacticsDemoCommand(room, client, args, payload && typeof payload === 'object' ? payload : {});
   if (command === 'base') return baseDemoCommand(room, client, args, payload && typeof payload === 'object' ? payload : {});
   if (command === 'mission') return missionDemoCommand(room, client, args, payload && typeof payload === 'object' ? payload : {});
+  if (command === 'campaign') return campaignDemoCommand(room, client, args, payload && typeof payload === 'object' ? payload : {});
   if (command === 'squad') return squadOrderCommand(room, client, args);
   if (command === 'formation') return squadFormationCommand(room, client, args);
   if (command === 'role') return squadRoleCommand(room, client, args);
@@ -807,7 +1015,7 @@ function handleChatCommand(room, client, text, payload = {}) {
     return { handled: true, command: 'noclip', ok: true, enabled: !!client.noclip, message };
   }
   if (command === 'help') {
-    const message = 'Commands: /spawnbot [name] - standing bot where you look. /work [name] - Miner job beside ore. /spawnnode [stone|metal|sulfur|high_quality_metal] - ore where you look. /spawntree [pine|birch|maple|spruce] - tree where you look. /spawnhemp - hemp where you look. /noclip - toggle collision-free flying (WASD, Space/Ctrl, Shift faster). /kickbots - remove every bot. /give [item] [amount] - give yourself any item at any stack size (amount defaults to 1). /day - make it daytime. /night - make it nighttime. /squad [squadId] <attack|hold|retreat> - set tactical squad orders. /formation <squadId> <line|column|wedge> [spacing] - set opt-in squad formation. /role <botId> <leader|follower|flanker> - assign a fighter role. /tactics [rifle|bow|patrol] - start a tactical bot demo where you look (default rifle skirmish; bow = archer vs rifleman; patrol = blue squad walking a loop). /base [quick|raid] - start a production demo yard where you look (quick = build_plan craft; raid = gunpowder x5 -> rifle_ammo x1 chain on a real furnace). /mission [status] - start a full two-base raid demo where you look (ready chest -> equip -> stage -> travel -> C4 breach -> assault -> loot -> return -> deposit); status prints its live phase. /help - show this.';
+    const message = 'Commands: /spawnbot [name] - standing bot where you look. /work [name] - Miner job beside ore. /spawnnode [stone|metal|sulfur|high_quality_metal] - ore where you look. /spawntree [pine|birch|maple|spruce] - tree where you look. /spawnhemp - hemp where you look. /noclip - toggle collision-free flying (WASD, Space/Ctrl, Shift faster). /kickbots - remove every bot. /give [item] [amount] - give yourself any item at any stack size (amount defaults to 1). /day - make it daytime. /night - make it nighttime. /squad [squadId] <attack|hold|retreat> - set tactical squad orders. /formation <squadId> <line|column|wedge> [spacing] - set opt-in squad formation. /role <botId> <leader|follower|flanker> - assign a fighter role. /tactics [rifle|bow|patrol] - start a tactical bot demo where you look (default rifle skirmish; bow = archer vs rifleman; patrol = blue squad walking a loop). /base [quick|raid] - start a production demo yard where you look (quick = build_plan craft; raid = gunpowder x5 -> rifle_ammo x1 chain on a real furnace). /mission [status] - start a full two-base raid demo where you look (ready chest -> equip -> stage -> travel -> C4 breach -> assault -> loot -> return -> deposit); status prints its live phase. /campaign [status] - start the full autonomous two-base arms race in a fresh room: both bots-only bases really gather raw nodes/trees, smelt and craft their own uzi+ammo package; Blue launches the raid when readiness passes and Red defends with its produced package; status reports both bases, production and defense. /help - show this.';
     systemMessage(room, client, message);
     return { handled: true, command: 'help', ok: true, message };
   }
@@ -816,4 +1024,4 @@ function handleChatCommand(room, client, text, payload = {}) {
   return { handled: true, command, ok: false, reason: 'unknown_command', message };
 }
 
-module.exports = { handleChatCommand, missionDemoCommand, groundHeightAt, pointInPoly, readTarget, validateGroundTarget, parseGiveArgs, resolveGiveItem, giveCommand, timeCommand, DAY_COMMAND_TIME, NIGHT_COMMAND_TIME, DEFAULT_SPAWN_NAME, SPAWN_REACH, GROUND_TOLERANCE, WORK_ORE_RADIUS, WORK_HITS };
+module.exports = { handleChatCommand, missionDemoCommand, campaignDemoCommand, groundHeightAt, pointInPoly, readTarget, validateGroundTarget, parseGiveArgs, resolveGiveItem, giveCommand, timeCommand, DAY_COMMAND_TIME, NIGHT_COMMAND_TIME, DEFAULT_SPAWN_NAME, SPAWN_REACH, GROUND_TOLERANCE, WORK_ORE_RADIUS, WORK_HITS };

@@ -127,6 +127,39 @@ class BaseManager {
     this.running = true; this.startedAt = Date.now(); this.runtime.baseManagers.set(id, this);
   }
 
+  // Add a one-shot bill while the manager is already running. Used by the
+  // autonomous Phase 7 campaign to send a worker back to productive work only
+  // after its base has armed its defending squad from produced stock.
+  addBill(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const rid = raw.recipeId !== undefined ? raw.recipeId : raw.recipe;
+    const wantedName = raw.itemId || raw.item;
+    const recipe = rules.CRAFT_RECIPES.find((r) => r.id === rid) || (wantedName ? rules.CRAFT_RECIPES.find((r) => r.outId === wantedName) : null);
+    let itemId, recipeId;
+    if (recipe) { itemId = recipe.outId; recipeId = recipe.id; }
+    else {
+      const candidate = wantedName !== undefined ? wantedName : rid;
+      if (!Object.values(config.FURNACE_RECIPES).some((r) => r.output === candidate)) return null;
+      itemId = candidate; recipeId = null;
+    }
+    const listed = Array.isArray(raw.containerUids) ? raw.containerUids.filter((u) => typeof u === 'string' && u) : null;
+    const containerUid = listed && listed.length ? listed[0] : (typeof raw.containerUid === 'string' && raw.containerUid ? raw.containerUid : (this.plan.targets[0] && this.plan.targets[0].containerUid));
+    if (!containerUid) return null;
+    const containerUids = [...new Set([containerUid, ...(listed || [])])];
+    const defaultCount = recipe ? recipe.outCount : 1;
+    const count = raw.count !== undefined ? Math.floor(Number(raw.count)) : defaultCount;
+    if (!Number.isSafeInteger(count) || count <= 0) return null;
+    const bid = cleanText(raw.id || ('bill-' + (this.bills.size + 1)), 48, 'bill-' + (this.bills.size + 1));
+    if (this.bills.has(bid)) return null;
+    const furnaceUid = typeof raw.furnaceUid === 'string' && raw.furnaceUid ? raw.furnaceUid : (this.plan.furnaceUid || null);
+    const after = [...new Set((Array.isArray(raw.after) ? raw.after : []).map((x) => cleanText(x, 48, '')).filter(Boolean))];
+    const bill = { id: bid, recipeId, itemId, count, containerUid, containerUids, furnaceUid, after };
+    this.plan.bills.push(bill);
+    this.bills.set(bid, { ...bill, status: 'open', jobId: null, attempts: 0, gap: null, gapDetail: null, completedAt: null, aggregate: false });
+    this.room.agents.record('manager:bill_added', { manager: this.id, billId: bid, recipeId, itemId, count, containerUid, after });
+    return { ...bill };
+  }
+
   _yieldForHits(state, itemId, hits) {
     const total = rules.RESOURCE_TYPES[state.type].rewards[itemId] || 0, start = state.hitsTaken || 0;
     let gained = 0;

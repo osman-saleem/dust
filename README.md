@@ -4,9 +4,9 @@ Dust is a Three.js island survival and building game. It now runs as a shared
 multiplayer world over WebSockets.
 
 > **Current bot-work handoff:** [`BOT_WORK_HANDOFF.md`](BOT_WORK_HANDOFF.md) —
-> status (Phases 1–6 done; the first Phase 7 mission-controller slice landed,
-> the rest of Phase 7 and Phase 8 left), test commands, in-game showcase
-> commands and next steps for another agent.
+> status (Phases 1–7 done, including the autonomous tools-only arms race;
+> Phase 8 hardening/tuning remains), test commands, in-game showcase commands
+> and next steps for another agent.
 
 ## Play
 
@@ -92,9 +92,10 @@ back to gameplay as with ordinary chat):
 /tactics [rifle|bow|patrol]                         start a tactical bot demo where you look
 /base [quick|raid]                                  start a production demo yard where you look
 /mission [status]                                   start a full two-base raid demo where you look
+/campaign [status]                                  start the autonomous tools-only arms race in a fresh room
 ```
 
-### Bot showcase commands (`/tactics`, `/base`, `/mission`)
+### Bot showcase commands (`/tactics`, `/base`, `/mission`, `/campaign`)
 
 These are the playable entry points for the Phase 5/6/7 bot systems (the same
 systems the `dbg/*_unit.js` probes drive). The start forms take the strict
@@ -169,6 +170,53 @@ replicated.
   status/phase, blue and red alive counts, wall state and failure reason.
   Losing the breacher before the wall falls fails cleanly (`breacher_lost`)
   and puts survivors on `hold`.
+- **`/campaign [status]`** is the complete Phase 7 autonomous arms race; it
+  needs a completely fresh room (`?room=...`; no bots, bases, build/deployables,
+  navigation arena or mission yet). Around the aim point it builds two exactly
+  mirrored real bases (Blue foundation/chest/furnace at -U, Red at +U, with
+  Red's chest and furnace the point-reflections of Blue's) and places four
+  real raw resource sites per faction: a metal node, a sulfur node, a
+  high-quality-metal node and a real tree. `Blue Raider` + `Blue Quartermaster`
+  and `Red Sentinel` + `Red Forgehand` each start with **only an axe1 and
+  pickaxe1**; both chests contain zero produced items. Red's chest holds only
+  non-ingredient loot (`bandage` x3 + `berries` x12). Each base has its own
+  real `BaseManager` and furnace, with bills `uzi` x1 and `9mm_bullets` x1 (the
+  game's real 4-round recipe) and no hand-written jobs. The managers really
+  chop/mine the nodes, smelt metal210 + high_quality_metal10 + sulfur100 +
+  charcoal in their own furnaces, then craft each base's own complete strike
+  package `uzi:1, 9mm_bullets:4` into its own chest. Blue's MissionController
+  stays in `preparing` until `readiness()` proves that real package exists,
+  then withdraws/equips it and launches a real raid (no wall in this compact
+  open-yard package: `equipping -> staging -> travel -> assault -> loot ->
+  returning -> depositing -> complete`). Red's `DefenceController` waits for
+  its own produced package, withdraws/equips it with real WorkerRunner
+  actions, registers `Red Sentinel` on the red tactical squad and stands it on
+  `hold`. Its `onArmed` hook then uses `BaseManager.addBill()` to add a real
+  `build_plan` x5 reserve bill; the same now-armed worker gets dispatched back
+  to a real running craft job. When Blue reaches the yard the mission's
+  `assault` transition issues the defend alert: `TacticalRuntime` records
+  `tactic:defense_order`, switches Red to `attack`, sees the hostile while the
+  craft action is busy, cancels/refunds that action and interrupts Red
+  Sentinel's **same** WorkerRunner run (`worker:interrupted`,
+  `tactic:worker_interrupted`, `tactic:defense_order`). If the threat clears,
+  the existing tactical resume path calls `worker.resume` on that same run and
+  records `tactic:defense_resumed`; `dbg/tactics_defense_unit.js` proves the
+  craft is refunded, the job resumes and finishes as build_plan1. In the
+  full campaign both sides fire real uzi rounds: measured deterministic run
+  finishes at **9761 x 100 ms ~= 976 s (~16.3 min real normal-speed)** in
+  budget, Blue's raider survives at 136 hp, Red Sentinel dies, Blue hits 7
+  times and Red fires 4 shots / lands 1 hit (tactics totals 19 shots, 8 hits).
+  Killed bots now physically drop every inventory stack as ordinary world
+  drops (`Room.dropBotLoot` / `drop:add`) at the body; Red's death drops its
+  uzi, ammo, axe and pickaxe, fails/invalidate its active reserve bill/job
+  (`removed`) and releases all reservations. Loot `bandage3 + berries12` is
+  physically withdrawn from Red's chest, carried home and deposited into
+  Blue's chest. One public Dust line is printed per mission phase plus an
+  arming line and the tools-only starting explanation; no commands/jobs are
+  needed during the run. `/campaign status` prints Blue mission status/phase,
+  both chests' uzi/9mm counts, both managers' bill statuses, Red defence state
+  and the defender's tool/tactical/defending state. Full normal-speed run
+  takes roughly 16–17 minutes; watch the real furnaces/bots meanwhile.
 - Arena sharing: `/tactics`/`/base` reuse an existing arena (e.g. from `/work`)
   only when the aimed point is inside its bounds. `/mission` additionally
   requires its whole two-base layout to fit inside the arena (about 20 m
@@ -193,6 +241,18 @@ replicated.
   restock; the full nine-transition run with physical withdrawals, staging
   movement, two real C4 explosions, real gunfire hits, loot carry-back and
   final chest contents; `/mission status`; and the `breacher_lost` failure.
+  `node dbg/campaign_unit.js` **13/13** is the Phase 7 acceptance probe:
+  tools-only fresh-room start; both mirrored bases' independent raw-node→
+  smelt→craft production with real readiness gates; actual gathered/smelted
+  conservation; Red arms from its own package and returns to a real job;
+  defend alert + real craft-job interrupt; full autonomous raid through loot
+  deposit with both sides firing; `/campaign status`; death drops/job
+  invalidation/reservation release; and optional unknown-target scouting
+  (SC1, real WorkerRunner waypoint movement then discovery reveal).
+  `node dbg/tactics_defense_unit.js` **6/6** covers the general visible-threat
+  defense interrupt while a timed WorkerRunner craft is busy: no damage needed,
+  craft refunded, same run suspended, held while threat fresh, resumed after
+  `forgetMs` and completed; explicit `hold` never triggers it.
 
 ### Administration and flight commands
 
@@ -2676,11 +2736,16 @@ This is a working small-arena tactical slice, **not full Phase 6**. Opt in with
   activity cards. Bot C4 planting and the breach order are implemented (see
   the breach paragraphs above).
 
-### Phase 7 — mission controller and first raid slice
+### Phase 7 — mission controller and autonomous first raid (done)
 
-The first Phase 7 slice is implemented in `server/agents/missions.js`. This is
-not the whole roadmap phase; the remaining gaps are listed under **Phase 7
-status** below.
+**Phase 7 is implemented** in `server/agents/missions.js` with the `/campaign`
+provisioning in `server/commands.js`. The first `/mission` slice remains the
+walled-C4 sandbox showcase described in this section; the completion slice is
+the autonomous tools-only `/campaign` arms race documented below and in the
+Chat commands section. The original done-when criterion is met by
+`dbg/campaign_unit.js`: two mirrored bases starting from tools only
+independently gather raw nodes/trees, smelt, craft each their own raid
+package, and one launches a real raid with no human job writes.
 
 - **Campaign state and readiness gate.** `MissionRuntime` /
   `MissionController` attach lazily at `runtime.missions` through
@@ -2701,9 +2766,12 @@ status** below.
   reported, and restoring the actual rifle stacks lets the next ticks enter
   `equipping` (probe G1).
 - **Phase state machine.** Allowed transitions are
-  `preparing -> equipping -> staging -> travel -> breach -> assault -> loot ->
-  returning -> depositing -> complete`, with `failed` reachable from every
-  live phase. `MISSION_TRANSITIONS` is enforced on every change; each change
+  `preparing -> equipping -> [scouting ->] staging -> travel -> [breach ->]
+  assault -> loot -> returning -> depositing -> complete`, with `failed`
+  reachable from every live phase. `scouting` is used only when an optional
+  unknown target is configured; `breach` is used when the objective has a
+  wall and is skipped (travel -> assault) for the compact open-yard campaign
+  package. `MISSION_TRANSITIONS` is enforced on every change; each change
   records a `mission:phase` event (`from`, `to`, `reason`, `missionId`) and
   calls the optional `onPhase` observer callback. The `/mission` chat demo
   uses that hook to broadcast a Dust line per phase; snapshots and
@@ -2757,29 +2825,103 @@ status** below.
   (`breacher_lost`; F1 removes the breacher in `breach`: the wall remains
   standing and the survivor is on `hold`), lost looter, failed script steps,
   missing loot/chest, and per-phase timeouts. Missing real stock before equip
-  keeps the campaign in `preparing` instead of failing. Existing game rules
-  still drop a dead bot's physical items, but campaign-level recovery from
-  those drops is not implemented yet.
+  keeps the campaign in `preparing` instead of failing. On lethal combat
+  removal a bot now drops every physical inventory stack as ordinary world
+  drops at its body (`Room.dropBotLoot`, `drop:add`); its cancelled job is
+  failed/reopened through the normal BaseManager monitor path and all job
+  reservations release. A surviving defender resumes its interrupted job; a
+  wiped raid squad leaves the terminal `failed` campaign (abort), which is the
+  documented Phase 7 recovery behavior.
 - **Probe.** `node dbg/mission_unit.js` **13/13** (H1, V1, R1, S1, S1b, G1,
   S2-S7, F1). The deterministic full `/mission` run completes in 839 x 50 ms
   `Room.tick` steps (~42 s simulated; room runs normally at 20 Hz): both blue
   raiders finish at 150 hp, both red defenders are dead, tactics records 78
   shots / 10 hits, exactly two `c4:explode` broadcasts hit the wall (`destroyed
   false` then `true`), and the final blue chest is the red loot exactly.
-- **Phase 7 status — first slice only.** Implemented: campaign record +
-  validated state machine, real-stock readiness, and an in-game sandbox raid
-  that physically equips from real chests, stages, travels, breaches with real
-  C4, fights with real tactics, loots, returns and deposits. **Not yet
-  implemented:** both factions starting from tools only and independently
-  gathering/building/crafting their own strike packages (the demo provisions
-  the bases, blue chest package, red loot and red defenders), autonomous red
-  production/defense preparation, a defending squad interrupting its own
-  WorkerRunner jobs to receive defense orders, scouting/unknown target
-  location, campaign rebuild/abort after death drops or theft (beyond the
-  terminal `failed` path above), a general mission-definition API for other
-  objective types, and a spectator UI. The Phase 7 done-when criterion (two
-  bases from tools only, both autonomous, one launches a real raid with no
-  human jobs) is therefore **not yet met**. Phase 8 remains not started.
+- **Scouting for an unknown target.** `objective.scout` accepts authored
+  search `points`, hidden `target {x,z}`, `radius` and optional `botId`. The
+  mission equips first, then enters `scouting` instead of `staging`. Snapshots
+  show `objective.targetKnown:false` with target chest/wall ids redacted (and
+  `scout.discovered:false`). A living squad member actually walks each
+  waypoint through WorkerRunner `goto`; only when physically within `radius`
+  of the hidden target does the controller set `targetKnown:true`, reveal the
+  objective ids, record `mission:scout_found` and transition
+  `scouting -> staging` (`target_located`). Exhausting every point without
+  finding it fails cleanly with `target_not_found`. Campaign probe SC1 covers
+  redaction, real search movement and discovery; known-target missions never
+  enter this phase.
+- **Defending squad interrupts its jobs and receives defense orders.**
+  `DefenseController` (`room.createDefense(def)`, `getDefense`,
+  `listDefenses`) waits for its manager's real defence-package readiness,
+  runs real WorkerRunner withdraw/equip steps, then registers the defender
+  in TacticalRuntime (standing `hold` for the campaign). `BaseManager.addBill`
+  lets the arming hook return that same bot to a real job; `alert()` switches
+  the squad to `attack` when the raid reaches `assault` (`defense:alert`).
+  `TacticalRuntime.observe` now detects a personally visible hostile while an
+  attack-order registered worker is running any ordinary WorkerRunner job,
+  including during a busy timed action. It records `tactic:defense_order`
+  (`reason:'visible_threat'`, threat id, run id, step), increments
+  `stats.defenseOrders`/`stats.interruptions`, cancels/refunds the in-flight
+  action through `WorkerRunner.interrupt`, sets `defending`/`pausedWorker`,
+  and fights only while the threat is fresh. When the threat clears and
+  `forgetMs` expires, the existing resume path calls `worker.resume` on the
+  **same** run, clears `defending`, and records `tactic:defense_resumed`
+  (`stats.defenseResumes`). Explicit `hold` never triggers the interrupt.
+  `dbg/tactics_defense_unit.js` **6/6** (B1–B6) covers all of this, including
+  the refunded build_plan craft finishing as build_plan1 after resume.
+- **Autonomous tools-only arms race (`/campaign`).** `campaignDemoCommand`
+  provisions two mirrored real yards/furnaces, per-base raw metal/sulfur/
+  high-quality-metal nodes + tree, and four workers with only axe+pickaxe.
+  Two independent BaseManagers run the real `uzi` + `9mm` bills (gather raw →
+  furnace smelt metal/HQM/sulfur + charcoal → craft). No stock is injected
+  and no jobs are written from the test. Blue's MissionController waits in
+  `preparing` until `BaseManager.readiness()` passes on the actual blue chest,
+  then withdraws/equips its produced uzi+ammo and launches the raid. Red's
+  DefenceController arms Red Sentinel from Red's produced chest on `hold`,
+  `onArmed` adds the `build_plan` x5 reserve bill via `BaseManager.addBill`,
+  and the Red BaseManager dispatches that same bot on a real craft job. When
+  Blue reaches the yard the assault transition calls `defense.alert()`: Red
+  switches to attack, sees Blue while its craft action is busy, and the same
+  WorkerRunner run is interrupted/refunded under defense order as above.
+  Blue wins the small firefight (both sides fired real shots; Blue survived
+  at 136 hp), kills Red Sentinel (whose whole inventory drops physically as
+  world drops), loots bandage3+berries12 from the red chest, returns and
+  deposits them in the blue chest. `BaseManager.addBill` adds a real bill to
+  a running manager; `Room.dropBotLoot` implements physical bot death drops.
+- **Phase 7 completion probes and measured acceptance run.**
+  `node dbg/campaign_unit.js` **13/13** (H1, V1, C1, C1b, P1, P2, P3, D1, D2,
+  F1, F2, R1, SC1). Deterministic `Room.tick` run: 9761 x 100 ms ticks
+  (~976 s simulated, about 16.3 minutes at normal game speed) to
+  `preparing -> equipping -> staging -> travel -> assault -> loot -> returning
+  -> depositing -> complete`; both bases complete 5 gather_deliver + 2
+  craft_bill jobs with jobsFailed0 before readiness, both furnaces produce
+  metal210 + high_quality_metal10 + sulfur100 + charcoal, all six nodes are
+  mined and both trees chopped. The 19-shot fight records 8 hits: Blue hits7,
+  Red fires4 shots and lands1 (leaving Blue at 136 hp), flinches7,
+  suppressions11, defenseOrders1, interruptions1. Death drops contain the
+  dead Red Sentinel's uzi1 + its 9mm + axe + pickaxe; its reserve bill fails
+  (`removed`) and no reservations remain. This satisfies the Phase 7
+  done-when: both mirrored bases start from tools only, independently gather,
+  build and craft a complete raid package, and one autonomously launches a
+  real raid with no human writing jobs. `dbg/tactics_defense_unit.js` **6/6**
+  adds the focused interrupt/resume proof, and the earlier sandbox
+  `dbg/mission_unit.js` **13/13** remains the walled C4/siege showcase proof.
+- **Phase 7 status — DONE.** All Phase 7 roadmap items are implemented and
+  probe-verified: campaign state with strike-package requirement; real-stock
+  readiness; real equip/staging/travel/breach/assault/loot/return/deposit
+  phases; optional scouting for an unknown target; defending squad interrupting
+  its own WorkerRunner job for defense orders and resuming when safe; death
+  drops plus job/reservation invalidation and terminal campaign abort; two
+  mirrored autonomous bases in one room launching the first real raid with no
+  human-written jobs; observer hooks (`onPhase`, `mission:*`/`defense:*`
+  events, detached snapshots, `/mission status`, `/campaign status`).
+  Scope notes (not unmet roadmap gates): the compact autonomous campaign uses
+  an open-yard `uzi` + 4 rounds package (no C4/wall; `/mission` still proves
+  the breach path), full normal-speed production takes ~16 minutes, helpers
+  are neutral civilians, showcase combat tuning is asymmetric for a decisive
+  Blue win, and the observer surface is chat/status/events/snapshots rather
+  than a dedicated spectator window. Missions/defences are derived in-memory
+  state; durable persistence is Phase 8, which remains not started.
 
 ## Persistent world state
 
