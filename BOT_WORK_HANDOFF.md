@@ -10,6 +10,12 @@ stale and now point here. `README.md` and `server/README.md` are the docs of
 record for every implemented slice; `todo-progress.md` is the append-only
 ledger with the commit, probe and result of every slice.
 
+**Starting a new chat to continue navigation?** Read
+[`NAVIGATION_HANDOFF.md`](NAVIGATION_HANDOFF.md) first: it is the focused
+next-agent brief for walking in constructed bases, current verification
+commands, scope boundaries and gotchas. Use this file for full historical
+context.
+
 ---
 
 ## 1. Short answer: where are we?
