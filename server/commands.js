@@ -14,6 +14,9 @@ const baseBlueprints = require('./base-blueprints');
 
 const DEFAULT_SPAWN_NAME = 'Scout';
 const SPAWN_REACH = 120;
+// /walkto may aim at far destinations (e.g. a base built across the island):
+// the 120 m /spawnbot creation reach does not apply to walking a bot there.
+const WALKTO_REACH = terrain.WORLD_SIZE;
 const GROUND_TOLERANCE = 0.22;
 const SYSTEM_NAME = 'Dust';
 const SYSTEM_COLOR = '#8fd5ff';
@@ -82,7 +85,8 @@ function validateGroundTarget(room, client, payload, usage) {
   const dx = target.x - eye[0], dy = target.y - eye[1], dz = target.z - eye[2];
   const distance = Math.hypot(dx, dy, dz);
   if (!(distance > 1e-4)) return { ok: false, message: 'Aim at the ground in front of you.' };
-  if (distance > SPAWN_REACH) return { ok: false, message: 'That spot is too far away (maximum ' + SPAWN_REACH + ' m).' };
+  const reach = usage === '/walkto' ? WALKTO_REACH : SPAWN_REACH;
+  if (distance > reach) return { ok: false, message: 'That spot is too far away (maximum ' + reach + ' m).' };
   // The camera ray is rebuilt from the room's authoritative owner pose. A
   // stale/spoofed target outside the current view cone is refused.
   const cp = Math.cos(p.pitch), sp = Math.sin(p.pitch), sy = Math.sin(p.headYaw), cy = Math.cos(p.headYaw);

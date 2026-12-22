@@ -732,7 +732,18 @@ class TerrainWalker {
     while (remaining > 1e-9 && state.index < state.waypoints.length) {
       const wp = state.waypoints[state.index];
       const dx = wp.x - p.x, dz = wp.z - p.z, d = Math.hypot(dx, dz);
-      if (d <= 1e-7) { state.index++; if (this._gatesNeedAttention(state)) { gateStop = true; break; } continue; }
+      if (d <= 1e-7) {
+        // Same-(x,z) vertical step (a real <= STEP_UP link kept by the local
+        // graph): move y at walking speed instead of skipping it silently.
+        const dy = wp.y - p.y;
+        if (Math.abs(dy) > 1e-7) {
+          const need = Math.abs(dy), stepY = Math.min(remaining, need);
+          p.y += Math.sign(dy) * stepY; remaining -= stepY; moved = true;
+          if (stepY >= need - 1e-9) state.index++; else break;
+        } else state.index++;
+        if (this._gatesNeedAttention(state)) { gateStop = true; break; }
+        continue;
+      }
       const step = Math.min(remaining, d);
       lastHeading = Math.atan2(-dx, -dz);
       p.x += dx / d * step; p.z += dz / d * step;
@@ -761,7 +772,7 @@ class TerrainWalker {
     }
     if (moved && lastHeading !== null) {
       p.yaw = lastHeading; p.headYaw = lastHeading; p.pitch = 0; p.moving = true; p.speed = state.speed; p.onGround = true; p.sprinting = false;
-    }
+    } else if (moved) { p.moving = true; p.speed = state.speed; p.onGround = true; p.sprinting = false; }
     if (state.index >= state.waypoints.length) {
       p.x = state.goal.x; p.z = state.goal.z;
       if (state.structureAware) { const lastWp = state.waypoints[state.waypoints.length - 1]; p.y = lastWp ? lastWp.y : nav.heightAt(p.x, p.z); }

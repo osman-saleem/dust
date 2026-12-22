@@ -3277,8 +3277,8 @@ catalog still do outdoor travel and trees/rocks/logs; they were not redone.
   bot bodies are not mutual obstacles. WorkerRunner/TacticalRuntime/missions
   still use their old small-arena/staged movement and are not wired to this
   navigator yet; Phase 8 is untouched.
-- **Probes.** `node dbg/nav_interior_unit.js` — **ALL PASS 11/11** (I1–I10,
-  I5b): authoritative geometry from real records + cache; hut route only
+- **Probes.** `node dbg/nav_interior_unit.js` — **ALL PASS 13/13** (I1�I12,
+  I5b; I11/I12 cover the follow-up fixes below): authoritative geometry from real records + cache; hut route only
   through the 1.5 m doorway at foundation-top height with furniture/wall
   clearance; real command flow `/basegen hut` → `/spawnbot` → aimed
   `/walkto` opens via the timed action, crosses at floor height, closes
@@ -3305,6 +3305,67 @@ catalog still do outdoor travel and trees/rocks/logs; they were not redone.
   dbg/terrain_navigation_unit.js` 11/11, `node dbg/nav_obstacles_unit.js`
   11/11, real-Edge `node dbg/nav_obstacles_browser.js` LIVE_BROWSER_OK true)
   and `node dbg/base_blueprints_unit.js` remains 36/36.
+
+
+#### Navigation slice 2 follow-up fixes (2026-12-22, after first user testing)
+
+- **Rotated / offset stair seams.** A rotated building (the `-45°` `/basegen
+  tower` seed `tower1`) can have the top tread of a staircase and its
+  upper-floor exit tile separated by a 0.2–0.4 m seam where no 0.2 m lattice
+  cell centre lies on any surface (`surfaceHeightAt` empty in between). The
+  normal neighbour/diagonal rules therefore left the staircase top
+  disconnected from the upper floor and `/walkto` to any upper storey of
+  that tower was `unreachable`. `NavWorld` now adds **same-level seam bridges**
+  between walkable nodes at most 0.45 m / 2 cells apart (`|dy| ≤ 0.08` only)
+  when the straight span is clear of every blocker by ≥90% of the clearance
+  and no intermediate cell already links them (so normal routes and obstacle
+  corners are untouched); tested seeds `tower1`, `t2`, `t3`, `t4` + auto
+  tower `a1` all reach every storey now. Probe I11 walks tower1 from outside
+  to storey 2 (base+6) through the real staircases.
+- **Stairs no longer look like flying.** The earlier stair surface took the
+  top of the *nearest tread centre* for every cell: a quantised step function
+  whose compressed path segments could have slopes up to 2.5× (bot y jumped
+  ~0.5 m per 100 ms tick on its way up). `stairHeightAt` now interpolates
+  continuously along the centreline polyline through the real tread tops
+  (same 45° slope as the staircase, landing stays flat). Also: zero-horizontal
+  waypoint steps are no longer dropped by collinear compression; when a
+  `<=0.55 m` same-cell step remains it is walked at the normal 3.2 m/s rate
+  (vertical movement is time-based, never an instant y snap). I11 asserts
+  max dy per 100 ms tick ≤0.55 m while climbing.
+- **Connectors are validated against the building.** The local terrain node →
+  global terrain grid connector is a straight span. Before, only terrain
+  sampling was checked, so a far-away route could use a connector that cut
+  through the hut corner (symptom: 385 m far walk died at the door with
+  `door_out_of_range` because the gate “near” waypoint was a wall-corner
+  connector point 5 m from the door). `buildLocalGraph` now samples every
+  connector against all clusters' structure blockers at the terrain height
+  there (`connectorClear`); wall/slab-crossing connectors are rejected.
+  Probe I12: a bot spawned at `(160,-160)` walks the ~404 m route into the
+  hut at (-221,-134) and arrives inside at foundation-top height.
+- **Far aimed `/walkto`.** Aimed `/walkto` reused `validateGroundTarget`'s
+  `SPAWN_REACH = 120 m` limit (meant for `/spawnbot`). `/walkto` now uses
+  `WALKTO_REACH = terrain.WORLD_SIZE` (8400 m) so a player can aim at a far
+  base and send the bot there; `/spawnbot` still refuses beyond 120 m. The
+  explicit `x z [storey]` form was never distance-limited. The world is not
+  "only nav-meshed near spawn": the 8 m terrain graph is whole-island and
+  `NavWorld` builds local clusters from every structure record in the room;
+  the only previous far blocker was this command limit plus the connector
+  cut-through bug.
+- **Height.** There is no building-height cap in the navigator. Storeys are
+  matched geometrically (`goal.level` → `floorBase + level*3`, ±0.8 m; aimed
+  y ±0.35 m); the optional storey argument accepts 0..32 (96 m above the
+  cluster's lowest structural surface) and aimed heights have no extra cap.
+  The only size cap is area: a cluster over 90,000 cells (~60 m square)
+  reports `structure_too_large`. Probe I11 covers 3 storeys/9 m; fuzzing
+  tower seeds reached base+6. Navigation never introduces a vertical jump:
+  every edge is a real `|dy| ≤ 0.55 m` step or stair ramp.
+- **Probes after follow-up (branch + merged master):** `node
+  dbg/nav_interior_unit.js` **ALL PASS 13/13** (I1–I12; I11 tower, I12 far
+  aimed walk); real-Edge `node dbg/nav_interior_browser.js`
+  **LIVE_BROWSER_OK true** with three flows: hut, townhouse storey 1, and
+  rotated tower storey 2 (arrived at base+6, gateCount 2, opened 2/closed 2,
+  max dy per poll 0.49 m, zero page errors). Established 38-probe sweep green
+  on branch and merged primary (see `todo-progress.md` last entries).
 
 
 ## Persistent world state
