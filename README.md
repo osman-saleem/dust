@@ -2378,6 +2378,25 @@ This is a working small-arena tactical slice, **not full Phase 6**. Opt in with
   `/role` flanker then leader promotion (bot-alpha demoted to follower) with
   invalid role/bot rejection; `/help` lists the commands; tactics-disabled
   room refuses all three cleanly.
+- **Bow fighters.** `register` now also accepts a bot holding a real `bow`
+  (`['rifle','uzi','bow']`), equips it, and treats the bow as a single-arrow
+  weapon (`_specFor`: magazine 1, ammoId `arrow`). A bow shot uses
+  `runtime.aimBowAt` (ballistic) then the same deterministic per-shot flinch/
+  aim-error perturbation as firearms and launches a real authoritative arrow
+  through `Room.botFireArrow` (no targetId so our aim is kept); `Room.tick`
+  simulates the arrow like any other. After a shot the 900 ms `bowReloadMs`
+  nock takes one physical `arrow` from the bot inventory via the shared
+  `_finishReload` path (reloads/roundsLoaded counters), or ends `out_of_ammo`
+  when the quiver is dry — no invented arrows. `node dbg/tactics_bow_unit.js`
+  **5/5** covers: registration (bow in inventory, tool equipped, one nocked
+  arrow, 3 physical arrows untouched; non-weapon rejected); first tick launches
+  one real arrow record (world.arrows 1, shots 1, mag 0, reloading until
+  1000+900); the arrow flies and damages a hostile within 2 s of simulated
+  flight while the archer only fires once; inventory 3→2→1→0 over 4 total
+  shots (1 starting nocked + 3 loaded; reloads 4, roundsLoaded 3), then dry
+  reload → out_of_ammo and 1.5 s of further ticks add no shots/damage.
+  `dbg/tactics_unit.js` still **15/15** (its superseded "bow registration is
+  rejected" assertion now uses an actual non-weapon `pickaxe`).
 - **Verification.** `node dbg/tactics_unit.js` **15/15**: registration/tool/
   inventory validation, squad contact expiry, reaction window with zero
   premature shots, real aim/fire body20 damage/magazine/stats, hold suppress,
@@ -2388,8 +2407,8 @@ This is a working small-arena tactical slice, **not full Phase 6**. Opt in with
   simulation only; no Phase6-specific browser/HUD or spectator UI was added.
 - **Still missing for full Phase6.** Cover suppression, flanking, tactical
   advance/search patterns, and real fight-balance tuning are still missing.
-  Tactical movement and retreat currently use only the rifle/Uzi bot API; bow
-  bots are rejected by register. Squad orders/formations/roles are available
+  Rifle, Uzi and bow fighters are supported; bow hit statistics are not tracked
+  (only shot/nock counters). Squad orders/formations/roles are available
   through the `/squad`, `/formation` and `/role` chat commands; there is no
   dedicated tactical HUD beyond private chat replies and worker activity
   cards. Bot C4 planting and the breach order are implemented (see the breach

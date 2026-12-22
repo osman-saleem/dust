@@ -23,17 +23,17 @@ class TacticalRuntime {
     this.squads = new Map(); this.fighters = new Map(); this.formations = new Map();
     this.defaults = { reactionMs: options.reactionMs ?? 280, aimErrorDeg: options.aimErrorDeg ?? 2.5, sightRange: options.sightRange ?? 36,
       attackRange: options.attackRange ?? 28, forgetMs: options.forgetMs ?? 1800, coverRange: options.coverRange ?? 9, retreatHealth: options.retreatHealth ?? 35, retreatDistance: options.retreatDistance ?? 6, contactTtlMs: options.contactTtlMs ?? 8000,
-      reloadMs: options.reloadMs ?? 2500, flinchMs: options.flinchMs ?? 450, flinchMaxMs: options.flinchMaxMs ?? 1500, calloutStop: clampNum(options.calloutStop, 0.5, 12, 4) };
+      reloadMs: options.reloadMs ?? 2500, flinchMs: options.flinchMs ?? 450, flinchMaxMs: options.flinchMaxMs ?? 1500, calloutStop: clampNum(options.calloutStop, 0.5, 12, 4), bowReloadMs: clampNum(options.bowReloadMs, 100, 10000, 900) };
     this.stats = { registered: 0, contacts: 0, interruptions: 0, resumed: 0, shots: 0, hits: 0, retreats: 0, coverMoves: 0, reloads: 0, roundsLoaded: 0, dryReloads: 0, flinches: 0, formationMoves: 0, calloutMoves: 0 };
   }
   squad(id) { const key = String(id || 'default'); if (!this.squads.has(key)) this.squads.set(key, new SquadBlackboard(key)); return this.squads.get(key); }
   register(botId, options = {}) {
     const rec = this.runtime.get(botId); if (!rec) return null;
     const weapon = options.weapon || rec.player.tool;
-    if (!['rifle', 'uzi'].includes(weapon) || !rules.ITEMS[weapon]) return { ok: false, reason: 'unsupported_weapon' };
+    if (!['rifle', 'uzi', 'bow'].includes(weapon) || !rules.ITEMS[weapon]) return { ok: false, reason: 'unsupported_weapon' };
     if (!rec.inventory.some((s) => s && s.id === weapon && s.count > 0)) return { ok: false, reason: 'weapon_not_in_inventory' };
     rec.player.tool = weapon; rec.loadout.tool = weapon;
-    const spec = rules.GUN_SPECS[weapon];
+    const spec = this._specFor(weapon);
     const st = { botId: rec.id, squadId: String(options.squadId || rec.player.teamId || 'default'), weapon, magazine: spec.magazine, status: 'idle', order: 'attack', targetId: null,
       lastSeen: null, lastSeenAt: null, alertedAt: null, reactAt: null, lastThreatAt: null, lastShotAt: -Infinity, lastHitAt: 0, reloadUntil: 0, shots: 0, hits: 0, interruptions: 0, resumed: 0,
       cover: null, orderedNav: false, goal: null, pausedWorker: false, heardCallout: false, orderTarget: null, breachRunId: null, breachStarted: false,
@@ -109,18 +109,25 @@ class TacticalRuntime {
     }
     found.sort((a, b) => a.distance - b.distance); return found;
   }
+  // Weapon specs: firearms use the shared GUN_SPECS; the bow is a single-arrow
+  // weapon that nocks from real inventory `arrow` items between shots.
+  _specFor(weapon) {
+    if (weapon === 'bow') return { id: 'bow', ammoId: 'arrow', magazine: 1, intervalMs: 0, isBow: true };
+    return rules.GUN_SPECS[weapon];
+  }
+  _reloadMs(st) { return st.weapon === 'bow' ? this.defaults.bowReloadMs : this.defaults.reloadMs; }
   _aimAndFire(st, rec, target, now) {
-    const p = rec.player, spec = rules.GUN_SPECS[st.weapon];
+    const p = rec.player, spec = this._specFor(st.weapon);
     if (st.magazine <= 0) {
       // An empty magazine can only be refilled from the fighter's real
       // inventory reserve. No reserve → out_of_ammo (no invented shots).
       if (!(countInventory(rec, spec.ammoId) > 0)) { st.status = 'out_of_ammo'; return; }
-      if (now >= (st.reloadUntil || 0)) { st.status = 'reloading'; st.reloadUntil = now + this.defaults.reloadMs; }
+      if (now >= (st.reloadUntil || 0)) { st.status = 'reloading'; st.reloadUntil = now + this._reloadMs(st); }
       return;
     }
     if (now - st.lastShotAt < spec.intervalMs) return;
     st.lastShotAt = now;
-    this.runtime.aimGunAt(p, target, 'body');
+    if (spec.isBow) this.runtime.aimBowAt(p, target); else this.runtime.aimGunAt(p, target, 'body');
     // Deterministic human-like error (no runtime randomness): each shot uses a
     // low-discrepancy pair scaled by configured degrees. Zero error is allowed
     // for controlled tests; production defaults intentionally include several.
@@ -130,16 +137,26 @@ class TacticalRuntime {
     const errorDeg = st.aimErrorDeg * (flinching ? (st.flinchErrorScale || 1) : 1);
     const h = ((st.shots + 1) * 2654435761) >>> 0, rad = errorDeg * Math.PI / 180;
     p.yaw += Math.sin(h) * rad; p.headYaw = p.yaw; p.pitch = clampNum(p.pitch + Math.cos(h * 1.37) * rad, -1.6, 1.6);
+    if (spec.isBow) {
+      // Real arrow launch through Room.botFireArrow (no targetId: it keeps the
+      // ballistic aim + our deterministic error); the arrow is simulated by
+      // Room.tick like any other arrow.
+      const arrow = this.room.botFireArrow(rec.id, {});
+      if (!arrow) return;
+      st.shots++; this.stats.shots++; st.magazine--;
+      if (st.magazine <= 0) { st.status = 'reloading'; st.reloadUntil = now + this._reloadMs(st); }
+      return;
+    }
     const result = this.room.botFireGun(rec.id, { weapon: st.weapon });
     if (!result.accepted) return;
     st.shots++; this.stats.shots++; st.magazine--; if (result.hit) { st.hits++; this.stats.hits++; }
-    if (st.magazine <= 0) { st.status = 'reloading'; st.reloadUntil = now + this.defaults.reloadMs; }
+    if (st.magazine <= 0) { st.status = 'reloading'; st.reloadUntil = now + this._reloadMs(st); }
   }
   // Reload completion: move real rounds from the bot inventory into the
   // magazine (partial reload allowed). With no reserve left the fighter ends
   // out_of_ammo rather than receiving free bullets.
   _finishReload(st, rec) {
-    const spec = rules.GUN_SPECS[st.weapon];
+    const spec = this._specFor(st.weapon);
     const need = Math.max(0, spec.magazine - st.magazine);
     const take = Math.min(need, countInventory(rec, spec.ammoId));
     if (take > 0) removeInventory(rec, spec.ammoId, take);

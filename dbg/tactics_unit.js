@@ -16,7 +16,7 @@ function setup(name) {
   try {
     const r = setup('tactics_core'), t = r.enableTactics({ reactionMs: 200, aimErrorDeg: 0 });
     const reg = t.register('bot-blue', { reactionMs: 200, aimErrorDeg: 0, weapon: 'rifle' });
-    check('opt-in tactical runtime registers an armed fighter with real weapon/inventory, squad id, default attack order, full magazine, reaction delay/aim-error settings', reg.ok && r.registerFighter('bot-blue').weapon === 'rifle' && t.get('bot-blue').magazine === 16 && t.get('bot-blue').squadId === 'blue' && t.get('bot-blue').reactionMs === 200 && t.get('bot-blue').aimErrorDeg === 0 && t.register('bot-red', { weapon: 'bow' }).ok === false, t.get('bot-blue'));
+    check('opt-in tactical runtime registers an armed fighter with real weapon/inventory, squad id, default attack order, full magazine, reaction delay/aim-error settings', reg.ok && r.registerFighter('bot-blue').weapon === 'rifle' && t.get('bot-blue').magazine === 16 && t.get('bot-blue').squadId === 'blue' && t.get('bot-blue').reactionMs === 200 && t.get('bot-blue').aimErrorDeg === 0 && t.register('bot-red', { weapon: 'pickaxe' }).ok === false, t.get('bot-blue'));
     r.agents.tick(1000, 0.05);
     let s = t.get('bot-blue'), red = r.world.players.get('bot-red');
     check('visible hostile contact is called out on the squad blackboard and holds fire for the configured human-like reaction delay', s.status === 'reacting' && s.targetId === 'bot-red' && s.shots === 0 && s.reactAt === 1200 && red.health === 100 && t.squad('blue').contactsFresh(1000).length === 1 && r.squadSnapshot('blue').contacts[0].sourceId === 'bot-blue', { s, board: r.squadSnapshot('blue') });
