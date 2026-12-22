@@ -2309,6 +2309,22 @@ This is a working small-arena tactical slice, **not full Phase 6**. Opt in with
   wedge (leader at origin, flanker at (-4,-2), wing at (2,-2), both arrived
   idle with real nav moves counted), switch to column 1.5 (flanker (0,-1.5),
   wing (0,-3)), and leader handoff/demotion.
+- **Call-out-driven help.** An attack-order ally that only HEARS a squad
+  contact (no personal line of sight) now advances a real navigation path to a
+  stand-off point `calloutStop` (default 4 m) before the called-out
+  `lastSeen` position — it does not wallhack and still needs its own sight to
+  fire. Hold-order allies stay put; retreat/paused/cover states are untouched.
+  The heard-callout flag now clears when the squad board contacts expire, so
+  the ally returns to `idle` instead of staying permanently alerted on stale
+  knowledge. `stats.calloutMoves` counts help moves.
+  `node dbg/tactics_callout_help_unit.js` **4/4** covers: a spotter's visible
+  contact (reaction 10 s, no shot) is heard by a distant sightRange-2 ally 20 m
+  away which starts a real help move (targetId/lastSeen/heardCallout true,
+  status responding, navigation active, calloutMoves 1) while a hold-order
+  ally stays fixed; the helper walks from (-12,0) to the 4 m stand-off (4,0)
+  with no personal LOS and zero shots, arrives status alerted with target
+  remembered; after removing the refreshing spotter the 8000 ms contact TTL
+  expires and heardCallout/targetId/lastSeen clear, status idle, no nav.
 - **Verification.** `node dbg/tactics_unit.js` **15/15**: registration/tool/
   inventory validation, squad contact expiry, reaction window with zero
   premature shots, real aim/fire body20 damage/magazine/stats, hold suppress,
@@ -2318,12 +2334,11 @@ This is a working small-arena tactical slice, **not full Phase 6**. Opt in with
   Existing regressions are listed in the ledger. This is deterministic server
   simulation only; no Phase6-specific browser/HUD or spectator UI was added.
 - **Still missing for full Phase6.** Cover suppression, flanking, tactical
-  advance/search patterns, call-out-driven movement to help, and real
-  fight-balance tuning are still missing. Tactical movement and retreat
-  currently use only the rifle/Uzi bot API; bow bots are rejected by register.
-  Squad orders are authoritative server APIs/board state, not yet in-game
-  chat/HUD commands. Bot C4 planting and the breach order are implemented (see
-  the breach paragraphs above).
+  advance/search patterns, and real fight-balance tuning are still missing.
+  Tactical movement and retreat currently use only the rifle/Uzi bot API; bow
+  bots are rejected by register. Squad orders are authoritative server
+  APIs/board state, not yet in-game chat/HUD commands. Bot C4 planting and the
+  breach order are implemented (see the breach paragraphs above).
 
 ## Persistent world state
 
