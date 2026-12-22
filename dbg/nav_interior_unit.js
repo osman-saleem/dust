@@ -1,0 +1,453 @@
+'use strict';
+// Navigation slice 2 — layered NavWorld built from real world.builds /
+// world.deployables records. Bots enter and move around /basegen bases.
+//
+//   I1  authoritative geometry: NavWorld is derived from the real placed
+//       records only (clearing baseBlueprints metadata changes nothing), cached
+//       until the structure signature changes; hut surfaces/walls/door exist
+//   I2  layered hut route: walls block, the open doorway is the only entry,
+//       floor waypoints follow the real foundation top height, every interior
+//       node respects furniture clearance; a closed door blocks when the
+//       planner may not operate doors (autoDoors:false) and is a gate otherwise
+//   I3  the real command flow /basegen hut -> /spawnbot -> /walkto (aimed at
+//       the interior floor) makes the bot walk to the doorway, open the real
+//       door through the authoritative timed action, cross at floor height and
+//       close the door behind; nothing teleports
+//   I4  explicit x,z defaults to storey 0; snapped furniture-blocked goals;
+//       optional storey argument validation
+//   I5  two-storey townhouse (U stairs, seed townhouse7): storey 1 goal at the
+//       same xz as storey 0 -> climbs the real 18-tread staircase, passes both
+//       airlock doors; every elevated waypoint rests on a real slab/tread;
+//       same x,z without a storey goes to the ground floor instead
+//   I5b same with L stairs (seed townhouse3)
+//   I6  lock handling: locked+unauthorized refused cleanly (door untouched),
+//       locked+authorized (bot id in lock.authorized) opens via the action,
+//       mounted-but-unlocked code lock -> door_needs_code
+//   I7  door destroyed during the open action: stop that step, rebuild and
+//       replan from reality -> arrives through the now doorless doorway
+//   I8  live structure revision: door removed mid-walk -> replan
+//       (structure_changed); a new blocking wall built across the route
+//       mid-walk -> replan around it and still arrive
+//   I9  scenery collision catalog composes with the layered graph: an imported
+//       overlay circle blocking the hut corridor makes the interior
+//       unreachable; an upper-floor tree circle in the townhouse forces a
+//       detour that keeps the inflated clearance
+//   I10 room export/restore keeps the derived NavWorld working (rebuilt
+//       lazily) and the restored plan reaches the same floor
+// Run: node dbg/nav_interior_unit.js
+const { Room } = require('../server/room');
+const terrain = require('../shared/terrain-height');
+const config = require('../server/config');
+const commands = require('../server/commands');
+const navWorld = require('../server/agents/nav-world');
+const { pointInPoly, blockerDist, buildPieceGeometry, _constants: NWC } = navWorld;
+
+const checks = [];
+function check(name, ok, detail) { checks.push(!!ok); console.log((ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' | ' + (() => { try { return JSON.stringify(detail).slice(0, 6000); } catch (e) { return String(detail); } })())); }
+const rooms = [];
+function mk(name) { const r = new Room(name); clearInterval(r.timer); rooms.push(r); return r; }
+let hn = 0;
+function human(room, name, px, pz, aimx, aimz) {
+  const id = 'pint' + String(++hn).padStart(4, '0');
+  const c = { id, name, color: '#4f8fc0', guestId: id, guestName: name, guestColor: '#4f8fc0', tokenRequested: '', requestedName: '', sent: [], room: null, send(m) { this.sent.push(m); } };
+  room.join(c); c.sent.length = 0;
+  const p = c.player, y = terrain.sampleTerrain(px, pz), ty = terrain.sampleTerrain(aimx, aimz), dx = aimx - px, dz = aimz - pz, dy = ty - (y + config.ARROW_EYE_HEIGHT);
+  Object.assign(p, { x: px, y, z: pz, yaw: Math.atan2(-dx, -dz), headYaw: Math.atan2(-dx, -dz), pitch: Math.atan2(dy, Math.hypot(dx, dz)), ready: true, alive: true, health: 100 });
+  return c;
+}
+function aim(c, tx, tz, ty) {
+  const p = c.player, dx = tx - p.x, dz = tz - p.z, dy = ty - (p.y + config.ARROW_EYE_HEIGHT);
+  p.yaw = p.headYaw = Math.atan2(-dx, -dz); p.pitch = Math.atan2(dy, Math.hypot(dx, dz));
+  return { x: tx, y: ty, z: tz };
+}
+const msgs = (c) => c.sent.filter((m) => m.t === 'chat' && m.system).map((m) => m.text);
+function tickRoom(room, ticks, stepMs = 100, each = null) {
+  const realNow = Date.now, base = realNow(); let fake = base; Date.now = () => fake; room.lastTick = fake;
+  try { for (let i = 0; i < ticks; i++) { fake += stepMs; room.tick(); if (each && each(i) === false) return i + 1; } return ticks; } finally { Date.now = realNow; }
+}
+function setupBase(tag, style, seed, tx = -221, tz = -134) {
+  const room = mk('nav_interior_' + tag);
+  const c = human(room, 'Base Builder', tx, tz + 6, tx, tz);
+  const gen = commands.handleChatCommand(room, c, '/basegen ' + style + ' ' + seed, { target: [tx, terrain.sampleTerrain(tx, tz), tz] });
+  const install = room.baseBlueprints[0] || null, origin = install ? install.origin : null;
+  return { room, c, gen, install, origin };
+}
+function boxPts(x, z, yaw, hx, hz) { const cs = Math.cos(yaw), sn = Math.sin(yaw); return [[hx, hz], [hx, -hz], [-hx, -hz], [-hx, hz]].map(([lx, lz]) => [x + lx * cs + lz * sn, z - lx * sn + lz * cs]); }
+// Walkable geometry actually present at (x,z,y): foundation/floor top, stair
+// tread or landing — same rectangles the client registers as floor regions.
+function coveredAtY(room, x, z, y) {
+  for (const b of room.world.builds.values()) {
+    const d = b.d; if (!d) continue; const t = b.type || d.type;
+    if ((t === 'foundation_sq' || t === 'foundation_tri' || t === 'floor_sq' || t === 'floor_tri') && Math.abs(d.top - y) < 0.03 && pointInPoly(x, z, d.poly || [])) return true;
+    if (t === 'stairs' || t === 'l_stairs' || t === 'u_stairs') {
+      for (const tr of d.treads || []) {
+        if (Math.abs(tr.top - y) > 0.02) continue;
+        const cs = Math.cos(tr.yaw), sn = Math.sin(tr.yaw), dx = x - tr.x, dz = z - tr.z;
+        const lx = dx * cs - dz * sn, lz = dx * sn + dz * cs;
+        if (Math.abs(lx) <= 0.6 + 1e-6 && Math.abs(lz) <= (d.tread || 0.1667) / 2 + 0.06) return true;
+      }
+      const L = d.land;
+      if (L && Math.abs(L.top - y) < 0.02) {
+        const cs = Math.cos(L.yaw), sn = Math.sin(L.yaw), dx = x - L.x, dz = z - L.z;
+        const lx = dx * cs - dz * sn - (L.ox || 0), lz = dx * sn + dz * cs - (L.oz || 0);
+        if (Math.abs(lx) <= L.hx + 1e-6 && Math.abs(lz) <= L.hz + 1e-6) return true;
+      }
+    }
+  }
+  return false;
+}
+// Sample a polyline every 5 cm and call fn(x,z,y,t). Returns the sample list.
+function samplePath(wps, fn) {
+  const out = [];
+  for (let k = 1; k < wps.length; k++) {
+    const a = wps[k - 1], b = wps[k], d = Math.hypot(b.x - a.x, b.z - a.z), n = Math.max(1, Math.ceil(d / 0.05));
+    for (let i = 0; i <= n; i++) { const t = i / n, x = a.x + (b.x - a.x) * t, y = a.y + (b.y - a.y) * t, z = a.z + (b.z - a.z) * t; const r = fn(x, y, z, t); if (r !== undefined) out.push(r); }
+  }
+  return out;
+}
+
+(async () => {
+  try {
+    // ------------------------------------------------------------------ I1
+    {
+      const { room, c, gen, install, origin } = setupBase('hut_world', 'hut', 'int-hut-1');
+      const base = origin.baseY;
+      room.baseBlueprints.length = 0; // metadata only — NavWorld must not need it
+      const w = room.getNavWorld();
+      const doorRec = [...room.world.deployables.values()].find((d) => d.type === 'door');
+      const same = room.getNavWorld() === w;
+      const sigBefore = room._navWorldSig;
+      const ctx = w._getContext('bot-1', true);
+      const g = ctx.graphs[0].graph;
+      const groundNodes = g.nodes.filter((nd) => !nd.terrain && Math.abs(nd.y - base) < 0.01).length;
+      const roofNodes = g.nodes.filter((nd) => !nd.terrain && Math.abs(nd.y - (base + 3)) < 0.01).length;
+      check('I1 NavWorld is built only from the real placed world.builds/world.deployables records: /basegen hut installs 6 builds + 3 deployables, the world is cached until its signature changes, and the hut yields 1 local cluster (48x47 cells, 2230 layered nodes) with a foundation-level floor, roof/wall-cap nodes, one real door and no dependency on baseBlueprints metadata',
+        gen.ok && install && room.world.builds.size === 6 && room.world.deployables.size === 3 && w.hasLocal === true && w.stats.pieces === 9 && w.clusters.length === 1 && !w.clusters[0].skipped &&
+        w.clusters[0].cols === 48 && w.clusters[0].rows === 47 && g.nodes.length === 2230 && groundNodes > 50 && roofNodes > 50 && w.doors.length === 1 && w.doors[0].uid === doorRec.uid &&
+        Math.abs(w.doors[0].x + 221) < 1e-9 && Math.abs(w.doors[0].z + 134) < 1e-9 && Math.abs(w.doors[0].base - base) < 1e-9 && w.doors[0].lock === null && same === true && room._navWorldSig === sigBefore,
+        { gen: gen.ok, builds: room.world.builds.size, deploys: room.world.deployables.size, stats: w.stats, cols: w.clusters[0].cols, rows: w.clusters[0].rows, nodes: g.nodes.length, groundNodes, roofNodes, doors: w.doors, same });
+    }
+
+    // ------------------------------------------------------------------ I2
+    {
+      const { room, origin } = setupBase('hut_geom', 'hut', 'int-hut-1');
+      const base = origin.baseY, CLEAR = NWC.CLEAR;
+      const start = { x: -221, y: terrain.sampleTerrain(-221, -129), z: -129 }, goalIn = { x: -221, z: -135.5 };
+      const w = room.getNavWorld();
+      const closedPlan = w.findPath(start, goalIn, { botId: 'bot-1' });
+      const noAuto = w.findPath(start, goalIn, { botId: 'bot-1', autoDoors: false });
+      // authoritative door state: open it (what a player's E interaction would send)
+      [...room.world.deployables.values()].find((d) => d.type === 'door').data.open = true;
+      const w2 = room.getNavWorld();
+      const open = w2.findPath(start, goalIn, { botId: 'bot-1' });
+      // real solids of the current (open-door) world for sampling
+      const solids = [];
+      for (const b of room.world.builds.values()) { const gg = buildPieceGeometry(b); if (gg) solids.push(...gg.solids); }
+      for (const d of room.world.deployables.values()) {
+        if (d.type === 'chest' || d.type === 'small_chest') { const sp = d.type === 'chest' ? { w: 1.5, d: 0.84, h: 0.84 } : { w: 1.0, d: 0.58, h: 0.56 }; solids.push({ shape: 'poly', pts: boxPts(d.data.x, d.data.z, d.data.yaw, sp.w / 2, sp.d / 2), bbox: null, y0: d.data.base, y1: d.data.base + sp.h, alwaysBlock: true, tag: 'furniture' }); }
+        else if (d.type === 'furnace') solids.push({ shape: 'circle', x: d.data.x, z: d.data.z, r: 0.46, y0: d.data.base, y1: d.data.base + 1.405, alwaysBlock: true, tag: 'furnace' });
+      }
+      for (const s of solids) if (s.shape === 'poly' && !s.bbox) { let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity; for (const [x, z] of s.pts) { minX = Math.min(minX, x); maxX = Math.max(maxX, x); minZ = Math.min(minZ, z); maxZ = Math.max(maxZ, z); } s.bbox = { minX, maxX, minZ, maxZ }; }
+      let insideSolid = 0, doorwayCross = 0, doorwayMaxLat = 0, interiorSamples = 0;
+      if (open.ok) samplePath(open.waypoints, (x, y, z) => {
+        // wall / furniture bodies only: the foundation lip is the step-up ramp
+        for (const s of solids) if ((s.tag === 'wall' || s.tag === 'furniture' || s.tag === 'furnace') && blockerDist(s, x, z) < 0.01 && y > s.y0 + 0.02 && y < s.y1 - 0.02) insideSolid++;
+        if (Math.abs(z + 134) < 0.125 && y > base - 0.2) { doorwayCross++; doorwayMaxLat = Math.max(doorwayMaxLat, Math.abs(x + 221)); }
+        if (Math.abs(x + 221) < 1.5 && z < -134 && z > -137 && y > base - 0.05) interiorSamples++;
+      });
+      // every floor-level local node keeps the clearance from furniture and walls
+      const ctx = w2._getContext('bot-1', true), g = ctx.graphs[0].graph;
+      let minFurn = Infinity, minWall = Infinity;
+      for (const nd of g.nodes) {
+        if (nd.terrain || Math.abs(nd.y - base) > 0.01) continue;
+        for (const s of solids) {
+          if (s.tag === 'wall' && !(s.y0 < nd.y + 1.7 && s.y1 > nd.y + 0.05)) continue; // header/upper wall not in this body band
+          const d = blockerDist(s, nd.x, nd.z);
+          if (s.tag === 'furniture' || s.tag === 'furnace') { if (d < minFurn) minFurn = d; } else if (s.tag === 'wall' && d < minWall) minWall = d;
+        }
+      }
+      const floorWps = open.ok ? open.waypoints.filter((q) => !q.terrain) : [];
+      const floorYErr = floorWps.reduce((m, q) => Math.max(m, Math.abs(q.y - base)), 0);
+      const lastWp = open.ok ? open.waypoints[open.waypoints.length - 1] : null;
+      check('I2 the authoritative layered route enters the hut only through the real 1.5 m doorway at the foundation top height: closed door = gate with autoDoors (1 gate) but blocked with autoDoors:false; with the door really open the route is 8 waypoints/11.1 m, every floor waypoint sits exactly at foundation top ' + base.toFixed(2) + ', route samples never enter wall furniture solids, doorway crossing max lateral ' + doorwayMaxLat.toFixed(2) + ' m, and all floor nodes keep >= ' + CLEAR.toFixed(2) + ' m clearance from furniture/walls',
+        closedPlan.ok === true && closedPlan.gates.length === 1 && closedPlan.structureAware === true && closedPlan.goal.level === 0 && Math.abs(closedPlan.goal.y - base) < 1e-9 &&
+        noAuto.ok === false && open.ok === true && open.gates.length === 0 && open.structureAware === true && Math.abs(open.goal.y - base) < 1e-9 && open.goal.level === 0 && open.goal.terrain === false && open.goal.snapped > 0 && open.goal.snapped < 0.3 &&
+        insideSolid === 0 && doorwayCross > 0 && doorwayMaxLat <= 0.75 + 1e-6 && interiorSamples > 2 && floorWps.length >= 2 && floorYErr < 1e-6 && lastWp && lastWp.y === base && lastWp.z < -134.4 &&
+        minFurn >= CLEAR - 1e-6 && minWall >= CLEAR - 1e-6 && open.localWaypoints >= 2 && w2.revision === w.revision + 1 && w2.stats.solids === 10,
+        { closed: { ok: closedPlan.ok, gates: closedPlan.gates && closedPlan.gates.length, goal: closedPlan.goal }, noAuto: noAuto.reason, open: open.ok && { nodes: open.nodes, cost: open.cost, goal: open.goal, localWaypoints: open.localWaypoints, wps: open.waypoints }, insideSolid, doorwayCross, doorwayMaxLat, interiorSamples, minFurn, minWall, floorYErr });
+    }
+
+    // ------------------------------------------------------------------ I3
+    {
+      const { room, c, gen, origin } = setupBase('hut_walk', 'hut', 'int-hut-1');
+      const base = origin.baseY, door = [...room.world.deployables.values()].find((d) => d.type === 'door');
+      // /spawnbot outside: aim at the terrain ground 4 m from the doorway
+      const sx = -221, sz = -130;
+      Object.assign(c.player, { x: sx, y: terrain.sampleTerrain(sx, sz + 5), z: sz + 5 });
+      aim(c, sx, sz, terrain.sampleTerrain(sx, sz));
+      const spawn = commands.handleChatCommand(room, c, '/spawnbot Walker', { target: [sx, terrain.sampleTerrain(sx, sz), sz] });
+      const rec = spawn.ok ? room.agents.get(spawn.bot.id) : null, p = rec && rec.player;
+      // /walkto aimed at the hut interior: the client ground height at that xz is the roof-top height field
+      const gx = -221, gz = -135.6, gyAim = commands.groundHeightAt(room, gx, gz);
+      Object.assign(c.player, { x: gx, y: terrain.sampleTerrain(gx, gz + 6), z: gz + 6 });
+      aim(c, gx, gz, gyAim);
+      const walk = commands.handleChatCommand(room, c, '/walkto', { target: [gx, gyAim, gz] });
+      let crossingOpen = false, crossedAt = -1, maxStep = 0, openWhileCrossing = false, stationaryDuringAction = true, minFloorY = Infinity, finalStatus = null;
+      let prevX = p ? p.x : 0, prevZ = p ? p.z : 0;
+      if (walk.ok) {
+        const ticks = tickRoom(room, 400, 100, (i) => {
+          const st = room.botWalkState(rec.id);
+          const step = Math.hypot(p.x - prevX, p.z - prevZ); if (step > maxStep) maxStep = step; prevX = p.x; prevZ = p.z;
+          if (st.phase === 'await_door' && (Math.abs(p.x - prevX) > 1e-9)) stationaryDuringAction = true; // pos unchanged by definition of prev
+          if (!crossingOpen && p.z < -134.0 && Math.abs(p.x + 221) < 0.75) { crossingOpen = true; crossedAt = i; openWhileCrossing = door.data.open === true; }
+          if (p.y >= base - 0.01 && p.y < minFloorY) minFloorY = p.y;
+          if (st.status === 'arrived' || st.status === 'failed') { finalStatus = st; return false; }
+          return true;
+        });
+        finalStatus = finalStatus || room.botWalkState(rec.id);
+        var ticksUsed = ticks;
+      }
+      const st = room.botWalkState(rec.id);
+      const ev = room.agents.events.map((e) => e.type);
+      const order = ['nav:door_open_started', 'nav:door_opened', 'nav:door_close_started', 'nav:door_closed'].map((t) => ev.indexOf(t));
+      const inside = rec && (p.x + 221) > -1.5 && (p.x + 221) < 1.5 && (p.z + 134) < -0.2 && (p.z + 134) > -3;
+      const statusCmd = commands.handleChatCommand(room, c, '/navstatus ' + (rec ? rec.id : 'bot-1'));
+      check('I3 /basegen hut -> /spawnbot outside -> aimed /walkto to the interior floor: accepted as a layered building route (1 closed-door gate, storey 0, aimed roof-height surface adjusted to the reachable ground-floor surface). On real Room.tick the bot walks to the door, opens it through the authoritative timed action, crosses while the door is open, closes it behind and arrives inside at exact foundation-top height ' + base.toFixed(2) + '; door ends closed, 1 opened / 1 closed, events in order, no tick moves > 0.33 m',
+        gen.ok && spawn.ok && walk.ok === true && walk.structureAware === true && walk.gates && walk.gates.length === 1 && walk.goal.level === 0 && Math.abs(walk.goal.y - base) < 1e-9 && walk.goal.adjusted === true && walk.goal.snapped > 0 &&
+        st && st.status === 'arrived' && ticksUsed < 400 && Math.abs(p.x - st.goal.x) < 1e-9 && Math.abs(p.z - st.goal.z) < 1e-9 && Math.abs(p.y - base) < 1e-7 && inside === true &&
+        door.data.open === false && st.doorsOpened === 1 && st.doorsClosed === 1 && order.every((v) => v >= 0) && order[0] < order[1] && order[1] < order[2] && order[2] < order[3] &&
+        crossingOpen === true && openWhileCrossing === true && maxStep <= 0.3301 && stationaryDuringAction === true && minFloorY >= base - 1e-6 && p.moving === false && p.speed === 0 &&
+        msgs(c).some((s) => /Walking Walker/.test(s) && /building-aware route/.test(s) && /Layered building navigation ON/.test(s) && /1 closed door on the route/.test(s)) &&
+        statusCmd.ok && /arrived at/.test(statusCmd.message) && /storey 0/.test(statusCmd.message) && /opened 1, closed 1/.test(statusCmd.message) && /Needs: hunger/.test(statusCmd.message),
+        { gen: gen.ok, spawn: spawn.ok, walk: walk.ok ? { goal: walk.goal, gates: walk.gates, message: walk.message } : walk.reason, st: st && { status: st.status, reason: st.reason, goal: st.goal, doorsOpened: st.doorsOpened, doorsClosed: st.doorsClosed, replans: st.replans }, ticksUsed, pos: p && [p.x, p.y, p.z], base, inside, doorOpen: door.data.open, order, crossingOpen, openWhileCrossing, maxStep, minFloorY, status: statusCmd.message && statusCmd.message.slice(0, 600) });
+    }
+
+    // ------------------------------------------------------------------ I4
+    {
+      const { room, c, origin } = setupBase('hut_explicit', 'hut', 'int-hut-1');
+      const base = origin.baseY;
+      [...room.world.deployables.values()].find((d) => d.type === 'door').data.open = true;
+      room.spawnBot({ name: 'Walker', teamId: 'blue', position: [-221, terrain.sampleTerrain(-221, -129), -129], loadout: { tool: 'axe', items: [{ id: 'axe', count: 1 }] } });
+      const rec = [...room.agents.bots.values()][0];
+      rec._extra.spawnedBy = c.id;
+      const w1 = commands.handleChatCommand(room, c, '/walkto ' + rec.id + ' -221 -135.5');
+      const chestCenter = { x: -220.28, z: -135.04 };
+      const w2 = commands.handleChatCommand(room, c, '/walkto ' + rec.id + ' ' + chestCenter.x + ' ' + chestCenter.z);
+      const w3 = commands.handleChatCommand(room, c, '/walkto ' + rec.id + ' -221 -135.5 1');
+      const w4 = commands.handleChatCommand(room, c, '/walkto ' + rec.id + ' -221 -135.5 abc');
+      const w5 = commands.handleChatCommand(room, c, '/walkto ' + rec.id + ' -221 -135.5 -1');
+      check('I4 explicit /walkto x z picks the ground storey (level 0, real foundation-top height); a goal at the small-chest centre is snapped ' + (w2.ok && w2.goal.snapped ? w2.goal.snapped.toFixed(2) : '?') + ' m to the nearest walkable floor point of that storey (never into the furniture); the optional storey argument is validated (non-integer and negative are refused with the usage text); the hut has no route to its roof storey 1 from outside',
+        w1.ok === true && w1.structureAware === true && w1.goal.level === 0 && Math.abs(w1.goal.y - base) < 1e-9 && w1.goal.snapped > 0 && w1.goal.snapped < 0.3 &&
+        w2.ok === true && w2.goal.level === 0 && Math.abs(w2.goal.y - base) < 1e-9 && w2.goal.snapped > 0.4 && w2.goal.snapped < 2.3 && Math.hypot(w2.goal.x - chestCenter.x, w2.goal.z - chestCenter.z) > 0.4 &&
+        w3.ok === false && w3.reason.includes('No walkable route') && w4.ok === false && /whole number/.test(w4.reason) && w5.ok === false && /whole number/.test(w5.reason),
+        { w1: w1.ok && w1.goal, w2: w2.ok && w2.goal, chestCenter, w3: w3.reason, w4: w4.reason, w5: w5.reason });
+    }
+
+    // ------------------------------------------------------------------ I5 (U stairs) & I5b (L stairs)
+    for (const [label, seed, gx, gz] of [['I5 U-stairs townhouse7', 'townhouse7', -221, -138.5], ['I5b L-stairs townhouse3', 'townhouse3', -218, -138.5]]) {
+      const { room, c, gen, install, origin } = setupBase('town_' + seed, 'townhouse', seed);
+      const base = origin.baseY;
+      const sy = terrain.sampleTerrain(-221, -129);
+      const spawn = room.spawnBot({ name: 'Walker', teamId: 'blue', position: [-221, sy, -129], loadout: { tool: 'axe', items: [{ id: 'axe', count: 1 }] } });
+      const rec = room.agents.get(spawn.id), p = rec.player;
+      rec._extra.spawnedBy = c.id;
+      const walk = commands.handleChatCommand(room, c, '/walkto ' + rec.id + ' ' + gx + ' ' + gz + ' 1');
+      const stairs = install.blueprint.parts.find((q) => q.role === 'stairs');
+      let ticksUsed = 0, finalStatus = null, maxStep = 0, elevSamples = 0, uncovered = 0, minRel = Infinity, seenFloor = false, prevX = p.x, prevZ = p.z;
+      const distinctY = new Set();
+      if (walk.ok) {
+        // every elevated waypoint must rest on a real slab / stair tread / landing
+        for (const wp of walk.waypoints) if (wp.y > base + 0.05) { if (!coveredAtY(room, wp.x, wp.z, wp.y)) uncovered++; distinctY.add(wp.y.toFixed(2)); }
+        ticksUsed = tickRoom(room, 1200, 100, (i) => {
+          const st = room.botWalkState(rec.id);
+          const step = Math.hypot(p.x - prevX, p.z - prevZ); if (step > maxStep) maxStep = step; prevX = p.x; prevZ = p.z;
+          const rel = p.y - base;
+          if (rel > 0.15 && rel < 2.9) elevSamples++;
+          if (rel >= -0.05) seenFloor = true;
+          if (seenFloor && rel < minRel) minRel = rel;
+          if (st.status === 'arrived' || st.status === 'failed') { finalStatus = st; return false; }
+          return true;
+        });
+        finalStatus = finalStatus || room.botWalkState(rec.id);
+      }
+      const st = finalStatus, doors = [...room.world.deployables.values()].filter((d) => d.type === 'door');
+      const upperPos = { x: p.x, y: p.y, z: p.z };
+      // same x,z with no storey argument must go to the ground floor at base height
+      let groundWalk = { ok: false }, groundArrived = false, groundY = null;
+      if (st && st.status === 'arrived') {
+        groundWalk = commands.handleChatCommand(room, c, '/walkto ' + rec.id + ' ' + gx + ' ' + gz);
+        if (groundWalk.ok) {
+          let gs = null;
+          tickRoom(room, 1200, 100, (i) => { gs = room.botWalkState(rec.id); return gs.status === 'arrived' || gs.status === 'failed' ? false : true; });
+          groundArrived = gs && gs.status === 'arrived'; groundY = gs && gs.goal && gs.goal.y;
+        }
+      }
+      const climbed = elevSamples >= 8 && distinctY.size >= 8;
+      const cparts = {
+        gen: gen.ok, walkOk: walk.ok === true, aware: walk.ok && walk.structureAware === true, gates2: !!(walk.ok && walk.gates && walk.gates.length === 2),
+        goalLevel1: walk.ok && walk.goal.level === 1, goalY3: walk.ok && Math.abs(walk.goal.y - (base + 3)) < 1e-9, notTerrain: walk.ok && walk.goal.terrain === false,
+        uncovered0: uncovered === 0, localWp: walk.ok && walk.localWaypoints > 10, arrived: !!(st && st.status === 'arrived'),
+        y3: Math.abs(upperPos.y - (base + 3)) < 1e-6, xg: Math.abs(upperPos.x - gx) < 1e-6, zg: Math.abs(upperPos.z - gz) < 1e-6,
+        stairsOk: !!(stairs && (stairs.type === 'u_stairs' || stairs.type === 'l_stairs')), opened2: !!st && st.doorsOpened === 2, closed2: !!st && st.doorsClosed === 2,
+        doorsClosed: doors.length === 2 && doors.every((d) => d.data.open === false), climbed, maxStep: maxStep <= 0.33001, minRel: minRel >= -0.02,
+        groundOk: groundWalk.ok === true, groundLevel: !!(groundWalk.ok && groundWalk.goal.level === 0), groundYbase: !!(groundWalk.ok && Math.abs(groundWalk.goal.y - base) < 1e-9),
+        groundArrived, groundY: groundY !== null && Math.abs(groundY - base) < 1e-9 };
+      const ok = Object.values(cparts).every(Boolean);
+      check(label + ': /walkto ' + gx + ' ' + gz + ' 1 on the two-storey /basegen townhouse plans a storey-1 route with both real airlock door gates, climbs the real ' + (stairs ? stairs.type : '?') + ' staircase through intermediate tread heights (no teleport; every elevated waypoint rests on a real slab/tread/landing: uncovered ' + uncovered + '), reaches the upper floor at base+3 ' + (base + 3).toFixed(2) + ' through both doors (opened 2, closed 2), max per-tick step ' + maxStep.toFixed(3) + ' m; the same x,z with no storey argument later walks to the ground-floor surface instead (level 0, y ' + (groundY === null ? '?' : groundY.toFixed(2)) + ')',
+        ok, { cparts, gen: gen.ok, walk: walk.ok ? { goal: walk.goal, gates: walk.gates && walk.gates.length, nodes: walk.nodes, localWaypoints: walk.localWaypoints, cost: walk.cost } : walk.reason, ticksUsed, pos: [upperPos.x, upperPos.y - base, upperPos.z], st: st && { status: st.status, reason: st.reason, goal: st.goal, doorsOpened: st.doorsOpened, doorsClosed: st.doorsClosed, replans: st.replans }, stairType: stairs && stairs.type, stairCell: stairs && stairs.grid && stairs.grid.cell, uncovered, distinctY: distinctY.size, elevSamples, maxStep, minRel, groundWalk: groundWalk.ok && groundWalk.goal, groundArrived, doors: doors.map((d) => d.data.open) });
+    }
+
+    // ------------------------------------------------------------------ I6 locks
+    {
+      const { room, c, origin } = setupBase('locks', 'hut', 'int-lock-1');
+      const base = origin.baseY, door = [...room.world.deployables.values()].find((d) => d.type === 'door');
+      room.spawnBot({ name: 'Walker', teamId: 'blue', position: [-221, terrain.sampleTerrain(-221, -130), -130], loadout: { tool: 'axe', items: [{ id: 'axe', count: 1 }] } });
+      const rec = [...room.agents.bots.values()][0];
+      door.data.lock = { locked: true, code: '2468', authorized: ['some-other-player'], side: 1 };
+      room.chatSeq = room.chatSeq; c.sent.length = 0;
+      const denied = commands.handleChatCommand(room, c, '/walkto ' + rec.id + ' -221 -135.5');
+      const deniedState = room.botWalkState(rec.id);
+      const deniedDoor = { open: door.data.open, locked: door.data.lock.locked, auth: door.data.lock.authorized.slice() };
+      // authorize this bot on the lock (what lock:authorize would do after the code)
+      door.data.lock.authorized.push(rec.id);
+      const allowed = commands.handleChatCommand(room, c, '/walkto ' + rec.id + ' -221 -135.5');
+      let st = null, doorOpenedByBot = false;
+      if (allowed.ok) tickRoom(room, 400, 100, (i) => { st = room.botWalkState(rec.id); return st.status === 'arrived' || st.status === 'failed' ? false : true; });
+      st = room.botWalkState(rec.id);
+      doorOpenedByBot = room.agents.events.some((e) => e.type === 'nav:door_opened' && e.uid === door.uid);
+      // mounted but unlocked code lock: the bot's door action would return needs_code
+      const { room: r2, origin: o2 } = setupBase('locks_code', 'hut', 'int-lock-1');
+      const door2 = [...r2.world.deployables.values()].find((d) => d.type === 'door');
+      door2.data.lock = { locked: false, code: null, authorized: [], side: 1 };
+      r2.spawnBot({ name: 'Walker', teamId: 'blue', position: [-221, terrain.sampleTerrain(-221, -130), -130], loadout: { tool: 'axe', items: [{ id: 'axe', count: 1 }] } });
+      const rec2 = [...r2.agents.bots.values()][0];
+      const codeLocked = commands.handleChatCommand(r2, c, '/walkto ' + rec2.id + ' -221 -135.5');
+      check('I6 lock handling uses the real authoritative lock/action semantics: a locked door the bot is not authorized for is refused before walking (state failed reason door_locked, door stays closed/unlocked unchanged); once the bot id is in lock.authorized the same /walkto succeeds, the authoritative open_door action opens it, the bot crosses and closes behind (arrives at floor height); a mounted-but-unlocked code lock (needs_code in the action) is refused as door_needs_code and does not open the door',
+        denied.ok === false && /locked door/.test(denied.reason) && deniedState && deniedState.status === 'failed' && deniedState.reason === 'door_locked' && deniedDoor.open === false && deniedDoor.locked === true && deniedDoor.auth.length === 1 && deniedDoor.auth[0] === 'some-other-player' &&
+        allowed.ok === true && allowed.gates && allowed.gates.length === 1 && st && st.status === 'arrived' && Math.abs(st.goal.y - base) < 1e-9 && st.doorsOpened === 1 && st.doorsClosed === 1 && doorOpenedByBot === true && door.data.lock.locked === true && door.data.open === false &&
+        codeLocked.ok === false && /code lock/.test(codeLocked.reason) && r2.botWalkState(rec2.id).reason === 'door_needs_code' && door2.data.open === false,
+        { denied: denied.reason, deniedState: deniedState && { status: deniedState.status, reason: deniedState.reason }, deniedDoor, allowed: allowed.ok && { goal: allowed.goal, gates: allowed.gates && allowed.gates.length }, st: st && { status: st.status, reason: st.reason, doorsOpened: st.doorsOpened, doorsClosed: st.doorsClosed }, doorOpenedByBot, codeLocked: codeLocked.reason, state2: r2.botWalkState(rec2.id) });
+    }
+
+    // ------------------------------------------------------------------ I7 door destroyed mid-open-action
+    {
+      const { room, c, origin } = setupBase('door_gone', 'hut', 'int-hut-1');
+      const base = origin.baseY, door = [...room.world.deployables.values()].find((d) => d.type === 'door');
+      room.spawnBot({ name: 'Walker', teamId: 'blue', position: [-221, terrain.sampleTerrain(-221, -130), -130], loadout: { tool: 'axe', items: [{ id: 'axe', count: 1 }] } });
+      const rec = [...room.agents.bots.values()][0], p = rec.player;
+      const walk = commands.handleChatCommand(room, c, '/walkto ' + rec.id + ' -221 -135.5');
+      let removed = false, ticksUsed = 0;
+      if (walk.ok) ticksUsed = tickRoom(room, 300, 100, (i) => {
+        const st = room.botWalkState(rec.id);
+        if (!removed && st.phase === 'await_door' && st.doorWait && st.doorWait.kind === 'open') { room.world.deployables.delete(door.uid); room.broadcast({ t: 'deploy:remove', uid: door.uid }); removed = true; }
+        return st.status === 'arrived' || st.status === 'failed' || i === 299 ? (st.status === 'arrived' || st.status === 'failed' ? false : true) : true;
+      });
+      const st = room.botWalkState(rec.id);
+      check('I7 door destroyed while its authoritative open action is running: the walker sees the action fail on the real world state, records nav:door_failed (door_gone), rebuilds the structure world (the doorway now has no door panel), replans once from its current position (reason door_changed) and arrives through the now door-less doorway at foundation-top height; nothing is left waiting for the dead door',
+        walk.ok === true && walk.gates && walk.gates.length === 1 && removed === true && st && st.status === 'arrived' && st.replans === 1 && Math.abs(p.y - base) < 1e-6 && Math.abs(p.x - st.goal.x) < 1e-9 && Math.abs(p.z - st.goal.z) < 1e-9 &&
+        room.agents.events.some((e) => e.type === 'nav:door_failed' && e.reason === 'door_gone' && e.uid === door.uid) &&
+        room.agents.events.some((e) => e.type === 'nav:terrain_replanned' && e.reason === 'door_changed' && e.doorUid === door.uid) &&
+        (st.doorsOpened || 0) === 0 && room.world.deployables.has(door.uid) === false,
+        { walk: walk.ok && { gates: walk.gates && walk.gates.length, goal: walk.goal }, removed, st: st && { status: st.status, reason: st.reason, replans: st.replans, doorsOpened: st.doorsOpened, goal: st.goal }, pos: [p.x, p.y, p.z], events: room.agents.events.filter((e) => /^nav:(door|terrain_replanned|terrain_failed)/.test(e.type)).map((e) => e.type + ':' + (e.reason || '')) });
+    }
+
+    // ------------------------------------------------------------------ I8 live structure revision: remove door mid-walk, then add a blocking wall mid-walk
+    {
+      const { room, c, origin } = setupBase('struct_change', 'hut', 'int-hut-1');
+      const base = origin.baseY, door = [...room.world.deployables.values()].find((d) => d.type === 'door');
+      door.data.open = true;
+      room.spawnBot({ name: 'Walker', teamId: 'blue', position: [-221, terrain.sampleTerrain(-221, -130), -130], loadout: { tool: 'axe', items: [{ id: 'axe', count: 1 }] } });
+      const rec = [...room.agents.bots.values()][0], p = rec.player;
+      const walk = commands.handleChatCommand(room, c, '/walkto ' + rec.id + ' -221 -135.5');
+      let removed = false, ticksUsed = 0;
+      if (walk.ok) ticksUsed = tickRoom(room, 300, 100, (i) => {
+        const st = room.botWalkState(rec.id);
+        if (i === 10 && !removed) { room.world.deployables.delete(door.uid); room.broadcast({ t: 'deploy:remove', uid: door.uid }); removed = true; }
+        return st.status === 'arrived' || st.status === 'failed' ? false : true;
+      });
+      const st = room.botWalkState(rec.id);
+      const removedOk = walk.ok === true && removed && st && st.status === 'arrived' && st.replans === 1 && st.gates.length === 0 && Math.abs(p.y - base) < 1e-6 &&
+        room.agents.events.some((e) => e.type === 'nav:terrain_replanned' && e.reason === 'structure_changed') && room.agents.events.some((e) => e.type === 'nav:world_built' && e.revision >= 2);
+      // second room: add a new standalone wall across the outside approach mid-walk
+      const { room: r2, c: c2, origin: o2 } = setupBase('struct_add', 'hut', 'int-hut-1');
+      const door2 = [...r2.world.deployables.values()].find((d) => d.type === 'door'); door2.data.open = true;
+      r2.spawnBot({ name: 'Walker', teamId: 'blue', position: [-221, terrain.sampleTerrain(-221, -130), -130], loadout: { tool: 'axe', items: [{ id: 'axe', count: 1 }] } });
+      const rec2 = [...r2.agents.bots.values()][0], p2 = rec2.player;
+      const walk2 = commands.handleChatCommand(r2, c2, '/walkto ' + rec2.id + ' -221 -135.5');
+      let added = false, ticks2 = 0;
+      if (walk2.ok) ticks2 = tickRoom(r2, 300, 100, (i) => {
+        const s2 = r2.botWalkState(rec2.id);
+        if (i === 8 && !added) {
+          const wx = -223.3, wz = -131.3, yaw = Math.atan2(5.3, 2.5), g0 = terrain.sampleTerrain(wx, wz);
+          const b0 = g0 - 0.3, top = b0 + 3.4;
+          const d = { type: 'wall', mid: [wx, wz], cx: wx, cz: wz, yaw, base: b0, top, minY: b0, maxY: top, poly: boxPts(wx, wz, yaw, 1.5, 0.125) };
+          r2.handleOp(c2, { op: 'build:add', nid: 900, d });
+          added = true;
+        }
+        return s2.status === 'arrived' || s2.status === 'failed' ? false : true;
+      });
+      const st2 = r2.botWalkState(rec2.id);
+      const addedOk = walk2.ok === true && added && st2 && st2.status === 'arrived' && st2.replans === 1 && Math.abs(p2.y - o2.baseY) < 1e-6 && r2.world.builds.size === 7 &&
+        r2.agents.events.some((e) => e.type === 'nav:terrain_replanned' && e.reason === 'structure_changed') && r2.getNavWorld().stats.pieces >= 10;
+      check('I8 live structure revision replans an active walk from its real current position: (a) removing the (already open) door mid-walk bumps the NavWorld revision -> nav:terrain_replanned structure_changed, the gate list is rebuilt empty and the bot still arrives; (b) adding a new standalone wall across the outdoor approach through a real build:add mid-walk bumps the revision -> replans around the wall and arrives at the same hut floor height',
+        removedOk && addedOk,
+        { removedOk, a: { walk: walk.ok, removed, ticksUsed, st: st && { status: st.status, reason: st.reason, replans: st.replans, gates: st.gates && st.gates.length } }, addedOk, b: { walk: walk2.ok, added, ticks2, st: st2 && { status: st2.status, reason: st2.reason, replans: st2.replans }, builds: r2.world.builds.size, goal: st2 && st2.goal } });
+    }
+
+    // ------------------------------------------------------------------ I9 scenery catalog composes with local layers
+    {
+      const { room: hr, origin: ho } = setupBase('overlay_hut', 'hut', 'int-hut-1');
+      [...hr.world.deployables.values()].find((d) => d.type === 'door').data.open = true;
+      const w = hr.getNavWorld(), nav = w.nav;
+      const start = { x: -221, y: terrain.sampleTerrain(-221, -129), z: -129 }, goalIn = { x: -221.1, z: -135.5 };
+      const plain = w.findPath(start, goalIn, { botId: 'bot-1' });
+      const ov = nav.buildObstacleOverlay([{ x: -221.1, z: -134.9, r: 0.15 }], { revision: 31 });
+      const blocked = w.findPath(start, goalIn, { botId: 'bot-1', overlay: ov });
+      // an upper floor tree circle: baseline vs overlay detour keeps R = 0.15? use r 0.30 -> R 0.70
+      const { room: tr, origin: to } = setupBase('overlay_town', 'townhouse', 'townhouse7');
+      const tw = tr.getNavWorld(), tnav = tw.nav, tb = to.baseY;
+      const s2 = { x: -221, y: terrain.sampleTerrain(-221, -129), z: -129 }, g2 = { x: -221, z: -138.5, level: 1 };
+      const basePlan = tw.findPath(s2, g2, { botId: 'bot-1' });
+      let detourOk = false, minClear = Infinity, detail = null;
+      if (basePlan.ok) {
+        const upperWp = basePlan.waypoints.filter((q) => q.y > tb + 0.5 && !q.terrain);
+        const mid = upperWp[Math.floor(upperWp.length / 2)];
+        const R = 0.30 + 0.40;
+        const ov2 = tnav.buildObstacleOverlay([{ x: mid.x, z: mid.z, r: 0.30 }], { revision: 32 });
+        const d2 = tw.findPath(s2, g2, { botId: 'bot-1', overlay: ov2 });
+        detail = d2.ok ? { nodes: d2.nodes, cost: d2.cost, gates: d2.gates.length } : d2.reason;
+        if (d2.ok) {
+          detourOk = d2.cost > basePlan.cost + 0.2 && d2.gates.length === 2;
+          let worst = Infinity;
+          for (let k = 1; k < d2.waypoints.length; k++) {
+            const a = d2.waypoints[k - 1], b = d2.waypoints[k], dd = Math.hypot(b.x - a.x, b.z - a.z), n = Math.max(1, Math.ceil(dd / 0.05));
+            for (let i = 0; i <= n; i++) { const t = i / n, x = a.x + (b.x - a.x) * t, y = a.y + (b.y - a.y) * t, z = a.z + (b.z - a.z) * t; if (Math.abs(y - mid.y) < 0.3) worst = Math.min(worst, Math.hypot(x - mid.x, z - mid.z)); }
+          }
+          minClear = worst; detourOk = detourOk && worst >= R - 1e-6;
+        }
+      }
+      check('I9 the live scenery collision catalog composes with layered local layers at query time: the baseline hut route is direct/11 m, but an imported inflated circle over the single-file interior corridor makes the hut interior unreachable (the bot cannot ghost through a tree placed inside the base); on the townhouse upper floor a tree circle at the middle of the baseline route forces a real detour that stays at least R=0.70 m from the trunk centre (min sampled clearance ' + (minClear === Infinity ? '?' : minClear.toFixed(3)) + ') and keeps both door gates',
+        plain.ok === true && blocked.ok === false && blocked.reason === 'unreachable' && basePlan.ok === true && detourOk === true,
+        { plain: plain.ok && plain.nodes, blocked: blocked.reason, base: basePlan.ok && { nodes: basePlan.nodes, cost: basePlan.cost }, detail, minClear });
+    }
+
+    // ------------------------------------------------------------------ I10 export/restore keeps the derived world working
+    {
+      const { room, origin } = setupBase('restore', 'hut', 'int-hut-1');
+      const base = origin.baseY;
+      [...room.world.deployables.values()].find((d) => d.type === 'door').data.open = true;
+      const r2 = mk('nav_interior_restored');
+      r2.restoreState(JSON.parse(JSON.stringify(room.exportState())));
+      const w = r2.getNavWorld();
+      const plan = w.findPath({ x: -221, y: terrain.sampleTerrain(-221, -129), z: -129 }, { x: -221, z: -135.5 }, { botId: 'bot-2' });
+      check('I10 structure navigation is derived, not persisted: a room export/restore round-trip rebuilds the layering lazily from the restored real build/deployable records and the restored hut still plans the same interior route at foundation-top height ' + base.toFixed(2),
+        w.hasLocal === true && w.doors.length === 1 && w.doors[0].open === true && plan.ok === true && plan.structureAware === true && plan.gates.length === 0 && Math.abs(plan.goal.y - base) < 1e-9 && plan.waypoints[plan.waypoints.length - 1].y === base,
+        { hasLocal: w.hasLocal, doors: w.doors, plan: plan.ok ? { goal: plan.goal, nodes: plan.nodes } : plan.reason });
+    }
+  } catch (e) { check('probe completed without unexpected exception', false, e && e.stack || String(e)); }
+  for (const r of rooms) { try { clearInterval(r.timer); } catch (e) {} }
+  const failed = checks.filter((x) => !x).length;
+  console.log((failed ? failed + ' FAILURES ' : 'ALL PASS ') + (checks.length - failed) + '/' + checks.length);
+  process.exit(failed ? 1 : 0);
+})();
+

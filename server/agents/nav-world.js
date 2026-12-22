@@ -1,0 +1,1065 @@
+'use strict';
+// NavWorld — authoritative layered local navigation for constructed bases.
+//
+// Slice 2 of map-scale bot navigation. The global 8 m terrain graph in
+// terrain-navigation.js is intentionally coarse: it cannot represent a 1.5 m
+// doorway, a 0.25 m wall or two storeys stacked at the same (x,z). This module
+// derives a fine layered walking graph from the LIVE authoritative world
+// records (`world.builds` + `world.deployables`) — never from a hard-coded
+// base template and never from client claims. `/basegen` bases, player-built
+// pieces and restored saves all produce the same record shapes, so all of
+// them are navigated the same way.
+//
+// Model
+// -----
+//  * Every build / deployable contributes real geometry:
+//      - walkable surfaces: foundation/floor tops (real `top`), wall-top caps,
+//        stair treads + landing (ramp height by nearest tread), ;
+//      - solid blockers: wall segment boxes (doorway gaps / window openings
+//        preserved), foundation/floor slabs, stair treads, furniture boxes /
+//        furnace circle, and closed door panels.
+//  * Geometry pieces are grouped into clusters by bounding-box overlap. Each
+//    cluster gets its own 0.2 m cell lattice covering the structure plus a
+//    3 m terrain apron. Cells store one node per walkable surface height
+//    (a layered column), so a ground floor and an upper floor at the same
+//    (x,z) are distinct nodes.
+//  * A candidate surface node is walkable when no blocker overlaps the body
+//    band [y, y + BODY_H] within CLEAR metres. A solid whose top is at most
+//    STEP_UP above the surface is a step (foundation lip / next stair tread),
+//    not a blocker — mirroring the client's stepAllow colliders.
+//  * Adjacency: 8 neighbours with |dy| <= STEP_UP (diagonals also require
+//    both corner cells to carry a level connecting them). Stair treads are
+//    sampled as a quantized ramp so a 0.2 m lattice never loses a 0.167 m
+//    tread between cell centres.
+//  * Local terrain nodes connect to the global terrain grid graph by real
+//    walkable connectors, so the mixed A* below is one search over
+//    [global terrain grid + every cluster's layered local graph].
+//  * Closed doors are blockers unless they are open or the planner is allowed
+//    to operate them (see doorOperableBy: no lock, or locked+authorized for
+//    this bot; a mounted-but-unlocked code lock needs a code the bot cannot
+//    enter). Such doors are re-enabled for the search and reported back as
+//    `gates` the walker's door state machine opens / crosses / closes.
+//  * The per-room client scenery catalog (trees/rocks/logs, unchanged slice
+//    1b) is applied at query time: a local node inside an inflated circle is
+//    not traversable, nor is an edge whose midpoint is.
+//
+// Approximation notes are in README (navigation slice 2): the lattice is
+// 0.2 m, bodies have a 0.28 m navigation clearance (narrower than the 0.6 m
+// human pushout radius — the hut interior is only ~1.3 m clear of its
+// chest/furnace once a 0.6 m body is considered), blockers are conservative
+// boxes/circles and the local graph is rebuilt lazily per structure revision
+// rather than patched tile-by-tile.
+
+const terrain = require('../../shared/terrain-height');
+const { DIRS, MinHeap } = require('./terrain-navigation');
+
+// ---- geometry constants mirrored from the client building/deployable code
+const GRID = 0.2;            // local cell pitch (m)
+const CLEAR = 0.28;          // horizontal body clearance from vertical blockers (m)
+const MARGIN = 3.0;          // terrain apron around a structure cluster (m)
+const STEP_UP = 0.55;        // max step up/down (client STEP_OVER)
+const BODY_H = 1.7;          // vertical band tested against blockers (eye height)
+const MAX_CELLS = 90000;     // per-cluster lattice cap (~60 m x 60 m at 0.2 m)
+const JOIN = 1.0;            // piece bboxes closer than this join one cluster
+const CELL = 3, WALL_T = 0.25, WALL_H = 3, FLOOR_T = 0.2;
+const DOOR_W = 1.5, DOOR_H = 2.1, WIN_W = 1.2, WIN_H = 1.2, WIN_SILL = 1.0;
+const ST_W = 1.2, ST_TREAD_DEFAULT = 1 / 6;
+const DOOR_PANEL_W = 1.42, DOOR_PANEL_H = 2.04, DOOR_PANEL_T = 0.09;
+const FURNITURE = { chest: { w: 1.50, d: 0.84, h: 0.84 }, small_chest: { w: 1.00, d: 0.58, h: 0.56 }, furnace: { r: 0.46, h: 1.405 } };
+const GOAL_Y_TOL = 0.35;     // aimed/absolute goal height must match a surface this closely
+const LEVEL_EPS = 0.12;      // surface heights closer than this at one cell are one level
+const CLOSE_MARGIN = 0.55;
+const STOREY_TOL = 0.8;      // a storey match is within this vertical distance of floorBase + level*3   // how far beyond a doorway the bot gets before closing behind
+
+const SQRT2 = Math.SQRT2;
+
+const fin = (v) => Number.isFinite(Number(v));
+const num = (v, d) => (Number.isFinite(Number(v)) ? Number(v) : d);
+function firstNum(...vals) { for (const v of vals) if (Number.isFinite(Number(v))) return Number(v); return null; }
+
+// ---- small vector / polygon helpers ---------------------------------------
+function polyFromBox(cx, cz, yaw, hx, hz) {
+  const cs = Math.cos(yaw), sn = Math.sin(yaw);
+  return [[hx, hz], [hx, -hz], [-hx, -hz], [-hx, hz]].map(([lx, lz]) => [cx + lx * cs + lz * sn, cz - lx * sn + lz * cs]);
+}
+function inRotRect(x, z, cx, cz, cs, sn, hx, hz, ox, oz) {
+  const dx = x - cx, dz = z - cz;
+  const lx = dx * cs - dz * sn - (ox || 0), lz = dx * sn + dz * cs - (oz || 0);
+  return Math.abs(lx) <= hx + 1e-9 && Math.abs(lz) <= hz + 1e-9;
+}
+function pointInPoly(x, z, pts) {
+  let inside = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const a = pts[i], b = pts[j];
+    if (((a[1] > z) !== (b[1] > z)) && (x < (b[0] - a[0]) * (z - a[1]) / (b[1] - a[1]) + a[0])) inside = !inside;
+  }
+  return inside;
+}
+function validPts(raw, minLen = 3) {
+  if (!Array.isArray(raw) || raw.length < minLen) return null;
+  const pts = [];
+  for (const p of raw) {
+    if (!Array.isArray(p) || p.length < 2) return null;
+    const x = Number(p[0]), z = Number(p[1]);
+    if (!Number.isFinite(x) || !Number.isFinite(z)) return null;
+    pts.push([x, z]);
+  }
+  return pts;
+}
+function shapeBBox(pts) {
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  for (const [x, z] of pts) { if (x < minX) minX = x; if (x > maxX) maxX = x; if (z < minZ) minZ = z; if (z > maxZ) maxZ = z; }
+  return { minX, maxX, minZ, maxZ };
+}
+function polyDist(x, z, pts) {
+  if (pointInPoly(x, z, pts)) return 0;
+  let best = Infinity;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const ax = pts[j][0], az = pts[j][1], bx = pts[i][0], bz = pts[i][1];
+    const vx = bx - ax, vz = bz - az, vv = vx * vx + vz * vz;
+    let t = vv > 1e-12 ? ((x - ax) * vx + (z - az) * vz) / vv : 0;
+    t = t < 0 ? 0 : (t > 1 ? 1 : t);
+    const d = Math.hypot(ax + vx * t - x, az + vz * t - z);
+    if (d < best) best = d;
+  }
+  return best;
+}
+function blockerDist(b, x, z) {
+  if (b.shape === 'circle') { const d = Math.hypot(x - b.x, z - b.z) - b.r; return d < 0 ? 0 : d; }
+  return polyDist(x, z, b.pts);
+}
+function blockerBBox(b) {
+  if (b.shape === 'circle') return { minX: b.x - b.r, maxX: b.x + b.r, minZ: b.z - b.r, maxZ: b.z + b.r };
+  return b.bbox || shapeBBox(b.pts);
+}
+
+// ---- extracting real geometry from authoritative world records ------------
+function makeSolidPoly(pts, y0, y1, tag, alwaysBlock) {
+  if (!pts || !Number.isFinite(y0) || !Number.isFinite(y1) || !(y1 > y0)) return null;
+  return { shape: 'poly', pts, bbox: shapeBBox(pts), y0, y1, tag, alwaysBlock: !!alwaysBlock };
+}
+
+function buildPieceGeometry(rec) {
+  const d = rec && rec.d;
+  if (!d || typeof d !== 'object') return null;
+  const t = rec.type || d.type;
+  const surfaces = [], solids = [], bbox = { minX: Infinity, maxX: -Infinity, minZ: Infinity, maxZ: -Infinity };
+  const grow = (b) => { if (b.minX < bbox.minX) bbox.minX = b.minX; if (b.maxX > bbox.maxX) bbox.maxX = b.maxX; if (b.minZ < bbox.minZ) bbox.minZ = b.minZ; if (b.maxZ > bbox.maxZ) bbox.maxZ = b.maxZ; };
+  const addSurf = (s) => { surfaces.push(s); if (s.kind === 'stair') for (const p of s.polys) grow(shapeBBox(p)); else grow(shapeBBox(s.pts)); };
+
+  if (t === 'foundation_sq' || t === 'foundation_tri') {
+    const top = firstNum(d.top, d.maxY); if (top === null) return null;
+    let pts = validPts(d.poly, t === 'foundation_sq' ? 4 : 3);
+    if (!pts) {
+      const cx = firstNum(d.cx, d.x), cz = firstNum(d.cz, d.z); if (cx === null || cz === null) return null;
+      const yaw = num(d.yaw, 0);
+      if (t === 'foundation_sq') pts = polyFromBox(cx, cz, yaw, CELL / 2, CELL / 2);
+      else { const R = CELL / Math.sqrt(3); pts = [0, 1, 2].map((k) => { const a = Math.PI / 2 + k * (Math.PI * 2 / 3) + yaw; return [cx + R * Math.cos(a), cz + R * Math.sin(a)]; }); }
+    }
+    addSurf({ kind: 'foundation', pts, y: top });
+    const bottom = firstNum(d.bottom, d.minY, top - 1.5);
+    const s = makeSolidPoly(pts, Math.min(bottom, top - 0.01), top, 'foundation'); if (s) { solids.push(s); grow(s.bbox); }
+    return { surfaces, solids, bbox };
+  }
+
+  if (t === 'wall' || t === 'wall_window' || t === 'wall_doorway') {
+    const base = firstNum(d.base, d.minY); if (base === null) return null;
+    const top = firstNum(d.top, d.maxY, base + WALL_H);
+    let mid = Array.isArray(d.mid) && d.mid.length >= 2 ? [Number(d.mid[0]), Number(d.mid[1])] : null;
+    if (!mid || !mid.every(Number.isFinite)) { const cx = firstNum(d.cx, d.x), cz = firstNum(d.cz, d.z); if (cx === null || cz === null) return null; mid = [cx, cz]; }
+    const yaw = num(d.yaw, 0), cs = Math.cos(yaw), sn = Math.sin(yaw);
+    const seg = (lx, hx, y0, y1) => {
+      if (!(y1 > y0 + 1e-4)) return;
+      const wx = mid[0] + lx * cs, wz = mid[1] - lx * sn;
+      const s = makeSolidPoly(polyFromBox(wx, wz, yaw, hx, WALL_T / 2), y0, y1, 'wall');
+      if (s) { solids.push(s); grow(s.bbox); }
+    };
+    if (t === 'wall') seg(0, CELL / 2, base, top);
+    else if (t === 'wall_doorway') {
+      const side = (CELL - DOOR_W) / 2, sc = DOOR_W / 2 + side / 2;
+      seg(-sc, side / 2, base, top); seg(sc, side / 2, base, top); seg(0, DOOR_W / 2, base + DOOR_H, top);
+    } else {
+      const side = (CELL - WIN_W) / 2, sc = WIN_W / 2 + side / 2;
+      seg(-sc, side / 2, base, top); seg(sc, side / 2, base, top);
+      seg(0, WIN_W / 2, base, base + WIN_SILL); seg(0, WIN_W / 2, base + WIN_SILL + WIN_H, top);
+    }
+    // Wall cap: the client registers the top as a walkable floor region; the
+    // cap matters at upper storeys where a wall is flush with the floor slab.
+    const capPts = polyFromBox(mid[0], mid[1], yaw, CELL / 2, WALL_T / 2);
+    addSurf({ kind: 'wallcap', pts: capPts, y: top });
+    return { surfaces, solids, bbox };
+  }
+
+  if (t === 'floor_sq' || t === 'floor_tri') {
+    const top = firstNum(d.top, d.maxY); if (top === null) return null;
+    let pts = validPts(d.poly, t === 'floor_sq' ? 4 : 3);
+    if (!pts) {
+      const cx = firstNum(d.cx, d.x), cz = firstNum(d.cz, d.z); if (cx === null || cz === null) return null;
+      const yaw = num(d.yaw, 0);
+      if (t === 'floor_sq') pts = polyFromBox(cx, cz, yaw, CELL / 2, CELL / 2);
+      else { const R = CELL / Math.sqrt(3); pts = [0, 1, 2].map((k) => { const a = Math.PI / 2 + k * (Math.PI * 2 / 3) + yaw; return [cx + R * Math.cos(a), cz + R * Math.sin(a)]; }); }
+    }
+    addSurf({ kind: 'floor', pts, y: top });
+    const s = makeSolidPoly(pts, top - FLOOR_T, top - 0.01, 'floorslab'); if (s) { solids.push(s); grow(s.bbox); }
+    return { surfaces, solids, bbox };
+  }
+
+  if (t === 'stairs' || t === 'l_stairs' || t === 'u_stairs') {
+    const treads = [];
+    for (const tr of Array.isArray(d.treads) ? d.treads : []) {
+      if (!tr || ![tr.x, tr.z, tr.yaw, tr.top].every(fin)) continue;
+      treads.push({ x: Number(tr.x), z: Number(tr.z), yaw: Number(tr.yaw), top: Number(tr.top) });
+    }
+    if (!treads.length) return null;
+    let land = null;
+    if (d.land && [d.land.x, d.land.z, d.land.top, d.land.hx, d.land.hz].every(fin)) {
+      land = { x: Number(d.land.x), z: Number(d.land.z), yaw: num(d.land.yaw, 0), top: Number(d.land.top), hx: Number(d.land.hx), hz: Number(d.land.hz), ox: num(d.land.ox, 0), oz: num(d.land.oz, 0) };
+    }
+    let polys = [];
+    if (Array.isArray(d.polys)) for (const raw of d.polys) { const p = validPts(raw); if (p) polys.push(p); }
+    const treadDepth = Math.max(0.05, num(d.tread, ST_TREAD_DEFAULT));
+    if (!polys.length) {
+      for (const tr of treads) polys.push(polyFromBox(tr.x, tr.z, tr.yaw, ST_W / 2, treadDepth / 2));
+      if (land) polys.push(polyFromBox(land.x, land.z, land.yaw, land.hx, land.hz));
+    }
+    addSurf({ kind: 'stair', polys, treads, land, treadDepth });
+    for (const tr of treads) {
+      const pts = polyFromBox(tr.x, tr.z, tr.yaw, ST_W / 2, treadDepth / 2);
+      // L/U treads are thin real slabs; straight `stairs` are full solid
+      // columns from their terrain foot to the tread top, exactly like the
+      // client colliders that buildPieceInto registers.
+      let y0;
+      if (t === 'stairs') y0 = firstNum(d.minY, d.terrainFoot !== undefined ? Number(d.terrainFoot) - 0.3 : null, tr.top - 3);
+      else y0 = tr.top - 0.09;
+      const s = makeSolidPoly(pts, Math.min(y0, tr.top - 0.01), tr.top, 'tread'); if (s) { solids.push(s); grow(s.bbox); }
+    }
+    if (land) { const s = makeSolidPoly(polyFromBox(land.x, land.z, land.yaw, land.hx, land.hz), land.top - 0.08, land.top, 'landing'); if (s) { solids.push(s); } }
+    return { surfaces, solids, bbox };
+  }
+  return null;
+}
+
+function doorGeometry(rec) {
+  const d = rec.data || {};
+  const x = Number(d.x), z = Number(d.z), base = Number(d.base), yaw = num(d.yaw, 0);
+  if (![x, z, base].every(Number.isFinite)) return null;
+  return { uid: rec.uid, x, z, base, yaw, open: !!d.open, lock: d.lock && typeof d.lock === 'object' ? { locked: !!d.lock.locked, authorized: Array.isArray(d.lock.authorized) ? d.lock.authorized.slice() : [] } : null };
+}
+
+function deployPieceGeometry(rec) {
+  const t = rec.type, d = rec.data;
+  if (!d || typeof d !== 'object') return null;
+  if (t === 'door') {
+    const door = doorGeometry(rec); if (!door) return null;
+    return { doors: [door], surfaces: [], solids: [], bbox: shapeBBox(polyFromBox(door.x, door.z, door.yaw, DOOR_PANEL_W / 2, DOOR_PANEL_T / 2)) };
+  }
+  if (t === 'chest' || t === 'small_chest') {
+    const x = Number(d.x), z = Number(d.z), base = Number(d.base), yaw = num(d.yaw, 0);
+    const spec = FURNITURE[t];
+    if (![x, z, base].every(Number.isFinite) || !spec) return null;
+    const pts = polyFromBox(x, z, yaw, spec.w / 2, spec.d / 2);
+    const s = makeSolidPoly(pts, base, base + spec.h, 'furniture', true);
+    return s ? { doors: [], surfaces: [], solids: [s], bbox: shapeBBox(pts) } : null;
+  }
+  if (t === 'furnace') {
+    const x = Number(d.x), z = Number(d.z), base = Number(d.base);
+    const spec = FURNITURE.furnace;
+    if (![x, z, base].every(Number.isFinite)) return null;
+    const s = { shape: 'circle', x, z, r: spec.r, y0: base, y1: base + spec.h, tag: 'furnace', alwaysBlock: true };
+    return { doors: [], surfaces: [], solids: [s], bbox: { minX: x - spec.r, maxX: x + spec.r, minZ: z - spec.r, maxZ: z + spec.r } };
+  }
+  return null; // ladders / unknown types: nothing for walking
+}
+
+function doorSolid(door) {
+  return makeSolidPoly(polyFromBox(door.x, door.z, door.yaw, DOOR_PANEL_W / 2, DOOR_PANEL_T / 2), door.base + 0.03, door.base + 0.03 + DOOR_PANEL_H, 'door', true);
+}
+
+// A bot may operate a closed door only in the same cases the authoritative
+// `open_door` action allows: no code lock, or a locked lock that authorizes
+// this player id. A mounted but unlocked code lock returns needs_code in the
+// action, so it is not operable by a bot.
+function doorOperableBy(door, botId) {
+  if (!door.lock) return true;
+  if (door.lock.locked) return !!botId && Array.isArray(door.lock.authorized) && door.lock.authorized.includes(botId);
+  return false;
+}
+
+// ---- NavWorld --------------------------------------------------------------
+class NavWorld {
+  constructor(room, options = {}) {
+    const t0 = Date.now();
+    this.room = room;
+    this.nav = options.navigator;
+    if (!this.nav) throw new Error('NavWorld requires a TerrainNavigator');
+    this.revision = options.revision || 0;
+    this.heightAt = this.nav.heightAt;
+    this.pieces = [];
+    this.unsupported = [];
+    for (const rec of room.world.builds.values()) {
+      const g = buildPieceGeometry(rec);
+      if (!g) { this.unsupported.push({ uid: rec && rec.uid, type: rec && rec.type, reason: 'build_geometry' }); continue; }
+      this.pieces.push({ uid: rec.uid, type: rec.type, source: 'build', doors: [], ...g });
+    }
+    for (const rec of room.world.deployables.values()) {
+      const g = deployPieceGeometry(rec);
+      if (!g) { if (rec.type !== 'ladder') this.unsupported.push({ uid: rec.uid, type: rec.type, reason: 'deploy_geometry' }); continue; }
+      this.pieces.push({ uid: rec.uid, type: rec.type, source: 'deploy', ...g });
+    }
+    // cluster pieces by expanded bounding-box overlap (union-find)
+    const n = this.pieces.length, parent = new Array(n);
+    for (let i = 0; i < n; i++) parent[i] = i;
+    const find = (i) => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
+    const union = (a, b) => { a = find(a); b = find(b); if (a !== b) parent[b] = a; };
+    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+      const a = this.pieces[i].bbox, b = this.pieces[j].bbox;
+      if (a.minX <= b.maxX + JOIN && b.minX <= a.maxX + JOIN && a.minZ <= b.maxZ + JOIN && b.minZ <= a.maxZ + JOIN) union(i, j);
+    }
+    const groups = new Map();
+    for (let i = 0; i < n; i++) { const r = find(i); let g = groups.get(r); if (!g) { g = []; groups.set(r, g); } g.push(this.pieces[i]); }
+    this.clusters = [];
+    let cid = 0;
+    for (const list of groups.values()) {
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      for (const p of list) { const b = p.bbox; if (b.minX < minX) minX = b.minX; if (b.maxX > maxX) maxX = b.maxX; if (b.minZ < minZ) minZ = b.minZ; if (b.maxZ > maxZ) maxZ = b.maxZ; }
+      const gx0 = Math.floor((minX - MARGIN) / GRID) * GRID, gz0 = Math.floor((minZ - MARGIN) / GRID) * GRID;
+      const cols = Math.ceil((maxX + MARGIN - gx0) / GRID), rows = Math.ceil((maxZ + MARGIN - gz0) / GRID);
+      const cluster = { id: cid++, pieces: list, minX, maxX, minZ, maxZ, gx0, gz0, cols, rows,
+        skipped: cols * rows > MAX_CELLS || cols < 1 || rows < 1,
+        surfaces: [], solids: [], doors: [], uid: 'cluster-' + (cid - 1) };
+      if (cluster.skipped) { this.clusters.push(cluster); continue; }
+      for (const p of list) { for (const s of p.surfaces) cluster.surfaces.push(s); for (const s of p.solids) cluster.solids.push(s); for (const d of p.doors) cluster.doors.push(d); }
+      this.clusters.push(cluster);
+    }
+    this.doors = [];
+    for (const c of this.clusters) for (const d of c.doors) { d.clusterId = c.id; this.doors.push(d); }
+    // Real furnace deployables are modelled above as exact local furniture
+    // blockers (circle r 0.46 + local CLEAR). The live client scenery catalog
+    // also reports EVERY furnace collider as a type-0 circle (inflated by the
+    // scenery clearance 0.40); after `/basegen` adds its furnace the next
+    // catalog re-sync therefore contains a circle for it. That duplicate must
+    // not over-block the narrow hut corridor on the local layer: match those
+    // overlay circles back to the real furnace deployables by quantized centre
+    // (catalog sends round(x*10)/10, ceil(r*100)/100) and skip only them.
+    this.furnaces = [];
+    for (const rec of room.world.deployables.values()) {
+      if (rec.type !== 'furnace' || !rec.data) continue;
+      const fx = Number(rec.data.x), fz = Number(rec.data.z);
+      if (Number.isFinite(fx) && Number.isFinite(fz)) this.furnaces.push({ x: fx, z: fz, qx: Math.round(fx * 10) / 10, qz: Math.round(fz * 10) / 10 });
+    }
+    this._localOverlay = null;
+    this.hasLocal = this.clusters.some((c) => !c.skipped && (c.surfaces.length || c.doors.length));
+    this.skippedClusters = this.clusters.filter((c) => c.skipped).length;
+    this._graphCache = new Map(); this._ctxCache = new Map(); this._allowedCache = null;
+    this._localQuerySeq = 0;
+    this.stats = { pieces: this.pieces.length, clusters: this.clusters.length, skippedClusters: this.skippedClusters, unsupported: this.unsupported.length, surfaces: 0, solids: 0, doors: this.doors.length, buildMs: Date.now() - t0 };
+    for (const c of this.clusters) { this.stats.surfaces += c.surfaces.length; this.stats.solids += c.solids.length; }
+    this.stats.queries = 0; this.stats.failed = 0;
+  }
+
+  // ---- local layered graph for one cluster & door-passability variant -----
+  _getGraph(cluster, botId, autoDoors) {
+    const passable = [];
+    for (const d of cluster.doors) if (d.open || (autoDoors && doorOperableBy(d, botId))) passable.push(d.uid);
+    const key = passable.slice().sort().join(',');
+    let cache = this._graphCache.get(cluster.id);
+    if (!cache) { cache = new Map(); this._graphCache.set(cluster.id, cache); }
+    if (cache.has(key)) return cache.get(key);
+    const graph = buildLocalGraph(this, cluster, new Set(passable));
+    cache.set(key, graph);
+    this.stats.lastGraphMs = graph.buildMs;
+    return graph;
+  }
+
+  _getContext(botId, autoDoors) {
+    const key = (botId || '') + '|' + (autoDoors ? 1 : 0);
+    let ctx = this._ctxCache.get(key);
+    if (ctx) return ctx;
+    const graphs = []; let total = 0;
+    for (const cluster of this.clusters) {
+      if (cluster.skipped) continue;
+      const g = this._getGraph(cluster, botId, autoDoors);
+      graphs.push({ graph: g, offset: total }); total += g.nodes.length;
+    }
+    const nodes = new Array(total), adj = new Array(total);
+    const terrainConnectors = new Map();
+    const terrainOfLocal = new Int32Array(total).fill(-1), terrainCostOfLocal = new Float64Array(total);
+    for (const { graph, offset } of graphs) {
+      for (let i = 0; i < graph.nodes.length; i++) {
+        nodes[offset + i] = graph.nodes[i];
+        adj[offset + i] = graph.adj[i];
+        terrainOfLocal[offset + i] = graph.connectorTerrain[i];
+        terrainCostOfLocal[offset + i] = graph.connectorCost[i];
+      }
+      for (const [tid, list] of graph.terrainLinks) {
+        let arr = terrainConnectors.get(tid); if (!arr) { arr = []; terrainConnectors.set(tid, arr); }
+        for (const e of list) arr.push({ li: offset + e.to, cost: e.cost });
+      }
+    }
+    ctx = { key, graphs, total, nodes, adj, terrainConnectors, terrainOfLocal, terrainCostOfLocal };
+    this._ctxCache.set(key, ctx);
+    return ctx;
+  }
+
+  _allowedFor(ctx, overlay) {
+    if (!overlay) return null;
+    if (this._allowedCache && this._allowedCache.overlay === overlay && this._allowedCache.ctx === ctx) return this._allowedCache.allowed;
+    const allowed = new Uint8Array(ctx.total);
+    const nav = this.nav;
+    for (let li = 0; li < ctx.total; li++) { const nd = ctx.nodes[li]; if (this._localPointFree(nd.x, nd.z, overlay)) allowed[li] = 1; }
+    this._allowedCache = { overlay, ctx, allowed };
+    return allowed;
+  }
+
+  // Scenery overlay with the duplicate circles of real furnace deployables
+  // skipped (indices into overlay.circles). Everything else is unchanged.
+  _localOverlayInfo(overlay) {
+    if (!overlay) return null;
+    if (this._localOverlay && this._localOverlay.overlay === overlay) return this._localOverlay;
+    const skip = new Set();
+    if (this.furnaces.length && Array.isArray(overlay.circles)) {
+      for (let i = 0; i < overlay.circles.length; i++) {
+        const c = overlay.circles[i];
+        if (!c || Math.abs(c.r - 0.46) > 0.011) continue;
+        for (const f of this.furnaces) if (Math.abs(c.x - f.qx) < 0.081 && Math.abs(c.z - f.qz) < 0.081) { skip.add(i); break; }
+      }
+    }
+    this._localOverlay = { overlay, skip };
+    return this._localOverlay;
+  }
+  _localPointFree(x, z, overlay) {
+    if (!overlay || !overlay.count) return true;
+    const info = this._localOverlayInfo(overlay);
+    if (!info.skip.size) return this.nav._pointObstacleFree(x, z, overlay);
+    const nav = this.nav;
+    const ix = Math.floor((x + nav.half) / nav.step), iz = Math.floor((z + nav.half) / nav.step);
+    if (ix < 0 || ix >= nav.cols || iz < 0 || iz >= nav.cols) return true;
+    const list = overlay.cells.get(iz * nav.cols + ix); if (!list) return true;
+    for (const index of list) {
+      if (info.skip.has(index)) continue;
+      const c = overlay.circles[index], dx = x - c.x, dz = z - c.z;
+      if (dx * dx + dz * dz <= c.R * c.R) return false;
+    }
+    return true;
+  }
+  _localSegmentFree(p, q, overlay) {
+    if (!overlay || !overlay.count) return true;
+    const info = this._localOverlayInfo(overlay);
+    if (!info.skip.size) return this.nav._segmentObstacleFree(p, q, overlay);
+    const dx = q.x - p.x, dz = q.z - p.z, dist = Math.hypot(dx, dz);
+    const n = Math.max(1, Math.ceil(dist / 0.2));
+    for (let i = 0; i <= n; i++) { const t = i / n; if (!this._localPointFree(p.x + dx * t, p.z + dz * t, overlay)) return false; }
+    return true;
+  }
+
+  // ---- goal / start resolution (level-aware) ------------------------------
+  _graphAt(ctx, x, z) {
+    for (const ent of ctx.graphs) {
+      const g = ent.graph;
+      const ix = Math.floor((x - g.gx0) / GRID), iz = Math.floor((z - g.gz0) / GRID);
+      if (ix >= 0 && ix < g.cols && iz >= 0 && iz < g.rows) return { ent, g, ix, iz, cell: iz * g.cols + ix };
+    }
+    return null;
+  }
+
+  _skippedAt(x, z) { for (const c of this.clusters) if (c.skipped) { if (x >= c.gx0 && x < c.gx0 + c.cols * GRID && z >= c.gz0 && z < c.gz0 + c.rows * GRID) return c; } return null; }
+
+  // Storey-aware goals. `goal.y` is the aimed surface height from the
+  // client's groundAt height field (advisory: it may be a roof above the floor
+  // the player can actually see); `goal.level` is an explicit 0-based storey.
+  // A goal whose exact cell has no walkable surface on the wanted storey is
+  // snapped to the nearest walkable surface of that storey (<= 2.2 m) instead
+  // of failing on furniture clearance. Every candidate is tried as a separate
+  // A* goal in order, so an unreachable roof/aimed level falls back to the
+  // next nearest surface at that point.
+  _snapNodes(g, x, z, filter, radius = 2.2) {
+    const out = [];
+    for (let i = 0; i < g.nodes.length; i++) {
+      const nd = g.nodes[i]; if (!filter(nd)) continue;
+      const d = Math.hypot(nd.x - x, nd.z - z); if (d <= radius) out.push({ ni: i, d });
+    }
+    out.sort((a, b) => a.d - b.d);
+    return out;
+  }
+
+  _goalChoices(goal, ctx) {
+    const x = Number(goal.x), z = Number(goal.z);
+    const gy = goal.y !== undefined && goal.y !== null && Number.isFinite(Number(goal.y)) ? Number(goal.y) : null;
+    const lvlRaw = goal.level !== undefined && goal.level !== null ? Number(goal.level) : null;
+    const levelReq = lvlRaw === null ? null : Math.max(0, Math.floor(lvlRaw));
+    const where = this._graphAt(ctx, x, z);
+    if (!where) {
+      if (this._skippedAt(x, z)) return { ok: false, reason: 'structure_too_large' };
+      if (levelReq !== null && levelReq > 0) return { ok: false, reason: 'goal_level_missing' };
+      return { ok: true, choices: [{ local: false }] };
+    }
+    const { ent, g, cell } = where;
+    const list = g.cellNodes[cell] || null;
+    const choices = [], seen = new Set();
+    const push = (ni, extra) => {
+      if (seen.has(ni)) return; seen.add(ni);
+      const nd = g.nodes[ni];
+      choices.push({ local: true, graphOffset: ent.offset, localIndex: ni, node: nd, y: nd.y,
+        level: Math.max(0, Math.round((nd.y - g.floorBase) / 3)), terrain: !!nd.terrain, ...(extra || {}) });
+    };
+    if (gy !== null) {
+      let exact = [];
+      for (const ni of list || []) { const nd = g.nodes[ni]; const dy = Math.abs(nd.y - gy); if (dy <= GOAL_Y_TOL) exact.push({ ni, dy, d: Math.hypot(nd.x - x, nd.z - z) }); }
+      exact.sort((a, b) => (a.dy * 2 + a.d) - (b.dy * 2 + b.d));
+      for (const e of exact) push(e.ni);
+      if (!exact.length) for (const s of this._snapNodes(g, x, z, (nd) => Math.abs(nd.y - gy) <= GOAL_Y_TOL).slice(0, 6)) push(s.ni, { snapDistance: s.d });
+      // The client look-ray ground height is a height field of the HIGHEST
+      // slab: aiming through a doorway at a ground-floor point inside a roofed
+      // hut reports the roof height. If the aimed surface/level cannot be
+      // reached, fall back to the other surfaces at that point (other levels
+      // in the same column, then the nearest ground-storey surface) rather
+      // than declaring the destination unreachable.
+      for (const ni of list || []) push(ni, { snapDistance: 0 });
+      for (const s of this._snapNodes(g, x, z, (nd) => nd.terrain || Math.abs(nd.y - g.floorBase) <= STOREY_TOL).slice(0, 6)) push(s.ni, { snapDistance: s.d });
+      if (!choices.length) {
+        if (!this.nav._pointWalkable(x, z)) return { ok: false, reason: 'goal_not_walkable' };
+        return { ok: false, reason: 'goal_blocked' };
+      }
+      return { ok: true, choices };
+    }
+    const level = levelReq === null ? 0 : levelReq;
+    const targetY = g.floorBase + level * 3;
+    if (level > 0 && targetY > g.maxStructuralY + 1.0) return { ok: false, reason: 'goal_level_missing' };
+    const exact = [];
+    for (const ni of list || []) { const nd = g.nodes[ni]; if (nd.terrain) continue; const dy = Math.abs(nd.y - targetY); if (dy <= STOREY_TOL) exact.push({ ni, dy }); }
+    exact.sort((a, b) => a.dy - b.dy);
+    for (const e of exact) push(e.ni);
+    if (!exact.length && level === 0 && list) for (const ni of list) if (g.nodes[ni].terrain) push(ni);
+    if (!choices.length) {
+      const filt = (nd) => level === 0 ? (nd.terrain || Math.abs(nd.y - targetY) <= STOREY_TOL) : Math.abs(nd.y - targetY) <= STOREY_TOL;
+      for (const s of this._snapNodes(g, x, z, filt).slice(0, 8)) push(s.ni, { snapDistance: s.d });
+    }
+    if (!choices.length) return { ok: false, reason: level > 0 ? 'goal_level_missing' : 'goal_blocked' };
+    return { ok: true, choices };
+  }
+
+  _resolveStart(start, ctx, overlay) {
+    const x = Number(start.x), z = Number(start.z), sy = Number(start.y);
+    const where = this._graphAt(ctx, x, z);
+    if (!where) {
+      if (this._skippedAt(x, z)) return { ok: false, reason: 'structure_too_large' };
+      return { ok: true, local: false };
+    }
+    const { ent, g, ix, iz } = where;
+    let best = null, bestScore = Infinity;
+    for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+      const cx = ix + dx, cz = iz + dz; if (cx < 0 || cz < 0 || cx >= g.cols || cz >= g.rows) continue;
+      const list = g.cellNodes[cz * g.cols + cx]; if (!list) continue;
+      for (const ni of list) {
+        const nd = g.nodes[ni]; if (!Number.isFinite(sy)) continue;
+        const dy = Math.abs(nd.y - sy); if (dy > GOAL_Y_TOL) continue;
+        const d = Math.hypot(nd.x - x, nd.z - z);
+        if (d > 0.45) continue;
+        const score = dy * 3 + d;
+        if (score < bestScore) { bestScore = score; best = ni; }
+      }
+    }
+    if (best === null) {
+      if (!this.nav._pointWalkable(x, z)) return { ok: false, reason: 'start_not_walkable' };
+      return { ok: false, reason: 'start_blocked' };
+    }
+    const nd = g.nodes[best];
+    return { ok: true, local: true, graphOffset: ent.offset, localIndex: best, node: nd, y: nd.y, terrain: !!nd.terrain };
+  }
+
+  // Can the exact goal point be appended after its cell-centre node? Sample
+  // the short straight segment and require a walkable node of the same height
+  // at every sample cell.
+  _canAppendExact(ctx, node, gx, gz, overlay) {
+    const nav = this.nav;
+    const dx = gx - node.x, dz = gz - node.z, dist = Math.hypot(dx, dz);
+    const n = Math.max(1, Math.ceil(dist / 0.05));
+    for (let i = 0; i <= n; i++) {
+      const t = i / n, x = node.x + dx * t, z = node.z + dz * t;
+      if (overlay && !this._localPointFree(x, z, overlay)) return false;
+      const where = this._graphAt(ctx, x, z); if (!where) return false;
+      const list = where.g.cellNodes[where.cell]; if (!list) return false;
+      let ok = false;
+      for (const ni of list) { const nd = where.g.nodes[ni]; if (Math.abs(nd.y - node.y) <= 0.06) { ok = true; break; } }
+      if (!ok) return false;
+    }
+    return true;
+  }
+
+  // Nearest overlay-free, same-level local node for a bot that a newly synced
+  // scenery circle just covered while standing inside a building.
+  nearestFreeLocalPoint(p, options = {}) {
+    const overlay = options.overlay || null; if (!overlay || !this.hasLocal) return null;
+    const botId = options.botId != null ? String(options.botId) : null;
+    const ctx = this._getContext(botId, options.autoDoors !== false);
+    const nav = this.nav; const maxR = Math.min(12, Math.max(0.5, Number(options.maxRadius) || 12));
+    let best = null, bestD = Infinity;
+    for (let li = 0; li < ctx.total; li++) {
+      const nd = ctx.nodes[li];
+      if (Math.abs(nd.y - p.y) > 0.6) continue;
+      const d = Math.hypot(nd.x - p.x, nd.z - p.z); if (d > maxR || d >= bestD) continue;
+      if (!this._localPointFree(nd.x, nd.z, overlay)) continue;
+      best = nd; bestD = d;
+    }
+    return best ? { x: best.x, y: best.y, z: best.z, distance: bestD } : null;
+  }
+
+  // ---- unified terrain + layered-local A* ---------------------------------
+  findPath(start, goal, options = {}) {
+    const t0 = Date.now();
+    this.stats.queries++;
+    const nav = this.nav, overlay = options.overlay || null;
+    const fail = (reason, extra = {}) => { this.stats.failed++; return { ok: false, reason, planMs: Date.now() - t0, ...extra }; };
+    const s = start && typeof start === 'object' ? start : {};
+    const sx = Number(s.x), sy = Number(s.y), sz = Number(s.z);
+    const gx = Number(goal && goal.x), gz = Number(goal && goal.z);
+    if (![sx, sz, gx, gz].every(Number.isFinite)) return fail('bad_point');
+    if (Math.abs(sx) > nav.half || Math.abs(sz) > nav.half || Math.abs(gx) > nav.half || Math.abs(gz) > nav.half) return fail('out_of_bounds');
+    const autoDoors = options.autoDoors !== false;
+    const botId = options.botId !== undefined && options.botId !== null ? String(options.botId) : null;
+
+    if (!this.hasLocal) {
+      // No usable structures: the slice-1 terrain planner answers unchanged.
+      const plain = nav.findPath({ x: sx, z: sz }, { x: gx, z: gz }, { ...options, overlay });
+      return { ...plain, structureAware: false, structureRevision: this.revision, localNodes: 0, gates: [], ...(plain.ok ? { goal: { x: gx, z: gz } } : {}) };
+    }
+
+    const ctx = this._getContext(botId, autoDoors);
+    const allowed = this._allowedFor(ctx, overlay);
+    const gch = this._goalChoices(goal, ctx);
+    if (!gch.ok) return fail(gch.reason);
+    const relevantClusters = new Set();
+    { const gw = this._graphAt(ctx, gx, gz); if (gw) relevantClusters.add(gw.g.clusterId); }
+    { const sw = this._graphAt(ctx, sx, sz); if (sw) relevantClusters.add(sw.g.clusterId); }
+
+    // ---- start resolution ----
+    const sr = this._resolveStart({ x: sx, y: sy, z: sz }, ctx, overlay);
+    if (!sr.ok) return fail(sr.reason);
+    let startState;
+    if (sr.local) {
+      startState = nav.count + sr.graphOffset + sr.localIndex;
+      const sli = startState - nav.count;
+      if (allowed && !allowed[sli]) return fail('start_blocked');
+    } else {
+      if (!nav._pointWalkable(sx, sz)) return fail('start_not_walkable');
+      if (overlay && !nav._pointObstacleFree(sx, sz, overlay)) return fail('start_blocked');
+      const sn = nav._nearestConnectedNode({ x: sx, z: sz }, 3, overlay);
+      if (!sn) return fail('start_not_walkable');
+      startState = sn.id;
+    }
+
+    const count = nav.count, cols = nav.cols, half = nav.half, step = nav.step;
+    const total = ctx.total;
+    const maxExpanded = options.maxExpanded ? Number(options.maxExpanded) : 0;
+    let lastFail = null;
+
+    for (let ci = 0; ci < gch.choices.length; ci++) {
+      const choice = gch.choices[ci];
+      let goalState, goalNode = null, goalY, goalTerrain = true, goalXn, goalZn;
+      if (choice.local) {
+        goalNode = choice.node; goalY = choice.y; goalTerrain = !!choice.terrain;
+        goalState = nav.count + choice.graphOffset + choice.localIndex;
+        goalXn = goalNode.x; goalZn = goalNode.z;
+        if (allowed && !allowed[goalState - nav.count]) { lastFail = { reason: 'goal_blocked' }; continue; }
+      } else {
+        if (!nav._pointWalkable(gx, gz)) return fail('goal_not_walkable');
+        if (overlay && !nav._pointObstacleFree(gx, gz, overlay)) return fail('goal_blocked');
+        const gn = nav._nearestConnectedNode({ x: gx, z: gz }, 3, overlay);
+        if (!gn) return fail('goal_not_walkable');
+        goalState = gn.id; goalY = nav.heightAt(gx, gz); goalXn = gn.point.x; goalZn = gn.point.z;
+      }
+      const exactAppend = choice.local && Math.hypot(goalNode.x - gx, goalNode.z - gz) <= 0.3 && this._canAppendExact(ctx, goalNode, gx, gz, overlay);
+      const finishGoal = (pts) => {
+        const goalOut = choice.local
+          ? { x: pts[pts.length - 1].x, z: pts[pts.length - 1].z, y: goalY, level: choice.level, terrain: goalTerrain,
+              ...(choice.snapDistance ? { snapped: Math.round(choice.snapDistance * 100) / 100 } : {}), ...(ci > 0 ? { adjusted: true } : {}) }
+          : { x: gx, z: gz };
+        return goalOut;
+      };
+
+      // ---- same-state trivial path ----
+      if (startState === goalState) {
+        const pts = [{ x: sx, y: sr.local ? sr.node.y : goalY, z: sz, terrain: !sr.local || sr.terrain }];
+        if (choice.local) pts.push({ x: exactAppend ? gx : goalNode.x, y: goalNode.y, z: exactAppend ? gz : goalNode.z, terrain: !!goalNode.terrain });
+        else pts.push({ x: gx, y: nav.heightAt(gx, gz), z: gz, terrain: true });
+        this._finishStats(Date.now() - t0);
+        return { ok: true, waypoints: pts, alreadyThere: true, cost: 0, expanded: 0, rawNodes: 1, nodes: pts.length, planMs: Date.now() - t0, gridStep: nav.step,
+          obstacleAware: !!overlay, obstacleCircles: overlay ? overlay.count : 0, obstacleRevision: overlay ? overlay.revision : 0,
+          structureAware: true, structureRevision: this.revision, localNodes: ctx.total, localWaypoints: totalLocalWaypoints(pts), gates: [],
+          goal: finishGoal(pts) };
+      }
+
+      // ---- A* over [terrain grid nodes 0..count-1 | local nodes count..] ----
+      const q = ++nav.querySeq || (nav.querySeq = 1);
+      const lq = ++this._localQuerySeq || (this._localQuerySeq = 1);
+      const lg = new Float64Array(total), lstamp = new Uint32Array(total), lclosed = new Uint32Array(total), lfrom = new Int32Array(total);
+      const heap = new MinHeap();
+      const h = (id) => {
+        if (id < count) { const ix = id % cols, iz = (id / cols) | 0; return Math.hypot(nav._x(ix) - goalXn, nav._z(iz) - goalZn); }
+        const nd = ctx.nodes[id - count]; return Math.hypot(nd.x - goalXn, nd.z - goalZn);
+      };
+      const relaxT = (nid, ng, from) => {
+        if (nav.stamp[nid] !== q || ng + 1e-9 < nav.gScore[nid]) { nav.stamp[nid] = q; nav.gScore[nid] = ng; nav.cameFrom[nid] = from; heap.push(nid, ng + h(nid)); }
+      };
+      const relaxL = (li, ng, from) => {
+        if (lstamp[li] !== lq || ng + 1e-9 < lg[li]) { lstamp[li] = lq; lg[li] = ng; lfrom[li] = from; heap.push(count + li, ng + h(count + li)); }
+      };
+      if (startState < count) { nav.stamp[startState] = q; nav.gScore[startState] = 0; nav.cameFrom[startState] = -1; }
+      else { const li = startState - count; lstamp[li] = lq; lg[li] = 0; lfrom[li] = -1; }
+      heap.push(startState, h(startState));
+
+      let found = false, expanded = 0;
+      while (heap.size) {
+        const cur = heap.pop();
+        let gcur;
+        if (cur < count) { if (nav.closed[cur] === q) continue; nav.closed[cur] = q; gcur = nav.gScore[cur]; }
+        else { const li0 = cur - count; if (lclosed[li0] === lq) continue; lclosed[li0] = lq; gcur = lg[li0]; }
+        if (cur === goalState) { found = true; break; }
+        expanded++;
+        if (maxExpanded && expanded > maxExpanded) break;
+        if (cur < count) {
+          if (overlay && overlay.blockedNodes[cur]) continue;
+          const mask = nav.edges[cur], ch = nav.heights[cur];
+          for (let d = 0; d < 8; d++) {
+            if (!(mask & (1 << d))) continue;
+            const dir = DIRS[d];
+            const nid = cur + dir.dz * cols + dir.dx;
+            if (nav.closed[nid] === q) continue;
+            if (overlay && (overlay.blockedNodes[nid] || (overlay.blockedEdges[cur] & (1 << d)))) continue;
+            const dist = dir.dist * step, slope = Math.abs(nav.heights[nid] - ch) / dist;
+            relaxT(nid, gcur + dist * (1 + nav.turnPenalty * slope * slope), cur);
+          }
+          const conn = ctx.terrainConnectors.get(cur);
+          if (conn) {
+            const cx = nav._x(cur % cols), cz = nav._z((cur / cols) | 0);
+            for (const e of conn) {
+              if (lclosed[e.li] === lq) continue;
+              if (allowed && !allowed[e.li]) continue;
+            if (overlay) { const nd = ctx.nodes[e.li]; if (!this._localSegmentFree({ x: cx, z: cz }, { x: nd.x, z: nd.z }, overlay)) continue; }
+              relaxL(e.li, gcur + e.cost, cur);
+            }
+          }
+        } else {
+          const li = cur - count, nd = ctx.nodes[li], adj = ctx.adj[li];
+          for (let k = 0; k < adj.length; k++) {
+            const e = adj[k], lj = e.to;
+            if (lclosed[lj] === lq) continue;
+            if (allowed && !allowed[lj]) continue;
+            if (overlay) { const nb = ctx.nodes[lj]; if (!this._localPointFree((nd.x + nb.x) / 2, (nd.z + nb.z) / 2, overlay)) continue; }
+            relaxL(lj, gcur + e.cost, cur);
+          }
+          const tid = ctx.terrainOfLocal[li];
+          if (tid >= 0 && nav.closed[tid] !== q && !(overlay && overlay.blockedNodes[tid])) {
+            const tx = nav._x(tid % cols), tz = nav._z((tid / cols) | 0);
+            if (!overlay || this._localSegmentFree({ x: nd.x, z: nd.z }, { x: tx, z: tz }, overlay)) relaxT(tid, gcur + ctx.terrainCostOfLocal[li], cur);
+          }
+        }
+      }
+      if (!found) {
+        // Honest hint when a closed, non-operable door is the obvious blocker.
+        let lockedUid = null, needsCodeUid = null;
+        for (const d of this.doors) {
+          if (relevantClusters.size && !relevantClusters.has(d.clusterId)) continue;
+          if (d.open || doorOperableBy(d, botId)) continue;
+          if (d.lock && d.lock.locked) { if (!lockedUid) lockedUid = d.uid; }
+          else if (d.lock && !d.lock.locked) { if (!needsCodeUid) needsCodeUid = d.uid; }
+        }
+        const extra = { expanded };
+        if (lockedUid) lastFail = { reason: 'door_locked', ...extra, doorUid: lockedUid };
+        else if (needsCodeUid) lastFail = { reason: 'door_needs_code', ...extra, doorUid: needsCodeUid };
+        else lastFail = { reason: 'unreachable', ...extra };
+        if (lastFail.reason === 'door_locked' || lastFail.reason === 'door_needs_code') break;
+        continue;
+      }
+
+      // ---- reconstruct the heterogeneous state path ----
+      const states = [];
+      let cur = goalState;
+      for (let guard = 0; guard < count + total + 8; guard++) {
+        states.push(cur);
+        if (cur === startState) break;
+        const prev = cur < count ? nav.cameFrom[cur] : lfrom[cur - count];
+        if (!(prev >= 0)) { states.length = 0; break; }
+        cur = prev;
+      }
+      states.reverse();
+      if (!states.length || states[0] !== startState) { lastFail = { reason: 'unreachable', expanded }; continue; }
+
+      const raw = [];
+      for (const st of states) {
+        if (st < count) raw.push({ x: nav._x(st % cols), y: nav.heights[st], z: nav._z((st / cols) | 0), terrain: true });
+        else { const nd = ctx.nodes[st - count]; raw.push({ x: nd.x, y: nd.y, z: nd.z, terrain: !!nd.terrain }); }
+      }
+
+      // ---- add exact endpoints, dedupe, detect door gates, compress ----
+      const pts = [];
+      const addPt = (p) => {
+        const last = pts[pts.length - 1];
+        if (last && Math.hypot(last.x - p.x, last.z - p.z) < 1e-6 && Math.abs(last.y - p.y) < 1e-6) return last;
+        pts.push(p); return p;
+      };
+      addPt({ x: sx, y: sr.local ? sr.node.y : nav.heightAt(sx, sz), z: sz, terrain: sr.local ? !!sr.node.terrain : true, exact: true });
+      for (const p of raw) addPt({ x: p.x, y: p.y, z: p.z, terrain: p.terrain });
+      if (choice.local) {
+        if (exactAppend) addPt({ x: gx, y: goalNode.y, z: gz, terrain: !!goalNode.terrain, exact: true });
+      } else {
+        addPt({ x: gx, y: nav.heightAt(gx, gz), z: gz, terrain: true, exact: true });
+        goalY = nav.heightAt(gx, gz);
+      }
+
+      // Door gates: closed doors that were treated as operable for this search.
+      // A gate is a sign change of the door-plane side along the raw polyline,
+      // with the crossing inside the 1.5 m doorway and at the door's own level.
+      const gates = [];
+      if (autoDoors) {
+        for (const d of this.doors) {
+          if (d.open || !doorOperableBy(d, botId)) continue;
+          const sn = Math.sin(d.yaw), cs = Math.cos(d.yaw);
+          const side = (p) => (p.x - d.x) * sn + (p.z - d.z) * cs;
+          let crossIdx = -1, crossLat = 0;
+          for (let k = 1; k < pts.length; k++) {
+            const s0 = side(pts[k - 1]), s1 = side(pts[k]);
+            if (Math.abs(s0) < 1e-9 || (s0 < 0) === (s1 < 0)) continue;
+            const t = s0 / (s0 - s1);
+            const cx = pts[k - 1].x + (pts[k].x - pts[k - 1].x) * t, cz = pts[k - 1].z + (pts[k].z - pts[k - 1].z) * t;
+            const lat = (cx - d.x) * cs - (cz - d.z) * sn;
+            const yy = pts[k - 1].y + (pts[k].y - pts[k - 1].y) * t;
+            if (Math.abs(lat) > DOOR_W / 2 + 0.05) continue;
+            if (Math.abs(yy - d.base) > 0.6) continue;
+            crossIdx = k; crossLat = lat; break;
+          }
+          if (crossIdx < 0) continue;
+          const farSign = side(pts[crossIdx]) >= 0 ? 1 : -1;
+          let clearIdx = pts.length - 1;
+          for (let j = crossIdx; j < pts.length; j++) { if (side(pts[j]) * farSign >= CLOSE_MARGIN) { clearIdx = j; break; } }
+          const nearRef = pts[crossIdx - 1], clearRef = pts[clearIdx];
+          nearRef.keep = true; clearRef.keep = true;
+          gates.push({ uid: d.uid, x: d.x, z: d.z, base: d.base, yaw: d.yaw, nearRef, clearRef, nearIndex: crossIdx - 1, clearIndex: clearIdx,
+            crossingLat: Math.round(crossLat * 100) / 100 });
+        }
+      }
+
+      // Collapse collinear runs (terrain runs only need endpoints because the
+      // walker re-samples terrain heights; floor runs only when y is linear).
+      const removable = (a, b, c) => {
+        if (b.keep) return false;
+        const abx = b.x - a.x, abz = b.z - a.z, bcx = c.x - b.x, bcz = c.z - b.z;
+        const ab = Math.hypot(abx, abz), bc = Math.hypot(bcx, bcz);
+        if (ab < 1e-9 || bc < 1e-9) return true;
+        if (abx * bcx + abz * bcz <= 0) return false;
+        const perp = Math.abs(abx * bcz - abz * bcx) / Math.max(ab, bc);
+        if (perp > 0.012) return false;
+        if (a.terrain && b.terrain && c.terrain) return true;
+        const f = ab / (ab + bc);
+        return Math.abs(b.y - (a.y + (c.y - a.y) * f)) <= 0.03;
+      };
+      let changed = true;
+      while (changed) {
+        changed = false;
+        for (let i = 1; i < pts.length - 1; i++) { if (removable(pts[i - 1], pts[i], pts[i + 1])) { pts.splice(i, 1); changed = true; break; } }
+      }
+      // final gate indices after compression
+      for (const g of gates) { g.nearIndex = pts.indexOf(g.nearRef); g.clearIndex = pts.indexOf(g.clearRef); delete g.nearRef; delete g.clearRef; g.stage = 'pending'; }
+      gates.sort((a, b) => a.nearIndex - b.nearIndex);
+
+      const waypoints = pts.map((p) => { const o = { x: p.x, y: p.y, z: p.z }; if (p.terrain) o.terrain = true; return o; });
+      let cost = 0;
+      for (let k = 1; k < waypoints.length; k++) cost += Math.hypot(waypoints[k].x - waypoints[k - 1].x, waypoints[k].y - waypoints[k - 1].y, waypoints[k].z - waypoints[k - 1].z);
+      const localWp = pts.filter((p) => !p.terrain).length;
+      const ms = Date.now() - t0; this._finishStats(ms);
+      return { ok: true, waypoints, cost, expanded, rawNodes: pts.length, nodes: waypoints.length, planMs: ms, gridStep: nav.step,
+        obstacleAware: !!overlay, obstacleCircles: overlay ? overlay.count : 0, obstacleRevision: overlay ? overlay.revision : 0,
+        structureAware: true, structureRevision: this.revision, localNodes: ctx.total, localWaypoints: localWp,
+        gates, goal: finishGoal(pts), startKind: sr.local ? 'structure' : 'terrain', goalKind: choice.local ? (goalTerrain ? 'structure-terrain' : 'structure') : 'terrain' };
+    }
+    if (lastFail) return fail(lastFail.reason, { expanded: lastFail.expanded, ...(lastFail.doorUid ? { doorUid: lastFail.doorUid } : {}) });
+    return fail('goal_blocked');
+  }
+
+  _finishStats(ms) { this.stats.totalPlanMs = (this.stats.totalPlanMs || 0) + ms; if (!this.stats.maxPlanMs || ms > this.stats.maxPlanMs) this.stats.maxPlanMs = ms; }
+}
+
+function distinctHeights(list, nodes) {
+  const hs = [];
+  for (const ni of list) { const y = nodes[ni].y; if (!hs.some((v) => Math.abs(v - y) <= LEVEL_EPS)) hs.push(y); }
+  hs.sort((a, b) => a - b);
+  return hs;
+}
+function groupByHeight(list, nodes) {
+  const groups = [];
+  for (const ni of list) {
+    const y = nodes[ni].y; let g = groups.find((gg) => Math.abs(gg.y - y) <= LEVEL_EPS);
+    if (!g) { g = { y, list: [] }; groups.push(g); }
+    g.list.push(ni);
+  }
+  groups.sort((a, b) => a.y - b.y);
+  return groups.map((g) => g.list);
+}
+function totalLocalWaypoints(pts) { let n = 0; for (const p of pts) if (!p.terrain) n++; return n; }
+
+// ---- local graph builder ---------------------------------------------------
+function stairHeightAt(surface, x, z) {
+  const lam = surface.land;
+  if (lam) { const cs = Math.cos(lam.yaw), sn = Math.sin(lam.yaw); if (inRotRect(x, z, lam.x, lam.z, cs, sn, lam.hx, lam.hz, lam.ox, lam.oz)) return lam.top; }
+  let best = null, bestD = Infinity;
+  for (const tr of surface.treads) { const d = (x - tr.x) * (x - tr.x) + (z - tr.z) * (z - tr.z); if (d < bestD) { bestD = d; best = tr; } }
+  return best ? best.top : null;
+}
+function surfaceHeightAt(surface, x, z) {
+  if (surface.kind === 'stair') {
+    let inside = false;
+    for (const pts of surface.polys) if (pointInPoly(x, z, pts)) { inside = true; break; }
+    if (!inside) return null;
+    return stairHeightAt(surface, x, z);
+  }
+  return pointInPoly(x, z, surface.pts) ? surface.y : null;
+}
+
+function buildLocalGraph(world, cluster, passableSet) {
+  const t0 = Date.now();
+  const nav = world.nav, heightAt = world.heightAt;
+  const { gx0, gz0, cols, rows } = cluster;
+  const N = cols * rows;
+  // blockers = solids + closed door panels, with a per-cell bucket index of
+  // inflated bounding boxes so each cell only tests nearby blockers.
+  const blockers = cluster.solids.slice();
+  for (const d of cluster.doors) if (!passableSet.has(d.uid)) { const s = doorSolid(d); if (s) blockers.push(s); }
+  const buckets = new Array(N);
+  for (let bi = 0; bi < blockers.length; bi++) {
+    const b = blockers[bi]; const bb = blockerBBox(b);
+    const ix0 = Math.max(0, Math.floor((bb.minX - CLEAR - gx0) / GRID)), ix1 = Math.min(cols - 1, Math.floor((bb.maxX + CLEAR - gx0) / GRID));
+    const iz0 = Math.max(0, Math.floor((bb.minZ - CLEAR - gz0) / GRID)), iz1 = Math.min(rows - 1, Math.floor((bb.maxZ + CLEAR - gz0) / GRID));
+    for (let iz = iz0; iz <= iz1; iz++) for (let ix = ix0; ix <= ix1; ix++) {
+      const ci = iz * cols + ix; let arr = buckets[ci]; if (!arr) { arr = []; buckets[ci] = arr; } arr.push(bi);
+    }
+  }
+  const cellNodes = new Array(N); // arrays of local node indices
+  const nodes = [];
+  for (let iz = 0; iz < rows; iz++) for (let ix = 0; ix < cols; ix++) {
+    const ci = iz * cols + ix, x = gx0 + (ix + 0.5) * GRID, z = gz0 + (iz + 0.5) * GRID;
+    const h = heightAt(x, z);
+    const terrainOk = nav._pointWalkable(x, z);
+    const cands = [];
+    if (terrainOk) cands.push({ y: h, terrain: true });
+    for (const s of cluster.surfaces) {
+      const y = surfaceHeightAt(s, x, z);
+      if (y === null || !Number.isFinite(y)) continue;
+      if (y < h - 0.05) continue; // buried under the terrain
+      cands.push({ y, terrain: false });
+    }
+    if (!cands.length) continue;
+    // Standing on the ground inside a foundation snaps to the surface above
+    // (client playerGroundAt takes the highest region within one step): the
+    // buried terrain column is not a separate walkable level.
+    let groundSnap = false;
+    for (const c of cands) if (!c.terrain && c.y > h && c.y <= h + STEP_UP + 1e-6) { groundSnap = true; break; }
+    const reach = buckets[ci];
+    const kept = [];
+    for (const c of cands) {
+      if (c.terrain && groundSnap) continue;
+      let ok = true;
+      if (reach) for (const bi of reach) {
+        const b = blockers[bi];
+        if (!b.alwaysBlock && b.y1 <= c.y + STEP_UP + 1e-6) continue; // step, not a wall
+        if (b.y0 >= c.y + BODY_H - 1e-6) continue; // overhead (ceiling/header)
+        if (b.y1 <= c.y + 0.02) continue; // fully below this surface
+        if (blockerDist(b, x, z) < CLEAR - 1e-9) { ok = false; break; }
+      }
+      if (!ok) continue;
+      // merge surfaces of the same height at this cell (floor + wall cap, ...)
+      let merged = false;
+      for (const k of kept) if (Math.abs(k.y - c.y) <= 0.03) { if (!c.terrain) k.terrain = false; merged = true; break; }
+      if (!merged) kept.push({ y: c.y, terrain: c.terrain });
+    }
+    if (!kept.length) continue;
+    kept.sort((a, b) => a.y - b.y);
+    const list = [];
+    for (const c of kept) { list.push(nodes.length); nodes.push({ x, y: c.y, z, terrain: c.terrain, ix, iz, cell: ci }); }
+    cellNodes[ci] = list;
+  }
+
+  // adjacency: 8 neighbours + same-cell vertical links (ramp/tread overlap)
+  const adj = new Array(nodes.length);
+  for (let i = 0; i < nodes.length; i++) adj[i] = [];
+  const cellLookup = (ix, iz) => (ix < 0 || iz < 0 || ix >= cols || iz >= rows) ? null : cellNodes[iz * cols + ix] || null;
+  const link = (i, j, cost) => { adj[i].push({ to: j, cost }); };
+  const hasCommonLevel = (list, ya, yb) => {
+    if (!list) return false;
+    for (const ni of list) { const y = nodes[ni].y; if (Math.abs(y - ya) <= STEP_UP + 1e-6 && Math.abs(y - yb) <= STEP_UP + 1e-6) return true; }
+    return false;
+  };
+  for (let i = 0; i < nodes.length; i++) {
+    const a = nodes[i], list = cellNodes[a.cell];
+    for (let k = 0; k < list.length; k++) { const j = list[k]; if (j === i) continue; const b = nodes[j]; const dy = Math.abs(a.y - b.y); if (dy > 1e-6 && dy <= STEP_UP + 1e-6) link(i, j, dy); }
+    for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+      if (!dx && !dz) continue;
+      const nl = cellLookup(a.ix + dx, a.iz + dz); if (!nl) continue;
+      const diag = dx !== 0 && dz !== 0;
+      for (const j of nl) {
+        const b = nodes[j]; const dy = Math.abs(a.y - b.y);
+        if (dy > STEP_UP + 1e-6) continue;
+        if (diag) {
+          if (!hasCommonLevel(cellLookup(a.ix + dx, a.iz), a.y, b.y)) continue;
+          if (!hasCommonLevel(cellLookup(a.ix, a.iz + dz), a.y, b.y)) continue;
+        }
+        link(i, j, Math.hypot(dx * GRID, dy, dz * GRID));
+      }
+    }
+  }
+
+  // terrain connectors: local terrain nodes <-> the global 8 m terrain grid
+  const connectorTerrain = new Int32Array(nodes.length).fill(-1);
+  const connectorCost = new Float64Array(nodes.length);
+  const terrainLinks = new Map();
+  const half = nav.half, step = nav.step, colsT = nav.cols;
+  for (let i = 0; i < nodes.length; i++) {
+    const nd = nodes[i]; if (!nd.terrain) continue;
+    const fx = (nd.x + half) / step, fz = (nd.z + half) / step;
+    const cand = [];
+    for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+      const ix = Math.round(fx) + dx, iz = Math.round(fz) + dz;
+      if (ix < 0 || iz < 0 || ix >= colsT || iz >= colsT) continue;
+      const id = iz * colsT + ix; if (!nav.walkable[id]) continue;
+      cand.push({ id, d: Math.hypot(nav._x(ix) - nd.x, nav._z(iz) - nd.z) });
+    }
+    cand.sort((a, b) => a.d - b.d);
+    let linked = 0;
+    for (const c of cand) {
+      const ix = c.id % colsT, iz = (c.id / colsT) | 0;
+      const gp = { x: nav._x(ix), z: nav._z(iz) };
+      if (!nav.segmentWalkable({ x: nd.x, z: nd.z }, gp)) continue;
+      const cost = Math.hypot(c.d, nav.heights[c.id] - nd.y);
+      if (linked === 0) { connectorTerrain[i] = c.id; connectorCost[i] = cost; }
+      let arr = terrainLinks.get(c.id); if (!arr) { arr = []; terrainLinks.set(c.id, arr); }
+      arr.push({ to: i, cost });
+      linked++; if (linked >= 2) break;
+    }
+  }
+  let floorBase = Infinity, maxStructuralY = -Infinity;
+  for (const nd of nodes) { if (nd.terrain) continue; if (nd.y < floorBase) floorBase = nd.y; if (nd.y > maxStructuralY) maxStructuralY = nd.y; }
+  if (!Number.isFinite(floorBase)) { floorBase = 0; maxStructuralY = 0; }
+  return { clusterId: cluster.id, gx0, gz0, cols, rows, nodes, cellNodes, adj, connectorTerrain, connectorCost, terrainLinks, floorBase, maxStructuralY, buildMs: Date.now() - t0 };
+}
+
+// ---- change signature (cheap, called on walker ticks) ---------------------
+// Geometry of a placed build/piece is immutable after add; adds/removes change
+// the uid lists. Door open state + lock authorization change passability, so
+// they are part of the signature too (furnace/chest contents are not).
+function navWorldSignature(room) {
+  const w = room && room.world; if (!w) return '';
+  const parts = [];
+  for (const rec of w.builds.values()) parts.push(rec.uid, rec.type);
+  parts.push('#');
+  for (const rec of w.deployables.values()) {
+    parts.push(rec.uid, rec.type);
+    if (rec.type === 'door') {
+      const d = rec.data || {}, l = d.lock;
+      parts.push(d.open ? 'O' : 'C');
+      if (l) parts.push(l.locked ? 'L' : 'U', Array.isArray(l.authorized) ? l.authorized.join(',') : ''); else parts.push('N');
+    }
+  }
+  return parts.join('|');
+}
+
+module.exports = { NavWorld, navWorldSignature, doorOperableBy, buildPieceGeometry, surfaceHeightAt, pointInPoly, blockerDist,
+  _constants: { GRID, CLEAR, MARGIN, STEP_UP, BODY_H, MAX_CELLS, JOIN, CLOSE_MARGIN, DOOR_W, DOOR_PANEL_W } };

@@ -1612,7 +1612,12 @@ function createGameMultiplayer() {
     // build-aim fallback would invent a point when looking at the sky, so use
     // strict mode: no hit simply sends no target and the server explains why.
     if (/^\/(?:spawnbot|spawnnode|spawntree|spawnhemp|tactics|basegen|base|mission|campaign|walkto)(?:\s|$)/i.test(raw.trim())) {
-      const hit = screenToGround(window.innerWidth / 2, window.innerHeight / 2, { strict: true });
+      // /walkto aims at the surface really under the crosshair (real building
+      // meshes first: a ground-floor slab inside a roofed hut, a stair tread,
+      // or open ground); the other commands keep the strict height-field hit.
+      const hit = /^\/walkto(?:\s|$)/i.test(raw.trim()) && typeof screenToWalkSurface === 'function'
+        ? screenToWalkSurface(window.innerWidth / 2, window.innerHeight / 2)
+        : screenToGround(window.innerWidth / 2, window.innerHeight / 2, { strict: true });
       if (hit) payload.target = [+hit.x.toFixed(4), +hit.y.toFixed(4), +hit.z.toFixed(4)];
     }
     if (/^\/work(?:\s|$)/i.test(raw.trim())) {

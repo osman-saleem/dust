@@ -636,4 +636,33 @@ function screenToGround(clientX, clientY, options = {}) {
   return p;
 }
 
+// /walkto aims at the surface the crosshair is really on. groundAt() is a
+// column height field that takes the HIGHEST slab at (x,z): aiming through a
+// real doorway at a ground-floor point inside a roofed base reports the roof
+// top and a phantom wall-cap point outside the footprint. Raycast the actual
+// rendered building pieces first, taking the first upward-facing top face
+// (floor/foundation slab, stair tread, landing); only then fall back to the
+// strict ground height-field hit for open terrain.
+function screenToWalkSurface(clientX, clientY) {
+  const ndc = new THREE.Vector2((clientX / window.innerWidth) * 2 - 1, -(clientY / window.innerHeight) * 2 + 1);
+  camera.updateMatrixWorld(true);
+  const ray = new THREE.Raycaster();
+  ray.setFromCamera(ndc, camera);
+  if (typeof BUILD !== 'undefined' && BUILD.pieces && BUILD.pieces.length) {
+    const groups = BUILD.pieces.map((p) => p.group).filter(Boolean);
+    let hits = [];
+    try { hits = ray.intersectObjects(groups, true); } catch (e) { hits = []; }
+    for (const h of hits) {
+      if (!h.object || !h.object.isMesh || !h.face) continue;
+      let owner = h.object, piece = null;
+      while (owner) { piece = BUILD.pieces.find((p) => p.group === owner) || null; if (piece) break; owner = owner.parent; }
+      if (!piece) continue;
+      const n = h.face.normal.clone().transformDirection(h.object.matrixWorld);
+      if (n.y < 0.5) continue; // walls / sides / undersides are not walking surfaces
+      return new THREE.Vector3(h.point.x, h.point.y, h.point.z);
+    }
+  }
+  return screenToGround(clientX, clientY, { strict: true });
+}
+
 // ============================================================

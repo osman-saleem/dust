@@ -4,12 +4,12 @@ Dust is a Three.js island survival and building game. It now runs as a shared
 multiplayer world over WebSockets.
 
 > **Current bot-work handoff:** [`BOT_WORK_HANDOFF.md`](BOT_WORK_HANDOFF.md) —
-> status (Phases 1–7 done, including the autonomous tools-only arms race;
-> base blueprint generation is merged; navigation slice 1 — whole-island
-> terrain walking, live dynamic collision-obstacle avoidance and bot survival
-> vitals, with `/walkto` — is in place; the rest of building/door navigation
-> and Phase 8 hardening remain), test commands, in-game showcase
-> commands and next steps for another agent.
+> status (Phases 1�7 done, including the autonomous tools-only arms race;
+> base blueprint generation is merged; navigation slices 1 + 2 � whole-island
+> terrain walking, live dynamic collision-obstacle avoidance, bot survival
+> vitals, and layered real-base interior navigation through real doors/stairs
+> with `/walkto` � are in place; Phase 8 hardening remains), test commands,
+> in-game showcase commands and next steps for another agent.
 
 ## Play
 
@@ -97,8 +97,8 @@ back to gameplay as with ordinary chat):
 /mission [status]                                   start a full two-base raid demo where you look
 /campaign [status]                                  start the autonomous tools-only arms race in a fresh room
 /basegen [style] [seed]                             generate a base blueprint and place it on the ground you look at
-/walkto [botId] [x z|stop]                          walk a /spawnbot bot to the ground you aim at (or explicit world X Z)
-/navstatus [botId]                                  show that bot's terrain-walk status, distance and path stats
+/walkto [botId] [x z [storey]|stop]                  walk a /spawnbot bot to aimed ground or explicit X Z; enters real bases/doors/stairs
+/navstatus [botId]                                  show that bot's walk status, storey/surface, doors and path stats
 ```
 
 ### Base blueprints (`/basegen`)
@@ -3083,6 +3083,229 @@ control a `/spawnbot` actor.
   once to 3 waypoints (22.49 m), passed the tree center at ≥1.9 m and arrived
   exactly on terrain; server hunger/water fell below 100 and the remote-bot
   snapshot replicated lowered values with zero page errors.
+
+### Navigation slice 2 — layered building navigation: real `/basegen` interiors, stairs, automatic doors + locks
+
+Slice 2 lets a `/walkto` bot walk into and around real constructed bases instead
+of treating only scenery as solid. It is derived from the live authoritative
+world (never a hard-coded template): `NavWorld` in
+`server/agents/nav-world.js` builds a fine layered local graph from the real
+`world.builds` / `world.deployables` records that `/basegen`, player building
+and restored saves all write. The slice-1b terrain graph and the live scenery
+catalog still do outdoor travel and trees/rocks/logs; they were not redone.
+
+- **Play it (hut, first visible win).** With a Dust server running, aim at dry
+  open ground and `/basegen hut`. Aim at open ground a few metres outside the
+  hut and `/spawnbot Walker`. Now aim the crosshair at the visible floor just
+  inside the open doorway and type `/walkto` (or `/walkto bot-1 <x> <z>`).
+  The reply begins `Walking Walker (bot-1) to ... (storey 0, surface height
+  222.41...)` with `building-aware route ...`, `Layered building navigation
+  ON: structure revision ...` and, when the door is closed, `1 closed door on
+  the route will be opened on approach and closed behind the bot`. The bot
+  walks to the door, faces it, opens it through the same authoritative
+  280+280 ms `open_door` timed action bots already use, waits for the
+  authoritative `door:set`, crosses onto the raised foundation at its real
+  `top` height, then turns and closes the door behind it and stops on the
+  floor. `/navstatus` shows the surface/storey, structure revision, local
+  waypoint count, door gates and `opened N, closed N` counts.
+- **Play it (multi-storey).** On the same flat site `/basegen townhouse
+  townhouse7` (U stairs) or `townhouse3` (L stairs); `/spawnbot Walker`
+  outside; then `/walkto bot-1 -221 -138.5 1` (storey 1, an upper-floor
+  point). It passes both real airlock doors (each closed again behind it),
+  climbs the real 18-tread staircase at real tread heights and arrives on the
+  upper floor at `baseY + 3`. `/walkto bot-1 -221 -138.5` with **no** storey
+  argument goes to the ground floor at the same `(x,z)` instead: goals are
+  level-aware.
+- **Play it (locked doors).** Locking a real door puts its red/green lock state
+  on `deployable.data.lock`. A locked door the bot id is not listed in
+  `lock.authorized` for is refused before walking: `/walkto` replies `A locked
+  door blocks the route and Walker (bot-1) is not authorized to use it.` and
+  the walk state fails with reason `door_locked`; the door stays untouched.
+  Add the bot's player id (for bots that is its `bot-...` id) to
+  `lock.authorized` (the same real authorization a player gets by entering the
+  code) and the same `/walkto` works: the action is allowed and the bot
+  opens/crosses/closes. A door with a mounted but unlocked code lock needs a
+  code the bot cannot enter → refused as `door_needs_code`. A door left open
+  by someone else is simply passable and is not closed by the bot.
+- **/walkto syntax.** `[botId]` optional when you spawned the bot; explicit
+  `x z` may be followed by an optional 0-based [`storey`] (`0` ground floor,
+  `1` second storey, ...). With no coordinates the strict look-ray target is
+  used. Aimed targets carry `payload.target.y`, the height of the surface the
+  crosshair is really on. The browser now raycasts the actual rendered
+  building piece tops (`screenToWalkSurface`), so aiming through a doorway at
+  an inner ground-floor slab sends that lower floor's height instead of the
+  roof height field's phantom top; open terrain still uses the old strict
+  ground hit. The server accepts an aimed `/walkto` target that matches any
+  real floor/foundation/stair-top surface at that `(x,z)` (not just the
+  topmost slab).
+- **Layered NavWorld model (authoritative, no hard-coded base).** Every build
+  / deployable record contributes real geometry:
+  - walkable surfaces: `foundation_sq`/`foundation_tri` and `floor_sq`/
+    `floor_tri` tops (real `d.top`), wall-top caps (`d.maxY`), and stair
+    surfaces for `l_stairs`/`u_stairs`/`stairs`: the union of the descriptor's
+    `polys` footprint with its landing rectangle and its 18 real tread tops.
+    Stair cells take the height of the nearest real tread centre (a
+    quantised ramp) so a 0.2 m lattice never loses a 0.167 m tread between
+    cell centres; the walker then interpolates along the resulting tread
+    heights (waypoints keep their real per-tread `y`).
+  - solid blockers: wall segment boxes with doorway gaps and window openings
+    preserved exactly like `buildPieceInto` (doorway 1.5 m wide / 2.1 m high
+    header only above 2.1 m, window sill/header, solid wall fills the rest),
+    foundation/floor slab bodies, stair treads (thin for L/U, solid columns
+    for straight `stairs`), chest/small-chest oriented boxes (real 1.50×0.84
+    and 1.00×0.58 footprints from the client specs), furnace circles r 0.46,
+    and closed door panels (1.42×0.09×2.04 real door leaf box).
+  - Geometry pieces are grouped into clusters by bounding-box overlap. Each
+    cluster gets its own 0.2 m lattice covering the structure plus a 3 m
+    terrain apron (hut: 48×47 cells, 2,230 layered nodes; townhouse: about
+    5–6k). Each cell holds one node per walkable surface height at that
+    `(x,z)`, so a ground floor and an upper floor stacked at the same `(x,z)`
+    are distinct nodes. A cluster larger than 90,000 cells (~60 m square) is
+    skipped and reported (`structure_too_large`), not silently flattened.
+  - A candidate node is walkable when no blocker overlaps its body band
+    `[y, y+1.7]` within **0.28 m** horizontal clearance. A solid whose top is
+    at most the client `STEP_OVER` 0.55 m above the surface is a step rather
+    than a blocker (foundation lip at the threshold, next stair tread);
+    terrains under a floor within one step snap to the floor top, mirroring
+    the client's `playerGroundAt`. Closed doors are blockers unless the door
+    is open or the planner may operate it (no code lock, or locked with the
+    bot id in `lock.authorized`; a mounted-unlocked code lock is not
+    operable). Such doors are re-enabled for the search and returned as
+    `gates`; `autoDoors:false` refuses them.
+  - Adjacency: 8 neighbours with `|dy| ≤ 0.55`; diagonals require both corner
+    cells to carry a level connecting them; same-cell vertical links cover
+    tread/ramp overlap. Local terrain nodes connect to the global 8 m terrain
+    grid through real sampled-walkable connectors (≤2 nearest), so a single
+    mixed A* searches `[global terrain grid + every cluster's layered local
+    graph]` and either endpoint can be a terrain or structure node.
+- **Level-aware goals.** `goal.y` from an aimed target selects the surface
+  within 0.35 m of that height at the point; explicit `goal.level` selects
+  storey `floorBase + level*3` (floorBase = lowest structural surface of that
+  cluster; `0` ground storey). A goal whose exact cell has no walkable surface
+  on that storey is snapped to the nearest walkable surface of the same
+  storey within 2.2 m (reported as `snapped 0.66 m ...`); e.g. `/walkto` at
+  the small chest centre walks to the floor beside it, never into it. Aimed
+  heights that are unreachable from outdoors (the roof-height field above a
+  roofed hut is the common case) fall back to the next nearest surface at that
+  point and flag `adjusted`; an explicit storey is not silently changed.
+- **Walking real heights.** `TerrainWalker` now reads
+  `world.structureAware`, `structureRevision`, `localNodes`,
+  `localWaypoints`, `gates`, `gateCount`, `doorsOpened`, `doorsClosed`,
+  `phase`, `doorWait`. On structure-aware routes each segment between two
+  non-terrain waypoints linearly interpolates `y` between their real surface
+  heights; all-terrain segments still resample `sampleTerrain` every tick
+  exactly as slice 1. Arrival sets the exact goal x/z and its surface `y`
+  (foundation top for the hut, base+3 for storey 1). No teleports: per 100 ms
+  tick displacement stays ≤0.32 m horizontally (the stair interpolation step
+  is measured in the probe).
+- **Automatic door state machine (approach → open → cross → close).** A
+  planned route through a closed, operable door returns `gates` with
+  `nearIndex` (last near-side waypoint) and `clearIndex` (first waypoint at
+  least 0.55 m beyond the door plane) plus door uid/x/z/base/yaw. The walker
+  walks to the near-side waypoint, stops, faces the door and calls the real
+  authoritative timed action `open_door {uid, open:true}`; the runtime's
+  action system enforces reach (4 m), facing, lock authorization and
+  `needs_code`. While the action runs the bot is busy/stationary; after its
+  `done` the walker requires the real `door.data.open === true` (the room's
+  `door:set` broadcast has already happened) before continuing across. Once
+  it has crossed to the `clearIndex` waypoint it stops, faces the door and
+  starts `open_door {uid, open:false}`; that is courtesy only — a refused
+  close is recorded (`nav:door_close_skipped`) and the walk continues. State
+  transitions are recorded as `nav:door_open_started`, `nav:door_opened`,
+  `nav:door_close_started`, `nav:door_closed`, `nav:door_failed` and
+  `nav:door_gone`. An airlock is simply two gates in order (outer then inner,
+  each opened → crossed → closed). A door destroyed during the open action
+  fails that action (`unknown_door`) → the walker records `nav:door_failed
+  door_gone`, rebuilds the world from reality and replans from its current
+  position (reason `door_changed`); it does not wait forever on a dead door.
+- **Dynamic structure revisions.** `room.getNavWorld()` caches a `NavWorld`
+  keyed by a cheap signature of build/deployable ids+types plus each door's
+  open flag and lock `{locked, authorized}` state. Any real
+  build/deploy/door/lock mutation (op, `/basegen`, C4 destruction, restore)
+  changes the signature on the next walker tick; `structureRevision`
+  increments, the derived world/graphs are rebuilt lazily and an active walk
+  replans from the bot's real current position with reason
+  `structure_changed` (recorded as `nav:terrain_replanned`). Verified live: a
+  door removed mid-walk → gate list rebuilt empty, still arrives; a new
+  standalone wall added across the outdoor approach mid-walk → detour, still
+  arrives. Door open/close state changes are included too (someone closing a
+  door mid-cross triggers the same replan). The derived NavWorld is never
+  persisted: `restoreState` clears it and the first use rebuilds it from the
+  restored records.
+- **Scenery catalog composition.** The slice-1b client collision circles are
+  applied to local nodes/edges at query time: a local node inside an
+  inflated circle is closed and an edge whose midpoint is inside is skipped,
+  so a tree/rock overlapping an interior cell blocks that level/route
+  (`node dbg/nav_interior_unit.js` I9: blocking the hut corridor with a
+  circle makes the interior unreachable; a tree circle on the townhouse
+  upper floor forces a detour that stays ≥0.70 m from the trunk centre). One
+  interaction needed care: after `/basegen` its furnace is a real deployable
+  and the client catalog now also reports that furnace collider as a type-0
+  circle (inflated by the scenery clearance 0.40). `NavWorld` matches those
+  overlay circles back to real furnace deployables (quantised centre + r
+  0.46) and ignores only those duplicates on the local layer, because the
+  deployment is already modelled as the exact furnace furniture blocker with
+  the local 0.28 m clearance — otherwise the duplicate would over-block the
+  hut's one-cell corridor. All other scenery circles keep the full 0.40
+  clearance.
+- **Explicit approximations / still unsupported.** This is a 0.2 m lattice
+  with a **0.28 m navigation clearance**, deliberately narrower than the
+  0.60 m human pushout capsule (the hut's interior is only about a
+  one-cell-wide gap once furniture is considered; with a 0.40/0.60 m radius
+  the hut could not be entered at all). Walls/furniture are conservative
+  boxes/circles; door leaves are only modelled as a closed panel blocker — an
+  open leaf's swing area is not avoided (the client removes its collider as
+  soon as the open state arrives, and the walker follows that). No door
+  lease/queue mechanism between several bots: a second bot simply sees the
+  authoritative open/closed state (it will use an open door or start its own
+  open when it gets there); no leave-open policy for combat/urgent states
+  beyond the default open→cross→close-behind; closing behind is not
+  attempted for a door someone else had already opened. Doors are closed
+  immediately after crossing the 0.55 m clear point (the server has no
+  animation clock; the client plays its own swing). Straight `stairs` follows
+  the same nearest-tread ramp but basegen only emits L/U stairs. Ladders are
+  not walkable vertical links. Windows are modelled as solid sill/header with
+  the client's non-colliding glass gap left unwalkable because the sill is
+  1.0 m. No jumping/dropping, no stair-well LOD, no partial tile updates:
+  the local graph is rebuilt lazily per structure revision (cheap at current
+  sizes; measured NavWorld geometry extraction ~1–2 ms, first hut local graph
+  ~24 ms, first aimed-fallback hut route ~161 ms because the unreachable roof
+  candidate is explored first, then ~1 ms; townhouse first plan ~103 ms with
+  3,313 A* expansions, ~7 ms on the next plan). A cluster over the 90k-cell
+  cap is reported `structure_too_large` and not navigated. Scenery circles
+  are still conservative circles (logs/boulders over-approximated). Player/
+  bot bodies are not mutual obstacles. WorkerRunner/TacticalRuntime/missions
+  still use their old small-arena/staged movement and are not wired to this
+  navigator yet; Phase 8 is untouched.
+- **Probes.** `node dbg/nav_interior_unit.js` — **ALL PASS 11/11** (I1–I10,
+  I5b): authoritative geometry from real records + cache; hut route only
+  through the 1.5 m doorway at foundation-top height with furniture/wall
+  clearance; real command flow `/basegen hut` → `/spawnbot` → aimed
+  `/walkto` opens via the timed action, crosses at floor height, closes
+  behind (1 opened/1 closed, ordered events, no tick >0.33 m); explicit
+  storey parsing/snapping; townhouse7 U-stairs and townhouse3 L-stairs upper
+  floor routes climb through 8–9 distinct real tread heights to base+3 with 2
+  airlock doors (opened 2/closed 2) and every elevated waypoint rested on a
+  real slab/tread/landing, while the same x,z with no storey goes to ground
+  level; lock refused/authorized/unlocked-code-lock matrix; door destroyed
+  during its open action → rebuilt + replanned arrival; mid-walk structure
+  revision replans (door removed; wall added across the approach); scenery
+  overlay blocking the hut corridor / forcing an upper-floor detour ≥R;
+  export/restore rebuild. `node dbg/nav_interior_browser.js` — real Edge
+  (`LIVE_BROWSER_OK true`): a served page typed `/basegen hut navhut`, aimed
+  `/spawnbot Walker` outside, then aimed through the doorway at the visible
+  floor (`screenToWalkSurface` hit y=base+0.008) and typed `/walkto`: state
+  structureAware/gateCount 1/goal storey 0/snapped 0.12 m, `phase=await_door`
+  observed, door opened → crossed at y=base → closed, arrived at
+  (-221.1, 222.414, -135.5), replicated remote bot at the same floor height;
+  second room `/basegen townhouse townhouse7` + `/walkto bot-1 -221 -138.5 1`
+  arrived at (-221, 225.414, -138.5) after climbing (first elevated tick seen
+  at 0.36 m above base) with 2 gates opened/closed and zero page errors. The
+  slice-1 terrain obstacle suite still passes (`node
+  dbg/terrain_navigation_unit.js` 11/11, `node dbg/nav_obstacles_unit.js`
+  11/11, real-Edge `node dbg/nav_obstacles_browser.js` LIVE_BROWSER_OK true)
+  and `node dbg/base_blueprints_unit.js` remains 36/36.
+
 
 ## Persistent world state
 

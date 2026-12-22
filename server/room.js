@@ -6,6 +6,7 @@ const util = require('./util');
 const furnace = require('./furnace');
 const combat = require('./combat');
 const { AgentRuntime } = require('./agents/runtime');
+const { NavWorld, navWorldSignature } = require('./agents/nav-world');
 const { handleChatCommand } = require('./commands');
 const baseBlueprints = require('./base-blueprints');
 const terrain = require('../shared/terrain-height');
@@ -70,6 +71,10 @@ class Room {
     this.navObstacles = { revision: 0, circles: [], rawCount: 0, receivedAt: 0, source: null };
     this._navObstacleBuffer = null;
     this._terrainObstacleOverlay = null; this._terrainObstacleOverlayRevision = -1;
+    // Authoritative layered building navigation derived from world.builds /
+    // world.deployables. Never persisted: rebuilt lazily when its signature
+    // (build/deployable ids/types + door open/lock state) changes.
+    this._navWorld = null; this._navWorldSig = null; this._navWorldRevision = 0;
     this._extra = {}; // unknown saved room-level fields, kept across saves
     this.agents = new AgentRuntime(this);
     this.worldView = this.agents.worldView;
@@ -437,6 +442,21 @@ class Room {
     this._terrainObstacleOverlayRevision = cat.revision;
     this.agents.record('nav:obstacle_overlay_built', { revision: cat.revision, circles: cat.circles.length, ms: this._terrainObstacleOverlay.buildMs });
     return this._terrainObstacleOverlay;
+  }
+
+  // Layered local navigation derived from the live authoritative structure
+  // records. The signature covers build/deployable membership and door open /
+  // lock-authorization state; unchanged worlds reuse the cached NavWorld.
+  getNavWorld() {
+    const sig = navWorldSignature(this);
+    if (this._navWorld && this._navWorldSig === sig) return this._navWorld;
+    this._navWorldRevision++;
+    const nav = this.agents.terrainWalker.navigatorFor();
+    const t0 = Date.now();
+    this._navWorld = new NavWorld(this, { navigator: nav, revision: this._navWorldRevision });
+    this._navWorldSig = sig;
+    this.agents.record('nav:world_built', { revision: this._navWorldRevision, ms: Date.now() - t0, ...this._navWorld.stats });
+    return this._navWorld;
   }
 
   // A scripted controller asks the same room-owned gun action a human's
@@ -1386,6 +1406,7 @@ class Room {
     this._navObstacleBuffer = null;
     this.navObstacles = { revision: this.navObstacles.revision + 1, circles: [], rawCount: 0, receivedAt: 0, source: null };
     this._terrainObstacleOverlay = null; this._terrainObstacleOverlayRevision = -1;
+    this._navWorld = null; this._navWorldSig = null;
 
     let tod = saved.clock && saved.clock.timeOfDay;
     if (!Number.isFinite(Number(tod)) && Number.isFinite(Number(saved.timeOfDay))) tod = saved.timeOfDay;
