@@ -20,11 +20,11 @@ class SquadBlackboard {
 class TacticalRuntime {
   constructor(room, runtime, options = {}) {
     this.room = room; this.runtime = runtime;
-    this.squads = new Map(); this.fighters = new Map(); this.formations = new Map();
+    this.squads = new Map(); this.fighters = new Map(); this.formations = new Map(); this.patrols = new Map();
     this.defaults = { reactionMs: options.reactionMs ?? 280, aimErrorDeg: options.aimErrorDeg ?? 2.5, sightRange: options.sightRange ?? 36,
       attackRange: options.attackRange ?? 28, forgetMs: options.forgetMs ?? 1800, coverRange: options.coverRange ?? 9, retreatHealth: options.retreatHealth ?? 35, retreatDistance: options.retreatDistance ?? 6, contactTtlMs: options.contactTtlMs ?? 8000,
       reloadMs: options.reloadMs ?? 2500, flinchMs: options.flinchMs ?? 450, flinchMaxMs: options.flinchMaxMs ?? 1500, calloutStop: clampNum(options.calloutStop, 0.5, 12, 4), bowReloadMs: clampNum(options.bowReloadMs, 100, 10000, 900) };
-    this.stats = { registered: 0, contacts: 0, interruptions: 0, resumed: 0, shots: 0, hits: 0, retreats: 0, coverMoves: 0, reloads: 0, roundsLoaded: 0, dryReloads: 0, flinches: 0, formationMoves: 0, calloutMoves: 0 };
+    this.stats = { registered: 0, contacts: 0, interruptions: 0, resumed: 0, shots: 0, hits: 0, retreats: 0, coverMoves: 0, reloads: 0, roundsLoaded: 0, dryReloads: 0, flinches: 0, formationMoves: 0, calloutMoves: 0, searchMoves: 0 };
   }
   squad(id) { const key = String(id || 'default'); if (!this.squads.has(key)) this.squads.set(key, new SquadBlackboard(key)); return this.squads.get(key); }
   register(botId, options = {}) {
@@ -37,7 +37,7 @@ class TacticalRuntime {
     const st = { botId: rec.id, squadId: String(options.squadId || rec.player.teamId || 'default'), weapon, magazine: spec.magazine, status: 'idle', order: 'attack', targetId: null,
       lastSeen: null, lastSeenAt: null, alertedAt: null, reactAt: null, lastThreatAt: null, lastShotAt: -Infinity, lastHitAt: 0, reloadUntil: 0, shots: 0, hits: 0, interruptions: 0, resumed: 0,
       cover: null, orderedNav: false, goal: null, pausedWorker: false, heardCallout: false, orderTarget: null, breachRunId: null, breachStarted: false,
-      reloads: 0, roundsLoaded: 0, dryReloads: 0, flinchUntil: 0, flinchDmg: 0, flinchErrorScale: 1, lastHealth: rec.player.health, reactionMs: clampNum(options.reactionMs, 0, 10000, this.defaults.reactionMs), aimErrorDeg: clampNum(options.aimErrorDeg, 0, 45, this.defaults.aimErrorDeg),
+      reloads: 0, roundsLoaded: 0, dryReloads: 0, flinchUntil: 0, flinchDmg: 0, flinchErrorScale: 1, lastHealth: rec.player.health, searchIndex: 0, reactionMs: clampNum(options.reactionMs, 0, 10000, this.defaults.reactionMs), aimErrorDeg: clampNum(options.aimErrorDeg, 0, 45, this.defaults.aimErrorDeg),
       sightRange: clampNum(options.sightRange, 1, 180, this.defaults.sightRange), attackRange: clampNum(options.attackRange, 1, 180, this.defaults.attackRange), retreatHealth: clampNum(options.retreatHealth, 0, 100, this.defaults.retreatHealth) };
     // Role assignment: explicit leader/follower/flanker, otherwise the first
     // registered member of a squad leads and later members follow.
@@ -187,6 +187,20 @@ class TacticalRuntime {
     this.formations.set(key, { type, spacing }); this.runtime.record('tactic:formation', { squadId: key, type, spacing });
     return true;
   }
+  // Opt-in squad advance/search route (authored waypoints). Idle, threat-free
+  // attack-order squad members walk the points in order with real navigation;
+  // loop=true cycles back to the first point, otherwise they stop at the end.
+  // hold/retreat/cover/combat/callout states are never overridden.
+  setPatrol(squadId, points, options = {}) {
+    const key = String(squadId || 'default');
+    const pts = (Array.isArray(points) ? points : []).filter((q) => q && Number.isFinite(Number(q.x)) && Number.isFinite(Number(q.z))).map((q) => ({ x: Number(q.x), z: Number(q.z) }));
+    if (!pts.length || pts.length > 64) return false;
+    this.patrols.set(key, { points: pts, loop: options.loop !== false });
+    for (const st of this.fighters.values()) if (st.squadId === key) st.searchIndex = 0;
+    this.runtime.record('tactic:patrol', { squadId: key, points: pts.length, loop: options.loop !== false });
+    return true;
+  }
+  clearPatrol(squadId) { return this.patrols.delete(String(squadId || 'default')); }
   _formationSlot(st, leader, index) {
     const f = this.formations.get(st.squadId); if (!f) return null;
     const lp = leader.player || (leader.botId ? ((this.runtime.get(leader.botId) || {}).player) : null) || leader;
@@ -239,7 +253,7 @@ class TacticalRuntime {
         this.runtime.navigation.tickBot(rec, dt);
         if (this.runtime.navigation.isNavigating(rec.id)) return true;
         st.orderedNav = false; st.cover = st.status === 'retreating' ? st.goal : st.cover;
-        if (st.status === 'retreating') st.status = 'holding'; else if (st.status === 'taking_cover') st.status = 'in_cover'; else if (st.status === 'forming') st.status = 'idle'; else if (st.status === 'responding') st.status = 'alerted';
+        if (st.status === 'retreating') st.status = 'holding'; else if (st.status === 'taking_cover') st.status = 'in_cover'; else if (st.status === 'forming') st.status = 'idle'; else if (st.status === 'responding') st.status = 'alerted'; else if (st.status === 'searching') st.status = 'idle';
       }
     }
     if (st.order === 'hold') { st.status = 'holding'; return st.heardCallout || !!st.targetId; }
@@ -275,6 +289,19 @@ class TacticalRuntime {
         if (resumed.ok) { st.pausedWorker = false; st.resumed++; this.stats.resumed++; this.runtime.record('tactic:worker_resumed', { botId: rec.id }); }
       }
       return false;
+    }
+    // Opt-in squad advance/search route: with no threat, no callout, no
+    // hold/retreat/paused state and no ordered navigation, attack-order
+    // members walk their squad's authored waypoints with real navigation
+    // (per-member searchIndex). Stops at the last point unless loop is true.
+    if (this.patrols.has(st.squadId) && st.order === 'attack' && !st.pausedWorker && !st.targetId && !enemies.length && !st.heardCallout && !st.orderedNav) {
+      const patrol = this.patrols.get(st.squadId), pts = patrol.points;
+      const idx = Math.min(st.searchIndex || 0, pts.length - 1), goal = pts[idx];
+      const pd = Math.hypot(goal.x - p.x, goal.z - p.z);
+      if (pd > 0.4) {
+        if (this._startMove(st, rec, goal)) { st.status = 'searching'; this.stats.searchMoves++; return true; }
+      } else if (idx < pts.length - 1) { st.searchIndex = idx + 1; return true; }
+      else if (patrol.loop) { st.searchIndex = 0; return true; }
     }
     // Opt-in squad formation: idle, threat-free followers walk a real
     // navigation path to their slot relative to the squad leader and wait

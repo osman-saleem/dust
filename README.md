@@ -2397,6 +2397,20 @@ This is a working small-arena tactical slice, **not full Phase 6**. Opt in with
   reload → out_of_ammo and 1.5 s of further ticks add no shots/damage.
   `dbg/tactics_unit.js` still **15/15** (its superseded "bow registration is
   rejected" assertion now uses an actual non-weapon `pickaxe`).
+- **Advance/search patrols.** `tactics.setPatrol(squadId, points, { loop })`
+  stores an opt-in authored waypoint route (1–64 finite {x,z} points; cleared
+  with `clearPatrol(squadId)`), resetting that squad's `searchIndex`. With no
+  visible enemy, no callout, not holding/retreat/paused/orderedNav, attack-
+  order members walk their squad's points in order using real navigation:
+  status `searching`, per-member `searchIndex`, `stats.searchMoves`. Arrival
+  returns to idle then advances to the next point; `loop:false` stops at the
+  last point, `loop:true` cycles to the first. A hold order suppresses the
+  patrol (an in-flight nav leg may finish first). The patrol block is
+  evaluated before formation. `node dbg/tactics_patrol_unit.js` **6/6**:
+  validation/clearPatrol; a two-point route (0,0)→(4,0)→(4,4) walked by real
+  navigation with searchIndex 1 and searchMoves≥2; loop=false stays at the end
+  for 1.5 s; loop=true cycles (4,4)→(4,0)→(4,4)→(4,0); hold freezes position
+  in place with status holding; clearPatrol stops searching.
 - **Verification.** `node dbg/tactics_unit.js` **15/15**: registration/tool/
   inventory validation, squad contact expiry, reaction window with zero
   premature shots, real aim/fire body20 damage/magazine/stats, hold suppress,
@@ -2405,8 +2419,8 @@ This is a working small-arena tactical slice, **not full Phase 6**. Opt in with
   retreat physical distance/holding, detached state, invalid order rejection.
   Existing regressions are listed in the ledger. This is deterministic server
   simulation only; no Phase6-specific browser/HUD or spectator UI was added.
-- **Still missing for full Phase6.** Cover suppression, flanking, tactical
-  advance/search patterns, and real fight-balance tuning are still missing.
+- **Still missing for full Phase6.** Cover suppression, flanking movement, and
+  real fight-balance tuning are still missing.
   Rifle, Uzi and bow fighters are supported; bow hit statistics are not tracked
   (only shot/nock counters). Squad orders/formations/roles are available
   through the `/squad`, `/formation` and `/role` chat commands; there is no
