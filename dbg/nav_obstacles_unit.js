@@ -86,10 +86,12 @@ function sendObstacleSnapshot(room, client, circles, seq) {
       { ticks1, pos: [p.x, p.y, p.z], blockedTicks, minClear, stArr: stArr && { status: stArr.status, replans: stArr.replans, nodes: stArr.nodes, cost: stArr.cost } });
     // V1 - vitals on the same real walking bot.
     const walkedSeconds1 = ticks1 * 0.1, expH = 100 - walkedSeconds1 * rules.SURVIVAL_RATES.normalPerMinute / 60;
-    check('V1 walking bot vitals drain on real game time at the same normal rate as a human owner: after ~'+walkedSeconds1.toFixed(1)+' s walking, hunger and water are both 100 - seconds/60 = '+expH.toFixed(4)+' (dropped '+ (100 - expH).toFixed(4) +'), health stays100; the authoritative player:state broadcast includes those hunger/water values; /navstatus still shows the arrived obstacle-aware walk',
+    const statusAfterWalk = commands.handleChatCommand(r, c, '/navstatus ' + id);
+    check('V1 walking bot vitals drain on real game time at the same normal rate as a human owner: after ~'+walkedSeconds1.toFixed(1)+' s walking, hunger and water are both 100 - seconds/60 = '+expH.toFixed(4)+' (dropped '+ (100 - expH).toFixed(4) +'), health stays100; the authoritative player:state broadcast includes those hunger/water values; /navstatus shows the arrived obstacle-aware walk and its Needs line reports hunger '+p.hunger.toFixed(2)+'/100, water '+p.water.toFixed(2)+'/100 so the player can watch depletion in-game',
       Math.abs(p.hunger - expH) < 1e-6 && Math.abs(p.water - expH) < 1e-6 && p.hunger < 100 && p.health === 100 && p.hunger === p.water &&
-      (() => { const ev = c.sent.filter((m) => m.t === 'player:state' && m.state && m.state.id === id); const last = ev[ev.length - 1]; return !!last && Math.abs(last.state.hunger - p.hunger) < 1e-9 && Math.abs(last.state.water - p.water) < 1e-9 && last.state.moving === false; })(),
-      { ticks1, walkedSeconds1, hunger: p.hunger, water: p.water, expected: expH, health: p.health, lastBroadcast: (c.sent.filter((m) => m.t === 'player:state' && m.state && m.state.id === id).slice(-1)[0] || {}).state });
+      (() => { const ev = c.sent.filter((m) => m.t === 'player:state' && m.state && m.state.id === id); const last = ev[ev.length - 1]; return !!last && Math.abs(last.state.hunger - p.hunger) < 1e-9 && Math.abs(last.state.water - p.water) < 1e-9 && last.state.moving === false; })() &&
+      statusAfterWalk.ok === true && statusAfterWalk.message.includes('arrived at 180.0, -160.0') && statusAfterWalk.message.includes('Needs: hunger ' + p.hunger.toFixed(2) + '/100, water ' + p.water.toFixed(2) + '/100'),
+      { ticks1, walkedSeconds1, hunger: p.hunger, water: p.water, expected: expH, health: p.health, lastBroadcast: (c.sent.filter((m) => m.t === 'player:state' && m.state && m.state.id === id).slice(-1)[0] || {}).state, statusMessage: statusAfterWalk.message });
 
     // O3 - spawn a new obstacle while walking: revision -> live replan.
     // First retarget along the now-clear straight line after removing the old tree.

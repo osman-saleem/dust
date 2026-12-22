@@ -1243,14 +1243,15 @@ const latestOwnedBot = (room, client) => {
 };
 function walkStatusText(room, rec, st) {
   const p = rec.player, id = rec.id, name = p.name || id;
-  if (!st) return name + ' (' + id + ') has no terrain walk recorded.';
+  const needs = ' Needs: hunger ' + Number(p.hunger).toFixed(2) + '/100, water ' + Number(p.water).toFixed(2) + '/100 (same 1/min walking-or-idle drain as players; no starvation damage yet).';
+  if (!st) return name + ' (' + id + ') has no terrain walk recorded.' + needs;
   if (st.status === 'following') {
     const remain = Math.hypot(st.goal.x - p.x, st.goal.z - p.z);
-    return name + ' (' + id + ') is walking: goal ' + st.goal.x.toFixed(1) + ', ' + st.goal.z.toFixed(1) + '; ' + remain.toFixed(1) + ' m to go, waypoint ' + Math.min(st.index + 1, st.waypoints.length) + '/' + st.waypoints.length + '; planned cost ' + st.cost.toFixed(1) + ' m, ' + st.nodes + ' smoothed nodes from ' + st.rawNodes + ' grid nodes, A* expanded ' + st.expanded + ' in ' + st.planMs + ' ms (' + (st.obstacleAware ? 'static collision avoidance ON: ' + st.obstacleCircles + ' circle footprints rev ' + st.obstacleRevision + '; constructed walls/doors/floors not modeled yet' : 'terrain-only: walls/doors/trees not modeled yet') + ').';
+    return name + ' (' + id + ') is walking: goal ' + st.goal.x.toFixed(1) + ', ' + st.goal.z.toFixed(1) + '; ' + remain.toFixed(1) + ' m to go, waypoint ' + Math.min(st.index + 1, st.waypoints.length) + '/' + st.waypoints.length + '; planned cost ' + st.cost.toFixed(1) + ' m, ' + st.nodes + ' smoothed nodes from ' + st.rawNodes + ' grid nodes, A* expanded ' + st.expanded + ' in ' + st.planMs + ' ms (' + (st.obstacleAware ? 'static collision avoidance ON: ' + st.obstacleCircles + ' circle footprints rev ' + st.obstacleRevision + '; constructed walls/doors/floors not modeled yet' : 'terrain-only: walls/doors/trees not modeled yet') + ').' + (st.replans ? ' Live obstacle replans: ' + st.replans + (st.escapes ? ', depenetration escapes: ' + st.escapes : '') + '.' : '') + needs;
   }
-  if (st.status === 'arrived') return name + ' (' + id + ') arrived at ' + st.goal.x.toFixed(1) + ', ' + st.goal.z.toFixed(1) + ' (last terrain path: ' + st.cost.toFixed(1) + ' m, ' + st.nodes + ' smoothed nodes, expanded ' + st.expanded + ').';
-  if (st.status === 'cancelled') return name + ' (' + id + ') terrain walk cancelled (' + (st.reason || 'cancelled') + ').';
-  return name + ' (' + id + ') terrain walk failed: ' + (st.reason || 'failed') + '.';
+  if (st.status === 'arrived') return name + ' (' + id + ') arrived at ' + st.goal.x.toFixed(1) + ', ' + st.goal.z.toFixed(1) + ' (last terrain path: ' + st.cost.toFixed(1) + ' m, ' + st.nodes + ' smoothed nodes, expanded ' + st.expanded + (st.replans ? ', live replans ' + st.replans : '') + ').' + needs;
+  if (st.status === 'cancelled') return name + ' (' + id + ') terrain walk cancelled (' + (st.reason || 'cancelled') + ').' + needs;
+  return name + ' (' + id + ') terrain walk failed: ' + (st.reason || 'failed') + '.' + needs;
 }
 function walkToCommand(room, client, args, payload) {
   const fail = (text) => { systemMessage(room, client, text); return { handled: true, command: 'walkto', ok: false, reason: text }; };
