@@ -21,7 +21,7 @@ const EYE_HEIGHT = 1.7;
 const WALK_SPEED = 4.55 * 0.8; // 80% of the previous 4.55 m/s walking speed = 3.64 m/s
 const RUN_SPEED = WALK_SPEED * 1.6; // sprinting is 60% faster than walking = 5.824 m/s
 const JUMP_VELOCITY = 11.2; // tuned for task 11: clear a 3 m wall from a ~1.5 m stair ledge with margin
-const GRAVITY = 25;
+const GRAVITY = globalThis.DustRules.GRAVITY; // shared with the server-side bot bodies
 const PLAYER_RADIUS = 0.6;   // horizontal pushout radius for the walking body
 const PLAYER_HEIGHT = 1.8;   // body height; boulders only collide in this band
 const JUMP_HEIGHT = (JUMP_VELOCITY * JUMP_VELOCITY) / (2 * GRAVITY); // ~2.51 m

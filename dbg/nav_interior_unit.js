@@ -40,6 +40,19 @@
 //   I12 far-away aimed /walkto: a bot spawned at (160,-160) (~385 m away)
 //       walks the whole way into the hut — the old 120 m /spawnbot look-ray
 //       limit no longer rejects /walkto, and connectors cannot cut walls
+//   I13 multi-cluster contexts: adjacency targets are offset per graph;
+//       storeys of a second separate building are reachable and walkable
+//   I14 collision primitives: resolveBody pushout, segmentBlocked lookahead
+//   I15 forced illegal route: lookahead replan, else hard collision/slide
+//       and a collision_blocked stop (never a ghosted crossing)
+//   I16 /navmesh: nearby-only point snapshot, radius and toggle validation
+//   I17 bot gravity: the floor under a standing bot is removed through the
+//       real build:remove path; the bot loses support, falls with the
+//       player's GRAVITY=25 (semi-implicit drops 0.25 m then 0.50 m per
+//       100 ms), lands on the next real floor and stays there (not floating)
+//   I18 gravity while a walk is active: the falling bot is paused, lands,
+//       the structure_changed replan runs from the new floor, and the walk
+//       still arrives at its (lower) original goal
 // Run: node dbg/nav_interior_unit.js
 const { Room } = require('../server/room');
 const terrain = require('../shared/terrain-height');
@@ -653,6 +666,99 @@ function samplePath(wps, fn) {
         r2.ok === true && r2.on === false && m2 && m2.on === false && offNow && r3.ok === true && m3 && m3.on === true && n3 < n1 && n3 > 100 && farMax8 <= 8 + 0.02 && autoRefreshed && r4.ok === false && r4.reason === 'bad_radius' && r5.ok === false && r5.reason === 'usage',
         (() => { const p1 = { r1ok: r1.ok === true, r1on: r1.on === true, m1on: !!(m1 && m1.on === true), n1min: n1 > 1000, n1frac: n1 < total * 0.6, farMax: farMax <= 12 + 0.02, cats: cats.has(0) && cats.has(1) && cats.has(2) && cats.has(3), r2: r2.ok === true && r2.on === false, m2: !!(m2 && m2.on === false), onOff: c._navMeshOn === false ? 'off?' : 'on?' };
           return { parts1: p1, r1on: r1.on, m1on: m1 && m1.on, total, n1, farMax, cats: [...cats], r2on: r2.on, m2on: m2 && m2.on, r3on: r3.on, m3on: m3 && m3.on, n3, n1gt: n3 < n1, n3gt: n3 > 100, farMax8, autoRefreshed, r3ok: r3.ok === true, r4ok: r4.ok === false, r4reason: r4.reason === 'bad_radius', r5ok: r5.ok === false, r5reason: r5.reason === 'usage' }; })());
+    }
+
+    // ------------------------------------------------------------------ I17 gravity: floor removed under a standing bot
+    {
+      const { room, c, origin, install } = setupBase('gravity_floor', 'townhouse', 'townhouse7');
+      const base = origin.baseY;
+      const upperPart = install.blueprint.parts.find((q) => q.slabRole === 'floor' && q.storey === 1);
+      const upperBuild = [...room.world.builds.values()].find((q) => q.nid === upperPart.nid);
+      const gx = upperBuild.d.cx, gz = upperBuild.d.cz;
+      room.spawnBot({ name: 'TopFloor', teamId: 'blue', position: [-221, terrain.sampleTerrain(-221, -129), -129], loadout: { tool: 'axe', items: [{ id: 'axe', count: 1 }] } });
+      const rec = [...room.agents.bots.values()][0], p = rec.player;
+      rec._extra.spawnedBy = c.id;
+      const walk = commands.handleChatCommand(room, c, '/walkto ' + rec.id + ' ' + gx + ' ' + gz + ' 1');
+      let upTicks = 0;
+      if (walk.ok) tickRoom(room, 400, 100, (i) => { upTicks = i + 1; const st = room.botWalkState(rec.id); return !(st.status === 'arrived' || st.status === 'failed'); });
+      const stUp = room.botWalkState(rec.id);
+      const upperY = p.y;
+      const w0 = room.getNavWorld();
+      const supportBefore = w0.supportAtOrBelow(p.x, p.z, p.y + 0.6);
+      const lowerSupport = w0.supportAtOrBelow(p.x, p.z, p.y - 0.1);
+      const floors = [...room.world.builds.values()].filter((q) => (q.type === 'floor_sq' || q.type === 'floor_tri') && Math.abs(Number(q.d.top) - p.y) < 0.05 && pointInPoly(p.x, p.z, q.d.poly || []));
+      for (const f of floors) room.handleOp(c, { op: 'build:remove', uid: f.uid });
+      const w1 = room.getNavWorld();
+      const supportAfter = w1.supportAtOrBelow(p.x, p.z, p.y + 0.6);
+      const y0 = p.y;
+      tickRoom(room, 1, 100);
+      const firstDrop = y0 - p.y, vy1 = rec._vy, firstGround = p.onGround;
+      const stateMsg = c.sent.filter((m) => m.t === 'player:state' && m.state && m.state.id === rec.id).pop();
+      const drops = [firstDrop];
+      let ticks = 1, maxDrop = firstDrop, landed = p.onGround === true;
+      while (!landed && ticks < 30) {
+        const beforeY = p.y;
+        tickRoom(room, 1, 100); ticks++;
+        const drop = beforeY - p.y; drops.push(drop); if (drop > maxDrop) maxDrop = drop;
+        landed = p.onGround === true;
+      }
+      const landedY = p.y;
+      tickRoom(room, 3, 100);
+      const restY = p.y, restGround = p.onGround;
+      const airStates = c.sent.filter((m) => m.t === 'player:state' && m.state && m.state.id === rec.id && m.state.onGround === false).map((m) => m.state.y);
+      const airReplicated = airStates.length >= 3 && airStates.every((y, i) => i === 0 || y < airStates[i - 1]);
+      const ev = room.agents.events.filter((e) => e.type === 'nav:gravity_fall_started' || e.type === 'nav:gravity_landed');
+      const gs = ev.find((e) => e.type === 'nav:gravity_fall_started' && e.botId === rec.id);
+      const gl = ev.find((e) => e.type === 'nav:gravity_landed' && e.botId === rec.id);
+      const ok17 = walk.ok === true && stUp && stUp.status === 'arrived' && Math.abs(upperY - (base + 3)) < 1e-6 &&
+        Math.abs(supportBefore - upperY) < 1e-6 && lowerSupport !== null && Math.abs(lowerSupport - base) < 1e-6 &&
+        floors.length === 1 && supportAfter !== null && Math.abs(supportAfter - lowerSupport) < 1e-6 &&
+        firstGround === false && Math.abs(firstDrop - 0.25) < 1e-6 && Math.abs(vy1 + 2.5) < 1e-6 &&
+        drops.length >= 3 && Math.abs(drops[1] - 0.5) < 1e-6 && stateMsg && stateMsg.state.onGround === false &&
+        airReplicated &&
+        landed && Math.abs(landedY - lowerSupport) < 1e-6 && ticks === 5 && maxDrop <= 1.000001 &&
+        Math.abs(restY - lowerSupport) < 1e-7 && restGround === true && rec._vy === 0 &&
+        gs && Math.abs(gs.fromY - upperY) < 1e-6 && gl && Math.abs(gl.fromY - upperY) < 1e-6 && Math.abs(gl.y - lowerSupport) < 1e-6;
+      check('I17 bot gravity after a real build:remove of the storey-1 floor under a standing townhouse bot: supportAtOrBelow falls from the upper floor to storey 0 (base ' + base.toFixed(2) + '), tick 1 starts the fall at rest — GRAVITY=25 shared with the player gives drop 0.25 m and vy=-2.5 at 100 ms, tick 2 drops 0.50 m — and the bot lands on the real lower floor after ' + ticks + ' ticks (sample drops ' + drops.map((d) => d.toFixed(2)).join(', ') + '), not at its old height; 3 further ticks stay there onGround=true with vy=0. Physics starts via build:remove; ' + airStates.length + ' airborne player:state broadcasts carry onGround=false and successively lower y (every fall tick is replicated)',
+        ok17, { upTicks, upperY, base, supportBefore, lowerSupport, supportAfter, floors: floors.map((f) => f.uid), drops, ticks, landedY, restY, restGround, firstGround, airStates, stateOnGround: stateMsg && stateMsg.state.onGround, firstEvent: gs && { fromY: gs.fromY }, landedEvent: gl && { fromY: gl.fromY, y: gl.y } });
+    }
+
+    // ------------------------------------------------------------------ I18 gravity during an active /walkto: pause, land, replan, arrive
+    {
+      const { room, c, origin, install } = setupBase('gravity_walking', 'townhouse', 'townhouse7');
+      const base = origin.baseY;
+      const upperPart = install.blueprint.parts.find((q) => q.slabRole === 'floor' && q.storey === 1);
+      const ub = [...room.world.builds.values()].find((q) => q.nid === upperPart.nid);
+      room.spawnBot({ name: 'Faller', teamId: 'blue', position: [-221, terrain.sampleTerrain(-221, -129), -129], loadout: { tool: 'axe', items: [{ id: 'axe', count: 1 }] } });
+      const rec = [...room.agents.bots.values()][0], p = rec.player;
+      rec._extra.spawnedBy = c.id;
+      const up = commands.handleChatCommand(room, c, '/walkto ' + rec.id + ' ' + ub.d.cx + ' ' + ub.d.cz + ' 1');
+      let upTicks = 0;
+      if (up.ok) tickRoom(room, 400, 100, (i) => { upTicks = i + 1; const st = room.botWalkState(rec.id); return !(st.status === 'arrived' || st.status === 'failed'); });
+      const stUp = room.botWalkState(rec.id);
+      const upperY = p.y;
+      const down = commands.handleChatCommand(room, c, '/walkto ' + rec.id + ' -221 -134 0');
+      const floors = [...room.world.builds.values()].filter((q) => (q.type === 'floor_sq' || q.type === 'floor_tri') && Math.abs(Number(q.d.top) - p.y) < 0.05 && pointInPoly(p.x, p.z, q.d.poly || []));
+      for (const f of floors) room.handleOp(c, { op: 'build:remove', uid: f.uid });
+      tickRoom(room, 1, 100);
+      const stMid = room.botWalkState(rec.id);
+      const mid = { y: p.y, onGround: p.onGround, moving: p.moving, speed: p.speed, status: stMid.status, phase: stMid.phase };
+      let fallTicks = 1, landedTick = 0;
+      while (p.onGround !== true && fallTicks < 30) { tickRoom(room, 1, 100); fallTicks++; if (p.onGround) landedTick = fallTicks; }
+      let afterTicks = 0;
+      if (p.onGround) tickRoom(room, 600, 100, (i) => { afterTicks = i + 1; const st = room.botWalkState(rec.id); return !(st.status === 'arrived' || st.status === 'failed'); });
+      const st = room.botWalkState(rec.id);
+      const ev = room.agents.events;
+      const fallStartIdx = ev.findIndex((e) => e.type === 'nav:gravity_fall_started' && e.botId === rec.id);
+      const landedIdx = ev.findIndex((e) => e.type === 'nav:gravity_landed' && e.botId === rec.id);
+      const replanIdx = ev.findIndex((e, i) => i > landedIdx && landedIdx >= 0 && e.type === 'nav:terrain_replanned' && e.botId === rec.id && e.reason === 'structure_changed');
+      const failedEv = ev.some((e) => e.type === 'nav:terrain_failed' && e.botId === rec.id);
+      const ok18 = up.ok === true && stUp && stUp.status === 'arrived' && down.ok === true && down.goal.level === 0 && floors.length === 1 &&
+        mid.onGround === false && mid.moving === false && mid.speed === 0 && Math.abs(mid.y - (upperY - 0.25)) < 1e-6 && mid.status === 'following' &&
+        landedTick > 0 && fallTicks === 5 && replanIdx > landedIdx && fallStartIdx >= 0 && st && st.status === 'arrived' && st.replans >= 1 &&
+        Math.abs(p.y - down.goal.y) < 1e-6 && p.y < base - 0.05 && failedEv === false;
+      check('I18 gravity while a /walkto is active: after arriving on storey 1 the bot is told to walk to the ground outside; its floor is removed via build:remove. Tick 1 pauses the walker mid-flight (still following, moving=false, onGround=false, y dropped 0.25 m), the gravity pass lands it on storey 0 after ' + fallTicks + ' ticks, then the structure_changed replan runs AFTER the landing and the same walk arrives at its lower ground goal (' + p.y.toFixed(2) + ', ' + afterTicks + ' more ticks, replans ' + st.replans + ') — no failed walk and no hovering at the old floor',
+        ok18, { upTicks, upperY, base, down: down.ok ? { goal: down.goal } : down.reason, floors: floors.length, mid, fallTicks, landedTick, afterTicks, st: st && { status: st.status, reason: st.reason, replans: st.replans, goal: st.goal }, final: [p.x, p.y, p.z], eventOrder: { fallStartIdx, landedIdx, replanIdx }, failedEv });
     }
   } catch (e) { check('probe completed without unexpected exception', false, e && e.stack || String(e)); }
   for (const r of rooms) { try { clearInterval(r.timer); } catch (e) {} }

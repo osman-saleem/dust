@@ -17,6 +17,7 @@
 // Zero page errors. Run: node dbg/nav_interior_browser.js
 const { createDustServer } = require('../server.js');
 const terrain = require('../shared/terrain-height.js');
+const { pointInPoly } = require('../server/agents/nav-world');
 const puppeteer = require('../dbg/virtual_input.js');
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -221,6 +222,62 @@ const near = (a, b, eps) => Number.isFinite(a) && Number.isFinite(b) && Math.abs
       summary.push({ scenario: 'tower-storey2', ok: !!towerOk, made, spawned, started, parts: tparts, status: st && st.status, reason: st && st.reason, pos: [p.x, p.y - base, p.z], baseY: base, goal: st && st.goal, gates: st && st.gateCount, opened: st && st.doorsOpened, closed: st && st.doorsClosed, maxRel, sawElevated, maxDy: +maxDy.toFixed(2), remote, errs: errs.slice(0, 4) });
       console.log('tower flow', JSON.stringify(summary[summary.length - 1]));
       ok = ok && !!towerOk;
+      await page.close();
+    }
+
+    // ---------------------------------------------------- D: gravity after removing the floor under a standing bot
+    {
+      const { page, errs, room } = await openRoom('gravity', 'NavGravityTester');
+      await page.evaluate(async () => { const I = __island; I.warp(-221, -128); I.tick(0.01); I.multiplayer.syncNow(); await new Promise((r) => setTimeout(r, 280)); });
+      await aimAt(page, -221, -134);
+      await say(page, '/basegen townhouse townhouse7');
+      const made = await waitFor(() => room.baseBlueprints.length === 1 && room.world.builds.size === 71 && room.world.deployables.size === 4, 15000);
+      await sleep(900);
+      const install = room.baseBlueprints[0], base = install.origin.baseY;
+      const part = install.blueprint.parts.find((q) => q.slabRole === 'floor' && q.storey === 1);
+      const bld = [...room.world.builds.values()].find((q) => q.nid === part.nid);
+      const gx = bld.d.cx, gz = bld.d.cz;
+      await aimAt(page, -221, -130);
+      await say(page, '/spawnbot Walker');
+      const spawned = await waitFor(() => room.agents.bots.size === 1, 8000);
+      const bot = [...room.agents.bots.values()][0], p = bot ? bot.player : null;
+      await say(page, '/walkto ' + bot.id + ' ' + gx.toFixed(3) + ' ' + gz.toFixed(3) + ' 1');
+      let arrived = false;
+      for (let i = 0; i < 400 && !arrived; i++) { await sleep(100); const st = room.botWalkState(bot.id); arrived = !!st && (st.status === 'arrived' || st.status === 'failed'); }
+      const stUp = room.botWalkState(bot.id);
+      const upperY = p.y;
+      const lowerY = room.getNavWorld().supportAtOrBelow(p.x, p.z, p.y - 0.1);
+      const floor = [...room.world.builds.values()].find((q) => (q.type === 'floor_sq' || q.type === 'floor_tri') && Math.abs(Number(q.d.top) - p.y) < 0.05 && q.d.poly && pointInPoly(p.x, p.z, q.d.poly));
+      const beforeRemote = await page.evaluate((id) => { const r = __island.multiplayer.remotePlayers.find((x) => x.botId === id || x.id === id); return r ? { x: r.x, y: r.y, z: r.z, targetY: r.target.y, onGround: r.target.onGround } : null; }, bot.id);
+      // Real authoritative removal path (same op the client uses when it breaks a piece).
+      const human = [...room.clients.values()][0];
+      if (floor) room.handleOp(human, { op: 'build:remove', uid: floor.uid });
+      let sawServerAir = false, sawServerDrop = false, sawClientAir = false, sawClientTargetDrop = false, midClient = null, ticks = 0;
+      const samples = [];
+      for (let i = 0; i < 50; i++) {
+        await sleep(35);
+        if (!p.onGround) sawServerAir = true;
+        if (p.y < upperY - 0.01) sawServerDrop = true;
+        const r = await page.evaluate((id) => { const q = __island.multiplayer.remotePlayers.find((x) => x.botId === id || x.id === id); return q ? { y: q.y, targetY: q.target.y, targetOnGround: q.target.onGround } : null; }, bot.id);
+        samples.push({ i, serverY: p.y - upperY, serverGround: p.onGround, r });
+        if (r && r.targetOnGround === false) sawClientAir = true;
+        if (r && r.targetY < upperY - 0.01) sawClientTargetDrop = true;
+        if (r && !midClient && r.targetOnGround === false && r.targetY < upperY - 0.2) midClient = r;
+        ticks++;
+        if (p.onGround === true && p.y < upperY - 0.2) break;
+      }
+      await sleep(900);
+      const afterRemote = await page.evaluate((id) => { const q = __island.multiplayer.remotePlayers.find((x) => x.botId === id || x.id === id); return q ? { x: q.x, y: q.y, z: q.z, targetY: q.target?.y, targetOnGround: q.target?.onGround } : null; }, bot.id);
+      const events = room.agents.events.filter((e) => e.botId === bot.id && /gravity/.test(e.type));
+      const started = events.find((e) => e.type === 'nav:gravity_fall_started'), landed = events.find((e) => e.type === 'nav:gravity_landed');
+      const gravityOk = made && spawned && floor && stUp && stUp.status === 'arrived' && Math.abs(upperY - (base + 3)) < 1e-5 &&
+        lowerY !== null && Math.abs(lowerY - base) < 1e-6 && sawServerAir && sawServerDrop && sawClientAir && sawClientTargetDrop && midClient &&
+        p.onGround === true && Math.abs(p.y - lowerY) < 1e-5 && started && Math.abs(started.fromY - upperY) < 1e-6 && landed && Math.abs(landed.y - lowerY) < 1e-6 &&
+        beforeRemote && Math.abs(beforeRemote.y - upperY) < 0.05 && beforeRemote.onGround === true &&
+        afterRemote && Math.abs(afterRemote.y - lowerY) < 0.05 && Math.abs(afterRemote.targetY - lowerY) < 1e-4 && afterRemote.targetOnGround === true && errs.length === 0;
+      summary.push({ scenario: 'gravity-after-floor-removal', ok: !!gravityOk, made, spawned, floor: floor && floor.uid, upperY, lowerY, base, sawServerAir, sawServerDrop, sawClientAir, sawClientTargetDrop, midClient, afterRemote, final: [p.x, p.y, p.z], onGround: p.onGround, events: events.map((e) => ({ type: e.type, fromY: e.fromY, y: e.y })), samples: samples.filter((s) => s.r && (s.r.targetOnGround === false || s.r.targetY < upperY - 0.01)).slice(0, 12), errs: errs.slice(0, 4) });
+      console.log('gravity flow', JSON.stringify(summary[summary.length - 1]));
+      ok = ok && !!gravityOk;
       await page.close();
     }
   } catch (e) { console.error(e.stack || e); ok = false; }
