@@ -310,7 +310,8 @@ function equipViewmodel(id) {
     GUN_AUDIO.preload(); // fetch/decode the matching authored WAV while the raise animation plays
   } else {
     const def = ITEM_VIEWMODEL_BUILDERS[id];
-    if (def.kind === 'resource') vmMesh = buildResourceItemMesh(id, def.scale);
+    if (def.kind === 'operator') vmMesh = operatorBuildFpModel(id);
+    else if (def.kind === 'resource') vmMesh = buildResourceItemMesh(id, def.scale);
     else if (def.kind === 'wood') vmMesh = buildWoodBundleMesh(def.scale);
     else if (def.kind === 'blueprint') vmMesh = buildBlueprintMesh(def.scale);
     else if (def.kind === 'furnace') vmMesh = buildFurnaceModel({ scale: def.scale }).root;
@@ -497,6 +498,7 @@ function startDrag(slot) {
 
 function endDragVisuals() {
   for (const el of slotEls) el.classList.remove('drag-src', 'drag-over');
+  for (const el of document.querySelectorAll('.equip-slot')) el.classList.remove('drag-over', 'accepts', 'reject');
   for (const el of document.querySelectorAll('.furnace-slot')) el.classList.remove('drag-src', 'drag-over', 'accepts', 'reject');
   for (const el of document.querySelectorAll('.backpack-slot')) el.classList.remove('drag-src', 'drag-over');
   for (const el of document.querySelectorAll('.chest-slot')) el.classList.remove('drag-src', 'drag-over');
@@ -512,6 +514,7 @@ document.addEventListener('mousemove', (e) => {
   const fEl = under && under.closest ? under.closest('[data-furnace-slot]') : null;
   const bEl = under && under.closest ? under.closest('[data-backpack-slot]') : null;
   const cEl = under && under.closest ? under.closest('[data-chest-slot]') : null;
+  const eEl = under && under.closest ? under.closest('[data-equip-slot]') : null;
   const el = fEl || bEl || cEl || (under && under.closest ? under.closest('[data-slot]') : null);
   if (el !== dragOverEl) {
     if (dragOverEl) dragOverEl.classList.remove('drag-over');
@@ -529,6 +532,14 @@ document.addEventListener('mousemove', (e) => {
       }
     }
   }
+  if (drag && !drag.furnace && !drag.backpack && !drag.chest) {
+    for (const q of document.querySelectorAll('.equip-slot')) {
+      const src = inv[drag.slot];
+      const wearable = !!(src && ITEMS[src.id] && ITEMS[src.id].wearSlot === q.dataset.equipSlot);
+      q.classList.toggle('accepts', eEl === q && wearable);
+      q.classList.toggle('reject', eEl === q && !wearable);
+    }
+  }
 });
 
 document.addEventListener('mouseup', (e) => {
@@ -538,6 +549,7 @@ document.addEventListener('mouseup', (e) => {
   const fEl = under && under.closest ? under.closest('[data-furnace-slot]') : null;
   const bEl = under && under.closest ? under.closest('[data-backpack-slot]') : null;
   const cEl = under && under.closest ? under.closest('[data-chest-slot]') : null;
+  const eEl = under && under.closest ? under.closest('[data-equip-slot]') : null;
   const el = under && under.closest ? under.closest('[data-slot]') : null;
   endDragVisuals();
   drag = null;
@@ -572,9 +584,20 @@ document.addEventListener('mouseup', (e) => {
     depositInventorySlotToChest(srcSlot, Number(cEl.dataset.chestSlot));
     return;
   }
+  if (eEl) {
+    const srcItem = inv[srcSlot];
+    if (srcItem && ITEMS[srcItem.id] && ITEMS[srcItem.id].wearSlot === eEl.dataset.equipSlot) {
+      equipOperatorItemFromSlot(srcSlot);
+    }
+    return;
+  }
   if (el) {
     const j = Number(el.dataset.slot);
     if (j !== srcSlot && inv[j] !== undefined) {
+      // Clothing is an equipment item, not a held tool: keep it out of the six
+      // hotbar slots so selecting a slot can never leave empty invisible hands.
+      const srcDef = inv[srcSlot] && ITEMS[inv[srcSlot].id];
+      if (j >= HOTBAR_START && srcDef && srcDef.wearSlot) return;
       const tmp = inv[j];
       inv[j] = inv[srcSlot];
       inv[srcSlot] = tmp;

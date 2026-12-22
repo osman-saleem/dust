@@ -1,0 +1,1492 @@
+'use strict';
+// Dust client stage: modular operator wardrobe, rigged local/remote avatars,
+// third-person preview, held-item anchors and first-person item viewmodel
+// animation. First-person renders the held item only — never hands or arms.
+// Loaded after stages 01-17a and before 17-loop-multiplayer.js.
+
+const OP_WEAR_SLOTS = ['shirt', 'jacket', 'trousers', 'boots', 'rig'];
+const OP_WEAR_LABELS = { shirt: 'SHIRT', jacket: 'JACKET', trousers: 'TROUSERS', boots: 'BOOTS', rig: 'CHEST RIG' };
+const OP_WEAR_ITEMS = {
+  shirt: { id: 'field_shirt', name: 'Field Shirt', slot: 'shirt' },
+  jacket: { id: 'field_jacket', name: 'Field Jacket', slot: 'jacket' },
+  trousers: { id: 'cargo_trousers', name: 'Cargo Trousers', slot: 'trousers' },
+  boots: { id: 'field_boots', name: 'Field Boots', slot: 'boots' },
+  rig: { id: 'chest_rig', name: 'Chest Rig', slot: 'rig' },
+};
+const OP_WEAR_BY_ID = Object.fromEntries(Object.values(OP_WEAR_ITEMS).map((it) => [it.id, it]));
+const OP_EQUIP_STATE = { shirt: null, jacket: null, trousers: null, boots: null, rig: null };
+const OP_DRAW_DUR = { rifle: 0.42, uzi: 0.32, bow: 0.38, tool: 0.30, item: 0.28, unarmed: 0.24 };
+// Human finger ranges for world-avatar per-finger curl deltas, in the order
+// [thumb, index, middle, ring, pinky]. Fingers may open slightly past the clip
+// pose and curl up to a full grip; the thumb has a much smaller extension and
+// flexion range and gets a gentler extension distribution below.
+const OP_FINGER_CURL_LIMITS = { min: [-10, -20, -20, -20, -20], max: [60, 90, 90, 90, 90] };
+let OP_THIRD_PERSON = false;
+let OP_LOCAL_AVATAR = null;
+let OP_LOCAL_READY = false;
+let OP_VIEWMODEL_HIDDEN_BY_PREVIEW = false;
+let OP_LAST_EQUIP_KEY = '';
+const OP_CHAR_EQUIP = { id: undefined, kind: 'unarmed', prevKind: 'unarmed', t: 1, dur: 0.3, active: false };
+const OP_CHAR_SHOT = { key: '', kind: 'rifle', t: 1, dur: 0.18, active: false };
+const OP_LAST_GROUND = { onGround: true };
+// Keyframed pose/animation overrides (tuner + shipped JSON).
+//   view:  { [itemId]: { [clipName]: [{ t, pose:{ viewOffset:{p,r}, parts } }] } }
+//          viewOffset is added on top of the clip's own held-item animation.
+//   world: { [itemId]: { [clipName]: [{ t, pose:{ world, parts } }] } }
+let OP_ANIM = { view: {}, world: {} };
+// Per-item movable-part poses (model-local transforms, used as defaults and
+// inside animation keyframes): { view:{[id]:{[partKey]:{p,r}}}, world:{...} }.
+let OP_PARTS = { view: {}, world: {} };
+// While frozen, pose-tuner.html can force an exact clip/time for scrubbing.
+let OP_TUNER_ACTION = null;
+
+// Register the five wearable items in the shared catalog (stage 07 owns ITEMS).
+for (const it of Object.values(OP_WEAR_ITEMS)) {
+  if (!ITEMS[it.id]) {
+    ITEMS[it.id] = { name: it.name, stack: 1, category: 'clothing', wearSlot: it.slot, iconUrl: 'icons/' + it.id + '.png' };
+  }
+}
+
+// Inventory items that previously had no first-person model now get a held
+// model built by the shared master builder below. Their local origin is the
+// grip point, so the IK palm target for these is simply (0,0,0).
+const OP_FP_CUSTOM = {
+  door: { p: [0.27, -0.17, -0.62], r: [0.04, -0.42, 0.13] },
+  ladder: { p: [0.26, -0.20, -0.62], r: [0.05, -0.32, 0.22] },
+  code_lock: { p: [0.29, -0.15, -0.57], r: [0.04, -0.28, 0.04] },
+  arrow: { p: [0.28, -0.12, -0.57], r: [-0.35, 0.24, -0.52] },
+  rifle_bullets: { p: [0.29, -0.17, -0.57], r: [0.08, -0.30, 0.03] },
+  '9mm_bullets': { p: [0.29, -0.17, -0.57], r: [0.08, -0.30, 0.03] },
+  metal: { p: [0.29, -0.17, -0.57], r: [0.08, -0.32, 0.04] },
+  high_quality_metal: { p: [0.29, -0.17, -0.57], r: [0.08, -0.32, 0.04] },
+  sulfur: { p: [0.29, -0.16, -0.57], r: [0.08, -0.30, 0.04] },
+  charcoal: { p: [0.29, -0.16, -0.57], r: [0.08, -0.30, 0.04] },
+  gunpowder: { p: [0.29, -0.16, -0.57], r: [0.08, -0.30, 0.04] },
+};
+for (const [id, pose] of Object.entries(OP_FP_CUSTOM)) {
+  if (typeof ITEM_VIEWMODEL_BUILDERS !== 'undefined') ITEM_VIEWMODEL_BUILDERS[id] = { kind: 'operator', scale: 1 };
+  if (typeof ITEM_VIEWMODEL_POSES !== 'undefined') ITEM_VIEWMODEL_POSES[id] = { rest: pose };
+  if (ITEMS[id]) ITEMS[id].viewmodel = { kind: 'operator', scale: 1 };
+}
+
+// ---------------------------------------------------------------------------
+// Equipment state + paper-doll panel (left of the unchanged inventory grid)
+// ---------------------------------------------------------------------------
+function operatorEquipmentSnapshot() {
+  const out = {};
+  for (const slot of OP_WEAR_SLOTS) if (OP_EQUIP_STATE[slot]) out[slot] = OP_EQUIP_STATE[slot];
+  return out;
+}
+
+function applyOperatorEquipment(raw, opts = {}) {
+  const clean = (typeof sanitizeEquipment === 'function') ? sanitizeEquipment(raw) : {};
+  for (const slot of OP_WEAR_SLOTS) {
+    const id = clean[slot];
+    OP_EQUIP_STATE[slot] = id && OP_WEAR_BY_ID[id] && OP_WEAR_BY_ID[id].slot === slot ? id : null;
+  }
+  if (typeof renderOperatorEquipmentUI === 'function') renderOperatorEquipmentUI();
+  if (OP_LOCAL_AVATAR) OP_LOCAL_AVATAR.setEquipment(operatorEquipmentSnapshot());
+  if (typeof syncOverlay === 'function') { try { syncOverlay(); } catch (e) { /* overlay may not be ready during boot */ } }
+  return operatorEquipmentSnapshot();
+}
+
+function resetOperatorEquipment(sync = true) {
+  for (const slot of OP_WEAR_SLOTS) OP_EQUIP_STATE[slot] = null;
+  if (typeof renderOperatorEquipmentUI === 'function') renderOperatorEquipmentUI();
+  if (OP_LOCAL_AVATAR) OP_LOCAL_AVATAR.setEquipment({});
+  return operatorEquipmentSnapshot();
+}
+
+function opFindFreeInventorySlot(preferUpper = true) {
+  const ranges = preferUpper ? [[0, HOTBAR_START - 1], [HOTBAR_START, inv.length - 1]] : [[HOTBAR_START, inv.length - 1], [0, HOTBAR_START - 1]];
+  for (const [a, b] of ranges) for (let i = a; i <= b; i++) if (!inv[i]) return i;
+  return -1;
+}
+
+function equipOperatorItemFromSlot(slotIndex) {
+  const src = inv[slotIndex];
+  const item = src && ITEMS[src.id];
+  const def = item && OP_WEAR_BY_ID[src.id];
+  if (!def) return false;
+  const wearSlot = def.slot;
+  const previousId = OP_EQUIP_STATE[wearSlot];
+  // stack of one: the inventory slot becomes the displaced garment or empty
+  inv[slotIndex] = previousId ? { id: previousId, count: 1 } : null;
+  OP_EQUIP_STATE[wearSlot] = src.id;
+  renderSlots();
+  applyOperatorEquipment(OP_EQUIP_STATE);
+  return true;
+}
+
+function unequipOperatorSlot(wearSlot) {
+  if (!OP_WEAR_SLOTS.includes(wearSlot)) return false;
+  const id = OP_EQUIP_STATE[wearSlot];
+  if (!id) return false;
+  const free = opFindFreeInventorySlot(true);
+  if (free < 0) return false;
+  inv[free] = { id, count: 1 };
+  OP_EQUIP_STATE[wearSlot] = null;
+  renderSlots();
+  applyOperatorEquipment(OP_EQUIP_STATE);
+  return true;
+}
+
+function renderOperatorEquipmentUI() {
+  const root = document.getElementById('equip-slots');
+  if (!root) return;
+  root.replaceChildren();
+  for (const slot of OP_WEAR_SLOTS) {
+    const id = OP_EQUIP_STATE[slot];
+    const el = document.createElement('div');
+    el.className = 'equip-slot' + (id ? ' worn' : '');
+    el.dataset.equipSlot = slot;
+    el.setAttribute('role', 'button');
+    el.setAttribute('aria-label', OP_WEAR_LABELS[slot] + (id ? ': ' + ITEMS[id].name + ' equipped' : ' slot, empty'));
+    el.title = id ? ITEMS[id].name + ' — click to remove' : OP_WEAR_LABELS[slot] + ' — drag clothing here';
+    if (id && ITEMS[id].iconUrl) el.style.backgroundImage = 'url("' + ITEMS[id].iconUrl + '")';
+    const tag = document.createElement('span'); tag.className = 'equip-tag'; tag.textContent = OP_WEAR_LABELS[slot]; el.appendChild(tag);
+    el.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault(); e.stopPropagation();
+      if (OP_EQUIP_STATE[slot]) unequipOperatorSlot(slot);
+    });
+    root.appendChild(el);
+  }
+}
+
+function ensureOperatorEquipmentUI() {
+  if (document.getElementById('equip-panel')) return;
+  const panel = document.createElement('div');
+  panel.id = 'equip-panel';
+  panel.setAttribute('aria-label', 'Equipment');
+  const title = document.createElement('div'); title.id = 'equip-title'; title.textContent = 'EQUIPMENT';
+  const slots = document.createElement('div'); slots.id = 'equip-slots';
+  const hint = document.createElement('div'); hint.id = 'equip-hint'; hint.textContent = 'Drag clothing into a slot · click to remove';
+  panel.append(title, slots, hint);
+  const anchor = document.getElementById('inv-title');
+  if (anchor && anchor.parentNode) anchor.parentNode.insertBefore(panel, anchor.nextSibling); else document.body.appendChild(panel);
+  renderOperatorEquipmentUI();
+  const style = document.createElement('style');
+  style.id = 'equip-panel-style';
+  style.textContent = `
+    #equip-panel { position: fixed; right: calc(50% + 356px); bottom: 192px; z-index: 22; display: none; width: 214px;
+      padding: 12px 14px 11px; background: rgba(18,22,22,.72); border: 1px solid rgba(255,255,255,.14); border-radius: 6px;
+      box-shadow: 0 8px 26px rgba(0,0,0,.35); color: #eef0e8; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+    body.operator-equip-open #equip-panel { display: block; }
+    #equip-title { font-size: 14px; font-weight: 700; letter-spacing: 1.6px; margin-bottom: 10px; color: rgba(255,255,255,.92); }
+    #equip-slots { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+    .equip-slot { position: relative; height: 76px; border-radius: 4px; background-color: rgba(62,58,52,.68); border: 1px solid rgba(0,0,0,.45);
+      background-size: 60px 60px; background-repeat: no-repeat; background-position: center 5px; cursor: pointer; user-select: none; }
+    .equip-slot:hover { background-color: rgba(92,86,76,.82); border-color: rgba(255,255,255,.32); }
+    .equip-slot.worn { background-color: rgba(66,86,88,.78); border-color: rgba(143,178,183,.55); }
+    .equip-slot .equip-tag { position: absolute; left: 0; right: 0; bottom: 5px; text-align: center; font: 600 10px/1 ui-monospace, Consolas, monospace; letter-spacing: .5px; color: rgba(240,238,225,.82); text-shadow: 0 1px 2px rgba(0,0,0,.8); }
+    #equip-slot { display:none; }
+    #equip-hint { margin-top: 9px; font-size: 11px; line-height: 1.35; color: rgba(230,230,220,.6); }
+    @media (max-width: 1280px) { #equip-panel { right: calc(50% + 325px); width: 188px; padding: 10px; } .equip-slot { height: 66px; background-size: 50px 50px; } }
+  `;
+  document.head.appendChild(style);
+}
+ensureOperatorEquipmentUI();
+
+// ---------------------------------------------------------------------------
+// Avatar wrapper helpers: third-person held props + animation state
+// ---------------------------------------------------------------------------
+const OP_PROP_DEFS = {
+  rifle: { kind: 'gun', baseYaw: Math.PI / 2, gripNative: [-0.32, -0.40, 0.02], muzzle: [1.4577, 0.212, 0] },
+  uzi: { kind: 'gun', baseYaw: -Math.PI / 2, gripNative: [0.20, -0.36, 0.0], muzzle: [-1.674, 0.0, 0.0] },
+  axe: { kind: 'axe' }, pickaxe: { kind: 'pickaxe' }, bow: { kind: 'bow' },
+};
+const OP_PROP_CACHE = {};
+
+function opBuildHeldPropLegacy(id) {
+  if (OP_PROP_CACHE[id]) return OP_PROP_CACHE[id];
+  const holder = new THREE.Group(); holder.name = 'held-prop-' + id;
+  let mesh = null;
+  if (id === 'rifle' || id === 'uzi') {
+    mesh = gunModels.create(id);
+    const def = OP_PROP_DEFS[id];
+    mesh.scale.setScalar(0.25);
+    mesh.rotation.y = def.baseYaw;
+    const gp = new THREE.Vector3().fromArray(def.gripNative);
+    gp.multiplyScalar(0.25).applyAxisAngle(new THREE.Vector3(0, 1, 0), def.baseYaw);
+    mesh.position.copy(gp).multiplyScalar(-1);
+    holder.add(mesh);
+    holder.userData.muzzleLocal = new THREE.Vector3().fromArray(def.muzzle).multiplyScalar(0.25);
+  } else if (id === 'axe') {
+    mesh = buildAxeMesh(0.30); mesh.position.set(0.0, 0.08, 0.0); mesh.rotation.set(0, 0.2, -0.35); holder.add(mesh);
+  } else if (id === 'pickaxe') {
+    mesh = buildPickaxeMesh(0.30); mesh.position.set(0.0, 0.08, 0.0); mesh.rotation.set(0, 0.15, -0.30); holder.add(mesh);
+  } else if (id === 'bow') {
+    mesh = buildBowMesh(0.72); mesh.position.set(0.0, 0.03, 0.0); mesh.rotation.set(0, -0.25, 0.0); holder.add(mesh);
+  } else if (id && !OP_WEAR_BY_ID[id]) {
+    try {
+      const g = buildItemMesh(id);
+      if (g) {
+        g.scale.multiplyScalar(0.72);
+        g.position.set(0, 0.02, 0);
+        holder.add(g); mesh = g;
+      }
+    } catch (e) { mesh = null; }
+  }
+  holder.visible = false;
+  holder.userData.mesh = mesh;
+  holder.userData.id = id;
+  OP_PROP_CACHE[id] = holder;
+  return holder;
+}
+
+function opEnsureAvatarProps(avatar) {
+  if (avatar._opPropsReady) return;
+  avatar._opPropsReady = true;
+  avatar._opProps = {};
+  avatar._heldId = '';
+  avatar._opTool = '';
+  avatar._opShot = { kind: 'rifle', t: 1, dur: 0.18, active: false };
+  avatar.guns = {};
+  avatar._tool = '';
+  avatar.setTool = function setTool(tool) {
+    const id = typeof tool === 'string' ? tool : '';
+    avatar._tool = id;
+    avatar.root.userData.tool = id || null;
+    opSetAvatarHeld(avatar, id);
+  };
+  avatar.fireGun = function fireGun(weapon, event = {}) {
+    const id = weapon === 'rifle' || weapon === 'uzi' ? weapon : null;
+    if (!id) return false;
+    if (avatar._tool !== id) avatar.setTool(id);
+    avatar._opShot = { kind: id, t: 0, dur: id === 'rifle' ? 0.18 : 0.14, active: true };
+    return true;
+  };
+  avatar.getHeldGunMuzzleWorld = function getHeldGunMuzzleWorld(target = new THREE.Vector3()) {
+    const holder = avatar._opProps && avatar._opProps[avatar._tool];
+    const mesh = holder && holder.userData.mesh;
+    if (!holder || !mesh || !holder.visible) return null;
+    holder.updateMatrixWorld(true);
+    return holder.localToWorld(target.copy(holder.userData.muzzleLocal || new THREE.Vector3()));
+  };
+}
+
+function opSetAvatarHeld(avatar, id) {
+  opEnsureAvatarProps(avatar);
+  const want = (id && !OP_WEAR_BY_ID[id]) ? id : '';
+  if (avatar._heldId === want) return;
+  if (avatar._heldId && avatar._opProps[avatar._heldId]) avatar._opProps[avatar._heldId].visible = false;
+  avatar._heldId = want;
+  if (!want) return;
+  let holder = avatar._opProps[want];
+  if (!holder) {
+    const proto = opBuildHeldProp(want);
+    if (!proto) { avatar._heldId = ''; return; }
+    holder = opCloneHeldGroup(proto);
+    avatar.root.add(holder);
+    avatar._opProps[want] = holder;
+    if (want === 'rifle' || want === 'uzi') avatar.guns[want] = holder.userData.mesh || holder;
+  }
+  holder.visible = true;
+}
+
+function opPalmLocal(avatar, side, target = new THREE.Vector3()) {
+  const sf = side > 0 ? 'L' : 'R';
+  const b = avatar.bones['hand' + sf];
+  if (!b) return target.set(0, 0, 0);
+  const v = new THREE.Vector3().setFromMatrixPosition(b.matrixWorld);
+  const q = new THREE.Quaternion(); b.getWorldQuaternion(q);
+  v.add(new THREE.Vector3(0, 0.072, 0).applyQuaternion(q));
+  return avatar.root.worldToLocal(v);
+}
+
+function opUpdateHeldPropLegacy(avatar, state) {
+  if (!avatar._heldId) return;
+  const holder = avatar._opProps[avatar._heldId];
+  if (!holder) return;
+  const id = avatar._heldId;
+  const kind = carryKindForItem(id);
+  const left = id === 'bow';
+  const p = opPalmLocal(avatar, left ? 1 : -1);
+  holder.position.copy(p);
+  const pitch = Math.max(-1.2, Math.min(1.2, Number(state.lookPitch) || 0));
+  holder.rotation.order = 'YXZ';
+  if (kind === 'rifle') {
+    holder.position.x += 0.0; holder.position.y += 0.015; holder.position.z -= 0.03;
+    holder.rotation.set(-pitch * 0.85 - 0.06, 0.10, 0.0);
+  } else if (kind === 'uzi') {
+    holder.position.y += 0.015; holder.position.z -= 0.02;
+    holder.rotation.set(-pitch * 0.85 - 0.03, 0.05, 0.0);
+  } else if (kind === 'tool') {
+    holder.position.y += 0.01;
+    let sw = 0.0, roll = -0.18;
+    const a = state.action;
+    if (a && a.name === 'swing_tool') {
+      // 0..1 swing: wind-up above the right shoulder, diagonal strike, recover
+      const t = a.t;
+      if (t < 0.24) sw = -1.15 * (t / 0.24);
+      else if (t < 0.56) sw = -1.15 + 2.6 * ((t - 0.24) / 0.32);
+      else if (t < 0.78) sw = 1.45 - 0.75 * ((t - 0.56) / 0.22);
+      else sw = 0.70 * (1 - (t - 0.78) / 0.22);
+      roll = -0.18 - 0.30 * Math.sin(Math.PI * Math.min(1, t / 0.78));
+    }
+    holder.rotation.set(sw, 0.0, roll);
+  } else if (kind === 'bow') {
+    holder.position.z += 0.02; holder.position.y += 0.02;
+    holder.rotation.set(0.0, -0.25, -0.25 + (pitch * -0.35));
+  } else {
+    holder.position.y += 0.02;
+    holder.rotation.set(0.0, 0.1, 0.05);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// v2 grips: shared hand orientation + calibrated master held models.
+//
+// Every viewmodel/root frame uses the same axes: +X right, +Y up, -Z forward.
+// A hand is oriented by where its knuckles point (F = bone local Y) and where
+// the back of the hand faces (B = bone local Z).  The palm faces -B.
+// ---------------------------------------------------------------------------
+const OP_HAND_ORIENT = {
+  // Right hand around a forward/right pistol grip (Rifle, Uzi).
+  pistolR: { F: [-0.25, 0.10, -0.96], B: [0.80, 0.45, 0.39] },
+  // Left hand supinated under a rifle handguard: palm up, fingers wrap right.
+  supportL: { F: [0.95, 0.12, -0.28], B: [0.02, -0.62, -0.78] },
+  // Right hand wrapping a vertical axe/pickaxe haft.
+  verticalR: { F: [-0.15, 0.25, -0.95], B: [0.92, 0.25, 0.30] },
+  // Left hand wrapping the vertical bow grip.
+  bowL: { F: [0.15, 0.25, -0.95], B: [-0.92, 0.25, 0.30] },
+  // The viewmodel bow rests rolled across the lens; this variation brings the
+  // knuckles around the near side of the leather grip so they stay readable.
+  bowLfp: { F: [0.32, 0.20, 0.92], B: [-0.92, 0.30, -0.22] },
+  // Right hand pinching the bow string, palm toward the bow.
+  stringR: { F: [-0.55, 0.10, -0.83], B: [0.78, 0.32, 0.54] },
+  // Right hand cradling one-handed carried items: palm up/left, thumb outside.
+  cradleR: { F: [-0.35, 0.30, -0.89], B: [0.75, -0.55, 0.37] },
+};
+const OP_ORIENT_QUATS = {};
+function opValidCustomOrient(c) {
+  return !!(c && typeof c === 'object' && Array.isArray(c.F) && Array.isArray(c.B)
+    && c.F.length === 3 && c.B.length === 3
+    && c.F.every((n) => Number.isFinite(n)) && c.B.every((n) => Number.isFinite(n)));
+}
+function opQuatFromFB(Farr, Barr) {
+  const F = new THREE.Vector3().fromArray(Farr).normalize();
+  const B = new THREE.Vector3().fromArray(Barr).normalize();
+  const X = F.clone().cross(B);
+  if (X.lengthSq() < 1e-6) X.set(1, 0, 0);
+  X.normalize();
+  const Z = X.clone().cross(F).normalize();
+  return new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(X, F, Z));
+}
+function opOrientLocalQuat(name, custom) {
+  // Optional per-call custom F/B basis (world-avatar runtime support); it is
+  // deliberately not cached so live edits would apply at once.
+  if (name === 'custom' && opValidCustomOrient(custom)) return opQuatFromFB(custom.F, custom.B);
+  if (OP_ORIENT_QUATS[name]) return OP_ORIENT_QUATS[name];
+  const o = OP_HAND_ORIENT[name] || OP_HAND_ORIENT.cradleR;
+  const q = opQuatFromFB(o.F, o.B);
+  OP_ORIENT_QUATS[name] = q;
+  return q;
+}
+function opHandAxes(name, frameQ, custom, rot) {
+  const o = (name === 'custom' && opValidCustomOrient(custom)) ? custom : (OP_HAND_ORIENT[name] || OP_HAND_ORIENT.cradleR);
+  const fLocal = new THREE.Vector3().fromArray(o.F).normalize();
+  const bLocal = new THREE.Vector3().fromArray(o.B).normalize();
+  let localQ = opOrientLocalQuat(name, custom);
+  // Optional per-hand extra rotation (radians) for world avatars, applied in
+  // the hand's own frame after the F-B basis: X is wrist flex/extend, Y twists
+  // around the knuckles, Z tilts side to side.
+  if (Array.isArray(rot) && rot.length === 3 && rot.every((n) => Number.isFinite(n))) {
+    const off = new THREE.Quaternion().setFromEuler(new THREE.Euler(Number(rot[0]), Number(rot[1]), Number(rot[2]), 'XYZ'));
+    fLocal.applyQuaternion(off);
+    bLocal.applyQuaternion(off);
+    localQ = localQ.clone().multiply(off);
+  }
+  return {
+    f: fLocal.applyQuaternion(frameQ),
+    b: bLocal.applyQuaternion(frameQ),
+    q: frameQ.clone().multiply(localQ),
+  };
+}
+function opSetHandWorldQuat(character, side, qWorld) {
+  const b = character.bones['hand' + (side > 0 ? 'L' : 'R')];
+  if (!b || !b.parent) return;
+  const pQ = new THREE.Quaternion(); b.parent.getWorldQuaternion(pQ);
+  b.quaternion.copy(pQ.invert().multiply(qWorld));
+  b.updateMatrixWorld(true);
+}
+function opApplyFingerCurls(character, side, curls) {
+  // Per-finger curl deltas in degrees: [thumb, index, middle, ring, pinky].
+  // Positive values close the fingers (same armature-space convention as the
+  // authored carry clips), negative values open them. Applied on top of the
+  // current clip pose, so it works during every carry/action frame.
+  if (!Array.isArray(curls) || curls.length < 5) return;
+  const vals = curls.slice(0, 5).map((n, i) => Math.max(OP_FINGER_CURL_LIMITS.min[i], Math.min(OP_FINGER_CURL_LIMITS.max[i], Number.isFinite(n) ? n : 0)));
+  if (vals.every((n) => Math.abs(n) < 1e-6)) return;
+  const sf = side > 0 ? 'L' : 'R', sign = side > 0 ? 1 : -1;
+  const addLocal = (name, d) => {
+    const b = character.bones[name], rest = character.restQ.get(name);
+    if (!b || !rest) return;
+    b.quaternion.multiply(rest.clone().invert().multiply(d).multiply(rest));
+  };
+  const facs = [['index', 1.0], ['middle', 1.06], ['ring', 1.12], ['pinky', 1.20]];
+  // Flexion distributes across MCP/PIP/DIP; opening (negative delta) mostly
+  // happens at the knuckle, like a real hand, instead of hyperextending the
+  // distal joints backwards.
+  const flexJoints = [0.88, 1.12, 0.78], openJoints = [0.55, 0.18, 0.12];
+  const axis = new THREE.Vector3(0, 1, 0);
+  for (let fi = 0; fi < 4; fi++) {
+    const deg = vals[fi + 1];
+    if (!deg) continue;
+    const [fn, fac] = facs[fi];
+    const joints = deg >= 0 ? flexJoints : openJoints;
+    for (let k = 0; k < 3; k++) addLocal(fn + '_0' + (k + 1) + sf, new THREE.Quaternion().setFromAxisAngle(axis, sign * THREE.MathUtils.degToRad(deg * fac * joints[k])));
+  }
+  if (vals[0]) {
+    const X = new THREE.Vector3(1, 0, 0), Y = axis, Z = new THREE.Vector3(0, 0, 1);
+    // Thumb flexion/opposition folds across the palm; opening is deliberately
+    // small and concentrated at the base so it never bends backwards.
+    const tf = vals[0] >= 0 ? [0.78, 1.04, 0.86] : [0.35, 0.25, 0.20];
+    for (let k = 0; k < 3; k++) {
+      const ang = THREE.MathUtils.degToRad(vals[0] * tf[k]);
+      const d = new THREE.Quaternion().setFromAxisAngle(X, -sign * ang * 0.45)
+        .multiply(new THREE.Quaternion().setFromAxisAngle(Y, sign * ang * 0.55))
+        .multiply(new THREE.Quaternion().setFromAxisAngle(Z, -sign * ang * 0.25));
+      addLocal('thumb_0' + (k + 1) + sf, d);
+    }
+  }
+}
+
+const OP_GUN_NATIVE = {
+  rifle: { yaw: Math.PI / 2, right: [-0.41, -0.27, 0.0], left: [0.50, 0.015, 0.02] },
+  uzi: { yaw: -Math.PI / 2, right: [-0.37, -0.44, 0.0], left: null },
+};
+const OP_HOLD_MASTER = {};
+
+function opLooseMat(color, roughness = 0.82, metalness = 0.0, emissive = 0x000000) {
+  const m = new THREE.MeshStandardMaterial({ color, roughness, metalness });
+  if (emissive) { m.emissive = new THREE.Color(emissive); m.emissiveIntensity = 0.35; }
+  if (typeof capFog === 'function') capFog(m);
+  return m;
+}
+function opLooseMesh(parent, geo, mat, x, y, z, rx = 0, ry = 0, rz = 0) {
+  const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.rotation.set(rx, ry, rz); parent.add(m); return m;
+}
+function opBuildLooseHeldModel(id) {
+  const g = new THREE.Group(); g.name = 'loose-held-' + id;
+  if (id === 'metal' || id === 'high_quality_metal') {
+    const hi = id === 'high_quality_metal';
+    const mat = opLooseMat(hi ? 0xc9b77d : 0x8b96a0, 0.36, 0.72);
+    const dark = opLooseMat(hi ? 0x9d8a56 : 0x66717b, 0.44, 0.65);
+    const geo = new THREE.BoxGeometry(0.145, 0.043, 0.074);
+    opLooseMesh(g, geo, dark, -0.015, 0.026, 0.006, 0.0, 0.17, 0);
+    opLooseMesh(g, geo, mat, 0.018, 0.072, -0.004, 0.0, 0.14, 0);
+    opLooseMesh(g, geo, mat, -0.012, 0.116, 0.008, 0.0, 0.22, 0);
+    if (!hi) { opLooseMesh(g, new THREE.BoxGeometry(0.13, 0.036, 0.068), mat, -0.09, 0.021, 0.04, 0.0, -0.22, 0.03); }
+    return g;
+  }
+  if (id === 'sulfur') {
+    const mat = opLooseMat(0xd6c34a, 0.86, 0.0), mat2 = opLooseMat(0xeadb6a, 0.8, 0.0);
+    const geo = new THREE.IcosahedronGeometry(0.062, 0);
+    opLooseMesh(g, geo, mat, -0.015, 0.052, 0, 0.25, 0.4, 0.1); opLooseMesh(g, geo, mat2, 0.05, 0.04, 0.015, 0.7, 0.1, 0.4);
+    opLooseMesh(g, geo, opLooseMat(0xc1ae39, 0.9), -0.045, 0.032, 0.035, 0.3, 1.0, 0.2);
+    return g;
+  }
+  if (id === 'charcoal') {
+    const mat = opLooseMat(0x2c2a28, 0.96, 0.0), mat2 = opLooseMat(0x403b37, 0.94, 0.0);
+    const geo = new THREE.DodecahedronGeometry(0.052, 0);
+    opLooseMesh(g, geo, mat, -0.02, 0.045, 0, 0.2, 0.5, 0.1); opLooseMesh(g, geo, mat2, 0.045, 0.037, 0.012, 0.7, 0.2, 0.3);
+    opLooseMesh(g, geo, mat, -0.03, 0.086, -0.012, 0.55, 1.2, 0.15);
+    return g;
+  }
+  if (id === 'gunpowder') {
+    const bag = opLooseMat(0x3d3b36, 0.96, 0.0), tie = opLooseMat(0x9b8462, 0.9, 0.0);
+    opLooseMesh(g, new THREE.CylinderGeometry(0.055, 0.068, 0.125, 9), bag, 0, 0.07, 0, 0, 0.2, 0);
+    opLooseMesh(g, new THREE.TorusGeometry(0.043, 0.009, 6, 12), tie, 0, 0.126, 0, Math.PI / 2, 0, 0);
+    opLooseMesh(g, new THREE.SphereGeometry(0.032, 8, 6), bag, 0.012, 0.155, 0, 0.2, 0, 0.25);
+    return g;
+  }
+  if (id === 'rifle_bullets' || id === '9mm_bullets') {
+    const big = id === 'rifle_bullets';
+    const boxMat = opLooseMat(big ? 0x5b5b3e : 0x414b4e, 0.83, 0.12);
+    const brass = opLooseMat(0xb69a55, 0.35, 0.7), tip = opLooseMat(big ? 0x9b6b49 : 0x9e8d82, 0.5, 0.5);
+    const w = big ? 0.18 : 0.145, h = big ? 0.086 : 0.067, d = big ? 0.105 : 0.085;
+    opLooseMesh(g, new THREE.BoxGeometry(w, h, d), boxMat, 0, h * 0.5, 0, 0, 0.04, 0);
+    opLooseMesh(g, new THREE.BoxGeometry(w * 1.03, 0.013, d * 1.03), opLooseMat(big ? 0x35382d : 0x2c3336, 0.8), 0, h * 0.8, 0, 0, 0.04, 0);
+    const n = big ? 4 : 5, r = big ? 0.014 : 0.010, bh = big ? 0.09 : 0.065;
+    for (let i = 0; i < n; i++) {
+      const x = (i - (n - 1) / 2) * (w / (n + 0.4));
+      opLooseMesh(g, new THREE.CylinderGeometry(r, r, bh, 7), brass, x, h + bh * 0.35, 0.012, 0, 0, 0);
+      opLooseMesh(g, new THREE.ConeGeometry(r * 0.9, bh * 0.35, 7), tip, x, h + bh * 0.72, 0.012, 0, 0, 0);
+    }
+    return g;
+  }
+  return null;
+}
+
+function opBoundsOf(obj) {
+  // Bounds in the parent coordinate system of obj (obj's own transform included).
+  const box = new THREE.Box3().setFromObject(obj);
+  return box;
+}
+function opGenericCradleGrip(id, box) {
+  const c = box.getCenter(new THREE.Vector3()), s = box.getSize(new THREE.Vector3());
+  if (id === 'wood') return new THREE.Vector3(c.x + s.x * 0.22, c.y - s.y * 0.28, c.z + s.z * 0.16);
+  if (id === 'build_plan') return new THREE.Vector3(c.x + s.x * 0.38, c.y - s.y * 0.32, c.z + s.z * 0.20);
+  if (id === 'furnace') return new THREE.Vector3(c.x + s.x * 0.42, c.y - s.y * 0.32, c.z + s.z * 0.30);
+  if (id === 'chest' || id === 'small_chest') return new THREE.Vector3(c.x + s.x * 0.36, c.y - s.y * 0.24, c.z + s.z * 0.34);
+  if (id === 'door') return new THREE.Vector3(c.x + s.x * 0.28, c.y - s.y * 0.24, c.z + s.z * 0.30);
+  if (id === 'ladder') return new THREE.Vector3(c.x + s.x * 0.24, c.y - s.y * 0.26, c.z + s.z * 0.30);
+  if (id === 'code_lock') return new THREE.Vector3(c.x + s.x * 0.22, c.y - s.y * 0.26, c.z + s.z * 0.32);
+  return new THREE.Vector3(c.x + s.x * 0.27, c.y - s.y * 0.35, c.z + s.z * 0.24);
+}
+function opBuildHeldMaster(id) {
+  if (OP_HOLD_MASTER[id]) return OP_HOLD_MASTER[id];
+  const holder = new THREE.Group(); holder.name = 'held-master-' + id;
+  let raw = null, kind = 'item';
+  const addRawAndGrip = (gripParent, runBoxGrip) => {
+    holder.add(raw); holder.updateMatrixWorld(true);
+    if (runBoxGrip) {
+      const box = opBoundsOf(raw);
+      gripParent = opGenericCradleGrip(id, box);
+    }
+    raw.position.sub(gripParent);
+    holder.userData.mesh = raw;
+  };
+  if (id === 'rifle' || id === 'uzi') {
+    const def = OP_GUN_NATIVE[id];
+    raw = gunModels.create(id); raw.scale.setScalar(0.25); raw.rotation.y = def.yaw;
+    holder.add(raw); holder.updateMatrixWorld(true);
+    const grip = new THREE.Vector3().fromArray(def.right).multiplyScalar(0.25).applyAxisAngle(new THREE.Vector3(0, 1, 0), def.yaw);
+    raw.position.sub(grip);
+    holder.userData.mesh = raw; kind = 'gun';
+    const fg = def.left ? new THREE.Vector3().fromArray(def.left).multiplyScalar(0.25).applyAxisAngle(new THREE.Vector3(0, 1, 0), def.yaw).sub(grip) : null;
+    holder.userData.foregrip = fg;
+    const info = gunModels.info(id);
+    holder.userData.muzzleLocal = info.sockets.muzzle.clone().multiplyScalar(0.25).applyAxisAngle(new THREE.Vector3(0, 1, 0), def.yaw).sub(grip);
+  } else if (id === 'axe' || id === 'pickaxe') {
+    const S = 0.34; raw = id === 'axe' ? buildAxeMesh(S) : buildPickaxeMesh(S);
+    const gripParent = id === 'axe'
+      ? new THREE.Vector3(0.330 * S * 0.858, -1.30 * S * 1.037, 0)
+      : new THREE.Vector3(0, -1.62 * S, 0);
+    holder.add(raw); holder.updateMatrixWorld(true); raw.position.sub(gripParent); holder.userData.mesh = raw; kind = 'tool';
+    holder.userData.gripLocal = gripParent.clone();
+  } else if (id === 'bow') {
+    const S = 0.72; raw = buildBowMesh(S);
+    // The builder's belly/grip centre is at x = BOW_BELLY_X * S, not the group origin.
+    raw.position.x = 0.165 * S;
+    holder.add(raw); holder.updateMatrixWorld(true); holder.userData.mesh = raw; kind = 'bow';
+    const bow = raw.userData.bow;
+    holder.userData.bowS = bow.S; holder.userData.bowNockRest = bow.nockRest.clone(); holder.userData.bowNockDrawn = bow.nockDrawn.clone();
+  } else if (id === 'wood') {
+    raw = buildWoodBundleMesh(0.62); addRawAndGrip(null, true);
+  } else if (id === 'build_plan') {
+    raw = buildBlueprintMesh(0.92); addRawAndGrip(null, true);
+  } else if (id === 'stone' || id === 'metal_ore' || id === 'high_quality_metal_ore' || id === 'sulfur_ore') {
+    raw = buildResourceItemMesh(id, 0.19); addRawAndGrip(null, true);
+  } else if (id === 'furnace') {
+    raw = buildFurnaceModel({ scale: 0.24, withLight: false }).root; addRawAndGrip(null, true);
+  } else if (id === 'chest' || id === 'small_chest') {
+    raw = buildChestModel(id, { ghost: false }).root; raw.scale.setScalar(id === 'small_chest' ? 0.25 : 0.22); addRawAndGrip(null, true);
+  } else if (id === 'arrow') {
+    raw = buildArrowMesh(0.70); raw.position.set(0, 0, -0.23); // pinch around the shaft just ahead of the fletching
+    holder.add(raw); holder.updateMatrixWorld(true); holder.userData.mesh = raw; kind = 'arrow';
+  } else if (id === 'door' || id === 'ladder') {
+    raw = buildDroppedDeployable(id); raw.scale.multiplyScalar(id === 'door' ? 0.30 : 0.26); addRawAndGrip(null, true);
+  } else if (id === 'code_lock') {
+    raw = buildCodeLockModel({ ghost: false }).root; raw.scale.multiplyScalar(0.20); addRawAndGrip(null, true);
+  } else {
+    raw = opBuildLooseHeldModel(id);
+    if (raw) addRawAndGrip(null, true);
+  }
+  if (!raw) return null;
+  holder.userData.id = id; holder.userData.kind = kind;
+  holder.visible = false;
+  OP_HOLD_MASTER[id] = holder;
+  return holder;
+}
+
+function opCloneHeldGroup(proto) {
+  const holder = proto.clone(true);
+  holder.userData = { ...proto.userData };
+  const raw = holder.children[0] || null;
+  holder.userData.mesh = raw;
+  if (raw && proto.userData.bowS) {
+    // Object3D.clone serialises userData; rebuild the live bow mesh references
+    // so string updates and the nock target act on the cloned bow, not the template.
+    const pick = (n) => raw.getObjectByName(n);
+    raw.userData.bow = {
+      S: proto.userData.bowS, stringUpper: pick('bow-string-upper'), stringLower: pick('bow-string-lower'),
+      tipUpper: pick('bow-tip-upper'), tipLower: pick('bow-tip-lower'),
+      nockRest: proto.userData.bowNockRest.clone(), nockDrawn: proto.userData.bowNockDrawn.clone(), nockLocal: proto.userData.bowNockRest.clone(),
+    };
+  }
+  return holder;
+}
+
+function opBuildHeldProp(id) { return opBuildHeldMaster(id); }
+
+const OP_WORLD_CFG = {
+  rifle: { anchor: 'r', off: [-0.015, 0.018, -0.028], orient: [0.035, 0.20, -0.015], pitchK: 0.82, rOrient: 'pistolR', lOrient: 'supportL', leftMode: 'foregrip', hintR: [0.86, -0.48, 0.16], hintL: [-0.74, -0.56, 0.25], palmOffset: 0.066 },
+  uzi: { anchor: 'r', off: [0.0, 0.018, -0.006], orient: [0.025, 0.045, -0.02], pitchK: 0.80, rOrient: 'pistolR', hintR: [0.86, -0.50, 0.16], hintL: [-0.74, -0.56, 0.25], palmOffset: 0.066 },
+  axe: { anchor: 'r', off: [0.0, 0.02, -0.02], orient: [-0.10, -0.04, -0.12], rOrient: 'verticalR', hintR: [0.88, -0.45, 0.15], palmOffset: 0.064 },
+  pickaxe: { anchor: 'r', off: [0.0, 0.02, -0.02], orient: [-0.10, -0.04, -0.12], rOrient: 'verticalR', hintR: [0.88, -0.45, 0.15], palmOffset: 0.064 },
+  bow: { anchor: 'l', off: [0.025, 0.015, 0.01], orient: [0.02, 0.015, 0.08], rOrient: 'stringR', lOrient: 'bowL', leftMode: 'bow', hintR: [0.82, -0.40, 0.20], hintL: [-0.82, -0.50, 0.18], palmOffset: 0.064 },
+  wood: { anchor: 'r', off: [0.015, 0.025, 0.005], orient: [0.02, 0.28, 0.10], rOrient: 'cradleR', hintR: [0.88, -0.42, 0.15], palmOffset: 0.064 },
+  build_plan: { anchor: 'r', off: [0.02, 0.015, 0.0], orient: [0.03, 0.16, 0.04], rOrient: 'cradleR', hintR: [0.88, -0.42, 0.15], palmOffset: 0.064 },
+  arrow: { anchor: 'r', off: [0.015, 0.02, -0.015], orient: [0.62, 0.22, 0.20], rOrient: 'cradleR', hintR: [0.88, -0.42, 0.15], palmOffset: 0.062 },
+};
+const OP_WORLD_DEFAULT = { anchor: 'r', off: [0.015, 0.015, 0.0], orient: [0.04, 0.16, 0.04], rOrient: 'cradleR', hintR: [0.88, -0.42, 0.15], palmOffset: 0.064 };
+function opWorldCfg(id) {
+  return OP_WORLD_CFG[id] || OP_WORLD_DEFAULT;
+}
+
+function opUpdateHeldProp(avatar, state) {
+  const id = avatar._heldId;
+  if (!id) return;
+  const holder = avatar._opProps && avatar._opProps[id];
+  if (!holder) return;
+  const baseCfg = opWorldCfg(id);
+  let cfg = baseCfg;
+  let animPose = null;
+  try {
+    if (typeof opAnimResolve === 'function') {
+      const carryKeyName = 'carry_' + carryKindForItem(id);
+      const clipName = state.action && state.action.name ? state.action.name : carryKeyName;
+      let tNorm = state.action ? state.action.t : 0;
+      if (!state.action) {
+        const cc = avatar.asset.clips.get(carryKeyName);
+        if (cc) tNorm = ((avatar.anim && avatar.anim.time ? avatar.anim.time : 0) % cc.duration) / cc.duration;
+      }
+      animPose = opAnimResolve('world', id, clipName, tNorm);
+      if (animPose && animPose.world) cfg = { ...baseCfg, ...animPose.world };
+    }
+  } catch (e) { cfg = baseCfg; }
+  const kind = carryKindForItem(id);
+  const pitch = Math.max(-1.2, Math.min(1.2, Number(state.lookPitch) || 0));
+  const preR = opPalmLocal(avatar, -1), preL = opPalmLocal(avatar, 1);
+  holder.position.copy(cfg.anchor === 'l' ? preL : preR);
+  if (cfg.off) holder.position.x += cfg.off[0], holder.position.y += cfg.off[1], holder.position.z += cfg.off[2];
+  const orient = cfg.orient || OP_WORLD_DEFAULT.orient;
+  let rX = orient[0] + pitch * (cfg.pitchK || 0);
+  let rY = orient[1], rZ = orient[2];
+  const action = state.action;
+  if (kind === 'tool' && action && action.name === 'swing_tool') {
+    const t = action.t;
+    let sw, roll;
+    if (t < 0.24) sw = -1.15 * (t / 0.24);
+    else if (t < 0.56) sw = -1.15 + 2.6 * ((t - 0.24) / 0.32);
+    else if (t < 0.78) sw = 1.45 - 0.75 * ((t - 0.56) / 0.22);
+    else sw = 0.70 * (1 - (t - 0.78) / 0.22);
+    roll = -0.18 - 0.30 * Math.sin(Math.PI * Math.min(1, t / 0.78));
+    rX = sw; rZ = roll;
+  }
+  holder.rotation.order = 'YXZ';
+  holder.rotation.set(rX, rY, rZ);
+  holder.updateMatrixWorld(true);
+  const raw = holder.userData.mesh;
+  if (raw && raw.userData && raw.userData.bow) {
+    const draw = action && action.name === 'bow_draw' ? action.t : action && action.name === 'bow_release' ? 1 - action.t : 0;
+    setBowString(raw, draw);
+    raw.updateMatrixWorld(true);
+  }
+  if (raw && typeof opApplyPartsToModel === 'function') opApplyPartsToModel(raw, opPartsResolved('world', id, animPose));
+  avatar.root.updateMatrixWorld(true);
+  const frameQ = new THREE.Quaternion(); avatar.root.getWorldQuaternion(frameQ);
+  const zero = new THREE.Vector3();
+  let rTarget = null, lTarget = null, lUseClip = false;
+  // Left hand support (Rifle / Bow); during a reload the left hand follows the
+  // authored magazine motion instead of staying glued to the foregrip.
+  if (cfg.rOrient) rTarget = holder.localToWorld(zero.clone());
+  if (cfg.leftMode === 'foregrip') {
+    if (action && /^reload_/.test(action.name)) lUseClip = true;
+    else if (holder.userData.foregrip) lTarget = holder.localToWorld(holder.userData.foregrip.clone());
+  } else if (cfg.leftMode === 'bow') {
+    lTarget = holder.localToWorld(zero.clone());
+    if (raw) {
+      const n = raw.userData.bow ? raw.userData.bow.nockLocal : new THREE.Vector3(0, 0, 0.06);
+      rTarget = raw.localToWorld(n.clone());
+    }
+    lTarget = holder.localToWorld(zero.clone());
+  } else if (cfg.anchor === 'l') {
+    // (future left-anchored two-hand items)
+    if (raw) rTarget = holder.localToWorld(zero.clone());
+  }
+  // Right hand is the anchor for all right-anchored items.
+  if (cfg.anchor !== 'l' && cfg.rOrient) rTarget = holder.localToWorld(zero.clone());
+  const rHint = new THREE.Vector3().fromArray(cfg.hintR || OP_WORLD_DEFAULT.hintR).applyQuaternion(frameQ);
+  const lHint = new THREE.Vector3().fromArray(cfg.hintL || OP_WORLD_DEFAULT.hintR).applyQuaternion(frameQ);
+  if (rTarget && cfg.rOrient) {
+    const ax = opHandAxes(cfg.rOrient, frameQ, cfg.rCustom, cfg.rRot);
+    solveArmIK(avatar, -1, rTarget, rHint, { palmOffset: cfg.palmOffset || 0.064, palmDir: ax.f });
+    opSetHandWorldQuat(avatar, -1, ax.q);
+  }
+  if (lTarget && cfg.lOrient) {
+    const ax = opHandAxes(cfg.lOrient, frameQ, cfg.lCustom, cfg.lRot);
+    solveArmIK(avatar, 1, lTarget, lHint, { palmOffset: cfg.palmOffset || 0.064, palmDir: ax.f });
+    opSetHandWorldQuat(avatar, 1, ax.q);
+  } else if (lUseClip) {
+    // Keep the action clip's hand orientation; only re-solve its elbow/wrist
+    // onto the authored palm location so the magazine gesture stays crisp.
+    const clipTarget = avatar.root.localToWorld(preL.clone());
+    solveArmIK(avatar, 1, clipTarget, lHint, { palmOffset: 0.060 });
+  }
+  // One-handed right-anchored items: the carry/action clips author a bent,
+  // forward left arm (it was meant to support something). With no left-hand
+  // target that reads like the character is holding an invisible object.
+  // Restore the authored carry_unarmed pose on the unused left arm instead.
+  if (cfg.anchor === 'r' && !cfg.leftMode) {
+    if (!avatar._opRelaxLeftBones) {
+      avatar._opRelaxLeftBones = Object.keys(avatar.bones).filter((n) =>
+        /^(clavicle|upperarm|forearm|hand|thumb_|index_|middle_|ring_|pinky_)/.test(n) && n.endsWith('L'));
+    }
+    const relaxed = avatar.asset.clips.get('carry_unarmed');
+    if (relaxed) {
+      const t = (((avatar.anim && avatar.anim.time) || 0) % relaxed.duration);
+      avatar._sampleMasked(relaxed.name, t, avatar._actionQ, avatar._opRelaxLeftBones);
+      for (const n of avatar._opRelaxLeftBones) {
+        const b = avatar.bones[n];
+        if (b) b.quaternion.copy(avatar._actionQ.get(n));
+      }
+    }
+  }
+  if (typeof opApplyFingerCurls === 'function') {
+    opApplyFingerCurls(avatar, -1, cfg.rFingers);
+    opApplyFingerCurls(avatar, 1, cfg.lFingers);
+  }
+  avatar.root.updateMatrixWorld(true);
+}
+
+function operatorBuildAvatarState(avatar, dt, state, equipment, extra = {}) {
+  // state is the already-interpolated network/local record
+  const eq = sanitizeEquipment(equipment);
+  const eqKey = JSON.stringify(eq);
+  if (avatar._opEqKey !== eqKey) { avatar.setEquipment(eq); avatar._opEqKey = eqKey; }
+  const heldId = state.tool || '';
+  if (avatar._heldId !== heldId) avatar.setTool(heldId);
+  const carryKey = carryKindForItem(heldId);
+  // remote shot spring timer (local shots can also be injected via state.shotKind)
+  let action = null;
+  if (avatar._opShot.active) {
+    avatar._opShot.t += dt;
+    if (avatar._opShot.t >= avatar._opShot.dur) avatar._opShot.active = false;
+    else action = { name: 'fire_' + avatar._opShot.kind, t: Math.min(1, avatar._opShot.t / avatar._opShot.dur), weight: 1 };
+  }
+  if (!action && state.anim && typeof state.anim.action === 'string') {
+    const valid = avatar.asset.clips.has(state.anim.action);
+    if (valid) action = { name: state.anim.action, t: Math.max(0, Math.min(1, Number(state.anim.t) || 0)), weight: Math.max(0, Math.min(1, Number(state.anim.weight ?? 1))) };
+  }
+  if (!action && heldId === 'bow') {
+    if (state.bow && state.bow.drawing) action = { name: 'bow_draw', t: Math.max(0, Math.min(1, (Number(state.bow.drawT) || 0) / BOW.drawTime)), weight: 1 };
+    else if (state.bowReturn > 0) action = { name: 'bow_release', t: Math.max(0, Math.min(1, 1 - state.bowReturn)), weight: 1 };
+  }
+  if (!action && state.swing && state.swing.t > 0 && (state.swing.tool === 'axe' || state.swing.tool === 'pickaxe')) {
+    action = { name: 'swing_tool', t: Math.max(0, Math.min(1, Number(state.swing.t) || 0)), weight: 1 };
+  }
+  if (!action && state.reload && state.reload.weapon && state.reload.progress >= 0) {
+    action = { name: 'reload_' + state.reload.weapon, t: Math.max(0, Math.min(1, state.reload.progress)), weight: 1 };
+  }
+  const pose = {
+    moving: !!state.moving, sprinting: !!state.sprinting, crouching: !!state.crouching,
+    onGround: state.onGround !== false, speed: Number(state.speed) || 0,
+    velocity: { x: Number(state.vx) || 0, z: Number(state.vz) || 0 },
+    yaw: Number(state.yaw) || 0,
+    lookYaw: typeof wrapPi === 'function' ? wrapPi((Number(state.headYaw) || Number(state.yaw) || 0) - (Number(state.yaw) || 0)) : 0,
+    lookPitch: Number(state.pitch) || 0,
+    carryKey, action,
+  };
+  // Reset local-only landing tracker when teleporting far away.
+  avatar.update(dt, pose);
+  opUpdateHeldProp(avatar, pose);
+  return pose;
+}
+
+function operatorCreateAvatar(opts = {}) {
+  if (!operatorCharacter) return null;
+  const avatar = new OperatorCharacter(operatorCharacter, opts);
+  avatar.isOperatorAvatar = true;
+  opEnsureAvatarProps(avatar);
+  avatar._opEqKey = '';
+  avatar._opShot = { kind: 'rifle', t: 1, dur: 0.18, active: false };
+  avatar._opShotKey = undefined;
+  if (opts.equipment) avatar.setEquipment(opts.equipment);
+  return avatar;
+}
+
+// Update one remote/interpolated avatar. Kept in this stage so stage 17 only
+// deals with interpolation/roster concerns.
+function updateOperatorRemoteAvatar(avatar, dt, state, equipment) {
+  if (!avatar || !avatar.update) return;
+  if (Number.isFinite(state.x) && Number.isFinite(state.y) && Number.isFinite(state.z)) avatar.root.position.set(state.x, state.y, state.z);
+  if (Number.isFinite(state.yaw)) avatar.root.rotation.y = state.yaw;
+  const held = state.tool || '';
+  if (held && avatar._tool !== held) avatar.setTool(held);
+  operatorBuildAvatarState(avatar, dt, state, equipment || avatar._opEq || state.equipment || {});
+}
+
+// ---------------------------------------------------------------------------
+// Local third-person preview avatar + shared local presentation state
+// ---------------------------------------------------------------------------
+const OP_TP_CAM = { distance: 3.35, shoulder: 0.64, height: 0.72 };
+
+function opEnsureLocalAvatar() {
+  if (OP_LOCAL_READY) return;
+  OP_LOCAL_READY = true;
+  if (!operatorCharacter) return;
+  OP_LOCAL_AVATAR = operatorCreateAvatar({ id: 'local', name: 'Operator', color: '#8ba69a', equipment: operatorEquipmentSnapshot() });
+  if (!OP_LOCAL_AVATAR) return;
+  if (OP_LOCAL_AVATAR.nameSprite) OP_LOCAL_AVATAR.nameSprite.visible = false;
+  OP_LOCAL_AVATAR.root.visible = false;
+  scene.add(OP_LOCAL_AVATAR.root);
+}
+
+function setOperatorThirdPerson(on) {
+  OP_THIRD_PERSON = !!on;
+  opEnsureLocalAvatar();
+  if (OP_LOCAL_AVATAR) OP_LOCAL_AVATAR.root.visible = OP_THIRD_PERSON;
+  if (typeof document !== 'undefined') document.body.classList.toggle('operator-third-person', OP_THIRD_PERSON);
+  return OP_THIRD_PERSON;
+}
+
+function toggleOperatorThirdPerson(force) {
+  return setOperatorThirdPerson(force === undefined ? !OP_THIRD_PERSON : !!force);
+}
+
+function opCurrentCarryAction(dt) {
+  if (OP_TUNER_ACTION) return { name: OP_TUNER_ACTION.name, t: OP_TUNER_ACTION.t, weight: OP_TUNER_ACTION.weight == null ? 1 : OP_TUNER_ACTION.weight };
+  // Draw/holster timer keyed by selected item id.
+  const heldId = vmId || '';
+  if (heldId !== OP_CHAR_EQUIP.id) {
+    OP_CHAR_EQUIP.prevKind = OP_CHAR_EQUIP.kind;
+    OP_CHAR_EQUIP.id = heldId;
+    OP_CHAR_EQUIP.kind = carryKindForItem(heldId);
+    OP_CHAR_EQUIP.t = 0;
+    OP_CHAR_EQUIP.dur = OP_DRAW_DUR[OP_CHAR_EQUIP.kind] || 0.30;
+    OP_CHAR_EQUIP.active = true;
+  }
+  if (OP_CHAR_EQUIP.active) {
+    OP_CHAR_EQUIP.t += dt;
+    if (OP_CHAR_EQUIP.t >= OP_CHAR_EQUIP.dur) { OP_CHAR_EQUIP.t = OP_CHAR_EQUIP.dur; OP_CHAR_EQUIP.active = false; }
+  }
+  // local shot timer from the authoritative gun counters
+  const shotKey = GUN.stats.shots + ':' + GUN.lastShotAt + ':' + GUN.lastWeapon;
+  if (shotKey !== OP_CHAR_SHOT.key && GUN.lastShotAt && (GUN.lastWeapon === 'rifle' || GUN.lastWeapon === 'uzi')) {
+    OP_CHAR_SHOT.key = shotKey;
+    OP_CHAR_SHOT.kind = GUN.lastWeapon;
+    OP_CHAR_SHOT.t = 0; OP_CHAR_SHOT.dur = GUN.lastWeapon === 'rifle' ? 0.18 : 0.14; OP_CHAR_SHOT.active = true;
+  }
+  if (OP_CHAR_SHOT.active) {
+    OP_CHAR_SHOT.t += dt;
+    if (OP_CHAR_SHOT.t >= OP_CHAR_SHOT.dur) OP_CHAR_SHOT.active = false;
+  }
+  if (OP_CHAR_EQUIP.active) return { name: 'draw_' + OP_CHAR_EQUIP.kind, t: Math.min(1, OP_CHAR_EQUIP.t / OP_CHAR_EQUIP.dur), weight: 1 };
+  if (OP_CHAR_SHOT.active) return { name: 'fire_' + OP_CHAR_SHOT.kind, t: Math.min(1, OP_CHAR_SHOT.t / OP_CHAR_SHOT.dur), weight: 1 };
+  if (vmId === 'bow') {
+    if (BOW.drawing) return { name: 'bow_draw', t: Math.max(0, Math.min(1, BOW.drawT / BOW.drawTime)), weight: 1 };
+    if (BOW.returnT > 0) return { name: 'bow_release', t: Math.max(0, Math.min(1, 1 - BOW.returnT)), weight: 1 };
+  }
+  if (swingT >= 0 && swingTool && (swingTool === 'axe' || swingTool === 'pickaxe')) {
+    return { name: 'swing_tool', t: Math.max(0, Math.min(1, swingT)), weight: 1 };
+  }
+  if (vmId && (vmId === 'rifle' || vmId === 'uzi') && GUN.reloading[vmId]) {
+    const r = GUN.reloading[vmId];
+    return { name: 'reload_' + vmId, t: Math.max(0, Math.min(1, Number(r.progress) || 0)), weight: 1 };
+  }
+  return null;
+}
+
+function operatorLocalState(dt) {
+  opEnsureLocalAvatar();
+  const action = opCurrentCarryAction(dt);
+  return {
+    moving: Math.hypot(vel.x, vel.z) > 0.15,
+    sprinting: !!playerSprinting,
+    crouching: !!playerCrouching,
+    onGround: !!onGround,
+    speed: Math.hypot(vel.x, vel.z),
+    vx: vel.x, vz: vel.z,
+    yaw, headYaw, pitch,
+    carryKey: OP_CHAR_EQUIP.kind,
+    action,
+  };
+}
+
+// Called once per frame after updatePlayer(): advances the local preview avatar,
+// hides the first-person viewmodel in third-person preview, and applies the
+// third-person camera override.
+function updateOperatorLocal(dt) {
+  opEnsureLocalAvatar();
+  if (!OP_LOCAL_READY) return;
+  const state = operatorLocalState(dt);
+  if (OP_LOCAL_AVATAR) {
+    OP_LOCAL_AVATAR.root.visible = OP_THIRD_PERSON;
+    if (OP_THIRD_PERSON) {
+      OP_LOCAL_AVATAR.root.position.copy(pos);
+      OP_LOCAL_AVATAR.root.rotation.y = yaw;
+      const heldId = vmId || '';
+      if (OP_LOCAL_AVATAR._heldId !== heldId) OP_LOCAL_AVATAR.setTool(heldId);
+      const eqKey = JSON.stringify(OP_EQUIP_STATE);
+      if (eqKey !== OP_LAST_EQUIP_KEY) { OP_LAST_EQUIP_KEY = eqKey; OP_LOCAL_AVATAR.setEquipment(OP_EQUIP_STATE); }
+      const charState = {
+        moving: state.moving, sprinting: state.sprinting, crouching: state.crouching, onGround: state.onGround,
+        speed: state.speed, velocity: { x: vel.x, z: vel.z }, yaw, lookYaw: wrapPi(headYaw - yaw), lookPitch: pitch,
+        carryKey: state.carryKey, action: state.action,
+      };
+      OP_LOCAL_AVATAR.update(dt, charState);
+      opUpdateHeldProp(OP_LOCAL_AVATAR, charState);
+    }
+  }
+  // Viewmodel visibility vs preview mode
+  if (OP_THIRD_PERSON) {
+    if (vmGroup.visible) { OP_VIEWMODEL_HIDDEN_BY_PREVIEW = true; vmGroup.visible = false; }
+    if (typeof vmBowArrow !== 'undefined' && vmBowArrow) vmBowArrow.visible = false;
+  } else if (OP_VIEWMODEL_HIDDEN_BY_PREVIEW) {
+    OP_VIEWMODEL_HIDDEN_BY_PREVIEW = false;
+    if (vmMesh) vmGroup.visible = true;
+  }
+  if (OP_THIRD_PERSON) {
+    const crouchDrop = (typeof playerCrouchBlend === 'number' ? playerCrouchBlend : 0) * 0.42;
+    const pitchT = Math.max(-1.05, Math.min(1.05, pitch));
+    const dist = OP_TP_CAM.distance;
+    const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
+    const rx = Math.cos(yaw), rz = -Math.sin(yaw);
+    camera.position.set(
+      pos.x - fx * dist + rx * OP_TP_CAM.shoulder,
+      pos.y + EYE_HEIGHT + OP_TP_CAM.height - crouchDrop * 0.35 - pitchT * 0.55,
+      pos.z - fz * dist + rz * OP_TP_CAM.shoulder);
+    const targetY = pos.y + EYE_HEIGHT - 0.22 - crouchDrop + Math.tan(pitchT) * 1.9;
+    camera.lookAt(pos.x + rx * 0.24 + fx * 0.45, targetY, pos.z + rz * 0.24 + fz * 0.45);
+  }
+  opUpdateViewmodelAnimation(dt);
+}
+
+// ---------------------------------------------------------------------------
+// First-person item viewmodel. Only the held item is rendered: there are no
+// hand or arm models. This layer adds the authored first-person animation
+// offsets and movable-part transforms on top of updateViewmodel()'s rest,
+// recoil, sway, bow and tool motion.
+// ---------------------------------------------------------------------------
+function operatorBuildFpModel(id) {
+  // First-person viewmodel item builder (also used by the 11 items that have
+  // no legacy viewmodel builder of their own).
+  const proto = opBuildHeldMaster(id);
+  if (!proto) return null;
+  const g = opCloneHeldGroup(proto);
+  g.visible = true;
+  g.name = 'operator-fp-' + id;
+  return g;
+}
+
+const OP_VIEW_ANIM = { time: 0, id: '', log: null };
+
+// Viewmodel-only keyframe pass, called once per frame after updateViewmodel().
+// viewOffset keys are additive so the game's existing held-item motion keeps
+// playing underneath; parts are model-local transforms (bowstring, magazine...).
+function opUpdateViewmodelAnimation(dt) {
+  if (!vmMesh || !vmId) return;
+  OP_VIEW_ANIM.log = null;
+  if (OP_THIRD_PERSON) return; // first person only; vmGroup is hidden in TP preview
+  dt = Math.max(0, Math.min(0.1, Number(dt) || 0));
+  if (OP_VIEW_ANIM.id !== vmId) { OP_VIEW_ANIM.id = vmId; OP_VIEW_ANIM.time = 0; }
+  OP_VIEW_ANIM.time += dt;
+  const id = vmId;
+  const carryKey = carryKindForItem(id);
+  const action = (typeof opCurrentCarryAction === 'function') ? opCurrentCarryAction(0) : null;
+  let clipName, tNorm;
+  if (action) {
+    clipName = action.name;
+    tNorm = Number(action.t) || 0;
+  } else {
+    clipName = 'carry_' + carryKey;
+    const c = operatorCharacter && operatorCharacter.clips && operatorCharacter.clips.get(clipName);
+    tNorm = c && c.duration > 0 ? (OP_VIEW_ANIM.time % c.duration) / c.duration : 0;
+  }
+  let animPose = null;
+  try { if (typeof opAnimResolve === 'function') animPose = opAnimResolve('view', id, clipName, tNorm); } catch (e) { animPose = null; }
+  if (animPose && animPose.viewOffset) {
+    const off = animPose.viewOffset;
+    const p = opFiniteVec3(off.p), r = opFiniteVec3(off.r);
+    if (p) { vmGroup.position.x += p[0]; vmGroup.position.y += p[1]; vmGroup.position.z += p[2]; }
+    if (r) { vmGroup.rotation.x += r[0]; vmGroup.rotation.y += r[1]; vmGroup.rotation.z += r[2]; }
+    vmGroup.updateMatrixWorld(true);
+  }
+  if (typeof opApplyPartsToModel === 'function') opApplyPartsToModel(vmMesh, opPartsResolved('view', id, animPose));
+  OP_VIEW_ANIM.log = { carry: carryKey, clip: clipName, action: action ? action.name : null, time: Math.max(0, Math.min(1, tNorm)) };
+}
+
+// V toggles local third-person inspection while pointer controls are active.
+window.addEventListener('keydown', (e) => {
+  if (e.code !== 'KeyV' || e.repeat) return;
+  if (typeof playerDead !== 'undefined' && (playerDead || optionsOpen || chatOpen || codePadOpen)) return;
+  if (document.activeElement && /INPUT|TEXTAREA/.test(document.activeElement.tagName || '')) return;
+  toggleOperatorThirdPerson();
+});
+
+function operatorPublicAPI() {
+  return {
+    slots: OP_WEAR_SLOTS.slice(),
+    items: OP_WEAR_ITEMS,
+    get equipment() { return operatorEquipmentSnapshot(); },
+    get thirdPerson() { return OP_THIRD_PERSON; },
+    setThirdPerson: (v) => setOperatorThirdPerson(!!v),
+    toggleThirdPerson: () => toggleOperatorThirdPerson(),
+    get avatar() { return OP_LOCAL_AVATAR; },
+    get animation() { return OP_LOCAL_AVATAR ? OP_LOCAL_AVATAR.root.userData.animation : null; },
+    get equipState() { return { ...OP_CHAR_EQUIP }; },
+    apply: (eq) => applyOperatorEquipment(eq),
+    reset: () => resetOperatorEquipment(),
+    equipSlotIndex: (slotIndex) => equipOperatorItemFromSlot(slotIndex),
+    unequip: (slot) => unequipOperatorSlot(slot),
+    renderUI: () => renderOperatorEquipmentUI(),
+    get assetReady() { return !!operatorCharacter; },
+    get assetError() { return operatorCharacterError ? String(operatorCharacterError.message || operatorCharacterError) : null; },
+    // First-person viewmodel state (held item only; there are no FP hands).
+    get viewmodel() { return { visible: !!vmMesh && !OP_THIRD_PERSON && vmGroup.visible !== false, state: OP_VIEW_ANIM.log ? { ...OP_VIEW_ANIM.log } : null }; },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Pose editor support: per-item default viewmodel poses and keyframed item
+// animation as plain editable values, browser persistence, JSON import/export
+// and deterministic previews. pose-tuner.html drives this API through an
+// iframe; normal gameplay ignores it. There are no hand/grip fields here:
+// the editor only owns first-person item placement and item keyframes.
+// (World-avatar hand configs live above and are never touched by the editor.)
+// ---------------------------------------------------------------------------
+const OP_POSE_STORAGE_KEY = 'dust.operator.poseOverrides.v1';
+const opPoseClone = (x) => JSON.parse(JSON.stringify(x));
+const opFiniteVec3 = (v) => Array.isArray(v) && v.length === 3 && v.every((n) => typeof n === 'number' && Number.isFinite(n)) ? v.map(Number) : null;
+const OP_VIEW_POSE_IDS = Object.keys(ITEMS).filter((id) => !ITEMS[id].wearSlot);
+function opViewRest(id) {
+  // Every holdable gets its own rest pose. Axe/pickaxe historically shared the
+  // VM_REST object; materialising per-item copies lets them be tuned separately.
+  if (id === 'rifle' || id === 'uzi') return GUN_VIEW_POSES[id].rest;
+  if (id === 'bow') return VM_BOW_REST;
+  if (!ITEM_VIEWMODEL_POSES[id]) ITEM_VIEWMODEL_POSES[id] = { rest: { p: VM_REST.p.slice(), r: VM_REST.r.slice() } };
+  return ITEM_VIEWMODEL_POSES[id].rest;
+}
+for (const _id of OP_VIEW_POSE_IDS) opViewRest(_id);
+const OP_POSE_DEFAULTS = opPoseClone({
+  viewPose: Object.fromEntries(OP_VIEW_POSE_IDS.map((id) => { const r = opViewRest(id); return [id, { p: r.p.slice(), r: r.r.slice() }]; })),
+});
+
+// ---------------------------------------------------------------------------
+// Keyframed viewmodel animation. A key stores an additive item-view offset
+// (position in metres, Euler rotation in radians) plus optional movable-part
+// transforms at a normalised clip time. The runtime samples the surrounding
+// two keys and adds the offset on top of the clip's own held-item animation,
+// so a zero key leaves the animation unchanged and editing one key never
+// touches the static default pose. World-avatar tracks keep the older full
+// pose-snapshot shape used by opUpdateHeldProp.
+// ---------------------------------------------------------------------------
+function opAnimSanitize(raw) {
+  const out = { view: {}, world: {} };
+  if (!raw || typeof raw !== 'object') return out;
+  for (const kind of ['view', 'world']) {
+    const src = raw[kind];
+    if (!src || typeof src !== 'object') continue;
+    for (const [id, clips] of Object.entries(src)) {
+      if (!ITEMS[id] || ITEMS[id].wearSlot || !clips || typeof clips !== 'object') continue;
+      for (const [clip, keys] of Object.entries(clips)) {
+        if (!Array.isArray(keys)) continue;
+        const ks = keys.filter((k) => k && Number.isFinite(k.t) && k.pose && typeof k.pose === 'object')
+          .map((k) => ({ t: Math.max(0, Math.min(1, Number(k.t) || 0)), pose: opPoseClone(k.pose) }))
+          .sort((a, b) => a.t - b.t);
+        if (ks.length) (out[kind][id] || (out[kind][id] = {}))[clip] = ks;
+      }
+    }
+  }
+  return out;
+}
+function opAnimLerp(a, b, u) {
+  if (typeof a === 'number' && typeof b === 'number') return a + (b - a) * u;
+  if (Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((n) => typeof n === 'number') && b.every((n) => typeof n === 'number')) {
+    return a.map((n, i) => n + (b[i] - n) * u);
+  }
+  if (a && b && typeof a === 'object' && typeof b === 'object' && !Array.isArray(a) && !Array.isArray(b)) {
+    const out = {};
+    for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) {
+      if (k in a && k in b) out[k] = opAnimLerp(a[k], b[k], u);
+      else out[k] = u < 1 ? (k in a ? a[k] : b[k]) : (k in b ? b[k] : a[k]);
+    }
+    return out;
+  }
+  return u < 1 ? a : b;
+}
+function opAnimSampleKeys(keys, t) {
+  if (!keys || !keys.length) return null;
+  if (t <= keys[0].t) return opPoseClone(keys[0].pose);
+  for (let i = 0; i < keys.length - 1; i++) {
+    const a = keys[i], b = keys[i + 1];
+    if (t <= b.t) {
+      if (t === b.t) return opPoseClone(b.pose);
+      const u = b.t === a.t ? 1 : (t - a.t) / (b.t - a.t);
+      return opAnimLerp(a.pose, b.pose, u);
+    }
+  }
+  return opPoseClone(keys[keys.length - 1].pose);
+}
+function opAnimResolve(kind, id, clip, t) {
+  const keys = OP_ANIM[kind] && OP_ANIM[kind][id] && OP_ANIM[kind][id][clip];
+  if (!keys || !keys.length) return null;
+  return opAnimSampleKeys(keys, Math.max(0, Math.min(1, Number(t) || 0)));
+}
+function opAnimSnapshot(kind, id) {
+  if (kind === 'view') {
+    // Zero offset: the clip's own held-item animation keeps playing unchanged.
+    return { viewOffset: { p: [0, 0, 0], r: [0, 0, 0] }, parts: opPoseClone(opPartsBase('view', id)) };
+  }
+  return { world: opPoseClone(opWorldCfg(id)), parts: opPoseClone(opPartsBase('world', id)) };
+}
+function opAnimSetKey(kind, id, clip, t, pose) {
+  if (!ITEMS[id] || ITEMS[id].wearSlot || !clip) return -1;
+  const bag = OP_ANIM[kind] || (OP_ANIM[kind] = {});
+  const item = bag[id] || (bag[id] = {});
+  const keys = item[clip] || (item[clip] = []);
+  const tt = Math.max(0, Math.min(1, Number(t) || 0));
+  const clean = opPoseClone(pose || opAnimSnapshot(kind, id));
+  const same = keys.findIndex((k) => Math.abs(k.t - tt) < 1e-6);
+  if (same >= 0) { keys[same].pose = clean; return same; }
+  keys.push({ t: tt, pose: clean });
+  keys.sort((a, b) => a.t - b.t);
+  return keys.findIndex((k) => k.pose === clean);
+}
+function opDeepPatch(base, patch) {
+  if (Array.isArray(patch)) return opPoseClone(patch);
+  if (patch && typeof patch === 'object') {
+    const out = base && typeof base === 'object' && !Array.isArray(base) ? opPoseClone(base) : {};
+    for (const k of Object.keys(patch)) {
+      if (patch[k] === undefined) continue;
+      out[k] = patch[k] && typeof patch[k] === 'object' && !Array.isArray(patch[k]) ? opDeepPatch(out[k], patch[k]) : opPoseClone(patch[k]);
+    }
+    return out;
+  }
+  return opPoseClone(patch);
+}
+function opAnimPatchKey(kind, id, clip, index, patch) {
+  const keys = OP_ANIM[kind] && OP_ANIM[kind][id] && OP_ANIM[kind][id][clip];
+  if (!keys || !keys[index]) return false;
+  keys[index].pose = opDeepPatch(keys[index].pose, patch);
+  return true;
+}
+function opAnimDeleteKey(kind, id, clip, index) {
+  const keys = OP_ANIM[kind] && OP_ANIM[kind][id] && OP_ANIM[kind][id][clip];
+  if (!keys || !keys[index]) return false;
+  keys.splice(index, 1);
+  if (!keys.length) { delete OP_ANIM[kind][id][clip]; if (!Object.keys(OP_ANIM[kind][id]).length) delete OP_ANIM[kind][id]; }
+  return true;
+}
+function opAnimClearClip(kind, id, clip) {
+  if (OP_ANIM[kind] && OP_ANIM[kind][id]) {
+    delete OP_ANIM[kind][id][clip];
+    if (!Object.keys(OP_ANIM[kind][id]).length) delete OP_ANIM[kind][id];
+  }
+  return true;
+}
+function opAnimRemoveKeyPart(kind, id, clip, index, key) {
+  const keys = OP_ANIM[kind] && OP_ANIM[kind][id] && OP_ANIM[kind][id][clip];
+  const k = keys && keys[index];
+  if (!k || !k.pose || !k.pose.parts) return false;
+  delete k.pose.parts[key];
+  return true;
+}
+function opAnimClipsFor(id) {
+  const kind = carryKindForItem(id);
+  const names = ['carry_' + kind, 'draw_' + kind];
+  if (id === 'rifle' || id === 'uzi') names.push('reload_' + id, 'fire_' + id);
+  if (id === 'bow') names.push('bow_draw', 'bow_release');
+  if (id === 'axe' || id === 'pickaxe') names.push('swing_tool');
+  const clips = operatorCharacter && operatorCharacter.clips;
+  return [...new Set(names)].filter((n) => !clips || clips.has(n));
+}
+
+// ---------------------------------------------------------------------------
+// Movable 3D-model pieces. A part key is a node-name prefix (for example
+// "SR_Mag" moves the whole rifle magazine family, "SR_Barrel_MuzzleCap" moves
+// one piece). Every matching topmost node is transformed rigidly around the
+// group's pivot in the model-root frame; p is metres/local units and r is an
+// XYZ Euler offset in degrees. '@bow-nock' is the special deforming bowstring
+// nock point (p is offset from the rest chord in bow-local units).
+// ---------------------------------------------------------------------------
+function opPartsSanitize(raw) {
+  const out = { view: {}, world: {} };
+  if (!raw || typeof raw !== 'object') return out;
+  for (const kind of ['view', 'world']) {
+    if (!raw[kind] || typeof raw[kind] !== 'object') continue;
+    for (const [id, parts] of Object.entries(raw[kind])) {
+      if (!ITEMS[id] || ITEMS[id].wearSlot || !parts || typeof parts !== 'object') continue;
+      for (const [key, val] of Object.entries(parts)) {
+        if (!key || typeof val !== 'object' || !val) continue;
+        const p = opFiniteVec3(val.p) || [0, 0, 0], r = opFiniteVec3(val.r) || [0, 0, 0];
+        (out[kind][id] || (out[kind][id] = {}))[key] = { p, r };
+      }
+    }
+  }
+  return out;
+}
+function opPartsBase(kind, id) {
+  return OP_PARTS[kind] && OP_PARTS[kind][id] ? OP_PARTS[kind][id] : {};
+}
+function opPartsResolved(kind, id, animPose) {
+  const base = opPoseClone(opPartsBase(kind, id));
+  if (animPose && animPose.parts && typeof animPose.parts === 'object') return { ...base, ...opPoseClone(animPose.parts) };
+  return base;
+}
+function opPoseSetPart(kind, id, key, patch) {
+  if (!ITEMS[id] || ITEMS[id].wearSlot || !key || typeof key !== 'string' || !patch || typeof patch !== 'object') return false;
+  if (kind !== 'view' && kind !== 'world') return false;
+  const bag = OP_PARTS[kind] || (OP_PARTS[kind] = {});
+  const item = bag[id] || (bag[id] = {});
+  const cur = item[key] || { p: [0, 0, 0], r: [0, 0, 0] };
+  const p = opFiniteVec3(patch.p), r = opFiniteVec3(patch.r);
+  if (p) cur.p = p;
+  if (r) cur.r = r;
+  item[key] = cur;
+  return true;
+}
+function opPoseRemovePart(kind, id, key) {
+  if (OP_PARTS[kind] && OP_PARTS[kind][id]) {
+    delete OP_PARTS[kind][id][key];
+    if (!Object.keys(OP_PARTS[kind][id]).length) delete OP_PARTS[kind][id];
+  }
+  return true;
+}
+function opSetBowNockPoint(g, nock) {
+  const d = g && g.userData && g.userData.bow;
+  if (!d || !d.tipUpper || !d.tipLower) return;
+  const UP = new THREE.Vector3(0, 1, 0);
+  for (const [mesh, tip] of [[d.stringUpper, d.tipUpper], [d.stringLower, d.tipLower]]) {
+    if (!mesh || !tip) continue;
+    const dir = nock.clone().sub(tip);
+    const len = dir.length();
+    if (len < 1e-6) continue;
+    mesh.position.copy(tip).add(nock).multiplyScalar(0.5);
+    mesh.quaternion.setFromUnitVectors(UP, dir.normalize());
+    mesh.scale.set(0.0065 * d.S, len, 0.0065 * d.S);
+  }
+  d.nockLocal.copy(nock);
+}
+function opBindParts(root, key) {
+  if (!root._opPartBindings) root._opPartBindings = new Map();
+  const cache = root._opPartBindings;
+  if (cache.has(key)) return cache.get(key);
+  const match = (o) => o && typeof o.name === 'string' && (o.name === key || o.name.startsWith(key + '_') || o.name.startsWith(key + ':'));
+  root.updateMatrixWorld(true);
+  const invRoot = new THREE.Matrix4().copy(root.matrixWorld).invert();
+  const chosen = [];
+  root.traverse((o) => {
+    if (o === root || !match(o)) return;
+    let p = o.parent, nested = false;
+    while (p && p !== root) { if (match(p)) { nested = true; break; } p = p.parent; }
+    if (!nested) chosen.push(o);
+  });
+  if (!chosen.length) { cache.set(key, null); return null; }
+  const pivot = new THREE.Vector3(), nodes = [];
+  for (const o of chosen) {
+    const restRoot = new THREE.Matrix4().multiplyMatrices(invRoot, o.matrixWorld);
+    const parentRoot = new THREE.Matrix4().multiplyMatrices(invRoot, o.parent.matrixWorld);
+    nodes.push({
+      node: o, restRoot, parentRestInv: parentRoot.clone().invert(),
+      restPos: o.position.clone(), restQuat: o.quaternion.clone(), restScale: o.scale.clone(),
+    });
+    pivot.add(new THREE.Vector3().setFromMatrixPosition(restRoot));
+  }
+  pivot.multiplyScalar(1 / nodes.length);
+  const binding = { pivot, nodes };
+  cache.set(key, binding);
+  return binding;
+}
+function opApplyPartsToModel(root, partsMap) {
+  if (!root) return;
+  if (!root._opPartTouched) root._opPartTouched = new Set();
+  const hadTouched = root._opPartTouched.size > 0;
+  for (const rec of root._opPartTouched) {
+    rec.node.position.copy(rec.restPos); rec.node.quaternion.copy(rec.restQuat); rec.node.scale.copy(rec.restScale);
+  }
+  root._opPartTouched.clear();
+  const entries = partsMap && typeof partsMap === 'object' ? Object.entries(partsMap) : [];
+  let any = false;
+  for (const [key, pose] of entries) {
+    if (!pose || typeof pose !== 'object') continue;
+    const p = opFiniteVec3(pose.p) || [0, 0, 0], r = opFiniteVec3(pose.r) || [0, 0, 0];
+    if (p.every((n) => Math.abs(n) < 1e-9) && r.every((n) => Math.abs(n) < 1e-9)) continue;
+    any = true;
+    if (key === '@bow-nock') {
+      const d = root.userData && root.userData.bow;
+      if (d && d.nockRest) {
+        const n = d.nockRest.clone(); n.x += p[0]; n.y += p[1]; n.z += p[2];
+        opSetBowNockPoint(root, n);
+      }
+      continue;
+    }
+    const binding = opBindParts(root, key);
+    if (!binding) continue;
+    const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(r[0], r[1], r[2], 'XYZ'));
+    const D = new THREE.Matrix4().makeTranslation(p[0], p[1], p[2])
+      .multiply(new THREE.Matrix4().makeTranslation(binding.pivot.x, binding.pivot.y, binding.pivot.z))
+      .multiply(new THREE.Matrix4().makeRotationFromQuaternion(q))
+      .multiply(new THREE.Matrix4().makeTranslation(-binding.pivot.x, -binding.pivot.y, -binding.pivot.z));
+    for (const rec of binding.nodes) {
+      const desired = new THREE.Matrix4().multiplyMatrices(D, rec.restRoot);
+      const localM = new THREE.Matrix4().multiplyMatrices(rec.parentRestInv, desired);
+      localM.decompose(rec.node.position, rec.node.quaternion, rec.node.scale);
+      root._opPartTouched.add(rec);
+    }
+  }
+  if (any || hadTouched) root.updateMatrixWorld(true);
+}
+function opAnimPartGroups(id) {
+  const special = [];
+  if (id === 'bow') special.push({ key: '@bow-nock', label: 'Bow string nock — pull point', count: 1 });
+  const counts = new Map();
+  const collect = (root) => {
+    if (!root) return;
+    root.traverse((o) => {
+      if (o === root || !o.name || typeof o.name !== 'string') return;
+      const n = o.name.split(':')[0];
+      if (!n || n.length < 2) return;
+      const keys = new Set();
+      if (n.includes('_')) {
+        const tok = n.split('_');
+        if (tok.length >= 2) keys.add(tok.slice(0, 2).join('_'));
+        if (tok.length >= 3) keys.add(tok.slice(0, 3).join('_'));
+      } else keys.add(n);
+      for (const k of keys) counts.set(k, (counts.get(k) || 0) + 1);
+    });
+  };
+  collect(vmMesh);
+  collect(OP_HOLD_MASTER[id] || null);
+  const groups = [...counts].map(([key, count]) => ({ key, count })).sort((a, b) => a.key.localeCompare(b.key));
+  return { special, groups };
+}
+
+function opApplyPoseOverrides(raw) {
+  if (!raw || typeof raw !== 'object') return false;
+  let changed = false;
+  // Only first-person item data is accepted here. Legacy hand/grip sections
+  // (hand, fp, world) from the removed hand editor are ignored on purpose.
+  if (raw.viewPose && typeof raw.viewPose === 'object') {
+    for (const [id, src] of Object.entries(raw.viewPose)) {
+      if (!ITEMS[id] || ITEMS[id].wearSlot || !src || typeof src !== 'object') continue;
+      const rest = opViewRest(id), p = opFiniteVec3(src.p), r = opFiniteVec3(src.r);
+      if (p) rest.p = p; if (r) rest.r = r; changed = true;
+    }
+  }
+  if (raw.anim && typeof raw.anim === 'object') { OP_ANIM = opAnimSanitize(raw.anim); changed = true; }
+  if (raw.parts && typeof raw.parts === 'object') { OP_PARTS = opPartsSanitize(raw.parts); changed = true; }
+  return changed;
+}
+function opPoseExportConfig() {
+  return {
+    version: 2, savedAt: new Date().toISOString(),
+    viewPose: Object.fromEntries(OP_VIEW_POSE_IDS.map((id) => { const r = opViewRest(id); return [id, { p: r.p.slice(), r: r.r.slice() }]; })),
+    anim: { view: opPoseClone(OP_ANIM.view || {}) },
+    parts: { view: opPoseClone(OP_PARTS.view || {}) },
+  };
+}
+function opPoseResetItem(id) {
+  if (!ITEMS[id] || ITEMS[id].wearSlot) return;
+  if (OP_POSE_DEFAULTS.viewPose[id]) { const rest = opViewRest(id), d = OP_POSE_DEFAULTS.viewPose[id]; rest.p = d.p.slice(); rest.r = d.r.slice(); }
+  if (OP_ANIM.view[id]) delete OP_ANIM.view[id];
+  if (OP_PARTS.view[id]) delete OP_PARTS.view[id];
+}
+function opPoseResetAll() {
+  for (const id of OP_VIEW_POSE_IDS) { const rest = opViewRest(id), d = OP_POSE_DEFAULTS.viewPose[id]; rest.p = d.p.slice(); rest.r = d.r.slice(); }
+  OP_ANIM = { view: {}, world: {} };
+  OP_PARTS = { view: {}, world: {} };
+}
+function opPoseTunerState(id) {
+  const idKey = ITEMS[id] && !ITEMS[id].wearSlot ? id : null;
+  return {
+    id: idKey,
+    viewPose: idKey ? { p: opViewRest(idKey).p.slice(), r: opViewRest(idKey).r.slice() } : null,
+    parts: { view: opPoseClone((OP_PARTS.view && OP_PARTS.view[idKey]) || {}) },
+    hasLocal: (() => { try { return !!localStorage.getItem(OP_POSE_STORAGE_KEY); } catch (e) { return false; } })(),
+    holdables: Object.keys(ITEMS).filter((k) => !ITEMS[k].wearSlot),
+  };
+}
+function opPoseSetViewPose(id, patch) {
+  if (!ITEMS[id] || ITEMS[id].wearSlot || !patch || typeof patch !== 'object') return false;
+  const rest = opViewRest(id);
+  const p = opFiniteVec3(patch.p), r = opFiniteVec3(patch.r);
+  if (p) rest.p = p;
+  if (r) rest.r = r;
+  return !!(p || r);
+}
+
+// Deterministic first-person item preview used only by pose-tuner.html (and
+// the pose probes): the normal game loop is frozen by the caller first.
+function opTunerSelect(id) {
+  const I = window.__island;
+  if (!I || !I.inventory) return null;
+  I.inventory.setLocked(true);
+  I.operator.setThirdPerson(false);
+  I.inventory.slots[24] = { id, count: ITEMS[id] && ITEMS[id].stack > 1 ? 10 : 1 };
+  I.inventory.selectHotbar(0);
+  for (let i = 0; i < 50; i++) { updateViewmodel(1 / 60); updateOperatorLocal(1 / 60); }
+  return { vmId, hasVmMesh: !!vmMesh, state: opPoseTunerState(id) };
+}
+function opTunerFp() {
+  const I = window.__island, O = I.operator;
+  O.setThirdPerson(false);
+  camera.position.set(pos.x, pos.y + operatorEyeHeight(), pos.z);
+  camera.rotation.set(pitch, headYaw, 0);
+  camera.fov = 72; camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  camera.updateMatrixWorld(true);
+  for (let i = 0; i < 3; i++) { updateViewmodel(1 / 60); updateOperatorLocal(1 / 60); }
+  I.renderer.autoClear = true; I.renderer.render(I.scene, camera);
+  if (vmGroup.parent === gunViewCamera) {
+    gunViewCamera.aspect = innerWidth / innerHeight; gunViewCamera.updateProjectionMatrix();
+    I.renderer.autoClear = false; I.renderer.clearDepth(); I.renderer.render(gunViewScene, gunViewCamera); I.renderer.autoClear = true;
+  }
+  return { viewmodel: O.viewmodel.state };
+}
+function opTunerSetClip(clipName, t) {
+  if (typeof swingT !== 'undefined') { swingT = -1; swingTool = null; }
+  if (typeof BOW !== 'undefined') { BOW.drawing = false; BOW.drawT = 0; BOW.ready = false; BOW.returnT = 0; BOW.rmbHeld = false; }
+  if (typeof GUN !== 'undefined') { GUN.reloading.rifle = null; GUN.reloading.uzi = null; }
+  if (typeof OP_CHAR_SHOT !== 'undefined') OP_CHAR_SHOT.active = false;
+  OP_TUNER_ACTION = null;
+  if (!clipName) return;
+  t = Math.max(0, Math.min(1, Number(t) || 0));
+  OP_TUNER_ACTION = { name: clipName, t, weight: 1 };
+  // Mirror the clip's normalized time into the procedural first-person state
+  // that drives the viewmodel's swing/bow/recoil motion; OP_TUNER_ACTION above
+  // forces the same clip/time into the held-item animation sampler.
+  if (clipName === 'swing_tool') { swingT = t; swingTool = vmId; }
+  else if (clipName === 'bow_draw') { BOW.drawing = true; BOW.drawT = t * BOW.drawTime; BOW.ready = t >= 1; BOW.returnT = 0; BOW.rmbHeld = true; }
+  else if (clipName === 'bow_release') { BOW.drawing = false; BOW.drawT = 0; BOW.ready = false; BOW.returnT = 1 - t; }
+  else if (/^reload_/.test(clipName)) {
+    const weapon = clipName.slice(7);
+    if (GUN.reloading[weapon] !== undefined) GUN.reloading[weapon] = { weapon, startedAt: performance.now(), durationMs: 1000, remainingMs: 1000 * (1 - t), progress: t };
+  } else if (/^fire_/.test(clipName)) {
+    GUN.lastWeapon = clipName.slice(5);
+  } else if (/^draw_/.test(clipName)) {
+    OP_CHAR_EQUIP.id = vmId; OP_CHAR_EQUIP.kind = carryKindForItem(vmId);
+    OP_CHAR_EQUIP.t = t * (OP_CHAR_EQUIP.dur || 0.3); OP_CHAR_EQUIP.active = true;
+  }
+}
+// Apply file overrides (assets/operator/operator_grip_overrides.json), then
+// per-browser tuning overrides saved by pose-tuner.html (highest priority).
+try { if (globalThis.operatorGripOverrides) opApplyPoseOverrides(globalThis.operatorGripOverrides); } catch (e) { console.warn('[Dust] bad pose override file', e); }
+try { const _rawLocal = localStorage.getItem(OP_POSE_STORAGE_KEY); if (_rawLocal) opApplyPoseOverrides(JSON.parse(_rawLocal)); } catch (e) { console.warn('[Dust] bad local pose override', e); }
+
+// The pose editor only touches first-person item data: default item poses,
+// per-clip additive item view offsets + keyed part tracks. There is no hand API.
+window.__operatorPoseTuner = {
+  state: opPoseTunerState,
+  setViewPose: opPoseSetViewPose,
+  resetItem: opPoseResetItem, resetAll: opPoseResetAll,
+  exportConfig: opPoseExportConfig, applyConfig: (raw) => opApplyPoseOverrides(raw),
+  saveLocal: () => { localStorage.setItem(OP_POSE_STORAGE_KEY, JSON.stringify(opPoseExportConfig())); return true; },
+  clearLocal: () => { localStorage.removeItem(OP_POSE_STORAGE_KEY); return true; },
+  animList: (id) => opPoseClone((OP_ANIM.view && OP_ANIM.view[id]) || {}),
+  animClips: opAnimClipsFor,
+  animSnapshot: (id) => opAnimSnapshot('view', id),
+  animSetKey: (id, clip, t, pose) => opAnimSetKey('view', id, clip, t, pose),
+  animPatchKey: (id, clip, index, patch) => opAnimPatchKey('view', id, clip, index, patch),
+  animDeleteKey: (id, clip, index) => opAnimDeleteKey('view', id, clip, index),
+  animClearClip: (id, clip) => opAnimClearClip('view', id, clip),
+  animRemoveKeyPart: (id, clip, index, key) => opAnimRemoveKeyPart('view', id, clip, index, key),
+  animDuration: (clip) => { const c = operatorCharacter && operatorCharacter.clips && operatorCharacter.clips.get(clip); return c ? c.duration : 1; },
+  animResolve: (id, clip, t) => opAnimResolve('view', id, clip, t),
+  partGroups: (id) => opAnimPartGroups(id),
+  select: opTunerSelect, fp: opTunerFp, setClip: opTunerSetClip,
+  storageKey: OP_POSE_STORAGE_KEY,
+};

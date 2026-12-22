@@ -26,6 +26,13 @@ function makeDefaultInventory() {
   fresh[6] = { id: '9mm_bullets', count: 128 }; // one full 9mm ammunition stack
   fresh[7] = { id: 'chest', count: 3 }; // deployable 6x8 storage
   fresh[8] = { id: 'small_chest', count: 3 }; // deployable 6x3 storage
+  // Unequipped starter clothing. The character begins wearing only underwear;
+  // drag these into the EQUIPMENT panel (or call the operator debug API).
+  fresh[9] = { id: 'field_shirt', count: 1 };
+  fresh[10] = { id: 'field_jacket', count: 1 };
+  fresh[11] = { id: 'cargo_trousers', count: 1 };
+  fresh[12] = { id: 'field_boots', count: 1 };
+  fresh[13] = { id: 'chest_rig', count: 1 };
   return fresh;
 }
 const inv = makeDefaultInventory();
@@ -446,6 +453,8 @@ function respawnPlayer() {
   resetGunState();
   if (vmBowArrow) vmBowArrow.visible = false;
   selected = 0;
+  if (typeof resetOperatorEquipment === 'function') resetOperatorEquipment(true);
+  else if (typeof resetOperatorEquipment !== 'undefined') resetOperatorEquipment(true);
   renderSlots();
   selectHotbar(0);
   renderVitals();
@@ -553,6 +562,7 @@ function toggleInventory(open, relock = true) {
   invOpen = want;
   upperEl.classList.toggle('open', invOpen);
   titleEl.classList.toggle('open', invOpen);
+  document.body.classList.toggle('operator-equip-open', invOpen);
   if (invOpen) {
     setSoftLock(false);
     if (document.exitPointerLock) document.exitPointerLock();

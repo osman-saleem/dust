@@ -9,12 +9,16 @@ small, cohesive stages under `client/stages/`.
 1. The browser loads `main.js` as a module.
 2. `client/boot.js` imports the reusable ES libraries (`three.module.js`,
    `item-models.js`, `furnace-model.js`, `player-models.js`, `multiplayer.js`,
-   `gun-models.js`, `gun-audio.js`) and exposes their exports as globals: `THREE`,
+   `gun-models.js`, `gun-audio.js`, `operator-character.js`) and exposes their exports as globals: `THREE`,
    `createItemModels`, `buildFurnaceModel`, `updateFurnaceFire`,
    `FURNACE_BODY_PROFILE`, `BlockyPlayer`, `MultiplayerClient`. It awaits
    `loadGunModels()` before any stage runs, so the authored Rifle/Uzi geometry,
    PBR materials and embedded textures are available to the synchronous
-   viewmodel/drop builders from the first equip. `makeGunStudioEnvironment`
+   viewmodel/drop builders from the first equip. `loadOperatorCharacter()` awaits
+   the rigged GLB + manifest at `assets/operator/`; the module and its
+   `OperatorCharacter`/`solveArmIK` exports become globals for the later
+   operator stage, with the legacy `BlockyPlayer` path retained as fallback.
+   `makeGunStudioEnvironment`
    supplies their neutral reflection map; the root `gun-studio.html` is the
    transparent-icon renderer using the same loader. `gun-audio.js` exports
    `GunAudioEngine`, `gunAudioMixForDistance` and `GUN_AUDIO_CONFIG`: the
@@ -83,7 +87,8 @@ small, cohesive stages under `client/stages/`.
 | `stages/17f-berry-eating.js` | Held Berries: real LMB one-second timer using the gold reload pie over its hotbar icon, consume one at completion and restore up to +5 hunger, cancel on holster/death. | `BERRY_EAT`, `tryEatBerries`, `updateBerryEating`, `berryFoodAPI` (`__island.berriesFood`). |
 | `stages/17g-survival.js` | Live hunger and water over active game time: both drain at1/min normally and10/min while genuinely sprinting, fractional state with HUD tenth rounding, clamp0 and no drain while dead. | `updateSurvival`, `survivalAPI` (`__island.survival`), `SURVIVAL_RATES`. |
 | `stages/17h-commands.js` | Chat administration effects: dynamic resource/tree/hemp materialization into reserved instanced slots plus persistent state/respawn registration; per-player noclip collision-free horizontal/vertical flight. | `commandAPI` (`__island.commands`), `setNoclip`, `updateNoclipMovement`, `findTreeByNetIndex`, `applyCommandResourceSpawn/TreeSpawn/HempSpawn`, `clearCommandSpawnedWorld`. |
-| `stages/17-loop-multiplayer.js` | Deferred hotbar init, WebSocket room client/reconciliation/publish hooks, `window.__island` facade and `animate` loop; gun request publisher, authoritative gun/blood hit result adoption, overlay render pass after the world. Server-owned bot players use the same remote-avatar path and receive a `BOT · team` HUD roster tag from `isBot`/`teamId` (exposed on `remotePlayers`). Navigation slice 1b: automatic dynamic collision-catalog feed (`syncNavObstaclesNow`, triggered shortly after welcome, checked twice a second against a compact signature, and forced before `/walkto`); serializes live rendered colliders as conservative bounding circles, chunks `nav:obstacles` ops (≤3000 per part), exposes `stats.navSync`/`navSyncCount`; reset signature on each welcome. | `createGameMultiplayer`, `MP`, `publishGunFire`, `animate`, `window.__island` (including `guns`, `GUN_VIEW_POSES`, `vmGunPose`, `bandage`, `hemp`). |
+| `stages/17b-operator.js` | Modular operator layer after item/gun systems: equipment constants/catalog entries and the EQUIPMENT paper-doll DOM (left of unchanged inventory), drag/click handlers, local/remote rig state builders and held props, `V` third-person preview and camera, first-person held-item viewmodel animation (`opUpdateViewmodelAnimation`: additive item `viewOffset` keys + keyed movable parts; no first-person hands or arms), world-avatar `OP_HAND_ORIENT`/`opBuildHeldMaster` calibrated grips and shared master held models for all 25 non-clothing holdables (including held models for arrow/door/ladder/code lock/bullets/refined materials/gunpowder), `operatorBuildFpModel` for `kind:'operator'` item viewmodels, `window.__island.operator` API. Loads before the loop so boot-time hotbar init still runs in stage 17. | `OP_EQUIP_STATE`, `operatorEquipmentSnapshot`, `applyOperatorEquipment`, `resetOperatorEquipment`, `equipOperatorItemFromSlot`, `unequipOperatorSlot`, `operatorCreateAvatar`, `updateOperatorRemoteAvatar`, `updateOperatorLocal`, `toggleOperatorThirdPerson`, `opCurrentCarryAction`, `operatorPublicAPI`. |
+| `stages/17-loop-multiplayer.js` | Deferred hotbar init, WebSocket room client/reconciliation/publish hooks, `window.__island` facade and `animate` loop; gun request publisher, authoritative gun/blood hit result adoption, overlay render pass after the world. Server-owned bot players use the same remote-avatar path and receive a `BOT · team` HUD roster tag from `isBot`/`teamId` (exposed on `remotePlayers`). Navigation slice 1b: automatic dynamic collision-catalog feed (`syncNavObstaclesNow`, triggered shortly after welcome, checked twice a second against a compact signature, and forced before `/walkto`); serializes live rendered colliders as conservative bounding circles, chunks `nav:obstacles` ops (≤3000 per part), exposes `stats.navSync`/`navSyncCount`; reset signature on each welcome. | `createGameMultiplayer`, `MP`, `publishGunFire`, `animate`, `window.__island` (including `guns`, `GUN_VIEW_POSES`, `vmGunPose`, `bandage`, `hemp`, `operator`). |
 
 ## Where to make common changes
 
