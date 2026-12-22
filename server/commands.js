@@ -1387,6 +1387,63 @@ function navStatusCommand(room, client, args) {
   return { handled: true, command: 'navstatus', ok: true, botId: rec.id, status: st ? st.status : 'none', state: st, message };
 }
 
+// ---- /navmesh: nearby navmesh-point overlay in the client -------------------
+// Sends only a local window (default 28 m around the player): the whole
+// island / all cluster nodes would be far too many points to draw.
+const NAVMESH_CAT_LABEL = { 0: 'terrain green', 1: 'storey 0 cyan', 2: 'storey 1 orange', 3: 'storey 2 magenta', 4: 'storey 3 yellow', 5: 'storey 4 violet', 6: 'storey 5+ teal', 9: 'scenery-blocked red' };
+function buildNavMeshMessage(room, client, opts = {}) {
+  const world = room.getNavWorld();
+  const overlay = room.getTerrainObstacleOverlay();
+  const rec = latestOwnedBot(room, client);
+  const p = client && client.player;
+  const radius = opts.radius != null ? opts.radius : (client._navMeshRadius || 12);
+  const focus = p && Number.isFinite(p.x) && Number.isFinite(p.z) ? { x: p.x, z: p.z }
+    : (rec && rec.player ? { x: rec.player.x, z: rec.player.z } : null);
+  const snap = world.debugSnapshot({ botId: rec ? rec.id : null, overlay, focus, radius });
+  const ovRev = overlay ? overlay.revision : 0;
+  client._navMeshSig = world.revision + ':' + ovRev + ':' + radius;
+  client._navMeshFocusX = focus ? focus.x : NaN; client._navMeshFocusZ = focus ? focus.z : NaN; client._navMeshAt = Date.now();
+  return { t: 'navmesh', on: true, revision: world.revision, overlayRevision: ovRev, radius, botId: rec ? rec.id : null, nodes: snap.nodes, counts: snap.counts, pointSize: 0.16 };
+}
+function navMeshCommand(room, client, args) {
+  const tokens = String(args || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+  let want = null, radius = client._navMeshRadius || 12;
+  for (const t of tokens) {
+    if (t === 'on' || t === 'show') want = true;
+    else if (t === 'off' || t === 'hide') want = false;
+    else if (t === 'toggle') want = !client._navMeshOn;
+    else if (/^\d+(?:\.\d+)?$/.test(t)) {
+      const v = Number(t);
+      if (!(v >= 4 && v <= 80)) { const message = 'Navmesh radius must be between 4 and 80 m.'; systemMessage(room, client, message); return { handled: true, command: 'navmesh', ok: false, reason: 'bad_radius', message }; }
+      radius = v;
+    } else {
+      const message = 'Usage: /navmesh [on|off|toggle] [radiusMeters]. Shows nearby navmesh nodes around you only (default 12 m, max 80 m): green terrain, cyan storey 0, orange storey 1, magenta storey 2, yellow storey 3, violet storey 4, teal storey 5+; red = blocked by live scenery (trees/nodes/rocks).';
+      systemMessage(room, client, message); return { handled: true, command: 'navmesh', ok: false, reason: 'usage', message };
+    }
+  }
+  // `/navmesh 12` (radius only) keeps showing / starts the overlay; a bare
+  // `/navmesh` toggles; explicit on/off/toggle wins.
+  if (want === null) want = tokens.some((t) => /^\d+(?:\.\d+)?$/.test(t)) ? true : !client._navMeshOn;
+  client._navMeshRadius = radius;
+  if (!want) {
+    client._navMeshOn = false; client._navMeshSig = null;
+    client.send({ t: 'navmesh', on: false });
+    const message = 'Navmesh points hidden.';
+    systemMessage(room, client, message);
+    room.agents.record('command:navmesh', { by: client.id, on: false });
+    return { handled: true, command: 'navmesh', ok: true, on: false, message };
+  }
+  client._navMeshOn = true;
+  const msg = buildNavMeshMessage(room, client, { radius });
+  client.send(msg);
+  const total = msg.nodes.length / 4, labels = [];
+  for (const k of Object.keys(msg.counts).sort((a, b) => Number(a) - Number(b))) labels.push((NAVMESH_CAT_LABEL[k] || ('category ' + k)) + ' ×' + msg.counts[k]);
+  const message = 'Navmesh points ON nearby only: ' + total + ' points within ' + radius + ' m of you (structure rev ' + msg.revision + ', scenery rev ' + msg.overlayRevision + '): ' + (labels.join('; ') || 'none') + '. Points draw through walls; red = blocked by live scenery (trees/nodes/rocks). /navmesh off hides, /navmesh ' + radius + ' changes the radius (4-80 m).';
+  systemMessage(room, client, message);
+  room.agents.record('command:navmesh', { by: client.id, on: true, radius, total, revision: msg.revision, counts: msg.counts });
+  return { handled: true, command: 'navmesh', ok: true, on: true, radius, total, revision: msg.revision, message };
+}
+
 // Returns {handled:true, command, ok, ...}; non-slash text is not handled here.
 function handleChatCommand(room, client, text, payload = {}) {
   const raw = typeof text === 'string' ? text.trim() : '';
@@ -1412,6 +1469,7 @@ function handleChatCommand(room, client, text, payload = {}) {
   if (command === 'basegen') return basegenCommand(room, client, args, payload && typeof payload === 'object' ? payload : {});
   if (command === 'walkto') return walkToCommand(room, client, args, payload && typeof payload === 'object' ? payload : {});
   if (command === 'navstatus') return navStatusCommand(room, client, args);
+  if (command === 'navmesh') return navMeshCommand(room, client, args);
   if (command === 'squad') return squadOrderCommand(room, client, args);
   if (command === 'formation') return squadFormationCommand(room, client, args);
   if (command === 'role') return squadRoleCommand(room, client, args);
@@ -1424,7 +1482,7 @@ function handleChatCommand(room, client, text, payload = {}) {
     return { handled: true, command: 'noclip', ok: true, enabled: !!client.noclip, message };
   }
   if (command === 'help') {
-    const message = 'Commands: /spawnbot [name] - standing bot where you look. /basegen [style] [seed] - generate a walkable base blueprint and place it on the ground where you look (styles: ' + baseBlueprints.STYLES.join(', ') + '; /basegen help for details). /work [name] - Miner job beside ore. /spawnnode [stone|metal|sulfur|high_quality_metal] - ore where you look. /spawntree [pine|birch|maple|spruce] - tree where you look. /spawnhemp - hemp where you look. /noclip - toggle collision-free flying (WASD, Space/Ctrl, Shift faster). /kickbots - remove every bot. /give [item] [amount] - give yourself any item at any stack size (amount defaults to 1). /day - make it daytime. /night - make it nighttime. /squad [squadId] <attack|hold|retreat> - set tactical squad orders. /formation <squadId> <line|column|wedge> [spacing] - set opt-in squad formation. /role <botId> <leader|follower|flanker> - assign a fighter role. /tactics [rifle|bow|patrol] - start a tactical bot demo where you look (default rifle skirmish; bow = archer vs rifleman; patrol = blue squad walking a loop). /base [quick|raid] - start a production demo yard where you look (quick = build_plan craft; raid = gunpowder x5 -> rifle_ammo x1 chain on a real furnace). /mission [status] - start a full two-base raid demo where you look (ready chest -> equip -> stage -> travel -> C4 breach -> assault -> loot -> return -> deposit); status prints its live phase. /campaign [status] - start the full autonomous two-base arms race in a fresh room: both bots-only bases really gather raw nodes/trees, smelt and craft their own uzi+ammo package; Blue launches the raid when readiness passes and Red defends with its produced package; status reports both bases, production and defense. /walkto [botId] [x z [storey]|stop] - walk a free /spawnbot bot to the ground you are aiming at or to explicit world X Z; optional 0-based storey picks a building floor (0=ground); with no botId uses the latest bot you spawned; stop cancels. It enters /basegen bases through their real doors (auto open/cross/close), follows real floor heights and stairs. /navstatus [botId] - show the walk status of that bot including storey/surface, door state, remaining waypoints/distance and last path stats. /help - show this.';
+    const message = 'Commands: /spawnbot [name] - standing bot where you look. /basegen [style] [seed] - generate a walkable base blueprint and place it on the ground where you look (styles: ' + baseBlueprints.STYLES.join(', ') + '; /basegen help for details). /work [name] - Miner job beside ore. /spawnnode [stone|metal|sulfur|high_quality_metal] - ore where you look. /spawntree [pine|birch|maple|spruce] - tree where you look. /spawnhemp - hemp where you look. /noclip - toggle collision-free flying (WASD, Space/Ctrl, Shift faster). /kickbots - remove every bot. /give [item] [amount] - give yourself any item at any stack size (amount defaults to 1). /day - make it daytime. /night - make it nighttime. /squad [squadId] <attack|hold|retreat> - set tactical squad orders. /formation <squadId> <line|column|wedge> [spacing] - set opt-in squad formation. /role <botId> <leader|follower|flanker> - assign a fighter role. /tactics [rifle|bow|patrol] - start a tactical bot demo where you look (default rifle skirmish; bow = archer vs rifleman; patrol = blue squad walking a loop). /base [quick|raid] - start a production demo yard where you look (quick = build_plan craft; raid = gunpowder x5 -> rifle_ammo x1 chain on a real furnace). /mission [status] - start a full two-base raid demo where you look (ready chest -> equip -> stage -> travel -> C4 breach -> assault -> loot -> return -> deposit); status prints its live phase. /campaign [status] - start the full autonomous two-base arms race in a fresh room: both bots-only bases really gather raw nodes/trees, smelt and craft their own uzi+ammo package; Blue launches the raid when readiness passes and Red defends with its produced package; status reports both bases, production and defense. /walkto [botId] [x z [storey]|stop] - walk a free /spawnbot bot to the ground you are aiming at or to explicit world X Z; optional 0-based storey picks a building floor (0=ground); with no botId uses the latest bot you spawned; stop cancels. It enters /basegen bases through their real doors (auto open/cross/close), follows real floor heights and stairs. /navstatus [botId] - show the walk status of that bot including storey/surface, door state, remaining waypoints/distance and last path stats. /navmesh [on|off|toggle] [radiusMeters] - toggle a nearby-only overlay of the navmesh points bots see (default 12 m, max 80 m): green terrain, cyan storey 0, orange storey 1, magenta storey 2, yellow storey 3, violet storey 4, teal storey 5+, red = blocked by live scenery. /help - show this.';
     systemMessage(room, client, message);
     return { handled: true, command: 'help', ok: true, message };
   }
@@ -1433,4 +1491,4 @@ function handleChatCommand(room, client, text, payload = {}) {
   return { handled: true, command, ok: false, reason: 'unknown_command', message };
 }
 
-module.exports = { handleChatCommand, basegenCommand, selectTerrainBlueprint, planBlueprintSite, missionDemoCommand, campaignDemoCommand, walkToCommand, navStatusCommand, groundHeightAt, pointInPoly, readTarget, validateGroundTarget, parseGiveArgs, resolveGiveItem, giveCommand, timeCommand, DAY_COMMAND_TIME, NIGHT_COMMAND_TIME, DEFAULT_SPAWN_NAME, SPAWN_REACH, GROUND_TOLERANCE, WORK_ORE_RADIUS, WORK_HITS, BASEGEN_MAX_RELIEF, BASEGEN_MAX_ENTRY_RISE };
+module.exports = { handleChatCommand, basegenCommand, selectTerrainBlueprint, planBlueprintSite, missionDemoCommand, campaignDemoCommand, walkToCommand, navStatusCommand, navMeshCommand, buildNavMeshMessage, groundHeightAt, pointInPoly, readTarget, validateGroundTarget, parseGiveArgs, resolveGiveItem, giveCommand, timeCommand, DAY_COMMAND_TIME, NIGHT_COMMAND_TIME, DEFAULT_SPAWN_NAME, SPAWN_REACH, GROUND_TOLERANCE, WORK_ORE_RADIUS, WORK_HITS, BASEGEN_MAX_RELIEF, BASEGEN_MAX_ENTRY_RISE };

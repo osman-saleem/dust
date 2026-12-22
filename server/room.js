@@ -7,7 +7,7 @@ const furnace = require('./furnace');
 const combat = require('./combat');
 const { AgentRuntime } = require('./agents/runtime');
 const { NavWorld, navWorldSignature } = require('./agents/nav-world');
-const { handleChatCommand } = require('./commands');
+const { handleChatCommand, buildNavMeshMessage } = require('./commands');
 const baseBlueprints = require('./base-blueprints');
 const terrain = require('../shared/terrain-height');
 const { ROOT, DEFAULT_PORT, WS_GUID, DAY_LENGTH, CHOP_HITS, LOG_HITS, RESOURCE_HITS, ARROW_SPEED, ARROW_GRAVITY, ARROW_LEN, ARROW_EMBED, ARROW_MAX_AGE, ARROW_STEP_METERS, ARROW_EYE_HEIGHT, ARROW_DAMAGE_BODY, ARROW_DAMAGE_HEADSHOT, GUN_SPECS, BANDAGE_APPLY_MS, BANDAGE_HEAL, C4_FUSE_MS, C4_BUILD_DAMAGE, C4_DOOR_DAMAGE, BERRY_REGROW_MS, BERRY_HUNGER_RESTORE, BERRY_WATER_RESTORE, BACKPACK_LIFETIME_MS, BACKPACK_SLOTS, MAX_PLAYER_PROFILES, MAX_STACK, GIVE_MAX_STACK, CHEST_GRIDS, CHAT_MAX_LENGTH, CHAT_HISTORY_LIMIT, FURNACE_WOOD_CAPACITY, FURNACE_WOOD_PER_SECOND, FURNACE_CHARCOAL_PER_WOOD, FURNACE_SIM_STEP, FURNACE_ORE_KINDS, FURNACE_OUTPUT_KINDS, FURNACE_RECIPES, PLAYER_COLORS, MIME } = config;
@@ -1313,6 +1313,18 @@ class Room {
     if (now - this.lastClockSent >= 1000) {
       this.lastClockSent = now;
       this.broadcast({ t: 'clock', timeOfDay: this.world.timeOfDay });
+    }
+    // Optional /navmesh overlay: re-send the nearby-window snapshot when the
+    // structure/scenery revision changes, or when the player has walked a few
+    // metres away from the last focus (throttled so a running player cannot
+    // spam snapshots).
+    if (this.clients.size) for (const c of this.clients.values()) {
+      if (!c._navMeshOn) continue;
+      const w = this.getNavWorld(), ov = this.getTerrainObstacleOverlay();
+      const sig = w.revision + ':' + (ov ? ov.revision : 0) + ':' + (c._navMeshRadius || 12);
+      const p = c.player, fx = c._navMeshFocusX, fz = c._navMeshFocusZ;
+      const moved = !Number.isFinite(fx) || !Number.isFinite(fz) || !!(p && Number.isFinite(p.x) && Number.isFinite(p.z) && Math.hypot(p.x - fx, p.z - fz) > 3.5);
+      if (c._navMeshSig !== sig || (moved && now - (c._navMeshAt || 0) > 400)) c.send(buildNavMeshMessage(this, c));
     }
     // Clock, furnace progress, arrows and backpack expiry all change on ticks.
     // With anyone online this marks the periodic snapshot dirty (not urgent).

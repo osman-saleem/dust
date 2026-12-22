@@ -56,6 +56,7 @@ const { DIRS, MinHeap } = require('./terrain-navigation');
 // ---- geometry constants mirrored from the client building/deployable code
 const GRID = 0.2;            // local cell pitch (m)
 const CLEAR = 0.28;          // horizontal body clearance from vertical blockers (m)
+const BOT_RADIUS = 0.25;     // physical pushout radius used while a bot is walking (inside CLEAR margin)
 const MARGIN = 3.0;          // terrain apron around a structure cluster (m)
 const STEP_UP = 0.55;        // max step up/down (client STEP_OVER)
 const BODY_H = 1.7;          // vertical band tested against blockers (eye height)
@@ -127,6 +128,20 @@ function polyDist(x, z, pts) {
 function blockerDist(b, x, z) {
   if (b.shape === 'circle') { const d = Math.hypot(x - b.x, z - b.z) - b.r; return d < 0 ? 0 : d; }
   return polyDist(x, z, b.pts);
+}
+// Does a solid block a walking bot whose feet are at y? Same body band and
+// step-over rule as the graph candidate test; alwaysBlock pieces (furniture,
+// closed doors, furnaces) have no step allowance.
+function solidBlocksBody(s, y) {
+  if (s.alwaysBlock) {
+    if (y >= s.y1 - 1e-9) return false;
+    if (y + BODY_H <= s.y0 + 1e-9) return false;
+    return true;
+  }
+  if (s.y1 <= y + STEP_UP + 1e-6) return false; // low enough to step onto
+  if (s.y0 >= y + BODY_H - 1e-6) return false;  // overhead (ceiling / upper slab)
+  if (s.y1 <= y + 0.02) return false;           // fully below the feet
+  return true;
 }
 function blockerBBox(b) {
   if (b.shape === 'circle') return { minX: b.x - b.r, maxX: b.x + b.r, minZ: b.z - b.r, maxZ: b.z + b.r };
@@ -357,6 +372,154 @@ class NavWorld {
     this.stats.queries = 0; this.stats.failed = 0;
   }
 
+  // ---- physical collision support (walking bots) ---------------------------
+  // One lazy spatial index over every cluster's real solids plus the closed
+  // door panels of the current revision. Used by connector clearance and by
+  // the walker's physical collision / lookahead. Buckets are 1 m cells and are
+  // padded by CLEAR so a point lookup at cell (x,z) finds every solid that
+  // could block a body there.
+  _solidIndex() {
+    if (this._solidIdx) return this._solidIdx;
+    const shapes = [];
+    for (const cl of this.clusters) for (const s of cl.solids) shapes.push(s);
+    for (const d of this.doors) if (!d.open) { const s = doorSolid(d); if (s) { s.doorUid = d.uid; shapes.push(s); } }
+    const CELL = 1.0, PAD = CLEAR + 0.06, buckets = new Map();
+    for (let i = 0; i < shapes.length; i++) {
+      const bb = blockerBBox(shapes[i]);
+      const ix0 = Math.floor((bb.minX - PAD) / CELL), ix1 = Math.floor((bb.maxX + PAD) / CELL);
+      const iz0 = Math.floor((bb.minZ - PAD) / CELL), iz1 = Math.floor((bb.maxZ + PAD) / CELL);
+      for (let iz = iz0; iz <= iz1; iz++) for (let ix = ix0; ix <= ix1; ix++) {
+        const key = ix * 100000 + iz; let arr = buckets.get(key); if (!arr) { arr = []; buckets.set(key, arr); } arr.push(i);
+      }
+    }
+    this._solidIdx = { shapes, buckets, cell: CELL };
+    return this._solidIdx;
+  }
+
+  // Push a bot footprint (circle radius r at feet height y) out of overlap
+  // with structure solids, closed doors and (if supplied) the live scenery
+  // overlay circles. Iterates a few times so corner / overlapping pushes settle;
+  // returns the corrected point and whether any solid was touched.
+  resolveBody(x, z, y, options = {}) {
+    const r = options.radius != null ? options.radius : BOT_RADIUS;
+    const overlay = options.overlay || null;
+    const ignoreDoors = options.ignoreDoors || null;
+    const info = overlay && overlay.count ? this._localOverlayInfo(overlay) : null;
+    const skip = info ? info.skip : null;
+    const { shapes, buckets, cell } = this._solidIndex();
+    let qx = x, qz = z, hit = false;
+    for (let iter = 0; iter < 5; iter++) {
+      let moved = false;
+      const ix0 = Math.floor((qx - r) / cell), ix1 = Math.floor((qx + r) / cell), iz0 = Math.floor((qz - r) / cell), iz1 = Math.floor((qz + r) / cell);
+      for (let iz = iz0; iz <= iz1; iz++) for (let ix = ix0; ix <= ix1; ix++) {
+        const arr = buckets.get(ix * 100000 + iz); if (!arr) continue;
+        for (let k = 0; k < arr.length; k++) {
+          const s = shapes[arr[k]];
+          // A gate the walker is about to open is closed in the world but its
+          // near waypoint may sit inside body radius of the panel (hut: 0.1 m).
+          // Skip that panel until the authoritative open action has run.
+          if (ignoreDoors && s.doorUid && ignoreDoors.has(s.doorUid)) continue;
+          if (!solidBlocksBody(s, y)) continue;
+          if (s.shape === 'circle') {
+            let dx = qx - s.x, dz = qz - s.z; const rr = s.r + r, d2 = dx * dx + dz * dz;
+            if (d2 < rr * rr) { let d = Math.sqrt(d2); if (d < 1e-9) { dx = 1; dz = 0; d = 1; } qx = s.x + dx / d * rr; qz = s.z + dz / d * rr; moved = true; }
+          } else {
+            const pts = s.pts, inside = pointInPoly(qx, qz, pts);
+            let bd2 = Infinity, bx = 0, bz = 0;
+            for (let e = 0, j = pts.length - 1; e < pts.length; j = e++) {
+              const ax = pts[j][0], az = pts[j][1], vx = pts[e][0] - ax, vz = pts[e][1] - az, vv = vx * vx + vz * vz;
+              let t = vv > 1e-12 ? ((qx - ax) * vx + (qz - az) * vz) / vv : 0; t = t < 0 ? 0 : (t > 1 ? 1 : t);
+              const px = ax + vx * t, pz = az + vz * t, d2 = (px - qx) * (px - qx) + (pz - qz) * (pz - qz);
+              if (d2 < bd2) { bd2 = d2; bx = px; bz = pz; }
+            }
+            const d = Math.sqrt(bd2);
+            if (inside) {
+              if (d < 1e-9) { qx += r + 0.01; moved = true; }
+              else { const ux = (bx - qx) / d, uz = (bz - qz) / d; qx = bx + ux * (r + 1e-3); qz = bz + uz * (r + 1e-3); moved = true; }
+            } else if (d < r) {
+              if (d < 1e-9) { qx += r; moved = true; }
+              else { const ux = (qx - bx) / d, uz = (qz - bz) / d; qx = bx + ux * r; qz = bz + uz * r; moved = true; }
+            }
+          }
+        }
+      }
+      if (overlay && overlay.count) {
+        const nav = this.nav, ix = Math.floor((qx + nav.half) / nav.step), iz = Math.floor((qz + nav.half) / nav.step);
+        if (ix >= 0 && ix < nav.cols && iz >= 0 && iz < nav.cols) {
+          const list = overlay.cells.get(iz * nav.cols + ix);
+          if (list) for (let k = 0; k < list.length; k++) {
+            const index = list[k]; if (skip && skip.has(index)) continue;
+            const c = overlay.circles[index]; const rr = c.r + r; let dx = qx - c.x, dz = qz - c.z; const d2 = dx * dx + dz * dz;
+            if (d2 < rr * rr) { let d = Math.sqrt(d2); if (d < 1e-9) { dx = 1; dz = 0; d = 1; } qx = c.x + dx / d * rr; qz = c.z + dz / d * rr; moved = true; }
+          }
+        }
+      }
+      if (!moved) break;
+      hit = true;
+    }
+    return { x: qx, z: qz, hit };
+  }
+
+  // Look-ahead: does the straight span p->q touch any collidable solid? Used
+  // while walking to notice that the planned leg is no longer clear and
+  // replan before relying on the physical pushout.
+  segmentBlocked(p, q, options = {}) {
+    const dx = q.x - p.x, dz = q.z - p.z, dist = Math.hypot(dx, dz), dy = (q.y - p.y);
+    if (dist < 1e-6) return false;
+    const n = Math.max(1, Math.ceil(dist / (options.step || 0.2)));
+    const startAt = options.startAt != null ? options.startAt : 0.06;
+    const r = options.radius != null ? options.radius : BOT_RADIUS;
+    for (let i = 1; i <= n; i++) {
+      const s = dist * i / n; if (s < startAt) continue;
+      const t = i / n;
+      if (this.resolveBody(p.x + dx * t, p.z + dz * t, p.y + dy * t, { radius: r, overlay: options.overlay, ignoreDoors: options.ignoreDoors }).hit) return true;
+    }
+    return false;
+  }
+
+  // Snapshot for the `/navmesh` visualisation: walkable local layered nodes
+  // (colour category 0 terrain, 1..6 storey 0..5, 9 = blocked by live scenery)
+  // plus whole-island 8 m terrain grid nodes around `focus`.
+  debugSnapshot(options = {}) {
+    const overlay = options.overlay || null;
+    const botId = options.botId != null ? String(options.botId) : null;
+    const ctx = options.ctx || this._getContext(botId, options.autoDoors !== false);
+    const allowed = this._allowedFor(ctx, overlay);
+    const nodes = [], counts = {};
+    const push = (x, y, z, cat) => { nodes.push(Math.round(x * 100) / 100, Math.round(y * 100) / 100, Math.round(z * 100) / 100, cat); counts[cat] = (counts[cat] || 0) + 1; };
+    // Only a local window around the player is sent/rendered (default 12 m):
+    // drawing every node of a big world / all clusters would tank the client.
+    const focus = options.focus, radius = options.radius != null ? options.radius : 12;
+    const hasFocus = !!(focus && Number.isFinite(focus.x) && Number.isFinite(focus.z));
+    const r2 = radius * radius;
+    for (const ent of ctx.graphs) {
+      const g = ent.graph, base = Number.isFinite(g.floorBase) ? g.floorBase : 0;
+      for (let i = 0; i < g.nodes.length; i++) {
+        const nd = g.nodes[i], li = ent.offset + i;
+        if (hasFocus) { const dx = nd.x - focus.x, dz = nd.z - focus.z; if (dx * dx + dz * dz > r2) continue; }
+        let cat;
+        if (allowed && !allowed[li]) cat = 9;
+        else if (nd.terrain) cat = 0;
+        else { const lv = Math.max(0, Math.round((nd.y - base) / 3)); cat = 1 + Math.min(5, lv); }
+        push(nd.x, nd.y, nd.z, cat);
+      }
+    }
+    let terrainNodes = 0;
+    if (hasFocus) {
+      const nav = this.nav, half = nav.half, step = nav.step, cols = nav.cols;
+      const ix0 = Math.max(0, Math.floor((focus.x - radius + half) / step)), ix1 = Math.min(cols - 1, Math.floor((focus.x + radius + half) / step));
+      const iz0 = Math.max(0, Math.floor((focus.z - radius + half) / step)), iz1 = Math.min(cols - 1, Math.floor((focus.z + radius + half) / step));
+      for (let iz = iz0; iz <= iz1; iz++) for (let ix = ix0; ix <= ix1; ix++) {
+        const id = iz * cols + ix; if (!nav.walkable[id]) continue;
+        const nx = nav._x(ix), nz = nav._z(iz), ddx = nx - focus.x, ddz = nz - focus.z;
+        if (ddx * ddx + ddz * ddz > r2) continue; // true radius (grid window corners can lie outside)
+        const blocked = overlay && overlay.blockedNodes && overlay.blockedNodes[id];
+        push(nx, nav.heights[id], nz, blocked ? 9 : 0); terrainNodes++;
+      }
+    }
+    return { revision: this.revision, overlayRevision: overlay ? overlay.revision : 0, nodes, counts, terrainNodes };
+  }
+
   // ---- local layered graph for one cluster & door-passability variant -----
   _getGraph(cluster, botId, autoDoors) {
     const passable = [];
@@ -387,7 +550,13 @@ class NavWorld {
     for (const { graph, offset } of graphs) {
       for (let i = 0; i < graph.nodes.length; i++) {
         nodes[offset + i] = graph.nodes[i];
-        adj[offset + i] = graph.adj[i];
+        // Edges must be offset into the flat ctx node space too: the local A*
+        // works with ctx-wide local indices (cur - count). A graph-local
+        // `to` index was wrong for every cluster after the first (offset > 0)
+        // -> storeys of a second base were unreachable and local jumps could
+        // teleport across clusters. Graph 0 (offset 0) can share its arrays.
+        const ga = graph.adj[i];
+        adj[offset + i] = offset === 0 ? ga : ga.map((e) => ({ to: offset + e.to, cost: e.cost }));
         terrainOfLocal[offset + i] = graph.connectorTerrain[i];
         terrainCostOfLocal[offset + i] = graph.connectorCost[i];
       }
@@ -1086,18 +1255,18 @@ function buildLocalGraph(world, cluster, passableSet) {
   // a far route cut through a hut corner. Check every sample against real
   // structure blockers at the terrain height there.
   const connectorClear = (ax, az, bx, bz) => {
+    const idx = world._solidIndex(), shapes = idx.shapes, buckets = idx.buckets, cell = idx.cell;
     const d = Math.hypot(bx - ax, bz - az), n = Math.max(1, Math.ceil(d / 0.2));
     for (let k = 0; k <= n; k++) {
       const t = k / n, x = ax + (bx - ax) * t, z = az + (bz - az) * t, h = heightAt(x, z);
-      for (const cl of world.clusters) {
-        if (!cl.solids.length) continue;
-        const list = cl.id === cluster.id ? blockers : cl.solids;
-        for (const b of list) {
-          if (!b.alwaysBlock && b.y1 <= h + STEP_UP + 1e-6) continue;
-          if (b.y0 >= h + BODY_H - 1e-6) continue;
-          if (b.y1 <= h + 0.02) continue;
-          if (blockerDist(b, x, z) < CLEAR - 1e-9) return false;
-        }
+      const arr = buckets.get(Math.floor(x / cell) * 100000 + Math.floor(z / cell));
+      if (!arr) continue;
+      for (let si = 0; si < arr.length; si++) {
+        const b = shapes[arr[si]];
+        if (!b.alwaysBlock && b.y1 <= h + STEP_UP + 1e-6) continue;
+        if (b.y0 >= h + BODY_H - 1e-6) continue;
+        if (b.y1 <= h + 0.02) continue;
+        if (blockerDist(b, x, z) < CLEAR - 1e-9) return false;
       }
     }
     return true;
@@ -1153,4 +1322,4 @@ function navWorldSignature(room) {
 }
 
 module.exports = { NavWorld, navWorldSignature, doorOperableBy, buildPieceGeometry, surfaceHeightAt, pointInPoly, blockerDist,
-  _constants: { GRID, CLEAR, MARGIN, STEP_UP, BODY_H, MAX_CELLS, JOIN, CLOSE_MARGIN, DOOR_W, DOOR_PANEL_W } };
+  _constants: { GRID, CLEAR, BOT_RADIUS, MARGIN, STEP_UP, BODY_H, MAX_CELLS, JOIN, CLOSE_MARGIN, DOOR_W, DOOR_PANEL_W } };

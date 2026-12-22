@@ -511,6 +511,149 @@ function samplePath(wps, fn) {
         st.status === 'arrived' && Math.abs(p.y - base) < 1e-6 && Math.abs(p.x - st.goal.x) < 1e-9 && Math.abs(p.z - st.goal.z) < 1e-9 && r.ok === true && r.structureAware === true,
         { dist, aimed: aimed.ok ? { goal: aimed.goal, cost: aimed.cost, nodes: aimed.nodes, gates: aimed.gates.length, msg: aimed.message.slice(0, 400) } : aimed.reason, aimArrived, ticksUsed, st: st && { status: st.status, reason: st.reason, doorsOpened: st.doorsOpened, doorsClosed: st.doorsClosed }, pos: [p.x, p.y, p.z], base, direct: r.ok && { expanded: r.expanded, nodes: r.nodes } });
     }
+    // ------------------------------------------------------------------ I13 multi-cluster: offsets, second base storeys, cross-cluster walk
+    {
+      const { room, c, origin } = setupBase('multi_cluster', 'tower', 'tower1');
+      // second separate /basegen site 31 m away = a second cluster (graph offset > 0)
+      Object.assign(c.player, { x: -190, y: terrain.sampleTerrain(-190, -128), z: -128 });
+      const gen2 = commands.handleChatCommand(room, c, '/basegen townhouse townhouse7', { target: [-190, terrain.sampleTerrain(-190, -134), -134] });
+      const w = room.getNavWorld(), ctx = w._getContext('bot-m', true);
+      let badEdges = 0, edgeCount = 0;
+      for (const ent of ctx.graphs) {
+        for (let i = 0; i < ent.graph.nodes.length; i++) for (const e of ctx.adj[ent.offset + i]) { edgeCount++; if (!(e.to >= ent.offset && e.to < ent.offset + ent.graph.nodes.length)) badEdges++; }
+      }
+      const g2 = ctx.graphs[1] ? ctx.graphs[1].graph : null;
+      let goalNode = null, gy = 0;
+      if (g2 && Number.isFinite(g2.floorBase)) {
+        gy = g2.floorBase + 3;
+        const top = g2.nodes.filter((nd) => !nd.terrain && Math.abs(nd.y - gy) < 0.02);
+        if (top.length) {
+          let mx = 0, mz = 0; for (const nd of top) { mx += nd.x; mz += nd.z; } mx /= top.length; mz /= top.length;
+          goalNode = top.reduce((best, nd) => { const d = Math.hypot(nd.x - mx, nd.z - mz); return !best || d < best.d ? { d, nd } : best; }, null).nd;
+        }
+      }
+      const startNear = { x: -190, y: terrain.sampleTerrain(-190, -121), z: -121 };
+      const rNear = goalNode ? w.findPath(startNear, { x: goalNode.x, z: goalNode.z, level: 1 }, { botId: 'bot-m' }) : { ok: false, reason: 'no_goal' };
+      const rFar = goalNode ? w.findPath({ x: -221, y: terrain.sampleTerrain(-221, -129), z: -129 }, { x: goalNode.x, z: goalNode.z, level: 1 }, { botId: 'bot-m' }) : { ok: false, reason: 'no_goal' };
+      // real walk from the far (first) base area to the second base's storey 1
+      room.spawnBot({ name: 'MultiWalker', teamId: 'blue', position: [-221, terrain.sampleTerrain(-221, -129), -129], loadout: { tool: 'axe', items: [{ id: 'axe', count: 1 }] } });
+      const rec = [...room.agents.bots.values()][0], p = rec.player;
+      rec._extra.spawnedBy = c.id;
+      const walk = goalNode ? commands.handleChatCommand(room, c, '/walkto ' + rec.id + ' ' + goalNode.x + ' ' + goalNode.z + ' 1') : { ok: false, reason: 'no_goal' };
+      let ticksUsed = 0;
+      if (walk.ok) ticksUsed = tickRoom(room, 1500, 100, (i) => { const st = room.botWalkState(rec.id); if (st.status === 'arrived' || st.status === 'failed') return false; return true; });
+      const st = walk.ok ? room.botWalkState(rec.id) : null;
+      check('I13 multi-cluster (two separate /basegen sites = two NavWorld clusters): flat-context adjacency targets are offset into their own graph block (all ' + edgeCount + ' edges in-range, 0 bad); the second cluster\'s storey 1 is reachable from beside it and from the first base area (expanded ' + (rNear.expanded || '?') + '/' + (rFar.expanded || '?') + '), and a real /walkto from the first base area climbs the second townhouse\'s stairs, passes its ' + (walk.gates ? walk.gates.length : '?') + ' door gates and arrives at storey 1 base+' + gy.toFixed(2) + ' — the multi-cluster offset bug left every cluster after the first unreachable (user: 2x2 tower storey 2 and the open foundation gave "No walkable route")',
+        gen2.ok === true && w.clusters.length === 2 && ctx.graphs.length === 2 && ctx.graphs[1].offset > 0 && g2 && g2.nodes.length > 1000 && badEdges === 0 && edgeCount > 1000 && goalNode &&
+        rNear.ok === true && rNear.structureAware === true && rNear.goal.level === 1 && Math.abs(rNear.goal.y - gy) < 1e-9 && rNear.localWaypoints > 10 && rFar.ok === true && walk.ok === true && walk.structureAware === true && walk.goal.level === 1 &&
+        st && st.status === 'arrived' && Math.abs(p.y - gy) < 1e-6 && Math.abs(p.x - st.goal.x) < 1e-9 && Math.abs(p.z - st.goal.z) < 1e-9 && ticksUsed < 1500 && st.doorsOpened >= 1 && st.doorsClosed === st.doorsOpened,
+        { gen2: gen2.ok, clusters: w.clusters.map((cl) => [cl.id, cl.cols, cl.rows]), graphs: ctx.graphs.map((e) => [e.offset, e.graph.nodes.length]), badEdges, edgeCount, goalNode: goalNode && [goalNode.x, goalNode.y, goalNode.z], rNear: rNear.ok && { goal: rNear.goal, gates: rNear.gates && rNear.gates.length, localWaypoints: rNear.localWaypoints }, rFar: rFar.ok, walk: walk.ok ? { goal: walk.goal, gates: walk.gates && walk.gates.length } : walk.reason, ticksUsed, st: st && { status: st.status, reason: st.reason, doorsOpened: st.doorsOpened, doorsClosed: st.doorsClosed, collisionHits: st.collisionHits }, final: [p.x, p.y, p.z] });
+    }
+
+    // ------------------------------------------------------------------ I14 physical collision primitives (body pushout + segment lookahead)
+    {
+      const { room, origin } = setupBase('collision_prim', 'hut', 'int-hut-1');
+      const base = origin.baseY, w = room.getNavWorld();
+      const walls = w.clusters[0].solids.filter((s) => s.tag === 'wall');
+      const f = w.clusters[0].surfaces.find((s) => s.kind === 'foundation');
+      let hx = 0, hz = 0; for (const q of f.pts) { hx += q[0]; hz += q[1]; } hx /= f.pts.length; hz /= f.pts.length;
+      let worst = null;
+      for (const wall of walls) { let wx = 0, wz = 0; for (const q of wall.pts) { wx += q[0]; wz += q[1]; } wx /= wall.pts.length; wz /= wall.pts.length; const dx = hx - wx, dz = hz - wz, L = Math.hypot(dx, dz); if (L > 0.5 && (!worst || L > worst.L)) worst = { wall, wx, wz, dx: dx / L, dz: dz / L, L }; }
+      const wall = worst.wall, R = NWC.BOT_RADIUS;
+      const pushed = w.resolveBody(worst.wx, worst.wz, base, {});
+      const afterDist = blockerDist(wall, pushed.x, pushed.z);
+      const free = w.resolveBody(hx - 12, hz, base, {});
+      const a = { x: worst.wx + worst.dx * 0.5, y: base, z: worst.wz + worst.dz * 0.5 };
+      const b = { x: worst.wx - worst.dx * 0.5, y: base, z: worst.wz - worst.dz * 0.5 };
+      const blocked = w.segmentBlocked(a, b, {});
+      // a legal route (with the real door open) must have zero blocked legs
+      const door = [...room.world.deployables.values()].find((d) => d.type === 'door'); door.data.open = true;
+      const w2 = room.getNavWorld();
+      const plan = w2.findPath({ x: -221, y: terrain.sampleTerrain(-221, -129), z: -129 }, { x: hx, z: hz }, { botId: 'bot-c' });
+      let planBlocked = 0, planLegs = 0;
+      if (plan.ok) for (let i = 1; i < plan.waypoints.length; i++) { planLegs++; if (w2.segmentBlocked(plan.waypoints[i - 1], plan.waypoints[i], { radius: R })) planBlocked++; }
+      const aboveWall = w.resolveBody(worst.wx, worst.wz, wall.y1 + 1e-6, {});
+      check('I14 physical collision primitives: resolveBody pushes a body at the centre of a real hut wall out to the ' + R + ' m body radius (hit=true, clearance ' + afterDist.toFixed(3) + ' m), leaves a free point untouched, segmentBlocked() flags a straight leg crossing that wall, the legal door-open hut route has 0 blocked legs out of ' + planLegs + ', and a body standing on top of the wall (feet at wall top) is not blocked',
+        pushed.hit === true && afterDist >= R - 0.005 && afterDist <= R + 0.05 && Math.hypot(free.x - (hx - 12), free.z - hz) < 1e-9 && free.hit === false && blocked === true && plan.ok === true && planBlocked === 0 && planLegs >= 3 && aboveWall.hit === false,
+        { pushed, afterDist, free, blocked, plan: plan.ok && { nodes: plan.nodes, planBlocked, planLegs }, aboveWall });
+    }
+
+    // ------------------------------------------------------------------ I15 forced illegal route: lookahead replan, else hard collision
+    {
+      // (a) a bot whose planned leg was replaced by a straight line through the
+      // north wall notices in the look-ahead, replans before touching, and
+      // reaches its original interior goal through the real door.
+      const { room, c, origin } = setupBase('collision_force', 'hut', 'int-hut-1');
+      const base = origin.baseY, sx = -222.5, sz = -130;
+      room.spawnBot({ name: 'Force', teamId: 'blue', position: [sx, terrain.sampleTerrain(sx, sz), sz], loadout: { tool: 'axe', items: [{ id: 'axe', count: 1 }] } });
+      const rec = [...room.agents.bots.values()][0], p = rec.player; rec._extra.spawnedBy = c.id;
+      const walk = commands.handleChatCommand(room, c, '/walkto ' + rec.id + ' -221 -135.6');
+      // botWalkState() returns a cloned snapshot: mutate the live walker state
+      // so the forced illegal leg is what the walker actually follows.
+      const live0 = walk.ok ? room.agents.terrainWalker.paths.get(rec.id) : null;
+      if (live0) { live0.gates = []; live0.gateCount = 0; live0.waypoints = [{ x: p.x, y: p.y, z: p.z, terrain: true }, { x: sx, y: base, z: -135.5 }]; live0.index = 1; live0.checkedWaypointIndex = -1; }
+      let ticksA = 0;
+      if (live0) ticksA = tickRoom(room, 500, 100, () => { const s = room.botWalkState(rec.id); return !(s.status === 'arrived' || s.status === 'failed'); });
+      const stA = walk.ok ? room.botWalkState(rec.id) : null, evA = room.agents.events.map((e) => e.type);
+      const aok = walk.ok && stA && stA.status === 'arrived' && Math.abs(p.y - base) < 1e-6 && Math.abs(p.x - stA.goal.x) < 1e-9 && evA.includes('nav:collision_ahead') && stA.collisionReplans >= 1 && stA.doorsOpened >= 1 && stA.collisionHits === 0 && ticksA < 500;
+
+      // (b) same forced leg but look-ahead replans are exhausted: the body must
+      // hit the wall head-on and be stopped (never penetrate); it then fails
+      // collision_blocked rather than passing through.
+      const s2 = setupBase('collision_hard', 'hut', 'int-hut-1');
+      s2.room.spawnBot({ name: 'Force2', teamId: 'blue', position: [sx, terrain.sampleTerrain(sx, sz), sz], loadout: { tool: 'axe', items: [{ id: 'axe', count: 1 }] } });
+      const rec2 = [...s2.room.agents.bots.values()][0], p2 = rec2.player; rec2._extra.spawnedBy = s2.c.id;
+      const walk2 = commands.handleChatCommand(s2.room, s2.c, '/walkto ' + rec2.id + ' -221 -135.6');
+      const live2 = walk2.ok ? s2.room.agents.terrainWalker.paths.get(rec2.id) : null;
+      if (live2) { live2.gates = []; live2.gateCount = 0; live2.waypoints = [{ x: p2.x, y: p2.y, z: p2.z, terrain: true }, { x: sx, y: base, z: -135.5 }]; live2.index = 1; live2.checkedWaypointIndex = -1; live2.collisionReplans = 8; }
+      let penTicks = 0, minZ = Infinity, ticksB = 0;
+      if (live2) ticksB = tickRoom(s2.room, 300, 100, () => {
+        const s = s2.room.botWalkState(rec2.id), w = s2.room.getNavWorld();
+        if (w.resolveBody(p2.x, p2.z, p2.y, { radius: NWC.BOT_RADIUS - 0.01 }).hit) penTicks++;
+        if (p2.z < minZ) minZ = p2.z;
+        return !(s.status === 'arrived' || s.status === 'failed');
+      });
+      const stB = walk2.ok ? s2.room.botWalkState(rec2.id) : null;
+      const evB = s2.room.agents.events.map((e) => e.type);
+      // It slid around the outside corner (legitimately, never crossing a wall)
+      // but must not be inside the hut interior — the straight leg was illegal.
+      const insideHutB = Math.abs(p2.x + 221) < 1.5 && p2.z < -134.2 && p2.z > -136.9;
+      const bok = walk2.ok && stB && stB.status === 'failed' && stB.reason === 'collision_blocked' && stB.collisionHits > 0 && penTicks === 0 && !insideHutB && stB.doorsOpened === 0;
+      check('I15 forced illegal straight leg through the hut north wall (not the door): (a) with normal look-ahead the walker records nav:collision_ahead once, replans BEFORE touching (collisionHits 0), then opens the real door and arrives at its interior goal; (b) with look-ahead replan budget exhausted the body hits the wall head-on and slides around the OUTSIDE corner (penetration ticks ' + penTicks + ', final outside hut interior=' + !insideHutB + ', it never reaches the goal), opens no door and ends failed=collision_blocked after ' + ticksB + ' ticks — physically impossible to ghost through',
+        aok && bok, { a: { ok: aok, ticksA, st: stA && { status: stA.status, reason: stA.reason, collisionReplans: stA.collisionReplans, collisionHits: stA.collisionHits, doorsOpened: stA.doorsOpened }, hasEvent: evA.includes('nav:collision_ahead') }, b: { ok: bok, ticksB, penTicks, insideHutB, minZ, st: stB && { status: stB.status, reason: stB.reason, collisionHits: stB.collisionHits, collisionReplans: stB.collisionReplans, doorsOpened: stB.doorsOpened }, hasEvent: evB.includes('nav:collision_blocked'), pos: [p2.x, p2.y, p2.z] } });
+    }
+
+    // ------------------------------------------------------------------ I16 /navmesh command: nearby-only point snapshot and toggling
+    {
+      const { room, c } = setupBase('navmesh_cmd', 'tower', 'tower1');
+      const w = room.getNavWorld(), total = w._getContext(null, true).total;
+      const r1 = commands.handleChatCommand(room, c, '/navmesh');
+      const m1 = c.sent.filter((m) => m.t === 'navmesh').pop();
+      let farMax = 0; const cats = new Set();
+      if (m1 && Array.isArray(m1.nodes)) for (let i = 0; i < m1.nodes.length; i += 4) {
+        const d = Math.hypot(m1.nodes[i] - c.player.x, m1.nodes[i + 2] - c.player.z); if (d > farMax) farMax = d; cats.add(m1.nodes[i + 3]);
+      }
+      const n1 = m1 && m1.nodes ? m1.nodes.length / 4 : 0;
+      const r2 = commands.handleChatCommand(room, c, '/navmesh off');
+      const m2 = c.sent.filter((m) => m.t === 'navmesh').pop();
+      const offNow = c._navMeshOn === false;
+      const r3 = commands.handleChatCommand(room, c, '/navmesh on 8');
+      const m3 = c.sent.filter((m) => m.t === 'navmesh').pop();
+      let farMax8 = 0; if (m3 && m3.nodes) for (let i = 0; i < m3.nodes.length; i += 4) farMax8 = Math.max(farMax8, Math.hypot(m3.nodes[i] - c.player.x, m3.nodes[i + 2] - c.player.z));
+      const n3 = m3 && m3.nodes ? m3.nodes.length / 4 : 0;
+      // walking >3.5 m away while ON re-sends a fresh nearby window (throttled)
+      const navMsgCount0 = c.sent.filter((m) => m.t === 'navmesh').length, oldFx = c._navMeshFocusX;
+      c.player.x += 6; tickRoom(room, 10, 100);
+      const autoMsg = c.sent.filter((m) => m.t === 'navmesh').slice(navMsgCount0).pop();
+      const autoRefreshed = !!autoMsg && autoMsg.on === true && Math.abs(c._navMeshFocusX - c.player.x) < 1e-9 && Math.abs(c._navMeshFocusX - oldFx) > 5;
+      const r4 = commands.handleChatCommand(room, c, '/navmesh on 500');
+      const r5 = commands.handleChatCommand(room, c, '/navmesh bogus');
+      check('I16 /navmesh toggle + nearby-only point snapshot: first /navmesh sends {t:"navmesh",on:true} with ' + n1 + ' points inside the default 12 m window around the player (tower1 whole ctx ' + total + ' nodes — only ' + (100 * n1 / total).toFixed(1) + '% sent, max distance ' + farMax.toFixed(2) + ' m), categories include terrain green(0) and storey 0..3; /navmesh off sends {on:false}; /navmesh on 8 shrinks it to ' + n3 + ' points (max dist ' + farMax8.toFixed(2) + ' m); radius 500 and unknown tokens are refused cleanly. This is a renderable nearby-node window, not the whole mesh',
+        r1.ok === true && r1.on === true && m1 && m1.on === true && n1 > 1000 && n1 < total * 0.6 && farMax <= 12 + 0.02 && cats.has(0) && cats.has(1) && cats.has(2) && cats.has(3) &&
+        r2.ok === true && r2.on === false && m2 && m2.on === false && offNow && r3.ok === true && m3 && m3.on === true && n3 < n1 && n3 > 100 && farMax8 <= 8 + 0.02 && autoRefreshed && r4.ok === false && r4.reason === 'bad_radius' && r5.ok === false && r5.reason === 'usage',
+        (() => { const p1 = { r1ok: r1.ok === true, r1on: r1.on === true, m1on: !!(m1 && m1.on === true), n1min: n1 > 1000, n1frac: n1 < total * 0.6, farMax: farMax <= 12 + 0.02, cats: cats.has(0) && cats.has(1) && cats.has(2) && cats.has(3), r2: r2.ok === true && r2.on === false, m2: !!(m2 && m2.on === false), onOff: c._navMeshOn === false ? 'off?' : 'on?' };
+          return { parts1: p1, r1on: r1.on, m1on: m1 && m1.on, total, n1, farMax, cats: [...cats], r2on: r2.on, m2on: m2 && m2.on, r3on: r3.on, m3on: m3 && m3.on, n3, n1gt: n3 < n1, n3gt: n3 > 100, farMax8, autoRefreshed, r3ok: r3.ok === true, r4ok: r4.ok === false, r4reason: r4.reason === 'bad_radius', r5ok: r5.ok === false, r5reason: r5.reason === 'usage' }; })());
+    }
   } catch (e) { check('probe completed without unexpected exception', false, e && e.stack || String(e)); }
   for (const r of rooms) { try { clearInterval(r.timer); } catch (e) {} }
   const failed = checks.filter((x) => !x).length;
