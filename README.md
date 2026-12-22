@@ -2411,6 +2411,22 @@ This is a working small-arena tactical slice, **not full Phase 6**. Opt in with
   navigation with searchIndex 1 and searchMoves≥2; loop=false stays at the end
   for 1.5 s; loop=true cycles (4,4)→(4,0)→(4,4)→(4,0); hold freezes position
   in place with status holding; clearPatrol stops searching.
+- **Flanking movement.** A fighter with role `flanker` and a visible threat
+  makes one real navigation flank move per target before firing: from its
+  position it walks to a lateral flank point 6 m to the side and 2 m short of
+  the target (side chosen deterministically by bot-id length parity), status
+  `flanking`; orderedNav completion sets `engaged` + `flankSettled`, and the
+  flanker then fires normally from there (it still needs personal sight).
+  `flankTargetId`/`flankGoal`/`flankMoves` track it and `stats.flankMoves`
+  counts moves; when the threat is forgotten the flank state resets so a new
+  target can be flanked. Cover/retreat/hold/paused states are untouched;
+  follower allies do not flank. `node dbg/tactics_flanking_unit.js` **3/3**:
+  F1 first contact → flanker doesn't fire from the spot, starts nav to
+  (6,−6) (goal computed from threat (8,0)), status flanking, orderedNav,
+  flankMoves 1; follower fires from its place (no nav). F2 arrives within
+  0.2 m at the flank point, orderedNav clears, status engaged, flankSettled
+  true, shots ≥1; follower never flanked. F3 1.5 s more combat ticks add
+  shots but no second flank move and the flanker holds position.
 - **Verification.** `node dbg/tactics_unit.js` **15/15**: registration/tool/
   inventory validation, squad contact expiry, reaction window with zero
   premature shots, real aim/fire body20 damage/magazine/stats, hold suppress,
@@ -2419,8 +2435,8 @@ This is a working small-arena tactical slice, **not full Phase 6**. Opt in with
   retreat physical distance/holding, detached state, invalid order rejection.
   Existing regressions are listed in the ledger. This is deterministic server
   simulation only; no Phase6-specific browser/HUD or spectator UI was added.
-- **Still missing for full Phase6.** Cover suppression, flanking movement, and
-  real fight-balance tuning are still missing.
+- **Still missing for full Phase6.** Cover suppression and real fight-balance
+  tuning are still missing.
   Rifle, Uzi and bow fighters are supported; bow hit statistics are not tracked
   (only shot/nock counters). Squad orders/formations/roles are available
   through the `/squad`, `/formation` and `/role` chat commands; there is no

@@ -24,7 +24,7 @@ class TacticalRuntime {
     this.defaults = { reactionMs: options.reactionMs ?? 280, aimErrorDeg: options.aimErrorDeg ?? 2.5, sightRange: options.sightRange ?? 36,
       attackRange: options.attackRange ?? 28, forgetMs: options.forgetMs ?? 1800, coverRange: options.coverRange ?? 9, retreatHealth: options.retreatHealth ?? 35, retreatDistance: options.retreatDistance ?? 6, contactTtlMs: options.contactTtlMs ?? 8000,
       reloadMs: options.reloadMs ?? 2500, flinchMs: options.flinchMs ?? 450, flinchMaxMs: options.flinchMaxMs ?? 1500, calloutStop: clampNum(options.calloutStop, 0.5, 12, 4), bowReloadMs: clampNum(options.bowReloadMs, 100, 10000, 900) };
-    this.stats = { registered: 0, contacts: 0, interruptions: 0, resumed: 0, shots: 0, hits: 0, retreats: 0, coverMoves: 0, reloads: 0, roundsLoaded: 0, dryReloads: 0, flinches: 0, formationMoves: 0, calloutMoves: 0, searchMoves: 0 };
+    this.stats = { registered: 0, contacts: 0, interruptions: 0, resumed: 0, shots: 0, hits: 0, retreats: 0, coverMoves: 0, reloads: 0, roundsLoaded: 0, dryReloads: 0, flinches: 0, formationMoves: 0, calloutMoves: 0, searchMoves: 0, flankMoves: 0 };
   }
   squad(id) { const key = String(id || 'default'); if (!this.squads.has(key)) this.squads.set(key, new SquadBlackboard(key)); return this.squads.get(key); }
   register(botId, options = {}) {
@@ -37,7 +37,7 @@ class TacticalRuntime {
     const st = { botId: rec.id, squadId: String(options.squadId || rec.player.teamId || 'default'), weapon, magazine: spec.magazine, status: 'idle', order: 'attack', targetId: null,
       lastSeen: null, lastSeenAt: null, alertedAt: null, reactAt: null, lastThreatAt: null, lastShotAt: -Infinity, lastHitAt: 0, reloadUntil: 0, shots: 0, hits: 0, interruptions: 0, resumed: 0,
       cover: null, orderedNav: false, goal: null, pausedWorker: false, heardCallout: false, orderTarget: null, breachRunId: null, breachStarted: false,
-      reloads: 0, roundsLoaded: 0, dryReloads: 0, flinchUntil: 0, flinchDmg: 0, flinchErrorScale: 1, lastHealth: rec.player.health, searchIndex: 0, reactionMs: clampNum(options.reactionMs, 0, 10000, this.defaults.reactionMs), aimErrorDeg: clampNum(options.aimErrorDeg, 0, 45, this.defaults.aimErrorDeg),
+      reloads: 0, roundsLoaded: 0, dryReloads: 0, flinchUntil: 0, flinchDmg: 0, flinchErrorScale: 1, lastHealth: rec.player.health, searchIndex: 0, flankTargetId: null, flankSettled: false, flankGoal: null, flankMoves: 0, reactionMs: clampNum(options.reactionMs, 0, 10000, this.defaults.reactionMs), aimErrorDeg: clampNum(options.aimErrorDeg, 0, 45, this.defaults.aimErrorDeg),
       sightRange: clampNum(options.sightRange, 1, 180, this.defaults.sightRange), attackRange: clampNum(options.attackRange, 1, 180, this.defaults.attackRange), retreatHealth: clampNum(options.retreatHealth, 0, 100, this.defaults.retreatHealth) };
     // Role assignment: explicit leader/follower/flanker, otherwise the first
     // registered member of a squad leads and later members follow.
@@ -253,7 +253,7 @@ class TacticalRuntime {
         this.runtime.navigation.tickBot(rec, dt);
         if (this.runtime.navigation.isNavigating(rec.id)) return true;
         st.orderedNav = false; st.cover = st.status === 'retreating' ? st.goal : st.cover;
-        if (st.status === 'retreating') st.status = 'holding'; else if (st.status === 'taking_cover') st.status = 'in_cover'; else if (st.status === 'forming') st.status = 'idle'; else if (st.status === 'responding') st.status = 'alerted'; else if (st.status === 'searching') st.status = 'idle';
+        if (st.status === 'retreating') st.status = 'holding'; else if (st.status === 'taking_cover') st.status = 'in_cover'; else if (st.status === 'forming') st.status = 'idle'; else if (st.status === 'responding') st.status = 'alerted'; else if (st.status === 'searching') st.status = 'idle'; else if (st.status === 'flanking') { st.status = 'engaged'; st.flankSettled = true; st.flankGoal = null; }
       }
     }
     if (st.order === 'hold') { st.status = 'holding'; return st.heardCallout || !!st.targetId; }
@@ -273,6 +273,20 @@ class TacticalRuntime {
       const covers = this.findCover(rec.id, target.id, { radius: this.defaults.coverRange });
       if (covers.length && this._startMove(st, rec, covers[0])) { st.cover = covers[0]; st.status = 'taking_cover'; this.stats.coverMoves++; return true; }
     }
+    // Flankers: once per target, a flanker with a visible threat walks a real
+    // navigation path to a lateral flank point (6 m to its side, 2 m short of
+    // the threat) before settling to fire from there. It still needs personal
+    // sight to fire; cover/retreat/hold/paused states are untouched.
+    if (st.role === 'flanker' && enemies.length && target && st.order === 'attack' && !st.pausedWorker && p.health > st.retreatHealth) {
+      if (st.flankTargetId !== target.id) { st.flankTargetId = target.id; st.flankSettled = false; st.flankGoal = null; }
+      if (!st.flankSettled && !st.orderedNav && now >= (st.reactAt || 0)) {
+        const fdx = target.x - p.x, fdz = target.z - p.z, fd = Math.hypot(fdx, fdz) || 1;
+        const side = st.botId.length % 2 === 0 ? 1 : -1;
+        const goal = { x: target.x + (-fdz / fd) * 6 * side - (fdx / fd) * 2, z: target.z + (fdx / fd) * 6 * side - (fdz / fd) * 2 };
+        if (this._startMove(st, rec, goal)) { st.status = 'flanking'; st.flankGoal = goal; st.flankMoves = (st.flankMoves || 0) + 1; this.stats.flankMoves++; return true; }
+        st.flankSettled = true; // no walkable flank route: fight from here
+      }
+    }
     if (enemies.length && target && (st.order === 'attack' || (st.order === 'breach' && st.pausedWorker))) {
       if (now < (st.reactAt || 0)) { st.status = 'reacting'; return true; }
       const dist = Math.hypot(target.x - p.x, target.y - p.y, target.z - p.z);
@@ -283,7 +297,7 @@ class TacticalRuntime {
     // revalidates preconditions naturally; a vanished node produces target_gone.
     const threatFresh = st.lastThreatAt !== null && now - st.lastThreatAt <= this.defaults.forgetMs;
     if (!threatFresh && !enemies.length && !st.heardCallout && ['engaged', 'reacting', 'in_cover', 'holding', 'alerted', 'taking_cover', 'retreating'].includes(st.status)) {
-      st.status = 'idle'; st.targetId = null; st.cover = null; st.lastSeen = null;
+      st.status = 'idle'; st.targetId = null; st.cover = null; st.lastSeen = null; st.flankTargetId = null; st.flankSettled = false; st.flankGoal = null;
       if (st.pausedWorker) {
         const resumed = this.runtime.worker.resume(rec.id);
         if (resumed.ok) { st.pausedWorker = false; st.resumed++; this.stats.resumed++; this.runtime.record('tactic:worker_resumed', { botId: rec.id }); }
