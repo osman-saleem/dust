@@ -28,6 +28,37 @@ class TacticalRuntime {
       suppressRadius: clampNum(options.suppressRadius, 0.2, 10, 2.2), suppressMs: clampNum(options.suppressMs, 100, 10000, 1400), suppressErrorScale: clampNum(options.suppressErrorScale, 1, 5, 1.6) };
     this.stats = { registered: 0, contacts: 0, interruptions: 0, resumed: 0, shots: 0, hits: 0, retreats: 0, coverMoves: 0, reloads: 0, roundsLoaded: 0, dryReloads: 0, flinches: 0, formationMoves: 0, calloutMoves: 0, searchMoves: 0, flankMoves: 0, suppressions: 0 };
   }
+  // Derived weapon/tuning baseline for balancing: shots to kill a 100 hp
+  // target and time-to-kill (first shot at t=0, then weapon shot spacing or
+  // bow nock time), plus the currently active tunables. Pure read-only copy.
+  balanceSnapshot() {
+    const targetHealth = 100, weapons = {};
+    for (const id of ['rifle', 'uzi', 'bow']) {
+      const dmg = id === 'bow' ? { body: config.ARROW_DAMAGE_BODY, headshot: config.ARROW_DAMAGE_HEADSHOT } : rules.GUN_SPECS[id].damage;
+      const spacing = id === 'bow' ? this.defaults.bowReloadMs : rules.GUN_SPECS[id].intervalMs;
+      const shotsBody = Math.ceil(targetHealth / dmg.body), shotsHead = Math.ceil(targetHealth / dmg.headshot);
+      weapons[id] = { damageBody: dmg.body, damageHead: dmg.headshot, shotsBody, shotsHead, shotSpacingMs: spacing, timeToKillBodyMs: (shotsBody - 1) * spacing, timeToKillHeadMs: (shotsHead - 1) * spacing,
+        magazine: id === 'bow' ? 1 : rules.GUN_SPECS[id].magazine, ammoId: id === 'bow' ? 'arrow' : rules.GUN_SPECS[id].ammoId };
+    }
+    const t = this.defaults, tunables = {};
+    for (const k of ['reactionMs', 'aimErrorDeg', 'sightRange', 'attackRange', 'forgetMs', 'coverRange', 'retreatHealth', 'retreatDistance', 'contactTtlMs', 'reloadMs', 'bowReloadMs', 'flinchMs', 'flinchMaxMs', 'calloutStop', 'suppressRadius', 'suppressMs', 'suppressErrorScale']) tunables[k] = t[k];
+    return JSON.parse(JSON.stringify({ targetHealth, weapons, tunables }));
+  }
+  // Live tuning: changes the defaults used by FUTURE registrations (already
+  // registered fighters keep their captured values). Known keys are clamped
+  // to safe ranges; unknown / non-numeric values are ignored. Returns count.
+  setTuning(patch = {}) {
+    if (!patch || typeof patch !== 'object') return 0;
+    const BOUNDS = { reactionMs: [0, 10000], aimErrorDeg: [0, 45], sightRange: [1, 180], attackRange: [1, 180], forgetMs: [0, 60000], coverRange: [1, 50], retreatHealth: [0, 100], retreatDistance: [0, 50], contactTtlMs: [1000, 60000], reloadMs: [100, 10000], flinchMs: [0, 2000], flinchMaxMs: [100, 5000], calloutStop: [0.5, 12], bowReloadMs: [100, 10000], suppressRadius: [0.2, 10], suppressMs: [100, 10000], suppressErrorScale: [1, 5] };
+    let changed = 0;
+    for (const [key, range] of Object.entries(BOUNDS)) {
+      if (patch[key] === undefined) continue;
+      const v = Number(patch[key]); if (!Number.isFinite(v)) continue;
+      this.defaults[key] = clampNum(v, range[0], range[1]); changed++;
+    }
+    if (changed) this.runtime.record('tactic:tuning', { changed });
+    return changed;
+  }
   squad(id) { const key = String(id || 'default'); if (!this.squads.has(key)) this.squads.set(key, new SquadBlackboard(key)); return this.squads.get(key); }
   register(botId, options = {}) {
     const rec = this.runtime.get(botId); if (!rec) return null;
