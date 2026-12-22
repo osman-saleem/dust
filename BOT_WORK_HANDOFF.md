@@ -1,6 +1,6 @@
 # Dust bot work — current handoff for the next agent
 
-**As of:** 2026-12-21, after Phase 7 completed, the base-generation branch was integrated, and navigation slice 1 landed. The basegen merge is `dadf700` (it caught its branch up with `ca349e0`; original feature commits `26b1b12`, `b2fa24c`, `3150f18`). Navigation feature `a82a58c` was merged as `e521fd3` (pushed); this ledger/handoff update is the following docs commit (then-current `master` = `origin/master`; working tree clean at handoff time). Previous slices: Phase 7 `10e5bec` / merge `812060d`, first mission controller `b820aef` / merge `3da4508`, docs `df80014` / `f1d3de0`.
+**As of:** 2026-12-21, after Phase 7 completed, the base-generation branch was integrated, navigation slice 1/1b landed, and bot hunger/water depletion became visible in `/navstatus`. The basegen merge is `dadf700` (it caught its branch up with `ca349e0`; original feature commits `26b1b12`, `b2fa24c`, `3150f18`). Navigation slice 1 feature `a82a58c` was merged as `e521fd3`; dynamic collision obstacles + bot survival slice 1b feature `f7f18ea` was merged as `138138e`; the navstatus Needs-line follow-up `4a5c6cc` was merged as `aef3671` (all pushed); this ledger/handoff update is the following docs commit (then-current `master` = `origin/master`; working tree clean at handoff time). Previous slices: Phase 7 `10e5bec` / merge `812060d`, first mission controller `b820aef` / merge `3da4508`, docs `df80014` / `f1d3de0`.
 Project: `C:\Users\Osman\Documents\deepseek-harness\default-workspace\qwen4-local\test_qwen_proj`.
 
 This file is the **current-state** handoff. The older design document
@@ -21,7 +21,7 @@ tuning lab) is NOT started. So only Phase 8 remains.**
 |---|---|---|
 | 1 Bot actors | done | server bots, replication, targets, persistence |
 | 2 Actions/rules | done | authoritative gather/craft/transfer/build/furnace/gun/bow actions |
-| 3 Navigation | **in progress again — map-scale slice 1 landed** | old polygon A*/steering small-arena slice still exists; new whole-island terrain graph + `/walkto` walking. Buildings/floors/doors and dynamic integration are still to do. See §6.1. |
+| 3 Navigation | **in progress — slice 1 + 1b landed** | old polygon A*/steering small-arena slice still exists; new whole-island terrain graph + `/walkto` walking now avoids LIVE dynamic tree/node/log/rock/cabin collision footprints and replans when they change; all living bots drain hunger/water, visible in `/navstatus`. Constructed buildings/floors/doors and dynamic-mesh integration are still to do. See §6.1. |
 | 4 World view + WorkerRunner | done | perception, script runner, interrupt/resume |
 | 5 JobBoard / BaseManager / production | **done to acceptance scope** | bills, recipes, smelt/craft, build orders, gathers, reservations, multi-container, raid package. See §4 for polish limits. |
 | 6 Tactical combat | **done** | perception, orders, roles, formations, suppression, flanking, callouts, flinch, bow, patrols, chat commands; plus Phase 7 defense orders for working defenders. See §5. |
@@ -38,13 +38,20 @@ jobs. In `812060d`: `campaign_unit.js` **13/13**, `tactics_defense_unit.js`
 **Current user priority is navigation, not Phase 8.** They need a bot to walk
 properly around the map and eventually in/out of buildings through real doors.
 The agreed staged plan is: slice 1 whole-island terrain walking + a manual
-in-game test control (landed here), slice 2 sync real builds/deployables/
-floors/obstacles into dynamic navigation tiles, slice 3 doors (approach →
-open → cross → close, locked/authorized, interruption/replan), slice 4 move
+in-game test control (landed), slice 1b live dynamic trees/nodes/logs/rocks
+collision avoidance + walking-bot hunger/water (landed; the user explicitly
+corrected that these pieces are dynamic and spawn/respawn/are chopped, so the
+overlay must update live), slice 2 sync real constructed builds/deployables/
+floors/doorways into layered navigation, slice 3 doors (approach → open →
+cross → close, locked/authorized, interruption/replan), slice 4 move
 WorkerRunner/tactics/missions fully onto it and tune performance. The latest
-verification (`e521fd3`) is `terrain_navigation_unit.js` **11/11**,
-`base_blueprints_unit.js` **36/36**, full **37-probe sweep green** on branch
-`a82a58c` and merged primary `e521fd3`, required suite **163/163**. Basegen
+verification (`aef3671`) is `terrain_navigation_unit.js` **11/11**,
+`nav_obstacles_unit.js` **11/11**, `base_blueprints_unit.js` **36/36**, full
+**38-probe sweep green** on branch `4a5c6cc` and final merged primary
+`aef3671`, required suite **163/163**; real-Edge
+`nav_obstacles_browser.js` **LIVE_BROWSER_OK true / exit0** on final merged
+master. (Slice 1b feature branch `f7f18ea`/merge `138138e` was also swept
+38/38 on both branch and merged primary; basegen
 real-browser `basegen_browser.js` **6/6** and `basegen_walk.js` **11/11** also
 passed on the integration merge `dadf700`; a temporary real-Edge smoke typed
 `/spawnbot Walker` then `/walkto` and watched the bot walk from (160,-160) to
@@ -101,7 +108,8 @@ sweeps were foreground and passed.
 
 | Area | Probes |
 |---|---|
-| **Navigation slice 1 (new)** | `terrain_navigation_unit.js` 11/11 — whole-island terrain graph, A*/string-pull routes, `/spawnbot`→aimed `/walkto`, `/navstatus`, stop, real detour walking on Room.tick. Direct real-Edge smoke also passed (typed `/spawnbot Walker`, `/walkto`; bot arrived at aimed 180,-160 on terrain, zero page errors). |
+| **Navigation slice 1** | `terrain_navigation_unit.js` 11/11 — whole-island terrain graph, A*/string-pull routes, `/spawnbot`→aimed `/walkto`, `/navstatus`, stop, real detour walking on Room.tick. |
+| **Navigation slice 1b (newest)** | `nav_obstacles_unit.js` 11/11 — inflated circle overlay/A*/string-pull avoid tree, goal/start blocked refusals, chunk feed validated, obstacle-following walk, dynamic tree spawn/removal mid-walk replans, r1.5 tree on top of bot -> bounded depenetration escape + replan, blocked-goal clean stop, walking/idle hunger+water drain/clamp/broadcast/restore and `/navstatus Needs:` values. `nav_obstacles_browser.js` (real Edge, not in fast sweep): LIVE_BROWSER_OK true/exit0 on final merged master — automatic catalog sync 32,657 footprints, typed `/spawntree pine` mid-walk increments to 32,658/revision2, bot escapes/replans/arrives, vitals replicated, zero page errors. |
 | **Base blueprints (merged from other branch)** | `base_blueprints_unit.js` 36/36; real-browser `basegen_browser.js` 6/6 and real-physics `basegen_walk.js` 11/11 passed on merge `dadf700`. Docs: `docs/base-blueprints.md`; command `/basegen [style] [seed]`. |
 | **Phase 7 mission/defense (new)** | `mission_unit.js` 13/13 (walled C4 `/mission` slice), `campaign_unit.js` 13/13 (autonomous `/campaign` acceptance + scouting + death-drop/recovery checks), `tactics_defense_unit.js` 6/6 (visible-threat defense order, craft interrupt/refund, same-run resume, hold respected) |
 | In-game commands | `showcase_commands_unit.js` 11/11, `chat_commands_unit.js` 17/17, `work_command_unit.js` 11/11, `squad_commands_unit.js` 7/7 |
@@ -112,11 +120,11 @@ sweeps were foreground and passed.
 | Breach (PASS lines, not a single n/n) | `breach_unit.js` 4 PASS lines, `breach_tactics_unit.js` 8 PASS lines (both rerun green after Phase 7 changes) |
 | Older (not in the per-round sweep) | `navigation_unit.js`, `persistence_unit.js`, `world_view_unit.js` — `world_view_unit.js` has a known pre-existing flake (export-equality includes `savedAt: new Date().toISOString()`); it passed 22/22 in some runs |
 
-The full sweep used for the navigation slice (37 probes, all green on branch
+The full sweep used for navigation slice 1b (38 probes, all green on branch
 and merged primary; run it again before declaring a slice done):
 
 ```powershell
-.\.qwen\run-probes.ps1 -Probes 'dbg/task1_hq_metal.js','dbg/task2_item_models.js','dbg/task3_furnace.js','dbg/task13_multiplayer.js','dbg/terrain_navigation_unit.js','dbg/base_blueprints_unit.js','dbg/mission_unit.js','dbg/campaign_unit.js','dbg/tactics_defense_unit.js','dbg/showcase_commands_unit.js','dbg/chat_commands_unit.js','dbg/work_command_unit.js','dbg/squad_commands_unit.js','dbg/agents_unit.js','dbg/actions_unit.js','dbg/worker_unit.js','dbg/jobs_unit.js','dbg/tactics_unit.js','dbg/tactics_fire_discipline_unit.js','dbg/tactics_formation_unit.js','dbg/tactics_callout_help_unit.js','dbg/tactics_bow_unit.js','dbg/tactics_patrol_unit.js','dbg/tactics_flanking_unit.js','dbg/tactics_suppression_unit.js','dbg/tactics_balance_unit.js','dbg/raid_package_unit.js','dbg/multi_container_unit.js','dbg/cross_container_unit.js','dbg/slot_reservation_unit.js','dbg/bill_dependency_unit.js','dbg/smelt_bill_unit.js','dbg/craft_bill_unit.js','dbg/bill_gather_unit.js','dbg/wood_source_unit.js','dbg/build_order_unit.js','dbg/furnace_reservation_unit.js' -Tag 'full'
+.\.qwen\run-probes.ps1 -Probes 'dbg/task1_hq_metal.js','dbg/task2_item_models.js','dbg/task3_furnace.js','dbg/task13_multiplayer.js','dbg/terrain_navigation_unit.js','dbg/nav_obstacles_unit.js','dbg/base_blueprints_unit.js','dbg/mission_unit.js','dbg/campaign_unit.js','dbg/tactics_defense_unit.js','dbg/showcase_commands_unit.js','dbg/chat_commands_unit.js','dbg/work_command_unit.js','dbg/squad_commands_unit.js','dbg/agents_unit.js','dbg/actions_unit.js','dbg/worker_unit.js','dbg/jobs_unit.js','dbg/tactics_unit.js','dbg/tactics_fire_discipline_unit.js','dbg/tactics_formation_unit.js','dbg/tactics_callout_help_unit.js','dbg/tactics_bow_unit.js','dbg/tactics_patrol_unit.js','dbg/tactics_flanking_unit.js','dbg/tactics_suppression_unit.js','dbg/tactics_balance_unit.js','dbg/raid_package_unit.js','dbg/multi_container_unit.js','dbg/cross_container_unit.js','dbg/slot_reservation_unit.js','dbg/bill_dependency_unit.js','dbg/smelt_bill_unit.js','dbg/craft_bill_unit.js','dbg/bill_gather_unit.js','dbg/wood_source_unit.js','dbg/build_order_unit.js','dbg/furnace_reservation_unit.js' -Tag 'full'
 ```
 
 ### Per-slice workflow the user requires (followed for every slice so far)
@@ -322,7 +330,7 @@ campaign/base/bot persistence is Phase 8.
 
 ---
 
-## 6.1 Navigation — ACTIVE WORK (slice 1 landed; slices 2–4 next)
+## 6.1 Navigation — ACTIVE WORK (slice 1 + 1b landed; constructed structures/doors next)
 
 The user has paused feature/economy work and explicitly wants navigation
 solved first: a bot must walk properly across the map and, in later slices,
@@ -331,78 +339,155 @@ hold until navigation is good.**
 
 **Agreed slice plan**
 
-1. **DONE (this handoff): map-scale terrain graph + manual in-game test
-   control** — independent `TerrainNavigator` / `TerrainWalker` in
-   `server/agents/terrain-navigation.js`; `/spawnbot` bot can be commanded with
-   `/walkto`; inspect with `/navstatus`. Terrain-only.
-2. **NEXT: real structures in dynamic navigation** — a `NavWorld` adapter that
-   derives walkable/blocking geometry from authoritative `world.builds` and
+1. **DONE — slice 1: map-scale terrain graph + manual in-game test control**;
+   **DONE — slice 1b: live dynamic scenery collision avoidance + walking-bot
+   hunger/water.** `TerrainNavigator` / `TerrainWalker` live in
+   `server/agents/terrain-navigation.js`; `/spawnbot` bot commanded with
+   `/walkto`, inspected with `/navstatus`.
+2. **NEXT: real constructed structures in navigation** — a `NavWorld` adapter
+   deriving walkable/blocking geometry from authoritative `world.builds` and
    `world.deployables`: foundation/floor tops (raised surfaces), walls as
-   blockers, doorway openings, stairs/vertical links if modelled, furniture
-   footprints (e.g. chest/furnace), trees/rocks; update only affected tiles on
-   build/place/remove/destroy; preserve/replan active paths. `/basegen`
-   installations are real world geometry ready to consume. Do not hardcode a
-   second base layout for nav.
-3. **Doors** — attach each real door deployable to its real wall_doorway portal;
-   closed/locked/authorized state gates traversal. Add auto door interaction:
+   blockers, doorway openings, stairs/vertical links, chests/other building
+   furniture footprints, and door portals. Build the mesh from actual records
+   (including `/basegen` installations), update affected tiles on place/
+   remove/destroy, and replan active paths. **Do not conflate this with the
+   scenery feed below**: slice 1b handles live trees/resource nodes/logs/
+   boulders/cabin, not constructed bases.
+3. **Doors** — attach each real door deployable to its real wall_doorway
+   portal; closed/locked/authorized state gates traversal. Auto interaction:
    approach near-side standing point → face → open via real action → wait for
-   authoritative replication/clearance → cross to far-side point fully clear of
-   swing → optionally close behind. Needs a real `closeDoor`/generic `useDoor`
-   WorkerRunner primitive (current only `openDoor` which always opens). Handle
-   locked/unauthorized refusal, door busy/teammate lease, interruption/replan
-   if closed/destroyed mid-pass, combat/urgent leave-open policy.
+   authoritative replication/clearance → cross to far-side point fully clear
+   of swing → optionally close behind. Needs a real `closeDoor`/generic
+   `useDoor` WorkerRunner primitive (current only `openDoor` which always
+   opens). Handle locked/unauthorized refusal, door busy/teammate lease,
+   interruption/replan if closed/destroyed mid-pass, combat/urgent leave-open.
 4. **Integration + performance** — WorkerRunner `goto`, patrols, tactical
-   movement and missions use the same navigator; remove hand-authored
-   arena/gate assumptions; hierarchical/lazy tiles, caching, dynamic actor
-   avoidance separate from baked/passability mesh. Only then tune LOD.
+   movement and missions use the same navigator; remove hand-authored arena/
+   gate assumptions; hierarchical/lazy tiles, caching, dynamic actor avoidance
+   separate from passability mesh. Only then tune LOD.
 
 **What exists now (must not overclaim):**
 
-- `server/agents/terrain-navigation.js`: `TerrainNavigator` bakes a static
-  whole-island 8 m grid (8400 m square → 1051×1051 = 1,104,601 samples;
-  372,258 walkable dry nodes above water>0.2 with local terrain gradient
-  ≤1.0; node edge bitmask). Edges check slope/distance, cardinal clearance for
-  diagonals, and quarter/half/three-quarter samples for water + steep strips.
-  Binary-heap A* with octile heuristic and squared-slope penalty uses reusable
-  typed arrays (stamps, closed, gScore, cameFrom, ~30 MB once per process).
-  Routes are string-pulled using continuous terrain sampling every ≤2 m to
-  exact start → a few natural corners → exact goal. `getTerrainNavigator()`
-  lazily caches one shared instance; measured first bake ~0.9 s, local
-  queries 0–1 ms, 1.86 km corridor query small (<1 s); deterministic 60-pair
-  sweep validates all smoothed segments. Unwalkable water/steep/out-of-world
-  endpoints get clear failures; separated islands return `unreachable`.
-- `TerrainWalker` (`runtime.terrainWalker`, `room.botWalkTo/botStopWalk/
-  botWalkState`): moves only a free plain bot along a planned terrain polyline
-  at 3.2 m/s on Room.tick, y from `sampleTerrain`, real x/z progression (no
-  goal teleport), broadcasts state, exact arrival, cancel in place, reset on
-  restore, cancel on remove. Refuses WorkerRunner/action-busy, registered
-  tactics fighters, and arena-nav-active bots in the command layer.
-- `/walkto [botId] [x z|stop]` in commands.js: no explicit target uses strict
-  look-ray ground hit via `payload.target`; no botId chooses latest still-alive
-  bot created by this client (`spawnBotCommand` sets `_extra.spawnedBy`);
-  explicit `x z` allows remote targets beyond 120 m; `stop` cancels. `/navstatus
-  [botId]` prints state, remaining distance, waypoint index/count, cost, raw/
-  smoothed node counts, expanded count/ms. `/help` lists both; client
-  `sendChat` regex includes `walkto`. **Every success/failure chat explicitly
-  says terrain-only: walls/doors/trees are not modelled yet.** Probe
-  `dbg/terrain_navigation_unit.js` 11/11; temporary real-Edge smoke typed
-  commands and watched a bot arrive at (180,-160), zero page errors.
-- **Explicitly NOT in slice 1:** any building/wall/door/furniture/tree/rock
-  collision in the terrain graph, floors/stairs/vertical levels, automatic
-  door opening/closing, dynamic actor collision beyond this walker (it simply
-  follows terrain), mapping WorkerRunner/tactics goto to global nav. The old
-  `navigation.js` is still a hand-bounded small arena for existing probes/
-  tactics; do not present it as map nav. A bot can currently walk through a
-  building footprint because buildings are not in the graph yet.
+- **Terrain graph.** `TerrainNavigator` bakes a static whole-island 8 m grid
+  (8400 m square → 1051×1051 = 1,104,601 samples; 372,258 walkable dry nodes
+  above water>0.2 with local gradient ≤1.0; edge bitmask). Edges check slope/
+  distance, cardinal clearance for diagonals, quarter/half/three-quarter
+  samples for water + steep strips. Binary-heap A* with octile heuristic/
+  squared-slope penalty uses reusable typed arrays (~30 MB once per process).
+  Terrain string-pull samples every ≤2 m; exact start/corners/exact goal.
+  `getTerrainNavigator()` lazily caches one instance; first bake ~0.9 s, local
+  terrain queries 0–1 ms.
+- **LIVE dynamic scenery obstacles (slice 1b).** The user explicitly reminded
+  that trees/nodes/logs etc are dynamic pieces, not hard-coded map data:
+  they spawn/respawn/are chopped and must change the walkable navigable
+  places. Do not replace this with a static baked obstacle list.
+  - Client stage `17-loop-multiplayer.js` reads the live rendered `colliders`
+    array. `navObstacleTriple(c)` includes type-0 tree trunks/harvestable
+    resource nodes/furnaces as real radius circles, alive type-2 fallen logs/
+    branches and type-3 boulders as conservative bounding circles computed
+    from all their real XZ footprint vertices, and type-4 only for original
+    static cabin collider identities captured at first welcome. Dynamic
+    constructed walls/doors/foundations/chests are intentionally NOT in this
+    feed yet.
+  - `syncNavObstaclesNow()` runs automatically shortly after welcome, every
+    0.5 s from the multiplayer update against a FNV signature of quantized
+    triples, and forces a final freshness check right before `/walkto` sends
+    its chat op. Only a real collider add/remove/change causes resend. It
+    sends `nav:obstacles` v1 chunks (≤3000 circles each; 32,657 real static
+    footprints → 11 parts, quantized flat triples `[round(x*10), round(z*10),
+    ceil(r*100)]`, compact JSON ~580 KB total). `stats.navSync` exposes last
+    sync {seq,total,parts,sig,at}, `navSyncCount`; signature resets on welcome.
+  - `Room.handleOp 'nav:obstacles' → receiveNavObstaclePart` validates types/
+    bounds/sequence/part coverage, accumulates, and atomically installs
+    derived in-memory `navObstacles {revision,circles,rawCount,receivedAt,
+    source}`; increments revision on each complete snapshot. It is never
+    persisted; `restoreState` clears it. Live real catalog: 32,657 footprints
+    = 26,683 trees + 2,013 resource nodes/etc. type0 plus 2 more type0, 2,336
+    type2 logs/branches, 1,598 boulders, 25 cabin boxes.
+  - `TerrainNavigator.buildObstacleOverlay(circles,{agentRadius:0.36,padding:
+    0.04,revision})` inflates each by clearance 0.40 m (real generated trees
+    have trunk radii up to ~1.5 m, not just 0.26 m), marks typed per-room
+    `blockedNodes`/`blockedEdges`, and builds a sparse cell bucket index.
+    A* rejects blocked nodes/directed edges; `segmentWalkable`/string-pull
+    also requires exact points/0.2 m-sampled segments be `_pointObstacleFree`
+    in addition to terrain checks. Overlay cache is per revision via
+    `Room.getTerrainObstacleOverlay()`; real full-catalog overlay build
+    measured ~88–97 ms, 24,237 blocked grid nodes / ~134,863 nonzero edge
+    masks. Real catalog plans: local 0–1 ms; 1.86 km route ~21 ms/8 waypoints/
+    ~2.25 km; 2.9 km route ~65 ms/18 waypoints. Circles over-approximate logs/
+    boulders rather than exact silhouettes, so some clearances are
+    conservative. If no client catalog was ever synced (raw headless command
+    probes) `/walkto` honestly falls back to terrain-only text.
+  - **Live replanning.** `TerrainWalker` records room catalog revision. On
+    next `Room.tick` after any revision change it rebuilds/uses the overlay
+    and calls A* from the bot's actual current position to the same goal.
+    Success updates waypoints/cost/nodes/timing, increments `state.replans`,
+    records `nav:terrain_replanned` {reason:'obstacle_catalog_changed',
+    catalogRevision,...}. If the new piece overlaps the bot, `nearestFreePoint`
+    resolves penetration (iterative push out of inflated circles; radial
+    nearest walkable-free fallback bounded ≤12 m), records
+    `nav:terrain_escaped_obstacle` distance and increments `state.escapes`,
+    then plans from the resolved position. If goal became blocked/fails,
+    state becomes failed with `replan_goal_blocked` etc, event
+    `nav:terrain_failed {cause:'obstacle_catalog_changed'}`, and the walker
+    immediately clears moving/speed and broadcasts stopped state — never
+    keeps sliding into the new obstacle. Clearing obstacles sends an empty
+    catalog, clears overlay cache and replans direct. `/walkto` also refuses
+    start/goal inside a footprint (`start_blocked`/`goal_blocked`) with clear
+    guidance. `/navstatus` shows obstacle-aware count/rev, replans/escapes.
+- **Bot hunger/water (slice 1b).** `AgentRuntime.tick` drains hunger/water
+  for EVERY living bot on authoritative Room time at `rules.SURVIVAL_RATES`
+  normal 1 point/minute walking or idle (10/min if sprinting flag), clamped
+  at 0; no starvation/dehydration damage is invented, matching owner-client
+  semantics. Values are real bot player fields, broadcast in ordinary
+  `player:state` (terrain walker broadcasts every moving tick, so remote
+  snapshots visibly lower while walking), and restored from saved player
+  values instead of resetting to 100. `/navstatus` appends `Needs: hunger
+  X.XX/100, water X.XX/100` for the authoritative bot so the user can watch
+  depletion in-game; HUD bars remain the local human's vitals. Measured ~8.1 s
+  obstacle-detour walk drained both by ~0.135, health stayed100; continues
+  idling; persistence round-trip verified. `agents_unit` still expects
+  exactly80 patrol player:state broadcasts and passes; do not add generic
+  periodic idle broadcasts for all bots without adjusting that contract.
+- **`/walkto [botId] [x z|stop]` / `/navstatus [botId]`.** No explicit target
+  uses strict look-ray `payload.target`; no botId picks latest still-alive
+  bot this client spawned (`_extra.spawnedBy`); explicit x z reaches remote
+  coordinates; stop cancels. Replies report route/cost/nodes/A* metrics;
+  with live catalog success starts `Static collision avoidance ON: N synced
+  collision footprints ... revision R` and still warns constructed walls/
+  doors/floors + other dynamic structures not modelled. Without catalog the
+  old `Terrain-only slice...` warning is used. Both commands listed in
+  `/help`; client strict-target regex includes walkto. Only free plain bots
+  accepted; WorkerRunner/action-busy/tactical-fighter/arena-nav-active are
+  refused as before.
+- **Explicitly NOT yet:** constructed walls/doors/foundations/floors/stairs/
+  chests and true multi-level/door portal navigation; dynamic building
+  colliders are excluded from the scenery feed (cabin only original static
+  type4). No exact log/boulder shapes; no bot-vs-bot collision avoidance or
+  door open state machine in this walker. Old `navigation.js` remains small
+  hand-bounded arena for existing probes/tactics. A `/walkto` bot still
+  cannot enter `/basegen` through its real door or climb stairs; it may not
+  path around newly placed player walls/chests until slice2.
 
-**How the user will test it:** start-server.bat, refresh browser, `/spawnbot
-Scout` aimed at ground (reply shows `bot-1`), aim at destination, `/walkto`
-(or `/walkto bot-1 <x> <z>` for far coordinates), `/navstatus` while walking,
-`/walkto bot-1 stop` to cancel. Use open terrain for slice 1; do not judge
-doors/interiors until slices 2–3. Also `/walkto` target ground click is sent by
-the normal client `sendChat` strict ray. A medium scenic detour worth trying:
-spawn at (-2432,-304), `/walkto bot-1 -2232 -240` — ~280 m route bends around
-the blocked straight line, in ~88 s simulated at3.2 m/s.
+**How the user will test it:** restart Dust server (`start-server.bat`;
+Ctrl+C old process first; optionally delete `.dust/state.json` while stopped
+for fresh world), hard-refresh browser, `/spawnbot Scout` aimed at open ground
+(reply shows `bot-1`), aim at destination and `/walkto` (or `/walkto bot-1
+<x> <z>` far). Reply should say `Static collision avoidance ON: 32657 synced
+collision footprints ... revision 1` (count may shift as pieces change).
+While walking run `/navstatus` (or `/navstatus bot-1`) repeatedly: watch
+`Needs:` hunger/water fall, and see state/waypoints/obstacle count. To verify
+dynamic changes, aim a `/spawntree pine` at the road ahead while it walks;
+within ~0.5–1 s the bot should replan (status shows `Live obstacle replans: 1`
+and maybe escapes) and continue around the r1.5 trunk. If the tree appears on
+top of the bot it backs out to the nearest free point before replanning; if
+the destination becomes a trunk, it reports failed `replan_goal_blocked` and
+stops. `/walkto bot-1 stop` cancels. For contrast with prior behavior, aim
+directly at a tree: reply says destination is inside a solid static obstacle
+footprint. Use open terrain for visual tests; constructed interiors/doors
+remain next slices. A long scenic terrain+obstacle route: `(160,-160) →
+(-2432,-304)` real catalog ~2.9 km/18 waypoints/~15 min at3.2m/s (plan65 ms).
+Do not run this expecting delivered built-base interiors yet.
 
 ## 6.2 Base blueprint generation — merged from the other agent
 
@@ -448,7 +533,10 @@ From `AI_AGENT_HANDOFF.md` §6 "Phase 8 — Hardening and tuning lab":
   `missions` tick → bots; `tactics` observe/tickBot; after worker/arena nav,
   `terrainWalker.tickBot` for `/walkto` before fixed route), WorldView;
   `remove(id,{dropItems,cause})`; `restoreState` resets derived missions/
-  defenses/terrain walks.
+  defenses/terrain walks. Also drains hunger/water for every living bot each
+  tick (`rules.SURVIVAL_RATES`, normal1/min, clamp0, no starvation damage);
+  restores bot vitals from saved player data. Do not add generic periodic idle
+  broadcasts without updating `agents_unit`'s exactly80 patrol-state contract.
 - `server/agents/actions.js` — authoritative timed actions (gather, craft,
   transfer/deposit/withdraw, build/place, furnace, bow/gun, plantC4...).
 - `shared/game-rules.js` — items, 13 CRAFT_RECIPES, GUN_SPECS, yields.
@@ -456,10 +544,14 @@ From `AI_AGENT_HANDOFF.md` §6 "Phase 8 — Hardening and tuning lab":
 - `server/agents/navigation.js` — OLD hand-bounded arena navmesh (worker tests
   and local tactics); has addWall/setDoor/gate portal concepts but not
   automatically driven by world builds/doors, and no global map.
-- `server/agents/terrain-navigation.js` — NEW slice1 map-scale terrain-only
-  `TerrainNavigator` (8 m whole-island graph, A*, sampled string-pull) and
-  `TerrainWalker` (real Room-clock movement for `/walkto`). No structures/
-  doors/vertical layers yet. This is the active development area.
+- `server/agents/terrain-navigation.js` — ACTIVE slice1/1b `TerrainNavigator`
+  (8 m whole-island graph, A*, sampled string-pull, `buildObstacleOverlay`,
+  `nearestFreePoint`, `_pointObstacleFree`/`_segmentObstacleFree`,
+  `segmentWalkable(...,overlay)`) and `TerrainWalker` (real Room-clock
+  movement for `/walkto`; stores catalogRevision, live replans on obstacle
+  revision change, escapes depenetration, clean stop on replan failure).
+  **Scenery obstacles only**; no constructed walls/doors/floors or vertical
+  layers yet. This is the active development area.
 - `server/base-blueprints.js` + `docs/base-blueprints.md` — merged other-agent
   blueprint generator/validator/materializer and `/basegen`; real placement
   records only, no bot construction planner/nav consumption yet.
@@ -481,35 +573,54 @@ From `AI_AGENT_HANDOFF.md` §6 "Phase 8 — Hardening and tuning lab":
   `getMission`, `listMissions`, `createDefense`, `getDefense`, `listDefenses`,
   `enableNavigation`, `createBaseManager`, `getBaseManager`, `botRunScript`,
   `spawnBot`, `removeBot(id, options)`, `dropBotLoot(rec)`, **`botWalkTo`**,
-  **`botStopWalk`**, **`botWalkState`**, etc.
+  **`botStopWalk`**, **`botWalkState`**, **`receiveNavObstaclePart`** (op
+  `nav:obstacles` chunk accumulator/validator), **`getTerrainObstacleOverlay`**
+  (per-revision lazy overlay cache), derived `navObstacles` catalog, etc.
 - `server/commands.js` — all slash commands incl. `tacticsDemoCommand`,
   `baseDemoCommand`, `missionDemoCommand`, `campaignDemoCommand`,
-  `basegenCommand`, **`walkToCommand`**, **`navStatusCommand`**.
+  `basegenCommand`, **`walkToCommand`** (obstacle-aware replies/refusals),
+  **`navStatusCommand`** (`walkStatusText` includes static avoidance/replans
+  and the live `Needs: hunger/water` line).
 - `server/furnace.js` — deterministic furnace normalize/clone/simulate.
 - `client/stages/17-loop-multiplayer.js` — `sendChat` strict look-ray target
-  regex includes `...|mission|campaign|walkto`.
-- `dbg/` — 41 `*_unit.js` probes (newest `terrain_navigation_unit.js` 11/11;
-  plus base_blueprints_unit36, Phase7 mission13/campaign13/defense6) + `task*`
-  browser/required suites + basegen browser/walk probes + screenshots.
-  `.qwen/run-probes.ps1`.
+  regex includes `...|mission|campaign|walkto`. Slice1b live collision feed:
+  `navObstacleTriple`, `syncNavObstaclesNow` (automatic shortly after welcome,
+  0.5 s signature check in update, forced before `/walkto`), chunks v1
+  `nav:obstacles`; captures original cabin type4 collider identities
+  (`navBaseColliders`) at first welcome and resets `navSyncSig` each welcome;
+  `stats.navSync`/`navSyncCount`. `04-collision-world.js` exposes the live
+  `colliders` array it reads; add/removeCollider there remains the canonical
+  mutation path.
+- `dbg/` — 42 `*_unit.js` probes (newest `nav_obstacles_unit.js` 11/11 and
+  `terrain_navigation_unit.js` 11/11; plus base_blueprints_unit36, Phase7
+  mission13/campaign13/defense6) + `task*` browser/required suites + basegen
+  browser/walk probes + **`nav_obstacles_browser.js`** real-Edge live dynamic
+  tree spawn/replan/vitals probe + screenshots. `.qwen/run-probes.ps1`.
 - `todo-progress.md` — append-only ledger; last entries cover basegen merge
-  (`dadf700`) and navigation slice1 (`a82a58c`, merge `e521fd3`) with full
-  37-probe verification totals.
+  (`dadf700`), navigation slice1 (`a82a58c`/`e521fd3`) and now navigation
+  slice1b dynamic obstacles+vitals (`f7f18ea`/`138138e`, fix `4a5c6cc`/
+  `aef3671`) with full38-probe totals and real-browser verification.
 - `BOT_WORK_HANDOFF.md` — this file. `AI_AGENT_HANDOFF.md` — original design +
   roadmap (older status text only; use this handoff).
 
 ## 9. Suggested first moves for the next agent
 
-1. `git status`, `git log --oneline -10`, skim the last ledger entry and README
-   `Navigation slice 1 — whole-island terrain walking + /walkto` (plus §6.1
-   above). Confirm basegen is on master (`dadf700`).
-2. Run `node dbg/terrain_navigation_unit.js` (11/11) and re-run the full
-   37-probe sweep from clean master. Remember port8021/user-server rule §2;
-   confirm required163/163, terrain11/11, basegen unit36/36 and other totals.
-   The user will manually test `/spawnbot` then `/walkto`; keep the always-on
-   terrain-only warning until building/door slices actually land.
+1. `git status`, `git log --oneline -12`, skim the last ledger entry and README
+   `Navigation slice 1 — whole-island terrain walking, dynamic collision
+   avoidance, bot vitals + /walkto` (plus §6.1 above). Confirm `aef3671` is on
+   master and basegen `dadf700` still is.
+2. Run `node dbg/terrain_navigation_unit.js`, `node dbg/nav_obstacles_unit.js`
+   (both11/11) and `node dbg/nav_obstacles_browser.js` (real Edge, exit0/
+   LIVE_BROWSER_OK true); re-run the full38-probe sweep from clean master.
+   Remember port8021/user-server rule §2; confirm required163/163, terrain11,
+   nav_obstacles11, basegen36 and other totals. The user will manually test
+   `/spawnbot`, `/walkto`, `/spawntree` mid-walk, `/navstatus` Needs values.
+   In normal browser with a synced catalog the reply must say Static collision
+   avoidance ON; only no-catalog raw probes fall back to terrain-only.
 3. Continue the navigation plan in §6.1 — do NOT jump to Phase8/economy.
-   Next technical slice: **`NavWorld`/dynamic structures**. Start by reading
+   Next technical slice: **real constructed `NavWorld` structures** (NOT
+   more scenery catalog tweaks; trees/nodes/logs/rocks already update live).
+   Start by reading
    real descriptors in `world.builds` (`foundation_sq/tri`: `d.poly`, `d.top`,
    `d.bottom`; `wall/wall_window/wall_doorway`: `d.mid/base/top/yaw/poly/fid/
    edge`; floors/roofs/stairs as produced by base-blueprints.js) and
