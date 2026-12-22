@@ -370,7 +370,16 @@ class WorkerRunner {
           const a = i * Math.PI / 6, gx = targetX + Math.cos(a) * r, gz = targetZ + Math.sin(a) * r;
           const path = mesh.findPath(p, { x: gx, z: gz }, { actorId: rec.id });
           if (path.ok) {
-            const score = path.cost + ring * 0.5;
+            let score = path.cost + ring * 0.5;
+            // Occupancy-aware: another standing bot excludes its footprint
+            // from steering, so a candidate goal inside that circle can never
+            // be reached. Penalise occupied candidates to pick a free side.
+            for (const q of this.room.world.players.values()) {
+              if (!q || q.id === rec.id || q.alive === false) continue;
+              if (Math.abs((q.y || 0) - p.y) > 2.1) continue;
+              const gap = Math.hypot(gx - q.x, gz - q.z) - ((mesh.agentRadius || 0.36) + 0.42 + 0.15);
+              if (gap < 0) score += 50 + (-gap) * 20;
+            }
             if (!best || score < best.score) best = { score, goal: { x: gx, z: gz }, path };
           } else if (!diagnostic || (path.reason === 'door_blocked' && diagnostic.reason !== 'door_blocked')) diagnostic = path;
         }
@@ -383,13 +392,24 @@ class WorkerRunner {
       this.stats.navs++;
       if (!requested.ok) return { failed: this._failStep(ctx, rec, step, requested.reason || 'navigation_failed', { blockedGates: requested.blockedGates || [], phase: 'approach' }) };
       ctx.navStarted = true; ctx.atTarget = false; ctx.navGoal = best.goal; ctx.approachGoal = best.goal;
+      ctx.navLastX = undefined; ctx.navLastZ = undefined; ctx.navStuck = 0;
       this._publish(ctx, true);
       return { wait: true };
     }
     if (ctx.atTarget) return { ready: true };
     if (!nav) return { failed: this._failStep(ctx, rec, step, 'no_navigation') };
     nav.tickBot(rec, dt);
-    if (nav.isNavigating(rec.id)) return { wait: true };
+    if (nav.isNavigating(rec.id)) {
+      // If steering makes no actual progress for a long stretch (e.g. another
+      // body parks on the goal), re-plan the approach against current occupancy.
+      if (ctx.navLastX === undefined || Math.hypot(p.x - ctx.navLastX, p.z - ctx.navLastZ) > 0.02) { ctx.navLastX = p.x; ctx.navLastZ = p.z; ctx.navStuck = 0; }
+      else if (++ctx.navStuck > 40) {
+        nav.cancel(rec.id, 'approach_stuck');
+        ctx.navStarted = false; ctx.atTarget = false; ctx.navGoal = null; ctx.navStuck = 0; ctx.navLastX = undefined; ctx.navLastZ = undefined;
+        return { wait: true };
+      }
+      return { wait: true };
+    }
     const state = nav.get(rec.id);
     if (!state) return { failed: this._failStep(ctx, rec, step, 'navigation_lost', { phase: 'approach' }) };
     if (state.status === 'arrived' && ctx.navGoal && Math.hypot(state.goal.x - ctx.navGoal.x, state.goal.z - ctx.navGoal.z) < 0.05) {

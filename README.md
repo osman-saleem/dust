@@ -2146,18 +2146,74 @@ normalizes treeIndex ≥ 0 / hits ≥ 1 (`bad_chop_tree` / `bad_chop_hits`).
   done, result fell true / hits 20 / gained wood 1000, tree state falling
   health 0, worker holds exactly 1000 wood.
 
+### Phase 5 acceptance slice — two-worker end-to-end raid package (raw nodes → rifle bullets)
+
+`node dbg/raid_package_unit.js` **5/5** is the end-to-end acceptance probe: two
+workers with starter tools (axe + pickaxe, no stock) use real raw nodes — a
+sulfur ore node, a metal ore node and a tree — plus a single real furnace
+(`kiln`) and an empty depot chest, to produce a finished strike package
+(`rifle_bullets` ×3) through the real BaseManager job graph.
+
+- R1 recipe expansion/dependencies: the `rifle_ammo:3` bill expands into 3 raw
+  gather subjobs (sulfur_ore expected 171, wood from tree index7 expected 400,
+  metal_ore expected 342) and one pending `craft_bill` with `deps` on all
+  three. Two workers run two gathers concurrently; the third gather waits
+  ready. Expanded ops are ordered `smelt:sulfur, smelt:metal, burn:charcoal,
+  craft:gunpowder, craft:rifle_bullets`.
+- R2 one clean pass: 4 jobs total, all done, jobsCreated4/jobsCompleted4/
+  jobsFailed0, bill attempts1, billsCompleted1, manager complete, reservations
+  empty; total simulated ~409 s with no deadlock; the bill's 36-step script ran
+  after all three gathers ended.
+- R3 long pending dependency: with plan `ttlMs: 8000` the bill job waited
+  ~25.7 s (> TTL) on its gathers without any reservation expiring; it was
+  claimed only after all gathers ended and no job was blocked
+  `reservation_expired`.
+- R4 physical result: depot starts empty and ends `rifle_bullets:3,
+  charcoal:2, sulfur_ore:71, metal_ore:332, wood:210`; the single furnace
+  produced sulfur100 + metal10 + charcoal152 and ends off with empty fuel/ore/
+  output; the 36-step script executed 2 smelts, 3 waitFurnace waits, 5 fuel/ore
+  loads and 6 timed craft actions.
+- R5 conservation: consumed sulfur_ore100 + metal_ore10 + wood190 exactly
+  matches raw node withdrawals (171−71, 342−332, 400−210); charcoal152 = 150
+  consumed + 2 left; sulfur100, metal10, gunpowder5 fully consumed into
+  rifle_bullets3; players hold only tools + the metal node's co-product
+  high_quality_metal_ore1; sulfur/metal node hitsTaken8, tree health12.
+
+Three defects found by that integration run and fixed in this slice:
+
+- **Pending-dependency TTL expiry.** `JobBoard.renew` only accepted
+  claimed/running jobs, so a bill job waiting on gather dependencies never
+  renewed its reservations and churned `blocked reservation_expired` jobs.
+  `renew` now refreshes reservations for any non-terminal job and only moves
+  `leaseExpiresAt` for claimed/running; BaseManager `_monitor` renews every
+  active job, not just running ones.
+- **Smelt/craft ordering with charcoal coproduct credit.** ProductionPlanner
+  credits the charcoal coproduct of all smelts (including the metal smelt of
+  the same bill) toward gunpowder crafts, but its topo order could place
+  `craft:gunpowder` before `smelt:metal`, so physically only 138 charcoal
+  existed at the craft. BaseManager now orders all smelt ops, then the burn
+  op, then craft ops (smelt inputs are raw ores; crafts keep planner order).
+- **Two-worker approach deadlock.** steering excludes other bots
+  (radius+0.42), and a worker's chest approach point could lie inside the
+  other worker's parked exclusion circle, so navigation could never reach the
+  final waypoint. WorkerRunner `_approach` now penalises candidate stand
+  points occupied by another body and cancels/replans the approach after 40
+  ticks without actual movement (`approach_stuck`).
+
 **Still not full Phase 5.** BaseManager still does not generate multi-level
 ingredient subjob chains beyond raw-need gathers (a bill's smelt/craft steps
 are one ordered job script), reserve furnace ore/fuel slots, chest slots or
-item quantities, or execute the two-worker end-to-end C4/rifle-ammunition
-raid package. Build orders are authored coordinates (no auto-placement
+item quantities, or choose among multiple source containers/packs/ground
+destinations. Build orders are authored coordinates (no auto-placement
 search), have no dependency on the bill that crafts the furnace and no
 reservations; build actions still do not consume construction materials.
 Raw subjobs now come from configured ore/stone nodes and explicit tree
 sources (wood); hemp/cloth and log harvesting are still not planned and there
 is no automatic tree discovery. A smelt op is limited to one ore stack
 (≤ MAX_STACK ore, ≤ furnace fuel capacity wood); larger plans report
-`smelt_too_large`.
+`smelt_too_large`. The two-worker end-to-end raid-package acceptance is now
+proven for rifle bullets; C4/9mm are the same mechanisms at larger scale
+(not run end-to-end in a probe).
 
 ### Phase 6 — first tactical combat slice
 
