@@ -4,9 +4,11 @@
 **Repository:** `C:\Users\Osman\Documents\deepseek-harness\default-workspace\qwen4-local\test_qwen_proj`  
 **Current branch/state:** `master` synced with `origin/master` after merging
 `feature/nav-interior-world` (slice 2, `f7cb80f`) and the user-testing
-follow-up `fix/nav-seams-far-height` (`725c628`; seam bridges, connector
-clearance, continuous stairs, far aimed `/walkto`), ledger `da59ba9`. Clean
-worktree, no agent server running. Run `git log --oneline -12` for exact
+follow-up 1 `fix/nav-seams-far-height` (`725c628`; seam bridges, connector
+clearance, continuous stairs, far aimed `/walkto`) and follow-up 2
+`fix/nav-multicluster-collision-navmesh` (`cc347ad`; multi-cluster A* offset,
+physical bot collision, `/navmesh` nearby points, faster connector clearance).
+Clean worktree, no agent server running. Run `git log --oneline -14` for exact
 hashes.
 
 This is the focused brief for picking up navigation work. The full historical
