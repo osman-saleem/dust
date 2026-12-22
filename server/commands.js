@@ -9,6 +9,7 @@ const rules = require('../shared/game-rules');
 const { ARROW_EYE_HEIGHT, CHAT_HISTORY_LIMIT, CHEST_GRIDS, BACKPACK_SLOTS, GIVE_MAX_STACK } = require('./config');
 const { cleanText } = require('./util');
 const { foundationPoly } = require('./agents/actions');
+const { normalizeFurnaceState, cloneFurnaceState } = require('./furnace');
 
 const DEFAULT_SPAWN_NAME = 'Scout';
 const SPAWN_REACH = 120;
@@ -433,6 +434,157 @@ function squadRoleCommand(room, client, args) {
   return { handled: true, command: 'role', ok: true, botId, role, message: text };
 }
 
+// ---- In-game showcase commands for the Phase 5/6 bot systems --------------
+// `/tactics [rifle|bow|patrol]` and `/base [quick|raid]` are the playable
+// entry points for the systems that probes normally exercise: they turn on
+// the real TacticalRuntime / BaseManager in this room and spawn real bots,
+// yard fixtures and bills where the player is looking. Both take the same
+// validated look-ray ground target as /spawnbot and /work (the client adds
+// payload.target for them in sendChat()).
+const SHOWCASE_RANGE = 44;
+
+// Ensure a local real-terrain navigation arena containing the aimed point.
+// An existing arena (from /work, /tactics or /base) is reused when the target
+// is inside its bounds; otherwise a new arena is built around the target.
+function ensureShowcaseNavigation(room, target, pad = 11) {
+  const nav = room.agents.navigation;
+  if (nav) {
+    const b = (nav.mesh && nav.mesh.bounds) || nav.bounds || null;
+    if (!b) return null;
+    if (target.x < b.minX + 1 || target.x > b.maxX - 1 || target.z < b.minZ + 1 || target.z > b.maxZ - 1) return null;
+    return nav;
+  }
+  const bounds = { minX: Math.floor(target.x - pad), maxX: Math.ceil(target.x + pad), minZ: Math.floor(target.z - pad), maxZ: Math.ceil(target.z + pad) };
+  return room.enableNavigation({ bounds, cell: 1, heightAt: terrain.sampleTerrain, obstacles: [], agentRadius: 0.36, maxSlope: 1, maxSlideSlope: 1.8 });
+}
+function showcaseGround(x, z) { const y = terrain.sampleTerrain(x, z); return y > 0.2 ? y : null; }
+
+// `/tactics [rifle|bow|patrol]` starts the Phase 6 tactical runtime in this
+// room: a blue squad versus a red squad (rifle mode: leader + flanker vs
+// leader + wing), a bow archer versus a red rifleman (bow), or a blue squad
+// walking a looping 4-point patrol route (patrol). Fighters get real weapons
+// and reserve ammo in their inventory so reload/out_of_ammo/flank/suppression
+// behave exactly as in the tactical probes.
+function tacticsDemoCommand(room, client, args, payload) {
+  const fail = (text) => { systemMessage(room, client, text); return { handled: true, command: 'tactics', ok: false, reason: text }; };
+  const checked = validateGroundTarget(room, client, payload, '/tactics');
+  if (!checked.ok) return fail(checked.message);
+  const mode = (String(args || '').trim().toLowerCase() || 'rifle');
+  if (!['rifle', 'bow', 'patrol'].includes(mode)) return fail('Usage: /tactics [rifle|bow|patrol]');
+  const target = checked.target, p = client.player;
+  const dx = target.x - p.x, dz = target.z - p.z, dh = Math.hypot(dx, dz) || 1;
+  if (dh > SHOWCASE_RANGE) return fail('Aim at the ground closer to you (within ' + SHOWCASE_RANGE + ' m) for the tactical demo.');
+  const dirX = dx / dh, dirZ = dz / dh, perpX = -dirZ, perpZ = dirX;
+  const at = (a, b) => ({ x: target.x + perpX * a + dirX * b, z: target.z + perpZ * a + dirZ * b });
+  const RIFLE_ITEMS = [{ id: 'rifle', count: 1 }, { id: 'rifle_bullets', count: 64 }];
+  const specs = [];
+  const add = (pt, teamId, squadId, name, weapon, role, items) => specs.push({ ...pt, teamId, squadId, name, weapon, role, items });
+  if (mode === 'rifle') {
+    add(at(2.4, 0), 'blue', 'blue', 'Rifle Leader', 'rifle', 'leader', RIFLE_ITEMS);
+    add(at(-2.4, 0), 'blue', 'blue', 'Flanker', 'rifle', 'flanker', RIFLE_ITEMS);
+    add(at(0, 4.6), 'red', 'red', 'Red Leader', 'rifle', 'leader', RIFLE_ITEMS);
+    add(at(1.9, 5.6), 'red', 'red', 'Red Wing', 'rifle', 'follower', RIFLE_ITEMS);
+  } else if (mode === 'bow') {
+    add(at(-1.8, 0), 'blue', 'blue', 'Archer', 'bow', 'leader', [{ id: 'bow', count: 1 }, { id: 'arrow', count: 24 }]);
+    add(at(2.4, 0), 'blue', 'blue', 'Guard', 'rifle', 'follower', RIFLE_ITEMS);
+    add(at(0, 4.6), 'red', 'red', 'Red Scout', 'rifle', 'leader', RIFLE_ITEMS);
+  } else {
+    add(at(2.4, 0), 'blue', 'blue', 'Patrol Leader', 'rifle', 'leader', RIFLE_ITEMS);
+    add(at(-2.4, 0), 'blue', 'blue', 'Patrol Wing', 'rifle', 'follower', RIFLE_ITEMS);
+  }
+  if (room.agents.bots.size + specs.length > 64) return fail('Bot limit reached (64).');
+  for (const s of specs) { const gy = showcaseGround(s.x, s.z); if (gy === null) return fail('Aim at open solid ground: the tactical demo needs dry land around that spot.'); s.y = gy; }
+  if (!ensureShowcaseNavigation(room, target, 11)) return fail('Aim inside the existing arena, or restart into a fresh room for another tactical demo.');
+  const tactics = room.enableTactics({});
+  const spawned = [];
+  for (const s of specs) {
+    const fp = s.teamId === 'blue' ? { x: target.x + dirX * 4.6, z: target.z + dirZ * 4.6 } : { x: target.x, z: target.z };
+    const yaw = Math.atan2(-(fp.x - s.x), -(fp.z - s.z));
+    const bot = room.spawnBot({ name: s.name, teamId: s.teamId, position: [s.x, s.y, s.z], yaw, loadout: { tool: s.weapon, items: s.items.map((it) => ({ ...it })) } });
+    if (!bot) { for (const b of spawned) { room.tactics.fighters.delete(b.id); room.removeBot(b.id); } return fail('Could not spawn the tactical bots.'); }
+    const reg = room.registerFighter(bot.id, { weapon: s.weapon, squadId: s.squadId, role: s.role });
+    if (!reg || !reg.ok) { room.tactics.fighters.delete(bot.id); room.removeBot(bot.id); for (const b of spawned) { room.tactics.fighters.delete(b.id); room.removeBot(b.id); } return fail('Could not register the ' + s.weapon + ' fighter.'); }
+    spawned.push({ ...bot, weapon: s.weapon, role: s.role });
+  }
+  if (mode === 'patrol') tactics.setPatrol('blue', [at(-4, -4), at(4, -4), at(4, 4), at(-4, 4)], { loop: true });
+  const labels = spawned.map((b) => b.name + ' (' + b.id + ', ' + b.weapon + (b.role === 'flanker' ? ', flanker' : '') + ')').join(', ');
+  let message;
+  if (mode === 'rifle') message = 'Tactical skirmish started: ' + labels + '. Blue faces Red: they react, aim, fire, reload, flinch/suppress and retreat on their own. Follow up with /squad blue hold, /formation blue wedge 2 or /role <botId> flanker.';
+  else if (mode === 'bow') message = 'Tactical archery demo started: ' + labels + ' (Blue Archer + Guard vs Red Scout). The archer draws, looses real arrows from its 24-arrow quiver and nocks again; at 0 arrows it ends out_of_ammo.';
+  else message = 'Tactical patrol demo started: ' + labels + ' walk a 4-point loop around this spot with real navigation. Add opponents with /tactics rifle; /squad blue hold stops the patrol.';
+  systemMessage(room, null, message, true);
+  room.agents.record('command:tactics', { by: client.id, mode, bots: spawned.map((b) => b.id) });
+  return { handled: true, command: 'tactics', ok: true, mode, bots: spawned.map((b) => b.id), message };
+}
+
+// `/base [quick|raid]` starts the Phase 5 production demo: a real foundation
+// yard with a stocked chest and furnace (broadcast through ordinary
+// build:add / deploy:add messages), real worker bots, and a BaseManager plan.
+// quick = build_plan x1 from 20 wood (about 5 s craft); raid = the two-stage
+// gunpowder x5 -> rifle_ammo x1 chain ending in rifle_bullets x3 on the real
+// furnace (several minutes of real time).
+function baseDemoCommand(room, client, args, payload) {
+  const fail = (text) => { systemMessage(room, client, text); return { handled: true, command: 'base', ok: false, reason: text }; };
+  const checked = validateGroundTarget(room, client, payload, '/base');
+  if (!checked.ok) return fail(checked.message);
+  const mode = (String(args || '').trim().toLowerCase() || 'quick');
+  if (!['quick', 'raid'].includes(mode)) return fail('Usage: /base [quick|raid]');
+  const target = checked.target, p = client.player;
+  const dx = target.x - p.x, dz = target.z - p.z, dh = Math.hypot(dx, dz) || 1;
+  if (dh > SHOWCASE_RANGE) return fail('Aim at the ground closer to you (within ' + SHOWCASE_RANGE + ' m) for the base demo.');
+  const dirX = dx / dh, dirZ = dz / dh, perpX = -dirZ, perpZ = dirX;
+  const workerCount = mode === 'raid' ? 2 : 1;
+  if (room.agents.bots.size + workerCount > 64) return fail('Bot limit reached (64).');
+  const yardGround = terrain.sampleTerrain(target.x, target.z);
+  if (!(yardGround > 0.2)) return fail('Aim at open solid ground: the base demo needs dry land.');
+  const spots = [];
+  for (let i = 0; i < workerCount; i++) {
+    const a = i === 0 ? -1 : 1;
+    const x = target.x - dirX * 2.6 + perpX * a * 1.0, z = target.z - dirZ * 2.6 + perpZ * a * 1.0;
+    const y = showcaseGround(x, z); if (y === null) return fail('Not enough dry ground around that spot for the worker line. Aim at open land.');
+    spots.push({ x, y, z });
+  }
+  if (!ensureShowcaseNavigation(room, target, 12)) return fail('Aim inside the existing arena, or restart into a fresh room for another base demo.');
+  const top = yardGround + 0.3, bottom = yardGround - 0.6;
+  const seq = room._baseDemoSeq = (room._baseDemoSeq || 0) + 1;
+  const owner = 'base-demo-' + seq, buildUid = owner + ':b1', chestUid = owner + ':e1', furnaceUid = owner + ':e2';
+  const poly = foundationPoly('foundation_sq', target.x, target.z, 0);
+  const build = { uid: buildUid, owner, nid: 1, type: 'foundation_sq', d: { type: 'foundation_sq', x: target.x, z: target.z, cx: target.x, cz: target.z, yaw: 0, poly, top, bottom, minY: bottom, maxY: top } };
+  room.world.builds.set(buildUid, build); room.broadcast({ t: 'build:add', ...build });
+  const slots = new Array(CHEST_GRIDS.chest.cols * CHEST_GRIDS.chest.rows).fill(null);
+  const stacks = mode === 'quick' ? [['wood', 20]] : [['sulfur_ore', 100], ['wood', 400], ['metal', 10]];
+  stacks.forEach(([id, count], i) => { slots[i] = { id, count }; });
+  const chestData = { hostNid: 1, x: target.x - perpX * 0.8, z: target.z - perpZ * 0.8, base: top, yaw: 0, supportType: 'foundation_sq' };
+  const chest = { uid: chestUid, owner, nid: 1, type: 'chest', data: chestData, state: { items: slots }, updatedAt: Date.now() };
+  room.world.deployables.set(chestUid, chest);
+  room.broadcast({ t: 'deploy:add', uid: chestUid, owner, nid: 1, type: 'chest', data: chestData, state: { items: slots.map((s) => s && { ...s }) } });
+  const furnaceData = { hostNid: 1, x: target.x + perpX * 1.0, z: target.z + perpZ * 1.0, base: top, yaw: 0, supportType: 'foundation_sq' };
+  const fstate = normalizeFurnaceState(null);
+  const furnaceRec = { uid: furnaceUid, owner, nid: 2, type: 'furnace', data: furnaceData, state: fstate, lastTick: Date.now() };
+  room.world.deployables.set(furnaceUid, furnaceRec);
+  room.broadcast({ t: 'deploy:add', uid: furnaceUid, owner, nid: 2, type: 'furnace', data: furnaceData, state: cloneFurnaceState(fstate) });
+  const bots = [];
+  for (let i = 0; i < spots.length; i++) {
+    const spot = spots[i];
+    const bot = room.spawnBot({ name: workerCount > 1 ? 'Base Worker ' + (i + 1) : 'Base Worker', teamId: 'blue', position: [spot.x, spot.y, spot.z], yaw: Math.atan2(-dirX, -dirZ), loadout: { tool: 'axe', items: [{ id: 'axe', count: 1 }, { id: 'pickaxe', count: 1 }] } });
+    if (!bot) return fail('Could not spawn the base worker bot.');
+    bots.push(bot);
+  }
+  const planId = 'chat-base-' + seq;
+  const bills = mode === 'quick'
+    ? [{ id: 'plan-bill', recipeId: 'build_plan', count: 1, containerUid: chestUid }]
+    : [{ id: 'gunpowder-bill', recipeId: 'gunpowder', count: 5, containerUid: chestUid },
+       { id: 'ammo-bill', recipeId: 'rifle_ammo', count: 1, containerUid: chestUid, after: ['gunpowder-bill'] }];
+  const plan = { id: planId, name: 'Chat base demo', priority: 20, speed: 4, workers: bots.map((b) => b.id), ttlMs: 120000, furnaceUid: mode === 'raid' ? furnaceUid : null, bills };
+  const manager = room.createBaseManager(plan);
+  const message = mode === 'quick'
+    ? 'Base demo started: ' + bots.map((b) => b.name + ' (' + b.id + ')').join(', ') + ' with a stocked chest (' + chestUid + ') and a build_plan bill: watch the worker walk over, withdraw 20 wood, craft for 5 s and deposit build_plan 1 into the chest.'
+    : 'Base raid demo started: two workers (' + bots.map((b) => b.id).join(', ') + '), chest ' + chestUid + ' (sulfur_ore 100, wood 400, metal 10) and furnace ' + furnaceUid + '. Bills: gunpowder x5 (real smelt + charcoal burn, then 5 crafts) feeds the dependent rifle_ammo x1 bill -> rifle_bullets x3. Watch the furnace light, the workers walk and the chest change (takes a few minutes).';
+  systemMessage(room, null, message, true);
+  room.agents.record('command:base', { by: client.id, mode, managerId: manager.id, bots: bots.map((b) => b.id), chestUid, furnaceUid });
+  return { handled: true, command: 'base', ok: true, mode, bots: bots.map((b) => b.id), chestUid, furnaceUid, managerId: manager.id, message };
+}
+
 // Returns {handled:true, command, ok, ...}; non-slash text is not handled here.
 function handleChatCommand(room, client, text, payload = {}) {
   const raw = typeof text === 'string' ? text.trim() : '';
@@ -451,6 +603,8 @@ function handleChatCommand(room, client, text, payload = {}) {
   if (command === 'kickbots') return kickBotsCommand(room, client);
   if (command === 'give') return giveCommand(room, client, args);
   if (command === 'day' || command === 'night') return timeCommand(room, client, command);
+  if (command === 'tactics') return tacticsDemoCommand(room, client, args, payload && typeof payload === 'object' ? payload : {});
+  if (command === 'base') return baseDemoCommand(room, client, args, payload && typeof payload === 'object' ? payload : {});
   if (command === 'squad') return squadOrderCommand(room, client, args);
   if (command === 'formation') return squadFormationCommand(room, client, args);
   if (command === 'role') return squadRoleCommand(room, client, args);
@@ -463,7 +617,7 @@ function handleChatCommand(room, client, text, payload = {}) {
     return { handled: true, command: 'noclip', ok: true, enabled: !!client.noclip, message };
   }
   if (command === 'help') {
-    const message = 'Commands: /spawnbot [name] - standing bot where you look. /work [name] - Miner job beside ore. /spawnnode [stone|metal|sulfur|high_quality_metal] - ore where you look. /spawntree [pine|birch|maple|spruce] - tree where you look. /spawnhemp - hemp where you look. /noclip - toggle collision-free flying (WASD, Space/Ctrl, Shift faster). /kickbots - remove every bot. /give [item] [amount] - give yourself any item at any stack size (amount defaults to 1). /day - make it daytime. /night - make it nighttime. /squad [squadId] <attack|hold|retreat> - set tactical squad orders. /formation <squadId> <line|column|wedge> [spacing] - set opt-in squad formation. /role <botId> <leader|follower|flanker> - assign a fighter role. /help - show this.';
+    const message = 'Commands: /spawnbot [name] - standing bot where you look. /work [name] - Miner job beside ore. /spawnnode [stone|metal|sulfur|high_quality_metal] - ore where you look. /spawntree [pine|birch|maple|spruce] - tree where you look. /spawnhemp - hemp where you look. /noclip - toggle collision-free flying (WASD, Space/Ctrl, Shift faster). /kickbots - remove every bot. /give [item] [amount] - give yourself any item at any stack size (amount defaults to 1). /day - make it daytime. /night - make it nighttime. /squad [squadId] <attack|hold|retreat> - set tactical squad orders. /formation <squadId> <line|column|wedge> [spacing] - set opt-in squad formation. /role <botId> <leader|follower|flanker> - assign a fighter role. /tactics [rifle|bow|patrol] - start a tactical bot demo where you look (default rifle skirmish; bow = archer vs rifleman; patrol = blue squad walking a loop). /base [quick|raid] - start a production demo yard where you look (quick = build_plan craft; raid = gunpowder x5 -> rifle_ammo x1 chain on a real furnace). /help - show this.';
     systemMessage(room, client, message);
     return { handled: true, command: 'help', ok: true, message };
   }

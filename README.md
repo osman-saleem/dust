@@ -84,7 +84,61 @@ back to gameplay as with ordinary chat):
 /squad [squadId] <attack|hold|retreat>               set real tactical squad orders (tactics-enabled rooms)
 /formation <squadId> <line|column|wedge> [spacing]   opt-in squad formation slot spacing
 /role <botId> <leader|follower|flanker>              assign a tactical fighter role
+/tactics [rifle|bow|patrol]                         start a tactical bot demo where you look
+/base [quick|raid]                                  start a production demo yard where you look
 ```
+
+### Bot showcase commands (`/tactics`, `/base`)
+
+These are the playable entry points for the Phase 5/6 bot systems (the same
+systems the `dbg/*_unit.js` probes drive). Both take the strict centre-screen
+ground hit like `/spawnbot`: press **T**, aim at open dry ground within 44 m,
+type the command, press **Enter**. They run through the normal room tick, so
+you can just watch the bots; everything is authoritative and replicated.
+
+- **`/tactics [rifle|bow|patrol]`** enables the TacticalRuntime in this room
+  (if needed), builds/reuses a local real-terrain navigation arena around the
+  aimed point and spawns real registered fighters with reserve ammo:
+  - `rifle` (default): Blue `Rifle Leader` (leader) + `Flanker` (flanker
+    role) vs Red `Red Leader` + `Red Wing`; each has a rifle and 64
+    `rifle_bullets`. They react, aim/fire, reload from reserve, flinch when
+    hit, get suppressed by near misses, take cover, retreat, call out and
+    flank on their own.
+  - `bow`: Blue `Archer` (bow + 24 `arrow` quiver) + Blue `Guard` (rifle
+    follower) vs Red `Red Scout` (rifle leader) — watch real arrows launch and
+    the 900 ms nock/reload.
+  - `patrol`: Blue leader + follower walk a looping 4-point patrol with real
+    navigation and no opponents until you add some with `/tactics rifle`.
+  The reply lists bot names and ids. Steer the same fighters with `/squad
+  blue hold|attack|retreat`, `/formation blue wedge 2`, `/role <botId>
+  flanker`. Aim at open flat land for line of sight; a fresh room is safest.
+- **`/base [quick|raid]`** provisions a real yard where you look: a
+  foundation_sq build, a chest and furnace deployable (broadcast through the
+  ordinary `build:add`/`deploy:add` messages), chest stock, real worker bots
+  and a BaseManager plan:
+  - `quick` (default): one `Base Worker`; chest has wood20; bill `build_plan`
+    x1 — the worker withdraws 20 wood, crafts 5 s and deposits build_plan1
+    (about 10–20 s).
+  - `raid`: two `Base Worker`s; chest has sulfur_ore100, wood400, metal10;
+    furnace fixture; bills gunpowder x5 → rifle_ammo x1 (`after:
+    ['gunpowder-bill']`): real smelt sulfur100 (wood84), burn charcoal
+    (wood105), five gunpowder crafts, then the dependent ammo bill consumes
+    gunpowder5 + metal10 → rifle_bullets3. The furnace lights up and produces
+    sulfur100 + charcoal151; final chest is rifle_bullets3, wood211, charcoal1.
+    This takes a few minutes of real time — watch the furnace and chest.
+- Arena sharing: `/tactics`/`/base` reuse an existing arena (e.g. from `/work`)
+  only when the aimed point is inside its bounds. `/work` itself needs a room
+  with no custom navigation arena yet, so run `/work` before `/tactics` or
+  `/base` in the same room, or use a fresh room (`?room=...`).
+- `node dbg/showcase_commands_unit.js` **11/11** covers: `/help` listing both;
+  missing target / unknown modes refused with no side effects; `/tactics`
+  rifle spawns/registers 4 fighters (leader+flanker vs leader+follower) with
+  rifle + 64 bullets and they really fire in simulated room ticks; `/squad
+  blue hold`, `/formation blue wedge 2`, `/role <id> follower` work on them;
+  `/tactics bow` archer fires a real arrow owned by it; `/tactics patrol` walks
+  with real navigation (searchMoves>0, no shots); `/base` quick provisions the
+  yard and completes build_plan1; `/base raid` completes the full
+  gunpowder→rifle_ammo chain with the real furnace and expected final chest.
 
 ### Administration and flight commands
 
@@ -2562,9 +2616,11 @@ This is a working small-arena tactical slice, **not full Phase 6**. Opt in with
   `setTuning`/`balanceSnapshot` rather than a browser tuning UI; bow hit
   statistics are not tracked (only shot/nock counters). Squad
   orders/formations/roles are available through the `/squad`, `/formation`
-  and `/role` chat commands; there is no dedicated tactical HUD beyond
-  private chat replies and worker activity cards. Bot C4 planting and the
-  breach order are implemented (see the breach paragraphs above).
+  and `/role` chat commands; `/tactics [rifle|bow|patrol]` and `/base
+  [quick|raid]` are the in-game showcase commands (see Chat commands above).
+  There is no dedicated tactical HUD beyond private chat replies and worker
+  activity cards. Bot C4 planting and the breach order are implemented (see
+  the breach paragraphs above).
 
 ## Persistent world state
 

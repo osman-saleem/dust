@@ -1550,7 +1550,7 @@ function createGameMultiplayer() {
     // /spawnbot needs a real world-space look-ray hit. screenToGround's normal
     // build-aim fallback would invent a point when looking at the sky, so use
     // strict mode: no hit simply sends no target and the server explains why.
-    if (/^\/(?:spawnbot|spawnnode|spawntree|spawnhemp)(?:\s|$)/i.test(raw.trim())) {
+    if (/^\/(?:spawnbot|spawnnode|spawntree|spawnhemp|tactics|base)(?:\s|$)/i.test(raw.trim())) {
       const hit = screenToGround(window.innerWidth / 2, window.innerHeight / 2, { strict: true });
       if (hit) payload.target = [+hit.x.toFixed(4), +hit.y.toFixed(4), +hit.z.toFixed(4)];
     }
