@@ -2467,6 +2467,27 @@ This is a working small-arena tactical slice, **not full Phase 6**. Opt in with
   ≈1.6× the identical control room shots for the first five (ratios
   1.5997/1.5993/1.5962/1.5997/1.5994, spherical rounding) and exactly the
   control deviation for shot 6 after expiry at 2500 ms.
+- **Fight-balance tuning baseline and live tunables.**
+  `tactics.balanceSnapshot()` returns a detached read-only copy of the derived
+  weapon balance for a 100 hp target and the active `tunables`:
+  rifle 20 body / 50 head damage → 5 body shots, 1200 ms body TTK, 2 head
+  shots (300 ms), 16-round magazine, `rifle_bullets`; Uzi 14/25 → 8 body shots,
+  700 ms, 4 head shots (300 ms), 30-round magazine, `9mm_bullets`; bow 40/80 →
+  3 body shots (2×900 ms nock = 1800 ms), 2 head shots (900 ms), magazine 1,
+  `arrow`. TTK assumes first shot at t=0 then weapon `intervalMs` / bow
+  `bowReloadMs`. `tactics.setTuning(patch)` changes defaults used by FUTURE
+  registrations (already-registered fighters keep captured values): known
+  numeric keys are clamped (e.g. suppressErrorScale 1–5, flinchMs 0–2000,
+  attackRange 1–180, bowReloadMs 100–10000), unknown/non-numeric ignored,
+  returns count applied and records `tactic:tuning`. Defaults reported:
+  reaction 280 ms, aim error 2.5°, reload 2500 ms, bowReload 900 ms, flinch
+  450 ms, suppression 2.2 m / 1400 ms / ×1.6, retreat health 35, calloutStop
+  4 m, attackRange 28, sightRange 36. `node dbg/tactics_balance_unit.js`
+  **7/7**: B1 weapon TTK baseline numbers; B2 default tunables snapshot;
+  B3 clamping + ignoring + count 4; B4 future-only registration effect
+  (bot-tuned 150 ms/1.5°, bot-old still 280 ms/2.5°); B5 attackRange 999→180
+  and null/non-object no-op; B6 snapshot is detached; B7 bowReloadMs 1200
+  makes bow body TTK 2400 ms / head 1200 ms while rifle/Uzi stay 1200/700.
 - **Verification.** `node dbg/tactics_unit.js` **15/15**: registration/tool/
   inventory validation, squad contact expiry, reaction window with zero
   premature shots, real aim/fire body20 damage/magazine/stats, hold suppress,
@@ -2475,14 +2496,16 @@ This is a working small-arena tactical slice, **not full Phase 6**. Opt in with
   retreat physical distance/holding, detached state, invalid order rejection.
   Existing regressions are listed in the ledger. This is deterministic server
   simulation only; no Phase6-specific browser/HUD or spectator UI was added.
-- **Still missing for full Phase6.** Real fight-balance tuning is still
-  missing (suppression now exists as near-miss accuracy pressure).
-  Rifle, Uzi and bow fighters are supported; bow hit statistics are not tracked
-  (only shot/nock counters). Squad orders/formations/roles are available
-  through the `/squad`, `/formation` and `/role` chat commands; there is no
-  dedicated tactical HUD beyond private chat replies and worker activity
-  cards. Bot C4 planting and the breach order are implemented (see the breach
-  paragraphs above).
+- **Phase 6 status.** All previously listed Phase 6 gaps are now closed
+  (formations/roles, suppression, flanking, call-out help, reserve-ammo
+  consumption, flinch, chat orders, bow fighters, advance/search patrols, and
+  the tuning hooks/baseline above). Balance tuning is exposed through
+  `setTuning`/`balanceSnapshot` rather than a browser tuning UI; bow hit
+  statistics are not tracked (only shot/nock counters). Squad
+  orders/formations/roles are available through the `/squad`, `/formation`
+  and `/role` chat commands; there is no dedicated tactical HUD beyond
+  private chat replies and worker activity cards. Bot C4 planting and the
+  breach order are implemented (see the breach paragraphs above).
 
 ## Persistent world state
 
