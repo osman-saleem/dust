@@ -81,6 +81,9 @@ back to gameplay as with ordinary chat):
 /spawnhemp                                           spawn a hemp bush where you look
 /noclip                                               toggle collision-free 3D flying
 /kickbots                                             remove every bot from the server
+/squad [squadId] <attack|hold|retreat>               set real tactical squad orders (tactics-enabled rooms)
+/formation <squadId> <line|column|wedge> [spacing]   opt-in squad formation slot spacing
+/role <botId> <leader|follower|flanker>              assign a tactical fighter role
 ```
 
 ### Administration and flight commands
@@ -2358,6 +2361,23 @@ This is a working small-arena tactical slice, **not full Phase 6**. Opt in with
   with no personal LOS and zero shots, arrives status alerted with target
   remembered; after removing the refreshing spotter the 8000 ms contact TTL
   expires and heardCallout/targetId/lastSeen clear, status idle, no nav.
+- **Tactical chat orders.** `/squad [squadId] <attack|hold|retreat>` applies
+  real orders through `room.setSquadOrder` to every registered fighter in that
+  squad (all registered fighters when squadId is omitted);
+  `/formation <squadId> <line|column|wedge> [spacing]` sets the opt-in
+  formation; `/role <botId> <leader|follower|flanker>` assigns a role (leader
+  promotion demotes the prior leader). Each replies privately with a Dust
+  system message, records `command:squad|formation|role` agent events,
+  rejects bad/unknown squad/order/role cleanly, and refuses when the room has
+  no tactical runtime. `/help` lists all three.
+  `node dbg/squad_commands_unit.js` **7/7** covers: `/squad hold` → all 3
+  fighters hold with board entries and a private confirmation; `/squad blue
+  attack` → only blue's 2 fighters change, red stays hold; `/squad red
+  retreat` plus invalid squad/order rejection; `/formation blue wedge 2` and
+  default spacing 1.8 for `/formation red column` with bad type rejection;
+  `/role` flanker then leader promotion (bot-alpha demoted to follower) with
+  invalid role/bot rejection; `/help` lists the commands; tactics-disabled
+  room refuses all three cleanly.
 - **Verification.** `node dbg/tactics_unit.js` **15/15**: registration/tool/
   inventory validation, squad contact expiry, reaction window with zero
   premature shots, real aim/fire body20 damage/magazine/stats, hold suppress,
@@ -2369,9 +2389,11 @@ This is a working small-arena tactical slice, **not full Phase 6**. Opt in with
 - **Still missing for full Phase6.** Cover suppression, flanking, tactical
   advance/search patterns, and real fight-balance tuning are still missing.
   Tactical movement and retreat currently use only the rifle/Uzi bot API; bow
-  bots are rejected by register. Squad orders are authoritative server
-  APIs/board state, not yet in-game chat/HUD commands. Bot C4 planting and the
-  breach order are implemented (see the breach paragraphs above).
+  bots are rejected by register. Squad orders/formations/roles are available
+  through the `/squad`, `/formation` and `/role` chat commands; there is no
+  dedicated tactical HUD beyond private chat replies and worker activity
+  cards. Bot C4 planting and the breach order are implemented (see the breach
+  paragraphs above).
 
 ## Persistent world state
 
