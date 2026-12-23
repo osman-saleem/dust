@@ -26,7 +26,7 @@ let pn = 0;
 function mk(name) { const r = new Room(name); clearInterval(r.timer); rooms.push(r); return r; }
 function human(room, name) {
   const id = 'pmisn' + String(++pn).padStart(4, '0');
-  const c = { id, name, color: '#4f8fc0', guestId: id, guestName: name, guestColor: '#4f8fc0', tokenRequested: '', requestedName: '', sent: [], room: null, send(m) { this.sent.push(m); } };
+  const c = { id, name, color: '#4f8fc0', guestId: id, remoteAddress: '127.0.0.1', guestName: name, guestColor: '#4f8fc0', tokenRequested: '', requestedName: '', sent: [], room: null, send(m) { this.sent.push(m); } };
   room.join(c); c.sent.length = 0;
   const x = TX, z = TZ + 6.5, eyeY = terrain.sampleTerrain(x, z) + config.ARROW_EYE_HEIGHT;
   const dx = TX - x, dy = TY - eyeY, dz = TZ - z;

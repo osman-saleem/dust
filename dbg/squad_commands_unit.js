@@ -11,7 +11,7 @@ let pid = 0;
 function human(room, name) {
   pid++;
   const id = 'pcmd' + String(pid).padStart(5, '0');
-  const c = { id, name, color: '#4f8fc0', guestId: id, guestName: name, guestColor: '#4f8fc0', tokenRequested: '', requestedName: '', sent: [], room: null, send(m) { this.sent.push(m); } };
+  const c = { id, name, color: '#4f8fc0', guestId: id, remoteAddress: '127.0.0.1', guestName: name, guestColor: '#4f8fc0', tokenRequested: '', requestedName: '', sent: [], room: null, send(m) { this.sent.push(m); } };
   room.join(c); c.sent.length = 0; return c;
 }
 const chats = (c) => c.sent.filter((m) => m.t === 'chat');

@@ -129,7 +129,7 @@ function fakeClient(room, opts = {}) {
   fakeCounter++;
   const id = opts.id || ('p' + crypto.createHash('sha1').update('fake' + fakeCounter + Date.now()).digest('hex').slice(0, 10));
   const name = opts.name || ('Tester' + fakeCounter);
-  const c = { id, name, color: opts.color || '#4f8fc0', guestId: id, guestName: name, guestColor: opts.color || '#4f8fc0',
+  const c = { id, name, color: opts.color || '#4f8fc0', guestId: id, remoteAddress: '127.0.0.1', guestName: name, guestColor: opts.color || '#4f8fc0',
     tokenRequested: opts.token || '', requestedName: opts.requestedName || '', sent: [], room: null,
     send(m) { this.sent.push(m); } };
   room.join(c);
@@ -152,10 +152,11 @@ function fakeClient(room, opts = {}) {
     const v0 = { version: 0, rooms: { legacy: { clock: { timeOfDay: 0.4 }, builds: [], futureTop: { keep: true } }, bad: 7 }, futureDocumentField: ['x'] };
     const migrated0 = persistence.migrateState(v0);
     const v1 = migrated0.state || {};
-    check('A2 migrations v0→v1→v2 normalise the envelope, add empty agent rosters, keep rooms and preserve unknown top-level/room fields',
-      migrated0.ok && v1.format === 'dust-state' && v1.version === persistence.STATE_VERSION && v1.version === 2 && v1.rooms.legacy.clock.timeOfDay === 0.4 &&
+    check('A2 migrations v0→v1→v2→v3 normalise the envelope, add empty agent rosters, mark the one-time starter reset, keep rooms and preserve unknown top-level/room fields',
+      migrated0.ok && v1.format === 'dust-state' && v1.version === persistence.STATE_VERSION && v1.version === 3 && v1.rooms.legacy.clock.timeOfDay === 0.4 &&
       v1.rooms.legacy.futureTop.keep === true && Array.isArray(v1.futureDocumentField) && v1.rooms.bad === 7 &&
-      v1.rooms.legacy.agents.nextBotSeq === 1 && Array.isArray(v1.rooms.legacy.agents.bots) && v1.rooms.legacy.agents.bots.length === 0,
+      v1.rooms.legacy.agents.nextBotSeq === 1 && Array.isArray(v1.rooms.legacy.agents.bots) && v1.rooms.legacy.agents.bots.length === 0 &&
+      v1.rooms.legacy.starterKitRevision === 1 && Array.isArray(v1.rooms.legacy.profiles) && v1.rooms.legacy.profiles.length === 0,
       migrated0);
     const newer = persistence.migrateState({ format: 'dust-state', version: persistence.STATE_VERSION + 5, rooms: { r: { keep: 1 } } });
     const badFormat = persistence.migrateState({ format: 'some-other-app', version: 1 });
@@ -200,6 +201,13 @@ function fakeClient(room, opts = {}) {
     const c2 = fakeClient(room, { name: 'Bob', token: 'UNIT_TOKEN_BOB_000002', requestedName: 'Bob' });
     const w1 = c1.sent.find((m) => m.t === 'welcome'), w2 = c2.sent.find((m) => m.t === 'welcome');
     const firstIds = { id: c1.id, id2: c2.id, token: w1.you.token, restored: w1.you.restored, you2: w2.you.restored };
+    // Before any loadout op: every fresh profile is seeded with EXACTLY the
+    // shared starter kit (one Rock + one Torch, Rock slot selected) even though
+    // the welcome still carries `you.inventory === null` for the client default.
+    const rookies = ['UNIT_TOKEN_ALICE_00001', 'UNIT_TOKEN_BOB_000002'].map((t) => {
+      const pr = room.profiles.get(t);
+      return { inv: pr.inventory.map((s) => s ? s.id + 'x' + s.count : null).filter(Boolean), selected: pr.selected };
+    });
     room.onClientMessage(c1, { t: 'op', op: 'player:state', state: { x: 1.25, y: 2.5, z: -3.75, yaw: 0.5, headYaw: 0.6, pitch: -0.25, health: 72, alive: true, tool: 'bow', onGround: true, moving: false, sprinting: false, speed: 0 } });
     room.onClientMessage(c1, { t: 'op', op: 'player:loadout', inventory: [{ id: 'stone', count: 7 }, null, { id: 'axe', count: 1 }, { id: 'build_plan', count: 1 }, { id: 'wood', count: 423 }], selected: 2,
       guns: { magazines: { rifle: 9, uzi: 12 }, futureGunField: 'keep' }, bow: { chambered: 1, futureBowField: 3 } });
@@ -247,13 +255,14 @@ function fakeClient(room, opts = {}) {
     const afterOps = { profiles: room.profiles.size, builds: room.world.builds.size, deploys: room.world.deployables.size, drops: room.world.drops.size, arrows: room.world.arrows.size, backpacks: room.world.backpacks.size, online: room.world.players.size, chat: room.chatLog.length, trees: room.world.trees.size, logs: room.world.logs.size, resources: room.world.resources.size };
     check('B1 fresh join assigns a persistent token/profile and records every dynamic world collection plus online/offline players',
       w1.you.token === 'UNIT_TOKEN_ALICE_00001' && w1.you.restored === false && w2.you.restored === false && w1.you.inventory === null &&
+      rookies.every((r) => r.inv.join(',') === 'rockx1,torchx1' && r.selected === 0) &&
       room.profiles.size === 2 && afterOps.builds === 3 && afterOps.deploys === 3 && afterOps.drops === 2 && afterOps.arrows === 1 && afterOps.backpacks === 1 &&
       afterOps.online === 1 && afterOps.chat === 1 && afterOps.trees === 2 && afterOps.logs === 2 && afterOps.resources === 2 &&
       Array.isArray(room.profiles.get('UNIT_TOKEN_BOB_000002').inventory) && room.profiles.get('UNIT_TOKEN_BOB_000002').inventory.length === 30 && room.profiles.get('UNIT_TOKEN_BOB_000002').inventory.every((s) => s === null) &&
       room.profiles.get('UNIT_TOKEN_ALICE_00001').inventory[0].count === 7 &&
       room.profiles.get('UNIT_TOKEN_ALICE_00001').guns.magazines.rifle === 9 && room.profiles.get('UNIT_TOKEN_ALICE_00001').bow.chambered === 1 &&
       room.profiles.get('UNIT_TOKEN_ALICE_00001').selected === 2 && !!backpackRec && room.world.players.has(c1.id) && !room.world.players.has(c2.id) &&
-      changes.includes(false) && changes.includes(true), { firstIds, afterOps, changes: changes.slice(-6) });
+      changes.includes(false) && changes.includes(true), { firstIds, rookies, afterOps, changes: changes.slice(-6) });
 
     const savedRoom = room.exportState();
     const savedJSON = JSON.stringify(savedRoom);
@@ -345,7 +354,7 @@ function fakeClient(room, opts = {}) {
       backpacks: [{ uid: 'old:7', items: [{ id: 'stone', count: 2 }] }],
       profiles: [{ token: 'LEGACY_TOKEN_0001', player: { id: 'p0000000001', name: 'OldTimer' }, inventory: [{ id: 'wood', count: 3 }] }, { token: 'x' }, { token: 'LEGACY_TOKEN_0002' }],
     });
-    check('B7 tolerant restore fills defaults for missing fields, normalises inconsistent states and skips invalid entries without throwing',
+    check('B7 tolerant restore fills defaults for missing fields, normalises inconsistent states, skips invalid entries without throwing, and resets a legacy profile inventory to the starter kit (no starterKitRevision marker)',
       legacyOK === true && legacy.world.timeOfDay === 0.30 && legacy.world.trees.get(1).state === 'alive' && legacy.world.trees.get(1).health === 5 &&
       legacy.world.trees.size === 1 && legacy.world.logs.get(2).alive === false && legacy.world.logs.get(2).gone === false && legacy.world.logs.get(2).health === 0 &&
       legacy.world.resources.get('stone-1').health === RESOURCE_HITS && legacy.world.resources.get('stone-1').alive === true &&
@@ -353,9 +362,47 @@ function fakeClient(room, opts = {}) {
       legacy.world.deployables.get('old:2').state.on === false && legacy.world.deployables.get('old:2').state.fuel.count === 0 &&
       legacy.world.drops.size === 1 && legacy.world.arrows.size === 1 && legacy.world.arrows.get('old:5').age === 0 &&
       legacy.world.backpacks.get('old:7').expiresAt > Date.now() && legacy.profiles.size === 1 &&
-      legacy.profiles.get('LEGACY_TOKEN_0001').player.name === 'OldTimer' && legacy.profiles.get('LEGACY_TOKEN_0001').inventory[0].count === 3 &&
-      legacy.profiles.get('LEGACY_TOKEN_0001').selected === 0 && legacy.profiles.get('LEGACY_TOKEN_0001').guns === null && legacy.profiles.get('LEGACY_TOKEN_0001').bow === null,
+      legacy.profiles.get('LEGACY_TOKEN_0001').player.name === 'OldTimer' &&
+      (() => { const pr = legacy.profiles.get('LEGACY_TOKEN_0001'); return pr.inventory[24] && pr.inventory[24].id === 'rock' && pr.inventory[24].count === 1 && pr.inventory[25] && pr.inventory[25].id === 'torch' && pr.inventory[25].count === 1 && pr.inventory.filter(Boolean).length === 2; })() &&
+      legacy.profiles.get('LEGACY_TOKEN_0001').selected === 0 && legacy.profiles.get('LEGACY_TOKEN_0001').guns === null && legacy.profiles.get('LEGACY_TOKEN_0001').bow === null &&
+      legacy.starterKitRevision === 1,
       { trees: [...legacy.world.trees.keys()], deploys: [...legacy.world.deployables.keys()], drops: [...legacy.world.drops.keys()], profiles: [...legacy.profiles.keys()] });
+
+    // One-time v2→v3 starter reset: every saved profile (online/offline) is
+    // reset to exactly Rock+Torch on the first migration only; the room-level
+    // revision marker keeps later restores from wiping new progress again.
+    const v2doc = { format: 'dust-state', version: 2, rooms: { legacy: {
+      clock: { timeOfDay: 0.4 }, builds: [],
+      profiles: [
+        { token: 'OLD_TOKEN_A', player: { id: 'polda', name: 'OldA', health: 80, alive: true }, inventory: [{ id: 'stone', count: 7 }], selected: 4, guns: { magazines: { rifle: 7, uzi: 9 } }, bow: { chambered: 1 }, equipment: { shirt: 'field_shirt' } },
+        { token: 'OLD_TOKEN_B', player: { id: 'poldb', name: 'OldB', health: 0, alive: false }, inventory: [{ id: 'metal_ore', count: 50 }], selected: 2, guns: null, bow: null },
+      ],
+    } } };
+    const m23 = persistence.migrateState(v2doc);
+    const mr = m23.ok ? m23.state.rooms.legacy : null;
+    check('A7 v2→v3 migration resets every saved profile (online and offline) to EXACTLY Rock+Torch with Rock selected, clears guns/bow, keeps player/equipment fields and marks starterKitRevision',
+      m23.ok === true && m23.version === 3 && mr && mr.starterKitRevision === 1 && mr.profiles.length === 2 &&
+      mr.profiles.every((pr) => pr.inventory.length === 30 && pr.inventory[24] && pr.inventory[24].id === 'rock' && pr.inventory[24].count === 1 && pr.inventory[25] && pr.inventory[25].id === 'torch' && pr.inventory[25].count === 1 && pr.inventory.filter(Boolean).length === 2 && pr.selected === 0 && pr.guns === null && pr.bow === null) &&
+      mr.profiles[0].player.name === 'OldA' && mr.profiles[0].player.health === 80 && mr.profiles[0].equipment.shirt === 'field_shirt' && mr.profiles[1].player.alive === false,
+      mr);
+    const legacyRoom = new Room('starter-once-room'); clearInterval(legacyRoom.timer);
+    legacyRoom.restoreState({ profiles: [
+      { token: 'TOKEN_ONCE', player: { id: 'ponce', name: 'Once' }, inventory: [{ id: 'wood', count: 9 }], selected: 3, guns: { magazines: { rifle: 5, uzi: 6 } }, bow: { chambered: 1 } },
+    ], builds: [] });
+    const once = legacyRoom.profiles.get('TOKEN_ONCE');
+    const firstReset = once ? { inv: once.inventory.map((s) => s ? s.id + 'x' + s.count : null).filter(Boolean), selected: once.selected, guns: once.guns, bow: once.bow } : null;
+    // The player earns new progress after the reset; a later save/restore at the
+    // current revision must NOT wipe it again.
+    once.inventory = new Array(30).fill(null); once.inventory[0] = { id: 'wood', count: 55 }; once.inventory[24] = { id: 'stone_axe', count: 1 }; once.selected = 2;
+    const onceSaved = legacyRoom.exportState();
+    const legacyRoom2 = new Room('starter-once-room'); clearInterval(legacyRoom2.timer);
+    legacyRoom2.restoreState(onceSaved);
+    const onceAgain = legacyRoom2.profiles.get('TOKEN_ONCE');
+    check('A8 a legacy room without the marker is reset exactly once; the exported revision marker makes a later restore keep the new custom inventory (no second wipe)',
+      firstReset && firstReset.inv.join(',') === 'rockx1,torchx1' && firstReset.selected === 0 && firstReset.guns === null && firstReset.bow === null && legacyRoom.starterKitRevision === 1 &&
+      onceAgain && onceAgain.inventory[0] && onceAgain.inventory[0].id === 'wood' && onceAgain.inventory[0].count === 55 && onceAgain.inventory[24] && onceAgain.inventory[24].id === 'stone_axe' && onceAgain.selected === 2 && legacyRoom2.starterKitRevision === 1,
+      { firstReset, again: onceAgain && { inv: onceAgain.inventory.map((s) => s ? s.id + 'x' + s.count : null).filter(Boolean), selected: onceAgain.selected, revision: legacyRoom2.starterKitRevision } });
+    clearInterval(legacyRoom.timer); clearInterval(legacyRoom2.timer);
 
     // ================= C. StatePersistence + real server/WS flow ============
     const wsFile = path.join(TMP, 'ws-state.json');
@@ -365,6 +412,9 @@ function fakeClient(room, opts = {}) {
     const roomName = 'persist-ws-room';
     const conn = await wsConnect(p1, `room=${roomName}&name=Alice&player=UNIT_WS_TOKEN_ALICE_01`);
     const w = await conn.waitType('welcome');
+    // A real loopback WS connection is auto-promoted to operator; the flag is
+    // persisted on the profile and must survive restart and restore.
+    const joinOperator = w.you.operator === true;
     conn.op('player:state', { state: { x: 22.5, y: 7.5, z: -14.25, yaw: 2.2, headYaw: 2.3, pitch: 0.15, health: 55, alive: true, tool: 'rifle', onGround: true } });
     conn.op('player:loadout', { inventory: [{ id: 'wood', count: 223 }, null, { id: 'rifle', count: 1 }, { id: 'build_plan', count: 1 }], selected: 1, guns: { magazines: { rifle: 3, uzi: 17 } }, bow: { chambered: 0 } });
     conn.op('build:add', { nid: 1, d: { type: 'foundation_sq', x: 3, z: 4, cx: 3, cz: 4, yaw: 0, e: 0, top: 0, bottom: -0.5, minY: -0.5, maxY: 0, poly: [[1.5, 2.5], [4.5, 2.5], [4.5, 5.5], [1.5, 5.5]], wsExtra: true } });
@@ -377,7 +427,8 @@ function fakeClient(room, opts = {}) {
     await waitUntil(() => fs.existsSync(wsFile) && (() => { try { const doc = readState(wsFile); const r = doc.rooms[roomName]; return r && r.builds && r.builds.length === 1 && r.chat && r.chat.log.length === 1 && r.profiles && r.profiles[0] && r.profiles[0].inventory && r.profiles[0].inventory[0] && r.profiles[0].inventory[0].count === 23; } catch (e) { return false; } })(), 4000, 'debounced autosave of mutations/profile');
     const autoDoc = readState(wsFile);
     check('C1 authored changes are written automatically (debounced) while the server is still running: build, deployable, tree, resource, loadout, chat, clock, profile',
-      autoDoc.format === 'dust-state' && autoDoc.version === dust.STATE_VERSION && !!autoDoc.savedAt &&
+      autoDoc.format === 'dust-state' && autoDoc.version === dust.STATE_VERSION && autoDoc.version === 3 && !!autoDoc.savedAt && joinOperator === true &&
+      autoDoc.rooms[roomName].starterKitRevision === 1 && autoDoc.rooms[roomName].profiles[0].operator === true &&
       autoDoc.rooms[roomName].builds.length === 1 && autoDoc.rooms[roomName].builds[0].d.wsExtra === true &&
       autoDoc.rooms[roomName].deployables.length === 1 && autoDoc.rooms[roomName].trees[0].i === 77 && autoDoc.rooms[roomName].trees[0].health === CHOP_HITS - 1 &&
       autoDoc.rooms[roomName].resources[0].id === 'stone-5' && autoDoc.rooms[roomName].profiles.length === 1 &&
@@ -399,6 +450,7 @@ function fakeClient(room, opts = {}) {
     const w2r = await conn2.waitType('welcome');
     check('C3 after a full server restart the same browser token resumes the saved player id/name/position/vitals/tool/loadout and sees the saved world snapshot',
       w2r.you.restored === true && w2r.id === w.id && w2r.name === 'Alice' && w2r.you.token === 'UNIT_WS_TOKEN_ALICE_01' &&
+      w2r.you.operator === true &&
       w2r.you.player.x === 22.5 && w2r.you.player.z === -14.25 && w2r.you.player.health === 55 && w2r.you.player.tool === 'rifle' &&
       w2r.you.inventory[0].id === 'wood' && w2r.you.inventory[0].count === 23 && w2r.you.selected === 1 &&
       w2r.you.guns.magazines.rifle === 3 && w2r.you.guns.magazines.uzi === 17 && w2r.you.bow.chambered === 0 &&
@@ -410,10 +462,13 @@ function fakeClient(room, opts = {}) {
     // A different fresh browser sees the persisted world as remote records.
     const connFresh = await wsConnect(p2, `room=${roomName}&name=Visitor`);
     const wFresh = await connFresh.waitType('welcome');
+    const freshProfile = s2.dustRooms.get(roomName) && s2.dustRooms.get(roomName).profiles.get(wFresh.you.token);
+    const freshStarter = freshProfile ? { inv: freshProfile.inventory.map((s) => s ? s.id + 'x' + s.count : null).filter(Boolean), selected: freshProfile.selected, operator: freshProfile.operator } : null;
     check('C4 a fresh visitor gets a new token/profile (restored=false) but the shared world snapshot still contains all saved records and the owner mapping is unchanged',
       wFresh.you.restored === false && wFresh.you.token !== 'UNIT_WS_TOKEN_ALICE_01' && wFresh.you.inventory === null &&
+      freshStarter && freshStarter.inv.join(',') === 'rockx1,torchx1' && freshStarter.selected === 0 && freshStarter.operator === true &&
       wFresh.snapshot.builds.length === 1 && wFresh.snapshot.builds[0].owner === w.id && wFresh.snapshot.deployables.length === 1 &&
-      wFresh.players.some((p) => p.id === w.id) && wFresh.id !== w.id, { fresh: wFresh.you, builds: wFresh.snapshot.builds.length });
+      wFresh.players.some((p) => p.id === w.id) && wFresh.id !== w.id, { fresh: wFresh.you, freshStarter, builds: wFresh.snapshot.builds.length });
 
     // Empty-room policy: last player leaving must stash, not wipe; rejoin on the same server restores the room in-process.
     connFresh.destroy(); conn2.destroy();

@@ -664,3 +664,11 @@ craft Stone Axe + Stone Pickaxe before bulk-gathering base materials; every bot 
 requires a real Sleeping Bag + Tool Cupboard and has a minimum 1×2 footprint (the 1×1
 hut is no longer bot-eligible). See the Slice B section above and
 `BASE_GAME_PREREQUISITES_HANDOFF.md` §7.
+
+## 2026-12-23 base-game prerequisites landed on branch `feature/base-game-prerequisites` (owner trial)
+
+The base-game prerequisites handoff is implemented on the feature branch: Rock + Torch starter kit (one-time v2→v3 migration), Rock/Torch/Stone Axe/Stone Pickaxe with the shared tool tier table, full real-model icon audit, Sleeping Bags (death list, 5-min cooldown + 100 m propagation, server beach respawn, hold-E rename/give, Hammer pickup), Tool Cupboard build authorization (50 m gate, E/radial auth, 100 m spacing, never pickable), Hammer pickup of other owned deployables, host-local operator gate + `/operator`, Escape-menu rename and persistent ME identity.
+
+**Slice A compatibility pass / Slice B retrofit:** ordinary `/spawnbot` and `/work` bots now hold only Rock + Torch (no free tools). Bots bootstrap with the rock (50% yield), craft and equip Stone Axe + Stone Pickaxe (200 wood + 100 stone each) before bulk gathering, then gather at 75% stone yield; `/buildrequest` accepts `/buildrequest [compact|shed|lodge|townhouse|tower|auto] [seed]`, defaults to `auto`, refuses the 1×1 `hut` (sandbox-only `/basegen hut`), uses blueprint v2 and a minimum 1×2 footprint with the new `compact` 1×2 bunk as the default/fallback. Completion requires a physically installed, owned Sleeping Bag + Tool Cupboard in addition to the old package; the builder self-authorizes on its cupboard through the shared authoritative action path. Cloth comes from a real hemp path (`payload.scene.hemp` → WorldView → WorkerRunner `pickHemp`/`pick_hemp`). Legacy v1 sites restore as `legacy` (paused, not complete, resume refused). `/base` and `/campaign` remain explicitly labelled sandbox fixtures granting metal tools.
+
+Slice C+ (perception/discovery/survival/work choice) is still not started and must now be planned on top of these retrofitted Slice A/B assumptions.

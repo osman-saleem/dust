@@ -1130,19 +1130,28 @@ class Room {
     // The owner client drains hunger/water on game time and reports the
     // rounded values. Like health, stale state can only LOWER these values;
     // healing/feeding raises them solely through explicit room APIs below.
-    const wasAlive = p.health > 0;
-        p.health = Math.min(p.health, clampNum(s.health, 0, 100, p.health));
-    p.hunger = Math.min(p.hunger, clampNum(s.hunger, 0, 100, p.hunger));
-    p.water = Math.min(p.water, clampNum(s.water, 0, 100, p.water));
-        p.alive = p.health > 0;
-        if (!p.alive) delete client.bandageUse;
-    if (!p.alive && wasAlive) {
-      p.diedAt = Date.now();
-      p.torchLit = false;
-      // Project the dying player's owned sleeping bags (with server-owned
-      // cooldown timestamps) so the death screen can list them immediately.
-      this._sendBagsState(client);
-    } else if (p.alive) p.diedAt = null;
+    // Right after an authoritative respawn the room briefly ignores owner-
+    // reported vitals: the client is still showing the death screen until it
+    // receives player:respawned, so a health-0 player:state that was already
+    // in flight would otherwise re-kill the fresh character on the server.
+    const respawnGuard = !!(client.respawnGuardUntil && Date.now() < client.respawnGuardUntil);
+    if (!respawnGuard) {
+      const wasAlive = p.health > 0;
+      p.health = Math.min(p.health, clampNum(s.health, 0, 100, p.health));
+      p.hunger = Math.min(p.hunger, clampNum(s.hunger, 0, 100, p.hunger));
+      p.water = Math.min(p.water, clampNum(s.water, 0, 100, p.water));
+      p.alive = p.health > 0;
+      if (!p.alive) delete client.bandageUse;
+      if (!p.alive && wasAlive) {
+        p.diedAt = Date.now();
+        p.torchLit = false;
+        // Project the dying player's owned sleeping bags (with server-owned
+        // cooldown timestamps) so the death screen can list them immediately.
+        this._sendBagsState(client);
+      } else if (p.alive) p.diedAt = null;
+    } else if (Number(s.health) > 0) {
+      client.respawnGuardUntil = 0; // fresh alive state arrived: guard no longer needed
+    }
     p.ready = true;
     this.broadcast({ t: 'player:state', state: { ...p } }, client.id);
     if (typeof this.onPlayerReady === 'function') {
@@ -1337,6 +1346,7 @@ class Room {
         }
         p.equipment = {};
         p.torchLit = false;
+        c.respawnGuardUntil = now + 1500;
         if (spawn) {
           p.x = clampNum(spawn.x, -10000, 10000, p.x);
           p.y = clampNum(spawn.y, -1000, 5000, p.y);

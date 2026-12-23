@@ -5,6 +5,7 @@
 'use strict';
 const path = require('path');
 const puppeteer = require('./virtual_input');
+const { grantLegacyKit } = require('./probe_kit');
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const BASE = process.env.BASE_URL || 'http://localhost:8021';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -19,10 +20,17 @@ const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
     page.on('pageerror', (e) => errs.push('PAGEERROR ' + e.message)); page.on('console', (m) => { if (m.type() === 'error') errs.push(m.text()); });
     await page.goto(`${BASE}/index.html?room=deployface_${Date.now()}`, { waitUntil: 'domcontentloaded', timeout: 180000 });
     await page.waitForFunction('window.__island && window.__island.multiplayer.online === true', { timeout: 120000 });
+    // Base-game handoff: explicit legacy kit supplies the build_plan; the
+    // foundation fixture below is charged 200 Wood, so stage it + sync first.
+    await grantLegacyKit(page);
     await page.mouse.click(640, 360); await sleep(650);
     const ev = (fn, ...args) => page.evaluate(fn, ...args);
-    const found = await ev(() => {
-      const I = __island, B = I.build; B.exitBuild(); B.clearAll(); const p = I.player.pos;
+    const found = await ev(async () => {
+      const I = __island, B = I.build;
+      I.inventory.slots[22] = { id: 'wood', count: 400 };
+      I.multiplayer.syncLoadoutNow(true);
+      await new Promise((r) => setTimeout(r, 250));
+      B.exitBuild(); B.clearAll(); const p = I.player.pos;
       const offsets = [];
       for (let r = 0; r <= 27; r += 3) for (const [ax, az] of [[1, 0], [0, 1], [-1, 0], [0, -1], [1, 1], [-1, 1], [-1, -1], [1, -1]]) offsets.push([Math.round((p.x + ax * (r + 3)) / 3) * 3, Math.round((p.z + az * (r + 3)) / 3) * 3]);
       offsets.unshift([Math.round(p.x / 3) * 3, Math.round(p.z / 3) * 3]);

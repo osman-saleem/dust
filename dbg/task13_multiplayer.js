@@ -3,6 +3,7 @@
 // Optional: SHOT=1 node dbg/task13_multiplayer.js
 const path = require('path');
 const puppeteer = require('./virtual_input');
+const { grantLegacyKit } = require('./probe_kit');
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const BASE = process.env.BASE_URL || 'http://localhost:8021';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -40,6 +41,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   const A = await mk('Alice');
   const B = await mk('Bob');
+  // Base-game handoff: fresh joins are Rock+Torch only. Restore the historical
+  // 20-stack starter kit as an explicit fixture so the tool/bow/door/furnace
+  // replication checks keep exercising the same equipment as before.
+  await grantLegacyKit(A.page);
+  await grantLegacyKit(B.page);
   await front(A, 400);
   const a0 = await ev(A, () => {
     const isl = window.__island, m = isl.multiplayer;
@@ -53,6 +59,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       pos: isl.player.pos.toArray(), remotes: m.remotePlayers.map((r) => ({
         id: r.id, name: r.name, ready: r.ready, x: r.x, y: r.y, z: r.z, modelName: r.model.name,
         modelKind: r.model.userData.playerModel, meshes: (() => { let n = 0, boxes = 0; r.model.traverse((o) => { if (o.isMesh) { n++; if (o.geometry.type === 'BoxGeometry') boxes++; } }); return { n, boxes }; })(),
+        // Base-game handoff: the blocky avatar now carries the full tool family
+        // (metal + stone axes/pickaxes, rock, torch), so the old fixed 64-box
+        // count grew; assert every part is still a box-built 3D mesh and the new
+        // held-tool groups exist instead of pinning the old total.
+        toolGroups: ['held-axe', 'held-pickaxe', 'held-stone-axe', 'held-stone-pickaxe', 'held-rock', 'held-torch'].filter((n) => !!r.model.getObjectByName(n)),
         inScene: !!r.model.parent, anim: r.animation,
       })),
     };
@@ -70,7 +81,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   });
   check('two real browser clients connect to the same shared room', a0.online && b0.online && a0.id !== b0.id && a0.id === b0.remotes[0].id && b0.id === a0.remotes[0].id, { a0: a0.id, b0: b0.id });
   check('each client gets a live roster and shared-world HUD', a0.count === 2 && b0.count === 2 && a0.rows === 2 && b0.rows === 2 && a0.status === 'Online' && b0.status === 'Online' && /2 explorers/.test(a0.hudCount) && /2 explorers/.test(b0.hudCount) && a0.hudText.includes('Bob') && a0.hudText.includes('Alice'), { a0: a0.hudText, b0: b0.hudText });
-  check('the other player is a real blocky 3D model in the scene, not a billboard or HUD-only entry', a0.remotes.length === 1 && a0.remotes[0].ready && a0.remotes[0].inScene && a0.remotes[0].modelKind === 'blocky-voxel-player' && a0.remotes[0].meshes.n === 64 && a0.remotes[0].meshes.boxes === 64 && b0.remotes[0].inScene && b0.remotes[0].modelName.startsWith('remote-player-'), a0.remotes[0]);
+  check('the other player is a real blocky 3D model in the scene, not a billboard or HUD-only entry', a0.remotes.length === 1 && a0.remotes[0].ready && a0.remotes[0].inScene && a0.remotes[0].modelKind === 'blocky-voxel-player' && a0.remotes[0].meshes.n >= 64 && a0.remotes[0].meshes.n === a0.remotes[0].meshes.boxes && a0.remotes[0].toolGroups.length === 6 && b0.remotes[0].inScene && b0.remotes[0].modelName.startsWith('remote-player-'), a0.remotes[0]);
   check('remote avatar is spawned at the same world position as the real player', pythag(a0.remotes[0] && [a0.remotes[0].x, a0.remotes[0].y, a0.remotes[0].z], a0.pos) < 0.08 && pythag(b0.remotes[0] && [b0.remotes[0].x, b0.remotes[0].y, b0.remotes[0].z], a0.pos) < 0.08, { apos: a0.pos, ar: a0.remotes[0], br: b0.remotes[0] });
 
   // ---------- movement, walk / jump / tool / bow animations ----------
@@ -385,7 +396,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       arrowNet: arrow ? arrow.netUid : null, stonePos: stone ? stone.mesh.position.toArray() : null,
     };
   }, { resId: resA.id, treeIndex: treeA.index });
-  check('a late joiner receives the live roster and both moving player models', c0.online && c0.count === 3 && c0.status === 'Online' && /3 explorers/.test(c0.hudCount) && c0.rows.length === 3 && c0.rows.some((r) => r.includes('Alice')) && c0.rows.some((r) => r.includes('Bob')) && c0.rows.some((r) => r.includes('Cedar')) && c0.remotes.length === 2 && c0.remotes.every((r) => r.ready && r.meshes[0] === 64 && r.meshes[1] === 64), c0);
+  check('a late joiner receives the live roster and both moving player models', c0.online && c0.count === 3 && c0.status === 'Online' && /3 explorers/.test(c0.hudCount) && c0.rows.length === 3 && c0.rows.some((r) => r.includes('Alice')) && c0.rows.some((r) => r.includes('Bob')) && c0.rows.some((r) => r.includes('Cedar')) && c0.remotes.length === 2 && c0.remotes.every((r) => r.ready && r.meshes[0] >= 64 && r.meshes[0] === r.meshes[1]), c0);
   const cFounds = c0.pieces.filter((p) => p.type === 'foundation_sq');
   check('late join snapshot restores all building pieces with local host IDs and live meshes', c0.pieces.length === 4 && cFounds.length === 2 && c0.pieces.every((p) => p.inScene) && c0.pieces.filter((p) => p.type === 'wall' || p.type === 'wall_doorway').every((p) => cFounds.some((f) => f.id === p.fid)), c0.pieces);
   check('late join snapshot restores broken resource, felled tree, open door, ladder and powered-off furnace state', c0.resource.alive === false && c0.resource.health === 0 && c0.resource.hits === 14 && !c0.resource.inScene && c0.tree.state === 'gone' && c0.tree.scale < 0.02 && c0.tree.decals === 0 && c0.doors.length === 1 && c0.doors[0].open && c0.doors[0].openT === 1 && near(c0.doors[0].angle, -1.822123739, 0.01) && !c0.doors[0].colliderActive && c0.doors[0].hostExists && c0.ladders.length === 1 && c0.ladders[0].hostExists && c0.ladders[0].meshes === 14 && c0.furnace && c0.furnace.on === false && c0.furnace.fuel > 588 && c0.furnace.fuel < 595 && c0.furnace.ore && c0.furnace.ore.id === 'sulfur_ore' && c0.furnace.ore.count <= 92 && c0.furnace.out.some((s) => s && s.id === 'sulfur' && s.count >= 9) && c0.furnace.out.some((s) => s && s.id === 'charcoal' && s.count >= 6) && c0.furnace.hostExists && c0.furnace.flame === false && c0.furnace.light === 0, { resource: c0.resource, tree: c0.tree, doors: c0.doors, ladders: c0.ladders, furnace: c0.furnace });

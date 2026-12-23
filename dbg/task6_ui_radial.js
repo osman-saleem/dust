@@ -5,9 +5,10 @@
 // Run: SHOT=1 node dbg/task6_ui_radial.js   (expects http://localhost:8021 serving)
 const path = require('path');
 const puppeteer = require('./virtual_input');
+const { grantLegacyKit } = require('./probe_kit');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
-const URL = 'http://localhost:8021/index.html';
+const URL = (process.env.BASE_URL || 'http://localhost:8021') + '/index.html';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 (async () => {
@@ -24,6 +25,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await page.goto(URL, { waitUntil: 'domcontentloaded', timeout: 180000 });
   await page.waitForFunction('window.__island && window.__island.build', { timeout: 60000 });
   await sleep(300);
+  // Base-game handoff: restore the historical 20-stack starter kit (axe on
+  // hotbar 1, bow on hotbar 3, plan on hotbar 2) as an explicit fixture.
+  await grantLegacyKit(page);
 
   // Start the game with a real click so the browser actually enters pointer lock.
   await page.mouse.click(640, 360);

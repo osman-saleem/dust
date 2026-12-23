@@ -27,7 +27,9 @@ const MAX_ROUTE_POINTS = 64;
 const MAX_EVENTS = 200;
 const DEFAULT_SPEED = 2.4;
 const BOT_ID_RE = /^[A-Za-z0-9_-]{3,40}$/;
-const BOT_TOOLS = new Set(['', 'axe', 'pickaxe', 'bow', 'rifle', 'uzi']);
+// Held-item vocabulary for bots. Tools (rock/stone/metal tiers, hammer) and the
+// torch are ordinary held items; weapons stay for the tactical runtimes.
+const BOT_TOOLS = new Set(['', 'axe', 'pickaxe', 'rock', 'stone_axe', 'stone_pickaxe', 'torch', 'hammer', 'bow', 'rifle', 'uzi']);
 // The same downward acceleration as the browser player (shared/game-rules.js).
 // BOT_GROUND_SNAP mirrors the client's SNAP_DIST: a floor within one step is
 // followed, a floor that disappears from under the feet by more means a fall.

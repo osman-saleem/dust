@@ -4,9 +4,10 @@
 // Run: SHOT=1 node dbg/task10_options_fov.js   (expects http://localhost:8021 serving)
 const path = require('path');
 const puppeteer = require('./virtual_input');
+const { grantLegacyKit } = require('./probe_kit');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
-const URL = 'http://localhost:8021/index.html';
+const URL = (process.env.BASE_URL || 'http://localhost:8021') + '/index.html';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 (async () => {
@@ -23,6 +24,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await page.goto(URL, { waitUntil: 'domcontentloaded', timeout: 180000 });
   await page.waitForFunction('window.__island && window.__island.build', { timeout: 60000 });
   await sleep(350);
+  // Base-game handoff: restore the historical 20-stack starter kit (build plan
+  // on hotbar 2) as an explicit fixture, so Digit2 still enters build mode.
+  await grantLegacyKit(page);
   const r = {};
   const ui = () => page.evaluate(() => {
     const isl = window.__island, cam = isl.camera, el = document.getElementById('options'), s = document.getElementById('fov-slider');

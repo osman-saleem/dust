@@ -48,6 +48,9 @@ class WorldView {
     this.room = room;
     this.resourceCatalog = new Map();
     this.treeCatalog = new Map();
+    // Wild hemp bushes are a provisioned raw-cloth source (farmed with E, no
+    // tool). Only identity/location live here; alive state is world truth.
+    this.hempCatalog = new Map();
     this.occluders = [];
     this.memory = new Map();
     this.revision = 0;
@@ -69,6 +72,7 @@ class WorldView {
     if (options.useWorldOccluders !== undefined) this.useWorldOccluders = options.useWorldOccluders !== false;
     if (Array.isArray(options.resources || options.resourceNodes)) this.addResources(options.resources || options.resourceNodes);
     if (Array.isArray(options.trees)) this.addTrees(options.trees);
+    if (Array.isArray(options.hemp)) for (const raw of options.hemp) this.addHemp(raw);
     if (Array.isArray(options.occluders)) {
       for (const o of options.occluders) this.addOccluder(o);
     }
@@ -110,6 +114,26 @@ class WorldView {
     return clone(info);
   }
   addTrees(list) { if (!Array.isArray(list)) return 0; let n = 0; for (const raw of list) if (this.addTree(raw)) n++; return n; }
+
+  addHemp(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw) || this.hempCatalog.size >= MAX_CATALOG) return null;
+    const id = cleanText(raw.id, 64, '');
+    if (!/^hemp-\d+$/.test(id)) return null;
+    const x = Number(raw.x), z = Number(raw.z);
+    if (!Number.isFinite(x) || !Number.isFinite(z) || Math.abs(x) > 10000 || Math.abs(z) > 10000) return null;
+    const y = finite(raw.y) ? Number(raw.y) : Number(this.heightAt(x, z));
+    if (!Number.isFinite(y)) return null;
+    const info = { id, x, y, z, radius: finite(raw.radius) ? clampNum(raw.radius, 0.05, 20, 0.5) : 0.5,
+      scale: finite(raw.scale) ? Number(raw.scale) : 1, yaw: finite(raw.yaw) ? Number(raw.yaw) : 0 };
+    this.hempCatalog.set(id, info);
+    return clone(info);
+  }
+  hempState(id) {
+    const info = this.hempCatalog.get(String(id));
+    if (!info) return null;
+    const rec = this.room.world.hemp.get(info.id) || {};
+    return { key: 'hemp:' + info.id, kind: 'hemp', id: info.id, x: info.x, y: info.y, z: info.z, radius: info.radius, scale: info.scale, alive: rec.alive !== false };
+  }
 
   addOccluder(raw) {
     if (!raw || typeof raw !== 'object' || this.occluders.length >= MAX_CATALOG) return false;

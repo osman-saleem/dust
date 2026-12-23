@@ -27,7 +27,7 @@ let pn = 0;
 function mk(name) { const r = new Room(name); clearInterval(r.timer); rooms.push(r); return r; }
 function humanAt(room, name, px, pz, aimx, aimz) {
   const id = 'pobs' + String(++pn).padStart(4, '0');
-  const c = { id, name, color: '#4f8fc0', guestId: id, guestName: name, guestColor: '#4f8fc0', tokenRequested: '', requestedName: '', sent: [], room: null, send(m) { this.sent.push(m); } };
+  const c = { id, name, color: '#4f8fc0', guestId: id, remoteAddress: '127.0.0.1', guestName: name, guestColor: '#4f8fc0', tokenRequested: '', requestedName: '', sent: [], room: null, send(m) { this.sent.push(m); } };
   room.join(c); c.sent.length = 0;
   const p = c.player, y = terrain.sampleTerrain(px, pz), ty = terrain.sampleTerrain(aimx, aimz), dx = aimx - px, dz = aimz - pz, dy = ty - (y + config.ARROW_EYE_HEIGHT);
   Object.assign(p, { x: px, y, z: pz, yaw: Math.atan2(-dx, -dz), headYaw: Math.atan2(-dx, -dz), pitch: Math.atan2(dy, Math.hypot(dx, dz)), ready: true, alive: true, health: 100 });

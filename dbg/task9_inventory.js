@@ -2,11 +2,12 @@
 // language — bare warm-grey slots floating on the scene (no container panel),
 // white "xN" stack counts bottom-right, key numbers top-left, blue fill on the
 // selected slot, and a bold white INVENTORY header over the opened grid.
+const path = require('path');
 const puppeteer = require('./virtual_input');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
-const URL = 'http://localhost:8021/index.html';
-const OUT = 'C:\\Users\\Osman\\Documents\\deepseek-harness\\default-workspace\\qwen4-local\\test_qwen_proj\\dbg';
+const URL = (process.env.BASE_URL || 'http://localhost:8021') + '/index.html';
+const OUT = __dirname;
 
 let failures = 0;
 function check(name, cond) {

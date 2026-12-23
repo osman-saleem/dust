@@ -3,6 +3,7 @@
 // red picture glyphs and red selected tab with white glyphs. Run:
 // node dbg/task37_radial_style_consistency.js (expects http://localhost:8021).
 const puppeteer = require('./virtual_input');
+const { grantLegacyKit } = require('./probe_kit');
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const BASE = process.env.BASE_URL || 'http://localhost:8021';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -16,6 +17,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await page.goto(`${BASE}/index.html?room=radialstyle_${Date.now()}`, { waitUntil: 'domcontentloaded', timeout: 180000 });
   await page.waitForFunction('window.__island && window.__island.build && window.__island.deploy && window.__island.multiplayer.online === true', { timeout: 60000 });
   await sleep(350);
+  // Base-game handoff: restore the historical 20-stack starter kit (build plan
+  // and all deployables) as an explicit fixture for the radial style probe.
+  await grantLegacyKit(page);
   const checks = [];
   const check = (name, ok, detail) => { checks.push(!!ok); console.log((ok ? 'PASS ' : 'FAIL ') + name + (detail !== undefined ? ' | ' + JSON.stringify(detail) : '')); };
   const d = await page.evaluate(() => {

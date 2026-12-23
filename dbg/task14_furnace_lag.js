@@ -7,6 +7,7 @@
 // counts around the player-visible actions.
 // Run: node dbg/task14_furnace_lag.js   (expects http://localhost:8021)
 const puppeteer = require('./virtual_input');
+const { grantLegacyKit } = require('./probe_kit');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const URL = (process.env.BASE_URL || 'http://localhost:8021') + '/index.html?room=furnacelag_' + Date.now();
@@ -25,6 +26,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   page.on('pageerror', (e) => errs.push('PAGEERROR ' + e.message));
   await page.goto(URL + '?room=furnace_lag_' + Date.now(), { waitUntil: 'domcontentloaded', timeout: 180000 });
   await page.waitForFunction('window.__island && window.__island.deploy && window.__island.build && window.__island.inventory', { timeout: 60000 });
+  // Base-game handoff: restore the historical 20-stack starter kit (six
+  // furnaces in upper slot 1, axe selected) as an explicit fixture.
+  await grantLegacyKit(page);
 
   // Real animation-frame monitor plus a stable snapshot of renderer state.
   await page.evaluate(() => {

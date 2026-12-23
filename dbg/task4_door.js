@@ -4,6 +4,7 @@
 // Run: SHOT=1 node dbg/task4_door.js   (expects http://localhost:8021 serving)
 const path = require('path');
 const puppeteer = require('./virtual_input');
+const { grantLegacyKit } = require('./probe_kit');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const URL = (process.env.BASE_URL || 'http://localhost:8021') + '/index.html';
@@ -24,6 +25,9 @@ const near = (a, b, tol) => typeof a === 'number' && typeof b === 'number' && Ma
   await page.goto(URL, { waitUntil: 'domcontentloaded', timeout: 180000 });
   await page.waitForFunction('window.__island && window.__island.build && window.__island.deploy', { timeout: 60000 });
   await sleep(300);
+  // Base-game handoff: restore the historical 20-stack starter kit (door x3 on
+  // hotbar 6, build plan, axe) as an explicit fixture.
+  await grantLegacyKit(page);
   const r = {};
 
   // ---- A. Default item, icon and separate building radial -----------------

@@ -3,6 +3,7 @@
 // on the crosshair, impact hit-stop/scale pop, follow-through and elastic
 // recovery. Run: node dbg/task6_hit_animation.js (expects http://localhost:8021 serving)
 const puppeteer = require('./virtual_input');
+const { grantLegacyKit } = require('./probe_kit');
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const URL = (process.env.BASE_URL || 'http://localhost:8021') + '/index.html';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -22,6 +23,9 @@ const dist2 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
   await page.goto(URL, { waitUntil: 'domcontentloaded', timeout: 180000 });
   await page.waitForFunction('window.__island && window.__island.swingPoseAt && window.__island.swingCfg', { timeout: 60000 });
   await sleep(300);
+  // Base-game handoff: fresh joins are Rock+Torch only. Restore the historical
+  // starter kit as an explicit fixture (key 1 = axe, key 5 = pickaxe).
+  await grantLegacyKit(page);
   await page.mouse.click(640, 360); await sleep(450);
   await page.evaluate(() => {
     const isl = window.__island; isl.setDayTime(0.33); isl.warp(0, -8); isl.setYaw(0); isl.setPitch(-0.05);

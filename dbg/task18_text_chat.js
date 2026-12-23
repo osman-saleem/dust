@@ -8,6 +8,7 @@
 // Run: SHOT=1 node dbg/task18_text_chat.js   (expects http://localhost:8021)
 const path = require('path');
 const puppeteer = require('./virtual_input');
+const { grantLegacyKit } = require('./probe_kit');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const BASE = process.env.BASE_URL || 'http://localhost:8021';
@@ -35,6 +36,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     await page.waitForFunction('window.__island && window.__island.multiplayer && window.__island.chat', { timeout: 60000 });
     await page.waitForFunction('window.__island.multiplayer.online === true', { timeout: 15000 });
     await sleep(450);
+    // Base-game handoff: restore the historical 20-stack starter kit (axe held,
+    // furnace stack above) as an explicit fixture for the chat probe.
+    await grantLegacyKit(page);
     const p = { page, errs, name };
     allErrs.push(errs);
     return p;

@@ -28,7 +28,12 @@ const IDS = ['wood', 'stone', 'sulfur_ore', 'metal_ore', 'high_quality_metal_ore
       isl.inventory.slots[24] = { id, count: 50 };
       isl.inventory.selectHotbar(0);
       if (id === 'build_plan') isl.build.exitBuild();
-      await sleep(500);
+      // The 0.22 s raise-into-view animation advances by frame dt; under
+      // headless SwiftShader a fixed wall-clock sleep can sample mid-raise
+      // (the blueprint is still sliding up into its low-right rest pose).
+      // Wait for the pose to settle before measuring the screen projection.
+      for (let k = 0; k < 80 && (typeof vmT !== 'number' || vmT < 1); k++) await sleep(50);
+      await sleep(100);
       isl.camera.updateMatrixWorld(true);
       const meshes = [];
       isl.vmGroup.updateMatrixWorld(true);

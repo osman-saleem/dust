@@ -2,6 +2,7 @@
 // Run: SHOT=1 node dbg/task3_furnace.js   (BASE_URL, default http://localhost:8021)
 const path = require('path');
 const puppeteer = require('./virtual_input');
+const { grantLegacyKit } = require('./probe_kit');
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const URL = (process.env.BASE_URL || 'http://localhost:8021') + '/index.html?room=task3furnace_' + Date.now();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -15,6 +16,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await page.goto(URL, { waitUntil: 'domcontentloaded', timeout: 180000 });
   await page.waitForFunction('window.__island && window.__island.deploy && window.__island.furnace', { timeout: 60000 });
   await sleep(350);
+  // Base-game handoff: fresh joins are Rock+Torch only. Restore the historical
+  // 20-stack starter kit (six furnaces, build plan, axe, ...) as an explicit fixture.
+  await grantLegacyKit(page);
   const checks = [];
   const check = (name, ok, detail) => { checks.push({ name, ok: !!ok }); console.log((ok ? 'PASS ' : 'FAIL ') + name + (detail !== undefined ? ' | ' + JSON.stringify(detail) : '')); };
   const ev = (fn, ...args) => page.evaluate(fn, ...args);

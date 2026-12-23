@@ -496,6 +496,7 @@ function enterDeath(cause) {
   if (BUILD.mode === 'build') exitBuildMode();
   if (furnaceRadialOpen) closeFurnaceRadial(false);
   if (codeLockRadialOpen) closeCodeLockRadial(false);
+  if (typeof cancelDeployOverlay === 'function') cancelDeployOverlay(false);
   if (codePadOpen) closeCodePad(false);
   if (furnaceOpen) closeFurnace(false);
   if (backpackOpen) closeBackpack(false);

@@ -27,6 +27,16 @@ function wrapPi(a) {
   if (a < 0) a += Math.PI * 2;
   return a - Math.PI;
 }
+// Tool-family ids this blocky avatar can hold. The shared DustRules table is
+// the source of truth for swing eligibility (axe/pickaxe/stone tier/rock/
+// hammer); the explicit list keeps model construction robust without it.
+const BLOCKY_TOOL_IDS = ['axe', 'pickaxe', 'stone_axe', 'stone_pickaxe', 'rock', 'torch'];
+function isToolSwingId(tool) {
+  if (!tool) return false;
+  const rules = globalThis.DustRules;
+  if (rules && typeof rules.toolDef === 'function') return !!rules.toolDef(tool);
+  return BLOCKY_TOOL_IDS.indexOf(tool) !== -1 || tool === 'hammer';
+}
 
 export class BlockyPlayer {
   constructor({ id = '', name = 'Player', color = '#4f8fc0', seed = 0 } = {}) {
@@ -55,6 +65,10 @@ export class BlockyPlayer {
     this._gunShots = 0;
     this._gunLastShot = null;
     this._tool = '';
+    this._torchLit = false;
+    this.torchFlame = null;
+    this.torchTip = null;
+    this._torchEmberMat = null;
     this._name = '';
     this.nameSprite = null;
     this._seed = Math.abs(Number(seed) || 0);
@@ -147,25 +161,106 @@ export class BlockyPlayer {
     this.toolAnchorL.position.set(0, -0.62, -0.015);
     this.armL.add(this.toolAnchorL);
 
-    this.tools = { axe: new THREE.Group(), pickaxe: new THREE.Group() };
-    this.tools.axe.name = 'held-axe';
-    this.tools.pickaxe.name = 'held-pickaxe';
-    for (const [kind, group] of Object.entries(this.tools)) {
-      this.toolAnchorR.add(group);
-      const headMat = kind === 'axe' ? steel : steelDark;
-      this._mesh(group, 0.065, 0.68, 0.065, 0, 0.26, 0, woodLight, 'tool-handle');
-      this._mesh(group, 0.105, 0.085, 0.09, 0, -0.065, 0, wood, 'tool-pommel');
-      this._mesh(group, 0.14, 0.08, 0.085, 0, 0.58, 0, steelDark, 'tool-socket');
-      if (kind === 'axe') {
-        this._mesh(group, 0.32, 0.22, 0.07, 0.15, 0.58, 0, steel, 'axe-head');
-        this._mesh(group, 0.085, 0.31, 0.085, 0.335, 0.58, 0, steel, 'axe-edge');
-        this._mesh(group, 0.15, 0.085, 0.105, -0.095, 0.58, 0, steel, 'axe-poll');
-      } else {
-        this._mesh(group, 0.58, 0.09, 0.085, 0, 0.58, 0, headMat, 'pickaxe-bar');
-        this._mesh(group, 0.085, 0.30, 0.085, -0.28, 0.53, 0, steel, 'pickaxe-point-l');
-        this._mesh(group, 0.085, 0.30, 0.085, 0.28, 0.53, 0, steel, 'pickaxe-point-r');
-      }
-      group.visible = false;
+    // Stone-tier tools reuse the metal silhouettes with stone heads and wooden
+    // hafts; the rock is a lashed cobble; the torch adds a glowing ember and a
+    // flame that is hidden until state.torchLit lights it. Everything stays
+    // box-built from the shared BOX geometry like the rest of the avatar.
+    const stone = this._mat('#938e84', 0.97, 0.02);
+    const stoneLight = this._mat('#bcb5a6', 0.94, 0.0);
+    const stoneDark = this._mat('#615d56', 0.98, 0.0);
+    const torchCloth = this._mat('#b3925e', 0.95, 0.0);
+    const torchCoal = new THREE.MeshStandardMaterial({ color: 0xff8a3a, roughness: 0.7, metalness: 0,
+      emissive: new THREE.Color(0xff5a1a), emissiveIntensity: 0.35 });
+    this._materials.push(torchCoal);
+    this._torchEmberMat = torchCoal;
+    const flameMat = new THREE.MeshBasicMaterial({ color: 0xffa62b, transparent: true, opacity: 0.9,
+      depthWrite: false, blending: THREE.AdditiveBlending, fog: false });
+    const flameCoreMat = new THREE.MeshBasicMaterial({ color: 0xfff0a8, transparent: true, opacity: 0.95,
+      depthWrite: false, blending: THREE.AdditiveBlending, fog: false });
+    this._materials.push(flameMat, flameCoreMat);
+
+    this.tools = {};
+    const mkTool = (id, name) => {
+      const g = new THREE.Group(); g.name = name;
+      this.toolAnchorR.add(g); g.visible = false; this.tools[id] = g; return g;
+    };
+    {
+      const g = mkTool('axe', 'held-axe');
+      this._mesh(g, 0.065, 0.68, 0.065, 0, 0.26, 0, woodLight, 'tool-handle');
+      this._mesh(g, 0.105, 0.085, 0.09, 0, -0.065, 0, wood, 'tool-pommel');
+      this._mesh(g, 0.14, 0.08, 0.085, 0, 0.58, 0, steelDark, 'tool-socket');
+      this._mesh(g, 0.32, 0.22, 0.07, 0.15, 0.58, 0, steel, 'axe-head');
+      this._mesh(g, 0.085, 0.31, 0.085, 0.335, 0.58, 0, steel, 'axe-edge');
+      this._mesh(g, 0.15, 0.085, 0.105, -0.095, 0.58, 0, steel, 'axe-poll');
+    }
+    {
+      const g = mkTool('pickaxe', 'held-pickaxe');
+      this._mesh(g, 0.065, 0.68, 0.065, 0, 0.26, 0, woodLight, 'tool-handle');
+      this._mesh(g, 0.105, 0.085, 0.09, 0, -0.065, 0, wood, 'tool-pommel');
+      this._mesh(g, 0.14, 0.08, 0.085, 0, 0.58, 0, steelDark, 'tool-socket');
+      this._mesh(g, 0.58, 0.09, 0.085, 0, 0.58, 0, steelDark, 'pickaxe-bar');
+      this._mesh(g, 0.085, 0.30, 0.085, -0.28, 0.53, 0, steel, 'pickaxe-point-l');
+      this._mesh(g, 0.085, 0.30, 0.085, 0.28, 0.53, 0, steel, 'pickaxe-point-r');
+    }
+    {
+      const g = mkTool('stone_axe', 'held-stone-axe');
+      this._mesh(g, 0.065, 0.68, 0.065, 0, 0.26, 0, wood, 'tool-handle');
+      this._mesh(g, 0.105, 0.085, 0.09, 0, -0.065, 0, woodLight, 'tool-pommel');
+      this._mesh(g, 0.14, 0.08, 0.085, 0, 0.58, 0, stoneDark, 'tool-socket');
+      this._mesh(g, 0.32, 0.22, 0.075, 0.15, 0.58, 0, stone, 'stone-axe-head');
+      this._mesh(g, 0.085, 0.31, 0.09, 0.335, 0.58, 0, stoneLight, 'stone-axe-edge');
+      this._mesh(g, 0.15, 0.085, 0.105, -0.095, 0.58, 0, stoneDark, 'stone-axe-poll');
+      this._mesh(g, 0.17, 0.055, 0.12, 0, 0.60, 0, packDark, 'stone-axe-lash');
+    }
+    {
+      const g = mkTool('stone_pickaxe', 'held-stone-pickaxe');
+      this._mesh(g, 0.065, 0.68, 0.065, 0, 0.26, 0, wood, 'tool-handle');
+      this._mesh(g, 0.105, 0.085, 0.09, 0, -0.065, 0, woodLight, 'tool-pommel');
+      this._mesh(g, 0.14, 0.08, 0.085, 0, 0.58, 0, stoneDark, 'tool-socket');
+      this._mesh(g, 0.58, 0.095, 0.09, 0, 0.58, 0, stoneDark, 'stone-pickaxe-bar');
+      this._mesh(g, 0.10, 0.30, 0.095, -0.28, 0.535, 0, stoneLight, 'stone-pickaxe-point-l');
+      this._mesh(g, 0.10, 0.30, 0.095, 0.28, 0.535, 0, stoneLight, 'stone-pickaxe-point-r');
+      this._mesh(g, 0.17, 0.055, 0.125, 0, 0.60, 0, packDark, 'stone-pickaxe-lash');
+    }
+    {
+      const g = mkTool('rock', 'held-rock');
+      // Bare hand stone (no haft): a chunky cobble centred just above the
+      // palm anchor with a cord wrap and two chipped faces.
+      const head = this._mesh(g, 0.28, 0.24, 0.26, 0.0, 0.09, -0.02, stone, 'rock-head');
+      head.rotation.set(0.18, 0.35, -0.22);
+      const chipA = this._mesh(g, 0.17, 0.13, 0.16, -0.11, 0.03, 0.05, stoneLight, 'rock-chip-a');
+      chipA.rotation.set(-0.2, 0.5, 0.35);
+      const chipB = this._mesh(g, 0.14, 0.12, 0.15, 0.125, 0.14, 0.02, stoneDark, 'rock-chip-b');
+      chipB.rotation.set(0.3, -0.4, 0.2);
+      const cord = this._mesh(g, 0.06, 0.13, 0.31, 0.0, -0.015, 0.0, packDark, 'rock-cord-wrap');
+      cord.rotation.set(0.2, 0.25, 0.35);
+    }
+    {
+      const g = mkTool('torch', 'held-torch');
+      this._mesh(g, 0.075, 0.74, 0.075, 0, 0.2, 0, woodLight, 'torch-handle');
+      this._mesh(g, 0.095, 0.2, 0.095, 0, 0.0, 0, packDark, 'torch-grip-wrap');
+      this._mesh(g, 0.10, 0.045, 0.10, 0, 0.13, 0, wood, 'torch-grip-band');
+      const wrap = this._mesh(g, 0.165, 0.17, 0.165, 0, 0.6, 0, torchCloth, 'torch-cloth-head');
+      wrap.rotation.y = 0.35;
+      const wrapTop = this._mesh(g, 0.14, 0.1, 0.14, 0.01, 0.69, 0.01, pack, 'torch-cloth-top');
+      wrapTop.rotation.set(0.1, -0.3, 0.08);
+      this._mesh(g, 0.105, 0.075, 0.105, 0, 0.745, 0, torchCoal, 'torch-ember');
+      // Additive flame tongue + pale core, hidden until the torch is lit.
+      this.torchFlame = new THREE.Group(); this.torchFlame.name = 'torch-flame';
+      this.torchFlame.position.set(0, 0.80, 0);
+      g.add(this.torchFlame);
+      const fOuter = new THREE.Mesh(BOX, flameMat);
+      fOuter.name = 'torch-flame-outer';
+      fOuter.scale.set(0.12, 0.22, 0.12); fOuter.position.set(0, 0.075, 0); fOuter.rotation.set(0.12, 0.5, 0.08);
+      this.torchFlame.add(fOuter);
+      const fCore = new THREE.Mesh(BOX, flameCoreMat);
+      fCore.name = 'torch-flame-core';
+      fCore.scale.set(0.07, 0.13, 0.07); fCore.position.set(0, 0.045, 0.012); fCore.rotation.set(0.08, 0.3, -0.05);
+      this.torchFlame.add(fCore);
+      this.torchFlame.visible = false;
+      this.torchTip = new THREE.Object3D(); this.torchTip.name = 'torch-light-tip';
+      this.torchTip.position.set(0, 0.86, 0);
+      g.add(this.torchTip);
     }
 
     // Bow: blocky three-segment arc, live string and a nocked arrow.
@@ -323,13 +418,12 @@ export class BlockyPlayer {
   }
 
   setTool(tool) {
-    let id = tool === 'axe' || tool === 'pickaxe' || tool === 'bow' || tool === 'rifle' || tool === 'uzi' ? tool : '';
+    let id = BLOCKY_TOOL_IDS.indexOf(tool) !== -1 || tool === 'bow' || tool === 'rifle' || tool === 'uzi' ? tool : '';
     if ((id === 'rifle' || id === 'uzi') && !this.guns[id]) this._makeGunModel(id);
     if ((id === 'rifle' || id === 'uzi') && !this.guns[id]) id = '';
     this._tool = id;
     this.root.userData.tool = id || null;
-    this.tools.axe.visible = id === 'axe';
-    this.tools.pickaxe.visible = id === 'pickaxe';
+    for (const [name, model] of Object.entries(this.tools)) model.visible = id === name;
     this.bow.visible = id === 'bow';
     if (id !== 'bow') this.bowArrow.visible = false;
     for (const [name, model] of Object.entries(this.guns)) model.visible = name === id;
@@ -340,6 +434,39 @@ export class BlockyPlayer {
       this.gunAnchor.position.fromArray(view.pos);
       this.gunAnchor.rotation.set(0, 0, 0);
     }
+    // Equipping the torch or switching away always starts unlit; the replicated
+    // state.torchLit then drives it on in update() while the torch stays held.
+    this.setTorchLit(false);
+  }
+
+  // Lit state for the held torch: toggles the additive flame and warms the
+  // ember material. Anything other than the torch being held forces it off.
+  setTorchLit(on) {
+    const next = on === true && this._tool === 'torch';
+    this._torchLit = next;
+    if (this.torchFlame) this.torchFlame.visible = next;
+    if (this._torchEmberMat) {
+      this._torchEmberMat.emissiveIntensity = next ? 1.9 : 0.35;
+      this._torchEmberMat.color.setHex(next ? 0xffa040 : 0xff8a3a);
+    }
+    this.root.userData.torchLit = next;
+    return next;
+  }
+
+  get torchLit() { return !!this._torchLit; }
+
+  // World position of the held torch's burning tip, used by the torch light
+  // pool for remote players. Returns null unless the torch is the held item.
+  getTorchTipWorld(target = new THREE.Vector3()) {
+    if (this._tool !== 'torch') return null;
+    const tip = this.torchTip || (this.tools && this.tools.torch);
+    if (!tip) return null;
+    this.root.updateMatrixWorld(true);
+    return tip.getWorldPosition(target);
+  }
+
+  getTorchLightWorldPosition(target) {
+    return this.getTorchTipWorld(target);
   }
 
   _setString(draw) {
@@ -364,7 +491,7 @@ export class BlockyPlayer {
     const rot = Array.isArray(tune.rot) && tune.rot.length === 3 ? tune.rot : [0, 0, 0];
     const scl = Array.isArray(tune.scale) && tune.scale.length === 3 ? tune.scale : [1, 1, 1];
     const id = this._tool;
-    if (id === 'axe' || id === 'pickaxe') {
+    if (this.tools[id]) {
       const g = this.tools[id];
       if (!g) return;
       g.position.fromArray(off);
@@ -408,6 +535,11 @@ export class BlockyPlayer {
     this.root.rotation.y = bodyYaw;
     const wantTool = state.tool || '';
     if (wantTool !== this._tool) this.setTool(wantTool);
+    // Replicated torch state: the owner publishes torchLit only while the
+    // torch is actually held; anything else (or no flag) forces it off.
+    const wantTorchLit = this._tool === 'torch' && state.torchLit === true;
+    if (wantTorchLit !== !!this._torchLit) this.setTorchLit(wantTorchLit);
+    if (this._tool !== 'torch' && this._torchLit) this.setTorchLit(false);
 
     const speed = Math.max(0, finite(state.speed, state.moving ? WALK_REF : 0));
     const moving = !!state.moving || speed > 0.15;
@@ -497,7 +629,9 @@ export class BlockyPlayer {
     }
 
     const swing = state.swing;
-    if (swing && (swing.tool === 'axe' || swing.tool === 'pickaxe') && swing.t > 0) {
+    // Every shared tool (metal/stone axe + pickaxe, the rock and the hammer)
+    // swings the same arm arc; family membership comes from DustRules.
+    if (swing && isToolSwingId(swing.tool) && swing.t > 0) {
       const u = clamp(finite(swing.t, 0), 0, 1);
       const rest = armRx;
       let sx, twist, lean;
@@ -557,6 +691,7 @@ export class BlockyPlayer {
       tool: this._tool || null, gunInHand: gunHeld ? this._tool : null, gunKick: gunHeld ? gunKick : 0,
       gunShots: this._gunShots, gunLastShot: this._gunLastShot ? { ...this._gunLastShot } : null,
       swing: swing ? { tool: swing.tool, t: swing.t } : null,
+      torchLit: this._tool === 'torch' && !!this._torchLit,
       bowDraw: this._bowDraw, airborne: state.onGround === false, airBlend: this._airborneBlend,
     };
   }

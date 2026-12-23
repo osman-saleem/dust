@@ -16,6 +16,7 @@ const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 const puppeteer = require('./virtual_input.js');
+const { grantLegacyKit } = require('./probe_kit');
 
 const ROOT = path.resolve(__dirname, '..');
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
@@ -104,13 +105,23 @@ function stopServer(child, signal = 'SIGTERM') {
       const isl = window.__island, m = isl.multiplayer;
       document.getElementById('overlay').style.display = 'none';
       return { id: m.id, token: m.playerToken, stored: localStorage.getItem('dust.playerToken'), name: m.name, online: m.online,
+        operator: m.operator === true,
         slots: isl.inventory.slots.map((s) => s ? s.id + 'x' + s.count : null), selected: isl.inventory.selected, vm: isl.vm,
         health: isl.vitals.health, pieces: isl.build.pieces.length };
     });
-    check('B1 a real page joins with a fresh server profile, stores the server-issued persistent token and starts with the default character',
+    // Base-game prerequisites: a fresh join's ONLY inventory is one Rock + one
+    // Torch (hotbar 0/1 = indices 24/25, Rock selected). This run is a
+    // persistence/reconnect probe, so after asserting that real starter kit we
+    // restore the historical 20-stack kit as an EXPLICIT fixture for the rest of
+    // the flow (build_plan, bow/arrows, tools, deployables) through the ordinary
+    // client inventory + authoritative loadout sync.
+    check('B1 a real page joins with a fresh server profile, stores the server-issued persistent token, is auto-operator over loopback and starts with EXACTLY the Rock+Torch starter kit (Rock selected)',
       a0.online === true && /^pt_[A-Za-z0-9_-]+$/.test(a0.token) && a0.stored === a0.token && a0.name === 'Alice' &&
-      a0.pieces === 0 && a0.selected === 0 && a0.vm === 'axe' && a0.health === 100 && a0.slots[24] === 'axex1' && a0.slots[0] === 'ladderx5' && a0.slots[3] === 'riflex1',
+      a0.operator === true && a0.pieces === 0 && a0.selected === 0 && a0.vm === 'rock' && a0.health === 100 &&
+      a0.slots[24] === 'rockx1' && a0.slots[25] === 'torchx1' && a0.slots.filter(Boolean).length === 2 &&
+      a0.slots[0] === null && a0.slots[3] === null && a0.slots[26] === null,
       a0);
+    await grantLegacyKit(A.page);
 
     // Second page shares the browser's localStorage but gets its own tab-scoped token.
     const B = await open('Bob');
@@ -121,17 +132,26 @@ function stopServer(child, signal = 'SIGTERM') {
       // Move Bob well away from Alice's arrow lane and out of the building site.
       isl.warp(isl.cabin.x + 17, isl.cabin.z + 3); isl.tick(0.001); m.syncNow();
       return { id: m.id, token: m.playerToken, session: sessionStorage.getItem('dust.playerToken.session'),
-        local: localStorage.getItem('dust.playerToken'), name: m.name, opponents: m.remotePlayers.map((r) => r.name) };
+        local: localStorage.getItem('dust.playerToken'), name: m.name, operator: m.operator === true, opponents: m.remotePlayers.map((r) => r.name) };
     });
-    check('B2 a second tab in the same browser gets its own session token and identity while localStorage keeps the first tab token',
-      b0.id !== a0.id && b0.token !== a0.token && b0.session === b0.token && b0.local === a0.token && b0.name === 'Bob' && b0.opponents.includes('Alice'),
+    check('B2 a second tab in the same browser gets its own session token and identity while localStorage keeps the first tab token; it is also a host-loopback operator',
+      b0.id !== a0.id && b0.token !== a0.token && b0.session === b0.token && b0.local === a0.token && b0.name === 'Bob' && b0.operator === true && b0.opponents.includes('Alice'),
       { a: { id: a0.id, token: a0.token }, b: b0 });
+    // Explicit legacy-kit fixture for Bob: he dies later and the probe expects a
+    // substantial lootable backpack (the new starter kit is only 2 items).
+    await grantLegacyKit(B.page);
 
     // ---------------- Author dynamic state as Alice (own records) ----------
     await front(A.page, 250);
     const created = await ev(A, async () => {
       const isl = window.__island, B = isl.build, D = isl.deploy, MP = isl.multiplayer, sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       B.exitBuild();
+      // Base-game prerequisites: structural placement is charged real Wood
+      // (foundation 200 + floor 100 + doorway 100 + wall 200 = 600) and needs a
+      // build_plan (supplied by the explicit legacy-kit fixture). Stage 1000
+      // fixture Wood in a dedicated upper slot and sync the authoritative
+      // profile before placing; the leftover slot is cleared after the build.
+      isl.inventory.slots[23] = { id: 'wood', count: 1000 }; renderSlots(); MP.syncLoadoutNow(true); await sleep(250);
       const f = B.placeAt('foundation_sq', { type: 'foundation_sq', x: 0, z: 0, yaw: 0 });
       const fl = f.ok ? B.placeAt('floor_sq', { type: 'floor_sq', fid: f.piece.id }) : { ok: false };
       // Wall pieces may anchor to the floor slab; fall back to the foundation if needed.
@@ -140,6 +160,10 @@ function stopServer(child, signal = 'SIGTERM') {
       let w = fl.ok ? B.placeAt('wall', { type: 'wall', fid: fl.piece.id, e: 1 }) : { ok: false };
       if (!w.ok) w = B.placeAt('wall', { type: 'wall', fid: f.piece.id, e: 1 });
       await sleep(120);
+      // The four charged placements spent 600 of the 1000 fixture Wood; drop
+      // the remaining fixture stack so the later addItem(wood,13)/addItem(stone,5)
+      // land as the recorded woodSlot/stoneSlot stacks (13 and 5).
+      isl.inventory.slots[23] = null; renderSlots();
       let door = null, furnace = null, chest = null;
       if (wd.ok && wd.piece && wd.piece.d && Array.isArray(wd.piece.d.mid)) {
         const d = wd.piece.d;
@@ -246,8 +270,8 @@ function stopServer(child, signal = 'SIGTERM') {
     const doc = readState();
     const sr = doc.rooms[room];
     const aliceSaved = sr.profiles.find((p) => p.token === a0.token), bobSaved = sr.profiles.find((p) => p.token === b0.token);
-    check('B5 SIGTERM on the real server process exits 0 after a final save; the state file holds all authored world and player state, including the dead player\'s backpack',
-      signalExit.code === 0 && doc.format === 'dust-state' && doc.version === 2 &&
+    check('B5 SIGTERM on the real server process exits 0 after a final save; the v3 state file holds all authored world and player state, the starter revision marker and the persisted operator flags (own profile + dead player\'s backpack)',
+      signalExit.code === 0 && doc.format === 'dust-state' && doc.version === 3 && sr.starterKitRevision === 1 &&
       sr.builds.length === 4 && sr.deployables.length === 3 && sr.trees.length === 1 && sr.trees[0].health === 17 && sr.resources.length === 1 && sr.resources[0].health === 12 &&
       sr.drops.length === 2 && sr.drops.some((d) => d.uid === created.dropUid && d.id === 'stone' && d.count === 7) &&
       sr.drops.some((d) => d.uid === created.arrowDropUid && d.arrow === true && d.stuck === true) &&
@@ -258,6 +282,7 @@ function stopServer(child, signal = 'SIGTERM') {
         d.state.items[0].id === 'stone' && d.state.items[0].count === 12 && d.state.items[1].id === 'wood' && d.state.items[1].count === 77 &&
         d.state.items[47].id === '9mm_bullets' && d.state.items[47].count === 128) &&
       aliceSaved && aliceSaved.player.health === 82 && aliceSaved.player.name === 'Alice' && aliceSaved.selected === 4 &&
+      aliceSaved.operator === true && bobSaved && bobSaved.operator === true &&
       aliceSaved.inventory[created.woodSlot].id === 'wood' && aliceSaved.inventory[created.woodSlot].count === 13 && aliceSaved.inventory[created.stoneSlot].count === 5 && aliceSaved.inventory[27].count === 33 &&
       aliceSaved.guns.magazines.rifle === 7 && aliceSaved.guns.magazines.uzi === 21 && aliceSaved.bow.chambered === 1 &&
       bobSaved && bobSaved.player.alive === false && bobSaved.player.health === 0 &&
@@ -338,17 +363,26 @@ function stopServer(child, signal = 'SIGTERM') {
     await puppeteer.clickSelector(B.page, '#respawn-btn');
     await sleep(550);
     const b2 = await ev(B, () => { const isl = window.__island; return { health: isl.vitals.health, alive: isl.vitals.alive, deadClass: document.body.classList.contains('player-dead'),
+      vm: isl.vm,
       deathOpen: document.getElementById('death-screen').classList.contains('open'), slots: isl.inventory.slots.map((s) => s ? s.id + 'x' + s.count : null), selected: isl.inventory.selected }; });
     await front(A.page, 300);
     const a2Bob = await ev(A, () => { const r = window.__island.multiplayer.remotePlayers.find((p) => p.name === 'Bob'); return r ? { alive: r.alive, health: r.health } : null; });
-    check('B9 clicking RESPAWN on the restored B page gives a fresh default character synced to Alice, while Bob\'s saved backpack is still present',
+    check('B9 clicking RESPAWN on the restored B page gives a fresh Rock+Torch character (Rock selected, old kit gone) synced to Alice, while Bob\'s saved backpack is still present',
       b2.health === 100 && b2.alive === true && b2.deadClass === false && b2.deathOpen === false && b2.selected === 0 &&
-      b2.slots[24] === 'axex1' && b2.slots[0] === 'ladderx5' && b2.slots[7] === 'chestx3' && b2.slots[8] === 'small_chestx3' && b2.slots[27] === 'arrowx40' &&
+      b2.slots[24] === 'rockx1' && b2.slots[25] === 'torchx1' && b2.slots.filter(Boolean).length === 2 && b2.slots[0] === null && b2.slots[27] === null && b2.vm === 'rock' &&
       a2Bob && a2Bob.alive === true && a2Bob.health === 100, { b2, a2Bob });
 
     // Place one more building piece AFTER restore: own network ids must not collide with restored own nids.
-    const newPiece = await ev(A, async () => {
+    const newPiece = await ev(A, async (created) => {
       const isl = window.__island, B = isl.build, m = isl.multiplayer, sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      // Base-game prerequisites: structural placement is charged 200 Wood and
+      // needs a build_plan (present in the restored legacy-kit fixture). The
+      // server consumes from the FIRST wood stack, so top up the existing
+      // recorded wood stack (13 + 400) and sync it before placing: after the
+      // 200-Wood charge the same slot holds 213, which B11 then verifies.
+      const ws = isl.inventory.slots[created.woodSlot];
+      if (ws && ws.id === 'wood') ws.count += 400;
+      renderSlots(); m.syncLoadoutNow(true); await sleep(250);
       let r = null, used = null;
       for (const [x, z] of [[6, 0], [-6, 0], [0, 6], [0, -6]]) {
         r = B.placeAt('foundation_sq', { type: 'foundation_sq', x, z, yaw: 0 });
@@ -357,7 +391,7 @@ function stopServer(child, signal = 'SIGTERM') {
       await sleep(450);
       return { ok: !!(r && r.ok), reason: r && r.reason || null, used, id: r && r.piece && r.piece.id, uid: r && r.piece && r.piece.netUid, count: B.pieces.length,
         types: B.pieces.map((p) => p.type), uidList: B.pieces.map((p) => p.netUid) };
-    });
+    }, created);
     check('B10 a new building placed after restore gets a fresh non-colliding id/uid, replicates and stays in the world (no collision with restored own records)',
       newPiece.ok === true && newPiece.count === 5 && newPiece.uid === a0.id + ':b' + newPiece.id && new Set(newPiece.uidList).size === 5, newPiece);
 
@@ -386,7 +420,7 @@ function stopServer(child, signal = 'SIGTERM') {
       a3.dropped.some((d) => d.uid === created.dropUid && d.count === 7 && d.remote === false) &&
       a3.dropped.some((d) => d.uid === created.arrowDropUid && d.arrow === true) &&
       a3.remoteArrows.includes(created.flyingUid) && a3.backpacks === 1 &&
-      a3.inv[created.woodSlot].id === 'wood' && a3.inv[created.woodSlot].count === 13 && a3.inv[created.stoneSlot].count === 5 && a3.inv[27].count === 33 &&
+      a3.inv[created.woodSlot].id === 'wood' && a3.inv[created.woodSlot].count === 213 && a3.inv[created.stoneSlot].count === 5 && a3.inv[27].count === 33 &&
       a3.selected === 4 && a3.vm === 'pickaxe' && a3.mags.rifle === 7 && a3.mags.uzi === 21 && a3.bow === 1 &&
       a3.health === 82 && Math.abs(a3.pos[0] - created.pos[0]) < 0.05 && Math.abs(a3.pos[2] - created.pos[2]) < 0.05 &&
       Math.abs(a3.yaw - created.yaw) < 0.05 && Math.abs(a3.timeOfDay - sr.clock.timeOfDay) < 0.04 && a3.treeHealth === 17 &&
@@ -410,12 +444,12 @@ function stopServer(child, signal = 'SIGTERM') {
         deadClass: document.body.classList.contains('player-dead'), pos: isl.player.pos.toArray(), yaw: isl.yaw,
         treeHealth: isl.trees[created.tree.i].health, treeState: isl.trees[created.tree.i].state, chat: isl.chat.messages.length, timeOfDay: isl.timeOfDay };
     }, created);
-    check('B12 deleting the state file and restarting wipes every tracked dynamic thing even in the still-open auto-reconnecting page: no buildings/deployables/drops/backpacks/arrows/tree damage, default inventory, hotbar, guns/bow, health, position and fresh identity/clock',
+    check('B12 deleting the state file and restarting wipes every tracked dynamic thing even in the still-open auto-reconnecting page: no buildings/deployables/drops/backpacks/arrows/tree damage, fresh Rock+Torch starter inventory (Rock selected), guns/bow, health, position and fresh identity/clock',
       a4.online === true && a4.id !== preWipeId && a4.name === 'Alice' && a4.pieces === 0 && a4.deploys === 0 && a4.dropped === 0 && a4.backpacks === 0 &&
-      a4.arrows === 0 && a4.selected === 0 && a4.vm === 'axe' && a4.mags.rifle === 16 && a4.mags.uzi === 30 && a4.bow === 0 &&
+      a4.arrows === 0 && a4.selected === 0 && a4.vm === 'rock' && a4.mags.rifle === 16 && a4.mags.uzi === 30 && a4.bow === 0 &&
       a4.health === 100 && a4.alive === true && a4.deadClass === false && a4.inv[created.woodSlot] === null && a4.inv[created.stoneSlot] === null &&
-      a4.inv[7] === 'chestx3' && a4.inv[8] === 'small_chestx3' &&
-      a4.inv[24] === 'axex1' && a4.inv[27] === 'arrowx40' && a4.inv[0] === 'ladderx5' && a4.treeHealth === 20 && a4.treeState === 'alive' &&
+      a4.inv[7] === null && a4.inv[8] === null && a4.inv[0] === null && a4.inv[22] === null &&
+      a4.inv[24] === 'rockx1' && a4.inv[25] === 'torchx1' && a4.inv.filter(Boolean).length === 2 && a4.treeHealth === 20 && a4.treeState === 'alive' &&
       a4.chat === 0 && a4.timeOfDay < 0.45 && Math.hypot(a4.pos[0] - created.pos[0], a4.pos[2] - created.pos[2]) > 20,
       a4);
 
@@ -424,11 +458,13 @@ function stopServer(child, signal = 'SIGTERM') {
     await A.page.waitForFunction('window.__island && window.__island.multiplayer && window.__island.multiplayer.online === true', { timeout: 60000 });
     await sleep(500);
     const a5 = await ev(A, () => ({ id: window.__island.multiplayer.id, token: window.__island.multiplayer.playerToken,
-      pieces: window.__island.build.pieces.length, inv7: window.__island.inventory.slots[7], selected: window.__island.inventory.selected,
+      pieces: window.__island.build.pieces.length, inv24: window.__island.inventory.slots[24], inv25: window.__island.inventory.slots[25], inv7: window.__island.inventory.slots[7],
+      count: window.__island.inventory.slots.filter(Boolean).length, vm: window.__island.vm, selected: window.__island.inventory.selected,
       health: window.__island.vitals.health, stored: localStorage.getItem('dust.playerToken') }));
     const errors = pages.flatMap((p) => p.errs.map((e) => p.name + ': ' + e));
     check('B13 the freshly reset world persists as a new clean profile across reload and the whole browser run logged zero console/page errors',
-      a5.pieces === 0 && a5.inv7 && a5.inv7.id === 'chest' && a5.inv7.count === 3 && a5.selected === 0 && a5.health === 100 && a5.token === a4.token && a5.stored === a4.token && errors.length === 0,
+      a5.pieces === 0 && a5.inv24 && a5.inv24.id === 'rock' && a5.inv24.count === 1 && a5.inv25 && a5.inv25.id === 'torch' && a5.inv25.count === 1 && a5.inv7 === null && a5.count === 2 &&
+      a5.vm === 'rock' && a5.selected === 0 && a5.health === 100 && a5.token === a4.token && a5.stored === a4.token && errors.length === 0,
       { a5, a4Token: a4.token, a4Id: a4.id, errors: errors.slice(0, 8) });
 
     await stopServer(server, 'SIGTERM');

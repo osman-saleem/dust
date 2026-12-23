@@ -4,6 +4,7 @@
 // SHOT=1 writes inspected PNG evidence under dbg/task35_*.png.
 const path = require('path');
 const puppeteer = require('./virtual_input');
+const { grantLegacyKit } = require('./probe_kit');
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const BASE = process.env.BASE_URL || 'http://localhost:8021';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -26,6 +27,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     await page.goto(`${BASE}/index.html?room=${room}&name=${name}`, { waitUntil: 'domcontentloaded', timeout: 180000 });
     await page.waitForFunction('window.__island && window.__island.multiplayer', { timeout: 60000 });
     await page.waitForFunction('window.__island.multiplayer.online === true', { timeout: 15000 });
+    // Base-game handoff: restore the historical 20-stack starter kit (axe, plan,
+    // bow, arrows, pickaxe, door x3; code lock x3 above) as an explicit fixture.
+    await grantLegacyKit(page);
     return { name, page, errs, id: null };
   }
   const ev = (p, fn, arg) => p.page.evaluate(fn, arg);

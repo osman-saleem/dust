@@ -43,14 +43,23 @@ function finishCooldown(room, botId) {
   try {
     // -------------------- shared rules and server parity --------------------
     check('shared/game-rules.js is the single Node/browser catalog for items, recipes, resource yields, tool swings and core firearm specs',
-      rules.MAX_STACK === 1000 && Object.keys(rules.ITEMS).length === 32 && rules.ITEMS.cloth.stack === 1000 && rules.ITEMS.bandage.stack === 1000 && rules.ITEMS.c4.stack === 1000 && rules.ITEMS.berries.food === true && rules.BERRY_REGROW_MS === 300000 && rules.BERRY_EAT_MS === 1000 && rules.ITEMS.rifle_bullets.stack === 128 && rules.ITEMS['9mm_bullets'].stack === 128 &&
-      rules.CRAFT_RECIPES.length === 19 && rules.CRAFT_RECIPES.find((r) => r.id === 'c4').cost.gunpowder === 2000 && rules.C4_FUSE_MS === 7000 && P.buildC4Hits('wood') === 1 && P.buildC4Hits('high_quality_metal') === 8 && P.doorC4Hits('armored_door') === 2 && rules.CRAFT_RECIPES.find((r) => r.id === 'bandage').cost.cloth === 5 && rules.BANDAGE_APPLY_MS === 3000 && rules.BANDAGE_HEAL === 5 && rules.CRAFT_RECIPES.find((r) => r.id === 'furnace').cost.stone === 200 && rules.CRAFT_RECIPES.find((r) => r.id === 'furnace').cost.wood === 100 &&
+      rules.MAX_STACK === 1000 && Object.keys(rules.ITEMS).length === 38 && rules.ITEMS.cloth.stack === 1000 && rules.ITEMS.bandage.stack === 1000 && rules.ITEMS.c4.stack === 1000 && rules.ITEMS.berries.food === true && rules.BERRY_REGROW_MS === 300000 && rules.BERRY_EAT_MS === 1000 && rules.ITEMS.rifle_bullets.stack === 128 && rules.ITEMS['9mm_bullets'].stack === 128 &&
+      rules.CRAFT_RECIPES.length === 25 && rules.CRAFT_RECIPES.find((r) => r.id === 'c4').cost.gunpowder === 2000 && rules.C4_FUSE_MS === 7000 && P.buildC4Hits('wood') === 1 && P.buildC4Hits('high_quality_metal') === 8 && P.doorC4Hits('armored_door') === 2 && rules.CRAFT_RECIPES.find((r) => r.id === 'bandage').cost.cloth === 5 && rules.BANDAGE_APPLY_MS === 3000 && rules.BANDAGE_HEAL === 5 && rules.CRAFT_RECIPES.find((r) => r.id === 'furnace').cost.stone === 200 && rules.CRAFT_RECIPES.find((r) => r.id === 'furnace').cost.wood === 100 &&
       // Building-piece/tier manifest: doors/chests are ordinary producible items, structural costs/tier rules live in shared/building-pieces.js.
       rules.CRAFT_RECIPES.find((r) => r.id === 'door').cost.wood === 300 && rules.CRAFT_RECIPES.find((r) => r.id === 'metal_door').cost.metal === 250 && rules.CRAFT_RECIPES.find((r) => r.id === 'armored_door').cost.high_quality_metal === 25 && rules.CRAFT_RECIPES.find((r) => r.id === 'hammer').cost.wood === 100 && rules.CRAFT_RECIPES.find((r) => r.id === 'chest').cost.wood === 250 && rules.CRAFT_RECIPES.find((r) => r.id === 'small_chest').cost.wood === 100 &&
       P.buildCost('foundation_sq', 'wood').wood === 200 && P.buildCost('wall', 'wood').wood === 200 && P.buildCost('floor_sq', 'wood').wood === 100 && P.buildCost('floor_tri', 'wood').wood === 50 && P.buildCost('u_stairs', 'wood').wood === 100 && rules.BUILD_COSTS === undefined && rules.C4_BUILD_DAMAGE === undefined &&
       rules.CRAFT_RECIPES.every((r) => r.timeMs === 5000) && rules.CRAFT_RECIPES.find((r) => r.id === 'rifle_ammo').outCount === 3 &&
       rules.RESOURCE_NODE_HITS === 14 && rules.RESOURCE_TYPES.stone.rewards.stone === 1000 && rules.RESOURCE_TYPES.metal.rewards.metal_ore === 600 &&
       rules.RESOURCE_TYPES.high_quality_metal.rewards.high_quality_metal_ore === 20 && rules.TREE_WOOD_PER_HIT === 50 && rules.SWING_CFG.axe.interval === 1 && rules.SWING_CFG.pickaxe.impact === 0.46 &&
+      // New starter/stone tools + new deployables live in the same shared tables.
+      ['rock', 'torch', 'stone_axe', 'stone_pickaxe', 'sleeping_bag', 'tool_cupboard'].every((id) => !!rules.ITEMS[id] && rules.ITEMS[id].name) &&
+      rules.CRAFT_RECIPES.find((r) => r.id === 'rock').cost.stone === 10 && rules.CRAFT_RECIPES.find((r) => r.id === 'torch').cost.cloth === 5 &&
+      rules.CRAFT_RECIPES.find((r) => r.id === 'stone_axe').cost.wood === 200 && rules.CRAFT_RECIPES.find((r) => r.id === 'stone_axe').cost.stone === 100 &&
+      rules.CRAFT_RECIPES.find((r) => r.id === 'stone_pickaxe').cost.wood === 200 && rules.CRAFT_RECIPES.find((r) => r.id === 'stone_pickaxe').cost.stone === 100 &&
+      rules.CRAFT_RECIPES.find((r) => r.id === 'sleeping_bag').cost.cloth === 30 && rules.CRAFT_RECIPES.find((r) => r.id === 'tool_cupboard').cost.wood === 1000 &&
+      rules.TOOL_TABLE.rock.yield === 0.5 && rules.TOOL_TABLE.stone_axe.yield === 0.75 && rules.TOOL_TABLE.stone_pickaxe.yield === 0.75 &&
+      rules.toolSwingInterval('rock', 'node') === 2.1 && rules.toolSwingInterval('stone_axe', 'tree') === 0.8 && rules.toolSwingInterval('stone_pickaxe', 'node') === 1.2 &&
+      rules.toolCanHarvest('rock', 'tree') && rules.toolCanHarvest('rock', 'node') && !rules.toolCanHarvest('stone_axe', 'node') &&
       config.GUN_SPECS === rules.GUN_SPECS && config.GUN_SPECS.rifle.magazine === 16 && config.GUN_SPECS.rifle.damage.headshot === 50 && config.GUN_SPECS.uzi.range === 180 &&
       config.ITEM_STACK_LIMITS.rifle_bullets === rules.ITEMS.rifle_bullets.stack && config.ITEM_STACK_LIMITS.gunpowder === 1000,
       { items: Object.keys(rules.ITEMS).length, recipes: rules.CRAFT_RECIPES.length, gun: config.GUN_SPECS });
@@ -61,7 +70,7 @@ function finishCooldown(room, botId) {
     function viewer(room, name) {
       viewerCounter++;
       const id = 'pactview' + String(viewerCounter).padStart(4, '0');
-      const c = { id, name, color: '#4f8fc0', guestId: id, guestName: name, guestColor: '#4f8fc0', tokenRequested: '', requestedName: '', sent: [], room: null,
+      const c = { id, name, color: '#4f8fc0', guestId: id, remoteAddress: '127.0.0.1', guestName: name, guestColor: '#4f8fc0', tokenRequested: '', requestedName: '', sent: [], room: null,
         send(m) { this.sent.push(m); } };
       room.join(c); c.sent.length = 0;
       return c;

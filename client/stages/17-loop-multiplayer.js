@@ -1437,10 +1437,11 @@ function createGameMultiplayer() {
         break;
       case 'player:state': applyRemotePlayerState(msg.state); break;
       case 'player:renamed': applyPlayerRenamed(msg); break;
+      case 'operator:changed': if (msg.id === S.id) { S.operator = msg.operator === true; S.hudDirty = true; } break;
       case 'player:rename:rejected': if (typeof applyRenameRejected === 'function') applyRenameRejected(msg); break;
       case 'player:torch': applyPlayerTorch(msg); break;
-      case 'player:respawned': if (typeof applyServerRespawn === 'function') applyServerRespawn(msg); break;
-      case 'player:respawn:rejected': if (typeof applyRespawnRejected === 'function') applyRespawnRejected(msg); break;
+      case 'player:respawned': S.respawnPending = false; if (typeof applyServerRespawn === 'function') applyServerRespawn(msg); break;
+      case 'player:respawn:rejected': S.respawnPending = false; if (typeof applyRespawnRejected === 'function') applyRespawnRejected(msg); break;
       case 'bags:state': if (typeof setDeathBags === 'function') setDeathBags(msg); break;
       case 'bag:update': applyBagUpdate(msg); break;
       case 'bag:rejected': applyBagRejected(msg); break;
@@ -1655,6 +1656,9 @@ function createGameMultiplayer() {
     if (!client.online) return false;
     const payload = { kind: kind === 'bag' ? 'bag' : 'random' };
     if (payload.kind === 'bag' && bagUid) payload.bagUid = String(bagUid);
+    // While the server-authoritative respawn is in flight stop streaming the
+    // old health-0 death state (it would race the respawn and re-kill us).
+    S.respawnPending = true;
     return client.op('player:respawn', payload);
   }
   function publishDoor(door) {
@@ -1952,6 +1956,7 @@ function createGameMultiplayer() {
 
   function sendPlayerStateNow() {
     if (!client.online) return;
+    if (S.respawnPending && playerDead) return;
     const speed = Math.hypot(vel.x, vel.z);
     client.op('player:state', { state: {
       x: pos.x, y: pos.y, z: pos.z, yaw, headYaw, pitch,
@@ -2030,6 +2035,7 @@ function createGameMultiplayer() {
         yaw: r.display ? r.display.yaw : 0, model: r.avatar.root, avatar: r.avatar, animation: r.avatar.root.userData.animation,
         operator: !!r.avatar.isOperatorAvatar, equipment: r.avatar.isOperatorAvatar ? r.avatar.equipment : null,
         target: r.target, health: r.health, hunger: r.hunger, water: r.water, alive: r.alive,
+        torchLit: !!(r.display && r.display.torchLit), tool: r.display ? r.display.tool : (r.target ? r.target.tool : ''),
         diedAt: r.diedAt, corpseSpawned: r.corpseSpawned, avatarVisible: r.avatar.root.visible,
         isBot: r.isBot, botId: r.botId, teamId: r.teamId,
       }));

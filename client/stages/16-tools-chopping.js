@@ -12,7 +12,16 @@
 
 const CHOP_REACH = 4.0;    // metres from the eye to the struck surface
 // Tree total: 1000 wood, delivered as 50 per axe hit across the 20-hit chop.
-const { TREE_WOOD_TOTAL, TREE_WOOD_PER_HIT, SWING_CFG } = globalThis.DustRules;
+// Tool tier (yield, cadence, targets) comes from the shared DustRules table:
+// metal axe/pickaxe = 100%, stone tier = 75%, rock = 50% with a slower swing.
+const {
+  TREE_WOOD_TOTAL, TREE_WOOD_PER_HIT, SWING_CFG, TREE_HITS, LOG_WOOD_TOTAL,
+  toolDef, toolCanHarvest, toolSwingInterval, toolYieldForHit,
+} = globalThis.DustRules;
+// 04-collision-world.js already owns the lexical `LOG_HITS` constant, so the
+// shared rule value is read under a distinct name (both are 10 for now; the
+// shared table stays the source of truth for per-hit log accounting here).
+const LOG_TOTAL_HITS = globalThis.DustRules.LOG_HITS;
 // A tool can start one swing per interval. Holding LMB repeats at this rate;
 // the slash animation finishes earlier, leaving a short recovery beat.
 // Task 6 hit animation keys, in camera-local vmGroup space. The model's head
@@ -42,6 +51,13 @@ const SWING_ANIM = {
     follow: { p: [-0.07, -0.09, -0.47], r: [-0.30, -0.78, 0.26], s: [1.02, 1.03, 1.02] },
   },
 };
+// Stone-tier tools reuse the exact metal silhouette pose they are built from;
+// the rock strikes with the axe-like arc for both wood and ore. Aliasing the
+// objects keeps axe/pickaxe/hammer values untouched while making every
+// SWING_CFG key resolvable through SWING_ANIM[swingTool].
+SWING_ANIM.stone_axe = SWING_ANIM.axe;
+SWING_ANIM.stone_pickaxe = SWING_ANIM.pickaxe;
+SWING_ANIM.rock = SWING_ANIM.axe;
 
 // Smooth (C1 at all joins) per-tool swing pose for normalized swing progress
 // u in [0,1]. Returns the complete camera-local pose for vmGroup.
@@ -128,8 +144,11 @@ function startSwing() {
   swingHit = false;
   swingTool = tool;
   // Cooldown is measured from swing start so held-input hits land exactly once
-  // per interval (axe 1.0 s, pickaxe 1.5 s).
-  swingCooldown = SWING_CFG[tool].interval;
+  // per interval: each tool's own cadence from the shared table (axe 1.0 s,
+  // pickaxe 1.5 s, stone axe 0.8 s, stone pickaxe 1.2 s, hammer 0.6 s). The
+  // rock starts on its tree/log cadence (1.4 s); updateSwing raises it to the
+  // slower node interval (2.1 s) if the swing actually lands on a node.
+  swingCooldown = toolSwingInterval(tool, tool === 'rock' ? 'tree' : 'node');
   return true;
 }
 
@@ -142,7 +161,9 @@ function swingAngle(u) {
 
 function updateSwing(dt) {
   if (swingCooldown > 0) swingCooldown = Math.max(0, swingCooldown - dt);
-  const tool = (vmId === 'axe' || vmId === 'pickaxe' || vmId === 'hammer') ? vmId : null;
+  // Any tool with a shared swing configuration can hold and swing; the
+  // per-tool impact dispatch below keys off the table's tool kind.
+  const tool = SWING_CFG[vmId] ? vmId : null;
   if (!tool || !hasPointerControl() || invOpen || BUILD.mode === 'build') {
     primaryHeld = false;
     swingT = -1; swingTool = null;
@@ -150,10 +171,25 @@ function updateSwing(dt) {
   }
   if (swingT >= 0) {
     const cfg = SWING_CFG[swingTool];
+    if (!cfg) { swingT = -1; swingTool = null; primaryHeld = false; return; }
     swingT += dt / cfg.duration;
     if (swingT >= cfg.impact && !swingHit) {
       swingHit = true;
-      if (swingTool === 'pickaxe') pickaxeHit(); else if (swingTool === 'axe') chopHit();
+      const kind = (toolDef(swingTool) || {}).kind;
+      if (kind === 'axe') chopHit(swingTool);
+      else if (kind === 'pickaxe') pickaxeHit(swingTool);
+      else if (kind === 'rock') {
+        // The rock is slower on ore nodes than on trees/logs. When it lands
+        // on a node, restate the cooldown from the swing start (2.1 s total)
+        // so the next swing cannot start before the node interval elapsed.
+        if (rockHit(swingTool) === 'node') {
+          const elapsed = swingT * cfg.duration;
+          swingCooldown = Math.max(swingCooldown, toolSwingInterval('rock', 'node') - elapsed);
+        }
+      } else if (kind === 'hammer') {
+        // Hammer pickup is owned by the deployables stage; no-op until loaded.
+        if (typeof hammerHit === 'function') hammerHit();
+      }
     }
     if (swingT >= 1) { swingT = -1; swingTool = null; }
   }
@@ -369,7 +405,13 @@ function addLogDecal(c, hit) {
   c.decals.push(mesh);
 }
 
-function chopHit() {
+// ---- Crosshair target selection -------------------------------------------
+// The rock strikes trees/logs and resource nodes alike, so target selection
+// is split into two shared helpers. Each casts the current crosshair ray and
+// returns the nearest valid target of its category within CHOP_REACH.
+// chopHit()/pickaxeHit() keep their standalone single-category behaviour;
+// rockHit() compares both candidates on the same ray and applies the closer.
+function findChopTarget() {
   chopRay.setFromCamera(CENTER_NDC, camera);
   let tree = null, hitObj = null;
   // The closest alive trunk of any species takes the hit; each species has
@@ -397,53 +439,82 @@ function chopHit() {
   }
   // Whichever valid target the swing is closest to takes the hit.
   if (tree && logC && logHit.distance >= hitObj.distance) { logC = null; logHit = null; }
-  if (!tree && !logC) return; // swung at air, or out of reach
-  // Bright sparks fly from every successful axe contact (trunk or fallen log).
-  const hitPoint = tree ? hitObj.point : logHit.point;
-  spawnToolSparks(hitPoint, chopRay.ray.direction.clone().negate(), 'axe', tree ? 'tree' : 'log', 15);
-  const woodGain = tree ? TREE_WOOD_PER_HIT : 1;
-  addItem('wood', woodGain);
+  if (tree) return { kind: 'tree', tree, hit: hitObj, distance: hitObj.distance };
+  if (logC) return { kind: 'log', logC, hit: logHit, distance: logHit.distance };
+  return null;
+}
+
+function findNodeTarget() {
+  chopRay.setFromCamera(CENTER_NDC, camera);
+  const aliveMeshes = resourceNodes.filter((n) => n.alive).map((n) => n.mesh);
+  if (!aliveMeshes.length) return null;
+  const hits = chopRay.intersectObjects(aliveMeshes, false);
+  for (const h of hits) {
+    if (h.distance <= CHOP_REACH && h.object.userData.resourceNode) {
+      const node = h.object.userData.resourceNode;
+      if (node.alive) return { kind: 'node', node, hit: h, distance: h.distance };
+    }
+  }
+  return null;
+}
+
+// The tool whose tier drives wood yields: explicit argument, else the held
+// tool when it can chop, else the metal axe baseline (direct/legacy calls).
+function chopToolFor(toolArg) {
+  return toolArg || (toolDef(vmId) && toolCanHarvest(vmId, 'tree') ? vmId : 'axe');
+}
+// Same resolution for node hits (explicit arg, held node tool, metal pickaxe).
+function nodeToolFor(toolArg) {
+  return toolArg || (toolDef(vmId) && toolCanHarvest(vmId, 'node') ? vmId : 'pickaxe');
+}
+
+// Apply one landed hit to an already-selected tree/log target. Per-hit wood is
+// the shared cumulative-floor schedule: metal axe 50/hit (1000 total), stone
+// axe 37/38 (750), rock 25 (500); logs pay 1 / 75%-schedule / alternating 0-1
+// so the integer totals are 10, 7 and 5 with no lost or rounded-up units.
+function applyChopHit(target, tool) {
+  const tree = target.tree, hitObj = target.hit;
   if (tree) {
+    // Bright sparks fly from every successful tool contact (trunk or log).
+    spawnToolSparks(hitObj.point, chopRay.ray.direction.clone().negate(), tool, 'tree', 15);
     tree.health = Math.max(0, tree.health - 1);
+    const hitNo = TREE_HITS - tree.health;
+    const woodGain = toolYieldForHit(tool, TREE_WOOD_TOTAL, TREE_HITS, hitNo);
+    if (woodGain > 0) addItem('wood', woodGain);
     addChopDecal(tree, hitObj);
     if (tree.health <= 0) startFell(tree);
     if (MP && !applyingRemote) MP.hitTree(tree, hitObj.point, hitObj.face && hitObj.face.normal, chopRay.ray.direction);
-    return;
+    return 'tree';
   }
+  const logC = target.logC, logHit = target.hit;
+  spawnToolSparks(logHit.point, chopRay.ray.direction.clone().negate(), tool, 'log', 15);
   logC.health = Math.max(0, logC.health - 1);
+  const hitNo = LOG_TOTAL_HITS - logC.health;
+  const woodGain = toolYieldForHit(tool, LOG_WOOD_TOTAL, LOG_TOTAL_HITS, hitNo);
+  if (woodGain > 0) addItem('wood', woodGain);
   addLogDecal(logC, logHit);
   if (logC.health <= 0) startLogDecay(logC);
   if (MP && !applyingRemote) MP.hitLog(logC, logHit.point, logHit.face && logHit.face.normal, chopRay.ray.direction);
+  return 'log';
 }
 
-// Pickaxe contact: only the harvestable rock kinds. Each of the 14 hits
-// immediately deposits that hit's share into the inventory. Rewards use floor
-// cumulative shares so integer counts add up exactly to the node's totals:
-// stone1000 → mostly71/72 per hit; metal600 →43/42 + rare high-quality at hits
-// 7 and14 (2 total); sulfur300 →22/21 per hit; high-quality metal gives 400
-// metal ore + 20 high-quality metal ore over its 14 hits. The 14th breaks it.
-function pickaxeHit() {
-  chopRay.setFromCamera(CENTER_NDC, camera);
-  const aliveMeshes = resourceNodes.filter((n) => n.alive).map((n) => n.mesh);
-  if (!aliveMeshes.length) return;
-  const hits = chopRay.intersectObjects(aliveMeshes, false);
-  let hit = null, node = null;
-  for (const h of hits) {
-    if (h.distance <= CHOP_REACH && h.object.userData.resourceNode) {
-      hit = h; node = h.object.userData.resourceNode; break;
-    }
-  }
-  if (!node || !node.alive) return;
+// Apply one landed hit to an already-selected harvestable node. Each hit
+// immediately deposits its cumulative-floor share of every reward, scaled by
+// the tool tier from the shared table. Totals: stone 1000/750/500, metal ore
+// 600/450/300 + HQM 2/1/1, sulfur 300/225/150, HQM ore 400/300/200 + 20/15/10.
+function applyNodeHit(target, tool) {
+  const node = target.node, hit = target.hit;
   node.health--;
   node.hitsTaken++;
   const hitNo = node.hitsTaken;
+  const hitsTotal = node.maxHealth || RESOURCE_NODE_HITS;
   for (const [item, total] of Object.entries(node.rewards)) {
-    const amount = Math.floor(total * hitNo / node.maxHealth) - Math.floor(total * (hitNo - 1) / node.maxHealth);
+    const amount = toolYieldForHit(tool, total, hitsTotal, hitNo);
     if (amount <= 0) continue;
     node.collected[item] = (node.collected[item] || 0) + amount;
     addItem(item, amount);
   }
-  spawnToolSparks(hit.point, chopRay.ray.direction.clone().negate(), 'pickaxe', node.type,
+  spawnToolSparks(hit.point, chopRay.ray.direction.clone().negate(), tool, node.type,
     node.type === 'metal' ? 18 : node.type === HIGH_QUALITY_RESOURCE_KIND ? 22 : 14);
   if (node.health <= 0) {
     node.alive = false;
@@ -452,6 +523,46 @@ function pickaxeHit() {
     if (node.collider) removeCollider(node.collider);
   }
   if (MP && !applyingRemote) MP.hitResource(node, hit.point, chopRay.ray.direction);
+  return 'node';
+}
+
+function chopHit(toolArg) {
+  const tool = chopToolFor(toolArg);
+  const target = findChopTarget();
+  if (!target) return null; // swung at air, or out of reach
+  return applyChopHit(target, tool);
+}
+
+// Pickaxe contact: only the harvestable rock kinds. Each of the 14 hits
+// immediately deposits that hit's share into the inventory. Rewards use floor
+// cumulative shares so integer counts add up exactly to the node's totals:
+// stone1000 → mostly71/72 per hit; metal600 →43/42 + rare high-quality at hits
+// 7 and14 (2 total); sulfur300 →22/21 per hit; high-quality metal gives 400
+// metal ore + 20 high-quality metal ore over its 14 hits. The 14th breaks it.
+function pickaxeHit(toolArg) {
+  const tool = nodeToolFor(toolArg);
+  const target = findNodeTarget();
+  if (!target) return null;
+  return applyNodeHit(target, tool);
+}
+
+// Rock contact: the starter tool can strike trees, fallen logs and every
+// resource node. Both category helpers cast the same crosshair ray; the
+// nearest valid target takes the hit and runs the matching chop/node logic.
+// Returns 'tree' | 'log' | 'node' when a hit landed (updateSwing reads 'node'
+// to apply the rock's slower node cadence), or null for air/out of reach.
+function rockHit(toolArg) {
+  const tool = toolArg || 'rock';
+  const chopTarget = findChopTarget();
+  const nodeTarget = findNodeTarget();
+  if (chopTarget && nodeTarget) {
+    return nodeTarget.distance < chopTarget.distance
+      ? applyNodeHit(nodeTarget, tool)
+      : applyChopHit(chopTarget, tool);
+  }
+  if (chopTarget) return applyChopHit(chopTarget, tool);
+  if (nodeTarget) return applyNodeHit(nodeTarget, tool);
+  return null;
 }
 
 function startFell(tree, dir = null) {

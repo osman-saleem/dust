@@ -22,7 +22,7 @@ let pn = 0;
 function mk(name) { const r = new Room(name); clearInterval(r.timer); rooms.push(r); return r; }
 function human(room, name) {
   const id = 'pcamp' + String(++pn).padStart(4, '0');
-  const c = { id, name, color: '#4f8fc0', guestId: id, guestName: name, guestColor: '#4f8fc0', tokenRequested: '', requestedName: '', sent: [], room: null, send(m) { this.sent.push(m); } };
+  const c = { id, name, color: '#4f8fc0', guestId: id, remoteAddress: '127.0.0.1', guestName: name, guestColor: '#4f8fc0', tokenRequested: '', requestedName: '', sent: [], room: null, send(m) { this.sent.push(m); } };
   room.join(c); c.sent.length = 0;
   const x = TX, z = TZ + 6.5, eyeY = terrain.sampleTerrain(x, z) + config.ARROW_EYE_HEIGHT;
   const dx = TX - x, dy = TY - eyeY, dz = TZ - z;
@@ -81,8 +81,8 @@ const billsLine = (snap) => snap ? snap.bills.map((b) => b.id + ':' + b.status).
         startEvidence.blueBills.join(',') === 'blue-uzi-bill,blue-ammo-bill' && startEvidence.redBills.join(',') === 'red-uzi-bill,red-ammo-bill' &&
         blueM.plan.workers.join(',') === [raiderId, blueHelperId].join(',') && redM.plan.workers.join(',') === [redId, redHelperId].join(',') &&
         m0 && m0.status === 'active' && m0.phase === 'preparing' && d0 && d0.state === 'waiting' && (!r.tactics || r.tactics.fighters.size === 0) &&
-        chatTexts(c).some((s) => /Autonomous arms race started/.test(s) && /only an axe \+ pickaxe/.test(s) && /No jobs are written by hand/.test(s)) && r.agents.events.some((e) => e.type === 'command:campaign');
-      check('C1 /campaign provisions the mirrored tools-only arms race: 4 real workers each holding only axe1+pickaxe1, two real foundation yards each with real chest+furnace, two of each ore node type and two real trees, zero produced items in either chest (Red chest holds only non-ingredient bandage/berries loot), two real BaseManagers with gather->smelt->craft bills, Blue mission active/preparing, Red defence waiting, no registered fighters, public explanation',
+        chatTexts(c).some((s) => /Autonomous arms race started/.test(s) && /SANDBOX FIXTURE/.test(s) && /granted free metal axe \+ pickaxe/.test(s) && /not the construction economy path/.test(s) && /No jobs are written by hand/.test(s)) && r.agents.events.some((e) => e.type === 'command:campaign');
+      check('C1 /campaign provisions the mirrored SANDBOX-FIXTURE arms race: 4 real workers each explicitly granted axe1+pickaxe1 (labelled sandbox metal grant, not the construction economy path), two real foundation yards each with real chest+furnace, two of each ore node type and two real trees, zero produced items in either chest (Red chest holds only non-ingredient bandage/berries loot), two real BaseManagers with gather->smelt->craft bills, Blue mission active/preparing, Red defence waiting, no registered fighters, public explanation',
         freshOk, { started: started.ok && started, m0: m0 && { phase: m0.phase, status: m0.status }, d0: d0 && { state: d0.state }, startEvidence, blueChest: stored(blueChest), redChest: stored(redChest), texts: chatTexts(c) });
       const again = commands.handleChatCommand(r, c, '/campaign', payload());
       check('C1b a second /campaign in the same room is refused (fresh-room guidance) without spawning anything or replacing the running campaign',

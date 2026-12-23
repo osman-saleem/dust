@@ -534,9 +534,14 @@ function floorSq(nid, cx, cz, top, fid) {
   check('bag respawn resets vitals + exact starter kit, Rock slot selected; profile/stuff intact',
     a.profile.inventory.filter(Boolean).length === 2 && a.profile.inventory[24].id === 'rock' && a.profile.inventory[25].id === 'torch' && a.profile.selected === 0 && a.profile.operator === true);
   check('respawn broadcast player:state carries the new safe position', r.sent.some((m) => m.t === 'player:state' && m.state && m.state.id === a.id && Math.abs(m.state.y - pr.y) < 1e-6));
+  // A health-0 player:state that was already in flight while the death screen
+  // was up must not re-kill the freshly respawned character on the server.
+  r.handleOp(a, { t: 'op', op: 'player:state', state: { x: 0, y: 5, z: 4, yaw: 0, headYaw: 0, pitch: 0, health: 0, alive: false } });
+  check('stale health-0 player:state right after an authoritative respawn is ignored (respawn guard)', a.player.alive === true && a.player.health === 100);
 
   // Cooldown bag rejected (still dead), then random still works and leaves cooldowns untouched.
   a.player.health = 100; a.player.alive = true;
+  a.respawnGuardUntil = 0; // probe simulates an immediate second death (bypass the 1.5 s post-respawn guard)
   r.handleOp(a, { t: 'op', op: 'player:state', state: { x: 0, y: 5, z: 4, yaw: 0, headYaw: 0, pitch: 0, health: 0 } });
   a.sent.length = 0;
   r.handleOp(a, { t: 'op', op: 'player:respawn', kind: 'bag', bagUid: near.uid });

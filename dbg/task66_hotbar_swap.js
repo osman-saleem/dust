@@ -6,6 +6,7 @@
 'use strict';
 const path = require('path');
 const puppeteer = require('./virtual_input');
+const { grantLegacyKit } = require('./probe_kit');
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const BASE = process.env.BASE_URL || 'http://localhost:8021';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -19,6 +20,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     page.on('pageerror', (e) => errs.push('PAGEERROR ' + e.message)); page.on('console', (m) => { if (m.type() === 'error') errs.push(m.text()); });
     await page.goto(`${BASE}/index.html?room=hotbarswap_${Date.now()}`, { waitUntil: 'domcontentloaded', timeout: 180000 });
     await page.waitForFunction('window.__island && window.__island.multiplayer.online === true', { timeout: 120000 }); await sleep(650);
+    // Base-game handoff: restore the historical 20-stack starter kit (axe in
+    // hotbar 1, build plan in hotbar 2, furnace stack in upper slot 1, ...) as
+    // an explicit fixture for this hotbar drag/swap probe.
+    await grantLegacyKit(page);
     await page.mouse.click(640, 360); await sleep(450);
     const ev = (fn, ...args) => page.evaluate(fn, ...args);
     await page.keyboard.press('Tab'); await sleep(300);

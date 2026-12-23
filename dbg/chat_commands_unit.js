@@ -21,7 +21,7 @@ function makeRoom(name) {
 function human(room, name) {
   n++;
   const id = 'pcmd' + String(n).padStart(5, '0');
-  const c = { id, name, color: '#4f8fc0', guestId: id, guestName: name, guestColor: '#4f8fc0', tokenRequested: '', requestedName: '', sent: [], room: null,
+  const c = { id, name, color: '#4f8fc0', guestId: id, remoteAddress: '127.0.0.1', guestName: name, guestColor: '#4f8fc0', tokenRequested: '', requestedName: '', sent: [], room: null,
     send(m) { this.sent.push(m); } };
   room.join(c); c.sent.length = 0;
   Object.assign(c.player, { x: 210.62, y: 96.45, z: 115.06, yaw: -Math.PI / 2, headYaw: -Math.PI / 2, pitch: 0, ready: true, alive: true, health: 100 });
@@ -110,10 +110,11 @@ const systems = (c) => chats(c).filter((m) => m.system === true);
     const live = r.world.players.get(bot.id), rec = r.agents.get(bot.id);
     const fx = -Math.sin(live.yaw), fz = -Math.cos(live.yaw);
     const toAliceX = alice.player.x - live.x, toAliceZ = alice.player.z - live.z, toAliceLen = Math.hypot(toAliceX, toAliceZ);
-    check('/spawnbot Scout uses the normal server-owned spawnBot actor at the exact looked-at ground x/z and authoritative sampled y, alive/ready with the standard starter kit axe + pickaxe (so normal /buildrequest can gather stone)',
-      result.handled && result.ok && bot.id === 'bot-1' && bot.name === 'Scout' && bot.teamId === 'blue' && bot.isBot === true && bot.tool === 'axe' && live === rec.player &&
+    check('/spawnbot Scout uses the normal server-owned spawnBot actor at the exact looked-at ground x/z and authoritative sampled y, alive/ready with the ordinary Rock + Torch starter kit only (no free axe/pickaxe; normal /buildrequest bootstraps stone tools from here)',
+      result.handled && result.ok && bot.id === 'bot-1' && bot.name === 'Scout' && bot.teamId === 'blue' && bot.isBot === true && bot.tool === 'rock' && live === rec.player &&
       near(live.x, target[0], 1e-9) && near(live.z, target[2], 1e-9) && near(live.y, terrain.sampleTerrain(target[0], target[2]), 1e-12) && live.ready && live.alive && live.health === 100 &&
-      rec.inventory.length === BACKPACK_SLOTS && rec.inventory[0].id === 'axe' && rec.inventory[0].count === 1 && rec.inventory[1].id === 'pickaxe' && rec.inventory[1].count === 1 && !r.clients.has(bot.id) && r.clients.size === 2 && r.agents.bots.size === 1,
+      rec.inventory.length === BACKPACK_SLOTS && rec.inventory[24].id === 'rock' && rec.inventory[24].count === 1 && rec.inventory[25].id === 'torch' && rec.inventory[25].count === 1 &&
+      rec.inventory.filter(Boolean).length === 2 && rec.inventory.filter(Boolean).every((s) => s.id === 'rock' || s.id === 'torch') && !r.clients.has(bot.id) && r.clients.size === 2 && r.agents.bots.size === 1,
       { result, live: { x: live.x, y: live.y, z: live.z, yaw: live.yaw }, target, inventory: rec.inventory.filter(Boolean) });
     check('the spawned bot faces its spawner and both humans receive the ordinary replicated player:join for it',
       (fx * toAliceX + fz * toAliceZ) / toAliceLen > 0.9999 && bob.sent.some((m) => m.t === 'player:join' && m.player.id === bot.id) && alice.sent.some((m) => m.t === 'player:join' && m.player.id === bot.id),
@@ -175,7 +176,8 @@ const systems = (c) => chats(c).filter((m) => m.system === true);
     const exported = r.exportState();
     const saved = exported.agents.bots.find((b) => b.id === 'bot-1');
     check('command-spawned bots and the system confirmation are ordinary durable room facts (restored by existing agents/chat persistence code paths)',
-      !!saved && saved.name === 'Scout' && saved.teamId === 'blue' && near(saved.player.x, target[0], 1e-9) && near(saved.player.y, live.y, 1e-9) && saved.loadout.items[0].id === 'axe' &&
+      !!saved && saved.name === 'Scout' && saved.teamId === 'blue' && near(saved.player.x, target[0], 1e-9) && near(saved.player.y, live.y, 1e-9) &&
+      saved.loadout.tool === 'rock' && saved.loadout.items.filter(Boolean).map((s) => s.id).sort().join(',') === 'rock,torch' &&
       r.chatLog.some((m) => m.system && m.text.includes('Scout')) && r.chatLog.length <= CHAT_HISTORY_LIMIT, { saved: saved && { id: saved.id, name: saved.name, player: saved.player }, log: r.chatLog.length });
   } catch (e) {
     check('probe completed without an unexpected exception', false, e && e.stack || String(e));

@@ -3,18 +3,23 @@
 // real bot work. Deterministic flat-terrain fixture with known/provisioned raw
 // sites (Slice B allowance; NOT organic discovery).
 //
-// B1 shared rules + production plan can actually make doors/chests.
-// B2 tools-only builder + freshly created site: no base/deployable/material is stocked.
-// B3 a generated hut is gathered/crafted/smelted/hauled/built to completion by one bot
-//    holding only an axe and pickaxe (monkey-patched materializeBlueprint proves the shortcut is never used).
-// B4 the completed real hut is navigable (closed door opened by the shared walker, body on the foundation top).
+// Slice B RETROFIT probe (BASE_GAME_PREREQUISITES_HANDOFF.md §7):
+// B1 shared rules + production plan can make the full old+new package.
+// B2 ordinary Rock+Torch starter builder + freshly created site: no base/deployable/material stocked;
+//    the 1x1 hut is refused; the default target is the 1x2 compact bunk.
+// B3 the builder gathers a ROCK-ONLY bootstrap (420 wood / 200 stone), crafts + equips Stone Axe and
+//    Stone Pickaxe, then gathers the main materials with those stone tools (75% yield), crafts and
+//    physically installs all required pieces incl. Sleeping Bag + Tool Cupboard, self-authorizes at
+//    the cupboard and completes. (monkey-patched materializeBlueprint proves the shortcut is never used).
+// B4 the completed 1x2 bunk is navigable (closed door opened by the shared walker, body on the floor top).
 // B5 a mid-build interruption and a full Room export/restore resume the same ledger from real world UIDs.
-// B6 a human removing an installed piece / chest stock reopens work from the live ledger.
-// B7 a partial-build unreachable part is deferred and a different order proceeds (injected stance failure);
-//    real chooseApproach/stances are used for the two-storey townhouse.
-// B8 a two-storey townhouse (71 pieces incl. floors, upper walls, U stairs, roof; 5 required deployables)
-//    completes from tools only, and the finished real stairs/floors are walkable to storey 1.
+// B6 a human removing an installed piece / chest stock reopens work from the live ledger; the builder
+//    stays authorized at its Tool Cupboard and rebuilds the removed wall.
+// B7 a partial-build unreachable part is deferred and a different order proceeds (injected stance failure).
+// B8 a two-storey townhouse (71 pieces incl. floors, upper walls, U stairs, roof; 6 required deployables)
+//    completes from the starter kit, and the finished real stairs/floors are walkable to storey 1.
 // B9 permanent /buildstatus and /buildstop controls stop and resume the work honestly.
+// B10 shared-level sloped terrain; B11 close-range door placement fallback; B12 legacy / 1x1 / v1 saves.
 //
 // Run from repository root: node dbg/construction_b_unit.js
 const fs = require('fs');
@@ -45,14 +50,21 @@ function catalog() {
   for (let i = 0; i < 8; i++) { const type = i % 2 === 0 ? 'stone' : 'metal'; resources.push({ id: type + '-' + (91000 + i), type, x: 26 + Math.floor(i / 2) * 4, y: FLAT_Y, z: -10 + i * 3, radius: 0.66 }); }
   const trees = [];
   for (let i = 0; i < 10; i++) { const a = i * Math.PI / 5; trees.push({ index: 100 + i, x: -22 * Math.cos(a), y: FLAT_Y, z: 6 - 22 * Math.sin(a), radius: 0.8, species: i % 2 }); }
-  return { resources, trees };
+  // Outer tree ring: enough fresh trees for the 1x2 compact bunk (6), the sloped
+  // shed (11) and the two-storey townhouse (19 + spare after extra trees).
+  for (let i = 0; i < 6; i++) { const a = i * Math.PI / 3 + 0.3; trees.push({ index: 110 + i, x: 30 * Math.cos(a), y: FLAT_Y, z: 6 + 30 * Math.sin(a), radius: 0.8, species: i % 2 }); }
+  // Real wild-hemp cloth source: 8 bushes well clear of the build pad.
+  const hemp = [];
+  for (let i = 0; i < 8; i++) { const a = i * Math.PI / 4 + 0.35; hemp.push({ id: 'hemp-' + (400 + i), x: 16 * Math.cos(a), y: FLAT_Y, z: 22 + 16 * Math.sin(a), radius: 0.5, scale: 1, yaw: i, variant: i % 3 }); }
+  return { resources, trees, hemp };
 }
 function mk(name) {
   const r = new Room(name); clearInterval(r.timer); r._msgCounts = {};
   r.broadcast = (m) => { if (m && m.t) r._msgCounts[m.t] = (r._msgCounts[m.t] || 0) + 1; };
   r.agents.terrainWalker.navigator = new TerrainNavigator({ heightAt: flat });
   const cat = catalog();
-  r.enableWorldView({ heightAt: flat, resources: cat.resources, trees: cat.trees });
+  r.enableWorldView({ heightAt: flat, resources: cat.resources, trees: cat.trees, hemp: cat.hemp });
+  for (const h of cat.hemp) r.world.hemp.set(h.id, { alive: true, x: h.x, y: h.y - 0.025, z: h.z, scale: 1, yaw: h.yaw });
   return r;
 }
 function mkHeight(name, heightAt) {
@@ -60,20 +72,23 @@ function mkHeight(name, heightAt) {
   r.broadcast = (m) => { if (m && m.t) r._msgCounts[m.t] = (r._msgCounts[m.t] || 0) + 1; };
   r.agents.terrainWalker.navigator = new TerrainNavigator({ heightAt });
   const c = catalog();
-  r.enableWorldView({ heightAt, resources: c.resources.map((x) => ({ ...x, y: heightAt(x.x, x.z) })), trees: c.trees.map((t) => ({ ...t, y: heightAt(t.x, t.z) })) });
+  r.enableWorldView({ heightAt, resources: c.resources.map((x) => ({ ...x, y: heightAt(x.x, x.z) })), trees: c.trees.map((t) => ({ ...t, y: heightAt(t.x, t.z) })),
+    hemp: c.hemp.map((h) => ({ ...h, y: heightAt(h.x, h.z) })) });
+  for (const h of c.hemp) r.world.hemp.set(h.id, { alive: true, x: h.x, y: heightAt(h.x, h.z) - 0.025, z: h.z, scale: 1, yaw: h.yaw });
   return r;
 }
-const SOURCES = () => { const c = catalog(); return { trees: c.trees.map((t) => t.index), resources: c.resources.map((x) => x.id) }; };
+const SOURCES = () => { const c = catalog(); return { trees: c.trees.map((t) => t.index), resources: c.resources.map((x) => x.id), hemp: c.hemp.map((h) => h.id) }; };
 let botSeq = 0;
 function addBuilder(r, x = 0, z = 12, y = FLAT_Y) {
   const id = 'builder' + (++botSeq);
-  const bot = r.spawnBot({ id, name: 'Builder', teamId: 'blue', position: [x, y, z], yaw: 0, loadout: { tool: 'axe', items: [{ id: 'axe', count: 1 }, { id: 'pickaxe', count: 1 }] } });
+  // Ordinary /buildrequest-style builder: ONLY the shared Rock + Torch starter kit.
+  const bot = r.spawnBot({ id, name: 'Builder', teamId: 'blue', position: [x, y, z], yaw: 0, loadout: { tool: 'rock', items: rules.starterInventory() } });
   return bot ? r.agents.get(bot.id) : null;
 }
 let viewerSeq = 0;
 function viewer(r) {
   const id = 'bpview' + String(++viewerSeq).padStart(4, '0');
-  const c = { id, name: 'Construction Tester', color: '#4f8fc0', guestId: id, guestName: 'Construction Tester', guestColor: '#4f8fc0', tokenRequested: '', requestedName: '', sent: [], room: null, send(m) { this.sent.push(m); } };
+  const c = { id, name: 'Construction Tester', color: '#4f8fc0', guestId: id, remoteAddress: '127.0.0.1', guestName: 'Construction Tester', guestColor: '#4f8fc0', tokenRequested: '', requestedName: '', sent: [], room: null, send(m) { this.sent.push(m); } };
   r.join(c); c.sent.length = 0; return c;
 }
 function clockBegin() { const real = Date.now; const env = { real, fake: real() }; env.restore = () => { Date.now = real; }; Date.now = () => env.fake; return env; }
@@ -93,7 +108,13 @@ function ledgerConsistent(site, r) {
   for (const slot of bp.slots) { if (!slot.required) continue; const l = L.slots[slot.id]; if (!l) return false; if (l.state === 'installed') { const d = r.world.deployables.get(l.uid); if (!d || d.owner !== site.owner) return false; } else if (l.uid !== null) return false; }
   return true;
 }
-function newHut(r, id) { return startSite(r, id, 'hut', 'b-hut'); }
+function newHut(r, id) { return startSite(r, id, 'compact', 'b-compact'); }
+function addTownhouseTrees(r, site, count) {
+  for (let i = 0; i < count; i++) {
+    const info = r.worldView.addTree({ index: 300 + i, x: 36 + (i % 4) * 4, y: FLAT_Y, z: 26 + Math.floor(i / 4) * 5, radius: 0.8, species: i % 2 });
+    if (info) { site.sources.trees.push(info.index); site.sourceCatalog.trees.push(clone(info)); }
+  }
+}
 
 (async () => {
   const stops = [];
@@ -103,18 +124,25 @@ function newHut(r, id) { return startSite(r, id, 'hut', 'b-hut'); }
       const recipe = (id) => rules.CRAFT_RECIPES.find((x) => x.id === id);
       const plan = new ProductionPlanner({ stock: {} }).plan({ door: 1, chest: 1, small_chest: 1 });
       const kinds = plan.operations.map((o) => o.kind + ':' + o.output);
-      check('B1 shared manifest + recipes: Wood Door 300 wood, chest 250, small chest 100; every structural piece has a tier-based Wood cost; the existing recipe planner expands those deployables with no production gap',
+      check('B1 shared manifest + recipes: Wood Door 300 wood, chest 250, small chest 100, Sleeping Bag 30 cloth, Tool Cupboard 1000 wood, Stone Axe/Pickaxe 200 wood + 100 stone; every structural piece has a tier-based Wood cost; the recipe planner expands the old+new package with no gap',
         recipe('door') && recipe('door').cost.wood === 300 && recipe('door').cost.metal === undefined && recipe('chest').cost.wood === 250 && recipe('small_chest').cost.wood === 100 &&
+        recipe('sleeping_bag') && recipe('sleeping_bag').cost.cloth === 30 && recipe('tool_cupboard') && recipe('tool_cupboard').cost.wood === 1000 &&
+        recipe('stone_axe') && recipe('stone_axe').cost.wood === 200 && recipe('stone_axe').cost.stone === 100 && recipe('stone_pickaxe') && recipe('stone_pickaxe').cost.wood === 200 && recipe('stone_pickaxe').cost.stone === 100 &&
         P.buildCost('foundation_sq', 'wood').wood === 200 && P.buildCost('wall', 'wood').wood === 200 && P.buildCost('floor_sq', 'wood').wood === 100 && P.buildCost('floor_tri', 'wood').wood === 50 && P.buildCost('u_stairs', 'wood').wood === 100 &&
         plan.ok === true && kinds.includes('craft:door') && kinds.includes('craft:chest') && kinds.includes('craft:small_chest') && plan.gaps.length === 0 && plan.rawNeeds.wood === 300 + 250 + 100 && plan.rawNeeds.metal_ore === undefined,
         { kinds, raw: plan.rawNeeds, gaps: plan.gaps });
 
-      const hut = blueprints.generateBlueprint({ style: 'hut', seed: 'b-hut' });
-      const d = blueprintDemand(hut), v = blueprints.validateBlueprint(hut);
+      const compact = blueprints.generateBlueprint({ style: 'compact', seed: 'b-compact' });
+      const d = blueprintDemand(compact), v = blueprints.validateBlueprint(compact);
       const ops = d.operations.map((o) => o.kind + ':' + (o.output || o.input));
-      check('B1b the hut BOM is compiled through ProductionPlanner from the shared tier table: wood 1520 / stone 200 raw demand (no smelt); plan includes crafted plan, door, small chest and furnace (valid target first)',
-        v.ok && d.ok && d.rawNeeds.wood === 1520 && d.rawNeeds.stone === 200 && d.rawNeeds.metal_ore === undefined && ops.includes('craft:build_plan') && !ops.includes('smelt:metal') && ops.includes('craft:door') && ops.includes('craft:small_chest') && ops.includes('craft:furnace'),
-        { raw: d.rawNeeds, ops, gaps: d.gaps, valid: v.ok });
+      check('B1b the compact 1x2 BOM: wood 3620 / stone 400 / cloth 30 raw demand (no smelt) incl. Stone Axe + Stone Pickaxe bootstrap, build_plan, door, small chest, furnace, Sleeping Bag and Tool Cupboard; rock-only bootstrap = 17 tree hits (425 wood) + 6 stone-node hits (214 stone), then 86 stone-axe tree hits (3195 wood), 4 stone-pickaxe hits (186 stone) and 3 hemp plants (30 cloth)',
+        v.ok && d.ok && d.rawNeeds.wood === 3620 && d.rawNeeds.stone === 400 && d.rawNeeds.cloth === 30 && d.rawNeeds.metal_ore === undefined &&
+        ['build_plan', 'stone_axe', 'stone_pickaxe', 'door', 'small_chest', 'furnace', 'sleeping_bag', 'tool_cupboard'].every((x) => ops.includes('craft:' + x)) && !ops.includes('smelt:metal') &&
+        d.bootstrap.wood.hits === 17 && d.bootstrap.wood.harvested === 425 && d.bootstrap.wood.surplus === 5 && d.bootstrap.stone.hits === 6 && d.bootstrap.stone.harvested === 214 && d.bootstrap.stone.surplus === 14 &&
+        d.harvest.wood.tool === 'stone_axe' && d.harvest.wood.need === 3195 && d.harvest.wood.hits === 86 && d.harvest.wood.trees === 5 && d.harvest.wood.fullTreeYield === 750 &&
+        d.harvest.stone.tool === 'stone_pickaxe' && d.harvest.stone.need === 186 && d.harvest.stone.hits === 4 && d.harvest.cloth.hempPlants === 3 && d.harvest.cloth.need === 30 &&
+        blueprints.isBotEligibleBlueprint(compact) && v.stats.required.total === 5 && v.stats.required.sleepingBags === 1 && v.stats.required.toolCupboards === 1 && v.stats.tiles === 2,
+        { raw: d.rawNeeds, bootstrap: d.bootstrap, harvest: d.harvest, ops, gaps: d.gaps, valid: v.ok });
 
       const src = fs.readFileSync(path.join(__dirname, '../server/agents/construction.js'), 'utf8') + fs.readFileSync(path.join(__dirname, '../server/agents/actions.js'), 'utf8');
       const materializeCalls = (src.match(/materializeBlueprint\s*\(/g) || []).length;
@@ -127,22 +155,27 @@ function newHut(r, id) { return startSite(r, id, 'hut', 'b-hut'); }
       // ---------------- B2: tools-only start, permanent Slice B commands -------
       let r, env, bot, started, siteId;
       {
-        r = mk('construction_b_hut'); const c = viewer(r);
+        r = mk('construction_b_compact'); const c = viewer(r);
         const h = commands.handleChatCommand(r, c, '/buildrequest help');
         const allHelp = commands.handleChatCommand(r, c, '/help');
         const retired = commands.handleChatCommand(r, c, '/builddemo help');
-        check('B2 Slice B has one permanent construction flow with no temporary commands: /buildrequest help describes existing-bot assignment and never spawning/materialising; /help lists request/status/stop and not builddemo; /builddemo is unknown; bad /buildstatus is refused',
-          h.ok && h.help && /\/buildrequest/.test(h.message) && /never spawns/i.test(h.message) && /never.*materialis/i.test(h.message) && /axe and pickaxe/.test(h.message) && /\/buildstatus/.test(h.message) && /\/buildstop/.test(h.message) && !/TEMPORARY|builddemo/i.test(h.message) &&
+        const hutRef = commands.handleChatCommand(r, c, '/buildrequest hut b-hut');
+        check('B2 Slice B has one permanent construction flow with no temporary commands: /buildrequest help lists compact (not hut) and the Rock+Torch bootstrap / Sleeping Bag + Tool Cupboard package, never spawns/materialises; /buildrequest hut is refused as sandbox-only 1x1; /help lists request/status/stop and not builddemo; /builddemo is unknown; bad /buildstatus is refused',
+          h.ok && h.help && /\/buildrequest/.test(h.message) && /never spawns/i.test(h.message) && /never.*materialis/i.test(h.message) && /Rock \+ Torch/.test(h.message) && /Stone Axe/.test(h.message) && /Stone Pickaxe/.test(h.message) &&
+          /Sleeping Bag/.test(h.message) && /Tool Cupboard/.test(h.message) && /compact/.test(h.message) && /sandbox-only/.test(h.message) && /\/buildstatus/.test(h.message) && /\/buildstop/.test(h.message) && !/TEMPORARY|builddemo/i.test(h.message) &&
+          hutRef.ok === false && /1x1 hut is sandbox-only/.test(hutRef.message || '') && r.agents.constructions.list().length === 0 && r.world.builds.size === 0 && r.world.deployables.size === 0 &&
           allHelp.ok && /\/buildrequest/.test(allHelp.message) && /\/buildstatus/.test(allHelp.message) && /\/buildstop/.test(allHelp.message) && !/\/builddemo|\/actdemo|TEMPORARY Slice B/.test(allHelp.message) &&
           retired.ok === false && /Unknown command/.test(retired.message || '') && commands.handleChatCommand(r, c, '/buildstatus no-such-site').ok === false,
-          { h, allHelp: allHelp.message && allHelp.message.slice(0, 800), retired });
+          { h, hutRef, allHelp: allHelp.message && allHelp.message.slice(0, 900), retired });
 
         bot = addBuilder(r, 0, 12); const s = newHut(r, bot.id); started = s.res; siteId = started.siteId;
         const snap0 = started.snapshot;
-        check('B2b a tools-only builder claims a freshly generated valid blueprint target: inventory is exactly axe + pickaxe, zero builds/deployables/blueprints exist, every target part/slot is only planned, no item is stocked and no materials are in the ledger',
-          started.ok && invString(bot) === 'axe:1,pickaxe:1' && r.world.builds.size === 0 && r.world.deployables.size === 0 && r.baseBlueprints.length === 0 && r.agents.activities.enabled === true && r.agents.navigation === null &&
-          snap0.status === 'active' && snap0.progress.partsInstalled === 0 && snap0.progress.slotsInstalled === 0 && snap0.ledger.parts.every((p) => p.state === 'planned' && p.uid === null) && snap0.ledger.slots.every((p) => p.state === 'planned' && p.uid === null) &&
-          Object.keys(snap0.ledger.delivered).length === 0 && JSON.stringify(snap0.ledger.stock) === JSON.stringify({ axe: 1, pickaxe: 1 }) && snap0.ledger.claims.length === 0,
+        check('B2b an ordinary Rock+Torch starter builder claims a freshly generated 1x2 compact blueprint target: inventory is exactly rock + torch, zero builds/deployables/blueprints exist, every target part/slot is only planned, no item is stocked yet, and the target has 10 parts + 5 required deployables incl. Sleeping Bag + Tool Cupboard',
+          started.ok && invString(bot) === 'rock:1,torch:1' && r.world.builds.size === 0 && r.world.deployables.size === 0 && r.baseBlueprints.length === 0 && r.agents.activities.enabled === true && r.agents.navigation === null &&
+          snap0.status === 'active' && snap0.progress.partsInstalled === 0 && snap0.progress.slotsInstalled === 0 && snap0.progress.partsTotal === 10 && snap0.progress.slotsTotal === 5 &&
+          snap0.style === 'compact' && snap0.ledger.parts.every((p) => p.state === 'planned' && p.uid === null) && snap0.ledger.slots.every((p) => p.state === 'planned' && p.uid === null) &&
+          snap0.ledger.slots.map((s) => s.type).sort().join(',') === 'door,furnace,sleeping_bag,small_chest,tool_cupboard' &&
+          Object.keys(snap0.ledger.delivered).length === 0 && JSON.stringify(snap0.ledger.stock) === JSON.stringify({ rock: 1, torch: 1 }) && snap0.ledger.claims.length === 0,
           { started, inv: invString(bot), snap: snap0 });
       }
 
@@ -153,15 +186,31 @@ function newHut(r, id) { return startSite(r, id, 'hut', 'b-hut'); }
         const site0 = r.agents.constructions.get(siteId);
         const firstClaims = Object.values(site0.ledger.claims);
         const job = firstClaims.length ? r.agents.jobs.get(firstClaims[0].id) : null;
-        check('B3 first tick dispatches a real job-board work order (not a materialisation): a construction job on plan construction:<site> is claimed/running by the worker, the first order gathers wood from a known live tree and the builder still carries only tools at the start of the walk',
-          firstClaims.length === 1 && firstClaims[0].kind === 'gather' && firstClaims[0].key.startsWith('wood:tree:') && job && job.type === 'construction' && job.planId === 'construction:' + siteId && job.status === 'running' && job.assignee === bot.id && r.botTask(bot.id).status === 'running' && invString(bot) === 'axe:1,pickaxe:1',
+        const firstTask = firstClaims.length ? r.botTask(bot.id) : null;
+        check('B3 first tick dispatches a real job-board work order (not a materialisation): a construction job on plan construction:<site> is claimed/running by the worker; the first order is the ROCK-ONLY bootstrap (equip rock then chop a known live tree with the rock) and the builder carries only Rock + Torch',
+          firstClaims.length === 1 && firstClaims[0].kind === 'bootstrap_wood' && firstClaims[0].key.startsWith('bootstrap:wood:') && job && job.type === 'construction' && job.planId === 'construction:' + siteId && job.status === 'running' && job.assignee === bot.id && r.botTask(bot.id).status === 'running' && invString(bot) === 'rock:1,torch:1' &&
+          firstTask && firstTask.steps[0].type === 'equip' && firstTask.steps[0].tool === 'rock' && firstTask.steps[1].type === 'chopTree' && firstTask.steps[1].hits > 0,
           { firstClaims, job: job && { type: job.type, planId: job.planId, status: job.status }, inv: invString(bot) });
 
         const seenKinds = new Set(), seenItemEvents = new Set();
+        const bootEvents = {};
+        let bootTaskWood = null, bootTaskStone = null, bootTaskCraft = null, mainTask = null;
+        let firstMainGatherTick = -1, firstInstallTick = -1, toolsAtFirstGather = '', bootCompleteTick = -1;
         let maxBuilds = 0, maxDeliveredItems = 0, maxWoodStored = 0, completeTick = -1;
         for (let i = 0; i < 6000; i++) {
           const st = r.agents.constructions.get(siteId);
           for (const c of Object.values(st.ledger.claims)) seenKinds.add(c.kind);
+          for (const e of st.ledger.events) if (String(e.type).startsWith('bootstrap')) bootEvents[e.type] = clone(e);
+          const taskNow = r.botTask(bot.id);
+          const claimNow = Object.values(st.ledger.claims)[0];
+          if (claimNow && taskNow && taskNow.status === 'running') {
+            if (claimNow.kind === 'bootstrap_wood' && !bootTaskWood) bootTaskWood = { claimKey: claimNow.key, steps: taskNow.steps.map((s) => ({ type: s.type, tool: s.tool, hits: s.hits, treeIndex: s.treeIndex })) };
+            if (claimNow.kind === 'bootstrap_stone' && !bootTaskStone) bootTaskStone = { claimKey: claimNow.key, steps: taskNow.steps.map((s) => ({ type: s.type, tool: s.tool, hits: s.hits, resourceId: s.resourceId })) };
+            if (claimNow.kind === 'bootstrap_craft' && claimNow.key === 'bootstrap:craft:tools' && !bootTaskCraft) bootTaskCraft = { claimKey: claimNow.key, steps: taskNow.steps.map((s) => ({ type: s.type, tool: s.tool, action: s.action, recipeId: s.params && s.params.recipeId })) };
+            if (claimNow.kind === 'gather' && firstMainGatherTick < 0 && !mainTask) { firstMainGatherTick = i; toolsAtFirstGather = invString(bot); mainTask = { claimKey: claimNow.key, steps: taskNow.steps.map((s) => ({ type: s.type, tool: s.tool, hits: s.hits })) }; }
+          }
+          if (firstInstallTick < 0 && Object.values(st.ledger.claims).some((c) => c.kind === 'install_part' || c.kind === 'install_slot')) firstInstallTick = i;
+          if (bootCompleteTick < 0 && st.stats.bootstrap && st.stats.bootstrap.completedAt) bootCompleteTick = i;
           maxBuilds = Math.max(maxBuilds, r.world.builds.size);
           for (const k of Object.keys(st.ledger.delivered)) seenItemEvents.add(k);
           maxDeliveredItems = Math.max(maxDeliveredItems, Object.values(st.ledger.delivered).reduce((a, b) => a + b, 0));
@@ -177,31 +226,48 @@ function newHut(r, id) { return startSite(r, id, 'hut', 'b-hut'); }
         const chestRec = slotUid('small_chest') ? r.world.deployables.get(slotUid('small_chest')) : null;
         const furnaceRec = slotUid('furnace') ? r.world.deployables.get(slotUid('furnace')) : null;
         const doorRec = slotUid('door') ? r.world.deployables.get(slotUid('door')) : null;
+        const bagRec = slotUid('sleeping_bag') ? r.world.deployables.get(slotUid('sleeping_bag')) : null;
+        const cupRec = slotUid('tool_cupboard') ? r.world.deployables.get(slotUid('tool_cupboard')) : null;
         const chestStacks = Object.fromEntries(((chestRec && chestRec.state.items) || []).filter(Boolean).map((s) => [s.id, s.count]));
-        check('B3b the fresh tools-only hut reaches complete through real work-order kinds (gather, craft, deliver, install_part, install_slot): 6 real owned build records, 3 real owned deployables (door/small_chest/furnace) and zero materializeBlueprint/basegen calls',
-          completeTick >= 0 && snap.status === 'complete' && snap.progress.partsInstalled === 6 && snap.progress.partsTotal === 6 && snap.progress.slotsInstalled === 3 && snap.progress.slotsTotal === 3 &&
-          builds.length === 6 && builds.every((b) => b.owner === bot.id && snap.ledger.parts.some((p) => p.uid === b.uid && p.state === 'installed')) && types.foundation_sq === 1 && types.wall === 3 && types.wall_doorway === 1 && types.floor_sq === 1 &&
-          deploys.length === 3 && deploys.every((d) => d.owner === bot.id) && slotTypes === 'door,furnace,small_chest' && doorRec && chestRec && furnaceRec && materializeCallsSeen === 0 && r.baseBlueprints.length === 0 &&
-          seenKinds.has('gather') && seenKinds.has('craft') && !seenKinds.has('smelt') && seenKinds.has('deliver') && seenKinds.has('install_part') && seenKinds.has('install_slot') && maxBuilds <= 6 && ledgerConsistent(site, r),
+        check('B3a ROCK+TORCH BOOTSTRAP: the builder gathers 17 rock tree hits (425 wood) and 6 rock stone-node hits (214 stone) with the rock before any main material, crafts build_plan + Stone Axe + Stone Pickaxe in the rock phase, equips BOTH stone tools, and only then starts the main gathering (86 stone-axe tree hits, 4 stone-pickaxe hits, 3 hemp picks) — all before the first structural part is installed',
+          bootCompleteTick >= 0 && firstMainGatherTick >= bootCompleteTick && firstInstallTick > firstMainGatherTick &&
+          site.stats.bootstrap.rockTreeHits === 17 && site.stats.bootstrap.rockStoneHits === 6 && site.stats.bootstrap.toolsCrafted.sort().join(',') === 'stone_axe,stone_pickaxe' && site.stats.bootstrap.toolsEquipped.sort().join(',') === 'stone_axe,stone_pickaxe' &&
+          bootTaskWood && bootTaskWood.steps[0].tool === 'rock' && bootTaskWood.steps[1].hits === 17 && bootTaskStone && bootTaskStone.steps[0].tool === 'rock' && bootTaskStone.steps[1].hits === 6 && bootTaskStone.steps[1].resourceId.startsWith('stone-') &&
+          bootTaskCraft && bootTaskCraft.steps.filter((s) => s.type === 'action').map((s) => s.recipeId).join(',') === 'stone_axe,stone_pickaxe' && bootTaskCraft.steps.filter((s) => s.type === 'equip').map((s) => s.tool).join(',') === 'stone_axe,stone_pickaxe' &&
+          (() => { const ti = toolsAtFirstGather.split(','); return ti.includes('stone_axe:1') && ti.includes('stone_pickaxe:1') && ti.includes('rock:1') && ti.includes('torch:1') && ti.includes('build_plan:1') && !ti.includes('axe:1') && !ti.includes('pickaxe:1'); })() &&
+          mainTask && mainTask.steps[0].type === 'equip' && (mainTask.steps[0].tool === 'stone_axe' || mainTask.steps[0].tool === 'stone_pickaxe') &&
+          Object.keys(bootEvents).sort().join(',') === 'bootstrap_complete,bootstrap_stone,bootstrap_tool_crafted,bootstrap_tools_equipped,bootstrap_wood' && !!bootEvents.bootstrap_complete &&
+          seenKinds.has('bootstrap_wood') && seenKinds.has('bootstrap_stone') && seenKinds.has('bootstrap_craft') && seenKinds.has('authorize_cupboard'),
+          { bootCompleteTick, firstMainGatherTick, firstInstallTick, boot: site.stats.bootstrap, bootTaskWood, bootTaskStone, bootTaskCraft, mainTask, toolsAtFirstGather, bootEvents: Object.keys(bootEvents), seenKinds: [...seenKinds] });
+
+        check('B3b the ordinary starter builder reaches complete through real work-order kinds (bootstrap_wood, bootstrap_stone, bootstrap_craft, gather, craft, install_part, install_slot, authorize_cupboard): 10 real owned build records (2 foundations, 5 walls + doorway, 2 roof slabs), 5 real owned deployables (door, small_chest, furnace, sleeping_bag, tool_cupboard) and zero materializeBlueprint/basegen calls',
+          completeTick >= 0 && snap.status === 'complete' && snap.progress.partsInstalled === 10 && snap.progress.partsTotal === 10 && snap.progress.slotsInstalled === 5 && snap.progress.slotsTotal === 5 &&
+          builds.length === 10 && builds.every((b) => b.owner === bot.id && snap.ledger.parts.some((p) => p.uid === b.uid && p.state === 'installed')) && types.foundation_sq === 2 && types.wall === 5 && types.wall_doorway === 1 && types.floor_sq === 2 &&
+          deploys.length === 5 && deploys.every((d) => d.owner === bot.id) && slotTypes === 'door,furnace,sleeping_bag,small_chest,tool_cupboard' && doorRec && chestRec && furnaceRec && bagRec && cupRec && materializeCallsSeen === 0 && r.baseBlueprints.length === 0 &&
+          seenKinds.has('gather') && seenKinds.has('craft') && !seenKinds.has('smelt') && seenKinds.has('install_part') && seenKinds.has('install_slot') && seenKinds.has('authorize_cupboard') && maxBuilds <= 10 && ledgerConsistent(site, r),
           { completeTick, snap: { status: snap.status, progress: snap.progress, stats: snap.stats, claims: snap.ledger.claims, slots: snap.ledger.slots, lastError: snap.ledger.lastError, failures: snap.ledger.failures }, types, slotTypes, seenKinds: [...seenKinds], materializeCallsSeen, inv: invString(bot), deploys: deploys.map((d) => [d.uid, d.type]) });
 
-        check('B3c real material production and conservation with the all-Wood economy: the small chest physically holds the delivered stock equal to the ledger; the furnace is installed but never fired (no smelt needed); the Wood Door item was crafted then consumed by the real placement; final builder pack is axe + pickaxe + reusable build_plan only',
-          JSON.stringify(chestStacks) === JSON.stringify(snap.ledger.delivered) && Object.keys(chestStacks).length >= 2 && chestStacks.wood > 0 && chestStacks.metal_ore === undefined && chestStacks.charcoal === undefined && chestStacks.metal === undefined &&
-          furnaceRec && furnaceRec.state.produced && furnaceRec.state.produced.metal === 0 && furnaceRec.state.produced.charcoal === 0 && furnaceRec.state.on === false && doorRec && doorRec.data.open === false && invString(bot) === 'axe:1,build_plan:1,pickaxe:1' &&
-          maxDeliveredItems > 0 && maxWoodStored > 0 && seenItemEvents.has('wood') && seenItemEvents.has('stone') && seenItemEvents.has('door') && seenItemEvents.has('furnace') && snap.stats.smelts === 0 && snap.stats.crafts >= 4 && snap.stats.gathers >= 3 &&
-          snap.stats.ordersDone === snap.stats.ordersStarted && snap.stats.ordersFailed === 0 && r._msgCounts['build:add'] === 6 && r._msgCounts['deploy:add'] === 3 && r._msgCounts['chest:set'] > 0,
-          { chestStacks, delivered: snap.ledger.delivered, furnace: furnaceRec && furnaceRec.state && { produced: furnaceRec.state.produced, on: furnaceRec.state.on }, stats: snap.stats, inv: invString(bot), seenItemEvents: [...seenItemEvents], maxDeliveredItems, maxWoodStored, msgs: r._msgCounts });
+        check('B3c real material production and conservation: the small chest physically holds the delivered stock equal to the ledger (surplus wood 30, stone 28); cloth 30 came from 3 real hemp bushes; the furnace is installed but never fired; the Tool Cupboard is owned by the builder, starts authorized: [] and the builder self-authorized via the cupboard_authorize action; Sleeping Bag is placed with its server-owned name/cooldown; final builder pack is rock + torch + both stone tools + reusable build_plan only',
+          JSON.stringify(chestStacks) === JSON.stringify(snap.ledger.delivered) && chestStacks.wood === 30 && chestStacks.stone === 28 && chestStacks.cloth === undefined && chestStacks.metal_ore === undefined && chestStacks.charcoal === undefined && chestStacks.metal === undefined &&
+          Object.keys(chestStacks).length === 2 && furnaceRec && furnaceRec.state.produced && furnaceRec.state.produced.metal === 0 && furnaceRec.state.produced.charcoal === 0 && furnaceRec.state.on === false &&
+          doorRec && doorRec.data.open === false && invString(bot) === 'build_plan:1,rock:1,stone_axe:1,stone_pickaxe:1,torch:1' &&
+          cupRec && Array.isArray(cupRec.authorized) && cupRec.authorized.includes(bot.id) && cupRec.authorized.length === 1 && cupRec.owner === bot.id && r._msgCounts['cupboard:set'] >= 1 &&
+          bagRec && bagRec.data.name === 'Sleeping Bag' && bagRec.data.cooldownUntil === 0 && bagRec.data.base === site.placement.baseY &&
+          maxDeliveredItems > 0 && maxWoodStored > 0 && seenItemEvents.has('wood') && seenItemEvents.has('stone') && seenItemEvents.has('cloth') && seenItemEvents.has('door') && seenItemEvents.has('furnace') && seenItemEvents.has('sleeping_bag') && seenItemEvents.has('tool_cupboard') &&
+          snap.stats.smelts === 0 && snap.stats.crafts === 5 && snap.stats.gathers === 9 &&
+          snap.stats.ordersDone === snap.stats.ordersStarted && snap.stats.ordersFailed === 0 && r._msgCounts['build:add'] === 10 && r._msgCounts['deploy:add'] === 5 && r._msgCounts['chest:set'] > 0 && r._msgCounts['hemp:pick'] === 3,
+          { chestStacks, delivered: snap.ledger.delivered, furnace: furnaceRec && furnaceRec.state && { produced: furnaceRec.state.produced, on: furnaceRec.state.on }, stats: snap.stats, inv: invString(bot), authorized: cupRec && cupRec.authorized, bag: bagRec && bagRec.data, seenItemEvents: [...seenItemEvents], maxDeliveredItems, maxWoodStored, msgs: r._msgCounts });
 
-        // ---------------- B4: the completed real hut is navigable ----------------
-        const st = site.blueprint.rules.entryStanceLocal;
-        const [ix, iz] = blueprints.transformXZ(st.x, st.z - 0.8, site.placement);
+        // ---------------- B4: the completed real bunk is navigable ----------------
+        const st = site.blueprint.rules.interiorStanceLocal;
+        const [ix, iz] = blueprints.transformXZ(st.x, st.z, site.placement);
         const p = bot.player; p.x = 0; p.y = FLAT_Y; p.z = 6.5; p.onGround = true; p.moving = false; p.speed = 0;
         r.agents.terrainWalker.cancel(bot.id, 'probe_reposition');
         const walked = r.botWalkTo(bot.id, { x: ix, z: iz, level: 0 }, { speed: 2.8 });
         let walkTicks = 0;
         for (; walkTicks < 800; walkTicks++) { step(r, env); if (!r.agents.terrainWalker.isWalking(bot.id)) break; }
         const ws = r.botWalkState(bot.id);
-        check('B4 the real finished hut is physically navigable: the builder starts outside, the shared terrain/NavWorld walker routes to the interior entry stance, opens and passes the actual closed door, ends on the foundation top (y = baseY) and the door is closed again',
+        check('B4 the real finished 1x2 compact bunk is physically navigable: the builder starts outside, the shared terrain/NavWorld walker routes to the interior entry stance, opens and passes the actual closed door between the bag and chest, ends on the foundation top (y = baseY) and the door is closed again',
           walked.ok === true && ws && ws.status === 'arrived' && Math.hypot(p.x - ix, p.z - iz) < 0.35 && Math.abs(p.y - site.placement.baseY) < 0.03 && doorRec.data.open === false && r.agents.terrainWalker.doorLeasesSnapshot().length === 0 &&
           r.agents.events.some((e) => e.type === 'nav:door_opened' && e.botId === bot.id),
           { walked: walked.ok, status: ws && [ws.status, ws.reason], pos: [p.x, p.y, p.z], target: [ix, iz, site.placement.baseY], walkTicks, door: doorRec.data.open, doorEvents: r.agents.events.filter((e) => String(e.type).startsWith('nav:door')).slice(-5) });
@@ -213,13 +279,13 @@ function newHut(r, id) { return startSite(r, id, 'hut', 'b-hut'); }
         step(r, env);
         const afterRemove = r.getConstructionSite(siteId);
         const missingEntry = afterRemove.ledger.parts.find((q) => q.id === w1.id);
-        const reopened = afterRemove.status === 'active' && afterRemove.stats.reopened >= 1 && missingEntry.state === 'planned' && missingEntry.uid === null && afterRemove.progress.partsInstalled === 5 &&
+        const reopened = afterRemove.status === 'active' && afterRemove.stats.reopened >= 1 && missingEntry.state === 'planned' && missingEntry.uid === null && afterRemove.progress.partsInstalled === 9 &&
           afterRemove.ledger.events.some((e) => e.type === 'part_missing' && e.partId === w1.id) && afterRemove.ledger.events.some((e) => e.type === 'reopened') && afterRemove.ledger.remaining && afterRemove.ledger.remaining.items.wood >= 30;
         let reTick = -1;
         for (let i = 0; i < 2000; i++) { if (r.agents.constructions.get(siteId).status === 'complete') { reTick = i; break; } step(r, env); }
         const afterRebuild = r.getConstructionSite(siteId), newW1 = afterRebuild.ledger.parts.find((q) => q.id === w1.id);
         check('B6 removing an installed wall is observed from the real world: the ledger reopens the part (uid -> null, planned), records part_missing/reopened, recomputes the remaining wood cost, then rebuilds that same target part with a NEW real world UID and completes again',
-          reopened && reTick >= 0 && afterRebuild.status === 'complete' && afterRebuild.progress.partsInstalled === 6 && newW1.state === 'installed' && newW1.uid && newW1.uid !== w1.uid && r.world.builds.has(newW1.uid) && !r.world.builds.has(w1.uid) && r.world.builds.size === 6 && afterRebuild.stats.reopened === 1,
+          reopened && reTick >= 0 && afterRebuild.status === 'complete' && afterRebuild.progress.partsInstalled === 10 && newW1.state === 'installed' && newW1.uid && newW1.uid !== w1.uid && r.world.builds.has(newW1.uid) && !r.world.builds.has(w1.uid) && r.world.builds.size === 10 && afterRebuild.stats.reopened === 1 && afterRebuild.stats.ordersFailed === 0 &&
           { before: before.progress, w1, reopened, afterRemove: { status: afterRemove.status, progress: afterRemove.progress, missingEntry, remaining: afterRemove.ledger.remaining, reopened: afterRemove.stats.reopened }, reTick, afterRebuild: { status: afterRebuild.status, progress: afterRebuild.progress, newW1, stats: afterRebuild.stats, events: afterRebuild.ledger.events.slice(-8) } });
 
         // Human takes wood out of the site chest, then another wall is removed: the ledger must ask for fresh raw wood and the bot really gathers again.
@@ -237,7 +303,7 @@ function newHut(r, id) { return startSite(r, id, 'hut', 'b-hut'); }
         const finalHut = r.getConstructionSite(siteId), newW2 = finalHut.ledger.parts.find((q) => q.id === w2.id);
         const gatherEventsAfter = finalHut.stats.gathers;
         check('B6b delivered stock is physical: after a human takes wood from the installed site chest and removes another installed wall, the ledger delivered/remaining stock reflects the chest, raw wood need reopens (>=25), the bot genuinely gathers fresh wood again and reinstalls a new UID to complete',
-          woodStack !== undefined && woodBeforeTake > 5 && shortSnap.ledger.delivered.wood <= 5 && woodNeedNow >= 25 && shortSnap.status === 'active' && re2 >= 0 && finalHut.status === 'complete' && finalHut.progress.partsInstalled === 6 && newW2.state === 'installed' && newW2.uid !== w2.uid && r.world.builds.size === 6 && gatherEventsAfter > gatherEventsBefore,
+          woodStack !== undefined && woodBeforeTake > 5 && shortSnap.ledger.delivered.wood <= 5 && woodNeedNow >= 25 && shortSnap.status === 'active' && re2 >= 0 && finalHut.status === 'complete' && finalHut.progress.partsInstalled === 10 && newW2.state === 'installed' && newW2.uid !== w2.uid && r.world.builds.size === 10 && gatherEventsAfter > gatherEventsBefore,
           { woodBeforeTake, deliveredWood: shortSnap.ledger.delivered.wood, woodNeedNow, re2, final: { status: finalHut.status, progress: finalHut.progress, newW2, stats: finalHut.stats }, gatherEventsBefore, gatherEventsAfter, inv: invString(bot), carried: shortSnap.ledger.carried });
 
         // ---------------- B9: permanent /buildstatus and /buildstop ----------------
@@ -245,10 +311,10 @@ function newHut(r, id) { return startSite(r, id, 'hut', 'b-hut'); }
         const status = commands.handleChatCommand(r, c2, '/buildstatus ' + siteId);
         const stopped = commands.handleChatCommand(r, c2, '/buildstop ' + siteId);
         const stoppedSnap = r.getConstructionSite(siteId);
-        const pausedAtStop = r.agents.constructions.get(siteId).paused === true && r.world.builds.size === 6 && r.world.deployables.size === 3;
+        const pausedAtStop = r.agents.constructions.get(siteId).paused === true && r.world.builds.size === 10 && r.world.deployables.size === 5;
         const resumed = r.resumeConstructionSite(siteId);
         check('B9 permanent construction controls: /buildstatus prints the live ledger summary (pieces, delivered stock, complete), /buildstop pauses the site leaving all installed pieces/stock physically intact, and resume restores its complete state',
-          status.ok && /Construction build-1 \[complete\]/.test(status.message) && /pieces 6\/6/.test(status.message) && /\(delivered\)/.test(status.message) && stopped.ok && stopped.stopped.includes(siteId) && stoppedSnap.paused === true && pausedAtStop && resumed.ok === true && resumed.status === 'complete',
+          status.ok && /Construction build-1 \[complete\]/.test(status.message) && /pieces 10\/10/.test(status.message) && /deployables 5\/5/.test(status.message) && /\(delivered\)/.test(status.message) && /Sleeping Bag/.test(status.message) && /Tool Cupboard/.test(status.message) && stopped.ok && stopped.stopped.includes(siteId) && stoppedSnap.paused === true && pausedAtStop && resumed.ok === true && resumed.status === 'complete',
           { status: status.message, stopped, resumed, paused: stoppedSnap.paused, pausedAtStop });
 
         // B11 — close-range placement fallback. Remove the installed door
@@ -286,7 +352,7 @@ function newHut(r, id) { return startSite(r, id, 'hut', 'b-hut'); }
           const overlap = r.getNavWorld().resolveBody(bot.player.x, bot.player.z, bot.player.y, { radius: 0.25 });
           const moved = Math.hypot(bot.player.x - beforePos.x, bot.player.z - beforePos.z);
           check('B11 close-range placement fallback: when no clear ring stance is navigable (chooseApproach=unreachable) but the builder is already in action reach, the door order still starts and completes; the authoritative impact pushes the placer out of the new door solid (final body has no collision overlap) and the finished site is complete again',
-            fixedDoor >= 0 && afterSnap.status === 'complete' && afterSnap.progress.partsInstalled === 6 && afterSnap.progress.slotsInstalled === 3 && newDoor && newDoor.type === 'door' && newDoorSlot.uid !== oldDoorUid && newDoor.data.open === false && moved > 0.02 && overlap && overlap.hit === false && afterSnap.ledger.claims.length === 0,
+            fixedDoor >= 0 && afterSnap.status === 'complete' && afterSnap.progress.partsInstalled === 10 && afterSnap.progress.slotsInstalled === 5 && newDoor && newDoor.type === 'door' && newDoorSlot.uid !== oldDoorUid && newDoor.data.open === false && moved > 0.02 && overlap && overlap.hit === false && afterSnap.ledger.claims.length === 0,
             { fixedDoor, status: afterSnap.status, progress: afterSnap.progress, newDoorUid: newDoorSlot && newDoorSlot.uid, beforePos, afterPos: [bot.player.x, bot.player.y, bot.player.z], moved, overlap, navBlocks: afterSnap.ledger.navigationBlocks, stats: afterSnap.stats });
         }
         env.restore(); env = null;
@@ -299,7 +365,7 @@ function newHut(r, id) { return startSite(r, id, 'hut', 'b-hut'); }
         let interruptedAt = -1, saved = null, savedSnap = null, restored = null, rB = null;
         try {
           let interrupted = false;
-          for (let i = 0; i < 1400; i++) {
+          for (let i = 0; i < 5000; i++) {
             step(rA, envA);
             const st = rA.agents.constructions.get(sid);
             const prog = rA.getConstructionSite(sid).progress;
@@ -327,7 +393,7 @@ function newHut(r, id) { return startSite(r, id, 'hut', 'b-hut'); }
             // rB is a fresh Room after a server restart: the derived WorldView
             // catalog is empty and must be rebuilt from the site's saved known
             // source rows, not from a live client scene.
-            rB.worldView.treeCatalog.clear(); rB.worldView.resourceCatalog.clear();
+            rB.worldView.treeCatalog.clear(); rB.worldView.resourceCatalog.clear(); rB.worldView.hempCatalog.clear();
             // it must reconstruct its own bot/runtime from the save and world from real records only.
             const restoredOk = rB.restoreState(saved);
             restored = { restoredOk, snap: rB.getConstructionSite(sid), inv: invString(rB.agents.get(bA.id)) };
@@ -336,10 +402,10 @@ function newHut(r, id) { return startSite(r, id, 'hut', 'b-hut'); }
             const chestRest = restored.snap.ledger.slots.find((x) => x.type === 'small_chest' && x.uid);
             const physicalChest = chestRest ? Object.fromEntries((rB.world.deployables.get(chestRest.uid).state.items || []).filter(Boolean).map((x) => [x.id, x.count])) : {};
             check('B5b a fresh Room restored from a mid-build save rebuilds the same construction ledger from ACTUAL world records: installed part/slot state+UIDs equal the saved snapshot, delivered/carried stock is the real chest/inventory, claims and transient tasks start empty, activities re-enable and the site stays active',
-              restoredOk === true && restored.snap && savedSnap.progress.partsInstalled >= 2 && savedSnap.status === 'active' && restored.snap.status === 'active' && savedSnap.progress.partsInstalled < 6 && sameInstalledUids && restored.snap.progress.partsInstalled === savedSnap.progress.partsInstalled && restored.snap.progress.slotsInstalled === savedSnap.progress.slotsInstalled &&
-              rB.worldView.treeCatalog.size === 10 && rB.worldView.resourceCatalog.size === 8 &&
+              restoredOk === true && restored.snap && savedSnap.progress.partsInstalled >= 2 && savedSnap.status === 'active' && restored.snap.status === 'active' && savedSnap.progress.partsInstalled < 10 && sameInstalledUids && restored.snap.progress.partsInstalled === savedSnap.progress.partsInstalled && restored.snap.progress.slotsInstalled === savedSnap.progress.slotsInstalled &&
+              rB.worldView.treeCatalog.size === 16 && rB.worldView.resourceCatalog.size === 8 && rB.worldView.hempCatalog.size === 8 &&
               restored.snap.ledger.claims.length === 0 && rB.botTask(bA.id) === null && rB.agents.jobs.list().filter((j) => j.type === 'construction').length === 0 && rB.agents.activities.enabled === true && restored.inv === invString(bA) &&
-              JSON.stringify(restored.snap.ledger.delivered) === JSON.stringify(physicalChest) && JSON.stringify(savedSnap.ledger.delivered) === JSON.stringify(physicalChest) && JSON.stringify(restored.snap.ledger.carried) === JSON.stringify(savedSnap.ledger.carried) && rg && rg.ledger.required.rawNeeds.wood === 1520,
+              JSON.stringify(restored.snap.ledger.delivered) === JSON.stringify(physicalChest) && JSON.stringify(savedSnap.ledger.delivered) === JSON.stringify(physicalChest) && JSON.stringify(restored.snap.ledger.carried) === JSON.stringify(savedSnap.ledger.carried) && rg && rg.ledger.required.rawNeeds.wood === 3620 && rg.ledger.required.rawNeeds.cloth === 30,
               { restoredOk, savedProgress: savedSnap.progress, savedStatus: savedSnap.status, restoredProgress: restored.snap && restored.snap.progress, restoredStatus: restored.snap && restored.snap.status, savedUids: savedSnap.ledger.parts.filter((p) => p.uid).map((p) => p.uid), restoredUids: restored.snap && restored.snap.ledger.parts.filter((p) => p.uid).map((p) => p.uid), inventory: restored.inv, physicalChest, savedDelivered: savedSnap.ledger.delivered, restoredDelivered: restored.snap && restored.snap.ledger.delivered, savedClaims: savedSnap.ledger.claims, restoredCatalogs: [rB.worldView.treeCatalog.size, rB.worldView.resourceCatalog.size] });
           }
         } finally { envA.restore(); }
@@ -357,8 +423,8 @@ function newHut(r, id) { return startSite(r, id, 'hut', 'b-hut'); }
             // One order was in flight when the save was written; restore drops that
             // transient claim and re-issues work from live state, so its earlier
             // "started" counter can remain without a matching completion.
-            ok = snapB.status === 'complete' && snapB.progress.partsInstalled === 6 && snapB.progress.slotsInstalled === 3 && rB.world.builds.size === 6 && rB.world.deployables.size === 3 && oldUids.every((u) => rB.world.builds.has(u)) && oldUids.every((u) => snapB.ledger.parts.some((p) => p.uid === u)) && siteB.stats.ordersFailed === 0 && siteB.stats.ordersDone >= siteB.stats.ordersStarted - 1 && snapB.ledger.claims.length === 0 && ledgerConsistent(siteB, rB);
-            check('B5c after restore the same ledger/site finishes the SAME hut to completion from the real inventory/chest/world state: every previously installed UID is preserved (not rebuilt), final world counts are exact, every saved piece is still counted and the final order is clean',
+            ok = snapB.status === 'complete' && snapB.progress.partsInstalled === 10 && snapB.progress.slotsInstalled === 5 && rB.world.builds.size === 10 && rB.world.deployables.size === 5 && oldUids.every((u) => rB.world.builds.has(u)) && oldUids.every((u) => snapB.ledger.parts.some((p) => p.uid === u)) && siteB.stats.ordersFailed === 0 && siteB.stats.ordersDone >= siteB.stats.ordersStarted - 1 && snapB.ledger.claims.length === 0 && ledgerConsistent(siteB, rB);
+            check('B5c after restore the same ledger/site finishes the SAME compact bunk to completion from the real inventory/chest/world state: every previously installed UID is preserved (not rebuilt), final world counts are exact, every saved piece is still counted and the final order is clean',
               ok, { resumeTicks, savedProgress: savedSnap.progress, final: snapB && { status: snapB.status, progress: snapB.progress, stats: snapB.stats }, world: { builds: rB.world.builds.size, deploys: rB.world.deployables.size }, oldUids, stillThere: oldUids.filter((u) => rB.world.builds.has(u)), events: snapB && snapB.ledger.events.slice(-8), lastError: snapB && snapB.ledger.lastError });
           } finally { envB.restore(); }
         } else {
@@ -369,38 +435,37 @@ function newHut(r, id) { return startSite(r, id, 'hut', 'b-hut'); }
         // /buildstatus with the real nearby browser scene re-registers ONLY the
         // site's already-known source rows (never discovers new sites).
         if (saved) {
-          const rC = mk('construction_b_legacy_restore'); rC.worldView.treeCatalog.clear(); rC.worldView.resourceCatalog.clear();
+          const rC = mk('construction_b_legacy_restore'); rC.worldView.treeCatalog.clear(); rC.worldView.resourceCatalog.clear(); rC.worldView.hempCatalog.clear();
           const oldSaved = clone(saved); for (const sc of oldSaved.agents.constructions || []) delete sc.sourceCatalog;
           const okC = rC.restoreState(oldSaved);
-          const knownBefore = [rC.worldView.treeCatalog.size, rC.worldView.resourceCatalog.size];
+          const knownBefore = [rC.worldView.treeCatalog.size, rC.worldView.resourceCatalog.size, rC.worldView.hempCatalog.size];
           const cat = catalog();
-          const refreshReply = commands.handleChatCommand(rC, viewer(rC), '/buildstatus ' + sid, { scene: { trees: cat.trees, resources: cat.resources } });
-          const knownAfter = [rC.worldView.treeCatalog.size, rC.worldView.resourceCatalog.size];
+          const refreshReply = commands.handleChatCommand(rC, viewer(rC), '/buildstatus ' + sid, { scene: { trees: cat.trees, resources: cat.resources, hemp: cat.hemp } });
+          const knownAfter = [rC.worldView.treeCatalog.size, rC.worldView.resourceCatalog.size, rC.worldView.hempCatalog.size];
           const scC = rC.agents.constructions.get(sid);
-          check('B5d an older save without persisted source metadata recovers its known raw sites when the browser sends the nearby scene with /buildstatus: only the site\'s 18 known rows are re-registered in WorldView and saved back into the site catalog for future restores',
-            okC && knownBefore[0] === 0 && knownBefore[1] === 0 && refreshReply.ok && /Refreshed 18 known source row\(s\) from the nearby browser scene\./.test(refreshReply.message) && knownAfter[0] === 10 && knownAfter[1] === 8 && scC.sourceCatalog.trees.length === 10 && scC.sourceCatalog.resources.length === 8 && rC.getConstructionSite(sid).status === 'active',
-            { okC, knownBefore, knownAfter, refreshedText: refreshReply.message.slice(-120), savedCatalog: scC && scC.sourceCatalog && [scC.sourceCatalog.trees.length, scC.sourceCatalog.resources.length] });
+          check('B5d an older save without persisted source metadata recovers its known raw sites when the browser sends the nearby scene with /buildstatus: the 16 trees + 8 ore rows are re-registered from the scene, the 8 hemp rows already restored from saved world.hemp records are written back into the site catalog, all 32 rows end up saved for future restores',
+            okC && knownBefore[0] === 0 && knownBefore[1] === 0 && knownBefore[2] === 8 && refreshReply.ok && /Refreshed 24 known source row\(s\) from the nearby browser scene\./.test(refreshReply.message) && knownAfter[0] === 16 && knownAfter[1] === 8 && knownAfter[2] === 8 && scC.sourceCatalog.trees.length === 16 && scC.sourceCatalog.resources.length === 8 && scC.sourceCatalog.hemp.length === 8 && rC.getConstructionSite(sid).status === 'active',
+            { okC, knownBefore, knownAfter, refreshedText: refreshReply.message.slice(-120), savedCatalog: scC && scC.sourceCatalog && [scC.sourceCatalog.trees.length, scC.sourceCatalog.resources.length, (scC.sourceCatalog.hemp || []).length] });
         }
       }
 
       // ---------------- B7/B8: two-storey townhouse + injected unreachable-stance case ----------------
       {
         const rT = mk('construction_b_townhouse'); const bT = addBuilder(rT, 0, 12); const s = startSite(rT, bT.id, 'townhouse', 'b-townhouse'); const sid = s.res.siteId; const bp = s.bp;
-        // The tier-based all-Wood townhouse needs 11870 wood: the shared 10-tree
-        // fixture only yields 10000, so this larger site gets three more known
-        // live trees (still explicit provisioned Slice B knowledge, no discovery).
+        // The 71-piece townhouse now needs 13270 raw wood (incl. stone-tool
+        // bootstrap, Tool Cupboard 1000 + tools 400): at the stone-axe 75%
+        // yield (750/tree) main gathering needs 18 fresh trees + the bootstrap
+        // tree. The shared fixture has 16 live trees, so this larger site gets
+        // 10 more known live trees (explicit provisioned Slice B knowledge).
         {
           const siteT = rT.agents.constructions.get(sid);
-          for (let i = 0; i < 3; i++) {
-            const info = rT.worldView.addTree({ index: 300 + i, x: 30 + i * 5, y: FLAT_Y, z: 34, radius: 0.8, species: i % 2 });
-            if (info) { siteT.sources.trees.push(info.index); siteT.sourceCatalog.trees.push(clone(info)); }
-          }
+          addTownhouseTrees(rT, siteT, 10);
         }
         const envT = clockBegin(); let injectedAt = -1, injectedInfo = null, skipProved = false;
         let completeTick = -1, failures = 0;
         const failSnapshots = []; let failSeen = 0;
         try {
-          for (let i = 0; i < 12000; i++) {
+          for (let i = 0; i < 24000; i++) {
             // Inject one controlled unreachable-stance preflight into the real running
             // dispatcher once the foundation + site chest + furnace are real and walls are next.
             if (injectedAt < 0) {
@@ -410,38 +475,39 @@ function newHut(r, id) { return startSite(r, id, 'hut', 'b-hut'); }
               const taskNow = rT.botTask(bT.id);
               const pendingDone = claimsNow.length === 1 && taskNow && taskNow.id === claimsNow[0].runId && taskNow.status === 'done';
               const sortedNow = bp.parts.slice().sort((a, b) => { const ka = rT.agents.constructions._partSortKey(a), kb = rT.agents.constructions._partSortKey(b); return ka[0] - kb[0] || ka[1] - kb[1] || (a.nid || 0) - (b.nid || 0); });
-              const nextMissing = sortedNow.find((p) => stNow.ledger.parts[p.id].state !== 'installed');
-              const nextReadyWall = nextMissing && nextMissing.role === 'wall' && snapNow.progress.partsInstalled >= 1 && snapNow.progress.slotsInstalled >= 1 && (!nextMissing.support || (stNow.ledger.parts[nextMissing.support.partId] && stNow.ledger.parts[nextMissing.support.partId].state === 'installed'));
-              const carryNow = Object.keys(stNow.ledger.carried || {}).filter((id) => !['axe', 'pickaxe', 'build_plan'].includes(id));
-              if (pendingDone && nextReadyWall && carryNow.length === 0) {
-                const L = stNow.ledger;
-                const sorted = bp.parts.slice().sort((a, b) => { const ka = rT.agents.constructions._partSortKey(a), kb = rT.agents.constructions._partSortKey(b); return ka[0] - kb[0] || ka[1] - kb[1] || (a.nid || 0) - (b.nid || 0); });
-                const firstWall = sorted.find((p) => p.id === nextMissing.id);
-                if (firstWall) {
-                  const stepObj = rT.agents.constructions._partBuildStep(stNow, firstWall);
-                  const host = stepObj.hostUid ? rT.world.builds.get(stepObj.hostUid) : null;
-                  const layout = buildLayout(stepObj, host, bT.player);
-                  const origChoose = rT.agents.activities.chooseApproach.bind(rT.agents.activities);
-                  const origInReach = rT.agents.constructions._inReach.bind(rT.agents.constructions);
-                  // Move the fixture body far outside reach so the REAL preflight must ask chooseApproach for a stance, then make only that one target unreachable.
-                  bT.player.x = 32; bT.player.y = FLAT_Y; bT.player.z = 26; bT.player.onGround = true;
-                  let calls = 0, blockedCalls = 0;
-                  rT.agents.activities.chooseApproach = (rec, tx, tz, point, reach, standoff, standY, options) => {
-                    calls++;
-                    if (Math.hypot(tx - layout.tx, tz - layout.tz) < 0.05 && Math.hypot(point[0] - layout.point[0], point[1] - layout.point[1], point[2] - layout.point[2]) < 0.05) { blockedCalls++; return { ok: false, reason: 'no_approach', blockedGates: [] }; }
-                    return origChoose(rec, tx, tz, point, reach, standoff, standY, options);
-                  };
-                  const ordersBefore = stNow.stats.ordersStarted;
-                  step(rT, envT);
-                  const snapAfter = rT.getConstructionSite(sid), stAfter = rT.agents.constructions.get(sid);
-                  const cl = snapAfter.ledger.claims[0] || null;
-                  injectedAt = i; failures = stAfter.stats.ordersFailed;
-                  injectedInfo = { blockedKey: 'part:' + firstWall.id, wallId: firstWall.id, layout, calls, blockedCalls, ordersBefore, ordersAfter: stAfter.stats.ordersStarted, claim: cl, navBlocks: clone(stAfter.ledger.navigationBlocks) };
-                  skipProved = calls >= 1 && blockedCalls === 1 && !!stAfter.ledger.navigationBlocks['part:' + firstWall.id] && stAfter.ledger.navigationBlocks['part:' + firstWall.id].reason === 'no_approach' && !!cl && cl.key !== 'part:' + firstWall.id && stAfter.stats.ordersStarted === ordersBefore + 1;
-                  // Restore the real chooseApproach only; the builder genuinely walks back from the far body position for the chosen alternate order.
-                  rT.agents.activities.chooseApproach = origChoose;
-                  origInReach; // (kept referenced; the real _inReach was used for every preflight)
-                }
+              const missingNow = sortedNow.filter((p) => stNow.ledger.parts[p.id].state !== 'installed');
+              const nextMissing = missingNow[0];
+              const nextReadyWall = nextMissing && nextMissing.role === 'wall' && snapNow.progress.partsInstalled >= 1 && snapNow.progress.slotsInstalled >= 1 &&
+                (!nextMissing.support || (stNow.ledger.parts[nextMissing.support.partId] && stNow.ledger.parts[nextMissing.support.partId].state === 'installed'));
+              const carryNow = Object.keys(stNow.ledger.carried || {}).filter((id) => !['axe', 'pickaxe', 'rock', 'torch', 'stone_axe', 'stone_pickaxe', 'build_plan'].includes(id));
+              // The retrofit gathers ALL raw material before the first wall, so
+              // only inject once the remaining raw demand is zero (the next
+              // dispatcher decision would really be a wall order).
+              const rawLeftNow = stNow.ledger.remaining && stNow.ledger.remaining.rawNeeds ? Object.values(stNow.ledger.remaining.rawNeeds).reduce((a, b) => a + (Number(b) || 0), 0) : 0;
+              if (pendingDone && nextReadyWall && carryNow.length === 0 && rawLeftNow === 0) {
+                const baseY = s.fit.placement.baseY;
+                const origChoose = rT.agents.activities.chooseApproach.bind(rT.agents.activities);
+                // Move the fixture body far outside reach so the REAL preflight
+                // must ask chooseApproach for a stance, then make ONLY the first
+                // ground-storey wall layout unreachable (wall build preflight:
+                // point.y = wall base - 1 = baseY - 1, standY = baseY).
+                bT.player.x = 32; bT.player.y = FLAT_Y; bT.player.z = 26; bT.player.onGround = true;
+                let calls = 0, blockedCalls = 0; const callLog = [];
+                rT.agents.activities.chooseApproach = (rec, tx, tz, point, reach, standoff, standY, options) => {
+                  calls++; if (callLog.length < 8) callLog.push({ tx, tz, point: point && point.slice(), standY });
+                  if (blockedCalls === 0 && point && Math.abs(point[1] - (baseY - 1)) < 0.02 && Math.abs(standY - baseY) < 0.02) { blockedCalls++; return { ok: false, reason: 'no_approach', blockedGates: [] }; }
+                  return origChoose(rec, tx, tz, point, reach, standoff, standY, options);
+                };
+                const ordersBefore = stNow.stats.ordersStarted;
+                step(rT, envT);
+                const snapAfter = rT.getConstructionSite(sid), stAfter = rT.agents.constructions.get(sid);
+                const cl = snapAfter.ledger.claims[0] || null;
+                const blockedKey = Object.keys(stAfter.ledger.navigationBlocks || {}).find((k) => k.startsWith('part:') && stAfter.ledger.navigationBlocks[k].reason === 'no_approach') || null;
+                injectedAt = i; failures = stAfter.stats.ordersFailed;
+                injectedInfo = { blockedKey, wallId: blockedKey ? blockedKey.slice(5) : null, missingNow: missingNow.slice(0, 3).map((p) => p.id), calls, blockedCalls, callLog, ordersBefore, ordersAfter: stAfter.stats.ordersStarted, claim: cl && { key: cl.key, kind: cl.kind }, navBlocks: clone(stAfter.ledger.navigationBlocks), skipped: Object.keys(stAfter.ledger.skipUntil || {}) };
+                skipProved = calls >= 1 && blockedCalls === 1 && !!blockedKey && !!cl && cl.key !== blockedKey && cl.kind === 'install_part' && stAfter.stats.ordersStarted === ordersBefore + 1;
+                // Restore the real chooseApproach only; the builder genuinely walks back from the far body position for the chosen alternate order.
+                rT.agents.activities.chooseApproach = origChoose;
               }
             }
             if (rT.agents.constructions.get(sid).status === 'complete') { completeTick = i; break; }
@@ -459,12 +525,13 @@ function newHut(r, id) { return startSite(r, id, 'hut', 'b-hut'); }
         const roofs = floorTops.filter((b) => b.d.top >= s.fit.placement.baseY + 6 - 1e-6);
         const floors = floorTops.filter((b) => b.d.top >= s.fit.placement.baseY + 3 - 1e-6 && b.d.top < s.fit.placement.baseY + 6 - 1e-6);
         const validator = blueprints.validateBlueprint(bp);
-        check('B8 a complete two-storey generated townhouse (seed b-townhouse) is built from tools only through the same real actions: 71/71 target pieces including 24 slab/roof records, upper-storey walls (base >= baseY+3), a real U/L staircase with treads and all required deployables are installed with exact owned UIDs',
-          completeTick >= 0 && snap.status === 'complete' && snap.progress.partsInstalled === 71 && snap.progress.slotsInstalled === snap.progress.slotsTotal && snap.progress.slotsTotal >= 4 && actuals.length === 71 && actuals.every((b) => b.owner === bT.id) && sameCounts(byType, bpTypes) && upperWalls.length >= 10 && floors.length >= 10 && roofs.length >= 8,
+        check('B8 a complete two-storey generated townhouse (seed b-townhouse) is built from the ordinary Rock+Torch starter kit through the same real actions (rock bootstrap -> crafted stone tools -> full package): 71/71 target pieces including 24 slab/roof records, upper-storey walls (base >= baseY+3), a real U/L staircase with treads and all 6 required deployables incl. Sleeping Bag + Tool Cupboard are installed with exact owned UIDs',
+          completeTick >= 0 && snap.status === 'complete' && snap.progress.partsInstalled === 71 && snap.progress.slotsInstalled === 6 && snap.progress.slotsTotal === 6 && actuals.length === 71 && actuals.every((b) => b.owner === bT.id) && sameCounts(byType, bpTypes) && upperWalls.length >= 10 && floors.length >= 10 && roofs.length >= 8 &&
+          snap.ledger.slots.map((s) => s.type).sort().join(',') === 'chest,door,door,furnace,sleeping_bag,tool_cupboard' && snap.stats.bootstrap.completedAt && snap.stats.bootstrap.rockTreeHits === 17 && snap.stats.bootstrap.rockStoneHits === 6,
           { completeTick, progress: snap.progress, stats: snap.stats, byType, bpTypes, upperWalls: upperWalls.length, floors: floors.length, roofs: roofs.length, stairs: stairRecs.map((q) => q.type), validator: validator.ok, failures: snap.ledger.failures.slice(-8), lastError: snap.ledger.lastError, inv: invString(bT) });
         check('B8b the built townhouse contains real upper storeys, stairs and roofs in world records and ledger: floors at baseY+3, roofs at baseY+6, 18-tread U/L stairs with landing/flight data, every ledger part matched to a real build; every order accounted for (bounded recovered approach retries) and no materializeBlueprint calls',
           validator.ok && snap.stats.ordersFailed <= 5 && snap.stats.ordersDone + snap.stats.ordersFailed === snap.stats.ordersStarted && snap.stats.smelts === 0 && snap.stats.crafts >= 4 && stairRecs.length === bpTypes.u_stairs + (bpTypes.l_stairs || 0) + (bpTypes.stairs || 0) && stairRecs.every((q) => Array.isArray(q.d.treads) && q.d.treads.length === 18 && q.d.land && Array.isArray(q.d.flights)) &&
-          floors.length >= 10 && roofs.length >= 8 && upperWalls.length >= 10 && ledgerConsistent(part, rT) && invString(bT) === 'axe:1,build_plan:1,pickaxe:1' && rT.baseBlueprints.length === 0 && materializeCallsSeen === 0,
+          floors.length >= 10 && roofs.length >= 8 && upperWalls.length >= 10 && ledgerConsistent(part, rT) && invString(bT) === 'build_plan:1,rock:1,stone_axe:1,stone_pickaxe:1,torch:1' && rT.baseBlueprints.length === 0 && materializeCallsSeen === 0,
           { upperWalls: upperWalls.length, floors: floors.length, roofs: roofs.length, stairs: stairRecs.map((q) => ({ type: q.type, base: q.d.base, tops: q.d.treads.length, land: !!q.d.land })), stats: snap.stats, inv: invString(bT), ledgerOk: ledgerConsistent(part, rT), validator: validator.ok, materializeCallsSeen });
         check('B7 controlled unreachable-stance dispatch check: with the live partial townhouse at foundation+chest+furnace and the builder far outside reach, the real preflight consults chooseApproach; the first wall target is refused as no_approach, its navigation block is recorded, and the dispatcher starts a DIFFERENT ready order instead of stalling/retrying the blocked part',
           injectedAt >= 0 && skipProved === true && injectedInfo && injectedInfo.calls >= 1 && injectedInfo.blockedCalls === 1,
@@ -503,7 +570,7 @@ function newHut(r, id) { return startSite(r, id, 'hut', 'b-hut'); }
         rS.world.builds.set(foreign.uid, foreign);
         const fitS = sS.fit, relief = fitS.peak - fitS.low;
         const envS = clockBegin(); let completeS = -1;
-        try { for (let i = 0; i < 10000; i++) { if (cs.get(sidS).status === 'complete') { completeS = i; break; } step(rS, envS); } } finally { envS.restore(); }
+        try { for (let i = 0; i < 18000; i++) { if (cs.get(sidS).status === 'complete') { completeS = i; break; } step(rS, envS); } } finally { envS.restore(); }
         const snapS = rS.getConstructionSite(sidS), ownedS = [...rS.world.builds.values()].filter((b) => b.owner === bS.id);
         const foundations = ownedS.filter((b) => b.type === 'foundation_sq' || b.type === 'foundation_tri');
         const expectedFoundations = bpS.parts.filter((p) => p.role === 'foundation').length;
@@ -512,6 +579,47 @@ function newHut(r, id) { return startSite(r, id, 'hut', 'b-hut'); }
         check('B10 shared-level sloped terrain uses the /basegen rule: the fitted shed places ONE shared floor top at highest ground + 0.3 over real relief (' + relief.toFixed(2) + ' m, within the 4.5 m limit) and the tools-only bot completes every foundation (deep per-foundation localLow-0.6 skirts, differing bottoms) and all ' + bpS.parts.length + ' pieces + required deployables with zero new bad_ground_fit/edge failures; an unrelated owner build sharing numeric nid/e does not block the first wall',
           sS.res.ok && relief > 0.2 && relief <= rules.FOUNDATION_MAX_RELIEF + 1e-9 && completeS >= 0 && snapS.status === 'complete' && snapS.progress.partsInstalled === bpS.parts.length && snapS.progress.slotsInstalled === snapS.progress.slotsTotal && snapS.stats.ordersFailed === 0 && ownedS.length === bpS.parts.length && foundations.length === expectedFoundations && varied && foundations.every((b) => Math.abs(b.d.top - fitS.placement.baseY) < 1e-9) && Math.min(...bottoms) < fitS.placement.baseY - 0.7 && Math.max(...bottoms) < fitS.placement.baseY - 0.6 && rS.world.builds.get(foreign.uid) === foreign && ledgerConsistent(cs.get(sidS), rS),
           { completeTick: completeS, ok: sS.res.ok, reason: sS.res.reason, placement: fitS.placement, peak: fitS.peak, low: fitS.low, relief, progress: snapS && snapS.progress, stats: snapS && snapS.stats, bottoms: bottoms.map((v) => +v.toFixed(3)), expectedFoundations, owned: ownedS.length, lastError: snapS && snapS.ledger.lastError, failures: snapS && snapS.ledger.failures.slice(-4) });
+      }
+
+      // ---------------- B12: legacy pre-retrofit saves are not silently complete ----------------
+      {
+        // The finished-base shortcut stays forbidden for bot construction; B12
+        // only uses it to stamp a pre-existing OLD completed world for the
+        // legacy-restore fixture (the earlier bot-construction checks already
+        // proved materializeBlueprint was never called).
+        blueprints.materializeBlueprint = originalMaterialize;
+        const rL = mk('construction_b_legacy'); const bL = addBuilder(rL, 0, 12);
+        const oldBp = blueprints.generateBlueprint({ style: 'townhouse', seed: 'legacy-townhouse' });
+        oldBp.version = 1; oldBp.slots = oldBp.slots.filter((s) => !s.accepts.includes('sleeping_bag') && !s.accepts.includes('tool_cupboard'));
+        const fitL = fitBlueprintToSite(oldBp, { x: 0, z: 0 }, { sampler: flat });
+        const matL = blueprints.materializeBlueprint(oldBp, { ...fitL.placement, baseY: fitL.placement.baseY, owner: bL.id });
+        for (const b of matL.builds) rL.world.builds.set(b.uid, b);
+        for (const d of matL.deployables) rL.world.deployables.set(d.uid, d);
+        const savedL = clone(rL.exportState());
+        savedL.agents.constructions = [{ id: 'build-1', name: 'Old townhouse', owner: bL.id, origin: 'buildrequest', blueprint: oldBp, placement: fitL.placement, sources: SOURCES(), createdAt: Date.now(), updatedAt: Date.now(), status: 'complete', paused: false, speed: 2.8 }];
+        const rL2 = mk('construction_b_legacy_restore');
+        const okL = rL2.restoreState(savedL);
+        const stL = rL2.agents.constructions.get('build-1');
+        const snapL = rL2.getConstructionSite('build-1');
+        // A v1 1x1 hut save (old /basegen style) must also be legacy, never complete.
+        const savedH = clone(rL2.exportState());
+        savedH.agents.constructions = [{ id: 'build-2', name: 'Old hut', owner: bL.id, origin: 'buildrequest', blueprint: blueprints.generateHutBlueprint('legacy-hut'), placement: fitL.placement, sources: SOURCES(), createdAt: Date.now(), updatedAt: Date.now(), status: 'complete', paused: false, speed: 2.8 }];
+        const rH = mk('construction_b_legacy_hut'); const okH = rH.restoreState(savedH);
+        const stH = rH.agents.constructions.get('build-2');
+        const envL = clockBegin(); try { for (let i = 0; i < 20; i++) step(rL2, envL); } finally { envL.restore(); }
+        const resumedL = rL2.resumeConstructionSite('build-1');
+        const descL = commands.handleChatCommand(rL2, viewer(rL2), '/buildstatus build-1');
+        const descH = commands.handleChatCommand(rH, viewer(rH), '/buildstatus build-2');
+        // A 1x1 hut is refused as a NEW bot construction target outright.
+        const hutSite = rL2.createConstructionSite({ owner: bL.id, blueprint: blueprints.generateHutBlueprint('x'), placement: fitL.placement, sources: SOURCES() });
+        check('B12 pre-retrofit v1 saves (an even "complete" old townhouse without bag/cupboard and a 1x1 hut save) restore as LEGACY: legacy:true, status legacy, paused, never complete under the new package, no dispatch/claims after ticks, resume refused, /buildstatus honest; a new 1x1 hut target is refused by createConstructionSite',
+          okL === true && stL && stL.legacy === true && snapL && snapL.legacy === true && snapL.status === 'legacy' && snapL.paused === true && snapL.ledger.claims.length === 0 && snapL.stats.completedAt === null &&
+          stL.stats.ordersStarted === 0 && resumedL.ok === false && resumedL.reason === 'legacy_site' && stL.paused === true && stL.status === 'legacy' &&
+          descL.ok === true && /LEGACY/.test(descL.message) && /NOT complete/.test(descL.message) && /resume is refused/.test(descL.message) &&
+          okH === true && stH && stH.legacy === true && stH.status === 'legacy' && descH.ok === true && /LEGACY/.test(descH.message) &&
+          stL.sources && stL.sources.hemp && stL.sources.hemp.length === 8 &&
+          hutSite.ok === false && hutSite.reason === 'invalid_blueprint' && hutSite.errors.some((e) => /1x1 hut is sandbox-only/.test(e)),
+          { okL, okH, legacy: stL && stL.legacy, snap: snapL && { status: snapL.status, paused: snapL.paused, legacy: snapL.legacy, claims: snapL.ledger.claims, completedAt: snapL.stats.completedAt, ordersStarted: snapL.stats.ordersStarted }, resumedL, desc: descL.message && descL.message.slice(0, 300), hutSite });
       }
     }
   } catch (e) {

@@ -1,13 +1,18 @@
 'use strict';
-// Real-Edge Slice B check: use a normal `/spawnbot` starter bot followed by
-// `/buildrequest hut` at an ordinary room's real terrain, then watch that one
-// tools-only bot (actually rendered and replicated to the browser) choose work
-// orders, gather real scene trees/ore, craft, haul and build the generated hut.
-// No base is materialised or stocked, and the request never spawns a builder.
-// `/buildstatus` is typed mid-build for live detail.
-// The all-Wood economy needs no smelt; after completion the builder must be
-// able to walk out of its 1x1 hut (the closed-door clearance regression).
-// The server ticks happen in real time, so this probe takes ~3 minutes.
+// Real-Edge Slice B RETROFIT check (BASE_GAME_PREREQUISITES_HANDOFF.md §7):
+// typed `/spawnbot` (ordinary Rock + Torch starter kit only) followed by typed
+// `/buildrequest compact` at an ordinary room's real terrain. The one existing
+// builder must: gather a ROCK-ONLY bootstrap (17 rock tree hits -> 425 wood,
+// 6 rock stone-node hits -> 214 stone), craft + equip Stone Axe and Stone
+// Pickaxe, gather the main materials with those stone tools (75% yield, incl.
+// 3 real wild-hemp bushes for 30 cloth), craft/haul and physically install ALL
+// required items of the 1x2 compact bunk: 2 foundations, 5 walls + doorway,
+// 2 roof slabs, door, small chest, furnace, Sleeping Bag and Tool Cupboard; it
+// self-authorizes at its own Tool Cupboard before later placements.
+// `/buildstatus` is typed mid-build for live detail. After completion the
+// builder must be able to walk out through the closed door. No base is
+// materialised or stocked and the request never spawns a builder.
+// Server ticks are real time; expect roughly 8-12 minutes.
 // Run: node dbg/construction_b_browser.js
 const fs = require('fs');
 const { createDustServer } = require('../server.js');
@@ -46,44 +51,93 @@ const storageCounts = (rec) => { const out = {}; const items = rec && rec.state 
     async function waitFor(fn, ms, step = 100) { for (let waited = 0; waited < ms; waited += step) { if (await fn()) return true; await sleep(step); } return false; }
     const lastChat = () => { const lg = room.chatLog || []; return lg.length ? lg[lg.length - 1].text || '' : ''; };
 
-    // Ask the browser's own deterministic rendered scene where trees + stone + metal are knowable.
+    // Ask the browser's own deterministic rendered scene for a real-terrain
+    // 1x2 compact-bunk pad: dry, low-relief, clear of scenery, within reach of
+    // a live stone node (<=48 m), >= 8 live trees (<=58 m) and >= 4 live wild
+    // hemp bushes (<=48 m). The compact template's door sits at the target
+    // (yaw 0, player approaches from +Z) and its 6 m x 3 m footprint occupies
+    // local x -1.5..4.5, z -3..0; the approach is local x +-0.85, z 0.15..2.4.
     const candidates = await page.evaluate(() => {
-      const I = window.__island; const rs = (I.resourceNodes || []).filter((n) => n && n.alive !== false), ts = (I.trees || []).filter((t) => t && t.state === 'alive');
+      const I = window.__island;
+      const rs = (I.resourceNodes || []).filter((n) => n && n.alive !== false);
+      const ts = (I.trees || []).filter((t) => t && t.state === 'alive');
+      const hs = (I.hemp && I.hemp.bushes ? I.hemp.bushes : []).filter((b) => b && b.alive !== false);
+      const stones = rs.filter((n) => n.type === 'stone');
+      const pointRectDist = (px, pz, x0, x1, z0, z1) => Math.hypot(Math.max(0, x0 - px, px - x1), Math.max(0, z0 - pz, pz - z1));
       const out = [];
-      const angles = [0, Math.PI / 2, Math.PI, -Math.PI / 2, Math.PI / 4, -Math.PI / 4, 3 * Math.PI / 4, -3 * Math.PI / 4];
-      for (const s of rs.filter((n) => n.type === 'stone')) for (const a of angles) for (const d of [4.4, 5.8]) {
-        const x = s.x + Math.cos(a) * d, z = s.z + Math.sin(a) * d, y = I.sampleTerrain(x, z);
-        if (!(y > 0.4)) continue;
-        if (rs.some((n) => n !== s && Math.hypot(n.x - x, n.z - z) < 3.2)) continue;
-        if (ts.some((t) => Math.hypot(t.base.x - x, t.base.z - z) < 3.2)) continue;
-        const metal = rs.filter((n) => n.type === 'metal' && Math.hypot(n.x - x, n.z - z) <= 52).sort((p, q) => Math.hypot(p.x - x, p.z - z) - Math.hypot(q.x - x, q.z - z))[0];
-        const tree = ts.filter((t) => Math.hypot(t.base.x - x, t.base.z - z) <= 60).sort((p, q) => Math.hypot(p.base.x - x, p.base.z - z) - Math.hypot(q.base.x - x, q.base.z - z))[0];
-        if (!metal || !tree) continue;
-        const pts = [[1.6, 1.6], [-1.6, 1.6], [1.6, -1.6], [-1.6, -1.6], [2.2, 0], [-2.2, 0], [0, 2.2], [0, -2.2], [0, 6.5], [-3, 6.5], [3, 6.5]];
-        const hs = pts.map(([dx, dz]) => I.sampleTerrain(x + dx, z + dz));
-        if (hs.some((h) => !(h > 0.4))) continue;
-        const range = Math.max(...hs.slice(0, 8)) - Math.min(...hs.slice(0, 8));
-        if (range > 0.55) continue;
-        out.push({ x, y, z, range, metal: metal.id, tree: tree.netIndex, score: Math.hypot(metal.x - x, metal.z - z) + Math.hypot(tree.base.x - x, tree.base.z - z) + range * 8 });
+      for (const s of stones) for (const d of [7, 9, 11, 13, 16, 20, 24, 28]) for (let k = 0; k < 16; k++) {
+        const a = k * Math.PI / 8;
+        const x = s.x + Math.cos(a) * d, z = s.z + Math.sin(a) * d;
+        if (Math.abs(x) > 190 || Math.abs(z) > 190) continue;
+        const fx0 = x - 1.5, fx1 = x + 4.5, fz0 = z - 3, fz1 = z;
+        const approachRect = [x - 0.85, x + 0.85, z + 0.15, z + 2.4];
+        // Scenery obstacles (server: resources r=1.0, trees r=1.15, hemp r=0.55;
+        // footprint pad 0.08, approach pad 0.32).
+        let blocked = false;
+        for (const n of rs) { if (pointRectDist(n.x, n.z, fx0, fx1, fz0, fz1) < 1.0 + 0.15 || pointRectDist(n.x, n.z, approachRect[0], approachRect[1], approachRect[2], approachRect[3]) < 1.0 + 0.34) { blocked = true; break; } }
+        if (blocked) continue;
+        for (const t of ts) { if (pointRectDist(t.base.x, t.base.z, fx0, fx1, fz0, fz1) < 1.15 + 0.15 || pointRectDist(t.base.x, t.base.z, approachRect[0], approachRect[1], approachRect[2], approachRect[3]) < 1.15 + 0.34) { blocked = true; break; } }
+        if (blocked) continue;
+        for (const h of hs) { if (pointRectDist(h.x, h.z, fx0, fx1, fz0, fz1) < 0.55 + 0.15 || pointRectDist(h.x, h.z, approachRect[0], approachRect[1], approachRect[2], approachRect[3]) < 0.55 + 0.34) { blocked = true; break; } }
+        if (blocked) continue;
+        // Player warp point (x, z+6.5) and the nearby spawn aim (x, z+5) must be dry & clear.
+        let spawnOk = true;
+        for (const [sx, sz] of [[x, z + 6.5], [x, z + 5]]) {
+          if (!(I.sampleTerrain(sx, sz) > 0.45)) { spawnOk = false; break; }
+          if (ts.some((t) => Math.hypot(t.base.x - sx, t.base.z - sz) < 1.3)) { spawnOk = false; break; }
+          if (rs.some((n) => Math.hypot(n.x - sx, n.z - sz) < 1.2)) { spawnOk = false; break; }
+          if (hs.some((h) => Math.hypot(h.x - sx, h.z - sz) < 0.8)) { spawnOk = false; break; }
+        }
+        if (!spawnOk) continue;
+        // Terrain: dry footprint samples, shared-level relief <= 3.8 m, and a
+        // doorway approach whose first two rows fit the 0.55 m step-over.
+        let high = -Infinity, low = Infinity, dry = true;
+        for (let gx = -1.75; gx <= 4.75 + 1e-6; gx += 0.4) for (let gz = -3.25; gz <= 0.25 + 1e-6; gz += 0.4) {
+          const h = I.sampleTerrain(x + gx, z + gz);
+          if (!(h > 0.45)) { dry = false; break; }
+          if (h > high) high = h; if (h < low) low = h;
+        }
+        if (!dry) continue;
+        if (high - low > 3.8) continue;
+        const baseY = high + 0.3;
+        let stepOk = true;
+        for (const ax of [-0.85, 0, 0.85]) for (const az of [0.15, 0.4, 0.65, 0.9, 1.15, 1.4, 1.65, 1.9, 2.15, 2.4]) {
+          const h = I.sampleTerrain(x + ax, z + az);
+          if (!(h > 0.45)) { stepOk = false; break; }
+          if (az <= 0.45 && (baseY - h > 0.5 || baseY - h < -0.1)) { stepOk = false; break; }
+        }
+        if (!stepOk) continue;
+        const treeList = ts.filter((t) => Math.hypot(t.base.x - x, t.base.z - z) <= 58);
+        const hempList = hs.filter((b) => Math.hypot(b.x - x, b.z - z) <= 48);
+        const stoneList = stones.filter((n) => Math.hypot(n.x - x, n.z - z) <= 48);
+        if (treeList.length < 8 || hempList.length < 4 || stoneList.length < 1) continue;
+        out.push({ x, y: baseY, z, range: high - low, trees: treeList.length, hemp: hempList.length, stone: stoneList.length,
+          score: d + treeList.length * 0.15 - hempList.length * 0.35 + (high - low) * 10 });
       }
       out.sort((a, b) => a.score - b.score);
-      return out.slice(0, 18);
+      const picked = [];
+      for (const c of out) { if (picked.every((q) => Math.hypot(q.x - c.x, q.z - c.z) > 9)) picked.push(c); if (picked.length >= 28) break; }
+      return picked;
     });
-    check('real browser scene offers candidate open dry spots within reach of a known live tree, stone node and metal node (the client reports its own rendered deterministic scenery; Slice B provisioned knowledge, not discovery)', candidates.length > 0, { count: candidates.length, first: candidates[0] });
+    check('real browser scene offers candidate open dry 1x2 compact pads with a live stone node, >=8 live trees and >=4 live wild-hemp bushes in range (the client reports its own rendered deterministic scenery; Slice B provisioned knowledge, not discovery)', candidates.length > 0, { count: candidates.length, first: candidates[0] });
 
     let spawnedBot = null, startedSite = null, cand = null, attempts = [];
     for (const c of candidates) {
       await page.evaluate(async ({ x, z }) => { const I = __island; I.warp(x, z + 6.5); I.tick(0.01); I.multiplayer.syncNow(); await new Promise((r) => setTimeout(r, 320)); }, c);
-      await aimAt(c.x, c.z);
+      // Spawn the ordinary starter bot 5 m in front of the future doorway (not
+      // ON the threshold): /buildrequest refuses a pad with a player/bot in the
+      // foundation footprint.
+      await aimAt(c.x, c.z + 5);
       if (!spawnedBot) {
         await say('/spawnbot Slice Builder');
         const spawned = await waitFor(() => room.agents.bots.size === 1 && (room.agents.get('bot-1') || {}).player && room.agents.get('bot-1').player.ready, 3500, 120);
         if (!spawned) { attempts.push({ stage: 'spawnbot', c, reply: lastChat() }); continue; }
         spawnedBot = room.agents.get('bot-1');
       }
+      await aimAt(c.x, c.z);
       const before = (room.chatLog || []).length;
       const botsBeforeRequest = room.agents.bots.size;
-      await say('/buildrequest hut b-browser');
+      await say('/buildrequest compact b-browser');
       const ok = await waitFor(() => room.agents.constructions.list().length > 0, 3600, 120);
       if (ok) { startedSite = room.agents.constructions.list().slice(-1)[0]; cand = { ...c, spawnTarget: [spawnedBot.player.x, spawnedBot.player.y, spawnedBot.player.z] }; break; }
       attempts.push({ c, reply: lastChat(), before, botsBeforeRequest });
@@ -94,34 +148,49 @@ const storageCounts = (rec) => { const out = {}; const items = rec && rec.state 
     const initSnap = room.getConstructionSite(siteId), initBot = room.agents.get(botId);
     const initInv = initBot.inventory.filter(Boolean).map((s) => s.id + ':' + s.count).sort().join(',');
     const initPage = await page.evaluate(() => ({ pieces: __island.build.pieces.length, placed: __island.deploy.placed.length }));
-    check('B1 typed `/spawnbot Slice Builder` creates exactly one ordinary starter bot carrying axe + pickaxe, then typed `/buildrequest hut b-browser` assigns that SAME bot a generated hut target on real terrain: request spawns no second bot and materialises/stocks nothing; zero builds/deployables/baseBlueprints, ledger fully planned, browser has rendered no target pieces',
-      spawnedBot && spawnedBot.id === botId && room.agents.bots.size === 1 && initSnap && initSnap.origin === 'buildrequest' && initSnap.temporary === false && initSnap.status === 'active' && initSnap.progress.partsInstalled === 0 && initSnap.progress.slotsInstalled === 0 && initSnap.progress.partsTotal === 6 && initSnap.progress.slotsTotal === 3 && initInv === 'axe:1,pickaxe:1' && room.world.builds.size === 0 && room.world.deployables.size === 0 && room.baseBlueprints.length === 0 && initPage.pieces === 0 && initPage.placed === 0 && initSnap.style === 'hut',
+    check('B1 typed `/spawnbot Slice Builder` creates exactly one ordinary starter bot carrying only Rock + Torch, then typed `/buildrequest compact b-browser` assigns that SAME bot a generated 1x2 compact-bunk target on real terrain: request spawns no second bot and materialises/stocks nothing; zero builds/deployables/baseBlueprints, ledger fully planned, browser has rendered no target pieces',
+      spawnedBot && spawnedBot.id === botId && room.agents.bots.size === 1 && initSnap && initSnap.origin === 'buildrequest' && initSnap.temporary === false && initSnap.status === 'active' && initSnap.progress.partsInstalled === 0 && initSnap.progress.slotsInstalled === 0 && initSnap.progress.partsTotal === 10 && initSnap.progress.slotsTotal === 5 && initInv === 'rock:1,torch:1' && room.world.builds.size === 0 && room.world.deployables.size === 0 && room.baseBlueprints.length === 0 && initPage.pieces === 0 && initPage.placed === 0 && initSnap.style === 'compact' && initSnap.sources.hemp.length >= 4 && initSnap.sources.trees.length >= 8,
       { started, botId, botCount: room.agents.bots.size, initSnap: initSnap && { status: initSnap.status, origin: initSnap.origin, temporary: initSnap.temporary, progress: initSnap.progress, placement: initSnap.placement, required: initSnap.ledger.required.rawNeeds, sources: initSnap.sources }, initInv, initPage, attempts: attempts.length });
 
-    const saw = { gather: false, craft: false, smelt: false, deliver: false, install_part: false, install_slot: false };
+    const saw = { bootstrap_wood: false, bootstrap_stone: false, bootstrap_craft: false, gather: false, craft: false, smelt: false, deliver: false, install_part: false, install_slot: false, authorize_cupboard: false };
+    let firstMainGather = null;
     let maxBuilds = 0, maxDeploys = 0, maxDelivered = 0, maxParts = 0, statusText = '', statusSaid = false, lastFailCount = 0, polled = 0, renderedMid = 0, idlePolls = 0;
     const t0 = Date.now(); let snap = room.getConstructionSite(siteId);
-    while (Date.now() - t0 < 420000) {
+    while (Date.now() - t0 < 900000) {
       snap = room.getConstructionSite(siteId); if (!snap) break;
-      for (const c of snap.ledger.claims) saw[c.kind] = true;
+      for (const c of snap.ledger.claims) {
+        saw[c.kind] = true;
+        if (c.kind === 'gather' && !firstMainGather) {
+          const invNow = room.agents.get(botId).inventory.filter(Boolean).map((s) => s.id + ':' + s.count).sort().join(',');
+          firstMainGather = { at: Date.now(), inv: invNow, bootDone: !!(snap.stats.bootstrap && snap.stats.bootstrap.completedAt) };
+        }
+      }
       maxBuilds = Math.max(maxBuilds, room.world.builds.size); maxDeploys = Math.max(maxDeploys, room.world.deployables.size);
       maxDelivered = Math.max(maxDelivered, Object.values(snap.ledger.delivered || {}).reduce((a, b) => a + b, 0));
       maxParts = Math.max(maxParts, snap.progress.partsInstalled);
       if (snap.status === 'active' && snap.ledger.claims.length === 0) idlePolls++; else idlePolls = 0;
       if (idlePolls > 80) break; // ~12 s with an active site and no claimed order => stalled dispatcher
       // Do browser-evaluated checks only while the worker is stationary in a
-      // long timed action (smelt/craft) when the server tick is light. During
+      // long timed action (craft, 5 s) when the server tick is light. During
       // live walking every scenery-catalog sync can trigger an expensive
       // terrain+overlay replan on the same Node event loop as CDP; polling the
       // page then can time out even though the build is progressing.
-      if (!statusSaid && snap.progress.partsInstalled >= 3 && snap.ledger.claims.some((c) => c.kind === 'smelt' || c.kind === 'craft')) {
-        renderedMid = Math.max(renderedMid, await page.evaluate(() => __island.build.pieces.length));
-        await say('/buildstatus ' + siteId); await sleep(360);
-        // systemMessage(room, client, ...) is a private reply (not room.chatLog);
-        // the real browser renders it into #chat-log, so read what the player sees.
-        const domText = await page.evaluate(() => { const el = document.getElementById('chat-log'); return el ? el.textContent || '' : ''; });
-        const at = domText.lastIndexOf('Construction build-');
-        if (at >= 0 && /pieces \d+\/6/.test(domText.slice(at))) { statusText = domText.slice(at).trim(); statusSaid = true; }
+      if (!statusSaid) {
+        const actNow = room.botAction(botId);
+        if (snap.progress.partsInstalled >= 2 && actNow && actNow.type === 'craft' && actNow.status === 'in_progress') {
+          try {
+            renderedMid = Math.max(renderedMid, await page.evaluate(() => __island.build.pieces.length));
+            await say('/buildstatus ' + siteId);
+            // systemMessage(room, client, ...) is a private reply (not room.chatLog);
+            // the real browser renders it into #chat-log, so read what the player sees.
+            for (let k = 0; k < 10 && !statusSaid; k++) {
+              await sleep(250);
+              const domText = await page.evaluate(() => { const el = document.getElementById('chat-log'); return el ? el.textContent || '' : ''; });
+              const at = domText.lastIndexOf('Construction build-');
+              if (at >= 0 && /pieces \d+\/10/.test(domText.slice(at))) { statusText = domText.slice(at).trim().slice(0, 480); statusSaid = true; }
+            }
+          } catch (e) { /* renderer busy; try again on the next craft action */ }
+        }
       }
       polled++;
       if (snap.status === 'complete') break;
@@ -157,12 +226,19 @@ const storageCounts = (rec) => { const out = {}; const items = rec && rec.state 
       } catch (e) { console.log('NODE_DIAG_ERR', e.stack); }
     }
     const snapF = room.getConstructionSite(siteId);
-    check('B2 the real-time ordinary room drives the same tools-only hut to complete through real work orders (gather/craft/deliver/install_part/install_slot; all-Wood = no smelt): ledger 6/6 pieces and 3/3 required deployables, all real world records owned by the builder, zero materialisation',
-      snapF && snapF.status === 'complete' && snapF.progress.partsInstalled === 6 && snapF.progress.slotsInstalled === 3 && snapF.ledger.claims.length === 0 && saw.gather && saw.craft && !saw.smelt && saw.deliver && saw.install_part && saw.install_slot && maxDelivered > 0 && maxParts >= 6 && maxBuilds <= 6 && maxDeploys <= 3 &&
-      room.world.builds.size === 6 && room.world.deployables.size === 3 && [...room.world.builds.values()].every((b) => b.owner === botId) && [...room.world.deployables.values()].every((d) => d.owner === botId) && room.baseBlueprints.length === 0 && snapF.stats.ordersFailed === 0 && snapF.stats.ordersDone === snapF.stats.ordersStarted,
-      { elapsedMs: Date.now() - t0, polled, snap: snapF && { status: snapF.status, progress: snapF.progress, stats: snapF.stats, delivered: snapF.ledger.delivered, failures: snapF.ledger.failures, lastError: snapF.ledger.lastError }, saw, maxBuilds, maxDeploys, maxDelivered, maxParts, worldBuilds: room.world.builds.size, worldDeploys: room.world.deployables.size, baseBlueprints: room.baseBlueprints.length });
+    const cupF = [...room.world.deployables.values()].find((d) => d.type === 'tool_cupboard');
+    const bagF = [...room.world.deployables.values()].find((d) => d.type === 'sleeping_bag');
+    check('B2 the real-time ordinary room drives the Rock+Torch starter builder through the full retrofit: real work-order kinds bootstrap_wood/bootstrap_stone/bootstrap_craft/gather/craft/install_part/install_slot/authorize_cupboard; 10/10 pieces and 5/5 required deployables (door, small_chest, furnace, sleeping_bag, tool_cupboard), all real world records owned by the builder, zero materialisation, zero failed orders',
+      snapF && snapF.status === 'complete' && snapF.progress.partsInstalled === 10 && snapF.progress.slotsInstalled === 5 && snapF.ledger.claims.length === 0 && saw.bootstrap_wood && saw.bootstrap_stone && saw.bootstrap_craft && saw.gather && saw.craft && !saw.smelt && saw.install_part && saw.install_slot && saw.authorize_cupboard && maxDelivered > 0 && maxParts >= 10 && maxBuilds <= 10 && maxDeploys <= 5 &&
+      room.world.builds.size === 10 && room.world.deployables.size === 5 && [...room.world.builds.values()].every((b) => b.owner === botId) && [...room.world.deployables.values()].every((d) => d.owner === botId) && room.baseBlueprints.length === 0 && snapF.stats.ordersFailed === 0 && snapF.stats.ordersDone === snapF.stats.ordersStarted &&
+      cupF && Array.isArray(cupF.authorized) && cupF.authorized.includes(botId) && bagF && bagF.data && bagF.data.name === 'Sleeping Bag',
+      { elapsedMs: Date.now() - t0, polled, snap: snapF && { status: snapF.status, progress: snapF.progress, stats: snapF.stats, delivered: snapF.ledger.delivered, failures: snapF.ledger.failures, lastError: snapF.ledger.lastError }, saw, maxBuilds, maxDeploys, maxDelivered, maxParts, worldBuilds: room.world.builds.size, worldDeploys: room.world.deployables.size, baseBlueprints: room.baseBlueprints.length, authorized: cupF && cupF.authorized, bag: bagF && bagF.data });
+    check('B2a ROCK+TORCH BOOTSTRAP in the real-time room: the builder gathered 17 rock tree hits (425 wood) and 6 rock stone-node hits (214 stone) with the rock, crafted build_plan + Stone Axe + Stone Pickaxe, equipped BOTH stone tools, and only then started the main gathering with the stone tools (inventory at first main gather has stone_axe + stone_pickaxe and no axe/pickaxe)',
+      firstMainGather && firstMainGather.bootDone && firstMainGather.inv.includes('stone_axe:1') && firstMainGather.inv.includes('stone_pickaxe:1') && firstMainGather.inv.includes('rock:1') && firstMainGather.inv.includes('torch:1') && !firstMainGather.inv.split(',').includes('axe:1') && !firstMainGather.inv.split(',').includes('pickaxe:1') &&
+      snapF && snapF.stats.bootstrap && snapF.stats.bootstrap.rockTreeHits === 17 && snapF.stats.bootstrap.rockStoneHits === 6 && snapF.stats.bootstrap.toolsCrafted.slice().sort().join(',') === 'stone_axe,stone_pickaxe' && snapF.stats.bootstrap.toolsEquipped.slice().sort().join(',') === 'stone_axe,stone_pickaxe' && !!snapF.stats.bootstrap.completedAt,
+      { firstMainGather, bootstrap: snapF && snapF.stats && snapF.stats.bootstrap, saw });
     check('B3 typed `/buildstatus` during the build returns the live ledger text: site/style, pieces count, carried stock and current work order or wait reason; the browser has received live replicated pieces before completion',
-      statusSaid && /Construction /.test(statusText) && /pieces \d+\/6/.test(statusText) && /carries:/.test(statusText) && (/Current work order:/.test(statusText) || /Waiting:/.test(statusText)) && renderedMid > 0,
+      statusSaid && /Construction /.test(statusText) && /pieces \d+\/10/.test(statusText) && /carries:/.test(statusText) && (/Current work order:/.test(statusText) || /Waiting:/.test(statusText)) && renderedMid > 0,
       { statusSaid, statusText, renderedMid });
 
     await sleep(900);
@@ -175,11 +251,12 @@ const storageCounts = (rec) => { const out = {}; const items = rec && rec.state 
     const furnace = [...room.world.deployables.values()].find((d) => d.type === 'furnace');
     const door = [...room.world.deployables.values()].find((d) => d.type === 'door');
     const chest = [...room.world.deployables.values()].find((d) => d.type === 'small_chest');
-    check('B4 replication/rendering agree with authoritative world truth: the browser renders all 6 built pieces and 3 real deployables (closed door, small chest, furnace), the builder appears as an ordinary remote player, the furnace stays idle because the all-Wood hut needs no smelt, the site chest holds the physical delivered stock, and there are zero page errors',
-      finalPage.pieces === 6 && finalPage.placed.length === 3 && finalPage.placed.filter((d) => d.type === 'door').length === 1 && finalPage.placed.filter((d) => d.type === 'door')[0].open === false && finalPage.placed.filter((d) => d.type === 'small_chest').length === 1 && finalPage.placed.filter((d) => d.type === 'furnace').length === 1 &&
+    check('B4 replication/rendering agree with authoritative world truth: the browser renders all 10 built pieces and 5 real deployables (closed door, small chest, furnace, Sleeping Bag, Tool Cupboard), the builder appears as an ordinary remote player, the furnace stays idle, the site chest holds the physical delivered stock, the Tool Cupboard lists the builder as authorized, and there are zero page errors',
+      finalPage.pieces === 10 && finalPage.placed.length === 5 && finalPage.placed.filter((d) => d.type === 'door').length === 1 && finalPage.placed.filter((d) => d.type === 'door')[0].open === false && finalPage.placed.filter((d) => d.type === 'small_chest').length === 1 && finalPage.placed.filter((d) => d.type === 'furnace').length === 1 && finalPage.placed.filter((d) => d.type === 'sleeping_bag').length === 1 && finalPage.placed.filter((d) => d.type === 'tool_cupboard').length === 1 &&
       finalPage.remote && finalPage.remote.alive !== false && Math.hypot(finalPage.remote.x - owner.player.x, finalPage.remote.z - owner.player.z) < 0.25 && Math.abs(finalPage.remote.y - owner.player.y) < 0.25 &&
-      finalInv === 'axe:1,build_plan:1,pickaxe:1' && furnace && furnace.state.produced.metal === 0 && furnace.state.produced.charcoal === 0 && furnace.state.on === false && door.data.open === false && chest && Object.keys(snapF.ledger.delivered).length >= 2 && JSON.stringify(Object.fromEntries(chest.state.items.filter(Boolean).map((s) => [s.id, s.count]))) === JSON.stringify(snapF.ledger.delivered) && errs.length === 0,
-      { finalPage, finalInv, furnaceProduced: furnace && furnace.state.produced, doorOpen: door && door.data.open, delivered: snapF.ledger.delivered, chest: chest && chest.state.items.filter(Boolean), errs: errs.slice(0, 6), ownerPos: [owner.player.x, owner.player.y, owner.player.z] });
+      finalInv === 'build_plan:1,rock:1,stone_axe:1,stone_pickaxe:1,torch:1' && furnace && furnace.state.produced.metal === 0 && furnace.state.produced.charcoal === 0 && furnace.state.on === false && door.data.open === false && chest && Object.keys(snapF.ledger.delivered).length >= 1 && JSON.stringify(Object.fromEntries(chest.state.items.filter(Boolean).map((s) => [s.id, s.count]))) === JSON.stringify(snapF.ledger.delivered) &&
+      cupF && cupF.authorized.includes(botId) && bagF && bagF.data.name === 'Sleeping Bag' && errs.length === 0,
+      { finalPage, finalInv, furnaceProduced: furnace && furnace.state.produced, doorOpen: door && door.data.open, delivered: snapF.ledger.delivered, chest: chest && chest.state.items.filter(Boolean), errs: errs.slice(0, 6), ownerPos: [owner.player.x, owner.player.y, owner.player.z], authorized: cupF && cupF.authorized, bag: bagF && bagF.data });
     // A completed hut must not trap its builder inside by the chest/furnace it
     // placed. Route out through the real closed door and check the body really
     // moves outside (same bot, real-time tick, no teleport).
@@ -189,11 +266,12 @@ const storageCounts = (rec) => { const out = {}; const items = rec && rec.state 
     const placement = siteObj.placement, pcs = Math.cos(placement.yaw), psn = Math.sin(placement.yaw);
     const localAt = (x, z) => { const dx = x - placement.x, dz = z - placement.z; return [dx * pcs - dz * psn, dx * psn + dz * pcs]; };
     const inLocal = localAt(insidePos[0], insidePos[2]);
-    const startedInside = Math.abs(inLocal[0]) < 1.35 && inLocal[1] < -0.25 && inLocal[1] > -3.0;
+    const startedInside = inLocal[0] > -0.9 && inLocal[0] < 3.8 && inLocal[1] < -0.35 && inLocal[1] > -2.4;
     if (!startedInside) {
       // Some seeds finish on the doorstep; put the same bot on a known clear
       // interior floor cell so the escape contract is exercised regardless.
-      const [ix, iz] = blueprints.transformXZ(-0.45, -1.75, placement);
+      // (compact interior: (0.4, -1.5) is clear between the bag and the chest)
+      const [ix, iz] = blueprints.transformXZ(0.4, -1.5, placement);
       Object.assign(owner.player, { x: ix, y: placement.baseY, z: iz, onGround: true, moving: false, speed: 0 });
     }
     const exitStart = [owner.player.x, owner.player.y, owner.player.z];
@@ -222,7 +300,7 @@ const storageCounts = (rec) => { const out = {}; const items = rec && rec.state 
     }
     const walkOutDist = Math.hypot(owner.player.x - outside[0], owner.player.z - outside[1]);
     const exitGates = walkOut && Array.isArray(walkOut.gates) ? walkOut.gates.length : 0;
-    check('B5 the completed 1x1 hut builder is not stuck in its furniture/door: from inside the finished room (its real final pose when inside, otherwise the former back-wall pocket) it walks out through the closed door, ends at the outside entry approach, and leaves the door closed',
+    check('B5 the completed 1x2 compact-bunk builder is not stuck in its furniture/door: from inside the finished room (its real final pose when inside, otherwise the clear interior point between the bag and chest) it walks out through the closed door, ends at the outside entry approach, and leaves the door closed',
       walkOut.ok === true && walkOutState && walkOutState.status === 'arrived' && walkOutDist < 0.35 && door.data.open === false && exitGates >= 1 && walkOutState.doorsOpened >= 1,
       { walkOut: walkOut.ok, reason: walkOut.reason, startedInside, inLocal, insidePos, outside, dist: walkOutDist, exitGates, state: walkOutState && { status: walkOutState.status, reason: walkOutState.reason, gates: walkOutState.gates, doorsOpened: walkOutState.doorsOpened, doorsClosed: walkOutState.doorsClosed, collisionHits: walkOutState.collisionHits }, doorOpen: door.data.open, errs: errs.slice(0, 3) });
     try { await page.screenshot({ path: '.qwen/construction_b_browser.png' }); } catch (e) {}

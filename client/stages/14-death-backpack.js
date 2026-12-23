@@ -521,6 +521,8 @@ function tryPlaceDeployable() {
   else if (id === 'ladder') rec = placeLadder(cand);
   else if (id === 'furnace') rec = placeFurnace(cand);
   else if (id === 'chest' || id === 'small_chest') rec = placeChest(cand);
+  else if (id === 'sleeping_bag') rec = placeSleepingBag(cand);
+  else if (id === 'tool_cupboard') rec = placeToolCupboard(cand);
   else if (id === 'code_lock') rec = placeCodeLock(cand);
   if (!rec) return false;
   const slot = HOTBAR_START + selected;
@@ -642,6 +644,18 @@ const deployAPI = {
     };
   },
   get chests() { return DEPLOY.placed.filter((q) => q.type === 'chest' || q.type === 'small_chest'); },
+  get sleepingBags() { return DEPLOY.placed.filter((q) => q.type === 'sleeping_bag'); },
+  get toolCupboards() { return DEPLOY.placed.filter((q) => q.type === 'tool_cupboard'); },
+  get bagConfig() {
+    return { width: SLEEPING_BAG_SPEC.width, depth: SLEEPING_BAG_SPEC.depth, height: SLEEPING_BAG_SPEC.height,
+      reach: DEPLOY_E_REACH, holdTime: DEPLOY_HOLD_TIME, nameMax: SLEEPING_BAG_NAME_MAX,
+      defaultName: SLEEPING_BAG_DEFAULT_NAME, rotationStep: Math.PI / 2, shape: 'box' };
+  },
+  get cupboardConfig() {
+    return { width: TOOL_CUPBOARD_SPEC.width, depth: TOOL_CUPBOARD_SPEC.depth, height: TOOL_CUPBOARD_SPEC.height,
+      reach: DEPLOY_E_REACH, holdTime: DEPLOY_HOLD_TIME, protectionRadius: TOOL_CUPBOARD_RADIUS,
+      minSeparation: TOOL_CUPBOARD_MIN_SEPARATION, rotationStep: Math.PI / 2, shape: 'box' };
+  },
   get openChestId() { return chestOpenRec ? chestOpenRec.id : null; },
   get chestOpen() { return chestOpen; },
   get rotationQuarter() { return DEPLOY.rotationQuarter; },
@@ -652,13 +666,28 @@ const deployAPI = {
   validatePlacement: (kind, x, z, yaw, supportId) => {
     const spec = furnitureSpecFor(kind);
     if (!spec) return { valid: false, reason: 'unknown furniture' };
+    const rYaw = Number(yaw) || 0;
     const host = BUILD.pieces.find((p) => p.id === supportId);
-    if (!host || !host.d || !host.d.poly || !(IS_FOUND(host.type) || IS_FLOOR(host.type))) return { valid: false, reason: 'no support' };
-    const rYaw = Number(yaw) || 0, base = host.maxY;
+    const onSlab = !!(host && host.d && host.d.poly && (IS_FOUND(host.type) || IS_FLOOR(host.type)));
+    if (!onSlab) {
+      if (kind !== 'sleeping_bag') return { valid: false, reason: 'no support' };
+      // Ground bags validate at an explicit point with the same terrain,
+      // clearance and Tool Cupboard rules as the aim-ray ground candidate.
+      const cand = sleepingBagGroundCandidateAt(Number(x) || 0, Number(z) || 0, rYaw, 0);
+      applyDeployCandidateGate(cand, kind);
+      return { valid: cand.valid, reason: cand.reason, x: cand.x, z: cand.z, base: cand.base, yaw: cand.yaw,
+        supportId: null, hostId: null, supportType: 'ground', footprint: cand.footprint };
+    }
+    const base = host.maxY;
     const footprint = spec.shape === 'box' ? orientedFootprint(x, z, rYaw, spec.width, spec.depth) : null;
     let reason = furnitureSupportReason(spec, x, z, footprint, host.d.poly);
     if (!reason) reason = furnitureColliderClipReason(spec, x, z, base, rYaw, footprint);
+    if (!reason) reason = bagFootprintClipReason(spec, x, z, base, rYaw, footprint, null);
     if (!reason) reason = furniturePlayerClipReason(spec, x, z, base, rYaw, footprint);
+    // Tool Cupboard rules override a geometrically clear candidate exactly as
+    // applyDeployCandidateGate does for the live placement ghost.
+    if (kind === 'tool_cupboard' && cupboardSpacingConflict(x, z)) reason = 'too close to another Tool Cupboard';
+    else { const gate = coverCupboardReason(x, z); if (gate) reason = gate; }
     return { valid: !reason, reason: reason || null, x, z, base, yaw: rYaw, supportId: host.id };
   },
   chestUnderCrosshair,

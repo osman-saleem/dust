@@ -5,6 +5,7 @@
 const path = require('path');
 const fs = require('fs');
 const puppeteer = require('./virtual_input');
+const { grantLegacyKit } = require('./probe_kit');
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const BASE = process.env.BASE_URL || 'http://localhost:8021';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -21,6 +22,14 @@ const near = (a, b, tol) => typeof a === 'number' && typeof b === 'number' && Ma
   await page.goto(`${BASE}/index.html?room=gunlocal_${Date.now()}`, { waitUntil: 'domcontentloaded', timeout: 180000 });
   await page.waitForFunction('window.__island && window.__island.guns && window.__island.multiplayer', { timeout: 60000 });
   await sleep(850);
+  // Base-game handoff: a fresh join is now EXACTLY Rock+Torch (hotbar 0/1,
+  // Rock selected). Capture that canonical default, then restore the historical
+  // 20-stack kit as an EXPLICIT fixture for the gun/inventory flow below.
+  const fresh = await page.evaluate(() => {
+    const I = __island, s = I.inventory.slots;
+    return { len: s.length, items: s.map((v) => v ? { ...v } : null), defaults: I.inventory.defaults(), selected: I.inventory.selected, vm: I.vm };
+  });
+  await grantLegacyKit(page);
   const checks = [];
   const check = (name, ok, detail) => {
     checks.push(!!ok);
@@ -83,16 +92,10 @@ const near = (a, b, tol) => typeof a === 'number' && typeof b === 'number' && Ma
     check(`${name} icon is a non-empty 512px transparent render of the actual textured model`, v.size[0] === 512 && v.size[1] === 512 && v.cornerAlphas.every((a) => a === 0) && v.transparent > 50000 && v.opaque > 5000 && v.partial > 500 && v.colored > 1000 && v.dark > 500 && v.bbox[2] > 470 && v.bbox[3] > 300, v);
   }
   check('starter upper inventory shows those rendered PNGs in slots 4/5 and bullets in 6/7', icon.slot[0].includes('icons/rifle.png') && icon.slot[1].includes('icons/uzi.png') && fs.existsSync(path.join(__dirname, '..', 'icons', 'rifle.png')) && fs.existsSync(path.join(__dirname, '..', 'icons', 'uzi.png')), icon.slot);
-  const baseline = await ev(() => {
-    const I = __island, s = I.inventory.slots;
-    return { len: s.length, items: s.map((v) => v ? { ...v } : null), defaults: I.inventory.defaults() };
-  });
-  check('fresh loadout keeps the original hotbar and adds Rifle, Uzi, 128-round ammunition stacks and five starter garments above', baseline.len === 30 && JSON.stringify(baseline.items) === JSON.stringify(baseline.defaults) &&
-    baseline.items[24].id === 'axe' && baseline.items[25].id === 'build_plan' && baseline.items[26].id === 'bow' && baseline.items[27].count === 40 && baseline.items[28].id === 'pickaxe' && baseline.items[29].id === 'door' &&
-    JSON.stringify(baseline.items[3]) === JSON.stringify({ id: 'rifle', count: 1 }) && JSON.stringify(baseline.items[4]) === JSON.stringify({ id: 'uzi', count: 1 }) &&
-    JSON.stringify(baseline.items[5]) === JSON.stringify({ id: 'rifle_bullets', count: 128 }) && JSON.stringify(baseline.items[6]) === JSON.stringify({ id: '9mm_bullets', count: 128 }) && JSON.stringify(baseline.items[7]) === JSON.stringify({ id: 'chest', count: 3 }) && JSON.stringify(baseline.items[8]) === JSON.stringify({ id: 'small_chest', count: 3 }) &&
-    JSON.stringify(baseline.items[9]) === JSON.stringify({ id: 'field_shirt', count: 1 }) && JSON.stringify(baseline.items[10]) === JSON.stringify({ id: 'field_jacket', count: 1 }) && JSON.stringify(baseline.items[11]) === JSON.stringify({ id: 'cargo_trousers', count: 1 }) && JSON.stringify(baseline.items[12]) === JSON.stringify({ id: 'field_boots', count: 1 }) && JSON.stringify(baseline.items[13]) === JSON.stringify({ id: 'chest_rig', count: 1 }) && baseline.items.filter(Boolean).length === 20,
-  { items: baseline.items.map((v, i) => v ? `${i}:${v.id}x${v.count}` : null).filter(Boolean) });
+  check('fresh join starts with EXACTLY Rock (index 24) + Torch (index 25), Rock selected in hand, no old kit; the gun/legacy flow below runs on the explicit legacy-kit fixture',
+    fresh.len === 30 && fresh.items.filter(Boolean).length === 2 && fresh.items[24] && fresh.items[24].id === 'rock' && fresh.items[24].count === 1 && fresh.items[25] && fresh.items[25].id === 'torch' && fresh.items[25].count === 1 &&
+    fresh.selected === 0 && fresh.vm === 'rock' && Array.isArray(fresh.defaults) && fresh.defaults.length === 30 && fresh.defaults.filter(Boolean).length === 2 && fresh.defaults[24].id === 'rock' && fresh.defaults[25].id === 'torch',
+    { items: fresh.items.map((v, i) => v ? `${i}:${v.id}x${v.count}` : null).filter(Boolean), vm: fresh.vm, selected: fresh.selected });
 
   // ---------- start, open the real inventory and drag both guns into the hotbar ----------
   await page.mouse.click(640, 360); await sleep(450);
@@ -129,7 +132,9 @@ const near = (a, b, tol) => typeof a === 'number' && typeof b === 'number' && Ma
   await page.mouse.down({ button: 'right' }); await sleep(350);
   const ads = await ev(() => ({ pose: __island.vmGunPose.position, rotation: __island.vmGunPose.rotation, bow: __island.bow, vm: __island.vm }));
   await page.mouse.up({ button: 'right' }); await sleep(150);
-  check('there is no aim-down-sights or bow draw on RMB: Rifle stays at its hip-fire pose with no camera-lens or aim-state change', ads.vm === 'rifle' && ads.pose.every((v, i) => near(v, adsBefore.pose[i], 2e-5)) && ads.rotation.every((v, i) => near(v, adsBefore.rotation[i], 2e-5)) && ads.pose.every((v, i) => near(v, rifle.pose.rest.p[i], .01)) && !ads.bow.drawing && !ads.bow.ready, { before: adsBefore, during: ads });
+  // Sway/look lag decays asymptotically over a few frames; allow a sub-millimetre
+  // residual between the two samples (a real ADS/lens change would move it far more).
+  check('there is no aim-down-sights or bow draw on RMB: Rifle stays at its hip-fire pose with no camera-lens or aim-state change', ads.vm === 'rifle' && ads.pose.every((v, i) => near(v, adsBefore.pose[i], 1e-3)) && ads.rotation.every((v, i) => near(v, adsBefore.rotation[i], 1e-3)) && ads.pose.every((v, i) => near(v, rifle.pose.rest.p[i], .01)) && !ads.bow.drawing && !ads.bow.ready, { before: adsBefore, during: ads });
 
   // The synthetic mouse drags/moves above are real relative mouselook once the
   // inventory closes, so put the view back on its original heading for the
@@ -300,8 +305,8 @@ const near = (a, b, tol) => typeof a === 'number' && typeof b === 'number' && Ma
 
   // ---------- respawn freshness: reset magazines/recoil/effects ----------
   const freshness = await ev(() => { const I = __island; I.addItem('9mm_bullets', 1); I.damagePlayer(999, 'test'); const dead = { dead: I.vitals.dead, vm: I.vm, activeCasings: I.guns.state.activeCasings };
-    const ok = I.respawnPlayer(); return { dead, ok, vm: I.vm, state: I.guns.state, stats: I.guns.stats, pose: I.vmGunPose, cross: [getComputedStyle(document.getElementById('gun-crosshair')).display, getComputedStyle(document.getElementById('crosshair')).display] }; });
-  check('a lethal hit cancels firearm action; the real respawn reset restores full magazines, zero recoil, no transients and the original axe/generic reticle', freshness.dead.dead && freshness.ok && freshness.vm === 'axe' && freshness.state.magazines.rifle === 16 && freshness.state.magazines.uzi === 30 && freshness.state.camTargetPitch === 0 && freshness.state.camAppliedPitch === 0 && freshness.state.camTargetYaw === 0 && freshness.state.camAppliedYaw === 0 && freshness.state.viewKick === 0 && freshness.state.activeCasings === 0 && freshness.state.activeSmoke === 0 && freshness.state.activeFlashes === 0 && freshness.state.triggerHeld === false && freshness.state.reserve.rifle === 128 && freshness.state.reserve['9mm'] === 128 && freshness.cross[0] === 'none' && freshness.cross[1] === 'block', freshness);
+    const ok = I.respawnPlayer(); return { dead, ok, vm: I.vm, inv: I.inventory.slots.map((s) => s ? s.id + 'x' + s.count : null).filter(Boolean), state: I.guns.state, stats: I.guns.stats, pose: I.vmGunPose, cross: [getComputedStyle(document.getElementById('gun-crosshair')).display, getComputedStyle(document.getElementById('crosshair')).display] }; });
+  check('a lethal hit cancels firearm action; the real respawn reset restores full magazines, zero recoil, no transients, the Rock+Torch starter inventory and the Rock/generic reticle (no rounds left to reserve)', freshness.dead.dead && freshness.ok && freshness.vm === 'rock' && freshness.inv.join(',') === 'rockx1,torchx1' && freshness.state.magazines.rifle === 16 && freshness.state.magazines.uzi === 30 && freshness.state.camTargetPitch === 0 && freshness.state.camAppliedPitch === 0 && freshness.state.camTargetYaw === 0 && freshness.state.camAppliedYaw === 0 && freshness.state.viewKick === 0 && freshness.state.activeCasings === 0 && freshness.state.activeSmoke === 0 && freshness.state.activeFlashes === 0 && freshness.state.triggerHeld === false && freshness.state.reserve.rifle === 0 && freshness.state.reserve['9mm'] === 0 && freshness.cross[0] === 'none' && freshness.cross[1] === 'block', freshness);
   check('all local tests produced zero console or page errors', errs.length === 0, errs.slice(0, 5));
   const passed = checks.filter(Boolean).length;
   console.log((passed === checks.length ? 'ALL PASS ' : 'FAILED ') + passed + '/' + checks.length);
