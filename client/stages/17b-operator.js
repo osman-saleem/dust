@@ -43,6 +43,7 @@ let OP_DELETED_STOCK = { view: {}, world: {} };
 let OP_PARTS = { view: {}, world: {} };
 // While frozen, pose-tuner.html can force an exact clip/time for scrubbing.
 let OP_TUNER_ACTION = null;
+let OP_TUNER_BLOCKY = null;
 
 // Register the five wearable items in the shared catalog (stage 07 owns ITEMS).
 for (const it of Object.values(OP_WEAR_ITEMS)) {
@@ -1067,13 +1068,9 @@ function opUpdateViewmodelAnimation(dt) {
   OP_VIEW_ANIM.log = { carry: carryKey, clip: clipName, action: action ? action.name : null, time: Math.max(0, Math.min(1, tNorm)) };
 }
 
-// V toggles local third-person inspection while pointer controls are active.
-window.addEventListener('keydown', (e) => {
-  if (e.code !== 'KeyV' || e.repeat) return;
-  if (typeof playerDead !== 'undefined' && (playerDead || optionsOpen || chatOpen || codePadOpen)) return;
-  if (document.activeElement && /INPUT|TEXTAREA/.test(document.activeElement.tagName || '')) return;
-  toggleOperatorThirdPerson();
-});
+// World players render as BlockyPlayer (player-models.js). The old Operator
+// rig inspection binding is intentionally not installed: it was not the live
+// player model. Pose Editor provides its own BlockyPlayer preview and camera.
 
 function operatorPublicAPI() {
   return {
@@ -1328,19 +1325,36 @@ function opAnimSeedStock(id, clip) {
   raw.sort((a, b) => a.t - b.t);
   return added;
 }
-function opStockWorldParts(id, clip, t) {
-  if (id !== 'bow' || (clip !== 'bow_draw' && clip !== 'bow_release')) return {};
-  const base = opStockViewParts(id, clip, t);
-  const master = OP_HOLD_MASTER[id];
-  const S = master && master.userData && Number.isFinite(master.userData.bowS) ? master.userData.bowS : 0.72;
-  return { '@bow-nock': { p: base['@bow-nock'].p.map((n) => n * S), r: [0, 0, 0] } };
+// World-avatar tuning targets the real BlockyPlayer used for remote players in
+// the live game, not the dormant Operator rig. BlockyPlayer's existing held-item
+// motion is procedural: axe/pickaxe arm swing phases, bow draw pull, and gun
+// recoil springs. These are the actual clips available on world models.
+function opWorldAnimClips(id) {
+  if (id === 'axe' || id === 'pickaxe') return ['swing_tool'];
+  if (id === 'bow') return ['bow_draw', 'bow_release'];
+  if (id === 'rifle' || id === 'uzi') return [];
+  return [];
 }
-// World-avatar item offsets use the same clip phase times as the first-person
-// timeline (tool wind-up/hit/follow, bow draw steps, equip raise). Their stock
-// offset is zero because the rig's hand motion and procedural swing already
-// run underneath; authored worldOffset keys layer on top after that motion.
+// Phase anchors mirror the real BlockyPlayer procedural swing/draw breakpoints.
+// Their base offset is zero: BlockyPlayer's animation already runs underneath;
+// authored worldOffset keys are added afterwards on the actual item group.
 function opStockWorldKeyframes(id, clip) {
-  return opStockViewKeyframes(id, clip).map((k) => ({ t: k.t, label: k.label }));
+  if (clip === 'swing_tool' && (id === 'axe' || id === 'pickaxe')) {
+    return [
+      { t: 0, label: 'Rest' },
+      { t: 0.28, label: 'Wind-up' },
+      { t: 0.52, label: 'Hit' },
+      { t: 0.72, label: 'Follow-through' },
+      { t: 1, label: 'Rest' },
+    ];
+  }
+  if (id === 'bow' && (clip === 'bow_draw' || clip === 'bow_release')) {
+    const names = clip === 'bow_draw'
+      ? ['Rest', 'Quarter draw', 'Half draw', 'Three-quarter draw', 'Full draw']
+      : ['Full draw', 'Three-quarter release', 'Half release', 'Quarter release', 'Rest'];
+    return [0, 0.25, 0.5, 0.75, 1].map((t, i) => ({ t, label: names[i] }));
+  }
+  return [];
 }
 function opWorldAnimTimeline(id, clip) {
   if (!clip) return [];
@@ -1753,6 +1767,79 @@ function opWorldDefaultsAll() {
   for (const [id, cfg] of Object.entries(OP_WORLD_CFG_DEFAULTS)) OP_WORLD_CFG[id] = opPoseClone(cfg);
 }
 
+// ---------------------------------------------------------------------------
+// Live-game world-model tuning: BlockyPlayer held items.
+// Primary/master renders every remote player with player-models.js BlockyPlayer
+// and supports axe, pickaxe, bow, rifle and uzi as visible hand-held props.
+// These per-item offsets apply to the actual item groups on those avatars.
+// ---------------------------------------------------------------------------
+const OP_BLOCKY_WORLD_IDS = ['axe', 'pickaxe', 'bow', 'rifle', 'uzi'];
+const OP_BLOCKY_CFG_DEFAULTS = Object.fromEntries(OP_BLOCKY_WORLD_IDS.map((id) => [id, { off: [0, 0, 0], rot: [0, 0, 0], scale: [1, 1, 1] }]));
+let OP_BLOCKY_CFG = opPoseClone(OP_BLOCKY_CFG_DEFAULTS);
+function opBlockyCfgClone(id) {
+  return opPoseClone((OP_BLOCKY_CFG && OP_BLOCKY_CFG[id]) || OP_BLOCKY_CFG_DEFAULTS[id] || { off: [0, 0, 0], rot: [0, 0, 0], scale: [1, 1, 1] });
+}
+function opBlockySetCfg(id, patch) {
+  if (!OP_BLOCKY_WORLD_IDS.includes(id) || !patch || typeof patch !== 'object') return null;
+  const out = opBlockyCfgClone(id);
+  const off = opFiniteVec3(patch.off), rot = opFiniteVec3(patch.rot);
+  if (off) out.off = off;
+  if (rot) out.rot = rot;
+  if (typeof patch.scale === 'number' && Number.isFinite(patch.scale)) out.scale = [patch.scale, patch.scale, patch.scale];
+  else {
+    const s = opFiniteVec3(patch.scale);
+    if (s) out.scale = s.map((n) => Math.max(0.05, Math.min(5, n)));
+  }
+  OP_BLOCKY_CFG[id] = out;
+  return opPoseClone(out);
+}
+function opBlockyResetGrip(id) {
+  if (!OP_BLOCKY_WORLD_IDS.includes(id)) return;
+  OP_BLOCKY_CFG[id] = opPoseClone(OP_BLOCKY_CFG_DEFAULTS[id]);
+}
+function opBlockyResetItem(id) {
+  if (!OP_BLOCKY_WORLD_IDS.includes(id)) return;
+  opBlockyResetGrip(id);
+  if (OP_ANIM.world && OP_ANIM.world[id]) delete OP_ANIM.world[id];
+  if (OP_PARTS.world && OP_PARTS.world[id]) delete OP_PARTS.world[id];
+  if (OP_DELETED_STOCK.world && OP_DELETED_STOCK.world[id]) delete OP_DELETED_STOCK.world[id];
+}
+function opBlockyDefaultsAll() {
+  OP_BLOCKY_CFG = opPoseClone(OP_BLOCKY_CFG_DEFAULTS);
+}
+function opBlockyTunerState(id) {
+  const idKey = OP_BLOCKY_WORLD_IDS.includes(id) ? id : null;
+  return {
+    id: idKey,
+    cfg: idKey ? opBlockyCfgClone(idKey) : null,
+    parts: { world: {} },
+    hasLocal: (() => { try { return !!localStorage.getItem(OP_POSE_STORAGE_KEY); } catch (e) { return false; } })(),
+    holdables: OP_BLOCKY_WORLD_IDS.slice(),
+  };
+}
+// Called by BlockyPlayer._applyHeldTuning for every world/remote avatar and by
+// the Pose Editor's dedicated BlockyPlayer preview. It combines the base grip
+// with additive worldOffset keyframes at the active clip/time.
+function opBlockyTuningResolve(id, state) {
+  if (!OP_BLOCKY_WORLD_IDS.includes(id)) return null;
+  const out = opBlockyCfgClone(id);
+  const off = out.off.slice(), rot = out.rot.slice(), scale = out.scale.slice();
+  const anim = state && state.anim && typeof state.anim === 'object' ? state.anim : null;
+  if (anim && typeof anim.action === 'string' && opWorldAnimClips(id).includes(anim.action)) {
+    const t = Math.max(0, Math.min(1, Number(anim.t) || 0));
+    let pose = null;
+    try { pose = opAnimResolve('world', id, anim.action, t); } catch (e) { pose = null; }
+    const w = pose && pose.worldOffset;
+    if (w) {
+      if (Array.isArray(w.p)) { off[0] += Number(w.p[0]) || 0; off[1] += Number(w.p[1]) || 0; off[2] += Number(w.p[2]) || 0; }
+      if (Array.isArray(w.r)) { rot[0] += Number(w.r[0]) || 0; rot[1] += Number(w.r[1]) || 0; rot[2] += Number(w.r[2]) || 0; }
+      if (Array.isArray(w.s)) { scale[0] += Number(w.s[0]) || 0; scale[1] += Number(w.s[1]) || 0; scale[2] += Number(w.s[2]) || 0; }
+    }
+  }
+  return { off, rot, scale };
+}
+globalThis.DustWorldItemTuning = { resolve: opBlockyTuningResolve };
+
 function opApplyPoseOverrides(raw) {
   if (!raw || typeof raw !== 'object') return false;
   let changed = false;
@@ -1767,7 +1854,7 @@ function opApplyPoseOverrides(raw) {
   }
   if (raw.worldCfg && typeof raw.worldCfg === 'object') {
     for (const [id, src] of Object.entries(raw.worldCfg)) {
-      if (ITEMS[id] && !ITEMS[id].wearSlot && src && typeof src === 'object' && opWorldSetCfg(id, src)) changed = true;
+      if (OP_BLOCKY_WORLD_IDS.includes(id) && src && typeof src === 'object' && opBlockySetCfg(id, src)) changed = true;
     }
   }
   if (raw.anim && typeof raw.anim === 'object') {
@@ -1803,8 +1890,8 @@ function opPoseExportConfig() {
       world: opPoseClone(OP_ANIM.world || {}),
       deletedStock: { view: opPoseClone(OP_DELETED_STOCK.view || {}), world: opPoseClone(OP_DELETED_STOCK.world || {}) },
     },
-    parts: { view: opPoseClone(OP_PARTS.view || {}), world: opPoseClone(OP_PARTS.world || {}) },
-    worldCfg: Object.fromEntries(OP_VIEW_POSE_IDS.map((id) => [id, opWorldCfgClone(id)])),
+    parts: { view: opPoseClone(OP_PARTS.view || {}) },
+    worldCfg: Object.fromEntries(OP_BLOCKY_WORLD_IDS.map((id) => [id, opBlockyCfgClone(id)])),
   };
 }
 function opPoseResetItem(id) {
@@ -1813,14 +1900,14 @@ function opPoseResetItem(id) {
   if (OP_ANIM.view[id]) delete OP_ANIM.view[id];
   if (OP_PARTS.view[id]) delete OP_PARTS.view[id];
   if (OP_DELETED_STOCK.view[id]) delete OP_DELETED_STOCK.view[id];
-  opWorldResetItem(id);
+  opBlockyResetItem(id);
 }
 function opPoseResetAll() {
   for (const id of OP_VIEW_POSE_IDS) { const rest = opViewRest(id), d = OP_POSE_DEFAULTS.viewPose[id]; rest.p = d.p.slice(); rest.r = d.r.slice(); }
   OP_ANIM = { view: {}, world: {} };
   OP_PARTS = { view: {}, world: {} };
   OP_DELETED_STOCK = { view: {}, world: {} };
-  opWorldDefaultsAll();
+  opBlockyDefaultsAll();
 }
 function opPoseTunerState(id) {
   const idKey = ITEMS[id] && !ITEMS[id].wearSlot ? id : null;
@@ -1866,6 +1953,7 @@ function opTunerSelect(id) {
 function opTunerFp() {
   const I = window.__island, O = I.operator;
   O.setThirdPerson(false);
+  if (OP_TUNER_BLOCKY) OP_TUNER_BLOCKY.root.visible = false;
   camera.position.set(pos.x, pos.y + operatorEyeHeight(), pos.z);
   camera.rotation.set(pitch, headYaw, 0);
   camera.fov = 72; camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
@@ -1895,30 +1983,70 @@ function opTunerFp() {
   }
   return { viewmodel: O.viewmodel.state };
 }
-function opTunerWorld() {
-  const I = window.__island, O = I.operator;
-  O.setThirdPerson(true);
-  camera.aspect = innerWidth / innerHeight;
-  camera.updateProjectionMatrix();
-  for (let i = 0; i < 4; i++) updateOperatorLocal(1 / 60);
-  // A closer inspection camera for the tuner only (normal V preview stays at
-  // OP_TP_CAM.distance). The avatar/item placement itself is unchanged.
-  const tpDist = 2.1, tpPitch = Math.max(-1.05, Math.min(1.05, pitch));
-  const tfx = -Math.sin(yaw), tfz = -Math.cos(yaw), trx = Math.cos(yaw), trz = -Math.sin(yaw);
-  const crouchDrop = (typeof playerCrouchBlend === 'number' ? playerCrouchBlend : 0) * 0.42;
+function opEnsureTunerBlocky() {
+  if (OP_TUNER_BLOCKY) return OP_TUNER_BLOCKY;
+  if (typeof BlockyPlayer !== 'function') return null;
+  OP_TUNER_BLOCKY = new BlockyPlayer({ id: 'pose-tuner-world', name: 'World Avatar', color: '#6f9b83', seed: 3 });
+  OP_TUNER_BLOCKY.root.name = 'pose-tuner-blocky-avatar';
+  if (OP_TUNER_BLOCKY.nameSprite) OP_TUNER_BLOCKY.nameSprite.visible = false;
+  scene.add(OP_TUNER_BLOCKY.root);
+  OP_TUNER_BLOCKY.root.visible = false;
+  return OP_TUNER_BLOCKY;
+}
+// Render the real BlockyPlayer used by current main for remote players. This
+// is a dedicated inspection actor (the local Operator rig is not shown). The
+// camera is a free orbit/pan rig passed in by pose-tuner.js; defaults to a
+// close front three-quarter view.
+function opTunerWorld(cam) {
+  const I = window.__island;
+  setOperatorThirdPerson(false);
+  if (OP_LOCAL_AVATAR) OP_LOCAL_AVATAR.root.visible = false;
+  if (vmGroup) vmGroup.visible = false;
+  const actor = opEnsureTunerBlocky();
+  if (!actor) return { world: true, avatarModel: null, holder: null };
+  const id = OP_BLOCKY_WORLD_IDS.includes(vmId) ? vmId : 'axe';
+  const forced = OP_TUNER_ACTION && OP_TUNER_ACTION.name ? OP_TUNER_ACTION : null;
+  const clip = forced && opWorldAnimClips(id).includes(forced.name) ? forced.name : '';
+  const t = clip ? Math.max(0, Math.min(1, Number(forced.t) || 0)) : 0;
+  actor.root.visible = true;
+  actor.root.position.copy(pos);
+  actor.root.rotation.set(0, 0, 0);
+  actor.setTool(id);
+  // Reset only transient procedural state so scrubbing is deterministic.
+  actor._time = 0.5; actor._move = 0; actor._sprint = 0; actor._airborneBlend = 0;
+  actor._bowDraw = 0; actor._gunKick = 0; actor._gunKickVel = 0;
+  const st = {
+    x: pos.x, y: pos.y, z: pos.z, yaw: 0, headYaw: 0, pitch: 0,
+    moving: false, sprinting: false, onGround: true, speed: 0, tool: id,
+  };
+  if (clip === 'swing_tool') st.swing = { tool: id, t };
+  if (clip === 'bow_draw') { actor._bowDraw = t; st.bow = { drawing: true, drawT: t, ready: false }; }
+  if (clip === 'bow_release') { actor._bowDraw = 1 - t; st.bow = { drawing: false, drawT: 0, ready: false }; }
+  if (clip) st.anim = { action: clip, t, weight: 1 };
+  actor.update(0, st);
+  actor.root.updateMatrixWorld(true);
+  const held = id === 'bow' ? actor.bow : (id === 'rifle' || id === 'uzi' ? actor.guns[id] : actor.tools[id]);
+  const c = {
+    yaw: cam && Number.isFinite(cam.yaw) ? cam.yaw : Math.PI,
+    pitch: cam && Number.isFinite(cam.pitch) ? Math.max(-1.35, Math.min(1.35, cam.pitch)) : 0.16,
+    distance: cam && Number.isFinite(cam.distance) ? Math.max(0.45, Math.min(15, cam.distance)) : 2.35,
+  };
+  const target = cam && Array.isArray(cam.target) && cam.target.length === 3 && cam.target.every(Number.isFinite)
+    ? new THREE.Vector3().fromArray(cam.target) : new THREE.Vector3(pos.x, pos.y + 1.02, pos.z);
+  c.target = target.toArray();
+  camera.aspect = innerWidth / innerHeight; camera.fov = 50; camera.updateProjectionMatrix();
   camera.position.set(
-    pos.x - tfx * tpDist + trx * OP_TP_CAM.shoulder,
-    pos.y + EYE_HEIGHT + OP_TP_CAM.height - crouchDrop * 0.35 - tpPitch * 0.55,
-    pos.z - tfz * tpDist + trz * OP_TP_CAM.shoulder);
-  camera.lookAt(pos.x + trx * 0.24 + tfx * 0.45, pos.y + EYE_HEIGHT - 0.22 - crouchDrop + Math.tan(tpPitch) * 1.9, pos.z + trz * 0.24 + tfz * 0.45);
+    target.x + Math.sin(c.yaw) * Math.cos(c.pitch) * c.distance,
+    target.y + Math.sin(c.pitch) * c.distance,
+    target.z + Math.cos(c.yaw) * Math.cos(c.pitch) * c.distance);
+  camera.lookAt(target);
   camera.updateMatrixWorld(true);
   I.renderer.autoClear = true; I.renderer.render(I.scene, camera);
-  const avatar = OP_LOCAL_AVATAR;
-  const holder = avatar && avatar._opProps && avatar._opProps[vmId];
   return {
-    world: true, id: vmId, cfg: opWorldCfgClone(vmId),
-    holder: holder ? { position: holder.position.toArray(), rotation: holder.rotation.toArray().slice(0, 3), scale: holder.scale.toArray(), visible: holder.visible } : null,
-    viewmodelVisible: !!vmMesh && vmGroup.visible !== false && !OP_THIRD_PERSON,
+    world: true, id, avatarModel: actor.root.userData.playerModel || 'blocky-voxel-player', avatarId: actor.id,
+    clip, time: t, camera: c,
+    holder: held ? { position: held.position.toArray(), rotation: held.rotation.toArray().slice(0, 3), scale: held.scale.toArray(), visible: held.visible } : null,
+    viewmodelVisible: !!vmMesh && !vmGroup.visible ? false : !!vmGroup.visible,
   };
 }
 function opTunerSetClip(clipName, t) {
@@ -1957,19 +2085,19 @@ function opTunerSetClip(clipName, t) {
 try { if (globalThis.operatorGripOverrides) opApplyPoseOverrides(globalThis.operatorGripOverrides); } catch (e) { console.warn('[Dust] bad pose override file', e); }
 try { const _rawLocal = localStorage.getItem(OP_POSE_STORAGE_KEY); if (_rawLocal) opApplyPoseOverrides(JSON.parse(_rawLocal)); } catch (e) { console.warn('[Dust] bad local pose override', e); }
 
-// Pose Editor API. View methods keep their original item-only shape; world
-// methods tune how the same held item is positioned/animated on Operator world
-// avatars (local V preview and remote players).
+// Pose Editor API. View methods own the first-person item; world methods tune
+// the real BlockyPlayer held prop shown for every other player in the live game.
 window.__operatorPoseTuner = {
   state: opPoseTunerState,
-  worldState: opWorldTunerState,
+  worldState: opBlockyTunerState,
   setViewPose: opPoseSetViewPose,
-  worldCfg: (id) => opWorldCfgClone(id),
-  worldDefaults: (id) => opPoseClone(OP_WORLD_CFG_DEFAULTS[id] || OP_WORLD_DEFAULT),
-  worldHandPresets: () => Object.keys(OP_HAND_ORIENT),
-  setWorld: (id, patch) => opWorldSetCfg(id, patch),
-  worldSetCfg: (id, patch) => opWorldSetCfg(id, patch),
-  resetWorld: (id) => opWorldResetGrip(id),
+  worldCfg: (id) => opBlockyCfgClone(id),
+  worldDefaults: (id) => opPoseClone(OP_BLOCKY_CFG_DEFAULTS[id] || OP_BLOCKY_CFG_DEFAULTS.axe),
+  worldHoldables: () => OP_BLOCKY_WORLD_IDS.slice(),
+  worldTuning: (id, state) => opBlockyTuningResolve(id, state),
+  setWorld: (id, patch) => opBlockySetCfg(id, patch),
+  worldSetCfg: (id, patch) => opBlockySetCfg(id, patch),
+  resetWorld: (id) => opBlockyResetGrip(id),
   resetItem: opPoseResetItem, resetAll: opPoseResetAll,
   exportConfig: opPoseExportConfig, applyConfig: (raw) => opApplyPoseOverrides(raw),
   saveLocal: () => { localStorage.setItem(OP_POSE_STORAGE_KEY, JSON.stringify(opPoseExportConfig())); return true; },
@@ -1991,6 +2119,7 @@ window.__operatorPoseTuner = {
   animDuration: (clip) => { const c = operatorCharacter && operatorCharacter.clips && operatorCharacter.clips.get(clip); return c ? c.duration : 1; },
   animResolve: (id, clip, t) => opAnimResolve('view', id, clip, t),
   worldAnimList: (id) => opPoseClone((OP_ANIM.world && OP_ANIM.world[id]) || {}),
+  worldAnimClips: (id) => opWorldAnimClips(id),
   worldAnimTimeline: (id, clip) => opWorldAnimTimeline(id, clip),
   worldAnimSeedStock: (id, clip) => opWorldAnimSeedStock(id, clip),
   worldAnimSnapshot: (id) => opAnimSnapshot('world', id),
@@ -2000,8 +2129,8 @@ window.__operatorPoseTuner = {
   worldAnimClearClip: (id, clip) => opAnimClearClip('world', id, clip),
   worldAnimRemoveKeyPart: (id, clip, index, key) => opAnimRemoveKeyPart('world', id, clip, index, key),
   worldAnimDeletedStock: (id, clip) => opPoseClone(opDeletedStockTimes('world', id, clip)),
-  worldStockParts: (id, clip, t) => opStockWorldParts(id, clip, t),
-  worldPartGroups: (id) => opAnimPartGroups(id, 'world'),
+  worldStockParts: () => ({}),
+  worldPartGroups: () => ({ special: [], groups: [] }),
   worldAnimResolve: (id, clip, t) => opAnimResolve('world', id, clip, t),
   partGroups: (id) => opAnimPartGroups(id),
   select: opTunerSelect, fp: opTunerFp, world: opTunerWorld, setClip: opTunerSetClip,

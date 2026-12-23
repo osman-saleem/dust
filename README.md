@@ -1329,14 +1329,17 @@ differ. `node dbg/task37_radial_style_consistency.js` compares their computed
 materials against the building wheel so future radials cannot drift into a
 different skin.
 
-## Rigged operator, modular clothing, and preview
+## Operator internals, clothing, and live BlockyPlayer world models
 
-The humanoid is now the rigged **Operator**: 53 bones, 13 skinned modules and
+The branch carries the rigged **Operator** asset: 53 bones, 13 skinned modules and
 34 clips exported from `blender_mcp_test/operator_rig/operator_rigged.glb`
 (see that folder's `README.md` for the source and rebuild scripts). The game
 copy is `assets/operator/operator_character.glb` with the matching
-`operator_character.json` manifest. Loading is awaited in `client/boot.js`
-before stages run; if it ever fails, `BlockyPlayer` remains the fallback.
+`operator_character.json` manifest. This rig is retained for internal item
+tooling and some legacy operator-layer features, **not as the live world-player
+model**. `client/stages/17-loop-multiplayer.js` creates every remote player with
+the primary game's `player-models.js` **BlockyPlayer**. The model shown and tuned
+by the Pose Editor WORLD AVATAR tab is that same BlockyPlayer.
 
 `operator-character.js` (ES module, imported by boot) provides
 `OperatorCharacter`: a cloned skeleton with layered pose sampling. A full-body
@@ -1386,25 +1389,21 @@ and HUD behaviour are unchanged.
   garment-id pairs, saves `equipment` in each profile, restores it on token
   reconnect, and clears it on respawn. `player:state` now also carries
   `crouching`, `crouchBlend`, compact world velocity (`vx`, `vz`) and the
-  current `anim: { action, t, weight }` for remote rigs. Remote peers are
-  `OperatorCharacter` instances with the same equipment/name tag; their
-  `multiplayer.remotePlayers` entry includes `operator: true`, `equipment` and
-  the avatar root for diagnostics.
+  current `anim: { action, t, weight }`. This replicated action/time is also what
+  the world-item tuning hook uses for held-prop keyframes. Remote peers are
+  ordinary **BlockyPlayer** instances, exactly as on primary; their
+  `remotePlayers` entries expose the Blocky `avatar` root and animation state.
 - **Hold C** crouches: eye height blends 1.70 → 1.12 m, walk target runs at
   1.75 m/s instead of 3.64, and sprint is suppressed. The rig uses the crouch
   idle / crouch walk clips while held and blends out on release. Jump, ladder,
   movement/collision rules and the existing tuned walk/sprint values are
   unchanged otherwise.
-- **Press V** to toggle a local third-person preview while pointer controls are
-  active. It shows the same local rig, equipment and held prop from an
-  over-the-shoulder camera; the first-person item viewmodel is hidden in
-  that mode. Press **V** again to return to the normal first-person view. This
-  is a local inspection preview (default remains first-person); remote avatars
-  are always third-person rigs. Their hands are world-avatar hands, separate
-  from the removed first-person hands, and are unchanged.
-- **Held-item models and world-avatar grips.** Every hotbar-holdable item has a
-  calibrated held model (used by the third-person/remote avatars and cloned for
-  the first-person item viewmodel). All 29 non-clothing holdables are covered:
+- **World players use BlockyPlayer, not the Operator rig.** The old operator V
+  preview binding and `operatorCreateAvatar` path are not used by the live game
+  loop. **Pose Editor → WORLD AVATAR** renders a dedicated real `BlockyPlayer`
+  and tunes its actual held-item groups.
+- **Internal item masters and first-person cloning.** The branch provides
+  calibrated item masters for all 29 non-clothing holdables:
   Rifle, Uzi, Axe, Pickaxe, Bow, Wood, raw ores, Building Plan, Door, Ladder,
   Furnace, Chest, Small Chest, Code Lock, Arrow, the two bullet boxes, Metal,
   High Quality Metal, Sulfur, Charcoal, Gunpowder, Cloth, Bandage, C4 and
@@ -1420,17 +1419,15 @@ and HUD behaviour are unchanged.
     bullet boxes, two refined metals, sulfur, charcoal, gunpowder and cloth got
     small authored 3D held models (no more box placeholder); bandage, C4 and
     berries reuse the item-specific models added with those gameplay systems.
-  - World hands (local V preview and all remote Operator avatars only):
+  - Operator-rig hand tables (dormant legacy path, not live remote players):
     `OP_HAND_ORIENT` specifies each grip's knuckle direction and back-of-hand
     direction in the root frame (`pistolR`, `supportL`, `verticalR`, `bowL`,
     `bowLfp`, `stringR`, `cradleR`). `opHandAxes` converts these into world
     quaternions; `solveArmIK` takes the hand's palm direction into account and
     stage 17b writes the hand quaternion explicitly after the elbow solve.
-    Finger curls come from the carry/action clip. The pose editor's **WORLD
-    AVATAR** tab exposes the right-hand grip preset and left-hand support mode
-    for held items, plus each item's holder anchor/offset/orientation, look
-    response and palm offset. Custom finger-curvature coefficients and outfit
-    controls are not exposed.
+    Finger curls come from the carry/action clip. The live **WORLD AVATAR**
+    editor tunes `BlockyPlayer` held groups instead (axe, pickaxe, bow, rifle,
+    uzi); finger-curvature coefficients and outfit controls are not exposed.
   - The world anchors the prop to the animated right palm before IK; for the
     Bow it anchors to the left grip. The Rifle's left hand is re-solved onto
     the fore-end and follows the authored magazine gesture during reload; the
@@ -1438,8 +1435,10 @@ and HUD behaviour are unchanged.
     and releases; tool swings use the swing arc. For one-handed items the
     unused left arm is restored from the `carry_unarmed` clip each frame so it
     hangs relaxed at the side for both the local preview and remote avatars.
-    `OP_WORLD_CFG[id]` holds those per-item placements, and world keyframes
-    layer additional holder offsets on top of them.
+    Those operator-rig tables remain dormant. Live world-held tuning is
+    `OP_BLOCKY_CFG[id]` plus the optional
+    `globalThis.DustWorldItemTuning.resolve` hook called from
+    `BlockyPlayer._applyHeldTuning`.
   - First person clones those items with `operatorBuildFpModel` and renders the
     item alone. Its authored motion is item-level: the resting viewmodel pose
     plus sway, recoil, bow and swing layers, and the optional additive item
@@ -1474,9 +1473,8 @@ running (same host/port as the game). The page embeds the real game runtime in
 an iframe with its animation loop frozen. **FIRST-PERSON ITEM** shows the real
 first-person held-item renderer (`updateViewmodel()` and
 `opUpdateViewmodelAnimation()`, item only, no hands). **WORLD AVATAR** shows
-the real local rigged player from the same third-person camera used by the
-**V** preview, and edits the exact holder values used by local preview and
-remote Operator avatars.
+the actual live-game **BlockyPlayer** from `player-models.js` — the model every
+remote player uses — and edits the real held-item groups on that model.
 
 The editor only touches held-item data. It has three jobs:
 
@@ -1552,41 +1550,45 @@ The editor only touches held-item data. It has three jobs:
      normal play, the Pose Editor preview and via the file/browser override
      hooks. First-person keyframes only move the first-person held item; world
      avatar keyframes are the separate `OP_ANIM.world` track below.
-3. **WORLD AVATAR — held-item grip + animation** for every current holdable
-   (29 items, including Cloth/Bandage/C4/Berries). This restores tuning of how
-   items sit in the hands and move with the rigged player models:
-   - **World Held Item** edits the item's per-id `OP_WORLD_CFG`: anchor hand
-     (right/left), right-hand grip preset (`pistolR`, `supportL`, `verticalR`,
-     `bowL`, `bowLfp`, `stringR`, `cradleR` or none), left-hand support mode
-     (none, foregrip or bow grip), holder position offset (`off`, avatar-root
-     metres), holder orientation (`orient`, degrees/radians internally),
-     look-pitch response (`pitchK`) and `palmOffset`. The real third-person
-     rig updates live; **Reset world grip to code default** restores that
-     item's grip. These values are no longer shared by unknown ids: every
-     non-clothing holdable has its own editable config.
-   - **World Item Keyframes** offers the same clip list and the same clip-phase
-     anchors (Rest/Wind-up/Hit/Follow-through for tool swing, draw steps for
-     Bow, equip raise for `draw_*`). Clicking a phase key seeds zero-offset
-     anchors; **+ Add key at time** adds a custom world key. The key panel
-     edits **WORLD POSITION OFFSET** (metres), **WORLD ROTATION OFFSET**
-     (degrees) and **WORLD SCALE OFFSET**, layered after the avatar's
-     hand/rig carry/draw/swing/bow animation. Interpolation uses the same
-     linear key samplers; values are stored under `OP_ANIM.world[id][clip]`
-     as `{ t, pose: { worldOffset: { p, r, s? }, parts } }`. The same
-     **Delete selected key / Reset clip to stock** workflow applies here.
-   - **World Movable Parts** edits model-local parts of the actual world held
-     mesh for that world key (`parts.world` and `OP_ANIM.world...pose.parts`).
-     For Bow `@bow-nock`, the editor seeds the existing pull scaled to the
-     world held-bow model's `0.72` scale, so editing it reshapes the
-     third-person bowstring correctly rather than pasting a first-person
-     value.
-   - **Save + reload / export** include `worldCfg`, `anim.world`,
-     `anim.deletedStock.world` and `parts.world`. The normal gameplay loop
-     reads these values, so saved tuning applies to the local **V** preview
-     and to every remote Operator avatar rendered by that browser. Shipping
-     the exported file applies it to everyone using the build. Legacy
-     top-level `world`/`hand`/`fp` keys from the removed older hand editor
-     remain ignored; the supported item schema is `worldCfg`.
+3. **WORLD AVATAR — real BlockyPlayer held-prop grip + animation**. This mode
+   renders `player-models.js` **BlockyPlayer**, the same remote-player class the
+   live loop creates. The item selector is restricted to the five props that
+   class actually displays: **axe, pickaxe, bow, rifle, uzi**.
+   - **World Held Item** edits each item's real held group through
+     `OP_BLOCKY_CFG[id]`: **Item Position Offset** (`off`, metres local to the
+     existing mount), **Item Rotation Offset** (`rot`, Euler XYZ degrees
+     relative to the built-in hold), and uniform/per-axis **Item Scale**
+     (`scale`, default `[1,1,1]`). Built-in mounts are right-hand tool anchor
+     for Axe/Pickaxe, left-hand bow anchor for Bow, and upper-torso gun anchor
+     for Rifle/Uzi. The visible BlockyPlayer updates live; **Reset world grip
+     to code default** restores the item.
+   - **World Item Keyframes** reflects the real BlockyPlayer procedural clips:
+     `swing_tool` for Axe/Pickaxe with phase anchors **Rest 0% · Wind-up 28% ·
+     Hit 52% · Follow-through 72% · Rest 100%**, and `bow_draw`/`bow_release`
+     for Bow with Rest/Quarter/Half/Three-quarter/Full-draw steps. Clicking a
+     phase key seeds zero-offset anchors; the panel's **WORLD POSITION /
+     ROTATION / SCALE OFFSET** sliders layer after BlockyPlayer's built-in
+     procedural arm/tool/bow animation. Keys are stored under
+     `OP_ANIM.world[id][clip].pose.worldOffset`; **Delete selected key / Reset
+     clip to stock** work here too. Rifle/Uzi can be grip-tuned; they have no
+     world keyframe clip in this pass.
+   - **Live application:** `BlockyPlayer._applyHeldTuning(state)` asks
+     `globalThis.DustWorldItemTuning.resolve(id, state)` for the combined base
+     grip + active-clip offsets and writes them to the actual item group. It
+     runs on every remote BlockyPlayer in the normal game loop; replicated
+     `anim: { action, t }` drives world keyframe timing. The shipped game
+     without a hook is unchanged.
+   - **Free world camera:** drag = orbit, right-drag = pan, wheel = zoom,
+     **W/A/S/D** move along the view plane, **Q/E** down/up, **Shift** faster,
+     plus **FRONT / BACK / LEFT / RIGHT / TOP / RESET** buttons. The orbit target
+     is the BlockyPlayer; the camera is collision-free and only affects the
+     Pose Editor preview.
+   - **Save + reload / export** include `worldCfg` (five Blocky entries),
+     `anim.world`, and `anim.deletedStock.world`. Saved browser tuning applies
+     in the normal game to remote BlockyPlayers rendered by that browser;
+     shipping the exported file applies it to everyone using the build.
+     Legacy top-level `world`/`hand`/`fp` sections and old Operator-rig world
+     fields are ignored. World part editing is not offered for Blocky props.
 
 How edits are saved:
 
@@ -1598,9 +1600,9 @@ How edits are saved:
    reloaded.
 2. **Download overrides JSON** produces `operator_grip_overrides.json`
    (version 2): `{ version, savedAt, viewPose, worldCfg, anim: { view, world,
-   deletedStock: { view, world } }, parts: { view, world } }`. `worldCfg`
-   contains every holdable's grip/anchor settings; `anim.world...worldOffset`
-   and `parts.world` contain world-avatar item animation.
+   deletedStock: { view, world } }, parts: { view } }`. `worldCfg` contains the
+   five BlockyPlayer held-prop configs (`axe`, `pickaxe`, `bow`, `rifle`,
+   `uzi`); `anim.world...worldOffset` contains their additive world keyframes.
    Replace `assets/operator/operator_grip_overrides.json` with it; `boot.js`
    fetches that file before stages and stage 17b applies it for everyone using
    this build. Clear the browser save afterwards so it does not mask the file.
@@ -1618,15 +1620,19 @@ Every editable number is a range slider with a live numeric readout; there
 are no number spinners and no first-person arm, finger-curl, outfit or
 free-form skeleton controls. Files: `pose-tuner.html`, `pose-tuner.js`, the
 view/world item tuning + animation methods on `window.__operatorPoseTuner` at
-the end of stage 17b, `opUpdateViewmodelAnimation`, `opUpdateHeldProp` and the
-boot-time `operatorGripOverrides` hook in `client/boot.js`. Probes:
-`dbg/pose_tuner_delete_world_probe.js` (**32/32**) covers real deletion of a
+the end of stage 17b, `opUpdateViewmodelAnimation`,
+`BlockyPlayer._applyHeldTuning` in `player-models.js` and the boot-time
+`operatorGripOverrides` hook in `client/boot.js`. Probes:
+`dbg/pose_tuner_delete_world_probe.js` (**37/37**) covers real deletion of a
 built-in key (timeline removal, Windup→Follow-through interpolation, persistence,
-reset) and the restored world-avatar tab: grip anchor/preset/offset/rotation/
-pitch/palm tuning on the real rig, switching between the first-person and world
-preview modes, world Hit key position/rotation/scale after the hand motion,
-interpolation at 35%, scaled world Bow nock editing, browser save/reload,
-export shape and live application in the normal game loop.
+reset) and world tuning on the real BlockyPlayer: source check that live remote
+creation uses BlockyPlayer, five world-held item selector, base held-prop
+position/rotation/scale sliders on the actual item group, free-camera drag/
+wheel/right-drag/WASD/E/presets/reset, Blocky phase anchors at
+0/28/52/72/100%, world Hit offsets and interpolation while its procedural arm
+swing keeps running, Bow full-draw nock/tuning, browser save/reload, export,
+world-key deletion/reset, and a real two-client test proving a remote
+BlockyPlayer uses both the saved Axe grip and replicated Hit keyframe offsets.
 `dbg/pose_tuner_keyframes_probe.js` (**33/33**) is
 the end-to-end keyframe check: every current holdable builds a visible item
 model; Axe and Pickaxe show their distinct built-in Rest/Windup/Hit/
@@ -1646,7 +1652,7 @@ magazine rigid move/rotation, persistence and replay; 13/13 checks) and
 `dbg/operator_override_probe.js` (override file item poses and additive
 keyframe applied in the normal game loop, legacy hand sections ignored; 7/7
 checks). World/deletion screenshots `06_world_avatar_axe_grip.png`,
-`07_world_avatar_axe_animated.png`, `08_world_avatar_bow_nock.png` are under
+`07_world_avatar_axe_animated.png`, `08_world_avatar_camera_side.png` are under
 `dbg/pose_tuner_keyframe_shots/` alongside view screenshots; other shots are under
 `dbg/operator_pose_tuner_shots/` and `dbg/operator_fp_shots/`.
 
@@ -1658,7 +1664,7 @@ live charge), **RMB** aim bow, **R** manually reload the held firearm over one
 second, **Tab** inventory, **Q** crafting, **1–6** hotbar, **E**
 interact/pick up (hold on a furnace for its radial), **Esc** options. Drag
 items out of the inventory to throw them; a dragged-out C4 is an inert dropped
-stack, not a live charge. **Hold C** crouch, **V** local third-person preview.
+stack, not a live charge. **Hold C** crouch.
 With inventory open, drag clothing into the EQUIPMENT panel or click a worn
 slot to remove it.
 

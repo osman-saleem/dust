@@ -174,9 +174,9 @@ const D2R = Math.PI / 180;
       legacyKey: ['fp', 'viewPose', 'world'].filter((k) => k in j.anim.view.axe.swing_tool[0].pose),
     };
   });
-  check('exportConfig is item-only: version 2 with view poses/keyframes plus world grip, world offsets and world parts (no legacy hand/fp/world data)',
+  check('exportConfig is item-only: version 2 with view poses/keyframes plus BlockyPlayer world grip/offsets for its five held props (no legacy hand/fp/world data)',
     exp.version === 2 && exp.keys.includes('viewPose') && exp.keys.includes('anim') && exp.keys.includes('parts') && exp.keys.includes('worldCfg') && exp.legacyTop.length === 0 && exp.viewPoseCount === exp.holdableCount && exp.holdableCount >= 29 && exp.axePose[0] === 0.41 &&
-    JSON.stringify(exp.animTopKeys) === JSON.stringify(['deletedStock', 'view', 'world']) && JSON.stringify(exp.partsTopKeys) === JSON.stringify(['view', 'world']) && exp.worldCfgKeys.length === exp.holdableCount &&
+    JSON.stringify(exp.animTopKeys) === JSON.stringify(['deletedStock', 'view', 'world']) && JSON.stringify(exp.partsTopKeys) === JSON.stringify(['view']) && JSON.stringify(exp.worldCfgKeys) === JSON.stringify(['axe', 'bow', 'pickaxe', 'rifle', 'uzi']) &&
     exp.viewKey.t === 0.5 && JSON.stringify(exp.viewKey.pose.viewOffset) === JSON.stringify({ p: [0.01, 0.02, 0.03], r: [0, 0.1, 0] }) && exp.legacyKey.length === 0 && exp.jsonLen > 500,
     exp);
 

@@ -201,10 +201,10 @@ function createGameMultiplayer() {
     let r = S.players.get(p.id);
     if (!r) {
       const color = p.color || '#4f8fc0';
-      let avatar = (typeof operatorCreateAvatar === 'function' && typeof operatorCharacter !== 'undefined' && operatorCharacter)
-        ? operatorCreateAvatar({ id: p.id, name: p.name || 'Wanderer', color, seed: hashStr(p.id), equipment: p.equipment || {} })
-        : null;
-      if (!avatar) avatar = new BlockyPlayer({ id: p.id, name: p.name || 'Wanderer', color, seed: hashStr(p.id) });
+      // Live-game world players are BlockyPlayer actors (player-models.js).
+      // The Operator rig remains internal to first-person item tooling and is
+      // not the model rendered for other players.
+      const avatar = new BlockyPlayer({ id: p.id, name: p.name || 'Wanderer', color, seed: hashStr(p.id) });
       avatar.root.visible = false;
       scene.add(avatar.root);
       const h = netVital(p.health, 100);

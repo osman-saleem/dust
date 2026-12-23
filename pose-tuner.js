@@ -17,8 +17,12 @@
   const ITEM_ORDER = ['rifle', 'uzi', 'axe', 'pickaxe', 'bow', 'wood', 'stone', 'metal_ore', 'high_quality_metal_ore', 'sulfur_ore', 'build_plan', 'door', 'ladder', 'furnace', 'chest', 'small_chest', 'code_lock', 'arrow', 'rifle_bullets', '9mm_bullets', 'metal', 'high_quality_metal', 'sulfur', 'charcoal', 'gunpowder'];
   const state = { id: 'rifle', mode: 'view', clip: '', time: 0, playing: false, loop: true, speed: 1, keyIndex: -1, partKey: '' };
   let win = null, tuner = null, ready = false;
-  let current = null, names = {}, ids = [];
+  let current = null, names = {}, ids = [], worldIds = [];
   let animData = {}, animKey = null, availableClips = [];
+  let worldCam = { yaw: Math.PI, pitch: 0.16, distance: 2.35, target: null };
+  let worldDrag = null;
+  const worldHeldKeys = new Set();
+  let worldMoveRaf = 0, worldLastMoveTs = 0;
   let pending = false, pendingReselect = false, pendingRebuild = false;
   let bootFailed = false;
   let toastTimer = 0;
@@ -60,7 +64,7 @@
     const base = world ? tuner.worldState(state.id) : tuner.state(state.id);
     if (!base || !base.id) return null;
     animData = (world ? tuner.worldAnimList(state.id) : tuner.animList(state.id)) || {};
-    availableClips = tuner.animClips(state.id) || [];
+    availableClips = (world ? tuner.worldAnimClips(state.id) : tuner.animClips(state.id)) || [];
     if (state.clip && !availableClips.includes(state.clip)) { state.clip = ''; state.keyIndex = -1; state.playing = false; state.time = 0; state.partKey = ''; }
     animKey = null;
     if (state.clip) {
@@ -250,6 +254,7 @@
       const s0 = tuner.state('rifle');
       ids = ITEM_ORDER.filter((id) => s0.holdables.includes(id));
       for (const id of s0.holdables) if (!ids.includes(id)) ids.push(id);
+      worldIds = tuner.worldHoldables() || ['axe', 'pickaxe', 'bow', 'rifle', 'uzi'];
       for (const id of ids) names[id] = { name: (I.items[id] && I.items[id].name) || id };
       const countEl = $('item-count'); if (countEl) countEl.textContent = ids.length + ' holdables';
       buildStaticSelectors();
@@ -270,8 +275,12 @@
 
   function buildStaticSelectors() {
     const itemSel = $('item-select');
-    itemSel.innerHTML = ids.map((id) => `<option value="${escapeAttr(id)}">${escapeAttr(names[id].name)} — ${escapeAttr(id)}</option>`).join('');
+    const list = isWorld() ? worldIds : ids;
+    if (!list.includes(state.id)) state.id = isWorld() ? (worldIds[0] || 'axe') : 'rifle';
+    itemSel.innerHTML = list.map((id) => `<option value="${escapeAttr(id)}">${escapeAttr(names[id].name)} — ${escapeAttr(id)}</option>`).join('');
     itemSel.value = state.id;
+    const countEl = $('item-count');
+    if (countEl) countEl.textContent = isWorld() ? worldIds.length + ' world-held items' : ids.length + ' holdables';
   }
 
   function wireStaticControls() {
@@ -279,8 +288,10 @@
       if (state.mode === btn.dataset.mode) return;
       stopPlayback(); state.mode = btn.dataset.mode === 'world' ? 'world' : 'view';
       state.clip = ''; state.time = 0; state.keyIndex = -1; state.partKey = ''; animKey = null;
+      if (isWorld()) resetWorldCamera();
+      buildStaticSelectors();
       updateModeUi();
-      queueRender(false, true);
+      queueRender(true, true);
     });
     $('item-select').addEventListener('change', (e) => {
       stopPlayback();
@@ -307,8 +318,106 @@
     $('import-json').addEventListener('click', () => $('import-file').click());
     $('import-file').addEventListener('change', importJson);
     $('copy-json').addEventListener('click', copyJson);
+    wireWorldCameraControls();
     window.addEventListener('resize', () => { fitFrame(); queueRender(false, false); });
     updateModeUi();
+  }
+
+  // ---- World-avatar free camera (orbit, pan, zoom, WASD/QE fly) -----------
+  function worldCamPayload() {
+    return { yaw: worldCam.yaw, pitch: worldCam.pitch, distance: worldCam.distance, target: worldCam.target ? worldCam.target.slice() : null };
+  }
+  function resetWorldCamera() {
+    worldCam = { yaw: Math.PI, pitch: 0.16, distance: 2.35, target: null };
+  }
+  function setWorldCamPreset(name) {
+    if (name === 'reset') resetWorldCamera();
+    else if (name === 'front') Object.assign(worldCam, { yaw: Math.PI, pitch: 0.12, distance: 2.35 });
+    else if (name === 'back') Object.assign(worldCam, { yaw: 0, pitch: 0.16, distance: 2.35 });
+    else if (name === 'right') Object.assign(worldCam, { yaw: Math.PI / 2, pitch: 0.12, distance: 2.35 });
+    else if (name === 'left') Object.assign(worldCam, { yaw: -Math.PI / 2, pitch: 0.12, distance: 2.35 });
+    else if (name === 'top') Object.assign(worldCam, { yaw: Math.PI, pitch: 1.18, distance: 2.8 });
+    queueRender(false, false);
+  }
+  function orbitWorldCamera(dx, dy) {
+    worldCam.yaw -= dx * 0.008;
+    worldCam.pitch = clamp(worldCam.pitch + dy * 0.007, -1.3, 1.3);
+  }
+  function panWorldCamera(dx, dy) {
+    if (!worldCam.target) return;
+    const s = worldCam.distance * 0.0018;
+    const cy = Math.cos(worldCam.yaw), sy = Math.sin(worldCam.yaw), cp = Math.cos(worldCam.pitch), sp = Math.sin(worldCam.pitch);
+    const right = [cy, 0, -sy], up = [-sy * sp, cp, -cy * sp];
+    for (let i = 0; i < 3; i++) worldCam.target[i] += (-dx * right[i] + dy * up[i]) * s;
+  }
+  function worldHeldMoveWanted() {
+    if (!isWorld()) return false;
+    const ae = document.activeElement;
+    if (ae && /INPUT|TEXTAREA|SELECT/.test(ae.tagName || '')) return false;
+    return true;
+  }
+  function stopWorldMove() {
+    worldHeldKeys.clear();
+    if (worldMoveRaf) { cancelAnimationFrame(worldMoveRaf); worldMoveRaf = 0; }
+  }
+  function startWorldMoveLoop() {
+    if (worldMoveRaf) return;
+    worldLastMoveTs = performance.now();
+    const tick = (now) => {
+      worldMoveRaf = 0;
+      if (!isWorld() || !worldHeldKeys.size || !worldCam.target) return;
+      const dt = Math.min(0.05, Math.max(0, (now - worldLastMoveTs) / 1000)); worldLastMoveTs = now;
+      const sy = Math.sin(worldCam.yaw), cy = Math.cos(worldCam.yaw);
+      const fwd = [-sy, 0, -cy], right = [cy, 0, -sy];
+      let dx = 0, dy = 0, dz = 0, boost = worldHeldKeys.has('ShiftLeft') || worldHeldKeys.has('ShiftRight') ? 2.2 : 1;
+      if (worldHeldKeys.has('KeyW')) { dx += fwd[0]; dz += fwd[2]; }
+      if (worldHeldKeys.has('KeyS')) { dx -= fwd[0]; dz -= fwd[2]; }
+      if (worldHeldKeys.has('KeyD')) { dx += right[0]; dz += right[2]; }
+      if (worldHeldKeys.has('KeyA')) { dx -= right[0]; dz -= right[2]; }
+      if (worldHeldKeys.has('KeyE')) dy += 1;
+      if (worldHeldKeys.has('KeyQ')) dy -= 1;
+      if (!dx && !dy && !dz) { worldMoveRaf = requestAnimationFrame(tick); return; }
+      const len = Math.hypot(dx, dy, dz) || 1, step = 2.2 * boost * dt / len;
+      for (let i = 0; i < 3; i++) worldCam.target[i] += [dx, dy, dz][i] * step;
+      queueRender(false, false);
+      worldMoveRaf = requestAnimationFrame(tick);
+    };
+    worldMoveRaf = requestAnimationFrame(tick);
+  }
+  function wireWorldCameraControls() {
+    const stage = $('stage');
+    stage.addEventListener('mousedown', (e) => {
+      if (!isWorld()) return;
+      const mode = e.button === 0 ? 'orbit' : (e.button === 1 || e.button === 2 ? 'pan' : null);
+      if (!mode) return;
+      e.preventDefault();
+      worldDrag = { mode, x: e.clientX, y: e.clientY };
+    });
+    window.addEventListener('mousemove', (e) => {
+      if (!worldDrag || !isWorld()) return;
+      const dx = e.clientX - worldDrag.x, dy = e.clientY - worldDrag.y;
+      worldDrag.x = e.clientX; worldDrag.y = e.clientY;
+      if (worldDrag.mode === 'orbit') orbitWorldCamera(dx, dy); else panWorldCamera(dx, dy);
+      queueRender(false, false);
+    });
+    window.addEventListener('mouseup', () => { worldDrag = null; });
+    stage.addEventListener('contextmenu', (e) => { if (isWorld()) e.preventDefault(); });
+    stage.addEventListener('wheel', (e) => {
+      if (!isWorld()) return;
+      e.preventDefault();
+      worldCam.distance = clamp(worldCam.distance * Math.exp(e.deltaY * 0.001), 0.55, 14);
+      queueRender(false, false);
+    }, { passive: false });
+    window.addEventListener('keydown', (e) => {
+      if (!isWorld() || e.ctrlKey || e.altKey || e.metaKey) return;
+      const k = e.code;
+      if (!['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'ShiftLeft', 'ShiftRight'].includes(k)) return;
+      if (!worldHeldMoveWanted()) return;
+      e.preventDefault(); worldHeldKeys.add(k); startWorldMoveLoop();
+    });
+    window.addEventListener('keyup', (e) => { worldHeldKeys.delete(e.code); });
+    window.addEventListener('blur', () => stopWorldMove());
+    for (const btn of document.querySelectorAll('[data-world-cam]')) btn.addEventListener('click', () => setWorldCamPreset(btn.dataset.worldCam));
   }
 
   function updateModeUi() {
@@ -318,8 +427,10 @@
     }
     const note = $('mode-note');
     if (note) note.textContent = isWorld()
-      ? 'Tune how player world models hold and animate this item — used by the V third-person preview and every remote Operator avatar.'
-      : 'Edit how the item looks and animates in first person. Switch to WORLD AVATAR to tune how player rigs hold and animate it in third person.';
+      ? 'Tune how the actual BlockyPlayer world models hold and animate axe, pickaxe, bow, rifle and uzi — the model every remote player uses in game.'
+      : 'Edit how the item looks and animates in first person. Switch to WORLD AVATAR to tune the actual BlockyPlayer remote-player model.';
+    const cui = $('world-camera-ui'); if (cui) cui.classList.toggle('hidden', !isWorld());
+    if (!isWorld()) { stopWorldMove(); worldDrag = null; }
   }
 
   function updateOverrideBadge() { $('override-badge').classList.toggle('on', !!(current && current.hasLocal)); }
@@ -374,7 +485,10 @@
         tuner.select(state.id);
       }
       if (state.clip) tuner.setClip(state.clip, state.time); else tuner.setClip(null, 0);
-      if (isWorld()) tuner.world(); else tuner.fp();
+      if (isWorld()) {
+        const w = tuner.world(worldCamPayload());
+        if (w && w.camera) { worldCam = { ...w.camera, target: w.camera.target.slice() }; }
+      } else tuner.fp();
       refreshCurrent();
       if (rebuild || !current) buildDynamicControls(); else { scheduleJsonPreview(); updateOverrideBadge(); updateAnimTransportUi(); }
       $('status').className = 'ok';
@@ -446,11 +560,11 @@
     const selectedIsStock = !!(selectedEntry && selectedEntry.stock);
     const clipOptions = [['', 'Default hold — authored item motion']];
     for (const c of availableClips) clipOptions.push([c, clipLabel(c)]);
-    let h = `<div class="section-head"><span>${W ? 'WORLD ITEM KEYFRAMES' : 'KEYFRAME EDITOR'}</span><small>${W ? 'avatar clip · hand-relative offsets' : 'clip playback · item keyframes'}</small></div>`;
+    let h = `<div class="section-head"><span>${W ? 'WORLD ITEM KEYFRAMES' : 'KEYFRAME EDITOR'}</span><small>${W ? 'BlockyPlayer clip · held-item offsets' : 'clip playback · item keyframes'}</small></div>`;
     h += `<label><span class="tiny-label">ANIMATION CLIP</span><select id="anim-clip-select">${opts(clipOptions, state.clip)}</select></label>`;
     if (!state.clip) {
       h += `<div class="subnote" style="margin-top:7px">${W
-        ? 'The avatar plays the rig\'s normal carry, draw, swing or bow clip. Pick a clip above to add world-item offset keyframes after the hand/rig motion.'
+        ? 'The BlockyPlayer world model plays its built-in procedural tool swing or bow draw. Pick a clip above to add held-item offset keyframes after that motion.'
         : "The item plays its normal first-person motion: the default item pose below, plus the game's own sway, recoil, bow and swing animation. Pick a clip above to see its built-in keyframes and edit them, or add keys to any clip."}</div>`;
     } else {
       h += `<div class="transport-row"><button type="button" class="btn primary" id="anim-play">${state.playing ? '❚❚ Pause' : '▶ Play'}</button><label class="check"><input type="checkbox" id="anim-loop"${state.loop ? ' checked' : ''}> Loop</label><label class="grow"><span class="tiny-label">SPEED</span><select id="anim-speed">${[0.25, 0.5, 1, 1.5, 2].map((s) => `<option value="${s}"${s === state.speed ? ' selected' : ''}>${s}×</option>`).join('')}</select></label></div>`;
@@ -469,14 +583,14 @@
       let st;
       if (state.keyIndex >= 0 && keys[state.keyIndex] && selectedEntry) {
         st = W
-          ? `Editing world ${selectedEntry.stock ? `“${selectedEntry.label}” phase` : 'custom'} key at ${round(selectedEntry.t * 100, 1)}% — position, rotation and scale offsets below are added after the avatar's hand/rig motion.`
+          ? `Editing world ${selectedEntry.stock ? `“${selectedEntry.label}” phase` : 'custom'} key at ${round(selectedEntry.t * 100, 1)}% — position, rotation and scale offsets below are added to the real BlockyPlayer held prop after its procedural animation.`
           : selectedEntry.stock
             ? `Editing built-in “${selectedEntry.label}” keyframe at ${round(selectedEntry.t * 100, 1)}% — the sliders below show its resulting pose. Changes are layered over the original animation; untouched stock keys stay intact. The preview is parked at this key's time.`
             : `Editing custom keyframe at ${round(selectedEntry.t * 100, 1)}% — the sliders below show its resulting pose. The preview is parked at this key's time.`;
       } else if (timeline.length) {
         st = stockCount
           ? (W
-            ? `Showing ${stockCount} clip phase anchor${stockCount === 1 ? '' : 's'}${customCount ? ` plus ${customCount} custom key${customCount === 1 ? '' : 's'}` : ''}${deletedCount ? ` · ${deletedCount} deleted (Reset clip to stock to restore)` : ''}. Click a ◆ chip to add hand-relative world offsets at that moment; with no chip selected the game's world animation plays as authored.`
+            ? `Showing ${stockCount} BlockyPlayer phase anchor${stockCount === 1 ? '' : 's'}${customCount ? ` plus ${customCount} custom key${customCount === 1 ? '' : 's'}` : ''}${deletedCount ? ` · ${deletedCount} deleted (Reset clip to stock to restore)` : ''}. Click a ◆ chip to add held-item offsets at that moment; with no chip selected the world model plays its animation as authored.`
             : `Showing ${stockCount} built-in keyframe${stockCount === 1 ? '' : 's'} for this clip${customCount ? ` plus ${customCount} custom key${customCount === 1 ? '' : 's'}` : ''}${deletedCount ? ` · ${deletedCount} deleted (Reset clip to stock to restore)` : ''}. Click a ◆ chip to edit that key's pose; with no chip selected the game animation plays underneath your authored offsets.`)
           : `Playing this clip with ${customCount} custom keyframe${customCount === 1 ? '' : 's'}. Click a ◆ chip to edit that key's pose; with no chip selected the clip plays as authored.`;
       } else st = deletedCount
@@ -487,10 +601,10 @@
         const pose = current.keyPose || current.keyOffset || { p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] };
         h += `<div class="key-offset">`;
         if (W) {
-          h += `<div class="field-label">WORLD POSITION OFFSET <small>metres · added after hand/rig motion</small></div><div class="vec-grid">${vecHtml(pose.p, 'key-p', 0.001, 3, -0.5, 0.5)}</div>`;
-          h += `<div class="field-label">WORLD ROTATION OFFSET <small>degrees · added after hand/rig motion</small></div><div class="vec-grid">${vecHtml(pose.r.map(rad2deg), 'key-r', 0.5, 1, -180, 180)}</div>`;
-          h += `<div class="field-label">WORLD SCALE OFFSET <small>added to holder scale</small></div><div class="vec-grid">${vecHtml(pose.s, 'key-s', 0.01, 2, -0.9, 2)}</div>`;
-          h += `<div class="subnote">World offsets are relative to the avatar's animated hand and the held-item grip above. They layer after carry/draw/swing/bow motion and are interpolated between these keys.</div>`;
+          h += `<div class="field-label">WORLD POSITION OFFSET <small>metres · added to the real BlockyPlayer held prop</small></div><div class="vec-grid">${vecHtml(pose.p, 'key-p', 0.001, 3, -0.5, 0.5)}</div>`;
+          h += `<div class="field-label">WORLD ROTATION OFFSET <small>degrees · added after procedural motion</small></div><div class="vec-grid">${vecHtml(pose.r.map(rad2deg), 'key-r', 0.5, 1, -180, 180)}</div>`;
+          h += `<div class="field-label">WORLD SCALE OFFSET <small>added to held-prop scale</small></div><div class="vec-grid">${vecHtml(pose.s, 'key-s', 0.01, 2, -0.9, 2)}</div>`;
+          h += `<div class="subnote">World offsets edit the held item on the actual BlockyPlayer world model above its base item placement. They layer after built-in arm/tool-swing/bow-draw motion and interpolate between these keys.</div>`;
           h += `<div class="row" style="margin-top:7px"><button type="button" class="btn mini-btn" id="anim-zero-key">Zero these world offsets</button></div>`;
         } else {
           h += `<div class="field-label">KEY POSITION <small>camera-local metres · resulting pose</small></div><div class="vec-grid">${vecHtml(pose.p, 'key-p', 0.001, 3, -1.5, 1.5)}</div>`;
@@ -503,7 +617,7 @@
       }
     }
     h += `<div class="subnote">${W
-      ? 'World keyframes tune how the held item moves on Operator player models. The avatar rig keeps playing its clip underneath; offsets and movable parts are stored per item and clip.'
+      ? 'World keyframes tune how the held item moves on BlockyPlayer remote-player models. The arm/tool/bow procedural animation keeps playing underneath; offsets are stored per item and clip.'
       : "Keyframes only move the held item: position, rotation, scale and movable model parts. Built-in tool swings and bow draw/release appear as stock keys; every item and clip can also take custom keys. Data is stored per item and per clip."}</div>`;
     el.innerHTML = h;
 
@@ -603,6 +717,7 @@
   // selected and writes its offsets into that key's `pose.parts` track.
   function buildPartsSection() {
     const el = $('parts-card'); if (!el) return;
+    if (isWorld()) { el.style.display = 'none'; el.innerHTML = ''; state.partKey = ''; return; }
     if (!isKeyMode()) { el.style.display = 'none'; el.innerHTML = ''; state.partKey = ''; return; }
     el.style.display = '';
     const W = isWorld();
@@ -687,44 +802,32 @@
     return `<div class="slider-single"><input type="range" id="${key}" min="${min}" max="${max}" step="${step}" value="${val}" data-decimals="${decimals}" aria-label="${escapeAttr(label)}"><output>${val}</output></div>`;
   }
 
-  // World-avatar held-item grip/placement controls. These mutate the same
-  // OP_WORLD_CFG values used by updateOperatorLocal (V preview) and every
-  // remote Operator avatar, then the frozen preview renders the real rig.
+  // World held-prop controls for the live-game BlockyPlayer model. Offsets are
+  // applied after its built-in procedural arm/bow/gun motion, to the actual
+  // item group rendered in another player's hands.
   function buildWorldPoseSection() {
     const el = $('pose-card');
     if (!el || !current) return;
     const cfg = current.cfg || tuner.worldCfg(state.id) || {};
-    const presets = tuner.worldHandPresets() || [];
-    const anchorOptions = [['r', 'Right hand (r)'], ['l', 'Left hand (l)']];
-    const orientOptions = (cfg.rOrient ? [] : [['', '— none (clip hand) —']]).concat(presets.map((n) => [n, n]));
-    const leftOptions = [['', 'None'], ['foregrip', 'Foregrip support'], ['bow', 'Bow grip (left anchors handle)']];
-    let h = `<div class="section-head"><span>WORLD HELD ITEM</span><small>Operator rig · V preview + remote players</small></div>`;
-    h += `<div class="hint-line">How this item attaches to an animated player model. Position/rotation are in the avatar-root frame before the rig's carry and action motion; the real third-person avatar on the right updates live.</div>`;
-    h += `<label><span class="tiny-label">ANCHOR HAND</span><select id="world-anchor">${opts(anchorOptions, cfg.anchor || 'r')}</select></label>`;
-    h += `<label style="display:block;margin-top:8px"><span class="tiny-label">RIGHT HAND GRIP POSE</span><select id="world-r-orient">${opts(orientOptions, cfg.rOrient || '')}</select></label>`;
-    h += `<label style="display:block;margin-top:8px"><span class="tiny-label">LEFT HAND SUPPORT</span><select id="world-left-mode">${opts(leftOptions, cfg.leftMode || '')}</select></label>`;
-    h += `<div class="field-label">HOLDER POSITION OFFSET <small>avatar-root metres · X right · Y up · Z forward</small></div><div class="vec-grid">${vecHtml(cfg.off || [0, 0, 0], 'world-p', 0.001, 3, -0.5, 0.5)}</div>`;
-    h += `<div class="field-label">HOLDER ROTATION <small>degrees · Euler XYZ · root frame</small></div><div class="vec-grid">${vecHtml((cfg.orient || [0, 0, 0]).map(rad2deg), 'world-r', 0.5, 1, -180, 180)}</div>`;
-    h += `<div class="field-label">LOOK-PITCH RESPONSE <small>radians per radian of camera pitch</small></div>${singleSliderHtml(Number(cfg.pitchK) || 0, 'world-pitch', 0.01, 2, 0, 1.2, 'World item look pitch response')}`;
-    h += `<div class="field-label">PALM OFFSET <small>metres along the solved palm direction</small></div>${singleSliderHtml(Number(cfg.palmOffset) || 0.064, 'world-palm', 0.001, 3, 0, 0.15, 'World item palm offset')}`;
-    if (current.__keyMode) h += `<div class="subnote" style="color:#d7bd7d">A world keyframe is selected above. These controls always edit the item's base grip in <code>OP_WORLD_CFG</code>; the selected key's extra offsets are in WORLD ITEM KEYFRAMES.</div>`;
+    const isBow = state.id === 'bow', isGun = state.id === 'rifle' || state.id === 'uzi';
+    const anchorText = isBow ? 'left-hand bow anchor (built-in BlockyPlayer)' : isGun ? 'upper-torso gun anchor (built-in BlockyPlayer)' : 'right-hand tool anchor (built-in BlockyPlayer)';
+    let h = `<div class="section-head"><span>WORLD HELD ITEM</span><small>BlockyPlayer · live remote-player model</small></div>`;
+    h += `<div class="hint-line">These are the actual world-player models in game: <code>player-models.js</code> <strong>BlockyPlayer</strong>. Live remote players display held props for axe, pickaxe, bow, rifle and uzi. Offsets below are applied to that real held item after its built-in arm/tool/bow/gun animation.</div>`;
+    h += `<div class="subnote">Base mount: <code>${anchorText}</code>. Drag the preview to orbit, right-drag to pan, wheel to zoom; or move freely with WASD / Q / E.</div>`;
+    h += `<div class="field-label">ITEM POSITION OFFSET <small>metres · local to the held-item mount</small></div><div class="vec-grid">${vecHtml(cfg.off || [0, 0, 0], 'world-p', 0.001, 3, -0.6, 0.6)}</div>`;
+    h += `<div class="field-label">ITEM ROTATION OFFSET <small>degrees · Euler XYZ · relative to built-in hold</small></div><div class="vec-grid">${vecHtml((cfg.rot || [0, 0, 0]).map(rad2deg), 'world-r', 0.5, 1, -180, 180)}</div>`;
+    h += `<div class="field-label">ITEM SCALE <small>multiplier on the real world held prop</small></div><div class="vec-grid">${vecHtml(cfg.scale || [1, 1, 1], 'world-s', 0.01, 2, 0.1, 3)}</div>`;
+    if (current.__keyMode) h += `<div class="subnote" style="color:#d7bd7d">A world keyframe is selected above. These controls always edit the item's base held-prop placement; the selected key's extra offsets are in WORLD ITEM KEYFRAMES.</div>`;
     h += `<div class="row" style="margin-top:8px"><button type="button" class="btn mini-btn" id="world-reset-grip">Reset world grip to code default</button></div>`;
-    h += `<div class="subnote">Applied immediately to the local third-person preview and to other players through <code>OP_WORLD_CFG</code>. Saved in browser overrides under <code>worldCfg</code>.</div>`;
+    h += `<div class="subnote">Applied live to the BlockyPlayer preview and to every remote BlockyPlayer rendered by this browser (via <code>DustWorldItemTuning</code>). Saved in browser overrides under <code>worldCfg</code>.</div>`;
     el.innerHTML = h;
     const applyCfg = (patch, rebuild = false) => {
       if (!tuner.worldSetCfg(state.id, patch)) return;
       if (rebuild) queueRender(false, true); else queueRender(false, false);
     };
-    el.querySelector('#world-anchor').addEventListener('change', (e) => applyCfg({ anchor: e.target.value }, true));
-    el.querySelector('#world-r-orient').addEventListener('change', (e) => applyCfg({ rOrient: e.target.value }, true));
-    el.querySelector('#world-left-mode').addEventListener('change', (e) => applyCfg({ leftMode: e.target.value }, true));
     wireVec(el, 'world-p', (v) => applyCfg({ off: v }));
-    wireVec(el, 'world-r', (v) => applyCfg({ orient: v.map(deg2rad) }));
-    for (const [key, prop] of [['world-pitch', 'pitchK'], ['world-palm', 'palmOffset']]) {
-      const inp = el.querySelector('#' + key);
-      if (!inp) continue;
-      inp.addEventListener('input', () => { syncOutputs(el); applyCfg({ [prop]: Number(inp.value) }); });
-    }
+    wireVec(el, 'world-r', (v) => applyCfg({ rot: v.map(deg2rad) }));
+    wireVec(el, 'world-s', (v) => applyCfg({ scale: v }));
     el.querySelector('#world-reset-grip').addEventListener('click', () => {
       stopPlayback(); tuner.resetWorld(state.id); refreshCurrent(); queueRender(false, true);
       toast('World grip reset to the code default for ' + names[state.id].name + '.');
@@ -734,6 +837,7 @@
   // Exposed for automated probes and curious users; the UI itself only uses DOM events.
   window.poseTuner = {
     state, get win() { return win; }, get tuner() { return tuner; }, get current() { return current; }, get ready() { return ready; },
+    get worldCamera() { return worldCam.target ? { ...worldCam, target: worldCam.target.slice() } : { ...worldCam }; },
     renderNow, queueRender, exportJson,
   };
   boot();

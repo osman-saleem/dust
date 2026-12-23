@@ -1,6 +1,6 @@
-// Pose Editor follow-up probe: real keyframe deletion (stock + custom) and
-// restored world-avatar held-item grip/animation tuning, persistence, and
-// application in the normal third-person game loop.
+// Pose Editor follow-up probe: real keyframe deletion (built-in + custom) and
+// world-model tuning against the live game's BlockyPlayer avatar, free world
+// camera, persistence and application to an actual remote player.
 const fs = require('fs');
 const path = require('path');
 const puppeteer = require('./virtual_input');
@@ -10,7 +10,7 @@ const OUT = path.join(__dirname, 'pose_tuner_keyframe_shots');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const close = (a, b, eps = 0.002) => Math.abs(a - b) <= eps;
 const vecClose = (a, b, eps = 0.002) => a.length === b.length && a.every((v, i) => close(v, b[i], eps));
-const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
+const D2R = Math.PI / 180;
 (async () => {
   fs.mkdirSync(OUT, { recursive: true });
   const checks = [];
@@ -18,13 +18,16 @@ const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
   const browser = await puppeteer.launch({ executablePath: EDGE, headless: 'shell', protocolTimeout: 600000, args: ['--no-sandbox', '--enable-unsafe-swiftshader', '--disable-dev-shm-usage'] });
   const page = await browser.newPage(); await page.setViewport({ width: 1500, height: 940, deviceScaleFactor: 1 });
   const errors = [];
-  page.on('pageerror', (e) => { errors.push(e.message); console.log('PAGEERROR', e.message); });
-  page.on('console', (m) => { if (m.type() === 'error' && !/favicon|404/.test(m.text())) { errors.push(m.text()); console.log('CONSOLE', m.text()); } });
+  const watch = (pg, label) => {
+    pg.on('pageerror', (e) => { errors.push(label + ': ' + e.message); console.log('PAGEERROR', label, e.message); });
+    pg.on('console', (m) => { if (m.type() === 'error' && !/favicon|404/.test(m.text())) { errors.push(label + ': ' + m.text()); console.log('CONSOLE', label, m.text()); } });
+  };
+  watch(page, 'editor');
 
   async function load() {
     await page.goto(BASE + '/pose-tuner.html', { waitUntil: 'domcontentloaded', timeout: 180000 });
     await page.waitForFunction('window.__poseTunerReady === true', { timeout: 180000 });
-    await sleep(600);
+    await sleep(650);
   }
   async function select(id, value) {
     await page.evaluate(({ id, value }) => { const el = document.getElementById(id); el.value = value; el.dispatchEvent(new Event('change', { bubbles: true })); }, { id, value });
@@ -46,16 +49,7 @@ const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
   const chips = () => page.evaluate(() => [...document.querySelectorAll('.key-chip')].map((c) => ({ text: c.textContent.replace(/\s+/g, ' ').trim(), index: Number(c.dataset.keyIndex), t: Number(c.dataset.keyT), stock: c.classList.contains('stock'), edited: c.classList.contains('edited'), active: c.classList.contains('active') })));
   const readVm = () => page.evaluate(() => { const w = window.poseTuner.win; return { p: JSON.parse(w.eval('JSON.stringify(vmGroup.position.toArray())')), r: JSON.parse(w.eval('JSON.stringify(vmGroup.rotation.toArray().slice(0, 3))')), s: JSON.parse(w.eval('JSON.stringify(vmGroup.scale.toArray())')) }; });
   const stockPose = (id, clip, t) => page.evaluate(({ id, clip, t }) => window.poseTuner.tuner.animStockPose(id, clip, t), { id, clip, t });
-  async function worldInfo() {
-    return page.evaluate(() => {
-      const w = window.poseTuner.win, info = window.poseTuner.tuner.world();
-      // Re-run the attachment solve at dt=0 so the avatar pose is frozen. The
-      // arm IK then converges on the holder target and holder.position minus
-      // the solved palm equals cfg.off (+ any world position offset).
-      const rel = JSON.parse(w.eval(`JSON.stringify((()=>{const a=__island.operator.avatar;if(!a)return null;a.anim.time=0;a.anim.locoCycle=0;a.anim.carryTime=0;for(let i=0;i<4;i++)updateOperatorLocal(0);const h=a._opProps[vmId];if(!h)return null;return {position:h.position.toArray(),rotation:h.rotation.toArray().slice(0,3),scale:h.scale.toArray(),rawNock:h.userData.mesh&&h.userData.mesh.userData&&h.userData.mesh.userData.bow?h.userData.mesh.userData.bow.nockLocal.toArray():null,rawRest:h.userData.mesh&&h.userData.mesh.userData&&h.userData.mesh.userData.bow?h.userData.mesh.userData.bow.nockRest.toArray():null,holderVisible:h.visible};})())`));
-      return { ...info, rel };
-    });
-  }
+  const world = () => page.evaluate(() => window.poseTuner.tuner.world());
 
   // ================= real delete of a built-in keyframe =================
   await load();
@@ -68,210 +62,229 @@ const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
   let st = await page.evaluate(() => ({ raw: window.poseTuner.tuner.animList('axe').swing_tool, del: window.poseTuner.tuner.animDeletedStock('axe', 'swing_tool'), btn: document.getElementById('anim-del-key').textContent, disabled: document.getElementById('anim-del-key').disabled }));
   check('Selecting the built-in Hit key enables the same red Delete selected key button used for custom keys',
     st.btn === 'Delete selected key' && st.disabled === false && st.raw.length === 5 && st.del.length === 0 && vecClose(hitBase.p, hitStock.p, 0.0006) && vecClose(hitBase.r, hitStock.r, 0.0006), st);
-
   await page.evaluate(() => document.getElementById('anim-del-key').click()); await sleep(750);
   cs = await chips();
   st = await page.evaluate(() => ({ raw: window.poseTuner.tuner.animList('axe').swing_tool || [], del: window.poseTuner.tuner.animDeletedStock('axe', 'swing_tool'), status: document.getElementById('anim-status').textContent, btn: document.getElementById('anim-clear-clip').textContent }));
   check('Delete removes Hit from the timeline and records a real deletion instead of merely resetting its values',
-    cs.length === 4 && !cs.some((c) => /Hit/.test(c.text)) && cs.map((c) => c.text).join('|') === '◆ Rest 0.0%|◆ Windup 27.0%|◆ Follow-through 69.0%|◆ Rest 100.0%' &&
-    st.del.length === 1 && close(st.del[0], 0.5, 1e-9) && st.raw.length === 4 && /1 deleted/.test(st.status) && st.btn === 'Reset clip to stock', { chips: cs, rawTimes: st.raw.map((k) => k.t), deleted: st.del, status: st.status });
-
+    cs.length === 4 && !cs.some((c) => /Hit/.test(c.text)) && cs.map((c) => c.text).join('|') === '◆ Rest 0.0%|◆ Windup 27.0%|◆ Follow-through 69.0%|◆ Rest 100.0%' && st.del.length === 1 && close(st.del[0], 0.5, 1e-9) && st.raw.length === 4 && /1 deleted/.test(st.status) && st.btn === 'Reset clip to stock', { chips: cs, rawTimes: st.raw.map((k) => k.t), deleted: st.del, status: st.status });
   await setTime(0.46);
   const vmRemoved = await readVm();
   const windStock = await stockPose('axe', 'swing_tool', 0.27), followStock = await stockPose('axe', 'swing_tool', 0.69);
-  const u = (0.46 - 0.27) / (0.69 - 0.27);
-  const lerp3 = (a, b) => a.map((n, i) => n + (b[i] - n) * u);
+  const u = (0.46 - 0.27) / (0.69 - 0.27), lerp3 = (a, b) => a.map((n, i) => n + (b[i] - n) * u);
   const expectedRemoved = { p: lerp3(windStock.p, followStock.p), r: lerp3(windStock.r, followStock.r), s: lerp3(windStock.s, followStock.s) };
   check('With Hit deleted, the real 46% preview no longer uses the hit pose; it interpolates Windup -> Follow-through instead',
-    vecClose(vmRemoved.p, expectedRemoved.p, 0.002) && vecClose(vmRemoved.r, expectedRemoved.r, 0.003) && vecClose(vmRemoved.s, expectedRemoved.s, 0.003) &&
-    Math.hypot(vmRemoved.p[0] - hitStock.p[0], vmRemoved.p[1] - hitStock.p[1], vmRemoved.p[2] - hitStock.p[2]) > 0.1,
+    vecClose(vmRemoved.p, expectedRemoved.p, 0.002) && vecClose(vmRemoved.r, expectedRemoved.r, 0.003) && vecClose(vmRemoved.s, expectedRemoved.s, 0.003) && Math.hypot(vmRemoved.p[0] - hitStock.p[0], vmRemoved.p[1] - hitStock.p[1], vmRemoved.p[2] - hitStock.p[2]) > 0.1,
     { at46: vmRemoved, expected: expectedRemoved, removedStockHit: hitStock });
-  await setTime(0);
-  const vmRestAfterDelete = await readVm(); const restStock = await stockPose('axe', 'swing_tool', 0);
-  await setTime(0.69);
-  const vmFollowAfterDelete = await readVm();
+  await setTime(0); const vmRestAfterDelete = await readVm(), restStock = await stockPose('axe', 'swing_tool', 0);
+  await setTime(0.69); const vmFollowAfterDelete = await readVm();
   check('Remaining stock keys still render: Rest at 0% and Follow-through at 69% stay anchored',
-    vecClose(vmRestAfterDelete.p, restStock.p, 0.001) && vecClose(vmRestAfterDelete.r, restStock.r, 0.001) && vecClose(vmFollowAfterDelete.p, followStock.p, 0.002) && vecClose(vmFollowAfterDelete.r, followStock.r, 0.003),
-    { rest: vmRestAfterDelete, restStock, follow: vmFollowAfterDelete, followStock });
+    vecClose(vmRestAfterDelete.p, restStock.p, 0.001) && vecClose(vmRestAfterDelete.r, restStock.r, 0.001) && vecClose(vmFollowAfterDelete.p, followStock.p, 0.002) && vecClose(vmFollowAfterDelete.r, followStock.r, 0.003), { rest: vmRestAfterDelete, restStock, follow: vmFollowAfterDelete, followStock });
   await page.evaluate(() => document.getElementById('anim-clear-clip').click()); await sleep(750);
   cs = await chips(); st = await page.evaluate(() => ({ raw: (window.poseTuner.tuner.animList('axe').swing_tool || []).length, del: window.poseTuner.tuner.animDeletedStock('axe', 'swing_tool').length }));
-  await setTime(0.46); const vmRestored = await readVm(); const restoredStock = await stockPose('axe', 'swing_tool', 0.46);
+  await setTime(0.46); const vmRestored = await readVm(), restoredStock = await stockPose('axe', 'swing_tool', 0.46);
   check('Reset clip to stock restores the deleted built-in Hit key and the exact original non-linear swing',
     cs.length === 5 && cs.some((c) => /Hit 50.0%/.test(c.text)) && st.raw === 0 && st.del === 0 && vecClose(vmRestored.p, restoredStock.p, 0.001) && vecClose(vmRestored.r, restoredStock.r, 0.002), { chips: cs, vmRestored, restoredStock });
-
-  // Delete again, save in this browser, reload, verify the deletion persists.
   await clickChip('Hit'); await page.evaluate(() => document.getElementById('anim-del-key').click()); await sleep(700);
   await page.evaluate(() => document.getElementById('save-local').click()); await sleep(350);
   await load(); await select('item-select', 'axe'); await select('anim-clip-select', 'swing_tool');
   cs = await chips(); st = await page.evaluate(() => ({ del: window.poseTuner.tuner.animDeletedStock('axe', 'swing_tool'), raw: window.poseTuner.tuner.animList('axe').swing_tool || [] }));
   await setTime(0.46); const vmReloadRemoved = await readVm();
   check('A deleted built-in key stays deleted after browser save + reload, with the same interpolated swing',
-    cs.length === 4 && !cs.some((c) => /Hit 50.0%/.test(c.text)) && st.del.length === 1 && close(st.del[0], 0.5, 1e-9) && st.raw.length === 4 &&
-    vecClose(vmReloadRemoved.p, expectedRemoved.p, 0.002) && vecClose(vmReloadRemoved.r, expectedRemoved.r, 0.003), { chips: cs, deleted: st.del, vm: vmReloadRemoved, expected: expectedRemoved });
+    cs.length === 4 && !cs.some((c) => /Hit 50.0%/.test(c.text)) && st.del.length === 1 && close(st.del[0], 0.5, 1e-9) && st.raw.length === 4 && vecClose(vmReloadRemoved.p, expectedRemoved.p, 0.002) && vecClose(vmReloadRemoved.r, expectedRemoved.r, 0.003), { chips: cs, deleted: st.del, vm: vmReloadRemoved, expected: expectedRemoved });
   await page.evaluate(() => document.getElementById('anim-clear-clip').click()); await sleep(750);
   cs = await chips();
   check('Resetting the clip clears tombstones and returns to the clean five-key Axe stock timeline',
     cs.length === 5 && cs.every((c) => c.stock && !c.edited && c.index === -1) && (await page.evaluate(() => window.poseTuner.tuner.animDeletedStock('axe', 'swing_tool').length)) === 0, cs);
 
-  // ================= world-avatar item tuning =================
-  await page.evaluate(() => {
-    const w = window.poseTuner.win;
-    w.__island.setDayTime(0.25);
-    w.eval('updateSky(0.016)');
-    document.getElementById('mode-world').click();
-  }); await sleep(1700);
-  let wi = await worldInfo();
-  let mode = await page.evaluate(() => { const I = window.poseTuner.win.__island, c = window.poseTuner.current; return { mode: window.poseTuner.state.mode, currentMode: c && c.mode, third: I.operator.thirdPerson, avatarVisible: I.operator.avatar && I.operator.avatar.root.visible, vm: window.poseTuner.win.eval('vmGroup.visible'), tab: document.getElementById('mode-world').classList.contains('active'), poseText: document.getElementById('pose-card').innerText, animText: document.getElementById('anim-card').innerText, controls: ['world-anchor', 'world-r-orient', 'world-left-mode', 'world-pitch', 'world-palm', 'world-reset-grip'].every((id) => !!document.getElementById(id)) }; });
-  check('WORLD AVATAR mode switches the real frozen preview to the local rigged player, hides the first-person viewmodel and shows grip controls',
-    mode.mode === 'world' && mode.currentMode === 'world' && mode.third === true && mode.avatarVisible === true && mode.vm === false && mode.tab && mode.controls &&
-    /WORLD HELD ITEM/.test(mode.poseText) && /WORLD ITEM KEYFRAMES/.test(mode.animText) && wi.rel && wi.rel.holderVisible === true && wi.id === 'axe', { mode: { ...mode, poseText: mode.poseText.slice(0, 160), animText: mode.animText.slice(0, 100) }, world: { cfg: wi.cfg, rel: wi.rel } });
+  // ================= actual BlockyPlayer world preview =================
+  const liveLoopSource = fs.readFileSync(path.join(__dirname, '..', 'client', 'stages', '17-loop-multiplayer.js'), 'utf8');
+  check('live remote-player creation code uses player-models.js BlockyPlayer, not the Operator rig',
+    /const avatar = new BlockyPlayer\(\{ id: p\.id/.test(liveLoopSource) && !/\?\s*operatorCreateAvatar\(\{ id: p\.id/.test(liveLoopSource), { blockyCreation: /new BlockyPlayer\(\{ id: p\.id/.test(liveLoopSource), operatorCreation: /operatorCreateAvatar\(\{ id: p\.id/.test(liveLoopSource) });
+  await page.evaluate(() => { const w = window.poseTuner.win; w.__island.setDayTime(0.25); w.eval('updateSky(0.016)'); document.getElementById('mode-world').click(); }); await sleep(1800);
+  let mode = await page.evaluate(() => {
+    const t = window.poseTuner.tuner, w = window.poseTuner.win, I = w.__island, c = window.poseTuner.current;
+    return { mode: window.poseTuner.state.mode, current: c && c.mode, id: window.poseTuner.state.id, items: [...document.querySelectorAll('#item-select option')].map((o) => o.value),
+      worldIds: t.worldHoldables(), info: t.world(), camUi: !document.getElementById('world-camera-ui').classList.contains('hidden'), camButtons: [...document.querySelectorAll('[data-world-cam]')].map((b) => b.dataset.worldCam),
+      poseText: document.getElementById('pose-card').innerText, animText: document.getElementById('anim-card').innerText, partsDisplay: getComputedStyle(document.getElementById('parts-card')).display,
+      operatorThird: I.operator.thirdPerson, vmVisible: w.eval('vmGroup.visible'), blockyVisible: w.eval('OP_TUNER_BLOCKY && OP_TUNER_BLOCKY.root.visible'), operatorVisible: w.eval('OP_LOCAL_AVATAR ? OP_LOCAL_AVATAR.root.visible : false') };
+  });
+  check('WORLD AVATAR mode renders the real BlockyPlayer used by live remote players, not the dormant Operator rig',
+    mode.mode === 'world' && mode.current === 'world' && mode.info.avatarModel === 'blocky-voxel-player' && mode.info.avatarId === 'pose-tuner-world' && mode.blockyVisible === true && mode.operatorVisible === false && mode.operatorThird === false && mode.vmVisible === false && mode.info.holder && mode.info.holder.visible === true,
+    { mode: mode.mode, info: mode.info, blockyVisible: mode.blockyVisible, operatorVisible: mode.operatorVisible, operatorThird: mode.operatorThird, vmVisible: mode.vmVisible });
+  check('World item selector lists only the five items BlockyPlayer actually holds (axe, pickaxe, bow, rifle, uzi)',
+    JSON.stringify(mode.items) === JSON.stringify(['axe', 'pickaxe', 'bow', 'rifle', 'uzi']) && JSON.stringify(mode.worldIds) === JSON.stringify(mode.items) && /BlockyPlayer/.test(mode.poseText) && /player-models\.js/.test(mode.poseText) && /BlockyPlayer clip/.test(mode.animText) && !/Operator rig/.test(mode.poseText), { items: mode.items, pose: mode.poseText.slice(0, 260) });
+  check('World camera overlay is present in world mode with drag/pan/zoom/WASD hints and preset buttons',
+    mode.camUi === true && JSON.stringify(mode.camButtons) === JSON.stringify(['front', 'back', 'left', 'right', 'top', 'reset']) && /Drag: orbit/.test(await page.evaluate(() => document.querySelector('.cam-hint').innerText)) && mode.partsDisplay === 'none', { camUi: mode.camUi, camButtons: mode.camButtons, partsDisplay: mode.partsDisplay });
+  await select('item-select', 'axe'); await sleep(250);
+  let wi = await world();
   const axeCfg0 = await page.evaluate(() => window.poseTuner.tuner.worldCfg('axe'));
-  const worldPos0 = wi.rel.position;
-  check('Axe world grip starts from its code default (right hand, verticalR grip, offset/orientation values) on the rendered world avatar holder',
-    axeCfg0.anchor === 'r' && axeCfg0.rOrient === 'verticalR' && vecClose(axeCfg0.off, [0, 0.02, -0.02], 1e-6) && Array.isArray(worldPos0) && worldPos0.every(Number.isFinite) && vecClose(wi.rel.rotation, axeCfg0.orient, 0.002) && vecClose(wi.rel.scale, [1, 1, 1], 0.001), { cfg: axeCfg0, rel: wi.rel });
+  check('Axe world grip starts at built-in BlockyPlayer hold: real held axe group at zero offset/rotation, scale 1',
+    axeCfg0.off.every((n) => n === 0) && axeCfg0.rot.every((n) => n === 0) && vecClose(axeCfg0.scale, [1, 1, 1], 1e-6) && wi.id === 'axe' && wi.avatarModel === 'blocky-voxel-player' && vecClose(wi.holder.position, [0, 0, 0], 1e-6) && vecClose(wi.holder.rotation, [0, 0, 0], 1e-6) && vecClose(wi.holder.scale, [1, 1, 1], 1e-6), { cfg: axeCfg0, holder: wi.holder });
 
-  await setSlider('world-p', 0, 0.05);
-  wi = await worldInfo();
-  let axeCfg = await page.evaluate(() => window.poseTuner.tuner.worldCfg('axe'));
-  const posAfterMove = wi.rel.position;
-  check('World position slider moves the held axe +0.05 m along root X on the real avatar and updates the holder offset',
-    close(axeCfg.off[0], 0.05, 0.001) && close(posAfterMove[0] - worldPos0[0], 0.05, 0.002),
-    { cfgOff: axeCfg.off, before: worldPos0, after: posAfterMove, delta: posAfterMove.map((n, i) => n - worldPos0[i]) });
-  const beforeRot = wi.rel.rotation;
-  await setSlider('world-r', 0, axeCfg0.orient[0] / (Math.PI / 180) + 10);
-  wi = await worldInfo(); axeCfg = await page.evaluate(() => window.poseTuner.tuner.worldCfg('axe'));
-  check('World rotation slider tilts the visible held axe +10 degrees around root X and updates OP_WORLD_CFG orientation',
-    close(axeCfg.orient[0], axeCfg0.orient[0] + 10 * Math.PI / 180, 0.006) && close(wi.rel.rotation[0], beforeRot[0] + 10 * Math.PI / 180, 0.006) && close(wi.rel.position[0] - worldPos0[0], 0.05, 0.002), { cfgOrient: axeCfg.orient, holderRot: wi.rel.rotation, beforeRot });
+  await setSlider('world-p', 0, 0.05); await setSlider('world-r', 1, 10); await setSlider('world-s', 0, 1.15);
+  wi = await world(); let axeCfg = await page.evaluate(() => window.poseTuner.tuner.worldCfg('axe'));
+  check('World sliders move, rotate and scale the real Axe prop on the BlockyPlayer model',
+    close(axeCfg.off[0], 0.05, 0.001) && close(axeCfg.rot[1], 10 * D2R, 0.002) && close(axeCfg.scale[0], 1.15, 0.001) && close(wi.holder.position[0], 0.05, 0.001) && close(wi.holder.rotation[1], 10 * D2R, 0.002) && close(wi.holder.scale[0], 1.15, 0.001) && vecClose(wi.holder.position.slice(1), [0, 0], 0.001),
+    { cfg: axeCfg, holder: wi.holder });
   await page.screenshot({ path: path.join(OUT, '06_world_avatar_axe_grip.png'), type: 'png' });
-
-  // Anchor select, grip preset, pitch/palm sliders and reset.
-  const posBeforeAnchor = (await worldInfo()).rel.position;
-  await select('world-anchor', 'l'); await sleep(550);
-  wi = await worldInfo(); axeCfg = await page.evaluate(() => window.poseTuner.tuner.worldCfg('axe'));
-  const anchorMove = Math.hypot(...wi.rel.position.map((n, i) => n - posBeforeAnchor[i]));
-  check('Anchor select moves the world item to the left-hand target and updates OP_WORLD_CFG.anchor',
-    axeCfg.anchor === 'l' && anchorMove > 0.05, { anchor: axeCfg.anchor, move: anchorMove, before: posBeforeAnchor, after: wi.rel.position });
-  await select('world-r-orient', 'pistolR'); await sleep(500);
-  await select('world-left-mode', 'foregrip'); await sleep(500);
-  axeCfg = await page.evaluate(() => window.poseTuner.tuner.worldCfg('axe'));
-  check('Grip preset and left-hand support selects update the world-avatar hand targets',
-    axeCfg.rOrient === 'pistolR' && axeCfg.leftMode === 'foregrip' && axeCfg.lOrient === 'supportL', axeCfg);
-  await page.evaluate(() => { for (const [id, val] of [['world-pitch', '0.25'], ['world-palm', '0.08']]) { const el = document.getElementById(id); el.value = val; el.dispatchEvent(new Event('input', { bubbles: true })); } }); await sleep(700);
-  axeCfg = await page.evaluate(() => window.poseTuner.tuner.worldCfg('axe'));
-  check('Look-pitch response and palm-offset sliders tune their world config values', close(axeCfg.pitchK, 0.25, 0.001) && close(axeCfg.palmOffset, 0.08, 0.001), axeCfg);
   await page.evaluate(() => document.getElementById('world-reset-grip').click()); await sleep(750);
-  axeCfg = await page.evaluate(() => window.poseTuner.tuner.worldCfg('axe'));
-  check('Reset world grip restores the Axe code default', JSON.stringify(axeCfg) === JSON.stringify(axeCfg0), axeCfg);
-  // Re-apply a custom grip after checking Reset; this is the configuration we
-  // persist and then verify in the normal third-person game loop.
-  await setSlider('world-p', 0, 0.05);
-  await setSlider('world-r', 0, axeCfg0.orient[0] / (Math.PI / 180) + 10);
-  axeCfg = await page.evaluate(() => window.poseTuner.tuner.worldCfg('axe'));
+  axeCfg = await page.evaluate(() => window.poseTuner.tuner.worldCfg('axe')); wi = await world();
+  check('Reset world grip restores the Axe to BlockyPlayer code default and zeroes the actual item group transform',
+    JSON.stringify(axeCfg) === JSON.stringify(axeCfg0) && vecClose(wi.holder.position, [0, 0, 0], 1e-6) && vecClose(wi.holder.rotation, [0, 0, 0], 1e-6) && vecClose(wi.holder.scale, [1, 1, 1], 1e-6), { cfg: axeCfg, holder: wi.holder });
 
-  // World keyframes on the rigged avatar.
-  await select('anim-clip-select', 'swing_tool');
-  cs = await chips();
-  check('World animation timeline exposes the existing swing clip phases for hand-relative item offsets',
-    cs.length === 5 && cs.every((c) => c.stock && c.index === -1) && cs.some((c) => /Hit 50.0%/.test(c.text)) && (await page.evaluate(() => Object.keys(window.poseTuner.tuner.worldAnimList('axe')).length)) === 0, cs);
+  // ---- free camera: orbit, zoom, pan, WASD/QE move, presets, reset ----
+  let cam = await page.evaluate(() => window.poseTuner.worldCamera);
+  const defaultCam = { yaw: Math.PI, pitch: 0.16, distance: 2.35 };
+  check('World camera starts in a close front three-quarter view aimed at the BlockyPlayer',
+    close(cam.yaw, defaultCam.yaw, 0.001) && close(cam.pitch, defaultCam.pitch, 0.001) && close(cam.distance, defaultCam.distance, 0.001) && cam.target.every(Number.isFinite) && close(cam.target[1], wi.camera.target[1], 0.001), cam);
+  const stageBox = await page.evaluate(() => { const r = document.getElementById('stage').getBoundingClientRect(); return { x: r.left + r.width * 0.48, y: r.top + r.height * 0.53 }; });
+  await page.mouse.move(stageBox.x, stageBox.y); await page.mouse.down({ button: 'left' }); await page.mouse.move(stageBox.x + 120, stageBox.y + 30, { steps: 8 }); await page.mouse.up({ button: 'left' }); await sleep(550);
+  let camOrbit = await page.evaluate(() => window.poseTuner.worldCamera);
+  check('Dragging in WORLD AVATAR freely orbits the camera around the BlockyPlayer',
+    close(camOrbit.yaw, cam.yaw - 120 * 0.008, 0.01) && close(camOrbit.pitch, cam.pitch + 30 * 0.007, 0.01) && vecClose(camOrbit.target, cam.target, 0.002), { before: cam, after: camOrbit });
+  await page.evaluate(() => { document.getElementById('stage').dispatchEvent(new WheelEvent('wheel', { deltaY: 300, bubbles: true, cancelable: true })); }); await sleep(550);
+  let camZoom = await page.evaluate(() => window.poseTuner.worldCamera);
+  check('Mouse-wheel zoom changes the orbit distance without moving its target', close(camZoom.distance, camOrbit.distance * Math.exp(0.3), 0.01) && camZoom.distance > camOrbit.distance + 0.5 && vecClose(camZoom.target, camOrbit.target, 0.002), { before: camOrbit.distance, after: camZoom.distance });
+  await page.mouse.move(stageBox.x, stageBox.y); await page.mouse.down({ button: 'right' }); await page.mouse.move(stageBox.x + 70, stageBox.y + 40, { steps: 8 }); await page.mouse.up({ button: 'right' }); await sleep(550);
+  let camPan = await page.evaluate(() => window.poseTuner.worldCamera);
+  check('Right-dragging pans the world camera target in the view plane',
+    Math.hypot(...camPan.target.map((n, i) => n - camZoom.target[i])) > 0.05 && close(camPan.yaw, camZoom.yaw, 1e-6) && close(camPan.pitch, camZoom.pitch, 1e-6), { before: camZoom.target, after: camPan.target });
+  await page.keyboard.down('w'); await sleep(360); await page.keyboard.up('w'); await sleep(250);
+  let camW = await page.evaluate(() => window.poseTuner.worldCamera);
+  const fwd = [-Math.sin(camPan.yaw), 0, -Math.cos(camPan.yaw)];
+  const wDist = Math.hypot(...camW.target.map((n, i) => n - camPan.target[i]));
+  check('Holding W flies the camera forward like /noclip while keeping its orbit angle', wDist > 0.15 && camW.target[0] - camPan.target[0] < 0 && close(camW.yaw, camPan.yaw, 1e-6), { moved: wDist, vector: [fwd[0], fwd[2]], before: camPan.target, after: camW.target });
+  await page.keyboard.down('e'); await sleep(260); await page.keyboard.up('e'); await sleep(250);
+  let camE = await page.evaluate(() => window.poseTuner.worldCamera);
+  check('Holding E raises the free camera target vertically', camE.target[1] > camW.target[1] + 0.12, { beforeY: camW.target[1], afterY: camE.target[1] });
+  await page.click('[data-world-cam="right"]'); await sleep(600);
+  let camRight = await page.evaluate(() => window.poseTuner.worldCamera);
+  check('RIGHT preset shows the player side view at the current target', close(camRight.yaw, Math.PI / 2, 0.001) && close(camRight.pitch, 0.12, 0.001) && close(camRight.distance, 2.35, 0.001), camRight);
+  await page.click('[data-world-cam="reset"]'); await sleep(650);
+  let camReset = await page.evaluate(() => window.poseTuner.worldCamera);
+  check('RESET returns the world camera to its default front view and recenters it on the BlockyPlayer',
+    close(camReset.yaw, defaultCam.yaw, 0.001) && close(camReset.pitch, defaultCam.pitch, 0.001) && close(camReset.distance, defaultCam.distance, 0.001) && vecClose(camReset.target, cam.target, 0.002), { reset: camReset, original: cam.target });
+  // Clean side-angle evidence from the recentered, default-distance target.
+  await page.click('[data-world-cam="right"]'); await sleep(600);
+  await page.screenshot({ path: path.join(OUT, '08_world_avatar_camera_side.png'), type: 'png' });
+  await page.click('[data-world-cam="reset"]'); await sleep(400);
+
+  // ---- actual BlockyPlayer swing phases + world animation keys ----
+  const clipsAxe = await page.evaluate(() => window.poseTuner.tuner.worldAnimClips('axe'));
+  await select('anim-clip-select', 'swing_tool'); cs = await chips();
+  check('Axe world clips and phase keys mirror BlockyPlayer: swing_tool with Rest/Wind-up/Hit/Follow-through/Rest at 0/28/52/72/100%',
+    JSON.stringify(clipsAxe) === JSON.stringify(['swing_tool']) && cs.length === 5 && cs.every((c) => c.stock && c.index === -1) && JSON.stringify(cs.map((c) => c.text.replace(/^◆\s*/, ''))) === JSON.stringify(['Rest 0.0%', 'Wind-up 28.0%', 'Hit 52.0%', 'Follow-through 72.0%', 'Rest 100.0%']) && (await page.evaluate(() => getComputedStyle(document.getElementById('parts-card')).display)) === 'none', { clipsAxe, chips: cs });
+
+  // Re-apply a small saved base grip after the reset check, then author world Hit.
+  await setSlider('world-p', 0, 0.04); await setSlider('world-r', 1, 5); await setSlider('world-s', 0, 1.1);
+  axeCfg = await page.evaluate(() => window.poseTuner.tuner.worldCfg('axe'));
   await clickChip('Hit');
-  const wHit0 = await worldInfo();
-  let worldRaw = await page.evaluate(() => window.poseTuner.tuner.worldAnimList('axe').swing_tool || []);
-  check('Selecting world Hit seeds zero-offset anchor keys and leaves the real world pose at its baseline rotation/scale',
-    worldRaw.length === 5 && vecClose(wHit0.rel.rotation, [0.9625, axeCfg.orient[1], -0.4510351303831147], 0.003) && vecClose(wHit0.rel.scale, [1, 1, 1], 0.001) && worldRaw.every((k) => !k.pose.worldOffset || Object.values(k.pose.worldOffset).every((a) => a.every((n) => n === 0))), { rawCount: worldRaw.length, rel: wHit0.rel, cfgOrient: axeCfg.orient });
-  await setSlider('key-p', 0, 0.05); await setSlider('key-r', 1, 10); await setSlider('key-s', 2, 0.1);
-  const wHit1 = await worldInfo(); worldRaw = await page.evaluate(() => window.poseTuner.tuner.worldAnimList('axe').swing_tool || []);
-  const wHitKey = worldRaw.find((k) => close(k.t, 0.5, 1e-6));
-  check('Editing the world Hit key layers +0.05 m X, +10 deg Y and Z scale +0.1 onto the real third-person axe after hand/rig motion',
-    wHitKey && close(wHitKey.pose.worldOffset.p[0], 0.05, 0.0007) && close(wHitKey.pose.worldOffset.r[1], 10 * Math.PI / 180, 0.003) && close(wHitKey.pose.worldOffset.s[2], 0.1, 0.0002) &&
-    vecClose(wHit1.rel.position, wHit0.rel.position.map((n, i) => n + wHitKey.pose.worldOffset.p[i]), 0.002) && vecClose(wHit1.rel.rotation, wHit0.rel.rotation.map((n, i) => n + wHitKey.pose.worldOffset.r[i]), 0.002) && close(wHit1.rel.scale[2], 1.1, 0.001) && vecClose(wHit1.rel.scale.slice(0, 2), [1, 1], 0.001),
-    { raw: wHitKey && wHitKey.pose.worldOffset, rel: wHit1.rel, baseRel: wHit0.rel, cfgOff: axeCfg.off });
+  let wHit0 = await world(); let worldRaw = await page.evaluate(() => window.poseTuner.tuner.worldAnimList('axe').swing_tool || []);
+  const progHit = await page.evaluate(() => { const w = window.poseTuner.win; return JSON.parse(w.eval('JSON.stringify({arm:OP_TUNER_BLOCKY.armR.rotation.x,tool:OP_TUNER_BLOCKY.toolAnchorR.rotation.x,anim:OP_TUNER_BLOCKY.root.userData.animation})')); });
+  check('Clicking world Hit seeds zero-offset anchors on the actual BlockyPlayer and leaves its real arm/tool swing running underneath',
+    worldRaw.length === 5 && vecClose(wHit0.holder.position, [0.04, 0, 0], 0.001) && close(wHit0.holder.rotation[1], 5 * D2R, 0.003) && close(wHit0.holder.scale[0], 1.1, 0.001) && close(progHit.anim.swing.t, 0.52, 1e-6) && progHit.arm > 0.7 && progHit.tool < -0.6,
+    { rawCount: worldRaw.length, holder: wHit0.holder, arm: progHit.arm, tool: progHit.tool, swing: progHit.anim.swing });
+  await setSlider('key-p', 0, 0.1); await setSlider('key-r', 1, 10); await setSlider('key-s', 2, 0.1);
+  let wHit1 = await world(); worldRaw = await page.evaluate(() => window.poseTuner.tuner.worldAnimList('axe').swing_tool || []);
+  const wHitKey = worldRaw.find((k) => close(k.t, 0.52, 1e-6));
+  check('Editing world Hit adds +0.1 m X, +10 deg Y and +0.1 Z-scale to the actual held axe after its procedural BlockyPlayer motion',
+    wHitKey && close(wHitKey.pose.worldOffset.p[0], 0.1, 0.0007) && close(wHitKey.pose.worldOffset.r[1], 10 * D2R, 0.003) && close(wHitKey.pose.worldOffset.s[2], 0.1, 0.0002) &&
+    vecClose(wHit1.holder.position, wHit0.holder.position.map((n, i) => n + wHitKey.pose.worldOffset.p[i]), 0.002) && vecClose(wHit1.holder.rotation, wHit0.holder.rotation.map((n, i) => n + wHitKey.pose.worldOffset.r[i]), 0.002) && vecClose(wHit1.holder.scale, wHit0.holder.scale.map((n, i) => n + wHitKey.pose.worldOffset.s[i]), 0.002),
+    { raw: wHitKey && wHitKey.pose.worldOffset, holderBefore: wHit0.holder, holderAfter: wHit1.holder });
   await page.screenshot({ path: path.join(OUT, '07_world_avatar_axe_animated.png'), type: 'png' });
-  await page.evaluate(() => document.getElementById('mode-view').click()); await sleep(1300);
-  const backView = await page.evaluate(() => { const w = window.poseTuner.win, I = w.__island; return { mode: window.poseTuner.state.mode, current: window.poseTuner.current && window.poseTuner.current.mode, third: I.operator.thirdPerson, vmVisible: w.eval('vmGroup.visible'), poseText: document.getElementById('pose-card').innerText, animTitle: document.getElementById('anim-card').innerText }; });
-  check('Switching back to FIRST-PERSON ITEM hides the rig, restores the real item viewmodel and rebuilds the first-person editor',
-    backView.mode === 'view' && backView.current === 'view' && backView.third === false && backView.vmVisible === true && /DEFAULT ITEM POSE/.test(backView.poseText) && /KEYFRAME EDITOR/.test(backView.animTitle), { mode: backView.mode, current: backView.current, third: backView.third, vmVisible: backView.vmVisible, animTitle: backView.animTitle.slice(0, 80) });
-  await page.evaluate(() => document.getElementById('mode-world').click()); await sleep(1400);
-  const backWorld = await page.evaluate(() => { const w = window.poseTuner.win, I = w.__island; return { mode: window.poseTuner.state.mode, third: I.operator.thirdPerson, vmVisible: w.eval('vmGroup.visible'), rootVisible: I.operator.avatar && I.operator.avatar.root.visible, rawCount: (window.poseTuner.tuner.worldAnimList('axe').swing_tool || []).length }; });
-  check('Switching to WORLD AVATAR again returns to the rig preview with the world key edits intact',
-    backWorld.mode === 'world' && backWorld.third === true && backWorld.vmVisible === false && backWorld.rootVisible === true && backWorld.rawCount === 5, backWorld);
-  // Mode changes reset the selected clip control; reselect the same seeded Hit
-  // key to continue the mid-swing interpolation check with the stored raw keys.
-  await select('anim-clip-select', 'swing_tool'); await clickChip('Hit');
-
   await setTime(0.35);
-  const wMid = await worldInfo();
-  const wMidOff = await page.evaluate(() => window.poseTuner.tuner.worldAnimResolve('axe', 'swing_tool', 0.35));
-  const wu = (0.35 - 0.27) / (0.5 - 0.27);
-  check('At 35% the real third-person item blends the world offset from Windup (zero) toward Hit and still includes procedural swing',
-    close(wMidOff.worldOffset.p[0], 0.05 * wu, 0.002) && close(wMid.rel.rotation[0], -0.25625, 0.003) && close(wMid.rel.rotation[1], axeCfg.orient[1] + 10 * Math.PI / 180 * wu, 0.002) && wMid.rel.scale[2] < 1.08 && wMid.rel.scale[2] > 1.01,
-    { resolved: wMidOff.worldOffset, rel: wMid.rel, cfg: axeCfg, u: wu });
+  const wMid = await world(); const wMidOff = await page.evaluate(() => window.poseTuner.tuner.worldAnimResolve('axe', 'swing_tool', 0.35)).catch(() => null);
+  const wu = (0.35 - 0.28) / (0.52 - 0.28);
+  const midArm = await page.evaluate(() => window.poseTuner.win.eval('OP_TUNER_BLOCKY.armR.rotation.x'));
+  check('At 35% the BlockyPlayer still performs its own wind-up->hit arm motion while the held axe offsets interpolate from zero toward Hit',
+    close(wMid.holder.position[0], 0.04 + 0.1 * wu, 0.003) && close(wMid.holder.rotation[1], 5 * D2R + 10 * D2R * wu, 0.004) && close(wMid.holder.scale[2], 1 + 0.1 * wu, 0.003) && midArm < -1.3 && midArm > -2,
+    { u: wu, holder: wMid.holder, midArm, expectedX: 0.04 + 0.1 * wu });
 
-  // World movable part: bowstring nock on the real world-avatar bow mesh.
-  await select('item-select', 'bow'); await sleep(500); await select('anim-clip-select', 'bow_draw'); await clickChip('Full draw');
-  st = await page.evaluate(() => ({ parts: window.poseTuner.current.parts, stock: window.poseTuner.tuner.worldStockParts('bow', 'bow_draw', 1), raw: window.poseTuner.tuner.worldAnimList('bow').bow_draw, partOpts: [...document.querySelectorAll('#part-select option')].map((o) => o.value) }));
-  check('World Bow Full draw starts its nock part from the existing pull offset scaled to the world held-bow model',
-    st.parts['@bow-nock'] && close(st.parts['@bow-nock'].p[0], -0.2016, 0.001) && close(st.parts['@bow-nock'].p[2], 0.1908, 0.001) && st.partOpts.includes('@bow-nock') && st.raw.length === 5, { currentPart: st.parts['@bow-nock'], stock: st.stock, rawParts: st.raw.find((k) => close(k.t, 1, 1e-6)).pose.parts });
-  await select('part-select', '@bow-nock'); await sleep(500);
-  const bow0 = await worldInfo();
-  await setSlider('part-p', 2, 0.24);
-  const bow1 = await worldInfo(); const bowRaw = await page.evaluate(() => { const t = window.poseTuner.tuner, k = (t.worldAnimList('bow').bow_draw || []).find((x) => Math.abs(x.t - 1) < 1e-4); return { part: k && k.pose.parts && k.pose.parts['@bow-nock'], resolved: t.worldAnimResolve('bow', 'bow_draw', 1).parts }; });
-  check('A world keyed bowstring nock override reshapes the actual third-person bowstring and nock beyond the stock pull',
-    bowRaw.part && close(bowRaw.part.p[2], 0.24, 0.004) && close(bow1.rel.rawNock[2], bow1.rel.rawRest[2] + bowRaw.part.p[2], 0.003) && bow1.rel.rawNock[2] > bow0.rel.rawNock[2] + 0.04 && bowRaw.resolved && bowRaw.resolved['@bow-nock'],
-    { rawPart: bowRaw.part, before: bow0.rel.rawNock, after: bow1.rel.rawNock, rest: bow1.rel.rawRest });
-  await page.screenshot({ path: path.join(OUT, '08_world_avatar_bow_nock.png'), type: 'png' });
+  // ---- Bow procedural draw + tuned held prop ----
+  await select('item-select', 'bow'); await sleep(350); const clipsBow = await page.evaluate(() => window.poseTuner.tuner.worldAnimClips('bow'));
+  await select('anim-clip-select', 'bow_draw'); cs = await chips();
+  check('Bow world mode exposes BlockyPlayer bow_draw/bow_release with five draw phase keys',
+    JSON.stringify(clipsBow) === JSON.stringify(['bow_draw', 'bow_release']) && cs.length === 5 && cs[4].text === '◆ Full draw 100.0%' && cs[0].text === '◆ Rest 0.0%', { clipsBow, chips: cs });
+  await clickChip('Full draw');
+  const bow0 = await world(); const bowProg0 = await page.evaluate(() => { const a = window.poseTuner.win.eval('OP_TUNER_BLOCKY'); return { draw: a._bowDraw, arrow: a.bowArrow.visible, rot: a.bow.rotation.toArray().slice(0, 3), model: a.root.userData.playerModel }; });
+  await setSlider('key-r', 0, 15); await setSlider('key-p', 2, 0.05);
+  const bow1 = await world(); const bowRaw = await page.evaluate(() => { const t = window.poseTuner.tuner, k = (t.worldAnimList('bow').bow_draw || []).find((x) => Math.abs(x.t - 1) < 1e-4); return k && k.pose.worldOffset; });
+  check('At full draw the real BlockyPlayer raises its bow and nocks the arrow; world key offsets layer rotation +15 deg X and +0.05 m Z onto that held bow',
+    close(bowProg0.draw, 1, 1e-6) && bowProg0.arrow === true && bowProg0.model === 'blocky-voxel-player' && bowRaw && close(bowRaw.r[0], 15 * D2R, 0.003) && close(bowRaw.p[2], 0.05, 0.001) && close(bow1.holder.rotation[0], bow0.holder.rotation[0] + bowRaw.r[0], 0.002) && close(bow1.holder.position[2], bow0.holder.position[2] + bowRaw.p[2], 0.001),
+    { bowBase: bow0.holder, bowEdited: bow1.holder, procedural: bowProg0, raw: bowRaw });
 
-  // ================= persistence + real third-person game loop =================
+  // ================= save/export/reload =================
   await page.evaluate(() => document.getElementById('save-local').click()); await sleep(350);
   const exported = await page.evaluate(() => window.poseTuner.tuner.exportConfig());
-  check('Export includes world tuning without restoring legacy hand/fp/world fields',
-    exported.worldCfg && exported.worldCfg.axe && exported.worldCfg.bow && exported.anim.world && exported.anim.world.axe && exported.anim.world.bow && exported.parts.world &&
-    !('hand' in exported) && !('fp' in exported) && !('world' in exported), { top: Object.keys(exported), axeCfg: exported.worldCfg.axe, axeTracks: exported.anim.world.axe && Object.keys(exported.anim.world.axe), bowParts: exported.anim.world.bow.bow_draw && exported.anim.world.bow.bow_draw.length });
-  await load();
-  await page.evaluate(() => document.getElementById('mode-world').click()); await sleep(1700);
+  check('Export stores actual-world BlockyPlayer tuning under worldCfg/anim.world without legacy hand/fp/world sections or unsupported world parts',
+    JSON.stringify(Object.keys(exported.worldCfg || {}).sort()) === JSON.stringify(['axe', 'bow', 'pickaxe', 'rifle', 'uzi']) && exported.worldCfg.axe && close(exported.worldCfg.axe.off[0], 0.04, 0.001) && Array.isArray(exported.anim.world.axe.swing_tool) && Array.isArray(exported.anim.world.bow.bow_draw) && !('world' in exported.parts) && !('hand' in exported) && !('fp' in exported) && !('world' in exported),
+    { top: Object.keys(exported), worldIds: Object.keys(exported.worldCfg || {}), axeCfg: exported.worldCfg.axe, parts: Object.keys(exported.parts || {}) });
+  await load(); await page.evaluate(() => { const w = window.poseTuner.win; w.__island.setDayTime(0.25); w.eval('updateSky(0.016)'); document.getElementById('mode-world').click(); }); await sleep(1700);
   await select('item-select', 'axe'); await select('anim-clip-select', 'swing_tool');
-  cs = await chips(); axeCfg = await page.evaluate(() => window.poseTuner.tuner.worldCfg('axe'));
-  check('Save + reload restores the world Axe grip and marks its world Hit key edited on the clip phase timeline',
-    close(axeCfg.off[0], 0.05, 0.001) && close(axeCfg.orient[0], axeCfg0.orient[0] + 10 * Math.PI / 180, 0.006) && cs.length === 5 && cs.find((c) => /Hit/.test(c.text)).edited === true && cs.find((c) => /Hit/.test(c.text)).stock === true, { cfg: axeCfg, chips: cs });
-  await clickChip('Hit'); const reloadedWorld = await worldInfo();
-  check('Reloaded world Hit key still applies the saved offsets to the real rendered avatar-holder',
-    close(reloadedWorld.rel.scale[2], 1.1, 0.001) && close(reloadedWorld.rel.rotation[1], axeCfg.orient[1] + 10 * Math.PI / 180, 0.003) && close(reloadedWorld.rel.rotation[0], 0.9625, 0.003) && close(reloadedWorld.rel.position[0], wHit1.rel.position[0], 0.003), { rel: reloadedWorld.rel, savedRel: wHit1.rel, cfg: axeCfg });
-  await select('item-select', 'bow'); await select('anim-clip-select', 'bow_draw');
-  const bowSave = await page.evaluate(() => { const t = window.poseTuner.tuner; const k = (t.worldAnimList('bow').bow_draw || []).find((x) => Math.abs(x.t - 1) < 1e-4); return { part: k && k.pose.parts && k.pose.parts['@bow-nock'], chips: [...document.querySelectorAll('.key-chip')].map((c) => c.textContent.trim()) }; });
-  check('Reload also restores the Bow world nock part override on its Full draw key', bowSave.part && close(bowSave.part.p[2], 0.24, 0.004) && bowSave.chips.some((x) => /Full draw/.test(x) && /edited/.test(x)), bowSave);
+  cs = await chips(); await clickChip('Hit'); const reloadedAxe = await world();
+  axeCfg = await page.evaluate(() => window.poseTuner.tuner.worldCfg('axe'));
+  check('Save + reload restores the tuned BlockyPlayer axe grip and edited world Hit key on the real preview',
+    close(axeCfg.off[0], 0.04, 0.001) && close(axeCfg.rot[1], 5 * D2R, 0.004) && close(axeCfg.scale[0], 1.1, 0.001) && cs.length === 5 && cs.find((c) => /Hit/.test(c.text)).edited === true && vecClose(reloadedAxe.holder.position, wHit1.holder.position, 0.003) && vecClose(reloadedAxe.holder.rotation, wHit1.holder.rotation, 0.004) && vecClose(reloadedAxe.holder.scale, wHit1.holder.scale, 0.002),
+    { cfg: axeCfg, holder: reloadedAxe.holder, expected: wHit1.holder, chips: cs });
+  await select('item-select', 'bow'); await select('anim-clip-select', 'bow_draw'); await clickChip('Full draw'); const reloadBow = await world(); const reloadBowRaw = await page.evaluate(() => (window.poseTuner.tuner.worldAnimList('bow').bow_draw || []).find((k) => Math.abs(k.t - 1) < 1e-4));
+  check('Reload also restores the world Bow draw offsets on the actual BlockyPlayer held bow',
+    reloadBowRaw && close(reloadBowRaw.pose.worldOffset.r[0], 15 * D2R, 0.003) && close(reloadBow.holder.rotation[0], bow1.holder.rotation[0], 0.003) && reloadBow.avatarModel === 'blocky-voxel-player', { holder: reloadBow.holder, expected: bow1.holder, raw: reloadBowRaw && reloadBowRaw.pose.worldOffset });
 
-  // Leave the frame and load the normal game page in the same browser profile.
-  const room = 'pose_world_game_' + Date.now();
-  await page.goto(`${BASE}/index.html?room=${room}&name=WorldTuneCheck`, { waitUntil: 'domcontentloaded', timeout: 180000 });
-  await page.waitForFunction('window.__island && window.__island.operator && window.__operatorPoseTuner', { timeout: 120000 });
-  await page.waitForFunction('window.__island.multiplayer.online === true', { timeout: 30000 }).catch(() => {});
-  await sleep(650);
-  const normalLoaded = await page.evaluate(() => { const t = window.__operatorPoseTuner, I = window.__island; I.operator.setThirdPerson(true); return { third: I.operator.thirdPerson, cfg: t.worldCfg('axe'), axeKeys: (t.worldAnimList('axe').swing_tool || []).length, bowPart: ((t.worldAnimList('bow').bow_draw || []).find((k) => Math.abs(k.t - 1) < 1e-4) || {}).pose }; });
-  check('The normal game page loads the saved world grip and world keyframes, and V third-person preview becomes available',
-    normalLoaded.third === true && close(normalLoaded.cfg.off[0], 0.05, 0.001) && normalLoaded.axeKeys === 5 && normalLoaded.bowPart && normalLoaded.bowPart.parts && close(normalLoaded.bowPart.parts['@bow-nock'].p[2], 0.24, 0.004), { cfgOff: normalLoaded.cfg.off, axeKeys: normalLoaded.axeKeys, bowPart: normalLoaded.bowPart && normalLoaded.bowPart.parts });
-  await sleep(1200);
-  await page.evaluate(() => { window.__operatorPoseTuner.setClip('swing_tool', 0.5); }); await sleep(450);
-  const normalWorld = await page.evaluate(() => {
-    const w = window, I = w.__island, a = I.operator.avatar, h = a && a._opProps && a._opProps.axe;
-    if (!h) return { noHolder: true };
-    return { vm: w.eval('vmId'), third: I.operator.thirdPerson, rootVisible: a.root.visible, propVisible: h.visible,
-      rel: JSON.parse(w.eval('(()=>{const a=__island.operator.avatar,h=a._opProps.axe;return JSON.stringify({position:h.position.toArray(),rotation:h.rotation.toArray().slice(0,3),scale:h.scale.toArray()})})()')), viewmodelVisible: I.operator.viewmodel.visible };
+  // ================= actual remote BlockyPlayer uses saved tuning =================
+  const room = 'pose_blocky_remote_' + Date.now();
+  await page.goto(`${BASE}/index.html?room=${room}&name=Owner`, { waitUntil: 'domcontentloaded', timeout: 180000 });
+  await page.waitForFunction('window.__island && window.__island.multiplayer && window.__operatorPoseTuner', { timeout: 120000 });
+  await page.waitForFunction('window.__island.multiplayer.online === true', { timeout: 30000 }).catch(() => {}); await sleep(500);
+  const page2 = await browser.newPage(); watch(page2, 'peer'); await page2.setViewport({ width: 1100, height: 720 });
+  await page2.goto(`${BASE}/index.html?room=${room}&name=Bob`, { waitUntil: 'domcontentloaded', timeout: 180000 });
+  await page2.waitForFunction('window.__island && window.__island.multiplayer && window.__operatorPoseTuner', { timeout: 120000 });
+  await page2.waitForFunction('window.__island.multiplayer.online === true', { timeout: 30000 }).catch(() => {});
+  await page2.bringToFront(); await page2.mouse.click(550, 360); await sleep(500); await page2.keyboard.press('Digit1'); await sleep(500);
+  await page2.evaluate(() => { window.__island.inventory.selectHotbar(0); });
+  await page2.waitForFunction('window.__island.vm === "axe"', { timeout: 5000 }).catch(() => {});
+  await page.bringToFront();
+  await page.waitForFunction(() => { const I = window.__island, r = I.multiplayer.remotePlayers.find((p) => p.name === 'Bob'); return r && r.avatar && r.tool === 'axe'; }, { timeout: 30000 }).catch(() => {});
+  await sleep(700);
+  const remoteBase = await page.evaluate(() => {
+    const I = window.__island, r = I.multiplayer.remotePlayers.find((p) => p.name === 'Bob'), a = r && r.avatar;
+    if (!a) return null;
+    return { model: a.root.userData.playerModel, isOperator: !!a.isOperatorAvatar, tool: a._tool, visible: a.tools.axe.visible, pos: a.tools.axe.position.toArray(), rot: a.tools.axe.rotation.toArray().slice(0, 3), scale: a.tools.axe.scale.toArray(), cfg: window.__operatorPoseTuner.worldCfg('axe') };
   });
-  check('In the normal game loop the third-person axe holder uses the saved +0.05 m X / +10 deg Y / +0.1 Z-scale Hit offsets while the first-person viewmodel stays hidden',
-    !normalWorld.noHolder && normalWorld.third === true && normalWorld.rootVisible === true && normalWorld.propVisible === true && normalWorld.viewmodelVisible === false &&
-    close(normalWorld.rel.rotation[1], normalLoaded.cfg.orient[1] + 10 * Math.PI / 180, 0.004) && close(normalWorld.rel.scale[2], 1.1, 0.002), normalWorld);
-  const normalPosDelta = await page.evaluate(async () => {
-    const T = window.__operatorPoseTuner, I = window.__island, h = I.operator.avatar._opProps.axe, wait = (ms) => new Promise((r) => setTimeout(r, ms));
-    const withX = h.position.x;
-    T.worldAnimPatchKey('axe', 'swing_tool', 2, { worldOffset: { p: [0, 0, 0] } }); await wait(450);
-    const withoutX = h.position.x;
-    T.worldAnimPatchKey('axe', 'swing_tool', 2, { worldOffset: { p: [0.05, 0, 0] } }); await wait(300);
-    return { withX, withoutX, delta: withX - withoutX, restoredX: h.position.x };
+  check('A real second player is rendered for Owner as a BlockyPlayer and already uses the saved Axe world grip offsets',
+    remoteBase && remoteBase.model === 'blocky-voxel-player' && remoteBase.isOperator === false && remoteBase.tool === 'axe' && remoteBase.visible === true && vecClose(remoteBase.pos, [0.04, 0, 0], 0.001) && close(remoteBase.rot[1], 5 * D2R, 0.003) && close(remoteBase.scale[0], 1.1, 0.001), remoteBase);
+  // Drive Bob through the real operator state path for swing_tool at Hit. Owner's replicated state carries anim={action:'swing_tool',t:.52}; BlockyPlayer's remote update consumes it through the tuning hook.
+  await page2.bringToFront();
+  await page2.evaluate(() => window.__operatorPoseTuner.setClip('swing_tool', 0.52));
+  await sleep(900);
+  await page.bringToFront();
+  await page.waitForFunction(() => { const I = window.__island, r = I.multiplayer.remotePlayers.find((p) => p.name === 'Bob'), a = r && r.avatar; return !!(a && a._tool === 'axe' && a.tools.axe.position.x > 0.13 && a.tools.axe.scale.z > 1.05); }, { timeout: 15000 }).catch(() => {});
+  await sleep(500);
+  const remoteHit = await page.evaluate(() => {
+    const I = window.__island, r = I.multiplayer.remotePlayers.find((p) => p.name === 'Bob'), a = r && r.avatar;
+    if (!a) return null;
+    return { model: a.root.userData.playerModel, isOperator: !!a.isOperatorAvatar, tool: a._tool, pos: a.tools.axe.position.toArray(), rot: a.tools.axe.rotation.toArray().slice(0, 3), scale: a.tools.axe.scale.toArray(), state: r.target && r.target.anim };
   });
-  check('Removing only the world key\'s position X offset in the normal loop moves the third-person axe back ~0.04 m, proving it is applied live',
-    normalPosDelta.delta > 0.02 && normalPosDelta.delta < 0.07 && normalPosDelta.restoredX > normalPosDelta.withoutX + 0.02, normalPosDelta);
-  await page.evaluate(() => window.__operatorPoseTuner.setClip(null, 0));
+  check('The real remote BlockyPlayer applies the saved world Hit key offsets on top of its own procedural model during a replicated swing state',
+    remoteHit && remoteHit.model === 'blocky-voxel-player' && remoteHit.isOperator === false && vecClose(remoteHit.pos, wHit1.holder.position, 0.004) && vecClose(remoteHit.rot, wHit1.holder.rotation, 0.004) && vecClose(remoteHit.scale, wHit1.holder.scale, 0.003) && remoteHit.state && remoteHit.state.action === 'swing_tool',
+    { remote: remoteHit, expectedTunerHolder: wHit1.holder });
+  await page2.evaluate(() => window.__operatorPoseTuner.setClip(null, 0));
+  await page2.close();
 
-  check('no page errors during key deletion, world tuning, persistence or normal-game verification', errors.length === 0, errors.slice(0, 8));
+  // ---- world key deletion also works (based on Blocky phase anchors) ----
+  // Return to the editor for the final world-deletion/reset check.
+  await page.goto(`${BASE}/pose-tuner.html`, { waitUntil: 'domcontentloaded', timeout: 180000 }); await page.waitForFunction('window.__poseTunerReady === true', { timeout: 180000 }); await sleep(600);
+  await page.evaluate(() => { const w = window.poseTuner.win; w.__island.setDayTime(0.25); w.eval('updateSky(0.016)'); document.getElementById('mode-world').click(); }); await sleep(1600);
+  await select('item-select', 'axe'); await select('anim-clip-select', 'swing_tool'); await clickChip('Hit');
+  await page.evaluate(() => document.getElementById('anim-del-key').click()); await sleep(700);
+  cs = await chips(); const afterDel = await world(); st = await page.evaluate(() => ({ del: window.poseTuner.tuner.worldAnimDeletedStock('axe', 'swing_tool'), raw: window.poseTuner.tuner.worldAnimList('axe').swing_tool || [], status: document.getElementById('anim-status').textContent }));
+  check('Deleting the world Hit key removes its phase chip and offsets, returning the BlockyPlayer held axe to the tuned base grip while the arm swing still runs',
+    cs.length === 4 && !cs.some((c) => /Hit/.test(c.text)) && st.del.length === 1 && close(st.del[0], 0.52, 1e-6) && st.raw.length === 4 && vecClose(afterDel.holder.position, [0.04, 0, 0], 0.003) && close(afterDel.holder.rotation[1], 5 * D2R, 0.004) && close(afterDel.holder.scale[2], 1, 0.003) && /1 deleted/.test(st.status),
+    { chips: cs, state: st, holder: afterDel.holder });
+  await page.evaluate(() => document.getElementById('anim-clear-clip').click()); await sleep(700);
+  cs = await chips(); st = await page.evaluate(() => ({ del: window.poseTuner.tuner.worldAnimDeletedStock('axe', 'swing_tool').length, raw: (window.poseTuner.tuner.worldAnimList('axe').swing_tool || []).length }));
+  check('Reset clip to stock restores all five BlockyPlayer world phase anchors and removes the world deletion', cs.length === 5 && cs.every((c) => c.stock && c.index === -1) && st.del === 0 && st.raw === 0, { chips: cs, state: st });
+
+  check('no page errors during key deletion, BlockyPlayer world tuning, free camera, persistence or real remote-player verification', errors.length === 0, errors.slice(0, 8));
   const failed = checks.filter((c) => !c).length;
   console.log(`RESULT ${checks.length - failed}/${checks.length} passed`);
   fs.writeFileSync(path.join(OUT, 'delete_world_result.json'), JSON.stringify({ checks, errors }, null, 1));

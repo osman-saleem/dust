@@ -35,6 +35,12 @@
   #stage-veil { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
     flex-direction: column; gap: 10px; text-align: center; padding: 24px; background: #0b100e; z-index: 2; color: var(--muted); }
   #stage-veil.hidden { display: none; }
+  #world-camera-ui { position: absolute; top: 12px; right: 12px; z-index: 4; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; pointer-events: none; }
+  #world-camera-ui.hidden { display: none; }
+  #world-camera-ui .cam-row { display: flex; gap: 4px; pointer-events: auto; flex-wrap: wrap; justify-content: flex-end; max-width: 520px; }
+  #world-camera-ui button { border: 1px solid rgba(215,189,125,.48); background: rgba(12,18,15,.88); color: var(--accent); border-radius: 3px; padding: 5px 8px; font: 700 10px/1.2 ui-monospace, Consolas, monospace; letter-spacing: .4px; cursor: pointer; }
+  #world-camera-ui button:hover { background: #253128; color: #fff; }
+  #world-camera-ui .cam-hint { background: rgba(10,15,12,.82); color: #c8d3ca; border: 1px solid rgba(255,255,255,.12); border-radius: 3px; padding: 5px 8px; font-size: 10.5px; pointer-events: none; text-align: right; max-width: 460px; }
   #stage-veil b { font: 700 15px/1 ui-monospace, Consolas, monospace; letter-spacing: 2px; color: var(--accent); }
   .card { border: 1px solid var(--line); background: var(--panel2); border-radius: 4px; padding: 11px 12px; margin-bottom: 12px; }
   .card.accent { border-color: rgba(215,189,125,.32); }
@@ -136,7 +142,7 @@
           <button type="button" class="mode-btn" id="mode-world" data-mode="world" role="tab" aria-selected="false">WORLD AVATAR</button>
         </div>
         <label><span class="tiny-label">ITEM</span><select id="item-select" aria-label="Holdable item"></select></label>
-        <div class="subnote" id="mode-note">Edit how the item looks and animates in first person. Switch to WORLD AVATAR to tune how player rigs hold and animate it in third person.</div>
+        <div class="subnote" id="mode-note">Edit how the item looks and animates in first person. Switch to WORLD AVATAR to tune the actual BlockyPlayer model every remote player uses in game.</div>
       </div>
 
       <div class="card accent" id="pose-card"></div>
@@ -167,6 +173,17 @@
     </aside>
     <section id="stage" aria-label="Live 3D preview">
       <iframe id="tuner-frame" title="Dust pose preview" src="./index.html?room=pose_tuner&name=PoseTuner" tabindex="-1"></iframe>
+      <div id="world-camera-ui" class="hidden" aria-label="World avatar camera controls">
+        <div class="cam-row">
+          <button type="button" data-world-cam="front">FRONT</button>
+          <button type="button" data-world-cam="back">BACK</button>
+          <button type="button" data-world-cam="left">LEFT</button>
+          <button type="button" data-world-cam="right">RIGHT</button>
+          <button type="button" data-world-cam="top">TOP</button>
+          <button type="button" data-world-cam="reset">RESET</button>
+        </div>
+        <div class="cam-hint">Drag: orbit · Right-drag: pan · Wheel: zoom<br>WASD: move · Q/E: down/up · Shift: faster</div>
+      </div>
       <div id="stage-veil"><b>LOADING DUST</b><span>Starting the real game runtime in a frozen preview frame…</span></div>
     </section>
   </div>
