@@ -1,12 +1,12 @@
 'use strict';
 // Real-Edge probe for the building tiers / hammer / LOD / lag-cache work.
-// Requires the Dust server on http://localhost:8021 (own worktree state).
+// Requires a Dust server; set BASE_URL or default to http://localhost:8021 (own worktree state).
 // Run from the repository root: node dbg/building_tiers_browser.js
 // Optional screenshots: $env:SHOT='1'; node dbg/building_tiers_browser.js
 const path = require('path');
 const puppeteer = require('./virtual_input');
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
-const BASE = 'http://localhost:8021';
+const BASE = process.env.BASE_URL || 'http://localhost:8021';
 const ROOM = 'building_tiers_browser_' + Date.now();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const checks = [];
