@@ -394,13 +394,15 @@ const placeInv = () => { const inv = new Array(30).fill(null); slot(inv, 'build_
   check('/buildrequest site is an ordinary room fact: exported/restored with its owner, origin, sources and ledger; /buildstatus inspects it',
     site2 && site2.owner === bot.id && site2.origin === 'buildrequest' && site2.temporary === false && site2.sources.trees.length === site.sources.trees.length &&
     status.ok && status.command === 'buildstatus' && new RegExp(req.siteId).test(status.message || '') && r2.agents.constructions.list().length === 1, { restored: !!site2, status: status.message });
-  // Demo builder bots are temporary and excluded from /buildrequest candidates.
-  const r3 = mk('tiers_request_demo'); const c3 = addClient(r3, placeInv());
-  r3.agents.bots.set('demo-only', { id: 'demo-only', player: { id: 'demo-only', name: 'Demo', alive: true, health: 100, x: 0, y: 5, z: 0 }, inventory: [], _extra: { temporaryDemoBuilder: true }, player_x: 0 });
-  r3.world.players.set('demo-only', { id: 'demo-only', name: 'Demo', alive: true, health: 100 });
-  const demoOnly = commands.handleChatCommand(r3, c3, '/buildrequest hut x', {});
-  check('/buildrequest does not hijack an existing temporary /builddemo Site Builder (honest refusal, no spawn)',
-    demoOnly.ok === false && /temporary \/builddemo builders/i.test(demoOnly.message || '') && r3.agents.constructions.list().length === 0 && r3.agents.bots.size === 1);
+  // /builddemo was only the temporary auto-spawn sandbox. Slice B now has one
+  // permanent request path; the retired command must not create a bot or site.
+  const r3 = mk('tiers_request_retired'); const c3 = addClient(r3, placeInv());
+  const retired = commands.handleChatCommand(r3, c3, '/builddemo hut x', {});
+  const requestHelp = commands.handleChatCommand(r3, c3, '/buildrequest help', {});
+  check('/builddemo is retired with no spawn/site side effects; /buildrequest help describes the one permanent request/status/stop flow without TEMPORARY labels',
+    retired.ok === false && /Unknown command/.test(retired.message || '') && r3.agents.constructions.list().length === 0 && r3.agents.bots.size === 0 &&
+    requestHelp.ok === true && requestHelp.help === true && /\/buildrequest/.test(requestHelp.message || '') && /\/buildstatus/.test(requestHelp.message || '') && /\/buildstop/.test(requestHelp.message || '') && !/TEMPORARY|builddemo/i.test(requestHelp.message || ''),
+    { retired, requestHelp });
   } finally { terrain.sampleTerrain = origSampleTerrain; }
 }
 

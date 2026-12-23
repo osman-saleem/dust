@@ -110,10 +110,10 @@ const systems = (c) => chats(c).filter((m) => m.system === true);
     const live = r.world.players.get(bot.id), rec = r.agents.get(bot.id);
     const fx = -Math.sin(live.yaw), fz = -Math.cos(live.yaw);
     const toAliceX = alice.player.x - live.x, toAliceZ = alice.player.z - live.z, toAliceLen = Math.hypot(toAliceX, toAliceZ);
-    check('/spawnbot Scout uses the normal server-owned spawnBot actor at the exact looked-at ground x/z and authoritative sampled y, alive/ready with a physical axe',
+    check('/spawnbot Scout uses the normal server-owned spawnBot actor at the exact looked-at ground x/z and authoritative sampled y, alive/ready with the standard starter kit axe + pickaxe (so normal /buildrequest can gather stone)',
       result.handled && result.ok && bot.id === 'bot-1' && bot.name === 'Scout' && bot.teamId === 'blue' && bot.isBot === true && bot.tool === 'axe' && live === rec.player &&
       near(live.x, target[0], 1e-9) && near(live.z, target[2], 1e-9) && near(live.y, terrain.sampleTerrain(target[0], target[2]), 1e-12) && live.ready && live.alive && live.health === 100 &&
-      rec.inventory.length === BACKPACK_SLOTS && rec.inventory[0].id === 'axe' && rec.inventory[0].count === 1 && !r.clients.has(bot.id) && r.clients.size === 2 && r.agents.bots.size === 1,
+      rec.inventory.length === BACKPACK_SLOTS && rec.inventory[0].id === 'axe' && rec.inventory[0].count === 1 && rec.inventory[1].id === 'pickaxe' && rec.inventory[1].count === 1 && !r.clients.has(bot.id) && r.clients.size === 2 && r.agents.bots.size === 1,
       { result, live: { x: live.x, y: live.y, z: live.z, yaw: live.yaw }, target, inventory: rec.inventory.filter(Boolean) });
     check('the spawned bot faces its spawner and both humans receive the ordinary replicated player:join for it',
       (fx * toAliceX + fz * toAliceZ) / toAliceLen > 0.9999 && bob.sent.some((m) => m.t === 'player:join' && m.player.id === bot.id) && alice.sent.some((m) => m.t === 'player:join' && m.player.id === bot.id),

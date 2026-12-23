@@ -103,7 +103,7 @@
 
   // Structural piece ids, cost multipliers, tier costs and C4 thresholds live
   // ONLY in shared/building-pieces.js (the shared building-piece manifest).
-  // Slice B terrain rule shared by /basegen, /builddemo and authoritative
+  // Slice B terrain rule shared by /basegen, /buildrequest and authoritative
   // foundation placement: one shared finished floor level may sit above a
   // whole base whose sampled ground range is at most this many metres; each
   // foundation gets its own deep skirt down to its local lowest ground - 0.6.

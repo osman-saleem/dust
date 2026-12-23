@@ -89,7 +89,7 @@ const near = (a, b, eps = 1e-6) => Number.isFinite(a) && Number.isFinite(b) && M
     const afterSend = await chatState(A);
     check('Enter sends the real chat command; server spawns Scout as a ready server-owned blue player at the exact ray-hit ground point on the authoritative terrain',
       spawned && bot && rec && bot.isBot && bot.name === 'Scout' && bot.teamId === 'blue' && bot.tool === 'axe' && bot.alive && bot.health === 100 &&
-      near(bot.x, aimed.hit.x, 0.0001) && near(bot.z, aimed.hit.z, 0.0001) && near(bot.y, terrain.sampleTerrain(bot.x, bot.z), 1e-9) && rec.inventory.filter(Boolean).length === 1 && rec.inventory[0].id === 'axe' &&
+      near(bot.x, aimed.hit.x, 0.0001) && near(bot.z, aimed.hit.z, 0.0001) && near(bot.y, terrain.sampleTerrain(bot.x, bot.z), 1e-9) && rec.inventory.filter(Boolean).length === 2 && rec.inventory[0].id === 'axe' && rec.inventory[1].id === 'pickaxe' &&
       !room.clients.has(bot.id) && room.clients.size === 2, { spawned, bot: { id: bot && bot.id, name: bot && bot.name, x: bot && bot.x, y: bot && bot.y, z: bot && bot.z, tool: bot && bot.tool }, aimedHit: aimed.hit });
     check('the UI closes chat back to gameplay on Enter, shows a Dust system confirmation, and does not echo /spawnbot Scout as player chat',
       !afterSend.open && afterSend.input === '' && afterSend.messages.some((m) => m.system === true && m.name === 'Dust' && m.text.includes('Spawned Scout (bot-1)')) &&

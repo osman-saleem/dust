@@ -14,7 +14,7 @@
 //    real chooseApproach/stances are used for the two-storey townhouse.
 // B8 a two-storey townhouse (71 pieces incl. floors, upper walls, U stairs, roof; 5 required deployables)
 //    completes from tools only, and the finished real stairs/floors are walkable to storey 1.
-// B9 temporary progress commands answer honestly and can stop the work.
+// B9 permanent /buildstatus and /buildstop controls stop and resume the work honestly.
 //
 // Run from repository root: node dbg/construction_b_unit.js
 const fs = require('fs');
@@ -124,14 +124,18 @@ function newHut(r, id) { return startSite(r, id, 'hut', 'b-hut'); }
       blueprints.materializeBlueprint = function forbidden() { materializeCallsSeen++; throw new Error('materializeBlueprint must not be used for bot construction'); };
       stops.push(() => { blueprints.materializeBlueprint = originalMaterialize; });
 
-      // ---------------- B2: tools-only start, temporary command help ----------------
+      // ---------------- B2: tools-only start, permanent Slice B commands -------
       let r, env, bot, started, siteId;
       {
         r = mk('construction_b_hut'); const c = viewer(r);
-        const h = commands.handleChatCommand(r, c, '/builddemo help');
-        check('B2 temporary Slice B progress commands are clearly marked TEMPORARY and honest: /builddemo help explains it provides only fixed target + known raw sites and never installs or stocks the base; bad /buildstatus is refused',
-          h.ok && /TEMPORARY Slice B/i.test(h.message) && /places no base and stocks no materials/i.test(h.message) && /axe and pickaxe/i.test(h.message) && /buildstatus/.test(h.message) && /buildstop/.test(h.message) && commands.handleChatCommand(r, c, '/buildstatus no-such-site').ok === false,
-          { h });
+        const h = commands.handleChatCommand(r, c, '/buildrequest help');
+        const allHelp = commands.handleChatCommand(r, c, '/help');
+        const retired = commands.handleChatCommand(r, c, '/builddemo help');
+        check('B2 Slice B has one permanent construction flow with no temporary commands: /buildrequest help describes existing-bot assignment and never spawning/materialising; /help lists request/status/stop and not builddemo; /builddemo is unknown; bad /buildstatus is refused',
+          h.ok && h.help && /\/buildrequest/.test(h.message) && /never spawns/i.test(h.message) && /never.*materialis/i.test(h.message) && /axe and pickaxe/.test(h.message) && /\/buildstatus/.test(h.message) && /\/buildstop/.test(h.message) && !/TEMPORARY|builddemo/i.test(h.message) &&
+          allHelp.ok && /\/buildrequest/.test(allHelp.message) && /\/buildstatus/.test(allHelp.message) && /\/buildstop/.test(allHelp.message) && !/\/builddemo|\/actdemo|TEMPORARY Slice B/.test(allHelp.message) &&
+          retired.ok === false && /Unknown command/.test(retired.message || '') && commands.handleChatCommand(r, c, '/buildstatus no-such-site').ok === false,
+          { h, allHelp: allHelp.message && allHelp.message.slice(0, 800), retired });
 
         bot = addBuilder(r, 0, 12); const s = newHut(r, bot.id); started = s.res; siteId = started.siteId;
         const snap0 = started.snapshot;
@@ -236,14 +240,14 @@ function newHut(r, id) { return startSite(r, id, 'hut', 'b-hut'); }
           woodStack !== undefined && woodBeforeTake > 5 && shortSnap.ledger.delivered.wood <= 5 && woodNeedNow >= 25 && shortSnap.status === 'active' && re2 >= 0 && finalHut.status === 'complete' && finalHut.progress.partsInstalled === 6 && newW2.state === 'installed' && newW2.uid !== w2.uid && r.world.builds.size === 6 && gatherEventsAfter > gatherEventsBefore,
           { woodBeforeTake, deliveredWood: shortSnap.ledger.delivered.wood, woodNeedNow, re2, final: { status: finalHut.status, progress: finalHut.progress, newW2, stats: finalHut.stats }, gatherEventsBefore, gatherEventsAfter, inv: invString(bot), carried: shortSnap.ledger.carried });
 
-        // ---------------- B9: /buildstatus and /buildstop temporary command ----------------
+        // ---------------- B9: permanent /buildstatus and /buildstop ----------------
         const c2 = viewer(r);
         const status = commands.handleChatCommand(r, c2, '/buildstatus ' + siteId);
         const stopped = commands.handleChatCommand(r, c2, '/buildstop ' + siteId);
         const stoppedSnap = r.getConstructionSite(siteId);
         const pausedAtStop = r.agents.constructions.get(siteId).paused === true && r.world.builds.size === 6 && r.world.deployables.size === 3;
         const resumed = r.resumeConstructionSite(siteId);
-        check('B9 temporary progress commands: /buildstatus prints the live ledger summary (pieces, delivered stock, complete), /buildstop pauses the site leaving all installed pieces/stock physically intact, and resume restores its complete state',
+        check('B9 permanent construction controls: /buildstatus prints the live ledger summary (pieces, delivered stock, complete), /buildstop pauses the site leaving all installed pieces/stock physically intact, and resume restores its complete state',
           status.ok && /Construction build-1 \[complete\]/.test(status.message) && /pieces 6\/6/.test(status.message) && /\(delivered\)/.test(status.message) && stopped.ok && stopped.stopped.includes(siteId) && stoppedSnap.paused === true && pausedAtStop && resumed.ok === true && resumed.status === 'complete',
           { status: status.message, stopped, resumed, paused: stoppedSnap.paused, pausedAtStop });
 

@@ -1,9 +1,10 @@
 'use strict';
-// Real-Edge Slice B check: type the temporary `/builddemo hut` chat command at
-// an ordinary room's real terrain, then watch one tools-only bot (actually
-// rendered and replicated to the browser) choose work orders, gather real
-// scene trees/ore, craft/smelt, haul and build the generated hut. No base is
-// materialised or stocked. `/buildstatus` is typed mid-build for live detail.
+// Real-Edge Slice B check: use a normal `/spawnbot` starter bot followed by
+// `/buildrequest hut` at an ordinary room's real terrain, then watch that one
+// tools-only bot (actually rendered and replicated to the browser) choose work
+// orders, gather real scene trees/ore, craft, haul and build the generated hut.
+// No base is materialised or stocked, and the request never spawns a builder.
+// `/buildstatus` is typed mid-build for live detail.
 // The all-Wood economy needs no smelt; after completion the builder must be
 // able to walk out of its 1x1 hut (the closed-door clearance regression).
 // The server ticks happen in real time, so this probe takes ~3 minutes.
@@ -27,7 +28,7 @@ const storageCounts = (rec) => { const out = {}; const items = rec && rec.state 
     const port = server.address().port;
     const page = await browser.newPage(); await page.setViewport({ width: 1280, height: 720 });
     const errs = []; page.on('pageerror', (e) => errs.push(e.message)); page.on('console', (m) => { if (m.type() === 'error') errs.push(m.text()); });
-    const roomName = 'builddemo_' + Date.now();
+    const roomName = 'buildrequest_' + Date.now();
     await page.goto('http://127.0.0.1:' + port + '/index.html?room=' + roomName + '&name=BuildTester', { waitUntil: 'domcontentloaded', timeout: 180000 });
     await page.waitForFunction('window.__island && __island.multiplayer && __island.multiplayer.online === true && __island.chat && __island.build && __island.deploy && __island.trees && __island.resourceNodes', { timeout: 90000 });
     await page.evaluate(() => { const o = document.getElementById('overlay'); if (o) o.style.display = 'none'; });
@@ -70,24 +71,32 @@ const storageCounts = (rec) => { const out = {}; const items = rec && rec.state 
     });
     check('real browser scene offers candidate open dry spots within reach of a known live tree, stone node and metal node (the client reports its own rendered deterministic scenery; Slice B provisioned knowledge, not discovery)', candidates.length > 0, { count: candidates.length, first: candidates[0] });
 
-    let started = null, cand = null, attempts = [];
+    let spawnedBot = null, startedSite = null, cand = null, attempts = [];
     for (const c of candidates) {
       await page.evaluate(async ({ x, z }) => { const I = __island; I.warp(x, z + 6.5); I.tick(0.01); I.multiplayer.syncNow(); await new Promise((r) => setTimeout(r, 320)); }, c);
       await aimAt(c.x, c.z);
+      if (!spawnedBot) {
+        await say('/spawnbot Slice Builder');
+        const spawned = await waitFor(() => room.agents.bots.size === 1 && (room.agents.get('bot-1') || {}).player && room.agents.get('bot-1').player.ready, 3500, 120);
+        if (!spawned) { attempts.push({ stage: 'spawnbot', c, reply: lastChat() }); continue; }
+        spawnedBot = room.agents.get('bot-1');
+      }
       const before = (room.chatLog || []).length;
-      await say('/builddemo hut b-browser');
-      const ok = await waitFor(() => !!room._buildDemoRecord && room.agents.constructions.list().length > 0, 3200, 120);
-      if (ok) { started = room._buildDemoRecord; cand = c; break; }
-      attempts.push({ c, reply: lastChat(), before });
+      const botsBeforeRequest = room.agents.bots.size;
+      await say('/buildrequest hut b-browser');
+      const ok = await waitFor(() => room.agents.constructions.list().length > 0, 3600, 120);
+      if (ok) { startedSite = room.agents.constructions.list().slice(-1)[0]; cand = { ...c, spawnTarget: [spawnedBot.player.x, spawnedBot.player.y, spawnedBot.player.z] }; break; }
+      attempts.push({ c, reply: lastChat(), before, botsBeforeRequest });
     }
-    if (!started) throw new Error('no /builddemo candidate accepted: ' + JSON.stringify(attempts.slice(-3)));
+    if (!spawnedBot || !startedSite) throw new Error('no /spawnbot + /buildrequest candidate accepted: ' + JSON.stringify(attempts.slice(-3)));
+    const started = { siteId: startedSite.id, botId: startedSite.owner, style: startedSite.blueprint.style, seed: startedSite.blueprint.seed };
     const siteId = started.siteId, botId = started.botId;
     const initSnap = room.getConstructionSite(siteId), initBot = room.agents.get(botId);
     const initInv = initBot.inventory.filter(Boolean).map((s) => s.id + ':' + s.count).sort().join(',');
     const initPage = await page.evaluate(() => ({ pieces: __island.build.pieces.length, placed: __island.deploy.placed.length }));
-    check('B1 typed `/builddemo hut` creates one generated hut target on real terrain with a tools-only builder: zero builds/deployables/baseBlueprints are installed, the builder carries exactly axe + pickaxe, the ledger is all planned, and the browser has rendered no target pieces',
-      initSnap && initSnap.status === 'active' && initSnap.progress.partsInstalled === 0 && initSnap.progress.slotsInstalled === 0 && initSnap.progress.partsTotal === 6 && initSnap.progress.slotsTotal === 3 && initInv === 'axe:1,pickaxe:1' && room.world.builds.size === 0 && room.world.deployables.size === 0 && room.baseBlueprints.length === 0 && initPage.pieces === 0 && initPage.placed === 0 && initSnap.style === 'hut',
-      { started, initSnap: initSnap && { status: initSnap.status, progress: initSnap.progress, placement: initSnap.placement, required: initSnap.ledger.required.rawNeeds, sources: initSnap.sources }, initInv, initPage, attempts: attempts.length });
+    check('B1 typed `/spawnbot Slice Builder` creates exactly one ordinary starter bot carrying axe + pickaxe, then typed `/buildrequest hut b-browser` assigns that SAME bot a generated hut target on real terrain: request spawns no second bot and materialises/stocks nothing; zero builds/deployables/baseBlueprints, ledger fully planned, browser has rendered no target pieces',
+      spawnedBot && spawnedBot.id === botId && room.agents.bots.size === 1 && initSnap && initSnap.origin === 'buildrequest' && initSnap.temporary === false && initSnap.status === 'active' && initSnap.progress.partsInstalled === 0 && initSnap.progress.slotsInstalled === 0 && initSnap.progress.partsTotal === 6 && initSnap.progress.slotsTotal === 3 && initInv === 'axe:1,pickaxe:1' && room.world.builds.size === 0 && room.world.deployables.size === 0 && room.baseBlueprints.length === 0 && initPage.pieces === 0 && initPage.placed === 0 && initSnap.style === 'hut',
+      { started, botId, botCount: room.agents.bots.size, initSnap: initSnap && { status: initSnap.status, origin: initSnap.origin, temporary: initSnap.temporary, progress: initSnap.progress, placement: initSnap.placement, required: initSnap.ledger.required.rawNeeds, sources: initSnap.sources }, initInv, initPage, attempts: attempts.length });
 
     const saw = { gather: false, craft: false, smelt: false, deliver: false, install_part: false, install_slot: false };
     let maxBuilds = 0, maxDeploys = 0, maxDelivered = 0, maxParts = 0, statusText = '', statusSaid = false, lastFailCount = 0, polled = 0, renderedMid = 0, idlePolls = 0;
