@@ -1,0 +1,57 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Dust operator rig studio</title>
+<style>html,body{margin:0;background:#1b211f;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">{"imports":{"three":"./three.module.js"}}</script>
+<script type="module">
+import * as THREE from './three.module.js';
+import { loadOperatorCharacter, OperatorCharacter } from './operator-character.js';
+
+const params = new URLSearchParams(location.search);
+const W = Number(params.get('w') || 900), H = Number(params.get('h') || 1000);
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.setPixelRatio(1); renderer.setSize(W, H, false);
+renderer.domElement.style.width = W + 'px'; renderer.domElement.style.height = H + 'px';
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x28302d);
+const camera = new THREE.PerspectiveCamera(34, W / H, 0.05, 60);
+camera.position.set(2.25, 2.02, -5.5); camera.lookAt(0, 0.98, 0);
+scene.add(new THREE.HemisphereLight(0xdbe8ec, 0x3b3c34, 1.15));
+const key = new THREE.DirectionalLight(0xffe0b8, 2.2); key.position.set(-3, 5, 4); scene.add(key);
+const rim = new THREE.DirectionalLight(0xffe5aa, 1.6); rim.position.set(2, 3.5, -4); scene.add(rim);
+const fill = new THREE.DirectionalLight(0xa9c8e0, 0.5); fill.position.set(4, 1.5, 3); scene.add(fill);
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), new THREE.MeshStandardMaterial({ color: 0x2b3230, roughness: 0.96 }));
+floor.rotation.x = -Math.PI / 2; scene.add(floor);
+
+const asset = await loadOperatorCharacter('./assets/operator/');
+const actor = new OperatorCharacter(asset, { id: 'studio', name: 'Operator' });
+scene.add(actor.root);
+actor.setName('');
+if (actor.nameSprite) actor.nameSprite.visible = false;
+const state = { moving: false, sprinting: false, crouching: false, onGround: true, speed: 0, velocity: { x: 0, z: 0 }, yaw: 0, carryKey: 'unarmed', action: null, moveLocal: { f: 0, r: 0 } };
+const EQUIP_FULL = { shirt: 'field_shirt', jacket: 'field_jacket', trousers: 'cargo_trousers', boots: 'field_boots', rig: 'chest_rig' };
+function setEquipment(kind) {
+  if (kind === 'none') actor.setEquipment({});
+  else if (kind === 'partial') actor.setEquipment({ shirt: 'field_shirt', trousers: 'cargo_trousers', boots: 'field_boots' });
+  else if (kind === 'jacket') actor.setEquipment({ jacket: 'field_jacket', trousers: 'cargo_trousers', boots: 'field_boots', rig: 'chest_rig' });
+  else actor.setEquipment(EQUIP_FULL);
+  renderer.render(scene, camera);
+}
+function setState(patch) { Object.assign(state, patch); }
+function advance(seconds, dt = 1 / 60) {
+  let t = Math.max(0, Number(seconds) || 0);
+  if (t === 0) { actor.update(0, state); }
+  else while (t > 1e-9) { const h = Math.min(dt, t); actor.update(h, state); t -= h; }
+  renderer.render(scene, camera);
+}
+function resetAnim() { actor._initAnimState(); }
+function setCamera(x, y, z, tx = 0, ty = 0.98, tz = 0, fov = 34) {
+  camera.fov = fov; camera.position.set(x, y, z); camera.lookAt(tx, ty, tz); camera.updateProjectionMatrix(); renderer.render(scene, camera);
+}
+setEquipment('full');
+advance(0.25);
+window.operatorStudio = { THREE, asset, actor, scene, camera, renderer, state, setEquipment, setState, advance, resetAnim, setCamera, EQUIP_FULL };
+window.operatorStudioReady = true;
+</script>

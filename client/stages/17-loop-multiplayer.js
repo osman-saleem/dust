@@ -207,6 +207,9 @@ function createGameMultiplayer() {
     let r = S.players.get(p.id);
     if (!r) {
       const color = p.color || '#4f8fc0';
+      // Live-game world players are BlockyPlayer actors (player-models.js).
+      // The Operator rig remains internal to first-person item tooling and is
+      // not the model rendered for other players.
       const avatar = new BlockyPlayer({ id: p.id, name: p.name || 'Wanderer', color, seed: hashStr(p.id) });
       avatar.root.visible = false;
       scene.add(avatar.root);
@@ -244,6 +247,10 @@ function createGameMultiplayer() {
       moving: !!s.moving, sprinting: !!s.sprinting, onGround: s.onGround !== false, speed: Number(s.speed) || 0,
       tool: s.tool || '', swing: s.swing ? { tool: s.swing.tool, t: s.swing.t } : null,
       bow: s.bow ? { drawing: !!s.bow.drawing, ready: !!s.bow.ready, drawT: Number(s.bow.drawT) || 0 } : null,
+      vx: Number(s.vx) || 0, vz: Number(s.vz) || 0,
+      crouching: !!s.crouching, crouchBlend: Number(s.crouchBlend) || 0,
+      anim: s.anim && typeof s.anim.action === 'string' ? { action: s.anim.action, t: Number(s.anim.t) || 0, weight: Number(s.anim.weight ?? 1) } : null,
+      equipment: sanitizeEquipment(s.equipment || {}),
       health: s.health, hunger: s.hunger, water: s.water, alive: s.alive !== false,
       diedAt: Number.isFinite(Number(s.diedAt)) ? Number(s.diedAt) : null,
     };
@@ -300,7 +307,10 @@ function createGameMultiplayer() {
       d.pitch += (t.pitch - d.pitch) * ease;
       d.moving = t.moving; d.sprinting = t.sprinting; d.onGround = t.onGround; d.speed = t.speed;
       d.tool = t.tool; d.swing = t.swing; d.bow = t.bow;
-      r.avatar.update(dt, d);
+      d.vx = t.vx; d.vz = t.vz; d.crouching = t.crouching; d.crouchBlend = t.crouchBlend; d.anim = t.anim;
+      d.equipment = t.equipment || {};
+      if (r.avatar.isOperatorAvatar) updateOperatorRemoteAvatar(r.avatar, dt, d, t.equipment || {});
+      else r.avatar.update(dt, d);
     }
   }
 
@@ -934,6 +944,7 @@ function createGameMultiplayer() {
         uzi: THREE.MathUtils.clamp(Math.floor(Number(GUN.magazines.uzi) || 0), 0, GUN_SPECS.uzi.magazine),
       } },
       bow: { chambered: BOW.chambered > 0 ? 1 : 0 },
+      equipment: (typeof operatorEquipmentSnapshot === 'function') ? operatorEquipmentSnapshot() : {},
     };
   }
 
@@ -947,6 +958,7 @@ function createGameMultiplayer() {
   }
 
   function restoreLocalLoadout(you) {
+    if (typeof applyOperatorEquipment === 'function') applyOperatorEquipment(you && you.equipment ? you.equipment : {});
     if (Array.isArray(you.inventory)) {
       for (let i = 0; i < inv.length; i++) {
         const s = you.inventory[i];
@@ -1775,6 +1787,14 @@ function createGameMultiplayer() {
       moving: speed > 0.15, sprinting: !!playerSprinting, onGround, speed: +speed.toFixed(3),
       tool: vmId || '', swing: swingT >= 0 && swingTool ? { tool: swingTool, t: +THREE.MathUtils.clamp(swingT, 0, 1).toFixed(3) } : null,
       bow: vmId === 'bow' ? { drawing: !!BOW.drawing, ready: !!BOW.ready, drawT: +BOW.drawT.toFixed(3) } : null,
+      vx: +vel.x.toFixed(3), vz: +vel.z.toFixed(3),
+      crouching: !!playerCrouching, crouchBlend: +(typeof playerCrouchBlend === 'number' ? playerCrouchBlend : 0).toFixed(3),
+      anim: (() => {
+        if (typeof opCurrentCarryAction !== 'function') return null;
+        const a = opCurrentCarryAction(0);
+        return a ? { action: a.name, t: +Math.max(0, Math.min(1, a.t)).toFixed(3), weight: 1 } : null;
+      })(),
+      equipment: (typeof operatorEquipmentSnapshot === 'function') ? operatorEquipmentSnapshot() : {},
       health: Math.round(health * 10) / 10, hunger: Math.round(hunger * 10) / 10, water: Math.round(waterLevel * 10) / 10,
       alive: !playerDead,
     } });
@@ -1833,7 +1853,8 @@ function createGameMultiplayer() {
       return [...S.players.values()].map((r) => ({
         id: r.id, name: r.name, color: r.color, ready: r.hasState,
         x: r.display ? r.display.x : 0, y: r.display ? r.display.y : 0, z: r.display ? r.display.z : 0,
-        yaw: r.display ? r.display.yaw : 0, model: r.avatar.root, animation: r.avatar.root.userData.animation,
+        yaw: r.display ? r.display.yaw : 0, model: r.avatar.root, avatar: r.avatar, animation: r.avatar.root.userData.animation,
+        operator: !!r.avatar.isOperatorAvatar, equipment: r.avatar.isOperatorAvatar ? r.avatar.equipment : null,
         target: r.target, health: r.health, hunger: r.hunger, water: r.water, alive: r.alive,
         diedAt: r.diedAt, corpseSpawned: r.corpseSpawned, avatarVisible: r.avatar.root.visible,
         isBot: r.isBot, botId: r.botId, teamId: r.teamId,
@@ -1880,6 +1901,14 @@ animate();
 window.__island = { scene, camera, renderer, terrain, water, sampleTerrain, groundAt, playerGroundAt, cabin, floorRegions, addItem, items: ITEMS, itemModels: ITEM_MODELS, player: { pos, vel }, keys, get walkSpeed() { return WALK_SPEED; }, get runSpeed() { return RUN_SPEED; }, get airMove() { return AIR_MOVE; }, get airControl() { return AIR_CONTROL; }, get jumpVelocity() { return JUMP_VELOCITY; }, get jumpHeight() { return JUMP_HEIGHT; }, get wallTopMargin() { return WALL_TOP_MARGIN; }, setYaw: (v) => { yaw = v; headYaw = v; }, setPitch: (v) => { pitch = v; }, get yaw() { return yaw; }, get headYaw() { return headYaw; }, get altHeld() { return altHeld; }, get optionsOpen() { return optionsOpen; }, get started() { return started; }, warp: (x, z) => { pos.set(x, groundAt(x, z), z); vel.set(0, 0, 0); onGround = true; }, tick: updatePlayer, get onGround() { return onGround; }, get landPause() { return landPause; }, colliderCount: colliders.length, colliders, treeCount, trees, CHOP_HITS, TREE_WOOD_PER_HIT, RESOURCE_NODE_HITS, resourceNodes, resourceTypes: RESOURCE_TYPES, get sparkStats() { return { ...SPARK_STATS, active: sparks.length }; }, get swingState() { const pose = swingT >= 0 && swingTool && SWING_ANIM[swingTool] ? swingPose(swingTool, THREE.MathUtils.clamp(swingT, 0, 1)) : null; return { t: swingT, tool: swingTool, cooldown: swingCooldown, primaryHeld, pose }; }, swing: startSwing, pickaxeHit, chopHit, get swingCfg() { return { axe: { ...SWING_CFG.axe }, pickaxe: { ...SWING_CFG.pickaxe } }; }, swingPoseAt: (tool, u) => swingPose(tool, u), get swingAnimKeys() { return SWING_ANIM; }, get swinging() { return swingT >= 0; }, get vm() { return vmId; }, get vmGroup() { return vmGroup; }, get vmBowRest() { return { p: VM_BOW_REST.p.slice(), r: VM_BOW_REST.r.slice() }; }, get vmBowAim() { return { p: VM_BOW_AIM.p.slice(), r: VM_BOW_AIM.r.slice() }; }, get vmSway() { return { phase: VM_SWAY.phase, blend: VM_SWAY.blend, sprintMix: VM_SWAY.sprintMix, rate: VM_SWAY.rate, offset: { ...VM_SWAY.offset } }; }, get sprintingNow() { return playerSprinting; }, get bow() { return { drawTime: BOW.drawTime, chambered: BOW.chambered, magazineSize: BOW.magazineSize, drawing: BOW.drawing, drawT: BOW.drawT, drawProgress: BOW.drawing ? BOW.drawT / BOW.drawTime : 0, ready: BOW.ready, rmbHeld: BOW.rmbHeld, shots: BOW.shots, ammo: countArrows(), returnT: BOW.returnT, returnTime: BOW.returnTime }; }, get bowArrowView() { return vmBowArrow; }, get bowTipNdc() { return bowTipNdcNow(); }, get arrowProjectiles() { return flyingArrows; }, get arrowSpeed() { return ARROW_SPEED; }, bowStart: startBowDraw, bowRelease: releaseBowDraw, bowFire: tryFireBow, get vmLookSway() { return { yawVel: VM_LOOK.yawVel, pitchVel: VM_LOOK.pitchVel, rawYawVel: VM_LOOK.rawYawVel, rawPitchVel: VM_LOOK.rawPitchVel, targetX: VM_LOOK.targetX, targetY: VM_LOOK.targetY, x: VM_LOOK.x, y: VM_LOOK.y, maxX: VM_LOOK.maxX, maxY: VM_LOOK.maxY, ref: VM_LOOK.ref, velTau: VM_LOOK.velTau, offsetTau: VM_LOOK.offsetTau }; }, treeDebug, treePositions, treeBillboards, get treeSpCounts() { return SPECIES.map((s) => s.trees.length); }, species: SPECIES.map((s) => ({ id: s.id, trunkColor: s.trunkColor, canopyColor: s.canopyColor })), boulderCount, boulderPositions, logCount, branchCount, logPositions, branchPositions, woodDiag, setDayTime: (t) => { timeOfDay = ((t % 1) + 1) % 1; if (MP && MP.online) MP.setClock(timeOfDay); }, dayLength: DAY_LENGTH, get timeOfDay() { return timeOfDay; }, chat: { get open() { return chatOpen; }, get messages() { return chatMessages; }, get input() { return chatInputEl.value; }, openChat, closeChat, sendChatMessage }, inventory: { slots: inv, dropped, defaults: () => makeDefaultInventory(), get open() { return invOpen; }, get selected() { return selected; }, get target() { return target; }, toggle: toggleInventory, selectHotbar, throwItem, tryPickup, setLocked: (v) => { locked = v; syncOverlay(); } }, build: buildAPI, deploy: deployAPI, furnace: deployAPI, foliage: foliageAPI, treeModels: treeModelAPI, buildModels: buildModelsAPI, shortGrass: shortGrassAPI, grass: shortGrassAPI, multiplayer: MP, damagePlayer, respawnPlayer, get vitals() { return vitalsSnapshot(); }, get bloodStats() { return { ...BLOOD_STATS, active: bloodDrops.length, config: BLOOD_CONFIG }; }, get arrowHitStats() { return { ...ARROW_HIT_STATS }; }, spawnBloodSplatter, get billboardDist() { return BILLBOARD_DIST; }, backpacks: backpackAPI, corpses: corpseAPI, buildingShards: buildingShardsAPI, guns: gunAPI, GUN_VIEW_POSES, gunViewCamera, gunViewScene, get vmGunPose() { return isGunViewId(vmId) ? { id: vmId, reference: GUN_VIEW_POSES[vmId].reference, rest: GUN_VIEW_POSES[vmId].rest, position: vmGroup.position.toArray(), rotation: vmGroup.rotation.toArray().slice(0, 3), quaternion: vmGroup.quaternion.toArray(), groupScale: vmGroup.scale.toArray(), modelScale: GUN_VIEW_POSES[vmId].scale, cameraFov: gunViewCamera.fov, overlayPass: vmGroup.parent === gunViewCamera, children: vmMesh ? vmMesh.children.length : 0 } : null; } };
 
 window.__island.upgrade = upgradeAPI;
+if (typeof operatorPublicAPI === 'function') window.__island.operator = operatorPublicAPI();
+Object.defineProperties(window.__island.player, {
+  crouching: { enumerable: true, get() { return playerCrouching; } },
+  crouchBlend: { enumerable: true, get() { return playerCrouchBlend; } },
+});
+Object.defineProperty(window.__island, 'thirdPerson', {
+  enumerable: true, get() { return OP_THIRD_PERSON; }, set(v) { setOperatorThirdPerson(!!v); },
+});
 Object.defineProperty(window.__island, 'viewmodelLighting', {
   enumerable: true,
   get() {
@@ -1959,11 +1988,12 @@ function animate() {
   updateShortGrass(dt);
   MP.update(dt);
   updateGunTracers(dt);
+  if (typeof updateOperatorLocal === 'function') updateOperatorLocal(dt);
   renderer.render(scene, camera);
   // Firearms use the dedicated reference-matched lens and fixed studio fill.
   // The overlay shares the depth buffer with the world only until clearDepth:
   // opaque gun surfaces occlude each other, while world geometry behind stays.
-  if (vmGroup.parent === gunViewCamera) {
+  if (!OP_THIRD_PERSON && vmGroup.parent === gunViewCamera) {
     const aspect = window.innerWidth / window.innerHeight;
     if (gunViewCamera.aspect !== aspect) { gunViewCamera.aspect = aspect; gunViewCamera.updateProjectionMatrix(); }
     renderer.autoClear = false;
