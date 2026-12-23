@@ -738,7 +738,9 @@ class Room {
       if (box && x > box.minX + 0.22 && x < box.maxX - 0.22 && z > box.minZ + 0.22 && z < box.maxZ - 0.22 && y < box.maxY - 0.3) return true;
     }
     for (const r of this.world.deployables.values()) {
-      if (r === rec) continue;
+      // Sleeping bags are low walk-over bedrolls: another bag does not make a
+      // respawn spot unsafe (a second bag can sit right beside the first).
+      if (r === rec || r.type === SLEEPING_BAG_TYPE) continue;
       const px = Number(r.data && r.data.x), pz = Number(r.data && r.data.z);
       if (Number.isFinite(px) && Math.hypot(px - x, pz - z) < 0.7) return true;
     }
@@ -779,6 +781,9 @@ class Room {
           if (Number.isFinite(top) && Math.abs(top - baseY) < 0.4 && this._pointInPoly(x, z, b.d.poly)) { slabTop = top; break; }
         }
         h = slabTop != null ? slabTop : terrain.sampleTerrain(x, z);
+        // A ground bag's adjacent standing spot must be on the same ground
+        // level; never teleport the respawn onto an arbitrary cliff slope.
+        if (slabTop == null && Math.abs(h - baseY) > 0.4) continue;
       }
       if (!this._bagSpawnBlocked(rec, x, z, h)) return { x, y: h, z, yaw: Number(d.yaw) || 0 };
     }

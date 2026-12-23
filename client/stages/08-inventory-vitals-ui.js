@@ -7,33 +7,14 @@ const INV_COLS = 6;
 const INV_ROWS = 5;
 const HOTBAR_ROW = 4;
 const HOTBAR_START = INV_COLS * HOTBAR_ROW; // 24
-// One authoritative definition for both a fresh join and a death respawn.
-// Always return new stack objects so later pickups/loot never mutate defaults.
+// One authoritative definition for a fresh join AND a death respawn: the
+// shared starter kit is exactly one Rock + one Torch in hotbar slots 0 and 1
+// (inventory indices 24/25), with slot 0 (Rock) selected. shared/game-rules.js
+// owns the kit so the client default, server fresh profile, death respawn, the
+// one-time legacy reset and tests cannot drift. Always returns new stack
+// objects so later pickups/loot never mutate defaults.
 function makeDefaultInventory() {
-  const fresh = new Array(INV_COLS * INV_ROWS).fill(null);
-  fresh[HOTBAR_START] = { id: 'axe', count: 1 }; // hotbar 1
-  fresh[HOTBAR_START + 1] = { id: 'build_plan', count: 1 }; // hotbar 2, never consumed
-  fresh[HOTBAR_START + 2] = { id: 'bow', count: 1 }; // hotbar 3
-  fresh[HOTBAR_START + 3] = { id: 'arrow', count: 40 }; // hotbar 4, starting ammunition
-  fresh[HOTBAR_START + 4] = { id: 'pickaxe', count: 1 }; // hotbar 5
-  fresh[HOTBAR_START + 5] = { id: 'door', count: 3 }; // hotbar 6
-  fresh[0] = { id: 'ladder', count: 5 }; // first upper slot
-  fresh[1] = { id: 'furnace', count: 6 }; // second upper slot
-  fresh[2] = { id: 'code_lock', count: 3 }; // third upper slot: door code locks
-  fresh[3] = { id: 'rifle', count: 1 }; // upper row: semi-auto Rifle (16-round magazine)
-  fresh[4] = { id: 'uzi', count: 1 }; // upper row: automatic Uzi (30-round magazine)
-  fresh[5] = { id: 'rifle_bullets', count: 128 }; // one full Rifle ammunition stack
-  fresh[6] = { id: '9mm_bullets', count: 128 }; // one full 9mm ammunition stack
-  fresh[7] = { id: 'chest', count: 3 }; // deployable 6x8 storage
-  fresh[8] = { id: 'small_chest', count: 3 }; // deployable 6x3 storage
-  // Unequipped starter clothing. The character begins wearing only underwear;
-  // drag these into the EQUIPMENT panel (or call the operator debug API).
-  fresh[9] = { id: 'field_shirt', count: 1 };
-  fresh[10] = { id: 'field_jacket', count: 1 };
-  fresh[11] = { id: 'cargo_trousers', count: 1 };
-  fresh[12] = { id: 'field_boots', count: 1 };
-  fresh[13] = { id: 'chest_rig', count: 1 };
-  return fresh;
+  return globalThis.DustRules.starterInventory();
 }
 const inv = makeDefaultInventory();
 let selected = 0; // selected hotbar index, 0..5
@@ -227,7 +208,7 @@ function resetChatHistory(history) {
 }
 
 function openChat() {
-  if (playerDead || chatOpen || optionsOpen || invOpen || craftOpen || furnaceOpen || furnaceRadialOpen || backpackOpen || chestOpen || BUILD.radialOpen || codePadOpen || codeLockRadialOpen || !hasPointerControl()) return false;
+  if (playerDead || chatOpen || optionsOpen || invOpen || craftOpen || furnaceOpen || furnaceRadialOpen || backpackOpen || chestOpen || BUILD.radialOpen || codePadOpen || codeLockRadialOpen || deployOverlayOpen() || !hasPointerControl()) return false;
   chatOpen = true;
   for (const k in keys) keys[k] = false; // no movement key stays latched while typing
   setSoftLock(false);
@@ -273,8 +254,8 @@ function syncOverlay() {
   // The start title/prompt exists only until the first successful lock. After
   // that Escape/options (or any other pointer-lock release) only ever shows the
   // relevant game UI: there is no controls/pause screen to pop back up.
-  overlay.style.display = (!started && !playerDead && !invOpen && !craftOpen && !BUILD.radialOpen && !optionsOpen && !furnaceOpen && !furnaceRadialOpen && !backpackOpen && !chestOpen && !chatOpen && !codePadOpen && !codeLockRadialOpen) ? 'flex' : 'none';
-  const reticle = (locked || softLocked) && !playerDead && !optionsOpen && !invOpen && !craftOpen && !furnaceOpen && !furnaceRadialOpen && !backpackOpen && !chestOpen && !chatOpen && !codePadOpen && !codeLockRadialOpen;
+  overlay.style.display = (!started && !playerDead && !invOpen && !craftOpen && !BUILD.radialOpen && !optionsOpen && !furnaceOpen && !furnaceRadialOpen && !backpackOpen && !chestOpen && !chatOpen && !codePadOpen && !codeLockRadialOpen && !deployOverlayOpen()) ? 'flex' : 'none';
+  const reticle = (locked || softLocked) && !playerDead && !optionsOpen && !invOpen && !craftOpen && !furnaceOpen && !furnaceRadialOpen && !backpackOpen && !chestOpen && !chatOpen && !codePadOpen && !codeLockRadialOpen && !deployOverlayOpen();
   const heldGun = vmId === 'rifle' || vmId === 'uzi';
   crosshair.style.display = reticle && !heldGun ? 'block' : 'none';
   const gunCross = document.getElementById('gun-crosshair');
@@ -304,6 +285,131 @@ for (const key of ['health', 'water', 'hunger']) {
 const deathEl = document.getElementById('death-screen');
 const deathMessageEl = document.getElementById('death-message');
 const respawnBtn = document.getElementById('respawn-btn');
+const deathBagsEl = document.getElementById('death-bags');
+const deathNoticeEl = document.getElementById('death-notice');
+// Sleeping-bag death list: a projection of the server's authoritative owned
+// bags + cooldown timestamps. `deathBagsOffset` maps Date.now() onto the room
+// clock so the live countdown matches the server's availability decision.
+let deathBags = [];
+let deathBagsOffset = 0;
+let deathBagsTimer = 0;
+let deathBagsSig = '';
+function setDeathNotice(text) { if (deathNoticeEl) deathNoticeEl.textContent = text || ''; }
+function bagRemainingMs(bag) { return Math.max(0, (Number(bag.cooldownUntil) || 0) - (Date.now() + deathBagsOffset)); }
+function formatBagRemaining(ms) {
+  const s = Math.max(0, Math.ceil(ms / 1000));
+  return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+}
+function deathBagsFromWorld() {
+  const out = [];
+  if (typeof DEPLOY === 'undefined' || !DEPLOY || !Array.isArray(DEPLOY.placed)) return out;
+  const me = (typeof MP !== 'undefined' && MP && MP.id) || 'local';
+  for (const rec of DEPLOY.placed) {
+    if (!rec || rec.type !== 'sleeping_bag') continue;
+    const owner = rec.netOwner || rec.owner || 'local';
+    if (owner !== me) continue;
+    const data = rec.data || {};
+    out.push({
+      uid: rec.netUid || rec.uid || ('local:e' + rec.id),
+      name: rec.name || data.name || globalThis.DustRules.SLEEPING_BAG_DEFAULT_NAME,
+      cooldownUntil: Number(rec.cooldownUntil != null ? rec.cooldownUntil : data.cooldownUntil) || 0,
+      x: Number(rec.x != null ? rec.x : data.x) || 0,
+      z: Number(rec.z != null ? rec.z : data.z) || 0,
+      base: Number(rec.base != null ? rec.base : data.base) || 0,
+    });
+  }
+  out.sort((a, b) => String(a.uid).localeCompare(String(b.uid)));
+  return out;
+}
+function setDeathBags(msg) {
+  if (!msg || !Array.isArray(msg.bags)) return;
+  deathBags = msg.bags.map((b) => ({
+    uid: String(b.uid || ''), name: String(b.name || globalThis.DustRules.SLEEPING_BAG_DEFAULT_NAME),
+    cooldownUntil: Number(b.cooldownUntil) || 0,
+    x: Number(b.x) || 0, z: Number(b.z) || 0, base: Number(b.base) || 0,
+  })).filter((b) => b.uid);
+  deathBagsOffset = Number.isFinite(Number(msg.now)) ? Number(msg.now) - Date.now() : 0;
+  if (playerDead) renderDeathBags(true);
+}
+function applyDeathBagUpdate(msg) {
+  if (!msg || !msg.uid) return;
+  const me = (typeof MP !== 'undefined' && MP && MP.id) || 'local';
+  const i = deathBags.findIndex((b) => b.uid === msg.uid);
+  if (msg.owner === me) {
+    const prev = i >= 0 ? deathBags[i] : {};
+    const entry = {
+      uid: msg.uid, name: msg.name || prev.name || 'Sleeping Bag',
+      cooldownUntil: Number(msg.cooldownUntil) || 0,
+      x: Number(msg.x != null ? msg.x : prev.x) || 0, z: Number(msg.z != null ? msg.z : prev.z) || 0,
+      base: Number(msg.base != null ? msg.base : prev.base) || 0,
+    };
+    if (i >= 0) deathBags[i] = entry; else deathBags.push(entry);
+  } else if (i >= 0) deathBags.splice(i, 1);
+  if (playerDead) renderDeathBags(true);
+}
+function renderDeathBags(force = false) {
+  if (!deathBagsEl) return;
+  const sig = deathBags.map((b) => b.uid + '\u0001' + b.name + '\u0001' + b.cooldownUntil).join('\u0002');
+  if (!force && sig === deathBagsSig) { updateDeathBagStates(); return; }
+  deathBagsSig = sig;
+  deathBagsEl.replaceChildren();
+  for (const bag of deathBags) {
+    const btn = document.createElement('button');
+    btn.type = 'button'; btn.className = 'death-bag'; btn.dataset.uid = bag.uid;
+    btn.setAttribute('role', 'listitem');
+    const nm = document.createElement('span'); nm.className = 'bag-name'; nm.textContent = bag.name || 'Sleeping Bag';
+    const st = document.createElement('span'); st.className = 'bag-state'; st.textContent = '';
+    btn.appendChild(nm); btn.appendChild(st);
+    btn.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); respawnAtBag(bag.uid); });
+    deathBagsEl.appendChild(btn);
+  }
+  updateDeathBagStates();
+}
+function updateDeathBagStates() {
+  if (!deathBagsEl) return;
+  const kids = deathBagsEl.children;
+  for (let i = 0; i < kids.length; i++) {
+    const btn = kids[i];
+    const bag = deathBags.find((b) => b.uid === btn.dataset.uid);
+    if (!bag) continue;
+    const ms = bagRemainingMs(bag), avail = ms <= 0;
+    btn.disabled = !avail;
+    btn.classList.toggle('on-cooldown', !avail);
+    btn.setAttribute('aria-disabled', avail ? 'false' : 'true');
+    const st = btn.querySelector('.bag-state');
+    if (st) st.textContent = avail ? 'Available' : 'Cooldown ' + formatBagRemaining(ms);
+    btn.setAttribute('aria-label', (bag.name || 'Sleeping Bag') + (avail ? ', available' : ', on cooldown ' + formatBagRemaining(ms)));
+  }
+}
+// Called from the main loop: only re-renders countdown text while the death
+// screen is open; the authoritative expiry lives in the server timestamps.
+function updateDeathBags(dt) {
+  if (!playerDead) return;
+  deathBagsTimer -= dt;
+  if (deathBagsTimer > 0) return;
+  deathBagsTimer = 0.2;
+  updateDeathBagStates();
+}
+function respawnAtBag(uid) {
+  if (!playerDead) return false;
+  const bag = deathBags.find((b) => b.uid === uid);
+  if (!bag) return false;
+  if (bagRemainingMs(bag) > 0) { setDeathNotice('That sleeping bag is still on cooldown.'); return false; }
+  setDeathNotice('');
+  if (typeof MP !== 'undefined' && MP && MP.online && typeof MP.requestPlayerRespawn === 'function') return !!MP.requestPlayerRespawn('bag', uid);
+  const rec = (typeof findDeployByNet === 'function') ? findDeployByNet(uid) : null;
+  if (rec) return respawnPlayer({ x: rec.x, z: rec.z, y: rec.base, yaw: rec.yaw || 0 });
+  return false;
+}
+function respawnRandomBeach() {
+  if (!playerDead) return false;
+  setDeathNotice('');
+  if (typeof MP !== 'undefined' && MP && MP.online && typeof MP.requestPlayerRespawn === 'function') return !!MP.requestPlayerRespawn('random');
+  return respawnPlayer();
+}
+function applyRespawnRejected(msg) {
+  setDeathNotice((msg && msg.message) || 'Respawn was refused.');
+}
 
 function renderVitals(flashDamage = false) {
   const rows = [
@@ -404,6 +510,11 @@ function enterDeath(cause) {
   if (deathMessageEl) deathMessageEl.textContent = deathMessageFor(deathCause);
   document.body.classList.add('player-dead');
   if (deathEl) { deathEl.classList.add('open'); deathEl.setAttribute('aria-hidden', 'false'); }
+  // Project the player's owned sleeping bags immediately (local world records);
+  // the room's authoritative bags:state with server cooldown timestamps then
+  // replaces this projection as soon as it arrives.
+  deathBags = deathBagsFromWorld(); deathBagsOffset = 0; deathBagsSig = ''; deathBagsTimer = 0;
+  setDeathNotice(''); renderDeathBags(true);
   renderVitals();
   syncOverlay();
   try { if (respawnBtn) respawnBtn.focus({ preventScroll: true }); } catch (e) { /* older browsers */ }
@@ -423,12 +534,10 @@ function enterDeath(cause) {
   }
 }
 
-// Respawn is a fresh start at the island spawn: full health/hunger/water,
-// zeroed velocity and the original facing direction. The death screen's button
-// click is a user gesture, so requestLock() can immediately hide the cursor
-// and return straight to camera control.
-function respawnPlayer() {
-  if (!playerDead) return false;
+// Local respawn reset: shared by the server-authoritative player:respawned
+// handler, the offline solo fallback and the direct debug API. Takes an
+// optional {x,y,z,yaw} spawn; defaults to the island SPAWN point.
+function applyRespawnLocal(spawn) {
   playerDead = false;
   health = MAX_HEALTH; hunger = MAX_HUNGER; waterLevel = MAX_WATER;
   lastDamage = null; deathCause = '';
@@ -439,14 +548,24 @@ function respawnPlayer() {
   for (const k in keys) keys[k] = false;
   altHeld = false; altSnapT = 0; playerSprinting = false;
   ladderLaunch = false; ladderJumpLatch = false; ladderJumpTicks = 0; primaryHeld = false; furnaceHold = null; codeLockHold = null;
-  const [sx, , sz] = SPAWN;
-  pos.set(sx, sampleTerrain(sx, sz), sz); vel.set(0, 0, 0);
+  let sx, sy, sz, syaw;
+  if (spawn && Number.isFinite(Number(spawn.x)) && Number.isFinite(Number(spawn.z))) {
+    sx = Number(spawn.x); sz = Number(spawn.z);
+    sy = Number.isFinite(Number(spawn.y)) ? Number(spawn.y) : sampleTerrain(sx, sz);
+    syaw = Number.isFinite(Number(spawn.yaw)) ? Number(spawn.yaw) : Math.atan2(sx - cabin.x, sz - cabin.z);
+  } else {
+    [sx, , sz] = SPAWN;
+    sy = sampleTerrain(sx, sz);
+    syaw = Math.atan2(sx - cabin.x, sz - cabin.z);
+  }
+  pos.set(sx, sy, sz); vel.set(0, 0, 0);
   onGround = true; landPause = 0;
-  yaw = Math.atan2(sx - cabin.x, sz - cabin.z); headYaw = yaw; pitch = 0;
+  yaw = syaw; headYaw = yaw; pitch = 0;
   // A respawn is a fresh character, not the old backpack: replace EVERY
-  // inventory slot (upper grid + hotbar) with fresh copies of the spawn
-  // defaults, discard any drawn/chambered bow state and put the axe back in
-  // hand. The death backpack stays in the world for other players to loot.
+  // inventory slot (upper grid + hotbar) with fresh copies of the shared
+  // starter kit (one Rock + one Torch), discard any drawn/chambered bow state
+  // and put the Rock (slot 0) back in hand. The death backpack stays in the
+  // world for other players to loot.
   const freshInventory = makeDefaultInventory();
   for (let i = 0; i < inv.length; i++) inv[i] = freshInventory[i];
   BOW.chambered = 0; BOW.drawing = false; BOW.ready = false; BOW.rmbHeld = false; BOW.drawT = 0; BOW.returnT = 0;
@@ -455,27 +574,67 @@ function respawnPlayer() {
   selected = 0;
   if (typeof resetOperatorEquipment === 'function') resetOperatorEquipment(true);
   else if (typeof resetOperatorEquipment !== 'undefined') resetOperatorEquipment(true);
+  deathBags = []; deathBagsSig = ''; setDeathNotice('');
+  if (deathBagsEl) deathBagsEl.replaceChildren();
   renderSlots();
   selectHotbar(0);
   renderVitals();
-  if (MP && !applyingRemote) {
+  if (started) requestLock();
+  syncOverlay();
+  return true;
+}
+
+// Direct/offline respawn (kept synchronous for probes and the solo fallback):
+// resets locally at SPAWN (or the given spawn) and tells the server as the
+// legacy no-position reset. The normal death-screen buttons use the
+// server-authoritative random-beach / sleeping-bag request paths instead.
+function respawnPlayer(spawn) {
+  if (!playerDead) return false;
+  applyRespawnLocal(spawn);
+  if (typeof MP !== 'undefined' && MP && !applyingRemote) {
     // Health on the server only moves down from owner reports (or up through
     // this explicit respawn op), so a death screen click cannot be raced by a
     // stale ready-to-respawn state packet.
     MP.notifyRespawn();
     MP.syncNow();
   }
-  if (started) requestLock();
-  syncOverlay();
+  return true;
+}
+
+// Authoritative server respawn landing (player:respawned): adopt the server's
+// safe position and reset locally. Ignored when a legacy direct respawn
+// already reset us (avoids clobbering a fresh character after a late reply).
+function applyServerRespawn(msg) {
+  if (!playerDead) return false;
+  const spawn = msg && Number.isFinite(Number(msg.x)) && Number.isFinite(Number(msg.z))
+    ? { x: Number(msg.x), y: Number(msg.y), z: Number(msg.z), yaw: Number(msg.yaw) || 0 } : undefined;
+  applyRespawnLocal(spawn);
+  if (typeof MP !== 'undefined' && MP && MP.online) MP.syncNow();
   return true;
 }
 
 if (respawnBtn) respawnBtn.addEventListener('click', (e) => {
   e.preventDefault();
   e.stopPropagation();
-  respawnPlayer();
+  respawnRandomBeach();
 });
 renderVitals();
+
+// Probe/debug facade for the sleeping-bag death list and respawn requests.
+const deathUIAPI = {
+  get bags() { return deathBags.map((b) => ({ ...b, remainingMs: bagRemainingMs(b), available: bagRemainingMs(b) <= 0 })); },
+  get notice() { return deathNoticeEl ? deathNoticeEl.textContent : ''; },
+  get offsetMs() { return deathBagsOffset; },
+  setBags: setDeathBags, bagUpdate: applyDeathBagUpdate, render: renderDeathBags,
+  respawnAtBag, respawnRandomBeach, update: updateDeathBags,
+  get elements() {
+    return deathBagsEl ? [...deathBagsEl.querySelectorAll('.death-bag')].map((b) => ({
+      uid: b.dataset.uid, name: (b.querySelector('.bag-name') || {}).textContent || '',
+      state: (b.querySelector('.bag-state') || {}).textContent || '', disabled: !!b.disabled,
+    })) : [];
+  },
+};
+const renameUIAPI = { apply: applyCharacterRename, sync: syncRenameField, onOwnNameChanged, reject: applyRenameRejected };
 
 // Browsers reject pointer-lock requests made from an Escape keydown, which is
 // why closing the options menu with Escape used to leave a free cursor. The
@@ -485,17 +644,17 @@ renderVitals();
 // keyup is a harmless extra chance to acquire the lock.
 window.addEventListener('keydown', (e) => {
   if (!softLocked || locked || e.code === 'Escape') return;
-  if (optionsOpen || invOpen || craftOpen || furnaceOpen || furnaceRadialOpen || backpackOpen || chestOpen || BUILD.radialOpen || codePadOpen || codeLockRadialOpen) return;
+  if (optionsOpen || invOpen || craftOpen || furnaceOpen || furnaceRadialOpen || backpackOpen || chestOpen || BUILD.radialOpen || codePadOpen || codeLockRadialOpen || deployOverlayOpen()) return;
   requestLock();
 }, true);
 window.addEventListener('keyup', (e) => {
   if (e.code !== 'Escape' || !softLocked || locked) return;
-  if (optionsOpen || invOpen || craftOpen || furnaceOpen || furnaceRadialOpen || backpackOpen || chestOpen || BUILD.radialOpen || codePadOpen || codeLockRadialOpen) return;
+  if (optionsOpen || invOpen || craftOpen || furnaceOpen || furnaceRadialOpen || backpackOpen || chestOpen || BUILD.radialOpen || codePadOpen || codeLockRadialOpen || deployOverlayOpen()) return;
   requestLock();
 }, true);
 window.addEventListener('pointerdown', (e) => {
   if (!softLocked || locked) return;
-  if (optionsOpen || invOpen || craftOpen || furnaceOpen || furnaceRadialOpen || backpackOpen || chestOpen || BUILD.radialOpen || codePadOpen || codeLockRadialOpen) return;
+  if (optionsOpen || invOpen || craftOpen || furnaceOpen || furnaceRadialOpen || backpackOpen || chestOpen || BUILD.radialOpen || codePadOpen || codeLockRadialOpen || deployOverlayOpen()) return;
   requestLock();
 }, true);
 
@@ -512,7 +671,7 @@ function applyFov(value) {
 }
 
 function openOptions() {
-  if (playerDead || optionsOpen || invOpen || craftOpen || furnaceOpen || chestOpen || backpackOpen || BUILD.mode === 'build' || chatOpen || codePadOpen || codeLockRadialOpen) return;
+  if (playerDead || optionsOpen || invOpen || craftOpen || furnaceOpen || chestOpen || backpackOpen || BUILD.mode === 'build' || chatOpen || codePadOpen || codeLockRadialOpen || deployOverlayOpen()) return;
   setSoftLock(false);
   optionsOpen = true;
   optionsEl.classList.add('open');
@@ -520,6 +679,8 @@ function openOptions() {
   // dragged. Do not leave a movement key latched while the dialog is up.
   for (const k of ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ShiftLeft', 'ShiftRight', 'Space']) keys[k] = false;
   applyFov(camera.fov);
+  syncRenameField();
+  setNameStatus('', false);
   if (document.pointerLockElement && document.exitPointerLock) document.exitPointerLock();
   locked = false;
   syncOverlay();
@@ -531,7 +692,7 @@ function closeOptions(relock = true) {
   optionsOpen = false;
   optionsEl.classList.remove('open');
   try { fovSliderEl.blur(); } catch (e) { /* ignore */ }
-  if (relock && !invOpen && !craftOpen && !backpackOpen && !furnaceOpen && !chestOpen && !BUILD.radialOpen && !codePadOpen && !codeLockRadialOpen) requestLock();
+  if (relock && !invOpen && !craftOpen && !backpackOpen && !furnaceOpen && !chestOpen && !BUILD.radialOpen && !codePadOpen && !codeLockRadialOpen && !deployOverlayOpen()) requestLock();
   syncOverlay();
 }
 
@@ -556,6 +717,55 @@ if (mouseSensitivitySliderEl) {
 }
 applyMouseSensitivity(mouseSensitivity);
 
+// ---- Character rename (existing Escape/options panel) --------------------
+// One text field + APPLY in the same options panel. The server owns validation
+// and broadcasts player:renamed; only the display name changes, never the
+// stable player id/token/operator/ownership records.
+const characterNameInput = document.getElementById('character-name-input');
+const characterNameApply = document.getElementById('character-name-apply');
+const characterNameStatus = document.getElementById('character-name-status');
+function setNameStatus(text, isError = false) {
+  if (!characterNameStatus) return;
+  characterNameStatus.textContent = text || '';
+  characterNameStatus.classList.toggle('error', !!isError);
+}
+function syncRenameField() {
+  if (characterNameInput) characterNameInput.value = (typeof MP !== 'undefined' && MP && MP.name) || '';
+  if (characterNameApply) characterNameApply.disabled = !characterNameInput || !characterNameInput.value.trim();
+}
+function applyCharacterRename() {
+  const raw = characterNameInput ? characterNameInput.value : '';
+  const cleaned = String(raw || '').replace(/[\u0000-\u001f\u007f<>]/g, '').trim();
+  if (!cleaned) { setNameStatus('Name cannot be empty.', true); return false; }
+  if (cleaned.length > 18) { setNameStatus('Name must be 18 characters or fewer.', true); return false; }
+  if (typeof MP === 'undefined' || !MP || !MP.online || typeof MP.rename !== 'function') {
+    setNameStatus('Connect to the server to rename your character.', true);
+    return false;
+  }
+  setNameStatus('Saving…', false);
+  MP.rename(cleaned);
+  return true;
+}
+// Called by stage 17 when the authoritative own-name broadcast / rejection lands.
+function onOwnNameChanged(name, statusText, isError) {
+  if (characterNameInput && typeof name === 'string') characterNameInput.value = name;
+  if (characterNameApply && characterNameInput) characterNameApply.disabled = !characterNameInput.value.trim();
+  if (statusText) setNameStatus(statusText, !!isError);
+}
+function applyRenameRejected(msg) {
+  setNameStatus((msg && msg.message) || 'Rename rejected.', true);
+}
+if (characterNameInput) {
+  characterNameInput.addEventListener('input', () => {
+    if (characterNameApply) characterNameApply.disabled = !characterNameInput.value.trim();
+  });
+  characterNameInput.addEventListener('keydown', (e) => {
+    if (e.code === 'Enter' || e.code === 'NumpadEnter') { e.preventDefault(); e.stopPropagation(); applyCharacterRename(); }
+    else if (e.code === 'Escape') { e.preventDefault(); e.stopPropagation(); closeOptions(); }
+  });
+}
+if (characterNameApply) characterNameApply.addEventListener('click', (e) => { e.preventDefault(); applyCharacterRename(); });
+
 function toggleInventory(open, relock = true) {
   const want = open !== undefined ? open : !invOpen;
   if (want === invOpen) return;
@@ -578,8 +788,10 @@ document.addEventListener('keydown', (e) => {
   if (playerDead) return; // death screen owns input; its focused RESPAWN button handles Enter/Space
   if (codePadOpen) { handleCodePadKeyDown(e); return; }
   if (optionsOpen) {
+    const inName = e.target === characterNameInput;
     if (e.code === 'Escape') { e.preventDefault(); closeOptions(); }
-    else if (e.code === 'Tab' || e.code === 'Space') e.preventDefault();
+    else if (e.code === 'Enter' && inName) { e.preventDefault(); applyCharacterRename(); }
+    else if (!inName && (e.code === 'Tab' || e.code === 'Space')) e.preventDefault();
     return; // dialog owns keyboard input; gameplay hotkeys are inactive
   }
   if (chatOpen) {
@@ -641,6 +853,15 @@ document.addEventListener('keydown', (e) => {
     if (e.code === 'Escape') { closeCodeLockRadial(false); codeLockHold = null; openOptions(); e.preventDefault(); return; }
     e.preventDefault(); return;
   }
+  if (deployOverlayOpen()) {
+    // Sleeping bag / Tool Cupboard hold-E radial or bag dialog: Esc cancels,
+    // all other keys are inert while the overlay owns input.
+    if (e.code === 'Escape') {
+      e.preventDefault();
+      if (typeof cancelDeployOverlay === 'function') cancelDeployOverlay();
+    } else if (e.code === 'Tab' || e.code === 'Space') e.preventDefault();
+    return;
+  }
   if (e.code === 'Tab') {
     e.preventDefault();
     if (!e.repeat && (locked || softLocked || invOpen)) toggleInventory();
@@ -673,6 +894,10 @@ document.addEventListener('keydown', (e) => {
         if (tryPickupHemp()) return;
         if (!e.repeat && typeof tryPickupBerry === 'function' && tryPickupBerry()) return;
         if (e.repeat) return;
+      // Tool Cupboard and sleeping bag hold-E gestures: tap/hold resolves in
+      // their own hold state machines (stage 13); non-owners get no radial.
+      if (typeof tryCupboardHold === 'function' && tryCupboardHold()) return;
+      if (typeof tryBagHold === 'function' && tryBagHold()) return;
       const lockHit = codeLockUnderCrosshair();
       if (lockHit && !codeLockHold) {
         codeLockHold = { door: lockHit.door, t: 0, active: false, down: true };
@@ -696,7 +921,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 renderer.domElement.addEventListener('mousedown', (e) => {
-  if (playerDead || craftOpen || furnaceOpen || furnaceRadialOpen || backpackOpen || chestOpen || chatOpen || codePadOpen || codeLockRadialOpen) return; // death/dialogs own the pointer
+  if (playerDead || craftOpen || furnaceOpen || furnaceRadialOpen || backpackOpen || chestOpen || chatOpen || codePadOpen || codeLockRadialOpen || deployOverlayOpen()) return; // death/dialogs own the pointer
   // Clicking the world with the inventory open closes it.
   if (invOpen && e.button === 0) { toggleInventory(false); return; }
   // After the one-time start title is gone, losing the pointer lock (for
@@ -723,6 +948,11 @@ renderer.domElement.addEventListener('mousedown', (e) => {
       startSwing();
     }
   } else if (e.button === 2) {
-    startBowDraw();
+    // Holding the Torch: right-click toggles its light on/off (no fuel); the
+    // torch always starts off on equip and when switching away. Every other
+    // item keeps the existing RMB behaviour (bow draw / hammer upgrade wheel /
+    // build-piece wheel), so torch RMB cannot conflict with them.
+    if (vmId === 'torch' && typeof toggleTorch === 'function') { e.preventDefault(); toggleTorch(); }
+    else startBowDraw();
   }
 });

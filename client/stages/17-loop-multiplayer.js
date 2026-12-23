@@ -24,6 +24,7 @@ function bowTipNdcNow() {
 function createGameMultiplayer() {
   const S = {
     id: null, name: '', color: '#4f8fc0', room: 'main', online: false,
+    operator: false,
     status: 'connecting', statusLabel: 'Connecting…', everWelcomed: false,
     players: new Map(), peerBuilds: new Map(), peerDeploys: new Map(),
     tasks: new Map(),
@@ -246,6 +247,7 @@ function createGameMultiplayer() {
       x: s.x, y: s.y, z: s.z, yaw: s.yaw, headYaw: s.headYaw, pitch: s.pitch,
       moving: !!s.moving, sprinting: !!s.sprinting, onGround: s.onGround !== false, speed: Number(s.speed) || 0,
       tool: s.tool || '', swing: s.swing ? { tool: s.swing.tool, t: s.swing.t } : null,
+      torchLit: s.torchLit === true,
       bow: s.bow ? { drawing: !!s.bow.drawing, ready: !!s.bow.ready, drawT: Number(s.bow.drawT) || 0 } : null,
       vx: Number(s.vx) || 0, vz: Number(s.vz) || 0,
       crouching: !!s.crouching, crouchBlend: Number(s.crouchBlend) || 0,
@@ -307,6 +309,7 @@ function createGameMultiplayer() {
       d.pitch += (t.pitch - d.pitch) * ease;
       d.moving = t.moving; d.sprinting = t.sprinting; d.onGround = t.onGround; d.speed = t.speed;
       d.tool = t.tool; d.swing = t.swing; d.bow = t.bow;
+      d.torchLit = t.torchLit === true;
       d.vx = t.vx; d.vz = t.vz; d.crouching = t.crouching; d.crouchBlend = t.crouchBlend; d.anim = t.anim;
       d.equipment = t.equipment || {};
       if (r.avatar.isOperatorAvatar) updateOperatorRemoteAvatar(r.avatar, dt, d, t.equipment || {});
@@ -567,7 +570,9 @@ function createGameMultiplayer() {
     const peerBuild = S.peerBuilds.get(msg.owner) || new Map();
     const data = msg.data || {};
     const hostId = peerBuild.has(data.hostNid) ? peerBuild.get(data.hostNid) : null;
-    if (hostId == null) return;
+    // A sleeping bag may be placed directly on the ground (no host build), so
+    // host-less replicas are accepted for it; a Tool Cupboard sits on a slab.
+    if (hostId == null && msg.type !== 'sleeping_bag') return;
     let rec = null;
     withRemoteApply(() => {
       if (isDoorType(msg.type)) {
@@ -579,6 +584,10 @@ function createGameMultiplayer() {
         rec = placeFurnace({ hostId, supportId: hostId, x: data.x, z: data.z, base: data.base, yaw: data.yaw });
       } else if (msg.type === 'chest' || msg.type === 'small_chest') {
         rec = placeChest({ type: msg.type, hostId, supportId: hostId, x: data.x, z: data.z, base: data.base, yaw: data.yaw });
+      } else if (msg.type === 'sleeping_bag' && typeof placeSleepingBagReplica === 'function') {
+        rec = placeSleepingBagReplica(msg, hostId);
+      } else if (msg.type === 'tool_cupboard' && typeof placeToolCupboardReplica === 'function') {
+        rec = placeToolCupboardReplica(msg, hostId);
       }
       if (rec) {
         rec.netUid = msg.uid; rec.netNid = msg.nid; rec.netOwner = msg.owner;
@@ -589,6 +598,11 @@ function createGameMultiplayer() {
         }
         if (rec.type === 'furnace') applyFurnaceState(rec, msg.state);
         if (rec.type === 'chest' || rec.type === 'small_chest') applyChestState(rec, msg.state);
+        if (rec.type === 'tool_cupboard') rec.authorized = Array.isArray(msg.authorized) ? msg.authorized.slice() : [];
+        if (rec.type === 'sleeping_bag') {
+          if (typeof data.name === 'string' && data.name) rec.name = data.name;
+          if (Number.isFinite(Number(data.cooldownUntil))) rec.cooldownUntil = Number(data.cooldownUntil);
+        }
       }
     });
   }
@@ -1064,6 +1078,8 @@ function createGameMultiplayer() {
   function applyWelcome(msg) {
     const wasWelcomed = S.everWelcomed;
     S.id = msg.id; S.name = msg.name; S.color = msg.color; S.room = msg.room;
+    S.operator = !!(msg.you && msg.you.operator === true);
+    client.name = msg.name || client.name;
     S.online = true; S.everWelcomed = true; S.hudDirty = true;
     // The deterministic static scenery colliders (including the original
     // cabin boxes) exist before any restored/spawned dynamic structures are
@@ -1317,6 +1333,98 @@ function createGameMultiplayer() {
     return true;
   }
 
+  // ---- Base-game prerequisite state handlers ------------------------------
+  // Display rename: only the name changes everywhere; ids/tokens/operators/
+  // ownership stay keyed by the stable player id.
+  function applyPlayerRenamed(msg) {
+    if (!msg || !msg.id || typeof msg.name !== 'string') return;
+    if (msg.id === S.id) {
+      S.name = msg.name; client.name = msg.name; S.hudDirty = true;
+      if (typeof onOwnNameChanged === 'function') onOwnNameChanged(msg.name, 'Name updated.', false);
+    } else {
+      const r = S.players.get(msg.id);
+      if (r) {
+        r.name = msg.name;
+        if (r.avatar && typeof r.avatar.setName === 'function') r.avatar.setName(msg.name);
+      }
+    }
+    renderHud();
+  }
+  // Torch lit state broadcasts: remote avatars show/hide their flame and feed
+  // the torch light pool; the local client adopts an authoritative refusal.
+  function applyPlayerTorch(msg) {
+    if (!msg || !msg.id) return;
+    const lit = msg.lit === true;
+    if (msg.id === S.id) {
+      if (!lit) {
+        if (typeof torchAPI !== 'undefined' && torchAPI && typeof torchAPI.setLit === 'function') torchAPI.setLit(false);
+        else if (typeof setTorchLitState === 'function') setTorchLitState(false);
+      }
+      return;
+    }
+    const r = S.players.get(msg.id);
+    if (r) {
+      if (r.display) r.display.torchLit = lit;
+      if (r.target) r.target.torchLit = lit;
+      if (r.avatar && typeof r.avatar.setTorchLit === 'function') r.avatar.setTorchLit(lit);
+    }
+  }
+  // A deployable placement the server refused: remove the optimistic local
+  // record, hand the item back to the local hotbar (the server never charged
+  // its profile inventory) and push the corrected loadout.
+  function applyDeployRejected(msg) {
+    S.lastDeployReject = { uid: msg.uid || null, nid: msg.nid || null, type: msg.type || null, reason: msg.reason || 'rejected', at: performance.now() };
+    const uid = msg.uid || null;
+    let rec = uid ? findDeployByNet(uid) : null;
+    if (!rec && uid) rec = DEPLOY.placed.find((q) => (q.netUid || ownUid('e', q.id)) === uid) || null;
+    if (rec) {
+      withRemoteApply(() => removeDeployable(rec));
+      if (msg.type && ITEMS[msg.type]) addItem(msg.type, 1);
+      renderSlots();
+      try { selectHotbar(selected); } catch (e) { /* ignore */ }
+      syncLoadoutNow(true);
+    }
+    buildFeedback('Placement rejected: ' + String(msg.reason || 'server said no').replace(/_/g, ' ') + '. Your item was returned.');
+    return !!rec;
+  }
+  function applyDeployPickupRejected(msg) {
+    S.lastPickupReject = { uid: msg.uid || null, reason: msg.reason || 'rejected', at: performance.now() };
+    buildFeedback('Pickup rejected: ' + String(msg.reason || 'server said no').replace(/_/g, ' ') + '.');
+    return true;
+  }
+  function applyCupboardSet(msg) {
+    if (!msg || !msg.uid) return;
+    if (typeof applyRemoteCupboardSet === 'function') { try { applyRemoteCupboardSet(msg); } catch (e) { /* ignore */ } }
+    const rec = findDeployByNet(msg.uid);
+    if (rec && rec.type === 'tool_cupboard') {
+      rec.authorized = Array.isArray(msg.authorized) ? msg.authorized.slice() : [];
+      if (typeof onCupboardAuthChanged === 'function') { try { onCupboardAuthChanged(rec, msg); } catch (e) { /* ignore */ } }
+    }
+  }
+  function applyBagUpdate(msg) {
+    if (!msg || !msg.uid) return;
+    if (typeof applyRemoteBagUpdate === 'function') { try { applyRemoteBagUpdate(msg); } catch (e) { /* ignore */ } }
+    const rec = findDeployByNet(msg.uid);
+    if (rec && rec.type === 'sleeping_bag') {
+      if (typeof msg.name === 'string' && msg.name) rec.name = msg.name;
+      if (msg.owner) rec.netOwner = msg.owner;
+      if (Number.isFinite(Number(msg.cooldownUntil))) rec.cooldownUntil = Number(msg.cooldownUntil);
+    }
+    applyDeathBagUpdate(msg);
+    if (typeof handleBagUpdateUi === 'function') { try { handleBagUpdateUi(msg); } catch (e) { /* ignore */ } }
+    S.hudDirty = true;
+  }
+  function applyBagRejected(msg) {
+    S.lastBagReject = { op: msg.op || null, uid: msg.uid || null, reason: msg.reason || 'rejected', at: performance.now() };
+    if (typeof handleBagRejected === 'function') { try { handleBagRejected(msg); } catch (e) { /* ignore */ } }
+    return true;
+  }
+  function applyCupboardRejected(msg) {
+    S.lastCupboardReject = { op: msg.op || null, uid: msg.uid || null, reason: msg.reason || 'rejected', at: performance.now() };
+    if (typeof handleCupboardRejected === 'function') { try { handleCupboardRejected(msg); } catch (e) { /* ignore */ } }
+    return true;
+  }
+
   function handleMessage(msg) {
     switch (msg.t) {
       case 'welcome': applyWelcome(msg); break;
@@ -1328,6 +1436,16 @@ function createGameMultiplayer() {
         }
         break;
       case 'player:state': applyRemotePlayerState(msg.state); break;
+      case 'player:renamed': applyPlayerRenamed(msg); break;
+      case 'player:rename:rejected': if (typeof applyRenameRejected === 'function') applyRenameRejected(msg); break;
+      case 'player:torch': applyPlayerTorch(msg); break;
+      case 'player:respawned': if (typeof applyServerRespawn === 'function') applyServerRespawn(msg); break;
+      case 'player:respawn:rejected': if (typeof applyRespawnRejected === 'function') applyRespawnRejected(msg); break;
+      case 'bags:state': if (typeof setDeathBags === 'function') setDeathBags(msg); break;
+      case 'bag:update': applyBagUpdate(msg); break;
+      case 'bag:rejected': applyBagRejected(msg); break;
+      case 'cupboard:set': applyCupboardSet(msg); break;
+      case 'cupboard:rejected': applyCupboardRejected(msg); break;
       case 'player:hit': applyPlayerHit(msg); break;
       case 'player:heal': applyPlayerHeal(msg); break;
       case 'player:fed': applyPlayerFed(msg); break;
@@ -1360,6 +1478,8 @@ function createGameMultiplayer() {
       case 'build:tier': applyRemoteBuildTier(msg); break;
       case 'build:rejected': applyBuildRejected(msg); break;
       case 'build:upgrade:rejected': applyBuildUpgradeRejected(msg); break;
+      case 'deploy:rejected': applyDeployRejected(msg); break;
+      case 'deploy:pickup:rejected': applyDeployPickupRejected(msg); break;
       case 'deploy:add': applyRemoteDeployAdd(msg, false); break;
       case 'deploy:remove': applyRemoteDeployRemove(msg.uid); break;
       case 'door:set': {
@@ -1485,6 +1605,11 @@ function createGameMultiplayer() {
     else if (rec.type === 'ladder') data = { hostNid: rec.hostId, x: rec.x, z: rec.z, base: rec.base, yaw: rec.yaw,
       nx: rec.normal.x, nz: rec.normal.z, tx: rec.tangent.x, tz: rec.tangent.z };
     else if (rec.type === 'chest' || rec.type === 'small_chest') data = { hostNid: rec.hostId, x: rec.x, z: rec.z, base: rec.base, yaw: rec.yaw, supportType: rec.supportType };
+    else if (rec.type === 'sleeping_bag' || rec.type === 'tool_cupboard') data = {
+      hostNid: rec.hostId != null ? rec.hostId : (rec.supportId != null ? rec.supportId : null),
+      x: rec.x, z: rec.z, base: rec.base, yaw: rec.yaw,
+      supportType: rec.supportType || (rec.hostId == null ? 'ground' : ''),
+    };
     else data = { hostNid: rec.hostId, x: rec.x, z: rec.z, base: rec.base, top: rec.top, yaw: rec.yaw, supportType: rec.supportType };
     client.op('deploy:add', { nid: rec.id, type: rec.type, data,
       ...(rec.type === 'furnace' ? { state: furnaceStateOf(rec) } : {}),
@@ -1493,6 +1618,44 @@ function createGameMultiplayer() {
   function publishDeployRemove(rec) {
     if (!client.online) return;
     client.op('deploy:remove', { uid: rec.netUid || ownUid('e', rec.id) });
+  }
+  // Server-validated Hammer pickup request (the room removes the record and
+  // returns the item through inventory:set only when every check passes).
+  function publishDeployPickup(rec) {
+    if (!client.online || !rec) return false;
+    return client.op('deploy:pickup', { uid: rec.netUid || ownUid('e', rec.id) });
+  }
+  function publishTorch(lit) {
+    if (!client.online) return false;
+    return client.op('player:torch', { lit: !!lit });
+  }
+  function publishCupboardSetSelf(uid, authorized) {
+    if (!client.online || !uid) return false;
+    return client.op('cupboard:set-self', { uid: String(uid), authorized: !!authorized });
+  }
+  function publishCupboardClear(uid) {
+    if (!client.online || !uid) return false;
+    return client.op('cupboard:clear', { uid: String(uid) });
+  }
+  function publishBagRename(uid, name) {
+    if (!client.online || !uid) return false;
+    return client.op('bag:rename', { uid: String(uid), name: String(name) });
+  }
+  function publishBagGive(uid, to) {
+    if (!client.online || !uid || !to) return false;
+    return client.op('bag:give', { uid: String(uid), to: String(to) });
+  }
+  function renamePlayer(name) {
+    if (!client.online) return false;
+    return client.op('player:rename', { name: String(name) });
+  }
+  // Death-screen respawn request: 'random' = server-authoritative dry beach
+  // point (never touches bag cooldowns); 'bag' = owned available sleeping bag.
+  function requestPlayerRespawn(kind, bagUid) {
+    if (!client.online) return false;
+    const payload = { kind: kind === 'bag' ? 'bag' : 'random' };
+    if (payload.kind === 'bag' && bagUid) payload.bagUid = String(bagUid);
+    return client.op('player:respawn', payload);
   }
   function publishDoor(door) {
     if (!client.online || !door || !isDoorType(door.type)) return;
@@ -1770,7 +1933,13 @@ function createGameMultiplayer() {
         const nearbyTrees = trees.filter((t) => t.state === 'alive' && Math.hypot(t.base.x - hit.x, t.base.z - hit.z) <= treeRadius)
           .sort((a, b) => Math.hypot(a.base.x - hit.x, a.base.z - hit.z) - Math.hypot(b.base.x - hit.x, b.base.z - hit.z)).slice(0, buildRequestScene ? 96 : 64)
           .map((t) => ({ index: t.netIndex, x: t.base.x, y: t.base.y, z: t.base.z, radius: t.col.r, species: t.sp }));
-        payload.scene = { resources, trees: nearbyTrees };
+        // Hemp bushes are the real cloth source for Sleeping Bag / Torch
+        // crafting in the retrofitted Slice B builder bootstrap (30 cloth).
+        const nearbyHemp = (typeof hempBushes !== 'undefined' ? hempBushes : [])
+          .filter((b) => b && b.alive !== false && Math.hypot(b.x - hit.x, b.z - hit.z) <= treeRadius)
+          .sort((a, b) => Math.hypot(a.x - hit.x, a.z - hit.z) - Math.hypot(b.x - hit.x, b.z - hit.z)).slice(0, buildRequestScene ? 48 : 16)
+          .map((b) => ({ id: b.id, x: b.x, y: b.y, z: b.z, radius: b.radius, scale: b.scale, yaw: b.yaw, variant: b.variant }));
+        payload.scene = { resources, trees: nearbyTrees, hemp: nearbyHemp };
       }
     }
     // /walkto ships the current compact static collision catalog first (same
@@ -1787,7 +1956,9 @@ function createGameMultiplayer() {
     client.op('player:state', { state: {
       x: pos.x, y: pos.y, z: pos.z, yaw, headYaw, pitch,
       moving: speed > 0.15, sprinting: !!playerSprinting, onGround, speed: +speed.toFixed(3),
-      tool: vmId || '', swing: swingT >= 0 && swingTool ? { tool: swingTool, t: +THREE.MathUtils.clamp(swingT, 0, 1).toFixed(3) } : null,
+      tool: vmId || '',
+      torchLit: vmId === 'torch' && typeof torchAPI !== 'undefined' && !!torchAPI && torchAPI.lit === true,
+      swing: swingT >= 0 && swingTool ? { tool: swingTool, t: +THREE.MathUtils.clamp(swingT, 0, 1).toFixed(3) } : null,
       bow: vmId === 'bow' ? { drawing: !!BOW.drawing, ready: !!BOW.ready, drawT: +BOW.drawT.toFixed(3) } : null,
       vx: +vel.x.toFixed(3), vz: +vel.z.toFixed(3),
       crouching: !!playerCrouching, crouchBlend: +(typeof playerCrouchBlend === 'number' ? playerCrouchBlend : 0).toFixed(3),
@@ -1847,6 +2018,7 @@ function createGameMultiplayer() {
     get id() { return S.id; },
     get name() { return S.name; },
     get color() { return S.color; },
+    get operator() { return S.operator === true; },
     get room() { return S.room; },
     get playerToken() { return client.playerToken; },
     get status() { return client.status; },
@@ -1864,7 +2036,7 @@ function createGameMultiplayer() {
     },
     get remoteArrows() { return [...S.remoteArrows.values()]; },
     get botTasks() { return [...S.tasks.values()].map((t) => JSON.parse(JSON.stringify(t))); },
-    get stats() { return { localDropUpdates: S.localDropUpdates, lastSendAt: S.lastSendAt, status: client.status, navSync: S.navSyncLast ? { ...S.navSyncLast } : null, navSyncCount: S.navSyncCount, navSyncStats: { ...S.navStats, dirty: !!S.navDirty, catalogSig: S.navCatalogSig, colliders: colliders.length }, lastBuildReject: S.lastBuildReject || null, lastUpgradeReject: S.lastUpgradeReject || null, lastInventorySet: S.lastInventorySet || null, lastBuildTierEvent: lastBuildTierEvent ? { ...lastBuildTierEvent } : null }; },
+    get stats() { return { localDropUpdates: S.localDropUpdates, lastSendAt: S.lastSendAt, status: client.status, navSync: S.navSyncLast ? { ...S.navSyncLast } : null, navSyncCount: S.navSyncCount, navSyncStats: { ...S.navStats, dirty: !!S.navDirty, catalogSig: S.navCatalogSig, colliders: colliders.length }, lastBuildReject: S.lastBuildReject || null, lastUpgradeReject: S.lastUpgradeReject || null, lastDeployReject: S.lastDeployReject || null, lastPickupReject: S.lastPickupReject || null, lastBagReject: S.lastBagReject || null, lastCupboardReject: S.lastCupboardReject || null, lastInventorySet: S.lastInventorySet || null, lastBuildTierEvent: lastBuildTierEvent ? { ...lastBuildTierEvent } : null }; },
     get chat() { return { open: chatOpen, messages: chatMessages.map((m) => ({ ...m })), input: chatInputEl ? chatInputEl.value : '' }; },
     client,
     update,
@@ -1873,6 +2045,7 @@ function createGameMultiplayer() {
     publishPlayerHit, publishGunFire, notifyRespawn, publishDeath, publishBackpackSet,
     playerCanCarryArrow, isPlayerPresent, capturePlayerEmbed,
     publishBuildAdd, publishBuildRemove, publishBuildUpgrade, publishDeployAdd, publishDeployRemove, publishDoor, publishFurnace, publishChest,
+    publishDeployPickup, publishTorch, publishCupboardSetSelf, publishCupboardClear, publishBagRename, publishBagGive, requestPlayerRespawn, rename: renamePlayer,
     publishLockPlace, publishLockSetCode, publishLockAuthorize, publishLockUnlock, publishLockRemove, publishLockKnock,
     publishDropAdd, publishDropUpdate, publishDropRemove,
     armC4: publishC4Arm,
@@ -1901,7 +2074,7 @@ if (DUST_QUALITY.lowEnd) applyLowEndMaterialDowngrade();
 animate();
 
 // Debug hook for browser console inspection.
-window.__island = { scene, camera, renderer, terrain, water, sampleTerrain, groundAt, playerGroundAt, cabin, floorRegions, addItem, items: ITEMS, itemModels: ITEM_MODELS, player: { pos, vel }, keys, get walkSpeed() { return WALK_SPEED; }, get runSpeed() { return RUN_SPEED; }, get airMove() { return AIR_MOVE; }, get airControl() { return AIR_CONTROL; }, get jumpVelocity() { return JUMP_VELOCITY; }, get jumpHeight() { return JUMP_HEIGHT; }, get wallTopMargin() { return WALL_TOP_MARGIN; }, setYaw: (v) => { yaw = v; headYaw = v; }, setPitch: (v) => { pitch = v; }, get yaw() { return yaw; }, get headYaw() { return headYaw; }, get altHeld() { return altHeld; }, get optionsOpen() { return optionsOpen; }, get started() { return started; }, warp: (x, z) => { pos.set(x, groundAt(x, z), z); vel.set(0, 0, 0); onGround = true; }, tick: updatePlayer, get onGround() { return onGround; }, get landPause() { return landPause; }, colliderCount: colliders.length, colliders, treeCount, trees, CHOP_HITS, TREE_WOOD_PER_HIT, RESOURCE_NODE_HITS, resourceNodes, resourceTypes: RESOURCE_TYPES, get sparkStats() { return { ...SPARK_STATS, active: sparks.length }; }, get swingState() { const pose = swingT >= 0 && swingTool && SWING_ANIM[swingTool] ? swingPose(swingTool, THREE.MathUtils.clamp(swingT, 0, 1)) : null; return { t: swingT, tool: swingTool, cooldown: swingCooldown, primaryHeld, pose }; }, swing: startSwing, pickaxeHit, chopHit, get swingCfg() { return { axe: { ...SWING_CFG.axe }, pickaxe: { ...SWING_CFG.pickaxe } }; }, swingPoseAt: (tool, u) => swingPose(tool, u), get swingAnimKeys() { return SWING_ANIM; }, get swinging() { return swingT >= 0; }, get vm() { return vmId; }, get vmGroup() { return vmGroup; }, get vmBowRest() { return { p: VM_BOW_REST.p.slice(), r: VM_BOW_REST.r.slice() }; }, get vmBowAim() { return { p: VM_BOW_AIM.p.slice(), r: VM_BOW_AIM.r.slice() }; }, get vmSway() { return { phase: VM_SWAY.phase, blend: VM_SWAY.blend, sprintMix: VM_SWAY.sprintMix, rate: VM_SWAY.rate, offset: { ...VM_SWAY.offset } }; }, get sprintingNow() { return playerSprinting; }, get bow() { return { drawTime: BOW.drawTime, chambered: BOW.chambered, magazineSize: BOW.magazineSize, drawing: BOW.drawing, drawT: BOW.drawT, drawProgress: BOW.drawing ? BOW.drawT / BOW.drawTime : 0, ready: BOW.ready, rmbHeld: BOW.rmbHeld, shots: BOW.shots, ammo: countArrows(), returnT: BOW.returnT, returnTime: BOW.returnTime }; }, get bowArrowView() { return vmBowArrow; }, get bowTipNdc() { return bowTipNdcNow(); }, get arrowProjectiles() { return flyingArrows; }, get arrowSpeed() { return ARROW_SPEED; }, bowStart: startBowDraw, bowRelease: releaseBowDraw, bowFire: tryFireBow, get vmLookSway() { return { yawVel: VM_LOOK.yawVel, pitchVel: VM_LOOK.pitchVel, rawYawVel: VM_LOOK.rawYawVel, rawPitchVel: VM_LOOK.rawPitchVel, targetX: VM_LOOK.targetX, targetY: VM_LOOK.targetY, x: VM_LOOK.x, y: VM_LOOK.y, maxX: VM_LOOK.maxX, maxY: VM_LOOK.maxY, ref: VM_LOOK.ref, velTau: VM_LOOK.velTau, offsetTau: VM_LOOK.offsetTau }; }, treeDebug, treePositions, treeBillboards, get treeSpCounts() { return SPECIES.map((s) => s.trees.length); }, species: SPECIES.map((s) => ({ id: s.id, trunkColor: s.trunkColor, canopyColor: s.canopyColor })), boulderCount, boulderPositions, logCount, branchCount, logPositions, branchPositions, woodDiag, setDayTime: (t) => { timeOfDay = ((t % 1) + 1) % 1; if (MP && MP.online) MP.setClock(timeOfDay); }, dayLength: DAY_LENGTH, get timeOfDay() { return timeOfDay; }, chat: { get open() { return chatOpen; }, get messages() { return chatMessages; }, get input() { return chatInputEl.value; }, openChat, closeChat, sendChatMessage }, inventory: { slots: inv, dropped, defaults: () => makeDefaultInventory(), get open() { return invOpen; }, get selected() { return selected; }, get target() { return target; }, toggle: toggleInventory, selectHotbar, throwItem, tryPickup, setLocked: (v) => { locked = v; syncOverlay(); } }, build: buildAPI, deploy: deployAPI, furnace: deployAPI, foliage: foliageAPI, treeModels: treeModelAPI, buildModels: buildModelsAPI, shortGrass: shortGrassAPI, grass: shortGrassAPI, multiplayer: MP, damagePlayer, respawnPlayer, get vitals() { return vitalsSnapshot(); }, get bloodStats() { return { ...BLOOD_STATS, active: bloodDrops.length, config: BLOOD_CONFIG }; }, get arrowHitStats() { return { ...ARROW_HIT_STATS }; }, spawnBloodSplatter, get billboardDist() { return BILLBOARD_DIST; }, backpacks: backpackAPI, corpses: corpseAPI, buildingShards: buildingShardsAPI, guns: gunAPI, GUN_VIEW_POSES, gunViewCamera, gunViewScene, get vmGunPose() { return isGunViewId(vmId) ? { id: vmId, reference: GUN_VIEW_POSES[vmId].reference, rest: GUN_VIEW_POSES[vmId].rest, position: vmGroup.position.toArray(), rotation: vmGroup.rotation.toArray().slice(0, 3), quaternion: vmGroup.quaternion.toArray(), groupScale: vmGroup.scale.toArray(), modelScale: GUN_VIEW_POSES[vmId].scale, cameraFov: gunViewCamera.fov, overlayPass: vmGroup.parent === gunViewCamera, children: vmMesh ? vmMesh.children.length : 0 } : null; } };
+window.__island = { scene, camera, renderer, terrain, water, sampleTerrain, groundAt, playerGroundAt, cabin, floorRegions, addItem, items: ITEMS, itemModels: ITEM_MODELS, player: { pos, vel }, keys, get walkSpeed() { return WALK_SPEED; }, get runSpeed() { return RUN_SPEED; }, get airMove() { return AIR_MOVE; }, get airControl() { return AIR_CONTROL; }, get jumpVelocity() { return JUMP_VELOCITY; }, get jumpHeight() { return JUMP_HEIGHT; }, get wallTopMargin() { return WALL_TOP_MARGIN; }, setYaw: (v) => { yaw = v; headYaw = v; }, setPitch: (v) => { pitch = v; }, get yaw() { return yaw; }, get headYaw() { return headYaw; }, get altHeld() { return altHeld; }, get optionsOpen() { return optionsOpen; }, get started() { return started; }, warp: (x, z) => { pos.set(x, groundAt(x, z), z); vel.set(0, 0, 0); onGround = true; }, tick: updatePlayer, get onGround() { return onGround; }, get landPause() { return landPause; }, colliderCount: colliders.length, colliders, treeCount, trees, CHOP_HITS, TREE_WOOD_PER_HIT, RESOURCE_NODE_HITS, resourceNodes, resourceTypes: RESOURCE_TYPES, get sparkStats() { return { ...SPARK_STATS, active: sparks.length }; }, get swingState() { const pose = swingT >= 0 && swingTool && SWING_ANIM[swingTool] ? swingPose(swingTool, THREE.MathUtils.clamp(swingT, 0, 1)) : null; return { t: swingT, tool: swingTool, cooldown: swingCooldown, primaryHeld, pose }; }, swing: startSwing, pickaxeHit, chopHit, get swingCfg() { return Object.fromEntries(Object.entries(SWING_CFG).map(([k, v]) => [k, { ...v }])); }, rules: globalThis.DustRules, swingPoseAt: (tool, u) => swingPose(tool, u), get swingAnimKeys() { return SWING_ANIM; }, get swinging() { return swingT >= 0; }, get vm() { return vmId; }, get vmGroup() { return vmGroup; }, get vmBowRest() { return { p: VM_BOW_REST.p.slice(), r: VM_BOW_REST.r.slice() }; }, get vmBowAim() { return { p: VM_BOW_AIM.p.slice(), r: VM_BOW_AIM.r.slice() }; }, get vmSway() { return { phase: VM_SWAY.phase, blend: VM_SWAY.blend, sprintMix: VM_SWAY.sprintMix, rate: VM_SWAY.rate, offset: { ...VM_SWAY.offset } }; }, get sprintingNow() { return playerSprinting; }, get bow() { return { drawTime: BOW.drawTime, chambered: BOW.chambered, magazineSize: BOW.magazineSize, drawing: BOW.drawing, drawT: BOW.drawT, drawProgress: BOW.drawing ? BOW.drawT / BOW.drawTime : 0, ready: BOW.ready, rmbHeld: BOW.rmbHeld, shots: BOW.shots, ammo: countArrows(), returnT: BOW.returnT, returnTime: BOW.returnTime }; }, get bowArrowView() { return vmBowArrow; }, get bowTipNdc() { return bowTipNdcNow(); }, get arrowProjectiles() { return flyingArrows; }, get arrowSpeed() { return ARROW_SPEED; }, bowStart: startBowDraw, bowRelease: releaseBowDraw, bowFire: tryFireBow, get vmLookSway() { return { yawVel: VM_LOOK.yawVel, pitchVel: VM_LOOK.pitchVel, rawYawVel: VM_LOOK.rawYawVel, rawPitchVel: VM_LOOK.rawPitchVel, targetX: VM_LOOK.targetX, targetY: VM_LOOK.targetY, x: VM_LOOK.x, y: VM_LOOK.y, maxX: VM_LOOK.maxX, maxY: VM_LOOK.maxY, ref: VM_LOOK.ref, velTau: VM_LOOK.velTau, offsetTau: VM_LOOK.offsetTau }; }, treeDebug, treePositions, treeBillboards, get treeSpCounts() { return SPECIES.map((s) => s.trees.length); }, species: SPECIES.map((s) => ({ id: s.id, trunkColor: s.trunkColor, canopyColor: s.canopyColor })), boulderCount, boulderPositions, logCount, branchCount, logPositions, branchPositions, woodDiag, setDayTime: (t) => { timeOfDay = ((t % 1) + 1) % 1; if (MP && MP.online) MP.setClock(timeOfDay); }, dayLength: DAY_LENGTH, get timeOfDay() { return timeOfDay; }, chat: { get open() { return chatOpen; }, get messages() { return chatMessages; }, get input() { return chatInputEl.value; }, openChat, closeChat, sendChatMessage }, inventory: { slots: inv, dropped, defaults: () => makeDefaultInventory(), get open() { return invOpen; }, get selected() { return selected; }, get target() { return target; }, toggle: toggleInventory, selectHotbar, throwItem, tryPickup, setLocked: (v) => { locked = v; syncOverlay(); } }, build: buildAPI, deploy: deployAPI, furnace: deployAPI, foliage: foliageAPI, treeModels: treeModelAPI, buildModels: buildModelsAPI, shortGrass: shortGrassAPI, grass: shortGrassAPI, multiplayer: MP, damagePlayer, respawnPlayer, get vitals() { return vitalsSnapshot(); }, get bloodStats() { return { ...BLOOD_STATS, active: bloodDrops.length, config: BLOOD_CONFIG }; }, get arrowHitStats() { return { ...ARROW_HIT_STATS }; }, spawnBloodSplatter, get billboardDist() { return BILLBOARD_DIST; }, backpacks: backpackAPI, corpses: corpseAPI, buildingShards: buildingShardsAPI, guns: gunAPI, GUN_VIEW_POSES, gunViewCamera, gunViewScene, get vmGunPose() { return isGunViewId(vmId) ? { id: vmId, reference: GUN_VIEW_POSES[vmId].reference, rest: GUN_VIEW_POSES[vmId].rest, position: vmGroup.position.toArray(), rotation: vmGroup.rotation.toArray().slice(0, 3), quaternion: vmGroup.quaternion.toArray(), groupScale: vmGroup.scale.toArray(), modelScale: GUN_VIEW_POSES[vmId].scale, cameraFov: gunViewCamera.fov, overlayPass: vmGroup.parent === gunViewCamera, children: vmMesh ? vmMesh.children.length : 0 } : null; } };
 
 window.__island.upgrade = upgradeAPI;
 window.__island.quality = DUST_QUALITY;
@@ -1938,6 +2111,17 @@ window.__island.berries = berryAPI;
 window.__island.berriesFood = berryFoodAPI;
 window.__island.survival = survivalAPI;
 window.__island.commands = commandAPI;
+// Base-game prerequisite debug surfaces (sleeping bags, Tool Cupboard,
+// torch, death list, rename) — live getters/actions for browser probes.
+window.__island.deathUI = deathUIAPI;
+window.__island.renameUI = renameUIAPI;
+if (typeof torchAPI !== 'undefined') window.__island.torch = torchAPI;
+if (typeof bagAPI !== 'undefined') window.__island.bags = bagAPI;
+if (typeof cupboardAPI !== 'undefined') window.__island.cupboards = cupboardAPI;
+if (typeof deployExtrasAPI !== 'undefined') window.__island.deployExtras = deployExtrasAPI;
+if (typeof hammerPickupAPI !== 'undefined') window.__island.pickup = hammerPickupAPI;
+window.__island.rockHit = typeof rockHit === 'function' ? rockHit : undefined;
+window.__island.operatorState = () => ({ operator: S.operator === true, id: S.id, name: S.name });
 Object.defineProperty(window.__island, 'hemp', {
   enumerable: true,
   get() { return { bushes: hempBushes, reward: HEMP_REWARD, get target() { return targetHemp ? targetHemp.id : null; }, pick: (id) => { const b = hempBushes.find((n) => n.id === id); targetHemp = b || null; return tryPickupHemp(); } }; },
@@ -2083,10 +2267,12 @@ function animate() {
   updateBerryEating(dt);
   updateBerries();
   updateDeploy(dt);
+  if (typeof updateDeployHold === 'function') updateDeployHold(dt);
   updateFurnaceHold(dt);
   updateCodeLockHold(dt);
   updateBow(dt);
   updateViewmodel(dt);
+  if (typeof updateTorchLights === 'function') updateTorchLights(dt);
   updateSwing(dt);
   updateArrowSupports();
   updateCorpses(dt);
@@ -2107,6 +2293,7 @@ function animate() {
   updateBuildingLOD();
   updateShortGrass(dt);
   MP.update(dt);
+  updateDeathBags(dt);
   updateGunTracers(dt);
   if (typeof updateOperatorLocal === 'function') updateOperatorLocal(dt);
   if (lowEndForest.enabled) updateLowEndTreeFoliageLOD();
