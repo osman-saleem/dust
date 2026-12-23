@@ -148,6 +148,12 @@
   const TREE_WOOD_TOTAL = 1000;
   const TREE_WOOD_PER_HIT = 50;
   const LOG_WOOD_PER_HIT = 1;
+  // Hit counts per fully depleted target (shared by client swing accounting and
+  // server bot actions; the metal baseline totals are TREE_WOOD_TOTAL and
+  // LOG_HITS * LOG_WOOD_PER_HIT).
+  const TREE_HITS = TREE_WOOD_TOTAL / TREE_WOOD_PER_HIT; // 20
+  const LOG_HITS = 10;
+  const LOG_WOOD_TOTAL = LOG_HITS * LOG_WOOD_PER_HIT; // 10
   // Wild hemp is foraged with E (no tool): one bush yields this much cloth.
   const HEMP_REWARD = { item: 'cloth', count: 10 };
   const BANDAGE_APPLY_MS = 3000;
@@ -259,7 +265,7 @@
   return {
     MAX_STACK, GIVE_MAX_STACK, GRAVITY, ITEMS, CRAFT_DEFAULT_TIME_MS, CRAFT_CATEGORIES, CRAFT_RECIPES, FOUNDATION_MAX_RELIEF,
     RESOURCE_NODE_HITS, RESOURCE_TYPES, TREE_WOOD_TOTAL, TREE_WOOD_PER_HIT,
-    LOG_WOOD_PER_HIT, HEMP_REWARD, BANDAGE_APPLY_MS, BANDAGE_HEAL, C4_FUSE_MS,
+    LOG_WOOD_PER_HIT, TREE_HITS, LOG_HITS, LOG_WOOD_TOTAL, HEMP_REWARD, BANDAGE_APPLY_MS, BANDAGE_HEAL, C4_FUSE_MS,
     BERRY_REGROW_MS, BERRY_EAT_MS, BERRY_HUNGER_RESTORE, BERRY_WATER_RESTORE, SURVIVAL_RATES, SWING_CFG, GUN_SPECS,
     TOOL_TABLE, toolDef, toolCanHarvest, toolSwingInterval, toolYieldTotal, toolYieldForHit,
     STARTER_KIT, STARTER_KIT_REVISION, STARTER_HOTBAR_START, starterInventory,

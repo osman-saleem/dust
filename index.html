@@ -60,6 +60,27 @@
       margin: 22px 0 0; font-size: 14px; color: rgba(255,255,255,0.62);
       letter-spacing: 0.4px;
     }
+    /* Character rename in the existing Escape options panel. Kept as its own
+       row class (not .options-row) so the slider rows stay exactly two. */
+    #options .options-rename {
+      display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+      margin-top: 18px; font-size: 20px; font-weight: 600; cursor: default;
+    }
+    #character-name-input {
+      flex: 1 1 180px; min-width: 0; height: 36px; box-sizing: border-box; padding: 0 12px;
+      border-radius: 8px; background: rgba(8, 13, 18, 0.78); color: #fff;
+      border: 1px solid rgba(255,255,255,0.25); font: 600 18px/1 "Segoe UI", system-ui, sans-serif;
+    }
+    #character-name-input:focus { outline: 2px solid #ffd27f; outline-offset: 1px; }
+    #character-name-apply {
+      height: 36px; padding: 0 18px; border-radius: 8px; cursor: pointer;
+      font: 800 13px/1 "Segoe UI", system-ui, sans-serif; letter-spacing: 1.4px;
+      color: #24100c; background: linear-gradient(180deg,#ffc47e,#e58a4b); border: 1px solid #ffe1b7;
+    }
+    #character-name-apply:hover { filter: brightness(1.08); }
+    #character-name-apply:disabled { filter: grayscale(.6) brightness(.8); cursor: default; }
+    #character-name-status { flex: 0 0 100%; margin-top: 2px; min-height: 16px; font: 600 13px/1.3 "Segoe UI", system-ui, sans-serif; color: #9fb9bd; }
+    #character-name-status.error { color: #ff8d83; }
     #crosshair {
       position: fixed; top: 50%; left: 50%; z-index: 5; display: none;
       width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: 50%;
@@ -245,6 +266,23 @@
     #radial .wedge.tier.disabled.hi .ic svg { color: #d8d0c2; opacity: .55; }
     #radial .wedge.tier.disabled.hi .lbl { color: #e5ddd0; opacity: .8; }
     body.radial-open #radial .wedge.tier.disabled .ic svg { color: #9d9588; }
+    /* Hold-E action wheels (sleeping bag Rename/Give, Tool Cupboard
+       Authorize/Deauthorize + Clear) reuse the same #radial ring/hub/wedges;
+       only the label styling differs so the action text is readable. */
+    #radial .wedge.action .lbl {
+      position: absolute; left: 50%; bottom: -27px; transform-origin: 50% 50%;
+      width: 230px; margin-left: -115px; height: auto; clip: auto; overflow: visible;
+      white-space: normal; text-align: center; border: 0; padding: 0;
+      font: 800 20px/1.1 system-ui, -apple-system, "Segoe UI", sans-serif;
+      color: #3a2c23; text-shadow: 0 1px 0 rgba(255,255,255,.65);
+    }
+    #radial .wedge.action.hi .lbl { color: #fff; text-shadow: 0 1px 3px rgba(0,0,0,.4); }
+    #radial .wedge.action .plate { background: linear-gradient(180deg, #6e7b84 0%, #465058 100%); }
+    #radial .wedge.action.disabled .ic svg { color: #9d9588; opacity: .42; }
+    #radial .wedge.action.disabled .lbl { color: #8e8578; opacity: .62; text-shadow: none; }
+    #radial .wedge.action.disabled.hi .plate { display: block; background: linear-gradient(180deg, #847d72 0%, #5d574e 100%); }
+    #radial .wedge.action.disabled.hi .ic svg { color: #d8d0c2; opacity: .55; }
+    #radial .wedge.action.disabled.hi .lbl { color: #e5ddd0; opacity: .8; }
     /* Hold-RMB radial: native pointer lock stays active so camera look keeps
        unlimited relative motion after release. The radial therefore hides the
        system cursor and draws an ordinary arrow pointer at its virtual
@@ -582,7 +620,7 @@
       transition: opacity 320ms ease, visibility 0s linear 320ms;
     }
     #death-screen.open { opacity: 1; visibility: visible; pointer-events: auto; transition: opacity 320ms ease; }
-    #death-screen .death-card { max-width: 680px; transform: translateY(8px); }
+    #death-screen .death-card { max-width: min(1040px, calc(100vw - 32px)); transform: translateY(8px); }
     #death-screen.open .death-card { transform: translateY(0); transition: transform 500ms ease-out; }
     #death-screen .death-kicker { font: 700 12px/1 "Segoe UI", system-ui, sans-serif; letter-spacing: 4px; text-transform: uppercase; color: #c99b87; }
     #death-screen h2 { margin: 16px 0 10px; font-size: clamp(48px, 8vw, 96px); line-height: 1; font-weight: 700; letter-spacing: .1em; color: #f1c7b4; text-shadow: 0 4px 30px rgba(0,0,0,.65), 0 0 42px rgba(192,56,42,.25); }
@@ -596,6 +634,72 @@
     #respawn-btn:hover { filter: brightness(1.08); }
     #respawn-btn:focus-visible { outline: 3px solid #ffe4a9; outline-offset: 4px; }
     #respawn-btn:active { transform: translateY(1px); }
+    /* Sleeping-bag respawn strip: every bag this player owns sits in one
+       horizontal row across the bottom of the death screen; the random beach
+       button stays to its right and is always available. */
+    #death-screen .death-choices { display: flex; align-items: center; justify-content: center; gap: 16px; flex-wrap: wrap; }
+    #death-bags { display: flex; gap: 10px; overflow-x: auto; padding: 4px 2px 8px; max-width: 100%; align-items: stretch; }
+    #death-bags:empty { display: none; }
+    .death-bag {
+      flex: 0 0 auto; min-width: 156px; max-width: 220px; box-sizing: border-box; padding: 12px 15px;
+      border-radius: 10px; cursor: pointer; text-align: left;
+      color: #f7e8dd; background: rgba(22, 13, 12, 0.80);
+      border: 1px solid rgba(255, 210, 180, 0.34);
+      font: 600 14px/1.25 "Segoe UI", system-ui, sans-serif;
+      box-shadow: 0 6px 18px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.08);
+    }
+    .death-bag .bag-name { display: block; font-weight: 800; font-size: 15px; letter-spacing: .4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .death-bag .bag-state { display: block; margin-top: 5px; font: 700 12px/1.3 ui-monospace, Consolas, monospace; color: #9fe0b4; letter-spacing: .3px; }
+    .death-bag.on-cooldown { cursor: not-allowed; opacity: .62; filter: grayscale(.35); }
+    .death-bag.on-cooldown .bag-state { color: #ffb08c; }
+    .death-bag:hover { filter: brightness(1.1); }
+    .death-bag.on-cooldown:hover { filter: grayscale(.35); }
+    .death-bag:focus-visible { outline: 3px solid #ffe4a9; outline-offset: 3px; }
+    .death-bag.selected { border-color: #ffd27f; box-shadow: 0 0 0 2px rgba(255,210,127,.4), 0 6px 18px rgba(0,0,0,.35); }
+    #death-screen .death-choices #respawn-btn { flex: 0 0 auto; align-self: center; }
+    #death-screen p.death-notice { min-height: 18px; margin: 14px 0 0; font: 600 13px/1.4 "Segoe UI", system-ui, sans-serif; color: #ffb08c; }
+    /* ---- Sleeping bag rename / give-to-player modal (same panel style as the code pad) ---- */
+    #bag-dialog {
+      position: fixed; inset: 0; z-index: 82; display: none;
+      align-items: center; justify-content: center; box-sizing: border-box;
+      background: rgba(4, 10, 15, 0.56);
+      -webkit-backdrop-filter: blur(10px) saturate(.72);
+      backdrop-filter: blur(10px) saturate(.72);
+      color: #eef5f3; cursor: default; user-select: none;
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    }
+    #bag-dialog.open { display: flex; }
+    #bag-dialog .bag-dialog-panel { width: min(470px, calc(100vw - 32px)); }
+    #bag-dialog h2 { letter-spacing: 2px; font-size: 24px; }
+    #bag-dialog-prompt { min-height: 18px; margin: 4px 0 10px; font: 600 13px/1.35 "Segoe UI", system-ui, sans-serif; color: #9fb9bd; }
+    #bag-name-input {
+      width: 100%; box-sizing: border-box; height: 46px; padding: 0 14px; border-radius: 11px;
+      background: radial-gradient(circle at 50% 32%, #26363d 0%, #101a1f 74%);
+      border: 2px solid #3f5a64; color: #e7fff5; font: 700 20px/1 "Segoe UI", system-ui, sans-serif;
+    }
+    #bag-name-input:focus { outline: 2px solid #8bbdca; outline-offset: 1px; }
+    #bag-name-input[hidden] { display: none; }
+    #bag-give-list { display: flex; flex-direction: column; gap: 8px; max-height: 46vh; overflow-y: auto; margin: 4px 0 2px; }
+    #bag-give-list[hidden] { display: none; }
+    .bag-give-player {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      width: 100%; box-sizing: border-box; padding: 12px 14px; border-radius: 11px; cursor: pointer; text-align: left;
+      color: #e8f6f6; background: linear-gradient(180deg, #334853, #1c2a32); border: 1px solid #5d7c88;
+      font: 700 15px/1.25 "Segoe UI", system-ui, sans-serif;
+    }
+    .bag-give-player:hover { filter: brightness(1.16); }
+    .bag-give-player .give-id { font: 600 11px/1.2 ui-monospace, Consolas, monospace; color: #9fb9bd; }
+    #bag-dialog-notice { min-height: 18px; margin: 10px 0 2px; font: 700 12px/1.4 "Segoe UI", system-ui, sans-serif; color: #ff8d83; }
+    .bag-dialog-actions { display: flex; justify-content: center; gap: 10px; margin-top: 12px; }
+    .bag-dialog-actions button {
+      height: 44px; min-width: 122px; padding: 0 18px; border-radius: 11px; cursor: pointer;
+      font: 800 14px/1 "Segoe UI", system-ui, sans-serif; letter-spacing: 1.4px; color: #e8f6f6;
+      background: linear-gradient(180deg, #334853, #1c2a32); border: 1px solid #5d7c88;
+    }
+    .bag-dialog-actions #bag-dialog-confirm { color: #0c231c; border-color: #c1ffe4; background: linear-gradient(180deg, #9bf5cc, #42c797); }
+    .bag-dialog-actions button:hover { filter: brightness(1.14); }
+    .bag-dialog-actions button[hidden] { display: none; }
+    body.bag-dialog-open #chat, body.bag-dialog-open #pickup { display: none !important; }
     /* ---- Code lock: full-screen blurred keypad modal (numberpad only) ---- */
     #code-pad {
       position: fixed; inset: 0; z-index: 80; display: none;
@@ -1111,6 +1215,12 @@
         <input id="mouse-sensitivity-slider" type="range" min="0.2" max="3" step="0.05" value="1" aria-label="Mouse sensitivity">
         <output id="mouse-sensitivity-value" for="mouse-sensitivity-slider">100%</output>
       </label>
+      <div class="options-rename" role="group" aria-labelledby="character-name-label">
+        <label class="label" id="character-name-label" for="character-name-input">Character Name</label>
+        <input id="character-name-input" type="text" maxlength="18" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Character name">
+        <button id="character-name-apply" type="button">APPLY</button>
+        <span id="character-name-status" role="status" aria-live="polite"></span>
+      </div>
       <p class="options-hint">Drag a slider to adjust your view · Press Esc to close</p>
     </div>
   </div>
@@ -1338,7 +1448,25 @@
       <div class="death-kicker">Your journey ends</div>
       <h2 id="death-title">YOU DIED</h2>
       <p id="death-message">The island claimed you.</p>
-      <button id="respawn-btn" type="button">RESPAWN</button>
+      <div class="death-choices">
+        <div id="death-bags" role="list" aria-label="Your sleeping bags"></div>
+        <button id="respawn-btn" type="button">RESPAWN AT RANDOM BEACH</button>
+      </div>
+      <p id="death-notice" class="death-notice" role="status" aria-live="polite"></p>
+    </div>
+  </div>
+  <div id="bag-dialog" role="dialog" aria-modal="true" aria-labelledby="bag-dialog-title" aria-hidden="true">
+    <div class="codepad-panel bag-dialog-panel">
+      <div class="codepad-kicker">SLEEPING BAG</div>
+      <h2 id="bag-dialog-title">RENAME</h2>
+      <p id="bag-dialog-prompt"></p>
+      <input id="bag-name-input" type="text" maxlength="24" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Sleeping bag name">
+      <div id="bag-give-list" role="list" aria-label="Players on the server" hidden></div>
+      <div id="bag-dialog-notice" role="status" aria-live="polite"></div>
+      <div class="bag-dialog-actions">
+        <button id="bag-dialog-confirm" type="button">APPLY</button>
+        <button id="bag-dialog-cancel" type="button">CANCEL</button>
+      </div>
     </div>
   </div>
   <script type="module" src="./main.js"></script>
