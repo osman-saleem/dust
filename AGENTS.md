@@ -6,6 +6,32 @@ Read this file first, then `instructions.txt` for repository hygiene/testing det
 
 **Work on your own branch in your own worktree, commit and verify there, push the feature branch, then STOP and report it for owner trial. Do not merge into `master` or push `master` until the owner explicitly says go ahead.**
 
+## 0. Reuse the established patterns without being asked
+
+The owner expects new work to reuse existing code, visuals, controls and state paths by default. Search
+for the nearest current implementation and extend its shared helper/table/pipeline instead of building
+a parallel version or a simpler placeholder. This applies to new items, tools, deployables, menus,
+commands, interactions, serialization and probes.
+
+- **Inventory icons:** a new or changed inventory item must use a transparent-background render of its
+  actual 3D model, generated through the existing icon pipeline (use the gun icons and
+  `dbg/render_item_icons.js` as the reference). Never add a flat drawn placeholder. If the item lacks a
+  3D model, build the model and render its icon.
+- **Radial menus:** reuse the existing radial DOM/CSS/helpers and the same ring, hub, materials, glyphs,
+  wedge states, selection, hold/release/cancel and accessibility behavior. Only the options/labels are
+  new. Do not draw a new radial skin or invent a second hold/release state machine.
+- **Tools, items and deployables:** reuse the shared item/recipe tables, existing model builders,
+  viewmodel/equip/swing animations, authoritative action validation, placement/collision, ownership,
+  replication, persistence, spawning/respawn and drop paths. New tools should use the existing matching
+  silhouettes/animations unless the owner explicitly asks for a different design; new deployables use
+  the existing furniture placement/network/save conventions.
+- **Commands and UI:** reuse existing validation, private system replies, help formatting, operator
+  access checks and Escape-menu/modal/radial patterns. Put new controls in the existing menus rather
+  than adding a competing menu stack.
+- Copy only where a shared helper cannot be extended. Keep one source of truth for rules, costs, timing,
+  yields, icon registration and interaction behavior. If an explicit owner instruction differs from an
+  existing pattern, follow the owner's instruction and document the difference.
+
 ## 1. Claiming work — one branch + one worktree per task
 
 - The primary checkout (the repository root) belongs to the owner. Do not edit, stage, commit, switch branches, merge, pull or stash there.
@@ -76,6 +102,7 @@ git push origin master
 ## 5. Where the current work briefs live
 
 - Root `*_HANDOFF.md` / `BUILDING_SYSTEM_HANDOFF.md`: owner-assigned task briefs (read the one named by the owner completely; it is your scope).
-- `docs/living-bot-plan.md`: long-term slices (Slice A landed, Slice B being finished, Slice C+ not yet started).
+- `BASE_GAME_PREREQUISITES_HANDOFF.md`: blocking base-game work (identity/operators, starter tools and real-model icons, sleeping bags, Tool Cupboard/build authorization, Hammer pickup) plus the required Slice A/B retrofit. **Finish this, then update Slice A/B for the new rock+torch starter, stone-tool bootstrap, Sleeping Bag + Tool Cupboard base requirement and 1×2 bot minimum before starting Slice C or later bot slices.**
+- `docs/living-bot-plan.md`: long-term slices (Slice A landed, Slice B pre-prerequisite baseline complete; Slice A compatibility pass + Slice B retrofit and then Slice C+ are blocked pending the handoff above).
 - `instructions.txt`: general contributor/agent hygiene, test commands, definition of done (except where an owner-trial handoff explicitly overrides the automatic-merge/todo.txt defaults as above).
 - `todo-progress.md`: append-only verification ledger; never overwrite another person's record.

@@ -6,6 +6,13 @@ by default" and "automatically merge into master" defaults: work only on the nam
 push your own feature branch for owner trial, and wait for an explicit owner go-ahead
 before merging or pushing master.
 
+Standing reuse expectations: read `AGENTS.md` section 0 before adding any item, tool,
+deployable, menu, command or interaction. The owner expects the current 3D-model
+screenshot icon pipeline, shared radial-menu system, existing models/animations,
+authoritative action/placement/ownership paths and existing command/UI conventions to
+be reused by default. Also see `BASE_GAME_PREREQUISITES_HANDOFF.md`: its base-game work
+and required Slice A/B retrofit block Slice C and later bot slices.
+
 Read this file first, then README.md for how to run and play the game. These rules apply
 to every contributor, human or AI. If anything here conflicts with an explicit request
 from the project owner, ask before proceeding; do not silently break the workflow.

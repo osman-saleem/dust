@@ -1,6 +1,6 @@
 # Dust living bots: post-navigation integration plan
 
-**Status:** Slice A landed on `master` (`e55804c`, 2026-12-22); its temporary commands were removed after review. Slice B is complete (finalized 2026-12-23): one ordinary bot with only an axe and pickaxe accepts a seeded terrain-fitted blueprint via the permanent `/buildrequest` path, builds it through physical work orders, survives restore/removal, and is controllable with permanent `/buildstatus`/`/buildstop`; `/builddemo` is retired. Slices C–F remain proposed.
+**Status:** Slice A landed on `master` (`e55804c`, 2026-12-22); its temporary commands were removed after review. Slice B is complete for the pre-prerequisite baseline (finalized 2026-12-23). **Slice C is on hold**: first finish [`BASE_GAME_PREREQUISITES_HANDOFF.md`](../BASE_GAME_PREREQUISITES_HANDOFF.md) (identity/operators, starter items and real-model icons, sleeping bags, Tool Cupboard/build authorization, Hammer pickup), then complete the Slice A compatibility pass and Slice B retrofit (only rock+torch starter and stone-tool bootstrap, required Sleeping Bag + Tool Cupboard, minimum 1×2 bot footprint). Slices C–F remain proposed after that rework.
 **Baseline:** `f242914` (2026-12-22), after terrain/building navigation, physical bot
 collision, door traversal and bot gravity landed  
 **Read with:** [`NAVIGATION_HANDOFF.md`](../NAVIGATION_HANDOFF.md),
@@ -273,6 +273,14 @@ bots can perceive, react, eat and defend.
 
 ### Slice A — Shared movement and activities (implemented on this branch)
 
+> **Post-prerequisite compatibility pass (required before Slice C):** after
+> [`BASE_GAME_PREREQUISITES_HANDOFF.md`](../BASE_GAME_PREREQUISITES_HANDOFF.md) lands, ordinary bots
+> start with only the rock + torch starter kit. The shared mover/activity architecture stays, but
+> `/work`, `/base`, `/campaign`, `/tactics`, `/spawnbot`, showcase scripts and probes must stop
+> assuming a free axe/pickaxe at spawn. Update fixtures/onboarding to the new starter kit, exercise
+> the new tool classes through the authoritative action path, and add the operator command gate to
+> shared regression setups. Do not build Slice C on pre-prerequisite worker assumptions.
+
 **Implementation state (2026-12-22):** first working slice on
 `feature/bot-shared-activities`. Keep the claims bounded:
 
@@ -398,30 +406,66 @@ Work:
    and removed pieces must reopen work rather than being counted from blueprint
    metadata.
 
-**Visible acceptance:** begin a fresh ordinary room instance with bots holding
-only axe and pickaxe and no stocked buildings. They choose/accept a seeded
-target, gather and produce real supplies, and complete at least a hut followed
-by a multi-storey target on valid ground. Stop/restart midway and finish the
-same ledger from real world state. A human removing a delivered or installed
-piece produces an intelligible recomputation.
+**Visible acceptance (post-prerequisite revision):** begin a fresh ordinary room
+instance with builders holding only a rock and torch and no stocked buildings.
+Using the rock's reduced yield, they gather enough to craft both a Stone Axe and
+Stone Pickaxe before bulk-gathering the base supplies, then choose/accept a
+seeded target. A bot base must have a footprint of at least **1×2 tiles**
+(6 m × 3 m); the old 1×1 hut is never selected or used as a bot fallback. Every
+bot base is complete only when its required package—including a real Sleeping
+Bag and Tool Cupboard—is physically installed and owned. Complete at least a
+1×2 compact base followed by a multi-storey target on valid ground. Stop/restart
+midway and finish the same ledger from real world state. A human removing a
+delivered or installed piece produces an intelligible recomputation.
 
 **Do not include yet:** free blueprint materialisation as the normal bot path,
 base expansion, or fully general architecture/design selection.
 
-**Completion note (2026-12-23):** Slice B is finished to the acceptance scope
-above. `/spawnbot` issues the standard starter kit axe+pickaxe; `/buildrequest
+**Pre-prerequisite completion note (2026-12-23):** Slice B was finished against
+the original axe+pickaxe acceptance. `/spawnbot` issued the standard starter kit axe+pickaxe; `/buildrequest
 [style] [seed]` is the single permanent construction path and never
 spawns/materialises; `/buildstatus` and `/buildstop` are normal controls.
 `/builddemo` (the temporary auto-spawn sandbox) is retired. Hut and two-storey
 townhouse flows, real mid-build export/restore, physical stock/removal
 recomputation, and the normal starter-bot real-browser flow are covered by
 `construction_b_unit`, `construction_b_browser`, and `building_tiers_unit`.
+The base-game prerequisites now supersede that scope.
+
+**Post-prerequisite Slice B retrofit (owner direction, 2026-12-23):** before
+Slice C starts, reopen Slice B for the new base-game rules. Update `/spawnbot`
+and every builder fixture to the rock+torch starter; make the production plan
+craft Stone Axe and Stone Pickaxe first (using the rock at 50% yield), then
+bulk-gather with stone tools (75%) for the base. Add a required Sleeping Bag
+and Tool Cupboard slot to every bot blueprint and completion ledger, including
+the real cloth/hemp and 1000-wood costs in demand/BOM/probes. Remove the 1×1
+hut from bot request styles and terrain fallback; enforce a minimum **1×2**
+footprint (add a compact 1×2 template for tight sites if needed), while
+`/basegen` may retain the old hut only as explicitly sandbox-only. Update
+`construction_b_unit`/`construction_b_browser`, blueprint and building-tier
+probes to prove the stone-tool bootstrap, 1×2 rejection, and full old+new
+required package in a real-Edge flow. Legacy saved targets must be versioned
+or reopened, not silently counted complete under the new requirement. The full
+retrofit checklist is in `BASE_GAME_PREREQUISITES_HANDOFF.md` §7.
+
 Boundaries kept deliberately: one builder/owner per site; known/provisioned
 nearby sources (organic discovery is Slice C); Wood-only for bots; no general
 stability solver beyond blueprint validation; `/basegen` remains a free sandbox
 separate from bot construction.
 
+Do not begin Slice C from this state: the owner requires the base-game work in
+[`BASE_GAME_PREREQUISITES_HANDOFF.md`](../BASE_GAME_PREREQUISITES_HANDOFF.md)
+first, followed by the Slice A compatibility pass and this Slice B retrofit.
+
 ### Slice C — Perception, discovery, survival and work choice
+
+> **HOLD (2026-12-23): do not start this slice yet.** The owner has paused further bot
+> features until the base-game prerequisites in
+> [`BASE_GAME_PREREQUISITES_HANDOFF.md`](../BASE_GAME_PREREQUISITES_HANDOFF.md) are
+> implemented and verified. That handoff covers stable player identity/operators/renaming,
+> the rock/torch starter kit and stone tools, real-model inventory icons, sleeping bags
+> and respawn rules, Tool Cupboard build authorization, and Hammer pickup of deployables.
+> After that handoff is green, also complete the Slice A compatibility pass and the
+> Slice B retrofit above before actually starting this slice.
 
 **Goal:** bots find and choose their own work from limited knowledge, and
 survival needs motivate believable interruption rather than cosmetic stats.
@@ -603,3 +647,22 @@ The building-piece/tier/hammer/door handoff is implemented on owner-trial branch
 ## Status note (2026-12-23 owner feedback)
 
 Bots still cannot use the new Stone/Metal/HQM tiers: blueprint construction is Wood-only, no bot crafts a Hammer, and no bot action issues `build:upgrade`; a human can still hammer-upgrade any finished structural piece, including bot-built ones. Slice B is now complete: `/spawnbot` creates the ordinary idle starter bot with axe+pickaxe, `/buildrequest` assigns it a seeded blueprint through the normal ledger with no spawn/materialisation, `/buildstatus` and `/buildstop` are permanent controls, and `/builddemo` is retired. Slice C organic discovery/survival choice, Slice D universal combat, Slice E adaptive raids and Slice F variety/hardening remain not started. The owner-feedback fixes are merged on `master` (`ddcaeec`): closed/reserved doors remain clearance blockers with explicit gated crossing edges, the hut chest/furnace shift out to leave a traversable 0.78 m aisle, Wood foundations use warm timber materials, and Stone/Metal/HQM wall caps are slim.
+
+## Status note (2026-12-23 base-game gate before Slice C)
+
+Slice C and later bot slices are on hold. Do not start them until the owner-assigned
+[`BASE_GAME_PREREQUISITES_HANDOFF.md`](../BASE_GAME_PREREQUISITES_HANDOFF.md) is complete:
+stable player identity/operators/name changes, rock + torch starter kit, stone tools,
+real-model inventory icons, sleeping bags/respawn rules, Tool Cupboard/build authorization,
+and Hammer pickup. The handoff includes the owner's clarified rules (100 m sleeping-bag
+radius / 50 m Tool Cupboard radius, cooldowns, authorization UI, operator defaults,
+starter-tool yields/timings, torch behavior, one-time inventory reset, and icon scope).
+AGENTS.md section 0 records the owner's standing expectation to reuse existing code,
+models, icon pipeline, radial menus, controls and test patterns by default.
+
+After the base-game handoff is verified, complete the Slice A compatibility pass and
+the Slice B retrofit before starting Slice C: bots start with rock + torch and must
+craft Stone Axe + Stone Pickaxe before bulk-gathering base materials; every bot base
+requires a real Sleeping Bag + Tool Cupboard and has a minimum 1×2 footprint (the 1×1
+hut is no longer bot-eligible). See the Slice B section above and
+`BASE_GAME_PREREQUISITES_HANDOFF.md` §7.
