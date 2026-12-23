@@ -63,7 +63,7 @@ function pointPolyDist(x, z, poly) {
 
 // Pure terrain fit for any generated single- or multi-storey target. This is
 // the SAME rule /basegen uses (planBlueprintSiteAtYaw / planBlueprintSite in
-// commands.js, which /builddemo calls with live room obstacles):
+// commands.js, which /buildrequest calls with live room obstacles):
 //  - one shared finished floor level, baseY = highest sampled ground + 0.3;
 //  - global sampled relief up to rules.FOUNDATION_MAX_RELIEF (4.5 m);
 //  - each foundation gets its own deep skirt down to localLow - 0.6 m;
@@ -247,8 +247,8 @@ class ConstructionRuntime {
       id, name, owner, blueprint, placement,
       sources: normalizedSources, sourceCatalog, createdAt: Date.now(), updatedAt: Date.now(),
       status: 'active', paused: false, speed: Math.max(0.5, Math.min(8, Number(options.speed) || 2.8)),
-      // Provenance for inspection: the permanent /buildrequest path and the
-      // temporary /builddemo sandbox both live in this same runtime/ledger.
+      // Provenance for inspection. Older saves may still say 'builddemo';
+      // new sites are always 'buildrequest' (or direct/probe fixtures).
       origin: typeof options.origin === 'string' && options.origin ? options.origin.slice(0, 32) : 'direct',
       temporary: options.temporary === true,
       requestedBy: typeof options.requestedBy === 'string' && options.requestedBy ? options.requestedBy.slice(0, 64) : null,

@@ -1,6 +1,6 @@
 # Dust living bots: post-navigation integration plan
 
-**Status:** Slice A landed on `master` (`e55804c`, 2026-12-22); its temporary `/actdemo`/`/actstatus`/`/actstop` commands were removed after review. The first Slice B physical construction loop is implemented and verified for a tools-only generated hut and a two-storey townhouse; deeper Slice B polish and Slices C–F remain proposed.
+**Status:** Slice A landed on `master` (`e55804c`, 2026-12-22); its temporary commands were removed after review. Slice B is complete (finalized 2026-12-23): one ordinary bot with only an axe and pickaxe accepts a seeded terrain-fitted blueprint via the permanent `/buildrequest` path, builds it through physical work orders, survives restore/removal, and is controllable with permanent `/buildstatus`/`/buildstop`; `/builddemo` is retired. Slices C–F remain proposed.
 **Baseline:** `f242914` (2026-12-22), after terrain/building navigation, physical bot
 collision, door traversal and bot gravity landed  
 **Read with:** [`NAVIGATION_HANDOFF.md`](../NAVIGATION_HANDOFF.md),
@@ -408,6 +408,19 @@ piece produces an intelligible recomputation.
 **Do not include yet:** free blueprint materialisation as the normal bot path,
 base expansion, or fully general architecture/design selection.
 
+**Completion note (2026-12-23):** Slice B is finished to the acceptance scope
+above. `/spawnbot` issues the standard starter kit axe+pickaxe; `/buildrequest
+[style] [seed]` is the single permanent construction path and never
+spawns/materialises; `/buildstatus` and `/buildstop` are normal controls.
+`/builddemo` (the temporary auto-spawn sandbox) is retired. Hut and two-storey
+townhouse flows, real mid-build export/restore, physical stock/removal
+recomputation, and the normal starter-bot real-browser flow are covered by
+`construction_b_unit`, `construction_b_browser`, and `building_tiers_unit`.
+Boundaries kept deliberately: one builder/owner per site; known/provisioned
+nearby sources (organic discovery is Slice C); Wood-only for bots; no general
+stability solver beyond blueprint validation; `/basegen` remains a free sandbox
+separate from bot construction.
+
 ### Slice C — Perception, discovery, survival and work choice
 
 **Goal:** bots find and choose their own work from limited knowledge, and
@@ -589,4 +602,4 @@ The building-piece/tier/hammer/door handoff is implemented on owner-trial branch
 
 ## Status note (2026-12-23 owner feedback)
 
-Bots still cannot use the new Stone/Metal/HQM tiers: blueprint construction is Wood-only, no bot crafts a Hammer, and no bot action issues `build:upgrade`; a human can still hammer-upgrade any finished structural piece, including bot-built ones. Slice B's first loop is on `master` with the permanent `/buildrequest` path (existing ordinary bot, normal ledger; no spawn/materialisation) and the temporary `/builddemo`; Slice C organic discovery/survival choice, Slice D universal combat, Slice E adaptive raids and Slice F variety/hardening remain not started. Owner feedback fixes live on owner-trial branch `fix/building-tier-feedback` / worktree `.qwen/worktrees/building-tier-fixes`: `/builddemo hut` builder escape (closed operable doors and other-bot reserved doors remain clearance blockers with explicit crossing edges through openable gates; hut chest/furnace shift out to leave a traversable 0.78 m aisle), warm brown Wood foundations, and slim wall caps for Stone/Metal/HQM.
+Bots still cannot use the new Stone/Metal/HQM tiers: blueprint construction is Wood-only, no bot crafts a Hammer, and no bot action issues `build:upgrade`; a human can still hammer-upgrade any finished structural piece, including bot-built ones. Slice B is now complete: `/spawnbot` creates the ordinary idle starter bot with axe+pickaxe, `/buildrequest` assigns it a seeded blueprint through the normal ledger with no spawn/materialisation, `/buildstatus` and `/buildstop` are permanent controls, and `/builddemo` is retired. Slice C organic discovery/survival choice, Slice D universal combat, Slice E adaptive raids and Slice F variety/hardening remain not started. The owner-feedback fixes are merged on `master` (`ddcaeec`): closed/reserved doors remain clearance blockers with explicit gated crossing edges, the hut chest/furnace shift out to leave a traversable 0.78 m aisle, Wood foundations use warm timber materials, and Stone/Metal/HQM wall caps are slim.
