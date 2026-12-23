@@ -517,6 +517,16 @@ class BaseManager {
           steps.push({ type: 'withdraw', containerUid: job.params.containerUid, itemId: 'build_plan', count: 1, label: 'Take build plan' });
         }
         const f = job.params.foundation;
+        // Shared Slice B material costs: a build order takes the real piece
+        // materials from the same supply chest before the physical build step.
+        let missingMaterials = null;
+        for (const [itemId, need] of Object.entries(rules.BUILD_COSTS[f.type] || {})) {
+          const take = Math.max(0, need - countInventory(rec, itemId));
+          if (take <= 0) continue;
+          if (!job.params.containerUid) { missingMaterials = itemId; break; }
+          steps.push({ type: 'withdraw', containerUid: job.params.containerUid, itemId, count: take, label: 'Take ' + take + ' ' + itemId });
+        }
+        if (missingMaterials) { this._jobFailed(job, 'missing_materials:' + missingMaterials, null); continue; }
         steps.push({ type: 'build', piece: f.type, x: f.x, z: f.z, yaw: f.yaw, label: 'Build ' + f.type });
         const hostStep = steps.length - 1;
         let missingItem = null;

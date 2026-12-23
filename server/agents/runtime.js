@@ -17,6 +17,8 @@ const { WorkerRunner, syncDoorGates } = require('./worker');
 const { JobBoard } = require('./jobs');
 const { BaseManager } = require('./base-manager');
 const { TerrainWalker } = require('./terrain-navigation');
+const { AgentActivityRuntime } = require('./activities');
+const { ConstructionRuntime } = require('./construction');
 const rules = require('../../shared/game-rules');
 const { PLAYER_COLORS, BACKPACK_SLOTS, ARROW_SPEED, ARROW_GRAVITY, ARROW_EYE_HEIGHT } = config;
 
@@ -115,11 +117,14 @@ class AgentRuntime {
     this.nextBotSeq = 1;
     this.events = [];
     this.actions = new ActionRuntime(room, this);
-    this.navigation = null; // opt-in Phase 3 arena/hut runtime attached by enableNavigation()
+    this.navigation = null; // legacy arena/hut runtime attached only by explicit enableNavigation()
     this.terrainWalker = new TerrainWalker(this); // map-scale terrain-only walking for /walkto
+    this.activities = new AgentActivityRuntime(this); // Slice A shared movement/activity owner
+    this.legacyArena = false; // true only when an explicit legacy arena backend is installed
     this.worldView = new WorldView(room, {});
     this.worker = new WorkerRunner(room, this);
     this.jobs = new JobBoard();
+    this.constructions = new ConstructionRuntime(this); // Slice B physical construction ledgers
     this.baseManagers = new Map();
     this.tactics = null; // opt-in Phase 6 tactical runtime
     this.missions = null; // opt-in Phase 7 campaign / mission runtime
@@ -306,7 +311,7 @@ class AgentRuntime {
   tick(now, dt) {
     // Bound one server step so an event-loop stall cannot teleport a walker.
     const elapsed = clampNum(dt, 0, 0.1, 0);
-    if (!this.bots.size) { if (this.missions) this.missions.tick(now, elapsed); return; }
+    if (!this.bots.size) { if (this.missions) this.missions.tick(now, elapsed); if (this.constructions) this.constructions.tick(); return; }
     const world = this.room.world;
     // Action wind-ups/impacts/recovery share the authoritative Room clock.
     this.actions.tick(elapsed);
@@ -321,6 +326,9 @@ class AgentRuntime {
     // Phase 7 campaigns evaluate real stock and advance their current phase
     // before the bots below run the scripts/orders they just started.
     if (this.missions) this.missions.tick(now, elapsed);
+    // Slice B: construction ledgers reconcile from real world records, then
+    // dispatch at most one concrete physical work order to an idle builder.
+    if (this.constructions) this.constructions.tick();
     for (const rec of this.bots.values()) {
       const p = rec.player;
       if (world.players.get(rec.id) !== p) continue;
@@ -349,15 +357,22 @@ class AgentRuntime {
         continue;
       }
       if (this.actions.isBusy(rec.id)) continue;
-      if (this.tactics && this.tactics.tickBot(rec, now, elapsed)) continue;
-      // Phase 4: an explicit worker step list owns this bot while running or
-      // interrupted. It advances Phase 3 navigation itself when it is moving.
-      if (this.worker && this.worker.tickBot(rec, elapsed)) continue;
-      // Phase 3: an active navigation path supersedes the Phase 1 fixed route.
-      if (this.navigation && this.navigation.tickBot(rec, elapsed)) continue;
-      // Map-scale terrain walking for explicitly commanded free bots (slice 1).
-      // Arena/worker/tactical controllers above keep priority while active.
-      if (this.terrainWalker && this.terrainWalker.tickBot(rec, elapsed)) continue;
+      if (this.activities && this.activities.enabled) {
+        // Slice A: the shared layered walker advances once, then the activity
+        // controllers observe that result or submit the next action/move.
+        // Legacy arena probes stay on the original priority chain below.
+        if (this.activities.tickBot(rec, now, elapsed)) continue;
+      } else {
+        if (this.tactics && this.tactics.tickBot(rec, now, elapsed)) continue;
+        // Phase 4: an explicit worker step list owns this bot while running or
+        // interrupted. It advances Phase 3 navigation itself when it is moving.
+        if (this.worker && this.worker.tickBot(rec, elapsed)) continue;
+        // Phase 3: an active navigation path supersedes the Phase 1 fixed route.
+        if (this.navigation && this.navigation.tickBot(rec, elapsed)) continue;
+        // Map-scale terrain walking for explicitly commanded free bots (slice 1).
+        // Arena/worker/tactical controllers above keep priority while active.
+        if (this.terrainWalker && this.terrainWalker.tickBot(rec, elapsed)) continue;
+      }
       const route = rec.route;
       if (!route || !route.points.length || !(route.speed > 0)) continue;
       let remaining = Math.max(0, elapsed) * route.speed;
@@ -412,7 +427,7 @@ class AgentRuntime {
         player: { ...rec.player },
       });
     }
-    return { nextBotSeq: this.nextBotSeq, bots };
+    return { nextBotSeq: this.nextBotSeq, bots, constructions: this.constructions ? this.constructions.exportState() : [] };
   }
 
   restoreState(raw) {
@@ -423,8 +438,10 @@ class AgentRuntime {
     this.events = [];
     this.actions.reset();
     if (this.worker) this.worker.reset();
+    if (this.activities) this.activities.reset();
     if (this.worldView) this.worldView.resetMemory();
     this.jobs = new this.jobs.constructor();
+    if (this.constructions) this.constructions.reset();
     this.baseManagers.clear();
     if (this.missions) this.missions.reset();
     if (this.terrainWalker) this.terrainWalker.reset();

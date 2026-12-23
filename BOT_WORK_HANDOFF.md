@@ -16,6 +16,20 @@ next-agent brief for walking in constructed bases, current verification
 commands, scope boundaries and gotchas. Use this file for full historical
 context.
 
+**Plan for turning that foundation into living bots:** read
+[`docs/living-bot-plan.md`](docs/living-bot-plan.md). It records what to reuse,
+what needs to change and the ordered slices after navigation. In particular,
+the old Phase 1–7 "done" labels below mean done to showcase/acceptance scope;
+the new plan starts with making WorkerRunner, tactics and missions share the
+new navigator instead of extending their arena-only movement.
+
+**Slice A landed (2026-12-22):** `feature/bot-shared-activities` was fast-forward merged on `master` as `e55804c` (implementation `1f07195`, ledger `e55804c`; an initial `git fetch` failed in this session, so the merge was against local `origin/master` `f242914`; the final Slice A+B master was then pushed fast-forward to `origin/master` (`f242914..d702852`)). Required suite and focused probes were rerun on merged primary (163/163 required; activity_slice_unit 9/9, later 7/7; real-Edge activity_slice_browser 3/3). After review the temporary `/actdemo`, `/actstatus`, `/actstop` commands and the dedicated `activity_slice_browser.js` were removed; `activity_slice_unit` now builds the same fixture directly. Read the README "Bot Slice A" section and the Slice A ledger entry.
+
+**Slice B first loop (2026-12-22):** `server/agents/construction.js` now turns a validated generated blueprint into a live construction ledger and real WorkerRunner/JobBoard/ActionRuntime work orders. `shared/game-rules.js` has shared `BUILD_COSTS` and new craft recipes for `door`, `chest` and `small_chest`; `ActionRuntime.build` supports foundations, lower/upper walls, floors, stairs, roofs (slab pieces) with real support/ownership/overlap/cost checks, and `place` accepts doors. A tools-only builder gathers real wood/ore, crafts the plan/chest/furnace/door, smelts metal in the real furnace, delivers physical stock to the site chest and installs every piece. Sites live in `agents.constructions`, reconcile from actual installed UIDs/stock every tick, survive mid-build export/restore, and reopen work when pieces/stock are removed. Temporary progress commands: `/builddemo [style] [seed]`, `/buildstatus [siteId]`, `/buildstop [siteId|all]` (remove after owner review; they sandbox only the generated target/tools/known scene sites, never the base or materials). Verification and honest limits are in README "Bot Slice B" and `todo-progress.md`. Slice C (discovery/survival), D (universal combat), E (adaptive raids), F (variety/hardening) remain open; `/basegen` is still only a free sandbox showcase, never the bot construction path.
+
+
+
+**Slice B terrain-parity follow-up (2026-12-22):** a live `/builddemo shed` exposed `bad_ground_fit`; fixed by making `/builddemo` use the same `planBlueprintSite` terrain/obstacle preflight as `/basegen` (4.5 m shared-top relief, deep per-foundation skirts), accepting that shared top authoritatively, avoiding building a foundation/wall/stair through the builder, owner-scoping wall edge ids, backing off failed orders, and persisting/refreshing the known-source catalog for restores. A second real-browser stall after crafting the door was fixed with an in-reach close-range placement fallback when chooseApproach reports unreachable, followed by an authoritative self-push-out (`NavWorld.resolveBody`) from the new door/furniture solid. `construction_b_unit` is now 22/22, the real-Edge Slice B probe is 5/5 after the final fix, and the full unit sweep is 45/45 exit 0; `todo-progress.md` has the live-shed diagnosis, offline recovery evidence and the required-suite port-collision note.
 ---
 
 ## 1. Short answer: where are we?

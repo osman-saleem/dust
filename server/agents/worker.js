@@ -3,13 +3,15 @@
 //
 // This is deliberately a script runner, not a job board or planner. A caller
 // gives one bot ordered steps such as equip -> gather -> return -> deposit.
-// The runner reads WorldView/room.world, asks the Phase 3 navigation runtime to
-// move the bot, and asks Phase 2 ActionRuntime to perform each physical action.
+// The runner reads WorldView/room.world, asks the active activity/movement
+// service to move the bot (shared layered navigator or an explicit legacy
+// arena test backend), and asks Phase 2 ActionRuntime to perform each physical action.
 // It never moves a bot or an item itself. All progress is derived/transient;
 // the durable facts remain the bot, its inventory and real world containers.
 const rules = require('../../shared/game-rules');
 const { cleanText, clampNum } = require('../util');
-const { countInventory, CHOP_REACH, CONTAINER_REACH, DOOR_REACH, FURNACE_REACH, BUILD_REACH, polyEdges } = require('./actions');
+const { countInventory, CHOP_REACH, CONTAINER_REACH, DOOR_REACH, FURNACE_REACH, BUILD_REACH, polyEdges, edgeRect, foundationPoly, polygonDistance } = require('./actions');
+const blueprints = require('../base-blueprints');
 
 const { ITEMS } = rules;
 const MAX_STEPS = 64;
@@ -100,22 +102,30 @@ function normalizeSteps(raw) {
       if (src.timeoutMs !== undefined) { const timeout = Math.floor(Number(src.timeoutMs)); if (!Number.isSafeInteger(timeout) || timeout < 1000 || timeout > 3600000) return { ok: false, reason: 'bad_wait_timeout', index: i }; step.timeoutMs = timeout; }
     } else if (src.type === 'build') {
       const piece = src.piece;
-      if (!['foundation_sq', 'foundation_tri', 'wall', 'wall_window', 'wall_doorway'].includes(piece)) return { ok: false, reason: 'bad_build_piece', index: i };
+      if (!['foundation_sq', 'foundation_tri', 'wall', 'wall_window', 'wall_doorway', 'floor_sq', 'floor_tri', 'stairs', 'l_stairs', 'u_stairs'].includes(piece)) return { ok: false, reason: 'bad_build_piece', index: i };
       step = { type: 'build', piece };
       if (piece === 'foundation_sq' || piece === 'foundation_tri') {
         if (!Number.isFinite(Number(src.x)) || !Number.isFinite(Number(src.z))) return { ok: false, reason: 'bad_build_position', index: i };
         step.x = Number(src.x); step.z = Number(src.z); step.yaw = Number.isFinite(Number(src.yaw)) ? Number(src.yaw) : 0;
+        if (src.top !== undefined) { const top = Number(src.top); if (!Number.isFinite(top)) return { ok: false, reason: 'bad_build_position', index: i }; step.top = top; }
       } else {
         if (src.hostStep !== undefined) { const hs = Math.floor(Number(src.hostStep)); if (!Number.isInteger(hs) || hs < 0 || hs >= i) return { ok: false, reason: 'bad_host_step', index: i }; step.hostStep = hs; }
         else if (typeof src.hostUid === 'string' && src.hostUid) step.hostUid = src.hostUid;
         else return { ok: false, reason: 'bad_host_step', index: i };
-        const edge = Math.floor(Number(src.edge));
-        if (!Number.isInteger(edge) || edge < 0 || edge > 16) return { ok: false, reason: 'bad_build_edge', index: i };
-        step.edge = edge;
+        if (piece === 'wall' || piece === 'wall_window' || piece === 'wall_doorway') {
+          const edge = Math.floor(Number(src.edge));
+          if (!Number.isInteger(edge) || edge < 0 || edge > 16) return { ok: false, reason: 'bad_build_edge', index: i };
+          step.edge = edge;
+        } else if (piece === 'floor_sq' || piece === 'floor_tri') {
+          if (!Number.isFinite(Number(src.x)) || !Number.isFinite(Number(src.z))) return { ok: false, reason: 'bad_build_position', index: i };
+          step.x = Number(src.x); step.z = Number(src.z); step.yaw = Number.isFinite(Number(src.yaw)) ? Number(src.yaw) : 0;
+        } else {
+          step.yaw = Number.isFinite(Number(src.yaw)) ? Number(src.yaw) : 0;
+        }
       }
     } else if (src.type === 'place') {
       const kind = src.kind || src.item || src.deployable;
-      if (!['furnace', 'chest', 'small_chest'].includes(kind)) return { ok: false, reason: 'bad_place_kind', index: i };
+      if (!['furnace', 'chest', 'small_chest', 'door'].includes(kind)) return { ok: false, reason: 'bad_place_kind', index: i };
       if (!Number.isFinite(Number(src.x)) || !Number.isFinite(Number(src.z))) return { ok: false, reason: 'bad_place_position', index: i };
       step = { type: 'place', kind, x: Number(src.x), z: Number(src.z), yaw: Number.isFinite(Number(src.yaw)) ? Number(src.yaw) : 0 };
       if (src.hostStep !== undefined) { const hs = Math.floor(Number(src.hostStep)); if (!Number.isInteger(hs) || hs < 0 || hs >= i) return { ok: false, reason: 'bad_host_step', index: i }; step.hostStep = hs; }
@@ -134,6 +144,48 @@ function normalizeSteps(raw) {
 }
 
 function publicStep(step) { return JSON.parse(JSON.stringify(step)); }
+
+// Shared approach geometry for one build step: target x/z for stance search,
+// the world-space action point (also what the bot aims at), the surface height
+// the builder stands on, and the authoritative action params. Used by both the
+// worker runner and the construction dispatcher's reachability preflight.
+function buildLayout(step, host, p) {
+  if (step.piece === 'foundation_sq' || step.piece === 'foundation_tri') {
+    const fitted = step.top !== undefined;
+    const top = fitted ? Number(step.top) : p.y;
+    const params = { piece: step.piece, x: step.x, z: step.z, yaw: step.yaw };
+    if (fitted) params.top = top;
+    return { tx: step.x, tz: step.z, point: [step.x, fitted ? top : top + 0.3, step.z], standY: top, params,
+      avoidPoly: foundationPoly(step.piece, step.x, step.z, step.yaw), avoidMargin: 0.3 };
+  }
+  if (!host || !host.d || !Array.isArray(host.d.poly)) return null;
+  const wall = step.piece === 'wall' || step.piece === 'wall_window' || step.piece === 'wall_doorway';
+  const slab = step.piece === 'floor_sq' || step.piece === 'floor_tri';
+    if (wall) {
+      const E = polyEdges(host.d.poly)[step.edge]; if (!E) return null;
+      const descriptor = { type: step.piece, e: step.edge, mid: E.mid.slice(), cx: E.mid[0], cz: E.mid[1], yaw: E.wallYaw, base: host.d.top, top: host.d.top + 3, poly: edgeRect(E.mid, E.wallYaw) };
+      return { tx: E.mid[0], tz: E.mid[1], point: [E.mid[0], host.d.top - 1, E.mid[1]], standY: Number(host.d.top),
+        params: { piece: step.piece, hostUid: host.uid, edge: step.edge },
+        // A builder already standing on this future wall line must step to a
+        // clear stance first; otherwise the wall would be built through it.
+        avoidPoly: descriptor.poly, avoidMargin: 0.3 };
+  }
+  if (slab) {
+    const anchorWall = host.type === 'wall' || host.type === 'wall_window' || host.type === 'wall_doorway';
+    const top = anchorWall ? Number(host.d.top) : Number(host.d.top) + 3;
+    // A wall-top anchored slab (upper storeys) is built from the floor below
+    // the anchor wall; a ground slab is built from its support top.
+    return { tx: step.x, tz: step.z, point: [step.x, top - 0.2, step.z], standY: anchorWall ? Number(host.d.base) : Number(host.d.top),
+      params: { piece: step.piece, hostUid: host.uid, x: step.x, z: step.z, yaw: step.yaw } };
+  }
+  if (step.piece === 'stairs' || step.piece === 'l_stairs' || step.piece === 'u_stairs') {
+    const descriptor = blueprints.stairDescriptor(step.piece, { ...host.d, maxY: host.d.top }, step.yaw, host.nid);
+    return { tx: descriptor.cx, tz: descriptor.cz, point: [descriptor.cx, Number(host.d.top) + 1, descriptor.cz], standY: Number(host.d.top),
+      params: { piece: step.piece, hostUid: host.uid, yaw: step.yaw },
+      avoidPoly: Array.isArray(descriptor.polys) && descriptor.polys[0] ? descriptor.polys[0] : null, avoidMargin: 0.3 };
+  }
+  return null;
+}
 
 // Keeps Phase 3 doorway links in step with real Phase 2 door leaves. Only gates
 // explicitly linked with `doorUid` participate; ordinary synthetic arena gates
@@ -162,6 +214,12 @@ class WorkerRunner {
     this.lastByBot = new Map();
     this.nextRunId = 1;
     this.stats = { started: 0, completed: 0, failed: 0, cancelled: 0, interrupted: 0, resumed: 0, stepsDone: 0, actions: 0, navs: 0 };
+  }
+  _shared() { return !!(this.runtime.activities && this.runtime.activities.enabled); }
+  _stopOwnedNav(botId, reason) {
+    if (this._shared()) return this.runtime.activities.cancelMove(botId, reason);
+    const nav = this.runtime.navigation;
+    return !!(nav && nav.isNavigating(botId) && nav.cancel(botId, reason));
   }
 
   reset() {
@@ -281,8 +339,7 @@ class WorkerRunner {
   _cancelOwned(ctx, rec, reason) {
     if (!rec) { ctx.actionId = null; ctx.navStarted = false; return; }
     if (ctx.actionId && this.runtime.actions.isBusy(rec.id)) this.runtime.actions.cancel(rec.id, reason || 'worker_stop');
-    const nav = this.runtime.navigation;
-    if (ctx.navStarted && nav && nav.isNavigating(rec.id)) nav.cancel(rec.id, reason || 'worker_stop');
+    if (ctx.navStarted) this._stopOwnedNav(rec.id, reason || 'worker_stop');
     ctx.actionId = null; ctx.navStarted = false; ctx.navGoal = null; ctx.navStartDistance = undefined; ctx.atTarget = false; ctx.aimed = false; ctx.approachGoal = null;
   }
 
@@ -357,10 +414,39 @@ class WorkerRunner {
 
   // Pick a reachable standing point around a target. Polygon statistics alone
   // choose among real findPath results; no coordinates are sent to the bot.
-  _approach(ctx, rec, step, targetX, targetZ, actionPoint, reach, standoff, speed, dt) {
-    const p = rec.player, nav = this.runtime.navigation;
-    if (!ctx.navStarted && this._inReach(rec, actionPoint, reach)) { ctx.navStarted = true; ctx.atTarget = true; return { ready: true }; }
+  _approach(ctx, rec, step, targetX, targetZ, actionPoint, reach, standoff, speed, dt, standY, options = null) {
+    const p = rec.player, shared = this._shared(), nav = this.runtime.navigation;
+    // Placements must not happen from on top of the footprint (the action
+    // rejects overlapping bodies); a too-close builder first walks to a clear ring.
+    const selfOk = !options || !(options.minSelfDist > 0) || Math.hypot(p.x - targetX, p.z - targetZ) >= options.minSelfDist;
+    const avoidOk = !options || !Array.isArray(options.avoidPoly) || polygonDistance(p.x, p.z, options.avoidPoly) >= (Number.isFinite(Number(options.avoidMargin)) ? options.avoidMargin : 0.3);
+    if (!ctx.navStarted && selfOk && avoidOk && this._inReach(rec, actionPoint, reach)) { ctx.navStarted = true; ctx.atTarget = true; return { ready: true }; }
     if (!ctx.navStarted) {
+      if (shared) {
+        const autoDoors = step.type !== 'openDoor' && !(step.type === 'plantC4' && step.targetKind === 'door') ? true : false;
+        const pickOpts = { autoDoors };
+        if (options && Array.isArray(options.avoidPoly)) { pickOpts.avoidPoly = options.avoidPoly; pickOpts.avoidMargin = options.avoidMargin; }
+        const pick = this.runtime.activities.chooseApproach(rec, targetX, targetZ, actionPoint, reach, standoff, standY, pickOpts);
+        if (!pick.ok) {
+          // Close-range placement fallback: if a clear ring stance cannot be
+          // planned (e.g. the local layered graph has no floor-height goal
+          // reachable from the doorway node), the action may still run from
+          // the current in-reach position; the authoritative placement then
+          // pushes this body out of the new solid (see ActionRuntime impact).
+          if (options && options.fallbackInReach && this._inReach(rec, actionPoint, reach)) {
+            ctx.navStarted = true; ctx.atTarget = true;
+            return { ready: true, fallback: true };
+          }
+          return { failed: this._failStep(ctx, rec, step, pick.reason || 'no_approach', { blockedGates: pick.blockedGates || [], phase: 'approach' }) };
+        }
+        const requested = this.runtime.activities.requestMove(rec, pick.goal, { speed, doorPolicy: 'close' });
+        this.stats.navs++;
+        if (!requested.ok) return { failed: this._failStep(ctx, rec, step, requested.reason || 'navigation_failed', { blockedGates: requested.blockedGates || [], phase: 'approach' }) };
+        ctx.navStarted = true; ctx.atTarget = false; ctx.navGoal = { x: requested.goal ? requested.goal.x : pick.goal.x, z: requested.goal ? requested.goal.z : pick.goal.z };
+        ctx.approachGoal = pick.goal;
+        this._publish(ctx, true);
+        return { wait: true };
+      }
       if (!nav) return { failed: this._failStep(ctx, rec, step, 'no_navigation') };
       const mesh = nav.mesh;
       let best = null, diagnostic = null;
@@ -397,6 +483,16 @@ class WorkerRunner {
       return { wait: true };
     }
     if (ctx.atTarget) return { ready: true };
+    if (shared) {
+      if (this.runtime.terrainWalker.isWalking(rec.id)) return { wait: true };
+      const state = this.runtime.terrainWalker.get(rec.id);
+      if (!state) return { failed: this._failStep(ctx, rec, step, 'navigation_lost', { phase: 'approach' }) };
+      if (state.status === 'arrived' && ctx.navGoal && Math.hypot(state.goal.x - ctx.navGoal.x, state.goal.z - ctx.navGoal.z) > 0.1) {
+        return { failed: this._failStep(ctx, rec, step, 'navigation_replaced', { phase: 'approach' }) };
+      }
+      if (state.status === 'arrived') { ctx.atTarget = true; return { ready: true }; }
+      return { failed: this._failStep(ctx, rec, step, state.reason || 'navigation_failed', { blockedGates: state.blockedGates || [], phase: 'approach' }) };
+    }
     if (!nav) return { failed: this._failStep(ctx, rec, step, 'no_navigation') };
     nav.tickBot(rec, dt);
     if (nav.isNavigating(rec.id)) {
@@ -426,8 +522,17 @@ class WorkerRunner {
   }
 
   _tickGoto(ctx, rec, step, dt) {
-    const nav = this.runtime.navigation, p = rec.player;
+    const shared = this._shared(), nav = this.runtime.navigation, p = rec.player;
     if (!ctx.navStarted) {
+      if (shared) {
+        const res = this.runtime.activities.requestMove(rec, { x: step.x, z: step.z }, { speed: ctx.run.speed, doorPolicy: 'close' });
+        this.stats.navs++;
+        if (!res.ok) return this._failStep(ctx, rec, step, res.reason || 'navigation_failed', { blockedGates: res.blockedGates || [] });
+        ctx.navStarted = true; ctx.navGoal = res.goal ? { x: res.goal.x, z: res.goal.z } : { x: step.x, z: step.z };
+        ctx.navStartDistance = Math.hypot(step.x - p.x, step.z - p.z);
+        this._publish(ctx, true);
+        return true;
+      }
       if (!nav) return this._failStep(ctx, rec, step, 'no_navigation');
       const res = this.room.botNavigateTo(rec.id, { x: step.x, z: step.z }, { speed: ctx.run.speed });
       this.stats.navs++;
@@ -436,6 +541,16 @@ class WorkerRunner {
       ctx.navStartDistance = Math.hypot(step.x - p.x, step.z - p.z);
       this._publish(ctx, true);
       return true;
+    }
+    if (shared) {
+      if (this.runtime.terrainWalker.isWalking(rec.id)) return true;
+      const state = this.runtime.terrainWalker.get(rec.id);
+      if (!state) return this._failStep(ctx, rec, step, 'navigation_lost');
+      if (state.status === 'arrived' && ctx.navGoal && Math.hypot(state.goal.x - ctx.navGoal.x, state.goal.z - ctx.navGoal.z) > 0.1) {
+        return this._failStep(ctx, rec, step, 'navigation_replaced');
+      }
+      if (state.status === 'arrived') return this._completeStep(ctx, rec, step, { x: p.x, y: p.y, z: p.z });
+      return this._failStep(ctx, rec, step, state.reason || 'navigation_failed', { blockedGates: state.blockedGates || [] });
     }
     if (!nav) return this._failStep(ctx, rec, step, 'no_navigation');
     nav.tickBot(rec, dt);
@@ -469,7 +584,7 @@ class WorkerRunner {
     if (rec.player.tool !== 'pickaxe') return this._failStep(ctx, rec, step, 'wrong_tool', { expected: 'pickaxe', held: rec.player.tool || null });
     if (countInventory(rec, 'pickaxe') < 1) return this._failStep(ctx, rec, step, 'missing_tool', { tool: 'pickaxe' });
     const point = [info.x, info.y + 0.5, info.z];
-    const ap = this._approach(ctx, rec, step, info.x, info.z, point, CHOP_REACH, info.radius + 1.2, ctx.run.speed, dt);
+    const ap = this._approach(ctx, rec, step, info.x, info.z, point, CHOP_REACH, info.radius + 1.2, ctx.run.speed, dt, info.y);
     if (ap.failed || ap.wait) return true;
     if (!ctx.aimed) { this.room.botAimAt(rec.id, point); ctx.aimed = true; }
     const res = this._startAction(ctx, rec, 'gather', { kind: 'resource', id: info.id, nodeType: info.type, point });
@@ -493,7 +608,7 @@ class WorkerRunner {
     if (rec.player.tool !== 'axe') return this._failStep(ctx, rec, step, 'wrong_tool', { expected: 'axe', held: rec.player.tool || null });
     if (countInventory(rec, 'axe') < 1) return this._failStep(ctx, rec, step, 'missing_tool', { tool: 'axe' });
     const point = [info.x, info.y + 0.5, info.z];
-    const ap = this._approach(ctx, rec, step, info.x, info.z, point, CHOP_REACH, info.radius + 1.2, ctx.run.speed, dt);
+    const ap = this._approach(ctx, rec, step, info.x, info.z, point, CHOP_REACH, info.radius + 1.2, ctx.run.speed, dt, info.y);
     if (ap.failed || ap.wait) return true;
     if (!ctx.aimed) { this.room.botAimAt(rec.id, point); ctx.aimed = true; }
     const res = this._startAction(ctx, rec, 'gather', { kind: 'tree', index: step.treeIndex, point });
@@ -529,7 +644,7 @@ class WorkerRunner {
       }
     }
     const d = chest.data, point = [Number(d.x), Number(d.base) + 0.4, Number(d.z)];
-    const ap = this._approach(ctx, rec, step, Number(d.x), Number(d.z), point, CONTAINER_REACH, 1.4, ctx.run.speed, dt);
+    const ap = this._approach(ctx, rec, step, Number(d.x), Number(d.z), point, CONTAINER_REACH, 1.4, ctx.run.speed, dt, Number(d.base));
     if (ap.failed || ap.wait) return true;
     if (!ctx.aimed) { this.room.botAimAt(rec.id, point); ctx.aimed = true; }
     const res = this._startAction(ctx, rec, 'deposit', { uid: chest.uid, itemId: step.itemId, count });
@@ -544,7 +659,7 @@ class WorkerRunner {
     let stored = 0; for (const s of items) if (s && s.id === step.itemId) stored += s.count;
     if (stored < step.count) return this._failStep(ctx, rec, step, 'insufficient_items', { stored, requested: step.count });
     const d = chest.data, point = [Number(d.x), Number(d.base) + 0.4, Number(d.z)];
-    const ap = this._approach(ctx, rec, step, Number(d.x), Number(d.z), point, CONTAINER_REACH, 1.4, ctx.run.speed, dt);
+    const ap = this._approach(ctx, rec, step, Number(d.x), Number(d.z), point, CONTAINER_REACH, 1.4, ctx.run.speed, dt, Number(d.base));
     if (ap.failed || ap.wait) return true;
     if (!ctx.aimed) { this.room.botAimAt(rec.id, point); ctx.aimed = true; }
     const res = this._startAction(ctx, rec, 'withdraw', { uid: chest.uid, itemId: step.itemId, count: step.count });
@@ -557,7 +672,7 @@ class WorkerRunner {
     if (!door || door.type !== 'door') return this._failStep(ctx, rec, step, 'unknown_door');
     if (door.data.open) { syncDoorGates(this.room); return this._completeStep(ctx, rec, step, { uid: door.uid, open: true, alreadyOpen: true }); }
     const d = door.data, point = [Number(d.x), Number(d.base) + 1, Number(d.z)];
-    const ap = this._approach(ctx, rec, step, Number(d.x), Number(d.z), point, DOOR_REACH, 1.7, ctx.run.speed, dt);
+    const ap = this._approach(ctx, rec, step, Number(d.x), Number(d.z), point, DOOR_REACH, 1.7, ctx.run.speed, dt, Number(d.base));
     if (ap.failed || ap.wait) return true;
     if (!ctx.aimed) { this.room.botAimAt(rec.id, point); ctx.aimed = true; }
     const res = this._startAction(ctx, rec, 'open_door', { uid: door.uid, open: true });
@@ -570,7 +685,7 @@ class WorkerRunner {
     const f = this.room.world.deployables.get(step.furnaceUid);
     if (!f || f.type !== 'furnace') return this._failStep(ctx, rec, step, 'unknown_furnace');
     const d = f.data, point = [Number(d.x), Number(d.base) + 0.6, Number(d.z)];
-    const ap = this._approach(ctx, rec, step, Number(d.x), Number(d.z), point, FURNACE_REACH, 1.8, ctx.run.speed, dt);
+    const ap = this._approach(ctx, rec, step, Number(d.x), Number(d.z), point, FURNACE_REACH, 1.8, ctx.run.speed, dt, Number(d.base));
     if (ap.failed || ap.wait) return true;
     if (!ctx.aimed) { this.room.botAimAt(rec.id, point); ctx.aimed = true; }
     let action, params;
@@ -597,7 +712,7 @@ class WorkerRunner {
     const f = this.room.world.deployables.get(step.furnaceUid);
     if (!f || f.type !== 'furnace') return this._failStep(ctx, rec, step, 'unknown_furnace');
     const d = f.data, point = [Number(d.x), Number(d.base) + 0.6, Number(d.z)];
-    const ap = this._approach(ctx, rec, step, Number(d.x), Number(d.z), point, FURNACE_REACH, 1.8, ctx.run.speed, dt);
+    const ap = this._approach(ctx, rec, step, Number(d.x), Number(d.z), point, FURNACE_REACH, 1.8, ctx.run.speed, dt, Number(d.base));
     if (ap.failed || ap.wait) return true;
     if (!ctx.aimed) { this.room.botAimAt(rec.id, point); ctx.aimed = true; }
     const state = f.state || {};
@@ -621,21 +736,23 @@ class WorkerRunner {
   }
 
   // Scripted construction through the real authoritative build action: walk
-  // near, face the target, and let ActionRuntime validate build_plan, reach,
-  // overlap and ownership. Foundation results carry the uid that a following
-  // `place` step references through hostStep.
+  // near, face the target, and let ActionRuntime validate build_plan, material
+  // cost, reach, support, overlap and ownership. Foundation/wall/slab/stairs
+  // results carry the uid that a following step references through hostStep.
   _tickBuild(ctx, rec, step, dt) {
     if (countInventory(rec, 'build_plan') < 1) return this._failStep(ctx, rec, step, 'missing_build_plan');
-    const p = rec.player; let tx, tz, point, params;
-    if (step.piece === 'foundation_sq' || step.piece === 'foundation_tri') {
-      tx = step.x; tz = step.z; point = [tx, p.y + 0.3, tz]; params = { piece: step.piece, x: step.x, z: step.z, yaw: step.yaw };
-    } else {
-      const hostUid = this._hostUidFromStep(ctx, step), host = hostUid ? this.room.world.builds.get(hostUid) : null;
+    const p = rec.player;
+    let host = null;
+    if (step.piece !== 'foundation_sq' && step.piece !== 'foundation_tri') {
+      const hostUid = this._hostUidFromStep(ctx, step);
+      host = hostUid ? this.room.world.builds.get(hostUid) : null;
       if (!host || !host.d || !host.d.poly) return this._failStep(ctx, rec, step, 'unknown_host');
-      const E = polyEdges(host.d.poly)[step.edge]; if (!E) return this._failStep(ctx, rec, step, 'bad_edge');
-      tx = E.mid[0]; tz = E.mid[1]; point = [tx, host.d.top - 1, tz]; params = { piece: step.piece, hostUid: host.uid, edge: step.edge };
     }
-    const ap = this._approach(ctx, rec, step, tx, tz, point, BUILD_REACH, 2.2, ctx.run.speed, dt);
+    const layout = buildLayout(step, host, p);
+    if (!layout) return this._failStep(ctx, rec, step, 'bad_edge');
+    const { tx, tz, point, standY, params } = layout;
+    const buildOpts = layout.avoidPoly ? { avoidPoly: layout.avoidPoly, avoidMargin: layout.avoidMargin } : null;
+    const ap = this._approach(ctx, rec, step, tx, tz, point, BUILD_REACH, 2.2, ctx.run.speed, dt, standY, buildOpts);
     if (ap.failed || ap.wait) return true;
     if (!ctx.aimed) { this.room.botAimAt(rec.id, point); ctx.aimed = true; }
     const res = this._startAction(ctx, rec, 'build', params);
@@ -650,9 +767,21 @@ class WorkerRunner {
     const hostUid = this._hostUidFromStep(ctx, step), host = hostUid ? this.room.world.builds.get(hostUid) : null;
     if (!host || !host.d) return this._failStep(ctx, rec, step, 'unknown_host');
     if (countInventory(rec, step.kind) < 1) return this._failStep(ctx, rec, step, 'item_not_in_inventory', { item: step.kind });
-    const point = [step.x, Number(host.d.top) + 0.5, step.z];
-    const ap = this._approach(ctx, rec, step, step.x, step.z, point, FURNACE_REACH, 1.6, ctx.run.speed, dt);
+    // Doors hang in a doorway wall at the floor beneath its base; furniture
+    // sits on the top surface of its foundation/floor host.
+    const door = step.kind === 'door';
+    const point = door ? [Number(host.d.cx), Number(host.d.base) + 1, Number(host.d.cz)] : [step.x, Number(host.d.top) + 0.5, step.z];
+    const standY = door ? Number(host.d.base) : Number(host.d.top);
+    const radius = step.kind === 'chest' ? 0.75 : 0.5;
+    const minSelfDist = (door ? 0.3 : radius) + 0.35;
+    const ap = this._approach(ctx, rec, step, step.x, step.z, point, door ? DOOR_REACH : FURNACE_REACH, door ? 1.7 : 1.6, ctx.run.speed, dt, standY, { minSelfDist, fallbackInReach: true });
     if (ap.failed || ap.wait) return true;
+    // Close-range fallback: if no clear ring stance was navigable (or a snapped
+    // goal is still close), place from the current in-reach position; the
+    // authoritative impact pushes the placer's body out of the new solid.
+    if (Math.hypot(rec.player.x - step.x, rec.player.z - step.z) < minSelfDist - 1e-3) {
+      if (!ctx.navStarted) { ctx.navStarted = true; ctx.atTarget = true; }
+    }
     if (!ctx.aimed) { this.room.botAimAt(rec.id, point); ctx.aimed = true; }
     const res = this._startAction(ctx, rec, 'place', { type: step.kind, hostUid: host.uid, x: step.x, z: step.z, yaw: step.yaw });
     if (res.ok) return true;
@@ -670,7 +799,8 @@ class WorkerRunner {
       const d = w.deployables.get(step.targetUid); if (!d || d.type !== 'door') return this._failStep(ctx, rec, step, 'unknown_breach_target');
       point = [Number(d.data.x), Number(d.data.base) + 0.8, Number(d.data.z)]; reach = DOOR_REACH; stand = 1.7;
     }
-    const ap = this._approach(ctx, rec, step, point[0], point[2], point, reach, stand, ctx.run.speed, dt);
+    const targetY = step.targetKind === 'build' ? (Number.isFinite(Number(w.builds.get(step.targetUid).d.base)) ? Number(w.builds.get(step.targetUid).d.base) : p.y) : Number(w.deployables.get(step.targetUid).data.base);
+    const ap = this._approach(ctx, rec, step, point[0], point[2], point, reach, stand, ctx.run.speed, dt, targetY);
     if (ap.failed || ap.wait) return true;
     if (!ctx.aimed) { this.room.botAimAt(rec.id, point); ctx.aimed = true; }
     const res = this._startAction(ctx, rec, 'plant_c4', { targetKind: step.targetKind, targetUid: step.targetUid });
@@ -764,8 +894,8 @@ class WorkerRunner {
       const act = this.runtime.actions.get(id);
       if (act && act.id === aid) this._reconcileCanceled(ctx, step, act);
     }
-    const nav = this.runtime.navigation;
-    if (ctx.navStarted && nav && nav.isNavigating(id)) nav.cancel(id, 'worker_interrupted:' + why);
+    if (ctx.navStarted) this._stopOwnedNav(id, 'worker_interrupted:' + why);
+    else if (this._shared()) this.runtime.activities.cancelMove(id, 'worker_interrupted:' + why);
     ctx.actionId = null; ctx.navStarted = false; ctx.navGoal = null; ctx.atTarget = false; ctx.aimed = false; ctx.approachGoal = null;
     run.status = 'interrupted'; run.reason = why; run.interruptions++; run.interruptedAt = Date.now(); run.endedAt = null;
     run.canResume = options.resume !== false;
@@ -796,4 +926,4 @@ class WorkerRunner {
   }
 }
 
-module.exports = { WorkerRunner, normalizeSteps, syncDoorGates, STEP_TYPES, MAX_STEPS, MAX_REPEATS };
+module.exports = { WorkerRunner, normalizeSteps, syncDoorGates, buildLayout, STEP_TYPES, MAX_STEPS, MAX_REPEATS };

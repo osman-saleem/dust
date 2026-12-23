@@ -382,7 +382,25 @@ class Room {
     const { NavigationRuntime } = require('./agents/navigation');
     this.navigation = new NavigationRuntime(this, options);
     this.agents.navigation = this.navigation;
+    // Explicit old NavigationRuntime users are the legacy arena/test backend.
+    // New gameplay commands enable the shared activities/map navigator instead.
+    this.agents.activities.disableForLegacyArena();
     return this.navigation;
+  }
+  // Slice A: opt a room into the shared map/layered movement service used by
+  // WorkerRunner, tactical movement and missions. Safe to call repeatedly.
+  enableActivities() {
+    return this.agents.activities.enable();
+  }
+  // Slice B: a construction site is an intention + live ledger; it only makes
+  // real pieces through bot work orders. No finished-base materialisation here.
+  createConstructionSite(options) { const res = this.agents.constructions.createSite(options); if (res.ok) this.changed(true); return res; }
+  getConstructionSite(id) { return this.agents.constructions.snapshot(id); }
+  describeConstructionSite(id) { return this.agents.constructions.describe(id); }
+  stopConstructionSite(id, reason = 'stopped') { const res = this.agents.constructions.cancel(id, reason); if (res.ok) this.changed(true); return res; }
+  resumeConstructionSite(id) { const res = this.agents.constructions.resume(id); if (res.ok) this.changed(true); return res; }
+  botActivity(id) {
+    return this.agents.activities ? this.agents.activities.describe(id) : null;
   }
   botNavigateTo(id, goal, options = {}) {
     if (!this.agents.navigation) return { ok: false, reason: 'no_navigation' };
@@ -1596,6 +1614,9 @@ class Room {
     // public pose/health). Recreate them before profiles so profile ids cannot
     // collide with a restored bot's stable id.
     this.agents.restoreState(saved.agents);
+    // Slice B ledgers rebuild their live projection from the real builds,
+    // deployables and bot inventories restored above; saved claims are dead.
+    this.agents.constructions.restoreState(saved.agents && saved.agents.constructions);
 
     const seenIds = new Set();
     for (const raw of Array.isArray(saved.profiles) ? saved.profiles : []) {
