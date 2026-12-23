@@ -637,6 +637,10 @@ const HUT_LAYOUT = 'single-room-hut';
 // layout) inside the inner wall faces, enough for the 0.25 m body plus its
 // 0.28 m navigation clearance.
 const HUT_FURNITURE = Object.freeze({ chest: Object.freeze({ x: 0.84, z: -1.04, yaw: 0 }), furnace: Object.freeze({ x: -0.90, z: -0.85, yaw: 0 }) });
+// Pre-feedback saves used these closer-to-center poses. Keep validating that
+// exact old template so saved /basegen huts and construction sites are not
+// dropped on restore; newly generated huts always use the widened aisle.
+const HUT_LEGACY_FURNITURE = Object.freeze({ chest: Object.freeze({ x: 0.72, z: -1.04, yaw: 0 }), furnace: Object.freeze({ x: -0.85, z: -0.85, yaw: 0 }) });
 function generateHutBlueprint(seed) {
   const parts = [], slots = [], foundationPoly4 = foundationPoly('foundation_sq', 0, -1.5, 0), F = polyEdges(foundationPoly4);
   const foundation = { id: 'foundation:c0r0', role: 'foundation', type: 'foundation_sq', storey: 0, room: 'structure', grid: { cell: [0, 0] }, support: null,
@@ -670,7 +674,16 @@ function validateSingleRoomHut(blueprint) {
   const errors = [];
   let expected;
   try { expected = generateHutBlueprint(blueprint.seed); } catch (e) { return { ok: false, errors: ['bad hut blueprint'], stats: null }; }
-  if (JSON.stringify(expected) !== JSON.stringify(blueprint)) errors.push('single-room hut geometry, supports, real descriptors or furniture/clearance slots do not match the supported template');
+  if (JSON.stringify(expected) !== JSON.stringify(blueprint)) {
+    const legacy = JSON.parse(JSON.stringify(expected));
+    const c = legacy.slots.find((s) => s.id === 'chest-required-1'), f = legacy.slots.find((s) => s.id === 'furnace-required-1');
+    if (c) Object.assign(c.pose, HUT_LEGACY_FURNITURE.chest);
+    if (f) Object.assign(f.pose, HUT_LEGACY_FURNITURE.furnace);
+    // Accept only the exact legacy furniture poses; any other edited geometry
+    // still fails the template check below.
+    if (JSON.stringify(legacy) === JSON.stringify(blueprint)) expected = legacy;
+    else errors.push('single-room hut geometry, supports, real descriptors or furniture/clearance slots do not match the supported template');
+  }
   let stability = null;
   if (!errors.length) {
     stability = stabilityReport(blueprint);
