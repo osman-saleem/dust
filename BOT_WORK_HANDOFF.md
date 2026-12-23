@@ -3,6 +3,15 @@
 **As of:** 2026-12-21, after Phase 7 completed, the base-generation branch was integrated, navigation slice 1/1b landed, and bot hunger/water depletion became visible in `/navstatus`. The basegen merge is `dadf700` (it caught its branch up with `ca349e0`; original feature commits `26b1b12`, `b2fa24c`, `3150f18`). Navigation slice 1 feature `a82a58c` was merged as `e521fd3`; dynamic collision obstacles + bot survival slice 1b feature `f7f18ea` was merged as `138138e`; the navstatus Needs-line follow-up `4a5c6cc` was merged as `aef3671` (all pushed); this ledger/handoff update is the following docs commit (then-current `master` = `origin/master`; working tree clean at handoff time). Previous slices: Phase 7 `10e5bec` / merge `812060d`, first mission controller `b820aef` / merge `3da4508`, docs `df80014` / `f1d3de0`.
 Project: `C:\Users\Osman\Documents\deepseek-harness\default-workspace\qwen4-local\test_qwen_proj`.
 
+> **Slice C is on hold (2026-12-23).** Do not start Slice C or later bot work until
+> [`BASE_GAME_PREREQUISITES_HANDOFF.md`](BASE_GAME_PREREQUISITES_HANDOFF.md) is
+> implemented and verified. The owner requires ordinary base-game features first:
+> operator/identity rules and name changes, rock + torch starter kit, stone tools,
+> real-model inventory icons, sleeping bags and respawn, Tool Cupboard/build
+> authorization, and Hammer pickup of deployables. See `AGENTS.md` section 0 for
+> the standing reuse conventions (rendered 3D item icons, shared radial menus,
+> existing models/animations/placement/action pipelines).
+
 This file is the **current-state** handoff. The older design document
 [`AI_AGENT_HANDOFF.md`](AI_AGENT_HANDOFF.md) still holds the original design,
 roadmap and done-when criteria (see its §6 Roadmap); its top status lines were

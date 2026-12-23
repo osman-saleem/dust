@@ -1,6 +1,6 @@
 # Dust living bots: post-navigation integration plan
 
-**Status:** Slice A landed on `master` (`e55804c`, 2026-12-22); its temporary commands were removed after review. Slice B is complete (finalized 2026-12-23): one ordinary bot with only an axe and pickaxe accepts a seeded terrain-fitted blueprint via the permanent `/buildrequest` path, builds it through physical work orders, survives restore/removal, and is controllable with permanent `/buildstatus`/`/buildstop`; `/builddemo` is retired. Slices C–F remain proposed.
+**Status:** Slice A landed on `master` (`e55804c`, 2026-12-22); its temporary commands were removed after review. Slice B is complete (finalized 2026-12-23): one ordinary bot with only an axe and pickaxe accepts a seeded terrain-fitted blueprint via the permanent `/buildrequest` path, builds it through physical work orders, survives restore/removal, and is controllable with permanent `/buildstatus`/`/buildstop`; `/builddemo` is retired. **Slice C is on hold**: finish [`BASE_GAME_PREREQUISITES_HANDOFF.md`](../BASE_GAME_PREREQUISITES_HANDOFF.md) (identity/operators, starter items and real-model icons, sleeping bags, Tool Cupboard/build authorization, Hammer pickup) before starting Slice C or later bot slices. Slices C–F remain proposed after that base-game work.
 **Baseline:** `f242914` (2026-12-22), after terrain/building navigation, physical bot
 collision, door traversal and bot gravity landed  
 **Read with:** [`NAVIGATION_HANDOFF.md`](../NAVIGATION_HANDOFF.md),
@@ -421,7 +421,18 @@ nearby sources (organic discovery is Slice C); Wood-only for bots; no general
 stability solver beyond blueprint validation; `/basegen` remains a free sandbox
 separate from bot construction.
 
+Do not begin Slice C from this state: the owner requires the base-game work in
+[`BASE_GAME_PREREQUISITES_HANDOFF.md`](../BASE_GAME_PREREQUISITES_HANDOFF.md)
+first.
+
 ### Slice C — Perception, discovery, survival and work choice
+
+> **HOLD (2026-12-23): do not start this slice yet.** The owner has paused further bot
+> features until the base-game prerequisites in
+> [`BASE_GAME_PREREQUISITES_HANDOFF.md`](../BASE_GAME_PREREQUISITES_HANDOFF.md) are
+> implemented and verified. That handoff covers stable player identity/operators/renaming,
+> the rock/torch starter kit and stone tools, real-model inventory icons, sleeping bags
+> and respawn rules, Tool Cupboard build authorization, and Hammer pickup of deployables.
 
 **Goal:** bots find and choose their own work from limited knowledge, and
 survival needs motivate believable interruption rather than cosmetic stats.
@@ -603,3 +614,15 @@ The building-piece/tier/hammer/door handoff is implemented on owner-trial branch
 ## Status note (2026-12-23 owner feedback)
 
 Bots still cannot use the new Stone/Metal/HQM tiers: blueprint construction is Wood-only, no bot crafts a Hammer, and no bot action issues `build:upgrade`; a human can still hammer-upgrade any finished structural piece, including bot-built ones. Slice B is now complete: `/spawnbot` creates the ordinary idle starter bot with axe+pickaxe, `/buildrequest` assigns it a seeded blueprint through the normal ledger with no spawn/materialisation, `/buildstatus` and `/buildstop` are permanent controls, and `/builddemo` is retired. Slice C organic discovery/survival choice, Slice D universal combat, Slice E adaptive raids and Slice F variety/hardening remain not started. The owner-feedback fixes are merged on `master` (`ddcaeec`): closed/reserved doors remain clearance blockers with explicit gated crossing edges, the hut chest/furnace shift out to leave a traversable 0.78 m aisle, Wood foundations use warm timber materials, and Stone/Metal/HQM wall caps are slim.
+
+## Status note (2026-12-23 base-game gate before Slice C)
+
+Slice C and later bot slices are on hold. Do not start them until the owner-assigned
+[`BASE_GAME_PREREQUISITES_HANDOFF.md`](../BASE_GAME_PREREQUISITES_HANDOFF.md) is complete:
+stable player identity/operators/name changes, rock + torch starter kit, stone tools,
+real-model inventory icons, sleeping bags/respawn rules, Tool Cupboard/build authorization,
+and Hammer pickup. The handoff includes the owner's clarified rules (100 m sleeping-bag
+radius / 50 m Tool Cupboard radius, cooldowns, authorization UI, operator defaults,
+starter-tool yields/timings, torch behavior, one-time inventory reset, and icon scope).
+AGENTS.md section 0 records the owner's standing expectation to reuse existing code,
+models, icon pipeline, radial menus, controls and test patterns by default.
