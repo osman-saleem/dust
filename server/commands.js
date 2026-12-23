@@ -1589,10 +1589,57 @@ function buildStopCommand(room, client, args) {
   return { handled: true, command: 'buildstop', ok: stopped.length > 0, stopped, message };
 }
 
+// Operator management. The caller has already passed the operator-only gate in
+// handleChatCommand (any operator can grant/revoke any player by stable id).
+function operatorCommand(room, client, args) {
+  const parts = String(args || '').trim().split(/\s+/).filter(Boolean);
+  const sub = (parts[0] || 'list').toLowerCase();
+  if (sub === 'list') {
+    const rows = typeof room.operatorList === 'function' ? room.operatorList() : [];
+    const text = rows.length
+      ? 'Players (' + rows.length + '): ' + rows.map((r) => r.name + ' [' + r.id + '] ' + (r.operator ? 'OPERATOR' : 'regular')
+        + (r.online ? ' · online' : ' · offline') + (r.explicit ? ' · explicit' : ' · local default')).join('; ')
+      : 'No player profiles in this room yet.';
+    systemMessage(room, client, text);
+    return { handled: true, command: 'operator', ok: true, action: 'list', players: rows, message: text };
+  }
+  if (sub === 'grant' || sub === 'revoke') {
+    const target = parts[1] || '';
+    if (!target) {
+      const message = 'Usage: /operator ' + sub + ' <playerId>. Use /operator list to see stable player IDs.';
+      systemMessage(room, client, message);
+      return { handled: true, command: 'operator', ok: false, reason: 'usage', message };
+    }
+    const on = sub === 'grant';
+    const res = room.setOperator(target, on, { explicit: true });
+    if (!res.ok) {
+      const message = 'No player with ID "' + cleanText(target, 40, '') + '". Use /operator list to see stable player IDs.';
+      systemMessage(room, client, message);
+      return { handled: true, command: 'operator', ok: false, reason: 'unknown_player', message };
+    }
+    const message = (on ? 'Granted operator to ' : 'Revoked operator from ') + res.name + ' (' + res.id + ')'
+      + (res.online ? '.' : ' (offline; applies when they reconnect).');
+    systemMessage(room, client, message);
+    room.agents.record('command:operator', { by: client.id, action: sub, targetId: res.id, operator: res.operator });
+    return { handled: true, command: 'operator', ok: true, action: sub, targetId: res.id, operator: res.operator, message };
+  }
+  const message = 'Usage: /operator list | grant <playerId> | revoke <playerId>. IDs are stable; names are display-only.';
+  systemMessage(room, client, message);
+  return { handled: true, command: 'operator', ok: false, reason: 'usage', message };
+}
+
 // Returns {handled:true, command, ok, ...}; non-slash text is not handled here.
 function handleChatCommand(room, client, text, payload = {}) {
   const raw = typeof text === 'string' ? text.trim() : '';
   if (!raw.startsWith('/')) return { handled: false };
+  // Every slash command (including /help and /operator) is operator-only. The
+  // gate runs before parsing or any side effect; regular players still have
+  // ordinary room chat. The reply is a private system message, not chatLog.
+  if (typeof room.isOperator !== 'function' || !room.isOperator(client)) {
+    const message = 'Operators only: slash commands are restricted to room operators.';
+    systemMessage(room, client, message);
+    return { handled: true, command: null, ok: false, reason: 'operator_only', message };
+  }
   const match = /^\/([A-Za-z][A-Za-z0-9_-]*)(?:\s+([\s\S]*))?$/.exec(raw);
   if (!match) {
     systemMessage(room, client, 'Unknown command. Try /help.');
@@ -1618,6 +1665,7 @@ function handleChatCommand(room, client, text, payload = {}) {
   if (command === 'buildrequest') return buildRequestCommand(room, client, args, payload && typeof payload === 'object' ? payload : {});
   if (command === 'buildstatus') return buildStatusCommand(room, client, args, payload && typeof payload === 'object' ? payload : {});
   if (command === 'buildstop') return buildStopCommand(room, client, args);
+  if (command === 'operator') return operatorCommand(room, client, args);
   if (command === 'squad') return squadOrderCommand(room, client, args);
   if (command === 'formation') return squadFormationCommand(room, client, args);
   if (command === 'role') return squadRoleCommand(room, client, args);
@@ -1630,7 +1678,7 @@ function handleChatCommand(room, client, text, payload = {}) {
     return { handled: true, command: 'noclip', ok: true, enabled: !!client.noclip, message };
   }
   if (command === 'help') {
-    const message = 'Commands: /spawnbot [name] - standing bot with an axe and pickaxe where you look. /buildrequest [style] [seed] - assign a seeded blueprint to an existing bot through normal work orders (never spawns or materialises; use /spawnbot first). /buildstatus [siteId] - inspect a construction site. /buildstop [siteId|all] - pause its work. /basegen [style] [seed] - generate a walkable base blueprint and place it on the ground where you look (styles: ' + baseBlueprints.STYLES.join(', ') + '; /basegen help for details). /work [name] - Miner job beside ore. /spawnnode [stone|metal|sulfur|high_quality_metal] - ore where you look. /spawntree [pine|birch|maple|spruce] - tree where you look. /spawnhemp - hemp where you look. /noclip - toggle collision-free flying (WASD, Space/Ctrl, Shift faster). /kickbots - remove every bot. /give [item] [amount] - give yourself any item at any stack size (amount defaults to 1). /day - make it daytime. /night - make it nighttime. /squad [squadId] <attack|hold|retreat> - set tactical squad orders. /formation <squadId> <line|column|wedge> [spacing] - set opt-in squad formation. /role <botId> <leader|follower|flanker> - assign a fighter role. /tactics [rifle|bow|patrol] - start a tactical bot demo where you look (default rifle skirmish; bow = archer vs rifleman; patrol = blue squad walking a loop). /base [quick|raid] - start a production demo yard where you look (quick = build_plan craft; raid = gunpowder x5 -> rifle_ammo x1 chain on a real furnace). /mission [status] - start a full two-base raid demo where you look (ready chest -> equip -> stage -> travel -> C4 breach -> assault -> loot -> return -> deposit); status prints its live phase. /campaign [status] - start the full autonomous two-base arms race in a fresh room: both bots-only bases really gather raw nodes/trees, smelt and craft their own uzi+ammo package; Blue launches the raid when readiness passes and Red defends with its produced package; status reports both bases, production and defense. /walkto [botId] [x z [storey]|stop] - walk a free /spawnbot bot to the ground you are aiming at or to explicit world X Z; optional 0-based storey picks a building floor (0=ground); with no botId uses the latest bot you spawned; stop cancels. It enters /basegen bases through their real doors (auto open/cross/close), follows real floor heights and stairs. /navstatus [botId] - show the walk status of that bot including storey/surface, door state, remaining waypoints/distance and last path stats. /navmesh [on|off|toggle] [radiusMeters] - toggle a nearby-only overlay of the navmesh points bots see (default 12 m, max 80 m): green terrain, cyan storey 0, orange storey 1, magenta storey 2, yellow storey 3, violet storey 4, teal storey 5+, red = blocked by live scenery. /help - show this.';
+    const message = 'Commands (operators only): /spawnbot [name] - standing bot with the rock+torch starter kit where you look. /buildrequest [style] [seed] - assign a seeded blueprint to an existing bot through normal work orders (never spawns or materialises; use /spawnbot first). /buildstatus [siteId] - inspect a construction site. /buildstop [siteId|all] - pause its work. /basegen [style] [seed] - generate a walkable base blueprint and place it on the ground where you look (styles: ' + baseBlueprints.STYLES.join(', ') + '; /basegen help for details). /work [name] - Miner job beside ore. /spawnnode [stone|metal|sulfur|high_quality_metal] - ore where you look. /spawntree [pine|birch|maple|spruce] - tree where you look. /spawnhemp - hemp where you look. /noclip - toggle collision-free flying (WASD, Space/Ctrl, Shift faster). /kickbots - remove every bot. /give [item] [amount] - give yourself any item at any stack size (amount defaults to 1). /day - make it daytime. /night - make it nighttime. /squad [squadId] <attack|hold|retreat> - set tactical squad orders. /formation <squadId> <line|column|wedge> [spacing] - set opt-in squad formation. /role <botId> <leader|follower|flanker> - assign a fighter role. /tactics [rifle|bow|patrol] - start a tactical bot demo where you look (default rifle skirmish; bow = archer vs rifleman; patrol = blue squad walking a loop). /base [quick|raid] - start a production demo yard where you look (quick = build_plan craft; raid = gunpowder x5 -> rifle_ammo x1 chain on a real furnace). /mission [status] - start a full two-base raid demo where you look (ready chest -> equip -> stage -> travel -> C4 breach -> assault -> loot -> return -> deposit); status prints its live phase. /campaign [status] - start the full autonomous two-base arms race in a fresh room: both bots-only bases really gather raw nodes/trees, smelt and craft their own uzi+ammo package; Blue launches the raid when readiness passes and Red defends with its produced package; status reports both bases, production and defense. /walkto [botId] [x z [storey]|stop] - walk a free /spawnbot bot to the ground you are aiming at or to explicit world X Z; optional 0-based storey picks a building floor (0=ground); with no botId uses the latest bot you spawned; stop cancels. It enters /basegen bases through their real doors (auto open/cross/close), follows real floor heights and stairs. /navstatus [botId] - show the walk status of that bot including storey/surface, door state, remaining waypoints/distance and last path stats. /navmesh [on|off|toggle] [radiusMeters] - toggle a nearby-only overlay of the navmesh points bots see (default 12 m, max 80 m): green terrain, cyan storey 0, orange storey 1, magenta storey 2, yellow storey 3, violet storey 4, teal storey 5+, red = blocked by live scenery. /operator list | grant <playerId> | revoke <playerId> - list players with stable IDs; grant or revoke operator status. /help - show this.';
     systemMessage(room, client, message);
     return { handled: true, command: 'help', ok: true, message };
   }
@@ -1639,4 +1687,4 @@ function handleChatCommand(room, client, text, payload = {}) {
   return { handled: true, command, ok: false, reason: 'unknown_command', message };
 }
 
-module.exports = { handleChatCommand, basegenCommand, selectTerrainBlueprint, planBlueprintSite, missionDemoCommand, campaignDemoCommand, walkToCommand, navStatusCommand, navMeshCommand, buildNavMeshMessage, buildRequestCommand, prepareBlueprintCommand, groundHeightAt, pointInPoly, readTarget, validateGroundTarget, parseGiveArgs, resolveGiveItem, giveCommand, timeCommand, DAY_COMMAND_TIME, NIGHT_COMMAND_TIME, DEFAULT_SPAWN_NAME, SPAWN_REACH, GROUND_TOLERANCE, WORK_ORE_RADIUS, WORK_HITS, BASEGEN_MAX_RELIEF, BASEGEN_MAX_ENTRY_RISE };
+module.exports = { handleChatCommand, operatorCommand, basegenCommand, selectTerrainBlueprint, planBlueprintSite, missionDemoCommand, campaignDemoCommand, walkToCommand, navStatusCommand, navMeshCommand, buildNavMeshMessage, buildRequestCommand, prepareBlueprintCommand, groundHeightAt, pointInPoly, readTarget, validateGroundTarget, parseGiveArgs, resolveGiveItem, giveCommand, timeCommand, DAY_COMMAND_TIME, NIGHT_COMMAND_TIME, DEFAULT_SPAWN_NAME, SPAWN_REACH, GROUND_TOLERANCE, WORK_ORE_RADIUS, WORK_HITS, BASEGEN_MAX_RELIEF, BASEGEN_MAX_ENTRY_RISE };

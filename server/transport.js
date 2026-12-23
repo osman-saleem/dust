@@ -30,6 +30,10 @@ class Client {
     this.guestId = id; this.guestName = name; this.guestColor = color;
     this.tokenRequested = sanitizePlayerToken(identity.token || '');
     this.requestedName = cleanText(identity.requestedName || '', 18, '');
+    // Peer address captured from the real socket before any profile exists.
+    // Room.attachProfile uses it for the host-local operator default; fake
+    // clients in unit fixtures may set it directly ('' means "not host-local").
+    this.remoteAddress = String(identity.remoteAddress || '');
     this.playerToken = ''; this.identityRestored = false; this.profile = null;
     this.room = null; this.closed = false; this.buffer = Buffer.alloc(0);
     this.fragments = []; this.fragmentOpcode = 0; this.fragmentBytes = 0;
@@ -147,7 +151,8 @@ function attachWebSocket(req, socket, head, rooms, options = {}) {
   const name = requestedName || ('Wanderer ' + guestNumber);
   const colorIndex = (guestNumber - 1) % PLAYER_COLORS.length;
   const token = sanitizePlayerToken(url.searchParams.get('player') || '');
-  const client = new Client(socket, id, name, PLAYER_COLORS[colorIndex], { token, requestedName });
+  const remoteAddress = String((socket && socket.remoteAddress) || (req.socket && req.socket.remoteAddress) || '');
+  const client = new Client(socket, id, name, PLAYER_COLORS[colorIndex], { token, requestedName, remoteAddress });
   const roomName = sanitizeRoom(url.searchParams.get('room') || 'main');
   let room = rooms.get(roomName);
   if (!room) {

@@ -9,9 +9,10 @@
 const fs = require('fs');
 const path = require('path');
 const { ROOT } = require('./config');
+const { starterInventory, STARTER_KIT_REVISION } = require('../shared/game-rules');
 
 const STATE_FORMAT = 'dust-state';
-const STATE_VERSION = 2;
+const STATE_VERSION = 3;
 const DEFAULT_STATE_FILE = path.join(ROOT, '.dust', 'state.json');
 const DEFAULT_AUTOSAVE_MS = 15000;
 const DEFAULT_DEBOUNCE_MS = 500;
@@ -62,6 +63,23 @@ const MIGRATIONS = {
       } else rooms[name] = room;
     }
     return { ...state, version: 2, rooms };
+  },
+  // Version 2 -> 3: one-time legacy starter-kit reset for this release. Every
+  // saved player profile (online and offline) is cleared to exactly one Rock +
+  // one Torch with the Rock slot selected; guns/bow state is cleared too. The
+  // per-room `starterKitRevision` marker records that the reset happened so
+  // later restarts (already at version 3) never wipe inventories again.
+  2: (state) => {
+    const rooms = {};
+    for (const [name, room] of Object.entries(isPlainObject(state.rooms) ? state.rooms : {})) {
+      if (!isPlainObject(room)) { rooms[name] = room; continue; }
+      const profiles = (Array.isArray(room.profiles) ? room.profiles : []).map((pr) => {
+        if (!isPlainObject(pr)) return pr;
+        return { ...pr, inventory: starterInventory(), selected: 0, guns: null, bow: null };
+      });
+      rooms[name] = { ...room, profiles, starterKitRevision: STARTER_KIT_REVISION };
+    }
+    return { ...state, version: 3, rooms };
   },
 };
 
