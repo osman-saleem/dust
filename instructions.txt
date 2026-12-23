@@ -1,5 +1,11 @@
 DUST - CONTRIBUTOR AND AI-ASSISTANT WORKING AGREEMENT
 
+Agent entry point: read AGENTS.md first. For handoff-driven work (the owner names a
+*_HANDOFF.md brief), its owner-trial rules override this file's "finish all of todo.txt
+by default" and "automatically merge into master" defaults: work only on the named brief,
+push your own feature branch for owner trial, and wait for an explicit owner go-ahead
+before merging or pushing master.
+
 Read this file first, then README.md for how to run and play the game. These rules apply
 to every contributor, human or AI. If anything here conflicts with an explicit request
 from the project owner, ask before proceeding; do not silently break the workflow.
