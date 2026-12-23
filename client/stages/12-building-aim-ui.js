@@ -553,7 +553,7 @@ function updateHubUI() {
 // The highlighted wedge is the one under the free mouse cursor: while the menu
 // is up the pointer lock is released, so raw client coordinates map straight
 // onto the ten 36 degree sectors around the screen centre.
-function radialWedge() {
+function radialWedge(count = 10) {
   const cx = window.innerWidth / 2, cy = window.innerHeight / 2;
   const dx = mouse.x - cx, dy = mouse.y - cy;
   // The cursor always opens in the middle of the hub; the hub itself selects
@@ -561,8 +561,9 @@ function radialWedge() {
   const hub = radialFxEl && radialFxEl.querySelector('.hub');
   const hubR = hub ? hub.getBoundingClientRect().width / 2 : 100;
   if (Math.hypot(dx, dy) < hubR) return -1;
-  const k = Math.round((Math.atan2(dy, dx) * 180 / Math.PI + 90) / 36);
-  return ((k % 10) + 10) % 10;
+  const step = 360 / count;
+  const k = Math.round((Math.atan2(dy, dx) * 180 / Math.PI + 90) / step);
+  return ((k % count) + count) % count;
 }
 
 function openRadial() {
@@ -609,6 +610,229 @@ function updateRadialHighlight() {
   for (let k = 0; k < wedges.length; k++) wedges[k].classList.toggle('hi', k === BUILD.radialHi);
   updateHubUI();
 }
+
+// ============================================================================
+// Hammer upgrade radial — SAME wheel DOM/CSS/helpers as the build-piece wheel
+// (fixed wedges, virtual pointer under native pointer lock, hub + cursor).
+// Four fixed tiers in manifest order; nothing reorders or disappears.
+// ============================================================================
+const UPGRADE = { open: false, hi: -1, target: null, currentTier: 'wood', openedAt: 0, distance: 0 };
+const _upgradeRay = new THREE.Raycaster();
+const TIER_ICONS = {
+  wood: '<path d="M10 15 H38 V33 H10 Z"/><path d="M10 21 H38 M10 27 H38"/><path d="M15 15 V9 H33 V15"/>',
+  stone: '<path d="M9 19 H39 V31 H9 Z"/><path d="M24 19 V31 M16 25 H32"/><path d="M13 13 H35 V19 H13 Z"/>',
+  metal: '<path d="M12 10 H36 V38 H12 Z"/><path d="M12 18 H36 M12 30 H36"/><path d="M17 14 H19 M29 14 H31 M17 34 H19 M29 34 H31"/>',
+  high_quality_metal: '<path d="M24 6 L42 24 L24 42 L6 24 Z"/><path d="M24 15 L33 24 L24 33 L15 24 Z"/><path d="M24 6 V15 M42 24 H33 M24 42 V33 M6 24 H15"/>',
+};
+function tierIcon(id) {
+  return '<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">' + (TIER_ICONS[id] || '') + '</svg>';
+}
+function localInventoryCount(itemId) {
+  let n = 0;
+  for (const s of inv) if (s && s.id === itemId && s.count > 0) n += s.count;
+  return n;
+}
+function localConsumeInventory(cost) {
+  for (const [id, n] of Object.entries(cost || {})) if (localInventoryCount(id) + 1e-9 < n) return false;
+  for (const [id, n] of Object.entries(cost || {})) {
+    let left = n;
+    for (let i = 0; i < inv.length && left > 1e-9; i++) {
+      const s = inv[i]; if (!s || s.id !== id || !(s.count > 0)) continue;
+      const take = Math.min(s.count, left); s.count -= take; left -= take;
+      if (s.count <= 1e-9) inv[i] = null;
+    }
+  }
+  return true;
+}
+function upgradeQuote(piece, tierId) {
+  const current = normalizeTier(piece && piece.tier);
+  const from = tierIndex(current), to = tierIndex(tierId);
+  const cost = buildCost(piece ? piece.type : '', tierId) || {};
+  const entry = Object.entries(cost)[0] || [TIERS[to].resource, 0];
+  const item = entry[0], amount = entry[1];
+  const have = localInventoryCount(item);
+  const missing = Math.max(0, amount - have);
+  const isCurrent = tierId === current;
+  const isHigher = to > from;
+  const affordable = have + 1e-9 >= amount;
+  return { tierId, tier: TIERS[to], item, itemName: (ITEMS[item] && ITEMS[item].name) || item, amount, have, missing, isCurrent, isHigher, affordable, canPick: isHigher && affordable };
+}
+function hammerTarget() {
+  if (!BUILD.pieces.length) return null;
+  camera.updateMatrixWorld(true);
+  _upgradeRay.setFromCamera(CENTER_NDC, camera);
+  const hits = _upgradeRay.intersectObjects(buildGroup.children, true);
+  for (const h of hits) {
+    if (h.distance > BUILD_REACH + 0.05) break;
+    let obj = h.object;
+    while (obj && obj.parent !== buildGroup) obj = obj.parent;
+    if (!obj) continue;
+    const piece = BUILD.pieces.find((p) => p.group === obj);
+    if (piece) return { piece, distance: h.distance, point: h.point };
+  }
+  return null;
+}
+function buildUpgradeRadialDOM() {
+  if (!radialEl || !radialFxEl) return;
+  radialEl.innerHTML = '';
+  radialFxEl.innerHTML =
+    '<div class="ring"></div>' +
+    '<div class="hub"><div class="ic"></div><div class="nm"></div><div class="ds"></div></div>';
+  TIERS.forEach((t, k) => {
+    const w = document.createElement('div');
+    w.className = 'wedge tier';
+    w.dataset.tier = t.id; w.dataset.idx = String(k);
+    const ang = k * 90;
+    w.innerHTML =
+      '<div class="plate"></div>' +
+      '<span class="ic" style="transform:rotate(' + (-ang) + 'deg)">' + tierIcon(t.id) + '</span>' +
+      '<span class="lbl" style="transform:rotate(' + (-ang) + 'deg)"></span>';
+    w.style.transform = 'rotate(' + ang + 'deg) translateY(-280px)';
+    radialEl.appendChild(w);
+  });
+}
+function upgradeBlockedByUI() {
+  return !!(chatOpen || invOpen || optionsOpen || craftOpen || furnaceOpen || furnaceRadialOpen || backpackOpen || chestOpen || codePadOpen || codeLockRadialOpen);
+}
+function openUpgradeRadial() {
+  if (UPGRADE.open || BUILD.mode === 'build' || !radialEl || !radialFxEl) return false;
+  if (playerDead || !(health > 0) || vmId !== 'hammer') return false;
+  const held = inv[HOTBAR_START + selected];
+  if (!held || held.id !== 'hammer' || !(held.count > 0)) return false;
+  if (upgradeBlockedByUI() || !hasPointerControl()) return false;
+  const hit = hammerTarget();
+  if (!hit || !isStructuralPiece(hit.piece.type)) return false;
+  setSoftLock(false);
+  UPGRADE.open = true; UPGRADE.hi = -1; UPGRADE.target = hit.piece;
+  window.__dustUpgradeOpen = true;
+  UPGRADE.currentTier = normalizeTier(hit.piece.tier); UPGRADE.openedAt = performance.now(); UPGRADE.distance = hit.distance;
+  // Every opening starts the virtual pointer at the exact hub centre.
+  mouse.x = window.innerWidth / 2; mouse.y = window.innerHeight / 2;
+  buildUpgradeRadialDOM();
+  radialEl.style.display = 'flex';
+  radialFxEl.style.display = 'block';
+  if (radialCursorEl) radialCursorEl.style.display = 'block';
+  document.body.classList.add('radial-open');
+  positionRadialCursor();
+  updateUpgradeHighlight();
+  // Native pointer lock stays active, exactly like the build radial.
+  syncOverlay();
+  return true;
+}
+function closeUpgradeRadial(relock = true) {
+  if (!UPGRADE.open) return;
+  UPGRADE.open = false; UPGRADE.hi = -1; UPGRADE.target = null;
+  window.__dustUpgradeOpen = false;
+  if (radialEl) { radialEl.style.display = 'none'; radialEl.innerHTML = ''; }
+  if (radialFxEl) { radialFxEl.style.display = 'none'; radialFxEl.innerHTML = ''; }
+  if (radialCursorEl) radialCursorEl.style.display = 'none';
+  document.body.classList.remove('radial-open');
+  // Put the ten-wedge build-piece wheel DOM back for build mode.
+  buildRadial();
+  if (relock && !locked) requestLock();
+}
+function updateUpgradeHighlight() {
+  if (!UPGRADE.open || !radialEl || !UPGRADE.target) return;
+  UPGRADE.currentTier = normalizeTier(UPGRADE.target.tier);
+  UPGRADE.hi = radialWedge(TIERS.length);
+  const wedges = radialEl.children;
+  for (let k = 0; k < wedges.length; k++) {
+    const w = wedges[k], id = TIERS[k].id, q = upgradeQuote(UPGRADE.target, id);
+    w.classList.toggle('hi', k === UPGRADE.hi);
+    w.classList.toggle('disabled', !q.canPick);
+    w.classList.toggle('current', q.isCurrent);
+    w.dataset.enabled = q.canPick ? '1' : '0';
+    w.dataset.current = q.isCurrent ? '1' : '0';
+    const lbl = w.querySelector('.lbl');
+    if (lbl) lbl.textContent = q.tier.name + (q.isCurrent ? ' · CURRENT' : '');
+  }
+  const hub = radialFxEl && radialFxEl.querySelector('.hub');
+  if (!hub) return;
+  const cur = TIERS[tierIndex(UPGRADE.currentTier)];
+  hub.querySelector('.ic').innerHTML = pieceIcon(UPGRADE.target.type);
+  const hi = UPGRADE.hi;
+  if (hi >= 0 && TIERS[hi]) {
+    const q = upgradeQuote(UPGRADE.target, TIERS[hi].id);
+    hub.querySelector('.nm').textContent = q.tier.name;
+    hub.querySelector('.ds').textContent = q.isCurrent ? 'Current tier — already installed'
+      : !q.isHigher ? 'Already past ' + q.tier.name + ' — no downgrades'
+      : q.affordable ? 'Upgrade cost ' + q.amount + ' ' + q.itemName + ' — release to upgrade'
+      : 'Upgrade cost ' + q.amount + ' ' + q.itemName + ' — need ' + q.missing + ' more (have ' + q.have + ')';
+  } else {
+    hub.querySelector('.nm').textContent = cur.name + ' ' + pieceName(UPGRADE.target.type);
+    const higher = TIERS.filter((t) => tierIndex(t.id) > tierIndex(UPGRADE.currentTier)).map((t) => { const q = upgradeQuote(UPGRADE.target, t.id); return q.amount + ' ' + q.itemName + (q.affordable ? '' : ' (need ' + q.missing + ')'); });
+    hub.querySelector('.ds').textContent = 'Current tier: ' + cur.name + '. Hover a higher tier. ' + (higher.length ? higher.join(' · ') : 'Already at the highest tier.');
+  }
+}
+function performUpgradeRequest(piece, tierId) {
+  if (!piece) return false;
+  if (MP && MP.online) {
+    const ok = MP.publishBuildUpgrade(piece, tierId);
+    if (ok && typeof startSwing === 'function') startSwing();
+    return !!ok;
+  }
+  // Offline solo fallback: no room to validate; charge the local inventory and
+  // swap the visual in place using the same shared cost/threshold helpers.
+  const q = upgradeQuote(piece, tierId);
+  if (!q.canPick) return false;
+  if (!localConsumeInventory(buildCost(piece.type, tierId))) return false;
+  rebuildPieceTierVisual(piece, tierId);
+  renderSlots();
+  if (typeof startSwing === 'function') startSwing();
+  return true;
+}
+function releaseUpgradeRadial() {
+  if (!UPGRADE.open) return false;
+  updateUpgradeHighlight();
+  const hi = UPGRADE.hi, target = UPGRADE.target;
+  const q = hi >= 0 && target ? upgradeQuote(target, TIERS[hi].id) : null;
+  closeUpgradeRadial(true);
+  if (!q || !q.canPick || !target) return false;
+  return performUpgradeRequest(target, q.tierId);
+}
+// Capture-phase cancellation: Esc/any non-movement key, left click, wheel or
+// blur closes the wheel with no change before another UI can consume it.
+window.addEventListener('keydown', (e) => {
+  if (!UPGRADE.open) return;
+  if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ShiftLeft', 'ShiftRight', 'Space'].includes(e.code)) return;
+  closeUpgradeRadial(false);
+  if (e.code === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); }
+}, true);
+window.addEventListener('mousedown', (e) => {
+  if (UPGRADE.open && e.button === 0) { e.preventDefault(); e.stopImmediatePropagation(); closeUpgradeRadial(false); }
+}, true);
+renderer.domElement.addEventListener('wheel', (e) => {
+  if (UPGRADE.open) { e.preventDefault(); e.stopImmediatePropagation(); closeUpgradeRadial(false); }
+}, { capture: true, passive: false });
+
+const upgradeAPI = {
+  get open() { return UPGRADE.open; },
+  get hi() { return UPGRADE.hi; },
+  get currentTier() { return UPGRADE.currentTier; },
+  get targetId() { return UPGRADE.target ? UPGRADE.target.id : null; },
+  get target() { const p = UPGRADE.target; return p ? { id: p.id, uid: p.netUid || null, type: p.type, tier: normalizeTier(p.tier), center: p.center ? p.center.toArray() : null } : null; },
+  targetAtCrosshair: () => { const h = hammerTarget(); return h ? { id: h.piece.id, uid: h.piece.netUid || null, type: h.piece.type, tier: normalizeTier(h.piece.tier), distance: h.distance } : null; },
+  openRadial: openUpgradeRadial, closeRadial: closeUpgradeRadial, release: releaseUpgradeRadial,
+  cancel: () => closeUpgradeRadial(false),
+  hoverTier: (tierId) => {
+    if (!UPGRADE.open) return false;
+    const k = TIERS.findIndex((t) => t.id === tierId); if (k < 0) return false;
+    const a = (k * 90 - 90) * Math.PI / 180, r = 300;
+    mouse.x = Math.round(window.innerWidth / 2 + Math.cos(a) * r); mouse.y = Math.round(window.innerHeight / 2 + Math.sin(a) * r);
+    positionRadialCursor(); updateUpgradeHighlight(); return UPGRADE.hi === k;
+  },
+  hoverWedge: (k) => {
+    if (!UPGRADE.open || !(k >= 0 && k < TIERS.length)) return false;
+    const a = (k * 90 - 90) * Math.PI / 180, r = 300;
+    mouse.x = Math.round(window.innerWidth / 2 + Math.cos(a) * r); mouse.y = Math.round(window.innerHeight / 2 + Math.sin(a) * r);
+    positionRadialCursor(); updateUpgradeHighlight(); return UPGRADE.hi === k;
+  },
+  hoverHub: () => { mouse.x = Math.round(window.innerWidth / 2); mouse.y = Math.round(window.innerHeight / 2); positionRadialCursor(); updateUpgradeHighlight(); return UPGRADE.hi === -1; },
+  quote: (tierId) => UPGRADE.target ? upgradeQuote(UPGRADE.target, tierId) : null,
+  wedges: () => radialEl ? [...radialEl.children].map((w) => ({ tier: w.dataset.tier || null, hi: w.classList.contains('hi'), disabled: w.classList.contains('disabled'), current: w.classList.contains('current'), enabled: w.dataset.enabled === '1', label: (w.querySelector('.lbl') || {}).textContent || '', transform: w.style.transform })) : [],
+  hub: () => { const hub = radialFxEl && radialFxEl.querySelector('.hub'); return hub ? { name: hub.querySelector('.nm').textContent, desc: hub.querySelector('.ds').textContent } : null; },
+  pointer: () => ({ x: mouse.x, y: mouse.y }),
+};
 
 // ---- mode + piece selection -----------------------------------------
 function enterBuildMode() {
@@ -660,8 +884,25 @@ function placeFromAim() {
   if (BUILD.mode !== 'build') return;
   const cand = BUILD.candidates[BUILD.candIndex];
   if (!cand || !cand.ok) return;
+  // Human structural placement always uses Wood tier and the shared manifest
+  // cost. The server is authoritative and charges the real profile inventory;
+  // the client only pre-checks affordability for immediate ghost feedback and
+  // charges locally when running offline/solo with no room to validate.
+  const cost = buildCost(BUILD.piece, 'wood') || {};
+  for (const [id, n] of Object.entries(cost)) {
+    if (localInventoryCount(id) + 1e-9 < n) {
+      if (typeof addChatMessage === 'function') addChatMessage({ from: 'system', name: 'Build', color: '#e9b765', text: 'Not enough ' + ((ITEMS[id] && ITEMS[id].name) || id) + ' for ' + pieceName(BUILD.piece) + ': need ' + n + ', have ' + localInventoryCount(id) + '.', system: true });
+      return;
+    }
+  }
   const r = commitSlot(Object.assign({}, cand.slot));
-  if (r.ok) BUILD.ghostKey = '';
+  if (r.ok) {
+    BUILD.ghostKey = '';
+    if (!(MP && MP.online)) {
+      localConsumeInventory(cost);
+      renderSlots();
+    }
+  }
 }
 
 // ---- HUD ------------------------------------------------------------
@@ -669,7 +910,12 @@ function updateBuildBar(cand) {
   if (!buildbarEl) return;
   if (BUILD.mode !== 'build') { buildbarEl.style.display = 'none'; return; }
   buildbarEl.style.display = 'block';
-  let html = '<b>' + pieceName(BUILD.piece) + '</b>';
+  const cost = buildCost(BUILD.piece, 'wood') || {};
+  const [costItem, costAmount] = Object.entries(cost)[0] || ['', 0];
+  const have = costItem ? localInventoryCount(costItem) : 0;
+  const afford = costItem && have + 1e-9 >= costAmount;
+  let html = '<b>' + pieceName(BUILD.piece) + '</b> <span class="hint">Wood tier · ' + costAmount + ' ' + ((ITEMS[costItem] && ITEMS[costItem].name) || costItem) + ' (have ' + have + ')</span>';
+  if (!afford) html += ' <span class="no">✗ not enough materials</span>';
   if (cand) html += cand.ok ? ' <span class="ok">✓ valid</span>' : ' <span class="no">✗ ' + cand.reason + '</span>';
   html += ' <span class="hint">hold RMB: pieces (release to pick) · R rotate stairs · LMB place · X remove · Esc exit</span>';
   buildbarEl.innerHTML = html;
@@ -699,7 +945,13 @@ document.addEventListener('keydown', (e) => {
 });
 
 renderer.domElement.addEventListener('mousedown', (e) => {
-  if (BUILD.mode !== 'build' || chatOpen) return;
+  if (BUILD.mode !== 'build') {
+    // Outside placement mode, hold RMB with the hammer on a placed structural
+    // piece to open the upgrade wheel. Wrong tool/target/UI state is a no-op.
+    if (e.button === 2 && !chatOpen) { if (openUpgradeRadial()) e.preventDefault(); }
+    return;
+  }
+  if (chatOpen) return;
   if (BUILD.radialOpen) {
     // While the ring is held open, clicks do not pick or close it: piece
     // selection happens on the right-button release itself.
@@ -715,13 +967,18 @@ renderer.domElement.addEventListener('mousedown', (e) => {
   if (e.button === 0) { placeFromAim(); e.preventDefault(); }
 });
 window.addEventListener('mouseup', (e) => {
+  if (e.button === 2 && UPGRADE.open) {
+    e.preventDefault();
+    releaseUpgradeRadial();
+    return;
+  }
   if (e.button === 2 && BUILD.radialOpen) {
     updateRadialHighlight(); // sample the wedge under the cursor at release
     closeRadial(true);
     e.preventDefault();
   }
 });
-window.addEventListener('blur', () => { if (BUILD.radialOpen) closeRadial(false); });
+window.addEventListener('blur', () => { if (UPGRADE.open) closeUpgradeRadial(false); if (BUILD.radialOpen) closeRadial(false); });
 window.addEventListener('contextmenu', (e) => e.preventDefault());
 renderer.domElement.addEventListener('wheel', (e) => {
   if (BUILD.mode === 'build' && !BUILD.radialOpen) {
@@ -731,6 +988,12 @@ renderer.domElement.addEventListener('wheel', (e) => {
 
 // ---- per-frame update ----------------------------------------------
 function updateBuild(dt) {
+  if (UPGRADE.open) {
+    // Death, switching away from the hammer, another UI opening or entering
+    // build mode cancels without upgrading.
+    if (playerDead || !(health > 0) || vmId !== 'hammer' || upgradeBlockedByUI() || BUILD.mode === 'build') closeUpgradeRadial(false);
+    else updateUpgradeHighlight();
+  }
   if (BUILD.mode !== 'build') {
     if (BUILD.ghost) { buildGroup.remove(BUILD.ghost); BUILD.ghost = null; BUILD.ghostKey = ''; }
     if (buildbarEl) buildbarEl.style.display = 'none';

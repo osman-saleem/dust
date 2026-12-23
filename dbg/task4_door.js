@@ -53,6 +53,8 @@ const near = (a, b, tol) => typeof a === 'number' && typeof b === 'number' && Ma
     const isl = window.__island, B = isl.build, sleep = (ms) => new Promise((res) => setTimeout(res, ms));
     isl.setYaw(0); isl.setPitch(0);
     B.clearAll();
+    // Structural fixture placement is charged by the authoritative room now.
+    isl.addItem('wood', 2000); renderSlots(); isl.multiplayer.syncLoadoutNow(true); await sleep(300);
     const f = B.placeAt('foundation_sq', { type: 'foundation_sq', x: 0, z: 0, yaw: 0 });
     const frame = B.placeAt('wall_doorway', { type: 'wall_doorway', fid: f.piece.id, e: 2 });
     const wall = B.placeAt('wall', { type: 'wall', fid: f.piece.id, e: 1 });
@@ -219,7 +221,7 @@ const near = (a, b, tol) => typeof a === 'number' && typeof b === 'number' && Ma
   const closeElapsed = closeDone ? (closeDone.t - r.closeAnim.eT) / 1000 : NaN;
   const animLinear = (arr) => arr.length >= 6 && arr.every((s) => near(s.angle, -angle * s.openT, 1e-9)) && arr.every((s) => s.openT >= 0 && s.openT <= 1);
   const checks = [
-    ['Door item is a new deployable category item with stack cap 1000 and its own procedural icon', I.door && I.door.name === 'Door' && I.door.category === 'deployable' && I.door.stack === 1000 && I.door.iconUrl.startsWith('data:image/png') && I.door.iconLen > 500],
+    ['Wood Door item is a new deployable category item with stack cap 1000 and its own procedural icon', I.door && I.door.name === 'Wood Door' && I.door.category === 'deployable' && I.door.stack === 1000 && I.door.iconUrl.startsWith('data:image/png') && I.door.iconLen > 500],
     ['inventory starts with 3 doors in hotbar slot 6, rendered with x3 and the door icon', I.slot29 && I.slot29.id === 'door' && I.slot29.count === 3 && I.countText === 'x3' && I.icon.includes('data:image/png')],
     ['building plan radial lists only the ten building pieces (no Door/deployables) and rejects Door as a piece', I.wedgeCount === 10 && I.labels.length === 10 && I.labels.includes('Doorway Wall') && !I.labels.some((x) => /^(door|ladder)$/i.test(x)) && I.before === 'foundation_sq' && I.after === 'foundation_sq'],
     ['real key 6 equips the door while build mode stays off', r.held.vm === 'door' && r.held.mode === null && r.held.invOpen === false && r.held.locked === true],

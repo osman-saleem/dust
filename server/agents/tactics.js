@@ -5,9 +5,11 @@
 // is enabled (otherwise the explicit legacy arena test backend), firing uses
 // the real Room.botFireGun path, and planning jobs stay in WorkerRunner.
 const rules = require('../../shared/game-rules');
+const pieces = require('../../shared/building-pieces');
 const config = require('../config');
 const { clampNum } = require('../util');
 const { countInventory, removeInventory } = require('./actions');
+const isDoorType = pieces.isDoorType;
 
 class SquadBlackboard {
   constructor(teamId) { this.teamId = teamId; this.contacts = new Map(); this.orders = new Map(); this.revision = 0; }
@@ -88,7 +90,7 @@ class TacticalRuntime {
     const st = this.fighters.get(String(botId)); if (!st || !['attack', 'hold', 'retreat', 'breach'].includes(order)) return false;
     if (order === 'breach') {
       if (!options || (options.targetKind !== 'build' && options.targetKind !== 'door') || typeof options.targetUid !== 'string' || !options.targetUid) return false;
-      const exists = options.targetKind === 'build' ? this.room.world.builds.has(options.targetUid) : !!this.room.world.deployables.get(options.targetUid) && this.room.world.deployables.get(options.targetUid).type === 'door';
+      const exists = options.targetKind === 'build' ? this.room.world.builds.has(options.targetUid) : !!this.room.world.deployables.get(options.targetUid) && isDoorType(this.room.world.deployables.get(options.targetUid).type);
       if (!exists) return false;
       st.orderTarget = { targetKind: options.targetKind, targetUid: options.targetUid }; st.breachRunId = null; st.breachStarted = false; st.status = 'breaching';
     } else st.orderTarget = null;
@@ -337,8 +339,10 @@ class TacticalRuntime {
         const target = st.orderTarget; if (!target || (target.targetKind === 'build' ? !this.room.world.builds.has(target.targetUid) : !this.room.world.deployables.has(target.targetUid))) { st.status = 'breach_target_gone'; return true; }
         // A planted charge is already counting down on the real room fuse:
         // wait for it to detonate instead of sending the breacher back with
-        // another charge in the same tick. If the wall survives (C4_BUILD_DAMAGE
-        // is 2) the next decision tick starts a fresh planting run.
+        // another charge in the same tick. If the target survives its hit
+        // (per-tier structural threshold Wood 1 / Stone 2 / Metal 4 / HQM 8,
+        // or 1/1/2 for deployable doors) the next decision tick starts a fresh
+        // planting run.
         const armed = [...this.room.world.drops.values()].some((d) => d && d.c4Armed &&
           d.c4TargetKind === target.targetKind && d.c4TargetUid === target.targetUid && d.c4EndsAt > now);
         if (armed) { st.status = 'breach_armed'; return true; }

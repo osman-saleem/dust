@@ -478,7 +478,7 @@ function tryPlaceDeployable() {
   const cand = DEPLOY.preview;
   if (!cand || cand.type !== id || !cand.valid) return false;
   let rec = null;
-  if (id === 'door') rec = placeDoor(cand);
+  if (isDoorType(id)) rec = placeDoor(cand);
   else if (id === 'ladder') rec = placeLadder(cand);
   else if (id === 'furnace') rec = placeFurnace(cand);
   else if (id === 'chest' || id === 'small_chest') rec = placeChest(cand);
@@ -502,7 +502,7 @@ function tryPlaceDeployable() {
 function updateDeploy(dt) {
   // Existing deployables keep animating even while the preview is hidden.
   for (const rec of DEPLOY.placed) {
-    if (rec.type === 'door') updateDoor(rec, dt);
+    if (isDoorType(rec.type)) updateDoor(rec, dt);
     else if ((rec.type === 'chest' || rec.type === 'small_chest') && rec.lidPivot) {
       // The locally opened chest lifts its lid while its storage UI is up.
       const want = chestOpen && chestOpenRec === rec ? 1 : 0;
@@ -533,7 +533,7 @@ function updateDeploy(dt) {
   if (cand.type === 'code_lock') {
     // Ghost hardware sits on the aimed door's hinge pivot, on whichever face
     // the placement ray actually hit.
-    const door = DEPLOY.placed.find((q) => q.type === 'door' && q.id === cand.doorId);
+    const door = DEPLOY.placed.find((q) => isDoorType(q.type) && q.id === cand.doorId);
     if (door) {
       door.group.updateMatrixWorld(true); door.pivot.updateMatrixWorld(true);
       const side = cand.side === -1 ? -1 : 1;
@@ -577,7 +577,7 @@ const deployAPI = {
   interact: tryToggleDoor,
   toggleDoor: (id) => {
     const d = DEPLOY.placed.find((q) => q.id === id);
-    if (!d || d.type !== 'door') return false;
+    if (!d || !isDoorType(d.type)) return false;
     toggleDoor(d);
     return true;
   },

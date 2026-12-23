@@ -7,6 +7,7 @@
 const assert = require('assert');
 const { Room } = require('../server/room');
 const rules = require('../shared/game-rules');
+const P = require('../shared/building-pieces');
 const config = require('../server/config');
 const furnace = require('../server/furnace');
 
@@ -42,11 +43,11 @@ function finishCooldown(room, botId) {
   try {
     // -------------------- shared rules and server parity --------------------
     check('shared/game-rules.js is the single Node/browser catalog for items, recipes, resource yields, tool swings and core firearm specs',
-      rules.MAX_STACK === 1000 && Object.keys(rules.ITEMS).length === 29 && rules.ITEMS.cloth.stack === 1000 && rules.ITEMS.bandage.stack === 1000 && rules.ITEMS.c4.stack === 1000 && rules.ITEMS.berries.food === true && rules.BERRY_REGROW_MS === 300000 && rules.BERRY_EAT_MS === 1000 && rules.ITEMS.rifle_bullets.stack === 128 && rules.ITEMS['9mm_bullets'].stack === 128 &&
-      rules.CRAFT_RECIPES.length === 16 && rules.CRAFT_RECIPES.find((r) => r.id === 'c4').cost.gunpowder === 2000 && rules.C4_FUSE_MS === 7000 && rules.C4_BUILD_DAMAGE === 2 && rules.C4_DOOR_DAMAGE === 1 && rules.CRAFT_RECIPES.find((r) => r.id === 'bandage').cost.cloth === 5 && rules.BANDAGE_APPLY_MS === 3000 && rules.BANDAGE_HEAL === 5 && rules.CRAFT_RECIPES.find((r) => r.id === 'furnace').cost.stone === 200 && rules.CRAFT_RECIPES.find((r) => r.id === 'furnace').cost.wood === 100 &&
-      // Slice B: doors/chests are ordinary producible items and structural pieces have shared real costs.
-      rules.CRAFT_RECIPES.find((r) => r.id === 'door').cost.wood === 100 && rules.CRAFT_RECIPES.find((r) => r.id === 'door').cost.metal === 10 && rules.CRAFT_RECIPES.find((r) => r.id === 'chest').cost.wood === 250 && rules.CRAFT_RECIPES.find((r) => r.id === 'small_chest').cost.wood === 100 &&
-      rules.BUILD_COSTS.foundation_sq.wood === 30 && rules.BUILD_COSTS.foundation_sq.stone === 30 && rules.BUILD_COSTS.wall.wood === 30 && rules.BUILD_COSTS.floor_sq.wood === 20 && rules.BUILD_COSTS.u_stairs.wood === 50 &&
+      rules.MAX_STACK === 1000 && Object.keys(rules.ITEMS).length === 32 && rules.ITEMS.cloth.stack === 1000 && rules.ITEMS.bandage.stack === 1000 && rules.ITEMS.c4.stack === 1000 && rules.ITEMS.berries.food === true && rules.BERRY_REGROW_MS === 300000 && rules.BERRY_EAT_MS === 1000 && rules.ITEMS.rifle_bullets.stack === 128 && rules.ITEMS['9mm_bullets'].stack === 128 &&
+      rules.CRAFT_RECIPES.length === 19 && rules.CRAFT_RECIPES.find((r) => r.id === 'c4').cost.gunpowder === 2000 && rules.C4_FUSE_MS === 7000 && P.buildC4Hits('wood') === 1 && P.buildC4Hits('high_quality_metal') === 8 && P.doorC4Hits('armored_door') === 2 && rules.CRAFT_RECIPES.find((r) => r.id === 'bandage').cost.cloth === 5 && rules.BANDAGE_APPLY_MS === 3000 && rules.BANDAGE_HEAL === 5 && rules.CRAFT_RECIPES.find((r) => r.id === 'furnace').cost.stone === 200 && rules.CRAFT_RECIPES.find((r) => r.id === 'furnace').cost.wood === 100 &&
+      // Building-piece/tier manifest: doors/chests are ordinary producible items, structural costs/tier rules live in shared/building-pieces.js.
+      rules.CRAFT_RECIPES.find((r) => r.id === 'door').cost.wood === 300 && rules.CRAFT_RECIPES.find((r) => r.id === 'metal_door').cost.metal === 250 && rules.CRAFT_RECIPES.find((r) => r.id === 'armored_door').cost.high_quality_metal === 25 && rules.CRAFT_RECIPES.find((r) => r.id === 'hammer').cost.wood === 100 && rules.CRAFT_RECIPES.find((r) => r.id === 'chest').cost.wood === 250 && rules.CRAFT_RECIPES.find((r) => r.id === 'small_chest').cost.wood === 100 &&
+      P.buildCost('foundation_sq', 'wood').wood === 200 && P.buildCost('wall', 'wood').wood === 200 && P.buildCost('floor_sq', 'wood').wood === 100 && P.buildCost('floor_tri', 'wood').wood === 50 && P.buildCost('u_stairs', 'wood').wood === 100 && rules.BUILD_COSTS === undefined && rules.C4_BUILD_DAMAGE === undefined &&
       rules.CRAFT_RECIPES.every((r) => r.timeMs === 5000) && rules.CRAFT_RECIPES.find((r) => r.id === 'rifle_ammo').outCount === 3 &&
       rules.RESOURCE_NODE_HITS === 14 && rules.RESOURCE_TYPES.stone.rewards.stone === 1000 && rules.RESOURCE_TYPES.metal.rewards.metal_ore === 600 &&
       rules.RESOURCE_TYPES.high_quality_metal.rewards.high_quality_metal_ore === 20 && rules.TREE_WOOD_PER_HIT === 50 && rules.SWING_CFG.axe.interval === 1 && rules.SWING_CFG.pickaxe.impact === 0.46 &&
@@ -222,11 +223,10 @@ function finishCooldown(room, botId) {
     const unsupported = act('build', { piece: 'ramp', x: 0, z: -2.4 });
     check('unsupported structural request is rejected cleanly and the build plan stays in inventory', unsupported.ok === false && unsupported.reason === 'unsupported_piece' && count(rec, 'build_plan') === 1, unsupported);
     const noMats = act('build', { piece: 'foundation_sq', x: 0, z: -2.4, yaw: 0 });
-    check('Slice B shared build cost is authoritative: without enough physical materials the foundation wind-up never starts, the reason names the missing items and nothing is consumed', noMats.ok === false && noMats.reason === 'missing_materials' && noMats.detail.missing.stone === 16 && count(rec, 'stone') === 14 && count(rec, 'wood') === 50 && r.world.builds.size === 0, noMats);
+    check('manifest Wood build cost is authoritative: without enough physical materials the foundation wind-up never starts, the reason names the missing items and nothing is consumed', noMats.ok === false && noMats.reason === 'missing_materials' && noMats.detail.missing.wood === 150 && noMats.detail.missing.stone === undefined && count(rec, 'stone') === 14 && count(rec, 'wood') === 50 && r.world.builds.size === 0, noMats);
     // Fixture hands the bot exactly the public foundation material cost so the
     // authoritative build itself still consumes real inventory items.
-    rec.inventory[rec.inventory.indexOf(null)] = { id: 'stone', count: 30 };
-    rec.inventory[rec.inventory.indexOf(null)] = { id: 'wood', count: 30 };
+    rec.inventory[rec.inventory.indexOf(null)] = { id: 'wood', count: 250 };
     const buildFnd = act('build', { piece: 'foundation_sq', x: 0, z: -2.4, yaw: 0 });
     advance(r, 325);
     const beforeFound = r.world.builds.size;
@@ -240,9 +240,11 @@ function finishCooldown(room, botId) {
       { beforeFound, fnd, buildEvents, action: last() });
     const wallPoint = [fnd.d.mid ? fnd.d.mid[0] : 0, 10.3, -0.9];
     r.botAimAt(bot.id, wallPoint);
+    // Fixture gives enough physical wood for the 200-wood wall cost checks
+    // (a rejected build never charges); the 100-wood doorway build then leaves 150.
+    rec.inventory[rec.inventory.indexOf(null)] = { id: 'wood', count: 150 };
     const badHost = act('build', { piece: 'wall', hostUid: 'bot-builder:b999', edge: 2 });
     const badEdge = act('build', { piece: 'wall', hostUid: fnd.uid, edge: 99 });
-    rec.inventory[rec.inventory.indexOf(null)] = { id: 'wood', count: 30 };
     const buildWall = act('build', { piece: 'wall_doorway', hostUid: fnd.uid, edge: 2 });
     advance(r, 300);
     const wallsAtHalf = [...r.world.builds.values()].filter((b) => b.type === 'wall_doorway').length;
@@ -254,6 +256,7 @@ function finishCooldown(room, botId) {
       near(wall.d.cx, 0) && near(wall.d.cz, -0.9) && r.world.builds.size === 2 && watch.sent.filter((m) => m.t === 'build:add').length === 2,
       { badHost, badEdge, buildWall, wallsAtHalf, wall, action: last() });
     r.botAimAt(bot.id, wallPoint);
+    rec.inventory[rec.inventory.indexOf(null)] = { id: 'wood', count: 50 };
     check('the same foundation edge cannot be built twice', act('build', { piece: 'wall', hostUid: fnd.uid, edge: 2 }).reason === 'edge_occupied', r.world.builds.size);
     // -------------------- door, code lock, authorization, owner open --------------------
     const doorPoint = [0, 11.3, -0.9];
@@ -371,8 +374,8 @@ function finishCooldown(room, botId) {
     const woodHalf = { fuel: fur.state.fuel.count, botWood: count(rec, 'wood') };
     advance(r, 150);
     const woodEvent = watch.sent.filter((m) => m.t === 'furnace:set' && m.uid === fur.uid && m.appliedBy === bot.id).pop();
-    check('loading five wood is a timed physical move: unchanged at 150 ms, then bot wood 50→45 and real fuel slot 0→5 by 300 ms, broadcast through the normal furnace state',
-      loadWood.ok && woodHalf.fuel === 0 && woodHalf.botWood === 50 && last().status === 'done' && fur.state.fuel.id === 'wood' && fur.state.fuel.count === 5 && count(rec, 'wood') === 45 &&
+    check('loading five wood is a timed physical move: unchanged at 150 ms, then bot wood 200→195 and real fuel slot 0→5 by 300 ms, broadcast through the normal furnace state',
+      loadWood.ok && woodHalf.fuel === 0 && woodHalf.botWood === 200 && last().status === 'done' && fur.state.fuel.id === 'wood' && fur.state.fuel.count === 5 && count(rec, 'wood') === 195 &&
       woodEvent && woodEvent.state.fuel.count === 5 && woodEvent.seq >= 1 && woodEvent.appliedSeq === woodEvent.seq, { loadWood, woodHalf, action: last(), fuel: fur.state.fuel, woodEvent });
     const loadOre = act('load_furnace', { uid: fur.uid, itemId: 'metal_ore', count: 2 });
     advance(r, 300);
@@ -420,7 +423,7 @@ function finishCooldown(room, botId) {
     const pickup = act('pickup', { uid: drop.uid });
     advance(r, 220);
     check('pickup of a real ground stack adds its 7 wood to the bot pack and removes the shared drop with normal drop:remove',
-      pickup.ok && last().status === 'done' && count(rec, 'wood') === 52 && !r.world.drops.has(drop.uid) && last().result.uid === drop.uid && watch.sent.some((m) => m.t === 'drop:remove' && m.uid === drop.uid && m.by === bot.id),
+      pickup.ok && last().status === 'done' && count(rec, 'wood') === 202 && !r.world.drops.has(drop.uid) && last().result.uid === drop.uid && watch.sent.some((m) => m.t === 'drop:remove' && m.uid === drop.uid && m.by === bot.id),
       { pickup, action: last(), wood: count(rec, 'wood'), drops: [...r.world.drops.keys()] });
 
     // -------------------- death during wind-up interrupts without effects --------------------
@@ -452,15 +455,14 @@ function finishCooldown(room, botId) {
     const rec2 = r2.agents.get(bot.id), savedRec = saved.agents.bots.find((b) => b.id === bot.id);
     check('the complete physical result is durable: restored bot inventory equals its saved stacks and numeric build/deploy counters are preserved with the world records',
       restoredOk && rec2 && rec2.inventory.every((s, i) => JSON.stringify(s) === JSON.stringify(savedRec.loadout.items[i])) && rec2.nextBuildNid === 3 && rec2.nextDeployNid === 4 &&
-      count(rec2, 'metal') === fur.state.produced.metal && count(rec2, 'charcoal') === fur.state.produced.charcoal && count(rec2, 'stone') === 14 && count(rec2, 'wood') === 52 && r2.world.builds.size === 2 && r2.world.deployables.size === 3 && r2.agents.actions.active.size === 0,
+      count(rec2, 'metal') === fur.state.produced.metal && count(rec2, 'charcoal') === fur.state.produced.charcoal && count(rec2, 'stone') === 14 && count(rec2, 'wood') === 202 && r2.world.builds.size === 2 && r2.world.deployables.size === 3 && r2.agents.actions.active.size === 0,
       { restoredOk, saved: savedRec.loadout.items.filter(Boolean), counters: rec2 && { b: rec2.nextBuildNid, e: rec2.nextDeployNid }, world: { builds: r2.world.builds.size, deployables: r2.world.deployables.size } });
     let sameAgents = true;
     try { assert.deepStrictEqual(r2.exportState().agents, saved.agents); } catch (e) { sameAgents = false; }
     check('export → restore → export leaves every durable bot/action-result field identical (no transient actions serialized)', sameAgents && !('active' in saved.agents), { saved: saved.agents.nextBotSeq, restored: r2.exportState().agents.nextBotSeq });
     r2.botAimAt(bot.id, [0, 10.3, 3.2]);
     // The restored bot receives exactly the public foundation material cost in its physical pack.
-    rec2.inventory[rec2.inventory.indexOf(null)] = { id: 'stone', count: 30 };
-    rec2.inventory[rec2.inventory.indexOf(null)] = { id: 'wood', count: 30 };
+    rec2.inventory[rec2.inventory.indexOf(null)] = { id: 'wood', count: 250 };
     const afterRestore = r2.botAct(bot.id, 'build', { piece: 'foundation_sq', x: 0, z: 3.2, yaw: 0 });
     let afterActionNow = r2.agents.actions.nowMs;
     while (r2.agents.actions.nowMs - afterActionNow < 700) r2.agents.actions.tick(0.05);

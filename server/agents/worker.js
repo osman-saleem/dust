@@ -9,11 +9,13 @@
 // It never moves a bot or an item itself. All progress is derived/transient;
 // the durable facts remain the bot, its inventory and real world containers.
 const rules = require('../../shared/game-rules');
+const pieces = require('../../shared/building-pieces');
 const { cleanText, clampNum } = require('../util');
 const { countInventory, CHOP_REACH, CONTAINER_REACH, DOOR_REACH, FURNACE_REACH, BUILD_REACH, polyEdges, edgeRect, foundationPoly, polygonDistance } = require('./actions');
 const blueprints = require('../base-blueprints');
 
 const { ITEMS } = rules;
+const isDoorType = pieces.isDoorType;
 const MAX_STEPS = 64;
 const MAX_REPEATS = 1000;
 const DEFAULT_SPEED = 2.4;
@@ -102,7 +104,7 @@ function normalizeSteps(raw) {
       if (src.timeoutMs !== undefined) { const timeout = Math.floor(Number(src.timeoutMs)); if (!Number.isSafeInteger(timeout) || timeout < 1000 || timeout > 3600000) return { ok: false, reason: 'bad_wait_timeout', index: i }; step.timeoutMs = timeout; }
     } else if (src.type === 'build') {
       const piece = src.piece;
-      if (!['foundation_sq', 'foundation_tri', 'wall', 'wall_window', 'wall_doorway', 'floor_sq', 'floor_tri', 'stairs', 'l_stairs', 'u_stairs'].includes(piece)) return { ok: false, reason: 'bad_build_piece', index: i };
+      if (!pieces.isStructuralPiece(piece)) return { ok: false, reason: 'bad_build_piece', index: i };
       step = { type: 'build', piece };
       if (piece === 'foundation_sq' || piece === 'foundation_tri') {
         if (!Number.isFinite(Number(src.x)) || !Number.isFinite(Number(src.z))) return { ok: false, reason: 'bad_build_position', index: i };
@@ -125,7 +127,7 @@ function normalizeSteps(raw) {
       }
     } else if (src.type === 'place') {
       const kind = src.kind || src.item || src.deployable;
-      if (!['furnace', 'chest', 'small_chest', 'door'].includes(kind)) return { ok: false, reason: 'bad_place_kind', index: i };
+      if (!['furnace', 'chest', 'small_chest'].includes(kind) && !isDoorType(kind)) return { ok: false, reason: 'bad_place_kind', index: i };
       if (!Number.isFinite(Number(src.x)) || !Number.isFinite(Number(src.z))) return { ok: false, reason: 'bad_place_position', index: i };
       step = { type: 'place', kind, x: Number(src.x), z: Number(src.z), yaw: Number.isFinite(Number(src.yaw)) ? Number(src.yaw) : 0 };
       if (src.hostStep !== undefined) { const hs = Math.floor(Number(src.hostStep)); if (!Number.isInteger(hs) || hs < 0 || hs >= i) return { ok: false, reason: 'bad_host_step', index: i }; step.hostStep = hs; }
@@ -198,7 +200,7 @@ function syncDoorGates(room) {
   for (const gate of nav.mesh.gates.values()) {
     if (!gate.doorUid) continue;
     const rec = room.world.deployables.get(gate.doorUid);
-    if (!rec || rec.type !== 'door') { nav.mesh.setDoor(gate.id, { open: false, locked: true, authorized: [] }); synced++; continue; }
+    if (!rec || !isDoorType(rec.type)) { nav.mesh.setDoor(gate.id, { open: false, locked: true, authorized: [] }); synced++; continue; }
     const lock = rec.data.lock;
     nav.mesh.setDoor(gate.id, { open: !!rec.data.open, locked: !!(lock && lock.locked), authorized: lock && Array.isArray(lock.authorized) ? lock.authorized : [] });
     synced++;
@@ -669,7 +671,7 @@ class WorkerRunner {
 
   _tickOpenDoor(ctx, rec, step, dt) {
     const door = this.room.world.deployables.get(step.doorUid);
-    if (!door || door.type !== 'door') return this._failStep(ctx, rec, step, 'unknown_door');
+    if (!door || !isDoorType(door.type)) return this._failStep(ctx, rec, step, 'unknown_door');
     if (door.data.open) { syncDoorGates(this.room); return this._completeStep(ctx, rec, step, { uid: door.uid, open: true, alreadyOpen: true }); }
     const d = door.data, point = [Number(d.x), Number(d.base) + 1, Number(d.z)];
     const ap = this._approach(ctx, rec, step, Number(d.x), Number(d.z), point, DOOR_REACH, 1.7, ctx.run.speed, dt, Number(d.base));
@@ -769,7 +771,7 @@ class WorkerRunner {
     if (countInventory(rec, step.kind) < 1) return this._failStep(ctx, rec, step, 'item_not_in_inventory', { item: step.kind });
     // Doors hang in a doorway wall at the floor beneath its base; furniture
     // sits on the top surface of its foundation/floor host.
-    const door = step.kind === 'door';
+    const door = isDoorType(step.kind);
     const point = door ? [Number(host.d.cx), Number(host.d.base) + 1, Number(host.d.cz)] : [step.x, Number(host.d.top) + 0.5, step.z];
     const standY = door ? Number(host.d.base) : Number(host.d.top);
     const radius = step.kind === 'chest' ? 0.75 : 0.5;
@@ -796,7 +798,7 @@ class WorkerRunner {
       const d = b.d, mid = Array.isArray(d.mid) ? d.mid : [Number(d.x) || Number(d.cx) || 0, Number(d.z) || Number(d.cz) || 0];
       point = [mid[0], Number.isFinite(Number(d.base)) ? Number(d.base) + 1.2 : (Number(d.top) + Number(d.bottom)) / 2, mid[1]]; reach = BUILD_REACH; stand = 2.3;
     } else {
-      const d = w.deployables.get(step.targetUid); if (!d || d.type !== 'door') return this._failStep(ctx, rec, step, 'unknown_breach_target');
+      const d = w.deployables.get(step.targetUid); if (!d || !isDoorType(d.type)) return this._failStep(ctx, rec, step, 'unknown_breach_target');
       point = [Number(d.data.x), Number(d.data.base) + 0.8, Number(d.data.z)]; reach = DOOR_REACH; stand = 1.7;
     }
     const targetY = step.targetKind === 'build' ? (Number.isFinite(Number(w.builds.get(step.targetUid).d.base)) ? Number(w.builds.get(step.targetUid).d.base) : p.y) : Number(w.deployables.get(step.targetUid).data.base);

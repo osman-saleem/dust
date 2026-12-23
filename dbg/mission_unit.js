@@ -89,6 +89,9 @@ const LOOT = { high_quality_metal: 5, metal: 20 };
     const m1 = r1.getMission(res1.missionId);
     const bc1 = r1.world.deployables.get(res1.blueChestUid), rc1 = r1.world.deployables.get(res1.redChestUid);
     const wall1 = r1.world.builds.get(res1.wallUid);
+    // New per-tier C4: the showcase breach wall is Stone (2 hits), preserving
+    // the two-charge assault scenario; Wood walls now break on the first hit.
+    if (wall1) wall1.tier = 'stone';
     const manager1 = r1.agents.baseManagers.get(res1.managerId);
     const blueLeaderId = res1.blueBots && res1.blueBots[0], blueBreacherId = res1.blueBots && res1.blueBots[1];
     const blueStart = res1.blueBots ? res1.blueBots.map((id) => { const p = r1.agents.get(id).player; return { x: p.x, z: p.z, inv: invLine(r1.agents.get(id)), tool: p.tool }; }) : [];

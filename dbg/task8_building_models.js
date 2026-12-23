@@ -27,6 +27,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
     for (const k in isl.keys) isl.keys[k] = false;
     B.clearAll(); B.exitBuild(); isl.warp(100, 100); isl.setDayTime(0.33);
+    // Authoritative human placement charges Wood for each piece; provision the
+    // fixture resources and sync the profile before the debug placeAt calls.
+    isl.addItem('wood', 3000); renderSlots(); isl.multiplayer.syncLoadoutNow(true); await sleep(320);
     const made = [];
     const put = (type, slot) => { const r = B.placeAt(type, slot); made.push({ type, ok: r.ok, reason: r.reason, piece: r.piece || null }); return r; };
     const f = put('foundation_sq', { type: 'foundation_sq', x: 0, z: 0, yaw: 0 });
@@ -49,7 +52,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       const d = isl.buildModels.describe(m.piece);
       const g = m.piece.group, det = g.userData.buildDetail;
       const direct = g.children.filter((c) => c.isMesh);
-      const recursive = []; g.traverse((o) => { if (o.isMesh) recursive.push(o); });
+      const recursive = []; g.traverse((o) => { if (o.isMesh && !o.userData.buildLod) recursive.push(o); });
       const actualDetail = []; if (det) det.traverse((o) => { if (o.isMesh) actualDetail.push(o); });
       return {
         type: m.type, ok: m.ok, pieceType: m.piece.type, ...d,

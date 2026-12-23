@@ -12,12 +12,14 @@
 // players) always come from room.world, not from the catalog.
 const terrain = require('../../shared/terrain-height');
 const rules = require('../../shared/game-rules');
+const pieces = require('../../shared/building-pieces');
 const config = require('../config');
 const { cleanText, clampNum } = require('../util');
 const furnace = require('../furnace');
 
 const { ARROW_EYE_HEIGHT, CHOP_HITS } = config;
 const { RESOURCE_TYPES, RESOURCE_NODE_HITS } = rules;
+const isDoorType = pieces.isDoorType;
 const MAX_RANGE = 256;
 const MAX_CATALOG = 10000;
 const CATEGORIES = ['resources', 'trees', 'containers', 'stations', 'doors', 'players'];
@@ -209,7 +211,7 @@ class WorldView {
           finite(d.halfWidth) ? Number(d.halfWidth) : 1.5, 0.125, finite(d.base) ? Number(d.base) : Number(d.minY) || 0, finite(d.top) ? Number(d.top) : Number(d.maxY) || (Number(d.base || 0) + 3))) return 'wall:' + rec.uid;
       }
       for (const rec of this.room.world.deployables.values()) {
-        if (!rec || rec.type !== 'door' || !rec.data || rec.data.open) continue;
+        if (!rec || !isDoorType(rec.type) || !rec.data || rec.data.open) continue;
         const d = rec.data;
         if (ignoreOccluder !== 'door:' + rec.uid && this._localRectBlock(eye, target, Number(d.x), Number(d.z), Number(d.yaw) || 0, finite(d.halfWidth) ? Number(d.halfWidth) : 0.62, 0.12, Number(d.base) || 0, (Number(d.base) || 0) + 2.25)) return 'door:' + rec.uid;
       }
@@ -249,7 +251,7 @@ class WorldView {
   }
   _door(rec, actorId, now, dist) {
     const d = rec.data, lock = d.lock && typeof d.lock === 'object' ? d.lock : null;
-    return { key: 'door:' + rec.uid, kind: 'door', uid: rec.uid, type: 'door', owner: rec.owner, x: Number(d.x), y: Number(d.base), z: Number(d.z), yaw: Number(d.yaw) || 0,
+    return { key: 'door:' + rec.uid, kind: 'door', uid: rec.uid, type: rec.type, owner: rec.owner, x: Number(d.x), y: Number(d.base), z: Number(d.z), yaw: Number(d.yaw) || 0,
       open: !!d.open, locked: !!(lock && lock.locked), authorized: !lock || !lock.locked || (Array.isArray(lock.authorized) && lock.authorized.includes(String(actorId))),
       access: !lock || !lock.locked ? 'open_access' : (Array.isArray(lock.authorized) && lock.authorized.includes(String(actorId)) ? 'authorized' : 'unauthorized') };
   }
@@ -304,7 +306,7 @@ class WorldView {
       } else if (rec.type === 'furnace') {
         if (options.includeStations === false) continue;
         tryFresh('stations', this._station(rec, key, now), { x: Number(d.x), y: Number(d.base) + 0.7, z: Number(d.z) });
-      } else if (rec.type === 'door') {
+      } else if (isDoorType(rec.type)) {
         if (options.includeDoors === false) continue;
         tryFresh('doors', this._door(rec, key, now), { x: Number(d.x), y: Number(d.base) + 1, z: Number(d.z) }, 'door:' + rec.uid);
       }

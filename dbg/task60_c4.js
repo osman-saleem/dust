@@ -16,14 +16,26 @@ const rules = require('../shared/game-rules');
   let browser; const errs = [];
   try {
     const recipe = rules.CRAFT_RECIPES.find((r) => r.id === 'c4');
-    check('shared catalog defines code-named C4, Weapons recipe costing exactly 2000 Gunpowder and yielding one stackable charge, with 7000 ms fuse and 2-hit building / 1-hit door constants', rules.ITEMS.c4 && rules.ITEMS.c4.name === 'C4' && rules.ITEMS.c4.explosive === true && recipe && recipe.category === 'weapons' && recipe.outId === 'c4' && recipe.outCount === 1 && JSON.stringify(recipe.cost) === '{"gunpowder":2000}' && recipe.timeMs === 5000 && rules.C4_FUSE_MS === 7000 && rules.C4_BUILD_DAMAGE === 2 && rules.C4_DOOR_DAMAGE === 1, recipe);
+    const P = require('../shared/building-pieces');
+    check('shared catalog defines code-named C4, Weapons recipe costing exactly 2000 Gunpowder and yielding one stackable charge, with 7000 ms fuse and the manifest per-tier structural (1/2/4/8) / door (1/1/2) thresholds', rules.ITEMS.c4 && rules.ITEMS.c4.name === 'C4' && rules.ITEMS.c4.explosive === true && recipe && recipe.category === 'weapons' && recipe.outId === 'c4' && recipe.outCount === 1 && JSON.stringify(recipe.cost) === '{"gunpowder":2000}' && recipe.timeMs === 5000 && rules.C4_FUSE_MS === 7000 && P.buildC4Hits('wood') === 1 && P.buildC4Hits('stone') === 2 && P.buildC4Hits('high_quality_metal') === 8 && P.doorC4Hits('door') === 1 && P.doorC4Hits('armored_door') === 2, recipe);
 
     // Deterministic authoritative room rule check (no real-time waits).
     const room = new Room('c4_unit_' + Date.now()); clearInterval(room.timer);
     const c = { id: 'pc4unit0001', name: 'Sapper', color: '#9dd8ff', guestId: 'pc4unit0001', guestName: 'Sapper', guestColor: '#9dd8ff', tokenRequested: '', requestedName: '', sent: [], room: null, send(m) { this.sent.push(m); } };
     room.join(c); c.sent.length = 0;
-    const buildUid = `${c.id}:b1`, doorUid = `${c.id}:e1`;
-    room.handleOp(c, { op: 'build:add', nid: 1, d: { type: 'wall', fid: 1, e: 2 } });
+    const buildUid = `${c.id}:b2`, doorUid = `${c.id}:e1`;
+    // Real authoritative build setup: profile inventory must carry the plan,
+    // Wood costs, hammer and Stone upgrade cost. The target wall is upgraded
+    // to Stone (2 C4 hits) so the existing two-explosion room flow stays valid
+    // under the new per-tier thresholds; Wood is covered by building_tiers_unit.
+    c.profile.inventory = new Array(30).fill(null);
+    c.profile.inventory[0] = { id: 'build_plan', count: 1 }; c.profile.inventory[1] = { id: 'wood', count: 1000 };
+    c.profile.inventory[2] = { id: 'hammer', count: 1 }; c.profile.inventory[3] = { id: 'stone', count: 300 };
+    c.player.x = 0; c.player.y = 0.3; c.player.z = 4; c.player.alive = true; c.player.health = 100;
+    const fp = [[-1.5, -1.5], [1.5, -1.5], [1.5, 1.5], [-1.5, 1.5]];
+    room.handleOp(c, { op: 'build:add', nid: 1, d: { type: 'foundation_sq', x: 0, z: 0, cx: 0, cz: 0, yaw: 0, top: 0.3, bottom: -0.5, minY: -0.5, maxY: 0.3, poly: fp } });
+    room.handleOp(c, { op: 'build:add', nid: 2, d: { type: 'wall', fid: 1, e: 2, mid: [0, 1.5], cx: 0, cz: 1.5, yaw: 0, base: 0.3, top: 3.3, minY: 0.3, maxY: 3.3, poly: [[-1.5, 1.375], [1.5, 1.375], [1.5, 1.625], [-1.5, 1.625]] } });
+    room.handleOp(c, { op: 'build:upgrade', uid: buildUid, tier: 'stone' });
     room.handleOp(c, { op: 'deploy:add', nid: 1, type: 'door', data: { hostNid: 1, x: 0, z: 0, base: 0, yaw: 0 } });
     let seq = 0;
     const dropC4 = (extra) => {
@@ -75,8 +87,8 @@ const rules = require('../shared/game-rules');
     await page.goto(`${BASE}/index.html?room=c4_browser_${Date.now()}`, { waitUntil: 'domcontentloaded', timeout: 180000 });
     await page.waitForFunction('window.__island && window.__island.c4 && __island.multiplayer.online === true', { timeout: 90000 }); await sleep(700);
     await page.mouse.click(640, 360); await sleep(350);
-    const init = await ev(() => ({ icon: __island.items.c4.iconUrl.startsWith('data:image/png'), iconLen: __island.items.c4.iconUrl.length, cfg: { fuse: __island.c4.durationMs, build: __island.c4.buildHits, door: __island.c4.doorHits }, started: __island.c4.stats }));
-    check('browser C4 exposes its drawn icon, 7000 ms / 2-hit / 1-hit rules and an empty charge list', init.icon && init.iconLen > 1500 && init.cfg.fuse === 7000 && init.cfg.build === 2 && init.cfg.door === 1 && init.started.thrown === 0 && init.started.dropped === 0 && init.started.armed === 0, init);
+    const init = await ev(() => ({ icon: __island.items.c4.iconUrl.startsWith('data:image/png'), iconLen: __island.items.c4.iconUrl.length, cfg: { fuse: __island.c4.durationMs, build: __island.c4.buildHitsByTier, door: __island.c4.doorHitsByType }, started: __island.c4.stats }));
+    check('browser C4 exposes its drawn icon, 7000 ms fuse, per-tier 1/2/4/8 building and 1/1/2 door threshold tables and an empty charge list', init.icon && init.iconLen > 1500 && init.cfg.fuse === 7000 && init.cfg.build.wood === 1 && init.cfg.build.stone === 2 && init.cfg.build.metal === 4 && init.cfg.build.high_quality_metal === 8 && init.cfg.door.door === 1 && init.cfg.door.metal_door === 1 && init.cfg.door.armored_door === 2 && init.started.thrown === 0 && init.started.dropped === 0 && init.started.armed === 0, init);
 
     // Real crafting menu recipe: 2000 gunpowder -> C4 after real 5-second queue.
     await ev(() => { const I = __island; I.addItem('gunpowder', 2000); renderSlots(); });
@@ -120,7 +132,21 @@ const rules = require('../shared/game-rules');
     // face the wall, so a charge thrown from the hand arcs into its face.
     // Deliberately flat inland site so the foundation sits on the terrain and
     // the short throw reaches the wall face instead of hitting uphill ground.
-    const setup = await ev(() => { const I = __island, B = I.build, SX = 300, SZ = -500; B.exitBuild(); while (B.pieces.length) B.removePieceById(B.pieces[0].id); const f = B.placeAt('foundation_sq', { type: 'foundation_sq', x: SX, z: SZ, yaw: 0 }); const w = B.placeAt('wall', { type: 'wall', fid: f.piece.id, e: 2 }); const p = I.player.pos; I.warp(SX, SZ - 0.75); p.y = w.piece.d.base; I.player.vel.set(0, 0, 0); I.setYaw(Math.PI); I.setPitch(0.12); I.tick(.001); return { f: f.ok, w: w.ok, fid: f.piece.id, wid: w.piece.id, wallUid: w.piece.netUid, base: w.piece.d.base, top: w.piece.d.top, pos: p.toArray(), ground: I.playerGroundAt(p.x, p.z, p.y).y }; });
+    const setup = await ev(() => { const I = __island, B = I.build, SX = 300, SZ = -500; B.exitBuild(); while (B.pieces.length) B.removePieceById(B.pieces[0].id); I.addItem('wood', 2000); I.addItem('stone', 400); renderSlots(); I.multiplayer.syncLoadoutNow(true); const f = B.placeAt('foundation_sq', { type: 'foundation_sq', x: SX, z: SZ, yaw: 0 }); const w = B.placeAt('wall', { type: 'wall', fid: f.piece.id, e: 2 }); const p = I.player.pos; I.warp(SX, SZ - 0.75); p.y = w.piece.d.base; I.player.vel.set(0, 0, 0); I.setYaw(Math.PI); I.setPitch(0.12); I.tick(.001); return { f: f.ok, w: w.ok, fid: f.piece.id, wid: w.piece.id, wallUid: w.piece.netUid, base: w.piece.d.base, top: w.piece.d.top, pos: p.toArray(), ground: I.playerGroundAt(p.x, p.z, p.y).y }; });
+    // Upgrade the fixture wall to Stone (2 C4 hits) through the real hammer
+    // radial/server op, then return to holding C4 for the throw flow.
+    const upgraded = await ev(async (wid) => {
+      const I = __island, inv = I.inventory.slots;
+      inv[29] = { id: 'hammer', count: 1 }; renderSlots(); I.inventory.selectHotbar(5); I.multiplayer.syncLoadoutNow(true);
+      await new Promise((r) => setTimeout(r, 260));
+      I.setYaw(Math.PI); I.setPitch(0.12); I.tick(0.001); await new Promise((r) => setTimeout(r, 180));
+      const tgt = I.upgrade.targetAtCrosshair(); const open = I.upgrade.openRadial(); const hov = I.upgrade.hoverTier('stone'); const rel = I.upgrade.release();
+      await new Promise((r) => setTimeout(r, 520));
+      const p = I.build.pieces.find((q) => q.id === wid);
+      I.inventory.selectHotbar(0); I.setYaw(Math.PI); I.setPitch(0.12); I.tick(0.001);
+      return { tgt, open, hov, rel, tier: p ? p.tier : null, reject: I.multiplayer.stats.lastUpgradeReject };
+    }, setup.wid);
+    if (!(upgraded.open && upgraded.rel && upgraded.tier === 'stone')) check('fixture wall upgraded to Stone through the real hammer radial/server op', false, upgraded);
     await sleep(420);
     const stable = await ev(() => ({ pos: __island.player.pos.toArray(), onGround: __island.onGround, buildMode: __island.build.mode, vm: __island.vm, pieces: __island.build.pieces.map((p) => ({ id: p.id, type: p.type, uid: p.netUid })) }));
     check('real foundation and wall stand for the throw test, the player is grounded on the slab facing the wall, and C4 is still held', setup.f && setup.w && !!setup.wallUid && stable.pieces.length === 2 && stable.pieces.some((p) => p.uid === setup.wallUid) && stable.onGround && Math.abs(stable.pos[1] - setup.base) < .12 && stable.buildMode !== 'build' && stable.vm === 'c4', { setup, stable });

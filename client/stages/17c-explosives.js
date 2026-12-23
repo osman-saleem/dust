@@ -6,7 +6,7 @@
 // of inventory is the ordinary inert item drop in stage 15 (no fuse). Online,
 // the room owns the 7 s clock and each piece's hit count; clients only request
 // arming against the physical collider they hit.
-const { C4_FUSE_MS, C4_BUILD_DAMAGE, C4_DOOR_DAMAGE } = globalThis.DustRules;
+const { C4_FUSE_MS } = globalThis.DustRules;
 const C4_STATS = { thrown: 0, dropped: 0, armed: 0, detonated: 0, structuresDestroyed: 0, lastTargetKind: null, lastTargetUid: null, lastPoint: null };
 const C4_EXPLOSIONS = [];
 const _c4ThrowDir = new THREE.Vector3();
@@ -67,7 +67,7 @@ function c4ContactTarget(rec) {
     if (!c4ColliderOverlaps(c, p, r)) continue;
     if (c.buildPieceRef && BUILD.pieces.includes(c.buildPieceRef)) return { kind: 'build', ref: c.buildPieceRef };
     const d = c.deployableRef;
-    if (d && d.type === 'door' && DEPLOY.placed.includes(d)) return { kind: 'door', ref: d };
+    if (d && isDoorType(d.type) && DEPLOY.placed.includes(d)) return { kind: 'door', ref: d };
   }
   return null;
 }
@@ -79,7 +79,7 @@ function attachC4ToTarget(rec) {
   if (!ref && rec.c4TargetUid) {
     ref = rec.c4TargetKind === 'build'
       ? BUILD.pieces.find((p) => p.netUid === rec.c4TargetUid)
-      : DEPLOY.placed.find((d) => d.netUid === rec.c4TargetUid && d.type === 'door');
+      : DEPLOY.placed.find((d) => d.netUid === rec.c4TargetUid && isDoorType(d.type));
   }
   if (ref) {
     rec.c4TargetRef = ref;
@@ -141,10 +141,11 @@ function detonateLocalC4(rec) {
   const kind = rec.c4TargetKind || 'ground', ref = rec.c4TargetRef;
   let destroyed = false, damage = 0;
   if (kind === 'build' && ref && BUILD.pieces.includes(ref)) {
-    ref.c4Hits = (Number(ref.c4Hits) || 0) + 1; damage = ref.c4Hits;
-    if (damage >= C4_BUILD_DAMAGE) { removePiece(ref); destroyed = true; }
+    ref.c4Damage = (Number(ref.c4Damage) || Number(ref.c4Hits) || 0) + 1; ref.c4Hits = ref.c4Damage; damage = ref.c4Damage;
+    if (damage >= buildC4Hits(normalizeTier(ref.tier))) { removePiece(ref); destroyed = true; }
   } else if (kind === 'door' && ref && DEPLOY.placed.includes(ref)) {
-    damage = 1; if (damage >= C4_DOOR_DAMAGE) { removeDeployable(ref); destroyed = true; }
+    ref.c4Damage = (Number(ref.c4Damage) || 0) + 1; damage = ref.c4Damage;
+    if (damage >= doorC4Hits(ref.type)) { removeDeployable(ref); destroyed = true; }
   }
   rec.c4Phase = 'exploded';
   removeC4Record(rec);
@@ -159,7 +160,10 @@ function c4ApplyExploded(msg) {
   const point = rec ? c4MeshWorldPosition(rec) : new THREE.Vector3().fromArray(Array.isArray(msg.pos) ? msg.pos : [0, 0, 0]);
   if (msg.targetKind === 'build') {
     const piece = BUILD.pieces.find((p) => p.netUid === msg.targetUid);
-    if (piece) piece.c4Hits = Number(msg.damage) || piece.c4Hits || 0;
+    if (piece) { piece.c4Damage = Number(msg.damage) || piece.c4Damage || piece.c4Hits || 0; piece.c4Hits = piece.c4Damage; }
+  } else if (msg.targetKind === 'door') {
+    const door = DEPLOY.placed.find((d) => d.netUid === msg.targetUid);
+    if (door) door.c4Damage = Number(msg.damage) || door.c4Damage || 0;
   }
   if (rec) { rec.c4Phase = 'exploded'; removeC4Record(rec); }
   spawnC4Explosion(point, { uid: msg.uid, targetKind: msg.targetKind, targetUid: msg.targetUid, destroyed: !!msg.destroyed, damage: Number(msg.damage) || 0 });
@@ -234,7 +238,10 @@ function updateC4ExplosionFx(dt) {
 }
 
 const c4API = {
-  durationMs: C4_FUSE_MS, buildHits: C4_BUILD_DAMAGE, doorHits: C4_DOOR_DAMAGE,
+  durationMs: C4_FUSE_MS,
+  buildHitsByTier: Object.fromEntries(TIERS.map((t) => [t.id, buildC4Hits(t.id)])),
+  doorHitsByType: Object.fromEntries(DOOR_TYPES.map((kind) => [kind, doorC4Hits(kind)])),
+  buildHits: buildC4Hits, doorHits: doorC4Hits,
   get stats() { return { ...C4_STATS, activeFx: C4_EXPLOSIONS.length, explosionFx: C4_EXPLOSIONS.length }; },
   get charges() { return dropped.filter((d) => d.id === 'c4' && d.c4Phase).map((d) => ({ id: d.netUid || null, phase: d.c4Phase, targetKind: d.c4TargetKind || null, targetUid: d.c4TargetUid || null, remainingMs: d.fuseRemainingMs || 0, stuck: !!d.stuck, parentName: d.mesh.parent ? d.mesh.parent.name || d.mesh.parent.type : null, position: c4MeshWorldPosition(d).toArray() })); },
   get inert() { return dropped.filter((d) => d.id === 'c4' && !d.c4Phase).map((d) => ({ id: d.netUid || null, count: d.count, sleeping: !!d.sleeping, position: d.mesh.position.toArray() })); },

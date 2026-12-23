@@ -1,7 +1,7 @@
 'use strict';
 const { Room } = require('../server/room'); const rules = require('../shared/game-rules'); const { countInventory } = require('../server/agents/actions');
 const flat = () => 0, r = new Room('breach_unit'); clearInterval(r.timer); r.messages = []; r.broadcast = (m) => r.messages.push(m); r.enableWorldView({ heightAt: flat });
-r.world.builds.set('red:wall', { uid: 'red:wall', owner: 'red', nid: 1, type: 'wall', d: { type: 'wall', mid: [2.4, 0], base: 0, top: 3, yaw: Math.PI / 2 } });
+r.world.builds.set('red:wall', { uid: 'red:wall', owner: 'red', nid: 1, type: 'wall', tier: 'stone', d: { type: 'wall', mid: [2.4, 0], base: 0, top: 3, yaw: Math.PI / 2 } });
 r.world.deployables.set('red:door', { uid: 'red:door', owner: 'red', nid: 1, type: 'door', data: { x: 2.4, z: 0, base: 0, yaw: 0, open: false } });
 r.spawnBot({ id: 'breacher', name: 'Breacher', teamId: 'blue', position: [0, 0, 0], loadout: { tool: 'axe', items: [{ id: 'c4', count: 3 }] } }); const rec = r.agents.get('breacher'); const realNow = Date.now;
 const drive = () => { let n = 0; while (n++ < 500 && r.botTask('breacher').status === 'running') r.agents.tick(0, .05); return n; };
@@ -15,7 +15,7 @@ const drive = () => { let n = 0; while (n++ < 500 && r.botTask('breacher').statu
   Date.now = () => d2.c4EndsAt + 1; r.tick(); Date.now = realNow; const doorGone = !r.world.deployables.has('red:door');
   const c = r.botRunScript('breacher', [{ type: 'plantC4', targetKind: 'build', targetUid: 'red:wall' }]); drive(); const t3 = r.botTask('breacher'), d3 = [...r.world.drops.values()][0]; const armedThird = c.ok && t3.status === 'done' && countInventory(rec, 'c4') === 0 && d3;
   Date.now = () => d3.c4EndsAt + 1; r.tick(); Date.now = realNow; const wallGone = !r.world.builds.has('red:wall');
-  console.log((doorGone && armedThird && wallGone ? 'PASS' : 'FAIL') + ' door destroyed by one real blast; second C4 destroys the wall after prior damage'); if (!(doorGone && armedThird && wallGone)) console.log(JSON.stringify({ t2, t3, drops: [...r.world.drops.values()], doorGone, wallGone, inv: rec.inventory.filter(Boolean) }));
+  console.log((doorGone && armedThird && wallGone ? 'PASS' : 'FAIL') + ' door destroyed by one real blast; second C4 destroys the Stone wall after prior damage'); if (!(doorGone && armedThird && wallGone)) console.log(JSON.stringify({ t2, t3, drops: [...r.world.drops.values()], doorGone, wallGone, inv: rec.inventory.filter(Boolean) }));
   // Unarmed interruption: direct authoritative action windup cancelled before impact keeps item and creates no drop.
   r.world.deployables.set('red:door2', { uid: 'red:door2', owner: 'red', nid: 2, type: 'door', data: { x: 2.4, z: 0, base: 0, yaw: 0, open: false } }); r.world.builds.delete('red:wall');
   rec.inventory[0] = { id: 'c4', count: 1 };

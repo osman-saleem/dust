@@ -289,11 +289,13 @@ function equipViewmodel(id) {
   vmId = id;
   if (vmMesh) { vmGroup.remove(vmMesh); vmMesh = null; }
   if (vmBowArrow) vmBowArrow.visible = false;
-  if (!id || (id !== 'axe' && id !== 'bow' && id !== 'pickaxe' && !isGunViewId(id) && !ITEM_VIEWMODEL_BUILDERS[id])) { vmGroup.visible = false; return; }
+  if (!id || (id !== 'axe' && id !== 'bow' && id !== 'pickaxe' && id !== 'hammer' && !isGunViewId(id) && !ITEM_VIEWMODEL_BUILDERS[id])) { vmGroup.visible = false; return; }
   if (id === 'axe') {
     vmMesh = buildAxeMesh(0.187);
   } else if (id === 'pickaxe') {
     vmMesh = buildPickaxeMesh(0.187);
+  } else if (id === 'hammer') {
+    vmMesh = buildHammerMesh(0.187);
   } else if (id === 'bow') {
     vmMesh = buildBowMesh(1);
     if (!vmBowArrow) {
