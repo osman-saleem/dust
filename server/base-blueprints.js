@@ -15,6 +15,7 @@
 const config = require('./config');
 const { normalizeFurnaceState, cloneFurnaceState } = require('./furnace');
 const terrain = require('../shared/terrain-height');
+const pieces = require('../shared/building-pieces');
 const { CHEST_GRIDS } = config;
 
 const BLUEPRINT_SCHEMA = 'dust.base-blueprint';
@@ -36,11 +37,11 @@ const ST_RISE = WALL_H / LADDER_RISERS;
 const ST_TREAD = ST_RISE;
 const MAX_PARTS = 500;
 
-const PIECE_TYPES = new Set(['foundation_sq', 'foundation_tri', 'wall', 'wall_window', 'wall_doorway', 'floor_sq', 'floor_tri', 'stairs', 'l_stairs', 'u_stairs']);
+const PIECE_TYPES = new Set(pieces.PIECES.map((p) => p.id));
 const WALL_TYPES = new Set(['wall', 'wall_window', 'wall_doorway']);
 const FLOOR_TYPES = new Set(['floor_sq', 'floor_tri']);
-const DEPLOY_TYPES = new Set(['door', 'furnace', 'chest', 'small_chest']);
-const FURNITURE_RADIUS = Object.freeze({ chest: 0.75, small_chest: 0.5, furnace: 0.5, door: 0.3 });
+const DEPLOY_TYPES = new Set([...pieces.DOOR_TYPES, 'furnace', 'chest', 'small_chest']);
+const FURNITURE_RADIUS = Object.freeze({ chest: 0.75, small_chest: 0.5, furnace: 0.5, door: 0.3, metal_door: 0.3, armored_door: 0.3 });
 const STORAGE_KINDS = Object.freeze(['chest', 'small_chest']);
 const UTILITY_KINDS = Object.freeze(['furnace']);
 const TAU = Math.PI * 2;
@@ -1178,7 +1179,7 @@ function materializeBlueprint(blueprint, options = {}) {
     const d = worldDescriptor(p, placement, baseY);
     const customBottom = options.foundationBottoms && Number(options.foundationBottoms[p.id]);
     if (p.type === 'foundation_sq' && Number.isFinite(customBottom) && customBottom < baseY) { d.bottom = customBottom; d.minY = customBottom; }
-    return { uid: owner + ':b' + p.nid, owner, nid: p.nid, type: p.type, d, blueprintPartId: p.id };
+    return { uid: owner + ':b' + p.nid, owner, nid: p.nid, type: p.type, tier: pieces.DEFAULT_TIER, d, blueprintPartId: p.id };
   });
   const deployables = [], filled = {};
   let depNid = 0;

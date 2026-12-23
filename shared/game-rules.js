@@ -26,7 +26,13 @@
     bow: { name: 'Bow', stack: 1 },
     arrow: { name: 'Arrow', stack: MAX_STACK },
     pickaxe: { name: 'Pickaxe', stack: 1 },
-    door: { name: 'Door', stack: MAX_STACK, category: 'deployable' },
+    // Reusable builder's mallet: no durability, never consumed by an upgrade.
+    hammer: { name: 'Hammer', stack: 1 },
+    // Non-tiered deployable door family. `door` keeps its historical id so
+    // every saved door item/placeable becomes a Wood Door automatically.
+    door: { name: 'Wood Door', stack: MAX_STACK, category: 'deployable' },
+    metal_door: { name: 'Metal Door', stack: MAX_STACK, category: 'deployable' },
+    armored_door: { name: 'Armored Door', stack: MAX_STACK, category: 'deployable' },
     ladder: { name: 'Ladder', stack: MAX_STACK, category: 'deployable' },
     furnace: { name: 'Furnace', stack: MAX_STACK, category: 'deployable' },
     chest: { name: 'Chest', stack: MAX_STACK, category: 'deployable' },
@@ -75,12 +81,15 @@
     { id: 'axe', category: 'tools', label: 'Axe', outId: 'axe', outCount: 1, cost: { wood: 100, metal: 75 }, timeMs: CRAFT_DEFAULT_TIME_MS },
     { id: 'pickaxe', category: 'tools', label: 'Pickaxe', outId: 'pickaxe', outCount: 1, cost: { wood: 100, metal: 125 }, timeMs: CRAFT_DEFAULT_TIME_MS },
     { id: 'build_plan', category: 'construction', label: 'Building Plan', outId: 'build_plan', outCount: 1, cost: { wood: 20 }, timeMs: CRAFT_DEFAULT_TIME_MS },
+    { id: 'hammer', category: 'construction', label: 'Hammer', outId: 'hammer', outCount: 1, cost: { wood: 100 }, timeMs: CRAFT_DEFAULT_TIME_MS },
     { id: 'ladder', category: 'construction', label: 'Ladder', outId: 'ladder', outCount: 1, cost: { wood: 300 }, timeMs: CRAFT_DEFAULT_TIME_MS },
     { id: 'code_lock', category: 'construction', label: 'Code Lock', outId: 'code_lock', outCount: 1, cost: { metal: 100 }, timeMs: CRAFT_DEFAULT_TIME_MS },
-    // Slice B: the deployables a generated base requires are ordinary craftable
-    // items, priced in real raw/refined materials (door metal comes from a
-    // physical furnace smelt). No planner or blueprint path mints them for free.
-    { id: 'door', category: 'construction', label: 'Door', outId: 'door', outCount: 1, cost: { wood: 100, metal: 10 }, timeMs: CRAFT_DEFAULT_TIME_MS },
+    // Door family: three ordinary Construction recipes sharing one placement,
+    // model and gameplay code path. Only the Wood Door (historical id `door`)
+    // is crafted/used by blueprint bots; the other two are player-facing.
+    { id: 'door', category: 'construction', label: 'Wood Door', outId: 'door', outCount: 1, cost: { wood: 300 }, timeMs: CRAFT_DEFAULT_TIME_MS },
+    { id: 'metal_door', category: 'construction', label: 'Metal Door', outId: 'metal_door', outCount: 1, cost: { metal: 250 }, timeMs: CRAFT_DEFAULT_TIME_MS },
+    { id: 'armored_door', category: 'construction', label: 'Armored Door', outId: 'armored_door', outCount: 1, cost: { high_quality_metal: 25 }, timeMs: CRAFT_DEFAULT_TIME_MS },
     { id: 'chest', category: 'construction', label: 'Chest', outId: 'chest', outCount: 1, cost: { wood: 250 }, timeMs: CRAFT_DEFAULT_TIME_MS },
     { id: 'small_chest', category: 'construction', label: 'Small Chest', outId: 'small_chest', outCount: 1, cost: { wood: 100 }, timeMs: CRAFT_DEFAULT_TIME_MS },
     { id: 'gunpowder', category: 'ammo', label: 'Gunpowder', outId: 'gunpowder', outCount: 1, cost: { sulfur: 20, charcoal: 30 }, timeMs: CRAFT_DEFAULT_TIME_MS },
@@ -92,23 +101,8 @@
     { id: 'c4', category: 'weapons', label: 'C4', outId: 'c4', outCount: 1, cost: { gunpowder: 2000 }, timeMs: CRAFT_DEFAULT_TIME_MS },
   ];
 
-  // Slice B: shared material costs for structural build pieces. The
-  // authoritative bot build action consumes these physical items at impact;
-  // the construction ledger compiles its demand from the same table. Costs are
-  // deliberately simple (raw wood/stone) so the first physical loop stays
-  // readable; deployable pieces are the craftable items priced above.
-  const BUILD_COSTS = {
-    foundation_sq: { wood: 30, stone: 30 },
-    foundation_tri: { wood: 20, stone: 20 },
-    wall: { wood: 30 },
-    wall_window: { wood: 35 },
-    wall_doorway: { wood: 30 },
-    floor_sq: { wood: 20 },
-    floor_tri: { wood: 15 },
-    stairs: { wood: 40 },
-    l_stairs: { wood: 45 },
-    u_stairs: { wood: 50 },
-  };
+  // Structural piece ids, cost multipliers, tier costs and C4 thresholds live
+  // ONLY in shared/building-pieces.js (the shared building-piece manifest).
   // Slice B terrain rule shared by /basegen, /builddemo and authoritative
   // foundation placement: one shared finished floor level may sit above a
   // whole base whose sampled ground range is at most this many metres; each
@@ -139,8 +133,6 @@
   const BANDAGE_APPLY_MS = 3000;
   const BANDAGE_HEAL = 5;
   const C4_FUSE_MS = 7000;
-  const C4_BUILD_DAMAGE = 2;
-  const C4_DOOR_DAMAGE = 1;
   const BERRY_REGROW_MS = 5 * 60 * 1000;
   const BERRY_EAT_MS = 1000;
   const BERRY_HUNGER_RESTORE = 5;
@@ -149,6 +141,8 @@
   const SWING_CFG = {
     axe: { interval: 1.0, duration: 0.40, impact: 0.50 },
     pickaxe: { interval: 1.5, duration: 0.56, impact: 0.46 },
+    // Player-facing upgrade mallet: one simple swing on a successful upgrade.
+    hammer: { interval: 0.6, duration: 0.34, impact: 0.45 },
   };
 
   // Core authoritative firearm values. The client adds camera/model/effect
@@ -167,9 +161,9 @@
   };
 
   return {
-    MAX_STACK, GIVE_MAX_STACK, GRAVITY, ITEMS, CRAFT_DEFAULT_TIME_MS, CRAFT_CATEGORIES, CRAFT_RECIPES, BUILD_COSTS, FOUNDATION_MAX_RELIEF,
+    MAX_STACK, GIVE_MAX_STACK, GRAVITY, ITEMS, CRAFT_DEFAULT_TIME_MS, CRAFT_CATEGORIES, CRAFT_RECIPES, FOUNDATION_MAX_RELIEF,
     RESOURCE_NODE_HITS, RESOURCE_TYPES, TREE_WOOD_TOTAL, TREE_WOOD_PER_HIT,
-    LOG_WOOD_PER_HIT, HEMP_REWARD, BANDAGE_APPLY_MS, BANDAGE_HEAL, C4_FUSE_MS, C4_BUILD_DAMAGE, C4_DOOR_DAMAGE,
+    LOG_WOOD_PER_HIT, HEMP_REWARD, BANDAGE_APPLY_MS, BANDAGE_HEAL, C4_FUSE_MS,
     BERRY_REGROW_MS, BERRY_EAT_MS, BERRY_HUNGER_RESTORE, BERRY_WATER_RESTORE, SURVIVAL_RATES, SWING_CFG, GUN_SPECS,
   };
 });

@@ -2,7 +2,7 @@
 const { Room } = require('../server/room'); const { countInventory } = require('../server/agents/actions');
 const flat = () => 0, r = new Room('breach_tactics'); clearInterval(r.timer); r.broadcast = () => {};
 r.enableWorldView({ heightAt: flat, perceptionRange: 40 });
-r.world.builds.set('red:wall', { uid: 'red:wall', owner: 'red', nid: 1, type: 'wall', d: { type: 'wall', mid: [2.4, 0], base: 0, top: 3, yaw: Math.PI / 2 } });
+r.world.builds.set('red:wall', { uid: 'red:wall', owner: 'red', nid: 1, type: 'wall', tier: 'stone', d: { type: 'wall', mid: [2.4, 0], base: 0, top: 3, yaw: Math.PI / 2 } });
 r.spawnBot({ id: 'bot-b1', name: 'Breacher', teamId: 'blue', position: [0, 0, 0], loadout: { tool: 'rifle', items: [{ id: 'rifle', count: 1 }, { id: 'c4', count: 1 }] } });
 r.spawnBot({ id: 'bot-enemy', name: 'Raider', teamId: 'red', position: [6, 0, 0], loadout: { tool: 'rifle', items: [{ id: 'rifle', count: 1 }] } });
 const t = r.enableTactics({ reactionMs: 150, aimErrorDeg: 0, forgetMs: 1000, retreatHealth: 0 }); t.register('bot-b1', { weapon: 'rifle', squadId: 'blue', reactionMs: 150, aimErrorDeg: 0 });

@@ -665,19 +665,45 @@ const cells = new Array(GW * GW).fill(null);
 // Kept in the collision stage (before resources/build stages) because world
 // generation registers colliders while the stages load. Grid + arrays stay
 // in sync; removing a piece removes it from both the flat list and its cell.
+// Visual-only rebuilds (tier swaps) run the canonical builder but must not
+// re-register physics. These guards mute the global grid/floor registration for
+// that synchronous call only; ordinary placement never changes them.
+let mutePhysicsRegistration = 0;
+// Ordinary scenery colliders are smaller than one 32 m cell and live in the
+// single cell of their centre. Large landmark chunks (rock formations) may
+// span several cells; they carry gridHalfX/gridHalfZ and are registered in
+// every cell their footprint touches. removeCollider() undoes exactly that.
+function colliderGridCells(c) {
+  const k0 = Math.floor((c.z + COFF) / CELL) * GW + Math.floor((c.x + COFF) / CELL);
+  if (c.gridHalfX === undefined || c.gridHalfZ === undefined) return [k0];
+  const x0 = Math.max(0, Math.floor((c.x - c.gridHalfX + COFF) / CELL));
+  const x1 = Math.min(GW - 1, Math.floor((c.x + c.gridHalfX + COFF) / CELL));
+  const z0 = Math.max(0, Math.floor((c.z - c.gridHalfZ + COFF) / CELL));
+  const z1 = Math.min(GW - 1, Math.floor((c.z + c.gridHalfZ + COFF) / CELL));
+  const keys = [];
+  for (let iz = z0; iz <= z1; iz++) for (let ix = x0; ix <= x1; ix++) keys.push(iz * GW + ix);
+  return keys.length ? keys : [k0];
+}
 function addCollider(c) {
+  if (mutePhysicsRegistration) return;
   colliders.push(c);
-  const k = Math.floor((c.z + COFF) / CELL) * GW + Math.floor((c.x + COFF) / CELL);
-  (cells[k] || (cells[k] = [])).push(c);
+  const keys = colliderGridCells(c);
+  for (const k of keys) (cells[k] || (cells[k] = [])).push(c);
+  if (keys.length > 1) c._gridCells = keys; // non-serialised bookkeeping for removal
+  if (window.__dustNavColliderChanged) window.__dustNavColliderChanged();
 }
 function removeCollider(c) {
   const idx = colliders.indexOf(c);
   if (idx >= 0) colliders.splice(idx, 1);
-  const k = Math.floor((c.z + COFF) / CELL) * GW + Math.floor((c.x + COFF) / CELL);
-  const cell = cells[k];
-  if (cell) { const j = cell.indexOf(c); if (j >= 0) cell.splice(j, 1); }
+  const keys = c._gridCells || [Math.floor((c.z + COFF) / CELL) * GW + Math.floor((c.x + COFF) / CELL)];
+  for (const k of keys) {
+    const cell = cells[k];
+    if (cell) { const j = cell.indexOf(c); if (j >= 0) cell.splice(j, 1); }
+  }
+  if (c._gridCells) delete c._gridCells;
+  if (window.__dustNavColliderChanged) window.__dustNavColliderChanged();
 }
-function addFloor(f) { floorRegions.push(f); }
+function addFloor(f) { if (!mutePhysicsRegistration) floorRegions.push(f); }
 function removeFloor(f) { const i = floorRegions.indexOf(f); if (i >= 0) floorRegions.splice(i, 1); }
 for (const c of colliders) {
   const k = Math.floor((c.z + COFF) / CELL) * GW + Math.floor((c.x + COFF) / CELL);
@@ -688,10 +714,14 @@ function nearbyColliders(x, z) {
   const cx = Math.floor((x + COFF) / CELL);
   const cz = Math.floor((z + COFF) / CELL);
   const out = [];
+  // A large formation chunk may appear in several of the visited cells, so
+  // de-duplicate the bucket scan by collider identity.
+  const seen = new Set();
   for (let dz = -1; dz <= 1; dz++) {
     for (let dx = -1; dx <= 1; dx++) {
       const k = (cz + dz) * GW + cx + dx;
-      if (k >= 0 && k < cells.length && cells[k]) out.push(...cells[k]);
+      if (k < 0 || k >= cells.length || !cells[k]) continue;
+      for (const c of cells[k]) if (!seen.has(c)) { seen.add(c); out.push(c); }
     }
   }
   return out;

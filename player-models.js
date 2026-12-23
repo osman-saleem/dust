@@ -281,6 +281,11 @@ export class BlockyPlayer {
       model.name = 'remote-held-' + id;
       model.scale.setScalar(REMOTE_GUN_SCALE);
       model.rotation.set(0, view.yaw, 0);
+      // Baseline local pose for optional per-item world tuning in Pose Editor.
+      // Kept on the model so tuned offsets never compound frame to frame.
+      model.userData.remoteHeldBase = {
+        pos: model.position.toArray(), rot: model.rotation.toArray().slice(0, 3), scale: model.scale.x,
+      };
       model.userData.remoteHeldGun = true;
       model.userData.remoteWeapon = id;
       // A cheap empty marker keeps remote muzzle effects at the true authored
@@ -344,6 +349,40 @@ export class BlockyPlayer {
     arr[3] = 0; arr[4] = 0; arr[5] = nockZ;
     arr[6] = 0; arr[7] = -0.555; arr[8] = 0.10;
     this._stringGeo.attributes.position.needsUpdate = true;
+  }
+
+  // Optional per-item tuning supplied by the Pose Editor stage. It runs after
+  // all built-in procedural motion, so stock behaviour is byte-for-byte
+  // unchanged when no hook/tuning exists and offsets layer over animations.
+  _applyHeldTuning(state = {}) {
+    const hook = globalThis.DustWorldItemTuning;
+    if (!hook || typeof hook.resolve !== 'function' || !this._tool) return;
+    let tune = null;
+    try { tune = hook.resolve(this._tool, state); } catch (e) { return; }
+    if (!tune) return;
+    const off = Array.isArray(tune.off) && tune.off.length === 3 ? tune.off : [0, 0, 0];
+    const rot = Array.isArray(tune.rot) && tune.rot.length === 3 ? tune.rot : [0, 0, 0];
+    const scl = Array.isArray(tune.scale) && tune.scale.length === 3 ? tune.scale : [1, 1, 1];
+    const id = this._tool;
+    if (id === 'axe' || id === 'pickaxe') {
+      const g = this.tools[id];
+      if (!g) return;
+      g.position.fromArray(off);
+      g.rotation.set(rot[0], rot[1], rot[2]);
+      g.scale.set(scl[0], scl[1], scl[2]);
+    } else if (id === 'bow') {
+      // Bow.rotation carries the procedural pose this frame; add onto it.
+      this.bow.position.fromArray(off);
+      this.bow.rotation.x += rot[0]; this.bow.rotation.y += rot[1]; this.bow.rotation.z += rot[2];
+      this.bow.scale.set(scl[0], scl[1], scl[2]);
+    } else if (id === 'rifle' || id === 'uzi') {
+      const model = this.guns[id];
+      const base = model && model.userData.remoteHeldBase;
+      if (!model || !base) return;
+      model.position.set(base.pos[0] + off[0], base.pos[1] + off[1], base.pos[2] + off[2]);
+      model.rotation.set(base.rot[0] + rot[0], base.rot[1] + rot[1], base.rot[2] + rot[2]);
+      model.scale.set(base.scale * scl[0], base.scale * scl[1], base.scale * scl[2]);
+    }
   }
 
   update(dt, state = {}) {
@@ -510,6 +549,7 @@ export class BlockyPlayer {
     const look = clamp(wrapPi(finite(state.headYaw, bodyYaw) - bodyYaw), -2.6, 2.6);
     this.head.rotation.y = look - upperY;
     this.head.rotation.x = clamp(finite(state.pitch, 0), -1.35, 1.35) * 0.9 - leanExtra * 0.5;
+    this._applyHeldTuning(state);
     this.root.userData.animation = {
       moving, movingBlend: this._move, sprintBlend: this._sprint,
       phase: this._phase, legLeft: this.legL.rotation.x, legRight: this.legR.rotation.x,

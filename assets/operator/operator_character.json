@@ -1,0 +1,499 @@
+{
+  "version": 1,
+  "fps": 30,
+  "armature": "OperatorRig",
+  "bone_count": 53,
+  "bones": [
+    "root",
+    "hips",
+    "spine_01",
+    "spine_02",
+    "chest",
+    "neck",
+    "head",
+    "clavicle.L",
+    "upperarm.L",
+    "forearm.L",
+    "hand.L",
+    "index_01.L",
+    "index_02.L",
+    "index_03.L",
+    "middle_01.L",
+    "middle_02.L",
+    "middle_03.L",
+    "ring_01.L",
+    "ring_02.L",
+    "ring_03.L",
+    "pinky_01.L",
+    "pinky_02.L",
+    "pinky_03.L",
+    "thumb_01.L",
+    "thumb_02.L",
+    "thumb_03.L",
+    "clavicle.R",
+    "upperarm.R",
+    "forearm.R",
+    "hand.R",
+    "index_01.R",
+    "index_02.R",
+    "index_03.R",
+    "middle_01.R",
+    "middle_02.R",
+    "middle_03.R",
+    "ring_01.R",
+    "ring_02.R",
+    "ring_03.R",
+    "pinky_01.R",
+    "pinky_02.R",
+    "pinky_03.R",
+    "thumb_01.R",
+    "thumb_02.R",
+    "thumb_03.R",
+    "thigh.L",
+    "shin.L",
+    "foot.L",
+    "toe.L",
+    "thigh.R",
+    "shin.R",
+    "foot.R",
+    "toe.R"
+  ],
+  "deform_bones": [
+    "hips",
+    "spine_01",
+    "spine_02",
+    "chest",
+    "neck",
+    "head",
+    "clavicle.L",
+    "upperarm.L",
+    "forearm.L",
+    "hand.L",
+    "index_01.L",
+    "index_02.L",
+    "index_03.L",
+    "middle_01.L",
+    "middle_02.L",
+    "middle_03.L",
+    "ring_01.L",
+    "ring_02.L",
+    "ring_03.L",
+    "pinky_01.L",
+    "pinky_02.L",
+    "pinky_03.L",
+    "thumb_01.L",
+    "thumb_02.L",
+    "thumb_03.L",
+    "clavicle.R",
+    "upperarm.R",
+    "forearm.R",
+    "hand.R",
+    "index_01.R",
+    "index_02.R",
+    "index_03.R",
+    "middle_01.R",
+    "middle_02.R",
+    "middle_03.R",
+    "ring_01.R",
+    "ring_02.R",
+    "ring_03.R",
+    "pinky_01.R",
+    "pinky_02.R",
+    "pinky_03.R",
+    "thumb_01.R",
+    "thumb_02.R",
+    "thumb_03.R",
+    "thigh.L",
+    "shin.L",
+    "foot.L",
+    "toe.L",
+    "thigh.R",
+    "shin.R",
+    "foot.R",
+    "toe.R"
+  ],
+  "masks": {
+    "base": [
+      "hips",
+      "spine_01",
+      "spine_02",
+      "chest",
+      "neck",
+      "head",
+      "clavicle.L",
+      "upperarm.L",
+      "forearm.L",
+      "hand.L",
+      "index_01.L",
+      "index_02.L",
+      "index_03.L",
+      "middle_01.L",
+      "middle_02.L",
+      "middle_03.L",
+      "ring_01.L",
+      "ring_02.L",
+      "ring_03.L",
+      "pinky_01.L",
+      "pinky_02.L",
+      "pinky_03.L",
+      "thumb_01.L",
+      "thumb_02.L",
+      "thumb_03.L",
+      "clavicle.R",
+      "upperarm.R",
+      "forearm.R",
+      "hand.R",
+      "index_01.R",
+      "index_02.R",
+      "index_03.R",
+      "middle_01.R",
+      "middle_02.R",
+      "middle_03.R",
+      "ring_01.R",
+      "ring_02.R",
+      "ring_03.R",
+      "pinky_01.R",
+      "pinky_02.R",
+      "pinky_03.R",
+      "thumb_01.R",
+      "thumb_02.R",
+      "thumb_03.R",
+      "thigh.L",
+      "shin.L",
+      "foot.L",
+      "toe.L",
+      "thigh.R",
+      "shin.R",
+      "foot.R",
+      "toe.R"
+    ],
+    "upper": [
+      "spine_02",
+      "chest",
+      "clavicle.L",
+      "upperarm.L",
+      "forearm.L",
+      "hand.L",
+      "clavicle.R",
+      "upperarm.R",
+      "forearm.R",
+      "hand.R",
+      "thumb_01.L",
+      "thumb_02.L",
+      "thumb_03.L",
+      "index_01.L",
+      "index_02.L",
+      "index_03.L",
+      "middle_01.L",
+      "middle_02.L",
+      "middle_03.L",
+      "ring_01.L",
+      "ring_02.L",
+      "ring_03.L",
+      "pinky_01.L",
+      "pinky_02.L",
+      "pinky_03.L",
+      "thumb_01.R",
+      "thumb_02.R",
+      "thumb_03.R",
+      "index_01.R",
+      "index_02.R",
+      "index_03.R",
+      "middle_01.R",
+      "middle_02.R",
+      "middle_03.R",
+      "ring_01.R",
+      "ring_02.R",
+      "ring_03.R",
+      "pinky_01.R",
+      "pinky_02.R",
+      "pinky_03.R"
+    ]
+  },
+  "clips": [
+    {
+      "name": "idle",
+      "duration": 3.0,
+      "loop": true,
+      "frames": 91,
+      "mask": "base"
+    },
+    {
+      "name": "walk_f",
+      "duration": 0.52,
+      "loop": true,
+      "frames": 17,
+      "mask": "base"
+    },
+    {
+      "name": "walk_b",
+      "duration": 0.58,
+      "loop": true,
+      "frames": 18,
+      "mask": "base"
+    },
+    {
+      "name": "walk_l",
+      "duration": 0.52,
+      "loop": true,
+      "frames": 17,
+      "mask": "base"
+    },
+    {
+      "name": "walk_r",
+      "duration": 0.52,
+      "loop": true,
+      "frames": 17,
+      "mask": "base"
+    },
+    {
+      "name": "sprint_f",
+      "duration": 0.44,
+      "loop": true,
+      "frames": 14,
+      "mask": "base"
+    },
+    {
+      "name": "crouch_idle",
+      "duration": 2.6,
+      "loop": true,
+      "frames": 79,
+      "mask": "base"
+    },
+    {
+      "name": "crouch_walk_f",
+      "duration": 0.7,
+      "loop": true,
+      "frames": 22,
+      "mask": "base"
+    },
+    {
+      "name": "crouch_walk_b",
+      "duration": 0.74,
+      "loop": true,
+      "frames": 23,
+      "mask": "base"
+    },
+    {
+      "name": "crouch_walk_l",
+      "duration": 0.7,
+      "loop": true,
+      "frames": 22,
+      "mask": "base"
+    },
+    {
+      "name": "crouch_walk_r",
+      "duration": 0.7,
+      "loop": true,
+      "frames": 22,
+      "mask": "base"
+    },
+    {
+      "name": "jump_start",
+      "duration": 0.2,
+      "loop": false,
+      "frames": 7,
+      "mask": "base"
+    },
+    {
+      "name": "jump_air",
+      "duration": 0.5,
+      "loop": true,
+      "frames": 16,
+      "mask": "base"
+    },
+    {
+      "name": "jump_land",
+      "duration": 0.26,
+      "loop": false,
+      "frames": 9,
+      "mask": "base"
+    },
+    {
+      "name": "carry_rifle",
+      "duration": 2.2,
+      "loop": true,
+      "frames": 67,
+      "mask": "upper"
+    },
+    {
+      "name": "carry_uzi",
+      "duration": 2.0,
+      "loop": true,
+      "frames": 61,
+      "mask": "upper"
+    },
+    {
+      "name": "carry_bow",
+      "duration": 2.0,
+      "loop": true,
+      "frames": 61,
+      "mask": "upper"
+    },
+    {
+      "name": "carry_tool",
+      "duration": 2.0,
+      "loop": true,
+      "frames": 61,
+      "mask": "upper"
+    },
+    {
+      "name": "carry_item",
+      "duration": 2.0,
+      "loop": true,
+      "frames": 61,
+      "mask": "upper"
+    },
+    {
+      "name": "carry_unarmed",
+      "duration": 2.4,
+      "loop": true,
+      "frames": 73,
+      "mask": "upper"
+    },
+    {
+      "name": "draw_rifle",
+      "duration": 0.42,
+      "loop": false,
+      "frames": 14,
+      "mask": "upper"
+    },
+    {
+      "name": "draw_uzi",
+      "duration": 0.32,
+      "loop": false,
+      "frames": 11,
+      "mask": "upper"
+    },
+    {
+      "name": "draw_bow",
+      "duration": 0.38,
+      "loop": false,
+      "frames": 12,
+      "mask": "upper"
+    },
+    {
+      "name": "draw_tool",
+      "duration": 0.3,
+      "loop": false,
+      "frames": 10,
+      "mask": "upper"
+    },
+    {
+      "name": "draw_item",
+      "duration": 0.28,
+      "loop": false,
+      "frames": 9,
+      "mask": "upper"
+    },
+    {
+      "name": "draw_unarmed",
+      "duration": 0.24,
+      "loop": false,
+      "frames": 8,
+      "mask": "upper"
+    },
+    {
+      "name": "fire_rifle",
+      "duration": 0.18,
+      "loop": false,
+      "frames": 6,
+      "mask": "upper"
+    },
+    {
+      "name": "reload_rifle",
+      "duration": 1.0,
+      "loop": false,
+      "frames": 31,
+      "mask": "upper"
+    },
+    {
+      "name": "fire_uzi",
+      "duration": 0.14,
+      "loop": false,
+      "frames": 5,
+      "mask": "upper"
+    },
+    {
+      "name": "reload_uzi",
+      "duration": 1.0,
+      "loop": false,
+      "frames": 31,
+      "mask": "upper"
+    },
+    {
+      "name": "swing_tool",
+      "duration": 0.72,
+      "loop": false,
+      "frames": 23,
+      "mask": "upper"
+    },
+    {
+      "name": "bow_draw",
+      "duration": 1.0,
+      "loop": false,
+      "frames": 31,
+      "mask": "upper"
+    },
+    {
+      "name": "bow_release",
+      "duration": 0.24,
+      "loop": false,
+      "frames": 8,
+      "mask": "upper"
+    },
+    {
+      "name": "throw_item",
+      "duration": 0.42,
+      "loop": false,
+      "frames": 14,
+      "mask": "upper"
+    }
+  ],
+  "modules": {
+    "base": [
+      "Body_Head",
+      "Body_Hand_L",
+      "Body_Hand_R"
+    ],
+    "always": [
+      "Body_Torso",
+      "Body_Arms",
+      "Body_Legs",
+      "Body_Feet",
+      "Underwear"
+    ],
+    "shirt_hides": [
+      "Body_Torso"
+    ],
+    "jacket_hides": [
+      "Body_Arms"
+    ],
+    "trousers_hides": [
+      "Body_Legs",
+      "Underwear"
+    ],
+    "boots_hides": [
+      "Body_Feet"
+    ],
+    "outfits": {
+      "shirt": [
+        "Outfit_Shirt"
+      ],
+      "jacket": [
+        "Outfit_Jacket"
+      ],
+      "trousers": [
+        "Outfit_Trousers"
+      ],
+      "boots": [
+        "Outfit_Boots"
+      ],
+      "rig": [
+        "Outfit_ChestRig"
+      ]
+    }
+  },
+  "height_m": 1.871,
+  "forward_export": "+Z in glTF (Blender -Y); game wrapper rotates PI to face -Z"
+}

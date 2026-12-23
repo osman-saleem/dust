@@ -44,8 +44,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     await page.keyboard.press('Digit2'); await sleep(250); s = await state();
     check('after Digit2 the real held model becomes the building plan in slot2 (not the old furnace/axe)', s.selected === 1 && s.vm === 'build_plan' && s.vmItemMatches && s.visible && s.build === 'build', s);
 
-    // Put a fresh wood stack in upper slot9, then drag it onto the now-held building plan.
-    await ev(() => { __island.addItem('wood',20); renderSlots(); }); await sleep(120);
+    // Clear the two starter-garment slots so addItem puts a fresh wood stack
+    // in upper slot9 (with slot10 empty for the later drag), then test swaps.
+    await ev(() => { __island.inventory.slots[9] = null; __island.inventory.slots[10] = null; __island.addItem('wood', 20); renderSlots(); }); await sleep(120);
     const woodPos = await ev(() => ({slot:__island.inventory.slots[9]?.id}));
     check('test fixture wood stack landed in first upper slot9 while inventory is open', woodPos.slot === 'wood', woodPos);
     await drag(upper(9), home(1)); s = await state();

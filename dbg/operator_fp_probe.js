@@ -1,0 +1,40 @@
+const fs = require('fs');
+const path = require('path');
+const puppeteer = require('./virtual_input');
+const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
+const BASE = process.env.BASE_URL || 'http://localhost:8021';
+const OUT = path.join(__dirname, 'operator_fp_shots');
+fs.mkdirSync(OUT, { recursive: true });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+(async () => {
+  const browser = await puppeteer.launch({ executablePath: EDGE, headless: 'shell', protocolTimeout: 300000, args: ['--no-sandbox', '--enable-unsafe-swiftshader', '--disable-dev-shm-usage'] });
+  const page = await browser.newPage();
+  await page.setViewport({ width: 1280, height: 720, deviceScaleFactor: 1 });
+  page.on('pageerror', (e) => console.log('PAGEERROR', e.message));
+  page.on('console', (m) => { if (m.type() === 'error' && !/favicon|404/.test(m.text())) console.log('CONSOLE', m.text()); });
+  await page.goto(BASE + '/index.html', { waitUntil: 'domcontentloaded', timeout: 180000 });
+  await page.waitForFunction('window.__island && window.__island.operator', { timeout: 120000 });
+  await page.evaluate(() => {
+    const st = document.createElement('style'); st.textContent = '#overlay{display:none!important}#multiplayer-hud{display:none!important}#vitals{display:none!important}'; document.head.appendChild(st);
+    const T = window.THREE, I = window.__island;
+    I.scene.add(new T.AmbientLight(0xffffff, 0.8));
+    const dl = new T.DirectionalLight(0xfff1dc, 2.2); dl.position.set(3, 6, 4); I.scene.add(dl);
+    I.operator.apply({ shirt: 'field_shirt', jacket: 'field_jacket', trousers: 'cargo_trousers', boots: 'field_boots', rig: 'chest_rig' });
+    I.inventory.slots[24] = { id: 'axe', count: 1 }; I.inventory.slots[25] = { id: 'pickaxe', count: 1 }; I.inventory.slots[26] = { id: 'bow', count: 1 };
+    I.inventory.slots[27] = { id: 'rifle', count: 1 }; I.inventory.slots[28] = { id: 'uzi', count: 1 }; I.inventory.slots[29] = { id: 'build_plan', count: 1 };
+    I.inventory.selectHotbar(0);
+  });
+  const shot = async (name) => { await page.screenshot({ path: path.join(OUT, name + '.png'), type: 'png' }); console.log('SHOT', name); };
+  const info = async () => page.evaluate(() => {
+    const I = window.__island, O = I.operator;
+    let armNodes = 0;
+    I.scene.traverse((o) => { if (/operator-first-person-arms|fp-operator-|viewmodel-arms/.test(o.name || '')) armNodes++; });
+    return { vm: I.vm, third: I.thirdPerson, viewmodel: O.viewmodel.state, viewmodelVisible: O.viewmodel.visible, firstPersonArmsNodes: armNodes, anim: O.animation, equip: O.equipState };
+  });
+  await sleep(2400); await shot('01_fp_axe'); console.log('A', JSON.stringify(await info()));
+  await page.evaluate(() => window.__island.inventory.selectHotbar(1)); await sleep(1800); await shot('02_fp_pickaxe'); console.log('B', JSON.stringify(await info()));
+  await page.evaluate(() => window.__island.inventory.selectHotbar(2)); await sleep(1800); await shot('03_fp_bow'); console.log('C', JSON.stringify(await info()));
+  await page.evaluate(() => window.__island.inventory.selectHotbar(3)); await sleep(2200); await shot('04_fp_rifle'); console.log('D', JSON.stringify(await info()));
+  await page.evaluate(() => window.__island.inventory.selectHotbar(4)); await sleep(2000); await shot('05_fp_uzi'); console.log('E', JSON.stringify(await info()));
+  await browser.close();
+})();

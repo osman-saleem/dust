@@ -224,6 +224,27 @@
     }
     #radial .wedge.hi .plate { display: block; }
     #radial .wedge.hi .ic svg { width: 80px; height: 80px; color: #fff; }
+    /* Hammer upgrade wheel: the same ten-wedge look with four fixed tier
+       slots. Greyed wedges never move; the current tier carries a muted
+       plate, an affordable higher tier the normal red highlight on hover. */
+    #radial .wedge.tier .lbl {
+      position: absolute; left: 50%; bottom: -27px; transform-origin: 50% 50%;
+      width: 230px; margin-left: -115px; height: auto; clip: auto; overflow: visible;
+      white-space: normal; text-align: center; border: 0; padding: 0;
+      font: 800 20px/1.1 system-ui, -apple-system, "Segoe UI", sans-serif;
+      color: #3a2c23; text-shadow: 0 1px 0 rgba(255,255,255,.65);
+    }
+    #radial .wedge.tier.hi .lbl { color: #fff; text-shadow: 0 1px 3px rgba(0,0,0,.4); }
+    #radial .wedge.tier .plate { background: linear-gradient(180deg, #6e7b84 0%, #465058 100%); }
+    #radial .wedge.tier.current .plate { display: block; }
+    #radial .wedge.tier.current .ic svg { width: 68px; height: 68px; color: #eef3f6; }
+    #radial .wedge.tier.disabled .ic svg { color: #9d9588; opacity: .42; }
+    #radial .wedge.tier.disabled .lbl { color: #8e8578; opacity: .62; text-shadow: none; }
+    #radial .wedge.tier.disabled.current .plate { display: block; }
+    #radial .wedge.tier.disabled.hi .plate { display: block; background: linear-gradient(180deg, #847d72 0%, #5d574e 100%); }
+    #radial .wedge.tier.disabled.hi .ic svg { color: #d8d0c2; opacity: .55; }
+    #radial .wedge.tier.disabled.hi .lbl { color: #e5ddd0; opacity: .8; }
+    body.radial-open #radial .wedge.tier.disabled .ic svg { color: #9d9588; }
     /* Hold-RMB radial: native pointer lock stays active so camera look keeps
        unlimited relative motion after release. The radial therefore hides the
        system cursor and draws an ordinary arrow pointer at its virtual

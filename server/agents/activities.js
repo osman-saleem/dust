@@ -89,6 +89,14 @@ class AgentActivityRuntime {
         const path = world.findPath(start, spec, { overlay, botId: rec.id, reservedDoorUids, ...(options.autoDoors === false ? { autoDoors: false } : {}) });
         if (!path.ok) { if (!diagnostic) diagnostic = path; continue; }
         const end = path.goal || spec;
+        // A planned goal is only usable if the real body actually fits there:
+        // the navigator can snap a goal onto a nearby node that grazes a
+        // closed door or wall clearance. Such a stance must be rejected here
+        // (pick the next ring/angle) instead of walking into a collision loop.
+        if (world && typeof world.resolveBody === 'function' && Number.isFinite(Number(end.x)) && Number.isFinite(Number(end.z))) {
+          const fit = world.resolveBody(Number(end.x), Number(end.z), Number(end.y !== undefined ? end.y : p.y), { radius: 0.25 });
+          if (fit && fit.hit) { if (!diagnostic) diagnostic = { reason: 'goal_body_collision' }; continue; }
+        }
         // A working stance must be on the intended surface. The navigator
         // accepts a nearby surface height within its 0.35 m goal tolerance;
         // for physical work (standing on a foundation/floor, not on the

@@ -17,6 +17,7 @@
 // Scope: one builder/owner per site and known/provisioned raw sources. This is
 // not organic resource discovery, multi-builder ownership or a general planner.
 const rules = require('../../shared/game-rules');
+const pieces = require('../../shared/building-pieces');
 const config = require('../config');
 const terrain = require('../../shared/terrain-height');
 const blueprints = require('../base-blueprints');
@@ -143,7 +144,7 @@ function fitBlueprintToSite(blueprint, target, options = {}) {
 // build-cost tables. Pure computation; no world mutation and no item minting.
 function blueprintDemand(blueprint) {
   const wanted = { build_plan: 1 };
-  for (const part of blueprint.parts) for (const [item, n] of Object.entries(rules.BUILD_COSTS[part.type] || {})) wanted[item] = (wanted[item] || 0) + n;
+  for (const part of blueprint.parts) for (const [item, n] of Object.entries(pieces.buildCost(part.type, 'wood') || {})) wanted[item] = (wanted[item] || 0) + n;
   for (const slot of blueprint.slots) if (slot.required) { const t = validTargetType(slot); if (t) wanted[t] = (wanted[t] || 0) + 1; }
   const plan = new ProductionPlanner({ stock: {} }).plan(wanted);
   return { items: wanted, rawNeeds: plan.rawNeeds, operations: plan.operations, gaps: plan.gaps, ok: plan.ok };
@@ -246,6 +247,11 @@ class ConstructionRuntime {
       id, name, owner, blueprint, placement,
       sources: normalizedSources, sourceCatalog, createdAt: Date.now(), updatedAt: Date.now(),
       status: 'active', paused: false, speed: Math.max(0.5, Math.min(8, Number(options.speed) || 2.8)),
+      // Provenance for inspection: the permanent /buildrequest path and the
+      // temporary /builddemo sandbox both live in this same runtime/ledger.
+      origin: typeof options.origin === 'string' && options.origin ? options.origin.slice(0, 32) : 'direct',
+      temporary: options.temporary === true,
+      requestedBy: typeof options.requestedBy === 'string' && options.requestedBy ? options.requestedBy.slice(0, 64) : null,
       stats: { ordersStarted: 0, ordersDone: 0, ordersFailed: 0, gathers: 0, crafts: 0, smelts: 0, deliveries: 0, partsInstalled: 0, slotsInstalled: 0, removals: 0, reopened: 0, approachBlocks: 0, completedAt: null },
     };
     this._initLedger(site);
@@ -274,7 +280,11 @@ class ConstructionRuntime {
     return { type: validTargetType(slot), x, z, base: slot.pose.base + site.placement.baseY, yaw: slot.pose.yaw + site.placement.yaw };
   }
   _matchSlot(slot, exp, rec) {
-    if (!rec || rec.type !== exp.type) return false;
+    if (!rec) return false;
+    // Blueprint door slots accept the whole non-tiered door family; bots still
+    // craft/install the historical Wood Door id `door` as the default.
+    if (exp.type === 'door') { if (!pieces.isDoorType(rec.type)) return false; }
+    else if (rec.type !== exp.type) return false;
     const d = rec.data || {};
     if (!near(d.x, exp.x, 0.03) || !near(d.z, exp.z, 0.03) || !near(d.base, exp.base, 0.02)) return false;
     if (exp.type === 'door') return angleDiff(d.yaw, exp.yaw) < 0.03;
@@ -362,7 +372,7 @@ class ConstructionRuntime {
     if (options.forcePlan || planStock < 1) wanted.build_plan = 1;
     for (const part of bp.parts) {
       if (!options.empty && L.parts[part.id] && L.parts[part.id].state === 'installed') continue;
-      for (const [item, n] of Object.entries(rules.BUILD_COSTS[part.type] || {})) wanted[item] = (wanted[item] || 0) + n;
+      for (const [item, n] of Object.entries(pieces.buildCost(part.type, 'wood') || {})) wanted[item] = (wanted[item] || 0) + n;
     }
     for (const slot of bp.slots) {
       if (!slot.required) continue;
@@ -491,7 +501,7 @@ class ConstructionRuntime {
     const wp = this._expectedSlot(site, slot);
     const withdraw = this._withdrawPlan(rec, { [type]: 1 }, chests);
     if (!withdraw) return null;
-    const door = type === 'door';
+    const door = pieces.isDoorType(type);
     const radius = type === 'chest' ? 0.75 : (type === 'small_chest' || type === 'furnace' ? 0.5 : 0.3);
     let tx, tz, point, reach, standoff, standY;
     if (door) {
@@ -530,7 +540,7 @@ class ConstructionRuntime {
     if (part.support) { const hs = L.parts[part.support.partId]; if (!hs || hs.state !== 'installed' || !hs.uid) return null; }
     if (countInventory(rec, 'build_plan') < 1 && ((L.stock && L.stock.build_plan) || 0) < 1) return null;
     const step = this._partBuildStep(site, part); if (!step) return null;
-    const need = { ...(rules.BUILD_COSTS[part.type] || {}) };
+    const need = { ...(pieces.buildCost(part.type, 'wood') || {}) };
     // The reusable plan is needed in the builder's inventory for the action.
     if (countInventory(rec, 'build_plan') < 1) need.build_plan = 1;
     const withdraw = this._withdrawPlan(rec, need, chests);
@@ -766,7 +776,7 @@ class ConstructionRuntime {
     const parts = Object.entries(L.parts).map(([id, p]) => ({ id, type: p.type, role: p.role, storey: p.storey, state: p.state, uid: p.uid, supported: p.supported !== false }));
     const slots = Object.entries(L.slots).map(([id, s]) => ({ id, type: s.type, role: s.role, state: s.state, uid: s.uid }));
     const claims = Object.values(L.claims).map((c) => ({ ...c, jobStatus: (() => { const j = board.get(c.id); return j ? j.status : 'missing'; })() }));
-    return clone({ id: site.id, name: site.name, status: site.status, paused: site.paused, owner: site.owner, style: site.blueprint.style, seed: site.blueprint.seed, title: site.blueprint.title,
+    return clone({ id: site.id, name: site.name, status: site.status, paused: site.paused, owner: site.owner, origin: site.origin || 'direct', temporary: !!site.temporary, requestedBy: site.requestedBy || null, style: site.blueprint.style, seed: site.blueprint.seed, title: site.blueprint.title,
       placement: site.placement, sources: site.sources, createdAt: site.createdAt, updatedAt: site.updatedAt, stats: site.stats,
       progress: { partsInstalled: parts.filter((p) => p.state === 'installed').length, partsTotal: parts.length, slotsInstalled: slots.filter((s) => s.state === 'installed').length, slotsTotal: slots.length },
       ledger: { parts, slots, delivered: L.delivered, carried: L.carried, stock: L.stock, required: L.required, remaining: L.remaining, claims,
@@ -794,7 +804,7 @@ class ConstructionRuntime {
   }
 
   exportState() {
-    return [...this.sites.values()].map((s) => ({ id: s.id, name: s.name, owner: s.owner, blueprint: clone(s.blueprint), placement: { ...s.placement }, sources: clone(s.sources), sourceCatalog: clone(s.sourceCatalog || { trees: [], resources: [] }),
+    return [...this.sites.values()].map((s) => ({ id: s.id, name: s.name, owner: s.owner, origin: s.origin || 'direct', temporary: !!s.temporary, requestedBy: s.requestedBy || null, blueprint: clone(s.blueprint), placement: { ...s.placement }, sources: clone(s.sources), sourceCatalog: clone(s.sourceCatalog || { trees: [], resources: [] }),
       createdAt: s.createdAt, updatedAt: s.updatedAt, status: s.status, paused: s.paused, speed: s.speed, stats: clone(s.stats) }));
   }
   restoreState(raw) {
@@ -811,6 +821,8 @@ class ConstructionRuntime {
       const site = { id, name: String(r.name || id).slice(0, 80), owner: owner || String(r.owner || ''), blueprint: bp, placement,
         sources: this.normalizeSources(r.sources, sourceCatalog), sourceCatalog, createdAt: Number(r.createdAt) || Date.now(), updatedAt: Number(r.updatedAt) || Date.now(),
         status: r.status === 'complete' ? 'complete' : (r.paused ? 'paused' : 'active'), paused: !!r.paused, speed: Math.max(0.5, Math.min(8, Number(r.speed) || 2.8)),
+        origin: typeof r.origin === 'string' && r.origin ? r.origin.slice(0, 32) : 'direct', temporary: r.temporary === true,
+        requestedBy: typeof r.requestedBy === 'string' && r.requestedBy ? r.requestedBy.slice(0, 64) : null,
         stats: { ordersStarted: 0, ordersDone: 0, ordersFailed: 0, gathers: 0, crafts: 0, smelts: 0, deliveries: 0, partsInstalled: 0, slotsInstalled: 0, removals: 0, reopened: 0, approachBlocks: 0, completedAt: null, ...(r.stats && typeof r.stats === 'object' ? r.stats : {}) } };
       this._initLedger(site);
       site.ledger.required = blueprintDemand(bp);

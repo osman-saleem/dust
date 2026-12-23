@@ -219,6 +219,36 @@ function buildPickaxeMesh(scale = 1) {
   return g;
 }
 
+// Reusable wooden mallet. Same "head at origin, haft down" frame as the axe /
+// pickaxe so the shared held pose and the simple upgrade swing apply directly.
+// No durability, never consumed: it is the builder's hammer tool.
+function buildHammerMesh(scale = 1) {
+  const g = new THREE.Group();
+  const S = scale;
+  const basic = (rgb) => new THREE.MeshBasicMaterial({ color: axeSrgb(...rgb) });
+  const add = (geo, rgb, order, x, y, z) => {
+    const m = new THREE.Mesh(geo, basic(rgb));
+    m.userData.vmOrder = order; m.userData.vmDepthTest = true;
+    if (x !== undefined) m.position.set(x * S, y * S, z * S);
+    g.add(m); return m;
+  };
+  // Octagonal warm timber haft with a darker leather grip and pale end band.
+  add(new THREE.CylinderGeometry(0.105 * S, 0.125 * S, 2.42 * S, 8), [164, 105, 61], 0, 0, -0.88, 0);
+  add(new THREE.CylinderGeometry(0.145 * S, 0.150 * S, 0.52 * S, 8), [64, 43, 29], 1, 0, -1.68, 0);
+  add(new THREE.CylinderGeometry(0.148 * S, 0.148 * S, 0.055 * S, 8), [190, 132, 80], 2, 0, -1.4, 0);
+  add(new THREE.CylinderGeometry(0.118 * S, 0.118 * S, 0.055 * S, 8), [190, 132, 80], 2, 0, -1.95, 0);
+  // Solid wooden mallet head: a chunky bevelled beam across the haft.
+  add(new THREE.BoxGeometry(1.02 * S, 0.52 * S, 0.5 * S), [158, 110, 66], 4, 0, 0.10, 0);
+  add(new THREE.BoxGeometry(0.64 * S, 0.55 * S, 0.53 * S), [178, 128, 80], 5, 0, 0.10, 0);
+  for (const side of [-1, 1]) {
+    add(new THREE.BoxGeometry(0.12 * S, 0.58 * S, 0.55 * S), [102, 70, 42], 3, side * 0.46 * S, 0.10, 0);
+    add(new THREE.BoxGeometry(0.075 * S, 0.60 * S, 0.57 * S), [74, 50, 30], 3, side * 0.38 * S, 0.10, 0);
+  }
+  // Iron collar bands where the haft enters the head.
+  add(new THREE.BoxGeometry(0.30 * S, 0.14 * S, 0.28 * S), [66, 74, 82], 2, 0, -0.22, 0);
+  return g;
+}
+
 // ---- Bow and arrow models ------------------------------------------------
 // Projectile / inventory arrow. Its local +Z points at the arrowhead, the
 // tail is at z=-0.55*scale and the exact tip at z=+0.55*scale. A named
@@ -639,6 +669,61 @@ function makeDoorIconUrl() {
   return cv.toDataURL();
 }
 ITEMS.door.iconUrl = makeDoorIconUrl();
+
+// Metal Door icon: riveted blue-steel plates with an iron handle.
+function makeMetalDoorIconUrl() {
+  const cv = document.createElement('canvas'); cv.width = cv.height = 64;
+  const c = cv.getContext('2d'); c.lineJoin = 'round'; c.lineCap = 'round';
+  c.fillStyle = '#2f3841'; c.beginPath(); c.roundRect(12, 5, 40, 55, 3); c.fill();
+  const grad = c.createLinearGradient(16, 0, 48, 0);
+  grad.addColorStop(0, '#5d6c78'); grad.addColorStop(.5, '#8c9ba8'); grad.addColorStop(1, '#4d5a64');
+  c.fillStyle = grad; c.beginPath(); c.roundRect(16, 8, 32, 49, 2); c.fill();
+  c.strokeStyle = '#2b343c'; c.lineWidth = 2; c.beginPath(); c.moveTo(32, 8); c.lineTo(32, 57); c.moveTo(16, 32); c.lineTo(48, 32); c.stroke();
+  c.fillStyle = '#26303a';
+  for (const [x, y] of [[20, 12], [44, 12], [20, 28], [44, 28], [20, 44], [44, 44], [20, 53], [44, 53]]) { c.beginPath(); c.arc(x, y, 2.1, 0, Math.PI * 2); c.fill(); }
+  c.fillStyle = '#c9a24c'; c.fillRect(38, 30, 7, 4);
+  return cv.toDataURL();
+}
+ITEMS.metal_door.iconUrl = makeMetalDoorIconUrl();
+
+// Armored Door icon: dark high-quality steel with gold-trimmed panels.
+function makeArmoredDoorIconUrl() {
+  const cv = document.createElement('canvas'); cv.width = cv.height = 64;
+  const c = cv.getContext('2d'); c.lineJoin = 'round'; c.lineCap = 'round';
+  c.fillStyle = '#141b22'; c.beginPath(); c.roundRect(11, 4, 42, 56, 4); c.fill();
+  const grad = c.createLinearGradient(15, 0, 49, 0);
+  grad.addColorStop(0, '#263442'); grad.addColorStop(.45, '#4e6274'); grad.addColorStop(1, '#1e2a36');
+  c.fillStyle = grad; c.beginPath(); c.roundRect(15, 8, 34, 49, 2); c.fill();
+  c.strokeStyle = '#d8b45f'; c.lineWidth = 2;
+  c.beginPath(); c.moveTo(19, 15); c.lineTo(45, 15); c.lineTo(45, 50); c.lineTo(19, 50); c.closePath(); c.stroke();
+  c.fillStyle = '#16202a';
+  c.beginPath(); c.moveTo(32, 18); c.lineTo(42, 32); c.lineTo(32, 46); c.lineTo(22, 32); c.closePath(); c.fill();
+  c.strokeStyle = '#8fa3b5'; c.lineWidth = 1.4; c.stroke();
+  c.fillStyle = '#e2bc64';
+  for (const [x, y] of [[19, 12], [45, 12], [19, 53], [45, 53]]) { c.beginPath(); c.arc(x, y, 2.3, 0, Math.PI * 2); c.fill(); }
+  c.fillStyle = '#d8b45f'; c.fillRect(39, 30, 6, 4);
+  return cv.toDataURL();
+}
+ITEMS.armored_door.iconUrl = makeArmoredDoorIconUrl();
+
+// Hammer icon: a wooden mallet angled across a pale board.
+function makeHammerIconUrl() {
+  const cv = document.createElement('canvas'); cv.width = cv.height = 64;
+  const c = cv.getContext('2d'); c.lineJoin = 'round'; c.lineCap = 'round';
+  c.strokeStyle = '#6a4529'; c.lineWidth = 9;
+  c.beginPath(); c.moveTo(17, 55); c.lineTo(41, 18); c.stroke();
+  c.strokeStyle = '#bd8348'; c.lineWidth = 5.5;
+  c.beginPath(); c.moveTo(17, 55); c.lineTo(41, 18); c.stroke();
+  c.fillStyle = '#5c3a1f'; c.beginPath(); c.roundRect(13, 49, 9, 10, 2); c.fill();
+  c.save(); c.translate(42, 16); c.rotate(-0.98);
+  c.fillStyle = '#4e3119'; c.beginPath(); c.roundRect(-16, -10, 32, 20, 3); c.fill();
+  c.fillStyle = '#b07c46'; c.beginPath(); c.roundRect(-14, -8, 28, 16, 2); c.fill();
+  c.fillStyle = '#8a5a30'; c.fillRect(-12, -8, 5, 16); c.fillRect(7, -8, 5, 16);
+  c.fillStyle = '#3b4350'; c.fillRect(-3.5, -9, 7, 18);
+  c.restore();
+  return cv.toDataURL();
+}
+ITEMS.hammer.iconUrl = makeHammerIconUrl();
 
 // Ladder icon: two warm wooden rails with pale rungs.
 function makeLadderIconUrl() {

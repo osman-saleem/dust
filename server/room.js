@@ -10,10 +10,13 @@ const { NavWorld, navWorldSignature } = require('./agents/nav-world');
 const { handleChatCommand, buildNavMeshMessage } = require('./commands');
 const baseBlueprints = require('./base-blueprints');
 const terrain = require('../shared/terrain-height');
-const { ROOT, DEFAULT_PORT, WS_GUID, DAY_LENGTH, CHOP_HITS, LOG_HITS, RESOURCE_HITS, ARROW_SPEED, ARROW_GRAVITY, ARROW_LEN, ARROW_EMBED, ARROW_MAX_AGE, ARROW_STEP_METERS, ARROW_EYE_HEIGHT, ARROW_DAMAGE_BODY, ARROW_DAMAGE_HEADSHOT, GUN_SPECS, BANDAGE_APPLY_MS, BANDAGE_HEAL, C4_FUSE_MS, C4_BUILD_DAMAGE, C4_DOOR_DAMAGE, BERRY_REGROW_MS, BERRY_HUNGER_RESTORE, BERRY_WATER_RESTORE, BACKPACK_LIFETIME_MS, BACKPACK_SLOTS, MAX_PLAYER_PROFILES, MAX_STACK, GIVE_MAX_STACK, CHEST_GRIDS, CHAT_MAX_LENGTH, CHAT_HISTORY_LIMIT, FURNACE_WOOD_CAPACITY, FURNACE_WOOD_PER_SECOND, FURNACE_CHARCOAL_PER_WOOD, FURNACE_SIM_STEP, FURNACE_ORE_KINDS, FURNACE_OUTPUT_KINDS, FURNACE_RECIPES, PLAYER_COLORS, MIME } = config;
+const building = require('../shared/building-pieces');
+const { ROOT, DEFAULT_PORT, WS_GUID, DAY_LENGTH, CHOP_HITS, LOG_HITS, RESOURCE_HITS, ARROW_SPEED, ARROW_GRAVITY, ARROW_LEN, ARROW_EMBED, ARROW_MAX_AGE, ARROW_STEP_METERS, ARROW_EYE_HEIGHT, ARROW_DAMAGE_BODY, ARROW_DAMAGE_HEADSHOT, GUN_SPECS, BANDAGE_APPLY_MS, BANDAGE_HEAL, C4_FUSE_MS, BERRY_REGROW_MS, BERRY_HUNGER_RESTORE, BERRY_WATER_RESTORE, BACKPACK_LIFETIME_MS, BACKPACK_SLOTS, MAX_PLAYER_PROFILES, MAX_STACK, GIVE_MAX_STACK, CHEST_GRIDS, CHAT_MAX_LENGTH, CHAT_HISTORY_LIMIT, FURNACE_WOOD_CAPACITY, FURNACE_WOOD_PER_SECOND, FURNACE_CHARCOAL_PER_WOOD, FURNACE_SIM_STEP, FURNACE_ORE_KINDS, FURNACE_OUTPUT_KINDS, FURNACE_RECIPES, PLAYER_COLORS, MIME } = config;
 const { clampNum, vec3, vec4, cleanText, sanitizeHit, sanitizeRoom, sanitizePlayerToken, normalizeStack, sanitizeInventory, cloneStacks, zeroMap, normalizeChestState, cloneChestState } = util;
-const DEPLOY_TYPES = ['door', 'ladder', 'furnace', 'chest', 'small_chest'];
+const DEPLOY_TYPES = [...building.DOOR_TYPES, 'ladder', 'furnace', 'chest', 'small_chest'];
+const BUILD_UPGRADE_REACH = 8;
 function isChestType(type) { return Object.prototype.hasOwnProperty.call(CHEST_GRIDS, type); }
+const isDoorType = building.isDoorType;
 const { normalizeFurnaceState, cloneFurnaceState, furnaceOreCount, furnaceOutputFree, furnaceOutputCanAccept, addFurnaceOutput, takeFurnaceOre, furnaceSecondsOfFuel, simulateFurnace } = furnace;
 const { unitVec3, quatFromZTo, rotateY, quatMul, arrowPlayerZone, sweepArrowAgainstPlayers, simulateArrowOnServer, sweepGunRayAgainstPlayers } = combat;
 
@@ -39,12 +42,21 @@ const ROOM_STATE_KEYS = new Set(['name', 'savedAt', 'clock', 'timeOfDay', 'trees
 // Ops that do not change persistent room state on their own. Everything else
 // goes through handleOp as a durable mutation and schedules a quick save.
 const QUIET_OPS = new Set(['player:state', 'player:hit', 'arrow:update', 'lock:knock']);
-const PROFILE_STATE_KEYS = new Set(['token', 'player', 'inventory', 'selected', 'guns', 'bow', 'lastSeenAt']);
+const PROFILE_STATE_KEYS = new Set(['token', 'player', 'inventory', 'selected', 'guns', 'bow', 'equipment', 'lastSeenAt']);
 const PLAYER_COLORS_SET = new Set(PLAYER_COLORS);
+const EQUIPMENT_IDS = Object.freeze({ shirt: 'field_shirt', jacket: 'field_jacket', trousers: 'cargo_trousers', boots: 'field_boots', rig: 'chest_rig' });
+
+function sanitizeEquipment(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [slot, id] of Object.entries(EQUIPMENT_IDS)) if (raw[slot] === id) out[slot] = id;
+  return out;
+}
 
 function freshPlayer(id, name, color) {
   return { id, name, color, x: 0, y: 0, z: 0, yaw: 0, headYaw: 0, pitch: 0, ready: false,
-    health: 100, hunger: 100, water: 100, alive: true, diedAt: null };
+    health: 100, hunger: 100, water: 100, alive: true, diedAt: null,
+    vx: 0, vz: 0, crouching: false, crouchBlend: 0, anim: null, equipment: {} };
 }
 
 class Room {
@@ -155,7 +167,7 @@ class Room {
       if (!id || this.clients.has(id) || this.world.players.has(id) || this.profileById(id)) id = 'p' + crypto.randomBytes(5).toString('hex');
       let name = cleanText(client.requestedName || client.name || '', 18, 'Wanderer');
       const color = PLAYER_COLORS_SET.has(client.guestColor) ? client.guestColor : PLAYER_COLORS[0];
-      profile = { token, player: freshPlayer(id, name, color), inventory: null, selected: 0, guns: null, bow: null,
+      profile = { token, player: freshPlayer(id, name, color), inventory: null, selected: 0, guns: null, bow: null, equipment: {},
         lastSeenAt: now, _extra: {} };
       this.profiles.set(token, profile);
     } else if (client.requestedName) {
@@ -164,8 +176,10 @@ class Room {
       profile.player.name = client.requestedName;
     }
     const p = profile.player;
+    profile.equipment = sanitizeEquipment(profile.equipment);
     client.profile = profile;
     client.player = p;
+    p.equipment = { ...(profile.equipment || {}) };
     client.id = p.id; client.name = p.name; client.color = p.color;
     client.playerToken = token;
     client.identityRestored = restored;
@@ -199,6 +213,7 @@ class Room {
       selected: restored ? pr.selected : 0,
       guns: restored && pr.guns ? { ...pr.guns, magazines: { ...pr.guns.magazines } } : null,
       bow: restored && pr.bow ? { ...pr.bow, chambered: pr.bow.chambered ? 1 : 0 } : null,
+      equipment: restored ? sanitizeEquipment(pr.equipment) : {},
     };
   }
 
@@ -238,6 +253,123 @@ class Room {
 
   broadcast(obj, exceptId = null) {
     for (const c of this.clients.values()) if (c.id !== exceptId) c.send(obj);
+  }
+
+  // ---- Authoritative player inventory helpers (build costs, upgrades) ----
+  _inventoryCount(pr, item) {
+    if (!pr || !Array.isArray(pr.inventory)) return 0;
+    let n = 0;
+    for (const s of pr.inventory) if (s && s.id === item && s.count > 0) n += s.count;
+    return n;
+  }
+  _canAfford(pr, cost) {
+    for (const [item, n] of Object.entries(cost || {})) if (this._inventoryCount(pr, item) + 1e-9 < n) return false;
+    return true;
+  }
+  _consumeInventory(pr, cost) {
+    if (!this._canAfford(pr, cost)) return false;
+    for (const [item, n] of Object.entries(cost || {})) {
+      let left = n;
+      for (let i = 0; i < pr.inventory.length && left > 1e-9; i++) {
+        const s = pr.inventory[i];
+        if (!s || s.id !== item || !(s.count > 0)) continue;
+        const take = Math.min(s.count, left);
+        s.count -= take; left -= take;
+        if (s.count <= 1e-9) pr.inventory[i] = null;
+      }
+      if (left > 1e-9) return false;
+    }
+    return true;
+  }
+  // The profile inventory is authoritative for charges the room performs.
+  // Push the resulting exact stacks back to the owning client so its local
+  // copy (and the next loadout stream) matches without a dupe window.
+  _sendInventory(c, reason, extra = {}) {
+    if (!c || !c.profile || !Array.isArray(c.profile.inventory)) return;
+    c.send({ t: 'inventory:set', inventory: cloneStacks(c.profile.inventory), reason: reason || 'sync', ...extra });
+  }
+
+  // ---- Structural placement validation (server-side, uses the manifest) ---
+  _buildBounds(rec) {
+    const d = rec && rec.d ? rec.d : {};
+    const pts = [];
+    const addPoly = (poly) => { if (Array.isArray(poly)) for (const q of poly) if (Array.isArray(q) && Number.isFinite(Number(q[0])) && Number.isFinite(Number(q[1]))) pts.push([Number(q[0]), Number(q[1])]); };
+    addPoly(d.poly);
+    if (Array.isArray(d.polys)) for (const q of d.polys) addPoly(q);
+    if (!pts.length) {
+      const x = Number(d.cx != null ? d.cx : (Array.isArray(d.mid) ? d.mid[0] : d.x));
+      const z = Number(d.cz != null ? d.cz : (Array.isArray(d.mid) ? d.mid[1] : d.z));
+      if (Number.isFinite(x) && Number.isFinite(z)) { pts.push([x - 1.6, z - 1.6], [x + 1.6, z + 1.6]); }
+    }
+    if (!pts.length) return null;
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (const [x, z] of pts) { if (x < minX) minX = x; if (x > maxX) maxX = x; if (z < minZ) minZ = z; if (z > maxZ) maxZ = z; }
+    let y0 = Number.isFinite(Number(d.minY)) ? Number(d.minY) : Number(d.bottom);
+    let y1 = Number.isFinite(Number(d.maxY)) ? Number(d.maxY) : Number(d.top);
+    if (!Number.isFinite(y0)) y0 = Number.isFinite(Number(d.base)) ? Number(d.base) : 0;
+    if (!Number.isFinite(y1)) y1 = Number.isFinite(Number(d.base)) ? Number(d.base) + 3 : y0 + 3;
+    if (y1 < y0) { const t = y0; y0 = y1; y1 = t; }
+    return { minX, maxX, minZ, maxZ, minY: y0 - 0.05, maxY: y1 + 0.05 };
+  }
+  // Entry distance of a segment into an axis-aligned box, or null when clear.
+  _segmentHitsBox(a, b, box) {
+    let t0 = 0, t1 = 1;
+    for (const [o, e, lo, hi] of [[a[0], b[0], box.minX, box.maxX], [a[1], b[1], box.minY, box.maxY], [a[2], b[2], box.minZ, box.maxZ]]) {
+      const d = e - o;
+      if (Math.abs(d) < 1e-9) { if (o < lo || o > hi) return null; continue; }
+      let u = (lo - o) / d, v = (hi - o) / d;
+      if (u > v) { const t = u; u = v; v = t; }
+      if (u > t0) t0 = u;
+      if (v < t1) t1 = v;
+      if (t0 > t1) return null;
+    }
+    return t0;
+  }
+  _lineOfSightToBuild(p, targetUid, targetPoint) {
+    const from = [p.x, p.y + ARROW_EYE_HEIGHT, p.z];
+    for (const rec of this.world.builds.values()) {
+      if (rec.uid === targetUid) continue;
+      const box = this._buildBounds(rec);
+      if (!box) continue;
+      const t = this._segmentHitsBox(from, targetPoint, box);
+      if (t !== null && t > 0.02 && t < 0.98) return false;
+    }
+    return true;
+  }
+  _buildUpgradePoint(rec) {
+    const d = rec.d || {};
+    if (rec.type === 'foundation_sq' || rec.type === 'foundation_tri') {
+      return [Number(d.cx != null ? d.cx : d.x) || 0, (Number(d.top) + Number(d.bottom)) / 2, Number(d.cz != null ? d.cz : d.z) || 0];
+    }
+    if (rec.type === 'wall' || rec.type === 'wall_window' || rec.type === 'wall_doorway') {
+      return [Number(d.cx != null ? d.cx : (Array.isArray(d.mid) ? d.mid[0] : 0)) || 0, (Number(d.base) + Number(d.top)) / 2, Number(d.cz != null ? d.cz : (Array.isArray(d.mid) ? d.mid[1] : 0)) || 0];
+    }
+    if (rec.type === 'floor_sq' || rec.type === 'floor_tri') {
+      return [Number(d.cx != null ? d.cx : d.x) || 0, Number(d.top) - 0.15, Number(d.cz != null ? d.cz : d.z) || 0];
+    }
+    return [Number(d.cx != null ? d.cx : d.x) || 0, (Number(d.base) || 0) + 1.2, Number(d.cz != null ? d.cz : d.z) || 0];
+  }
+  _validBuildPlacement(c, d) {
+    const type = d.type;
+    if (!building.isStructuralPiece(type)) return 'unsupported_piece';
+    const finite = (v) => Number.isFinite(Number(v));
+    const hasCenter = (finite(d.cx) && finite(d.cz)) || (finite(d.x) && finite(d.z)) || (Array.isArray(d.mid) && finite(d.mid[0]) && finite(d.mid[1]));
+    if (!hasCenter) return 'invalid_placement';
+    if ((d.type === 'foundation_sq' || d.type === 'foundation_tri') && (!Array.isArray(d.poly) || d.poly.length < 3)) return 'invalid_placement';
+    if (d.poly !== undefined && (!Array.isArray(d.poly) || d.poly.length < 3 || !d.poly.every((q) => Array.isArray(q) && finite(q[0]) && finite(q[1])))) return 'invalid_placement';
+    for (const k of ['x', 'z', 'cx', 'cz', 'top', 'bottom', 'base', 'minY', 'maxY', 'yaw']) {
+      if (d[k] !== undefined && !finite(d[k])) return 'invalid_placement';
+    }
+    const cx = Number(d.cx != null ? d.cx : (finite(d.x) ? d.x : (Array.isArray(d.mid) ? d.mid[0] : 0)));
+    const cz = Number(d.cz != null ? d.cz : (finite(d.z) ? d.z : (Array.isArray(d.mid) ? d.mid[1] : 0)));
+    if (Math.abs(cx) > 10000 || Math.abs(cz) > 10000) return 'invalid_placement';
+    const ownerNids = new Set();
+    for (const b of this.world.builds.values()) if (b.owner === c.id) ownerNids.add(b.nid);
+    for (const key of ['fid', 'sup', 'snapFloor']) {
+      if (d[key] != null && !ownerNids.has(Number(d[key]))) return 'invalid_support';
+    }
+    if (!(type === 'foundation_sq' || type === 'foundation_tri') && d.fid == null && d.sup == null && d.snapFloor == null) return 'invalid_support';
+    return null;
   }
 
   // ---- Server-owned AI actors ---------------------------------------------
@@ -541,6 +673,12 @@ class Room {
       ? { tool: cleanText(s.swing.tool, 24, ''), t: clampNum(s.swing.t, 0, 1, 0) } : null;
     p.bow = s.bow && typeof s.bow === 'object'
       ? { drawing: !!s.bow.drawing, ready: !!s.bow.ready, drawT: clampNum(s.bow.drawT, 0, 2, 0) } : null;
+    p.vx = clampNum(s.vx, -100, 100, 0); p.vz = clampNum(s.vz, -100, 100, 0);
+    p.crouching = !!s.crouching; p.crouchBlend = clampNum(s.crouchBlend, 0, 1, 0);
+    p.anim = s.anim && typeof s.anim === 'object' && typeof s.anim.action === 'string'
+      ? { action: cleanText(s.anim.action, 40, ''), t: clampNum(s.anim.t, 0, 1, 0), weight: clampNum(s.anim.weight, 0, 1, 1) }
+      : null;
+    if (client.profile) p.equipment = sanitizeEquipment(client.profile.equipment);
     // Vitals are per-player and travel with the existing 20 Hz owner state.
     // Health is clamped to the real 0..100 range. Owner state may LOWER it
     // (normal local damage / legacy debug hooks) but never heal it here:
@@ -671,6 +809,10 @@ class Room {
           } };
         }
         if (msg.bow && typeof msg.bow === 'object') pr.bow = { ...(pr.bow && typeof pr.bow === 'object' ? pr.bow : {}), chambered: msg.bow.chambered ? 1 : 0 };
+        if (msg.equipment && typeof msg.equipment === 'object') {
+          pr.equipment = sanitizeEquipment(msg.equipment);
+          c.player.equipment = { ...pr.equipment };
+        }
         pr.lastSeenAt = Date.now();
         return;
       }
@@ -685,7 +827,9 @@ class Room {
         // client defaults" so a crash in the brief window before the client's
         // first post-respawn loadout sync can never restore the old empty
         // death inventory onto the reborn player.
-        if (c.profile) { c.profile.inventory = null; c.profile.selected = 0; c.profile.guns = null; c.profile.bow = null; }
+        p.vx = 0; p.vz = 0; p.crouching = false; p.crouchBlend = 0; p.anim = null;
+        if (c.profile) { c.profile.inventory = null; c.profile.selected = 0; c.profile.guns = null; c.profile.bow = null; c.profile.equipment = {}; }
+        p.equipment = {};
         this.broadcast({ t: 'player:state', state: { ...p } });
         return;
       }
@@ -929,14 +1073,29 @@ class Room {
         return;
       }
       case 'build:add': {
-        const nid = Number(msg.nid), d = msg.d;
-        if (!Number.isSafeInteger(nid) || nid < 1 || !d || typeof d !== 'object' || typeof d.type !== 'string') return;
-        if (w.builds.size >= 1000) return;
-        const uid = `${c.id}:b${nid}`;
-        if (w.builds.has(uid)) return;
-        const rec = { uid, owner: c.id, nid, type: d.type.slice(0, 32), d };
+        // Authoritative human structural placement. The client descriptor is
+        // only a request: the room re-checks the manifest piece id, placement
+        // shape/support, the reusable build plan and the Wood-tier cost, then
+        // consumes those real resources atomically in the profile inventory.
+        const nid = Number(msg.nid), d = msg.d, p = c.player, pr = c.profile;
+        const uid = `${c.id}:b${Number.isFinite(nid) ? nid : 0}`;
+        const reject = (reason) => c.send({ t: 'build:rejected', op: 'build:add', uid, nid, reason });
+        if (!p || p.alive === false || !(p.health > 0)) return reject('dead');
+        if (!pr || !Array.isArray(pr.inventory)) return reject('inventory_unavailable');
+        if (!Number.isSafeInteger(nid) || nid < 1 || !d || typeof d !== 'object' || typeof d.type !== 'string') return reject('invalid_placement');
+        if (w.builds.size >= 1000) return reject('limit');
+        if (w.builds.has(uid)) return reject('duplicate');
+        const why = this._validBuildPlacement(c, d);
+        if (why) return reject(why);
+        if (this._inventoryCount(pr, 'build_plan') < 1) return reject('missing_build_plan');
+        const cost = building.buildCost(d.type, building.DEFAULT_TIER);
+        if (!cost) return reject('unsupported_piece');
+        if (!this._canAfford(pr, cost)) return reject('missing_materials');
+        if (!this._consumeInventory(pr, cost)) return reject('missing_materials');
+        const rec = { uid, owner: c.id, nid, type: d.type, tier: building.DEFAULT_TIER, d };
         w.builds.set(uid, rec);
         this.broadcast({ t: 'build:add', ...rec });
+        this._sendInventory(c, 'build:add', { uid, cost });
         return;
       }
       case 'build:remove': {
@@ -945,6 +1104,37 @@ class Room {
         if (!rec) return;
         w.builds.delete(uid);
         this.broadcast({ t: 'build:remove', uid });
+        return;
+      }
+      case 'build:upgrade': {
+        // Hammer upgrade: in-place tier mutation on the SAME record/uid. No
+        // build:remove/build:add, no shards/gibs, no nav/geometry change.
+        const p = c.player, pr = c.profile;
+        const uid = cleanText(msg.uid, 96, '');
+        const tier = cleanText(msg.tier, 32, '');
+        const reject = (reason) => c.send({ t: 'build:upgrade:rejected', uid, tier, reason });
+        if (!p || p.alive === false || !(p.health > 0)) return reject('dead');
+        if (!pr || !Array.isArray(pr.inventory)) return reject('inventory_unavailable');
+        const rec = w.builds.get(uid);
+        if (!rec) return reject('unknown_build');
+        if (!building.isStructuralPiece(rec.type)) return reject('not_structural');
+        if (!building.isStructuralTier(tier)) return reject('invalid_tier');
+        const fromTier = building.normalizeTier(rec.tier);
+        if (building.tierIndex(tier) <= building.tierIndex(fromTier)) return reject('tier_not_higher');
+        // Anyone in reach may upgrade anyone's piece, but the actor must
+        // really hold a hammer in their authoritative inventory.
+        if (this._inventoryCount(pr, 'hammer') < 1) return reject('missing_hammer');
+        const point = this._buildUpgradePoint(rec);
+        const eye = [p.x, p.y + ARROW_EYE_HEIGHT, p.z];
+        if (Math.hypot(point[0] - eye[0], point[1] - eye[1], point[2] - eye[2]) > BUILD_UPGRADE_REACH + 0.5) return reject('too_far');
+        if (!this._lineOfSightToBuild(p, uid, point)) return reject('no_line_of_sight');
+        const cost = building.upgradeCost(rec.type, tier);
+        if (!cost) return reject('invalid_tier');
+        if (!this._canAfford(pr, cost)) return reject('missing_materials');
+        if (!this._consumeInventory(pr, cost)) return reject('missing_materials');
+        rec.tier = tier; rec.c4Damage = 0;
+        this.broadcast({ t: 'build:tier', uid, tier, by: c.id });
+        this._sendInventory(c, 'build:upgrade', { uid, cost });
         return;
       }
       case 'deploy:add': {
@@ -965,7 +1155,7 @@ class Room {
           if (typeof raw.supportType === 'string') data.supportType = cleanText(raw.supportType, 32, '');
         } else {
           data = raw;
-          if (type === 'door') { data.open = !!data.open; delete data.lock; }
+          if (isDoorType(type)) { data.open = !!data.open; delete data.lock; }
         }
         const rec = { uid, owner: c.id, nid, type, data };
         if (type === 'furnace') {
@@ -1000,21 +1190,21 @@ class Room {
       }
       case 'door:set': {
         const rec = w.deployables.get(cleanText(msg.uid, 96, ''));
-        if (!rec || rec.type !== 'door') return;
+        if (!rec || !isDoorType(rec.type)) return;
         rec.data.open = !!msg.open;
         this.broadcast({ t: 'door:set', uid: rec.uid, open: rec.data.open, by: c.id });
         return;
       }
       case 'lock:place': {
         const rec = w.deployables.get(cleanText(msg.uid, 96, ''));
-        if (!rec || rec.type !== 'door' || rec.data.lock) return;
+        if (!rec || !isDoorType(rec.type) || rec.data.lock) return;
         rec.data.lock = { locked: false, code: null, authorized: [], side: msg.side === -1 ? -1 : 1 };
         this.broadcast({ t: 'lock:set', uid: rec.uid, lock: cloneLock(rec.data.lock), by: c.id });
         return;
       }
       case 'lock:code': {
         const rec = w.deployables.get(cleanText(msg.uid, 96, ''));
-        const lock = rec && rec.type === 'door' ? rec.data.lock : null;
+        const lock = rec && isDoorType(rec.type) ? rec.data.lock : null;
         if (!lock || lock.locked) return;
         const code = typeof msg.code === 'string' ? msg.code : String(msg.code == null ? '' : msg.code);
         if (!/^\d{4}$/.test(code)) return;
@@ -1024,7 +1214,7 @@ class Room {
       }
       case 'lock:authorize': {
         const rec = w.deployables.get(cleanText(msg.uid, 96, ''));
-        const lock = rec && rec.type === 'door' ? rec.data.lock : null;
+        const lock = rec && isDoorType(rec.type) ? rec.data.lock : null;
         if (!lock || !lock.locked) return;
         const code = typeof msg.code === 'string' ? msg.code : String(msg.code == null ? '' : msg.code);
         if (code === lock.code) {
@@ -1047,7 +1237,7 @@ class Room {
       }
       case 'lock:unlock': {
         const rec = w.deployables.get(cleanText(msg.uid, 96, ''));
-        const lock = rec && rec.type === 'door' ? rec.data.lock : null;
+        const lock = rec && isDoorType(rec.type) ? rec.data.lock : null;
         if (!lock) return;
         lock.locked = false; lock.code = null; lock.authorized = [];
         this.broadcast({ t: 'lock:set', uid: rec.uid, lock: cloneLock(lock), by: c.id });
@@ -1055,14 +1245,14 @@ class Room {
       }
       case 'lock:remove': {
         const rec = w.deployables.get(cleanText(msg.uid, 96, ''));
-        if (!rec || rec.type !== 'door' || !rec.data.lock) return;
+        if (!rec || !isDoorType(rec.type) || !rec.data.lock) return;
         delete rec.data.lock;
         this.broadcast({ t: 'lock:set', uid: rec.uid, lock: null, by: c.id });
         return;
       }
       case 'lock:knock': {
         const rec = w.deployables.get(cleanText(msg.uid, 96, ''));
-        if (!rec || rec.type !== 'door' || !rec.data.lock) return;
+        if (!rec || !isDoorType(rec.type) || !rec.data.lock) return;
         this.broadcast({ t: 'lock:knock', uid: rec.uid, by: c.id }, c.id);
         return;
       }
@@ -1115,7 +1305,7 @@ class Room {
         const kind = msg.targetKind === 'build' || msg.targetKind === 'door' ? msg.targetKind : 'ground';
         const uid = cleanText(msg.targetUid, 96, '');
         if (kind === 'build' && !w.builds.has(uid)) return;
-        if (kind === 'door') { const d = w.deployables.get(uid); if (!d || d.type !== 'door') return; }
+        if (kind === 'door') { const d = w.deployables.get(uid); if (!d || !isDoorType(d.type)) return; }
         const now = Date.now();
         rec.c4Armed = true; rec.c4TargetKind = kind; rec.c4TargetUid = uid || null;
         rec.c4EndsAt = now + C4_FUSE_MS; rec.sleeping = true; rec.stuck = kind !== 'ground';
@@ -1234,9 +1424,11 @@ class Room {
   }
 
   // Resolve one expired armed charge. Only the room decides structural damage:
-  // every ordinary building piece survives its first hit and breaks on the
-  // second; a hinged door breaks on its first. A ground/no-target charge still
-  // has a real explosion but cannot damage structures.
+  // structural pieces use the per-record tier threshold from the shared
+  // manifest (Wood 1, Stone 2, Metal 4, High Quality Metal 8) and accumulate
+  // hits in c4Damage. Deployable doors stay non-tiered and use their family
+  // table instead (Wood 1, Metal 1, Armored 2). A ground/no-target charge has
+  // a real explosion but cannot damage structures.
   detonateC4(rec) {
     const w = this.world, uid = rec && rec.uid;
     if (!rec || !rec.c4Armed || !w.drops.has(uid)) return false;
@@ -1245,15 +1437,16 @@ class Room {
     let destroyed = false, damage = 0, targetUid = rec.c4TargetUid || null, removed = null;
     if (kind === 'door') {
       const d = w.deployables.get(targetUid);
-      if (d && d.type === 'door') {
-        damage = C4_DOOR_DAMAGE; destroyed = damage >= 1;
+      if (d && isDoorType(d.type)) {
+        d.c4Damage = Math.max(0, Math.floor(Number(d.c4Damage) || 0)) + 1;
+        damage = d.c4Damage; destroyed = damage >= building.doorC4Hits(d.type);
         if (destroyed) { w.deployables.delete(targetUid); removed = { t: 'deploy:remove', uid: targetUid, by: 'c4' }; }
       }
     } else if (kind === 'build') {
       const b = w.builds.get(targetUid);
       if (b) {
         b.c4Damage = Math.max(0, Math.floor(Number(b.c4Damage) || 0)) + 1;
-        damage = b.c4Damage; destroyed = damage >= C4_BUILD_DAMAGE;
+        damage = b.c4Damage; destroyed = damage >= building.buildC4Hits(b.tier);
         if (destroyed) { w.builds.delete(targetUid); removed = { t: 'build:remove', uid: targetUid, by: 'c4' }; }
       }
     }
@@ -1376,6 +1569,7 @@ class Room {
         inventory: Array.isArray(pr.inventory) ? cloneStacks(pr.inventory) : null,
         selected: pr.selected, guns: pr.guns ? { ...pr.guns, magazines: { ...pr.guns.magazines } } : null,
         bow: pr.bow ? { ...pr.bow, chambered: pr.bow.chambered ? 1 : 0 } : null,
+        equipment: sanitizeEquipment(pr.equipment),
         lastSeenAt: pr.lastSeenAt || 0,
       });
     }
@@ -1398,7 +1592,7 @@ class Room {
       resources: [...w.resources.entries()].map(([id, t]) => ({ ...t, id })),
       hemp: [...w.hemp.entries()].map(([id, t]) => ({ ...t, id })),
       berries: [...w.berries.entries()].map(([id, t]) => ({ id, picked: { ...t.picked } })),
-      builds: [...w.builds.values()].map((b) => ({ ...b })),
+      builds: [...w.builds.values()].map((b) => ({ ...b, tier: building.normalizeTier(b.tier) })),
       deployables,
       drops,
       arrows,
@@ -1501,7 +1695,8 @@ class Room {
       const nid = Number(raw.nid);
       const type = typeof raw.type === 'string' ? raw.type.slice(0, 32) : '';
       if (!uid || !Number.isSafeInteger(nid) || nid < 1 || !type || !raw.d || typeof raw.d !== 'object' || Array.isArray(raw.d)) continue;
-      w.builds.set(uid, { ...raw, uid, owner: typeof raw.owner === 'string' ? raw.owner.slice(0, 64) : '', nid, type, d: raw.d });
+      w.builds.set(uid, { ...raw, uid, owner: typeof raw.owner === 'string' ? raw.owner.slice(0, 64) : '', nid, type, d: raw.d,
+        tier: building.normalizeTier(raw.tier) });
     }
 
     for (const raw of Array.isArray(saved.deployables) ? saved.deployables : []) {
@@ -1514,7 +1709,7 @@ class Room {
       if (raw.data && typeof raw.data === 'object' && !Array.isArray(raw.data)) data = JSON.parse(JSON.stringify(raw.data));
       const rec = { ...raw, uid, owner: typeof raw.owner === 'string' ? raw.owner.slice(0, 64) : '', nid, type, data };
       delete rec.lastSetBy; delete rec.lastSetSeq;
-      if (type === 'door') {
+      if (isDoorType(type)) {
         data.open = !!data.open;
         const lock = restoreLock(data.lock);
         if (lock) data.lock = lock; else delete data.lock;
@@ -1626,8 +1821,10 @@ class Room {
         uzi: Math.floor(clampNum(gm.uzi, 0, GUN_SPECS.uzi.magazine, GUN_SPECS.uzi.magazine)),
       } } : null;
       const bow = raw.bow && typeof raw.bow === 'object' && !Array.isArray(raw.bow) ? { ...raw.bow, chambered: raw.bow.chambered ? 1 : 0 } : null;
+      const equipment = sanitizeEquipment(raw.equipment);
+      player.equipment = { ...equipment };
       this.profiles.set(token, { _extra: extra, token, player, inventory, selected: Math.max(0, Math.min(5, Math.floor(clampNum(raw.selected, 0, 5, 0)))),
-        guns, bow, lastSeenAt: Number.isFinite(Number(raw.lastSeenAt)) ? Number(raw.lastSeenAt) : 0 });
+        guns, bow, equipment, lastSeenAt: Number.isFinite(Number(raw.lastSeenAt)) ? Number(raw.lastSeenAt) : 0 });
       seenIds.add(id);
     }
     return true;

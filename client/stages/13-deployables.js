@@ -17,7 +17,13 @@ const doorWoodMat = new THREE.MeshStandardMaterial({ color: 0x9a6438, roughness:
 const doorWoodDarkMat = new THREE.MeshStandardMaterial({ color: 0x6f4424, roughness: 0.95 });
 const doorIronMat = new THREE.MeshStandardMaterial({ color: 0x343b44, roughness: 0.55, metalness: 0.55 });
 const doorBrassMat = new THREE.MeshStandardMaterial({ color: 0xd2a34a, roughness: 0.4, metalness: 0.6 });
-for (const m of [doorWoodMat, doorWoodDarkMat, doorIronMat, doorBrassMat]) capFog(m);
+const doorSteelMat = new THREE.MeshStandardMaterial({ color: 0x77848f, roughness: 0.46, metalness: 0.68 });
+const doorSteelDarkMat = new THREE.MeshStandardMaterial({ color: 0x3d4852, roughness: 0.55, metalness: 0.62 });
+const doorSteelLightMat = new THREE.MeshStandardMaterial({ color: 0xa3b0bc, roughness: 0.38, metalness: 0.72 });
+const doorHqMat = new THREE.MeshStandardMaterial({ color: 0x2d3a47, roughness: 0.26, metalness: 0.85 });
+const doorHqLightMat = new THREE.MeshStandardMaterial({ color: 0x9aadbd, roughness: 0.2, metalness: 0.9 });
+const doorHqGoldMat = new THREE.MeshStandardMaterial({ color: 0xe2bc64, roughness: 0.22, metalness: 0.88 });
+for (const m of [doorWoodMat, doorWoodDarkMat, doorIronMat, doorBrassMat, doorSteelMat, doorSteelDarkMat, doorSteelLightMat, doorHqMat, doorHqLightMat, doorHqGoldMat]) capFog(m);
 const doorKnobGeo = new THREE.SphereGeometry(0.055, 12, 8);
 
 // World container for placed deployables. The ghost lives separately and is
@@ -264,9 +270,9 @@ function furnaceToggle(rec, force) {
   return rec.on;
 }
 
-function buildDoorModel(ghost) {
+function buildDoorModel(ghost, kind = 'door') {
   const root = new THREE.Group();
-  root.name = ghost ? 'door-ghost' : 'door';
+  root.name = ghost ? 'door-ghost' : kind;
   const pivot = new THREE.Group();
   pivot.name = 'door-hinge';
   pivot.position.x = DOOR_HINGE_X;
@@ -283,6 +289,66 @@ function buildDoorModel(ghost) {
     meshes.push(mesh);
     return mesh;
   };
+  if (kind === 'metal_door' || kind === 'armored_door') {
+    // Same leaf envelope/hinge anchors as the wooden door; different material
+    // language and geometry make the Metal / Armored upgrade read clearly.
+    const steel = kind === 'metal_door';
+    const baseA = steel ? doorSteelMat : doorHqMat;
+    const baseB = steel ? doorSteelDarkMat : doorHqMat;
+    const trim = steel ? doorSteelLightMat : doorHqGoldMat;
+    const accent = steel ? doorSteelDarkMat : doorHqLightMat;
+    if (steel) {
+      // Four riveted vertical plates inside a heavy frame.
+      const plates = 4, gap = 0.018, pw = (DOOR_PANEL_W - gap * (plates - 1)) / plates;
+      for (let i = 0; i < plates; i++) {
+        const cx = i * (pw + gap) + pw / 2;
+        addBox(pw, DOOR_PANEL_H, DOOR_PANEL_T, cx, DOOR_PANEL_H / 2 + 0.03, 0, i % 2 ? baseB : baseA);
+        for (const ry of [0.34, 1.02, 1.70, 1.93]) {
+          const knob = new THREE.Mesh(doorKnobGeo, mat(doorSteelLightMat));
+          knob.scale.set(0.34, 0.34, 0.2); knob.position.set(cx, ry, DOOR_PANEL_T / 2 + 0.012); pivot.add(knob); meshes.push(knob);
+          const knob2 = knob.clone(); knob2.position.z = -(DOOR_PANEL_T / 2 + 0.012); pivot.add(knob2); meshes.push(knob2);
+        }
+      }
+      addBox(DOOR_PANEL_W, 0.18, 0.135, DOOR_PANEL_W / 2, 0.24, 0, baseB);
+      addBox(DOOR_PANEL_W, 0.18, 0.135, DOOR_PANEL_W / 2, DOOR_PANEL_H - 0.17, 0, baseB);
+      addBox(DOOR_PANEL_W, 0.13, 0.14, DOOR_PANEL_W / 2, DOOR_PANEL_H / 2 + 0.03, 0, trim);
+      const braceLen = Math.hypot(DOOR_PANEL_W - 0.24, DOOR_PANEL_H - 0.46);
+      addBox(braceLen, 0.11, 0.142, DOOR_PANEL_W / 2, DOOR_PANEL_H / 2 + 0.03, 0, accent, Math.atan2(DOOR_PANEL_H - 0.46, DOOR_PANEL_W - 0.24));
+      addBox(braceLen, 0.11, 0.142, DOOR_PANEL_W / 2, DOOR_PANEL_H / 2 + 0.03, 0, accent, -Math.atan2(DOOR_PANEL_H - 0.46, DOOR_PANEL_W - 0.24));
+      for (const y of [0.38, 1.09, 1.80]) addBox(0.28, 0.10, 0.15, 0.14, y, 0, doorIronMat);
+    } else {
+      // Armored: three monolithic dark polished slabs, gold perimeter trim,
+      // a raised diamond boss and heavy gold bolts.
+      const plates = 3, gap = 0.02, pw = (DOOR_PANEL_W - gap * (plates - 1)) / plates;
+      for (let i = 0; i < plates; i++) addBox(pw, DOOR_PANEL_H, DOOR_PANEL_T, i * (pw + gap) + pw / 2, DOOR_PANEL_H / 2 + 0.03, 0, baseA);
+      for (const side of [-1, 1]) {
+        const z = side * (DOOR_PANEL_T / 2 + 0.008);
+        addBox(DOOR_PANEL_W, 0.11, 0.035, DOOR_PANEL_W / 2, 0.24, z, trim);
+        addBox(DOOR_PANEL_W, 0.11, 0.035, DOOR_PANEL_W / 2, DOOR_PANEL_H - 0.15, z, trim);
+        addBox(0.105, DOOR_PANEL_H - 0.38, 0.035, 0.06, DOOR_PANEL_H / 2 + 0.03, z, trim);
+        addBox(0.105, DOOR_PANEL_H - 0.38, 0.035, DOOR_PANEL_W - 0.06, DOOR_PANEL_H / 2 + 0.03, z, trim);
+        addBox(0.78, 0.05, 0.03, DOOR_PANEL_W / 2, DOOR_PANEL_H / 2 + 0.03, side * (DOOR_PANEL_T / 2 + 0.05), accent);
+        addBox(0.05, 0.92, 0.03, DOOR_PANEL_W / 2, DOOR_PANEL_H / 2 + 0.03, side * (DOOR_PANEL_T / 2 + 0.05), accent);
+        const boss = addBox(0.44, 0.44, 0.045, DOOR_PANEL_W / 2, DOOR_PANEL_H / 2 + 0.03, side * (DOOR_PANEL_T / 2 + 0.06), trim, 0);
+        boss.rotation.z = Math.PI / 4;
+        const boss2 = addBox(0.27, 0.27, 0.055, DOOR_PANEL_W / 2, DOOR_PANEL_H / 2 + 0.03, side * (DOOR_PANEL_T / 2 + 0.07), baseB, 0);
+        boss2.rotation.z = Math.PI / 4;
+        for (const sx of [-1, 1]) for (const sy of [-1, 1]) {
+          const bolt = new THREE.Mesh(doorKnobGeo, mat(doorHqGoldMat));
+          bolt.scale.set(0.5, 0.5, 0.3); bolt.position.set(DOOR_PANEL_W / 2 + sx * (DOOR_PANEL_W / 2 - 0.14), DOOR_PANEL_H / 2 + 0.03 + sy * (DOOR_PANEL_H / 2 - 0.2), side * (DOOR_PANEL_T / 2 + 0.065));
+          pivot.add(bolt); meshes.push(bolt);
+        }
+      }
+      for (const y of [0.38, 1.09, 1.80]) addBox(0.32, 0.11, 0.155, 0.14, y, 0, doorHqGoldMat);
+    }
+    for (const side of [-1, 1]) {
+      const handle = new THREE.Mesh(doorKnobGeo, mat(steel ? doorSteelLightMat : doorHqGoldMat));
+      handle.scale.set(0.78, 0.78, 0.66); handle.position.set(DOOR_PANEL_W - 0.17, 1.05, side * (DOOR_PANEL_T / 2 + 0.055));
+      pivot.add(handle); meshes.push(handle);
+    }
+    root.userData.doorKind = kind;
+    return { root, pivot, meshes };
+  }
   // Five vertical boards make up the leaf.
   const boards = 5, gap = 0.014;
   const bw = (DOOR_PANEL_W - gap * (boards - 1)) / boards;
@@ -533,8 +599,8 @@ function buildChestModel(kind, opts = {}) {
 function ensureDeployGhost(kind) {
   if (!DEPLOY.ghost || DEPLOY.ghostKind !== kind) {
     if (DEPLOY.ghost) scene.remove(DEPLOY.ghost);
-    if (kind === 'door') {
-      DEPLOY.ghost = buildDoorModel(true).root;
+    if (isDoorType(kind)) {
+      DEPLOY.ghost = buildDoorModel(true, kind).root;
     } else if (kind === 'ladder') {
       DEPLOY.ghost = buildLadderModel(true).root;
     } else if (kind === 'furnace') {
@@ -571,7 +637,7 @@ const _deployCenter = new THREE.Vector2(0, 0);
 // Door frames only: intersect the view ray with each doorway wall's plane and
 // accept it only when the hit lies on that doorway piece's rectangular face.
 // The door then snaps exactly to the frame's midpoint, base and yaw.
-function doorCandidateForRay(ray) {
+function doorCandidateForRay(ray, kind = 'door') {
   let best = null;
   for (const p of BUILD.pieces) {
     if (p.type !== 'wall_doorway' || !p.d) continue;
@@ -593,9 +659,9 @@ function doorCandidateForRay(ray) {
   }
   if (!best) return null;
   const p = best.piece, d = p.d;
-  const occupied = DEPLOY.placed.some((q) => q.type === 'door' && q.hostId === p.id);
+  const occupied = DEPLOY.placed.some((q) => isDoorType(q.type) && q.hostId === p.id);
   return {
-    type: 'door', hostId: p.id, valid: !occupied, reason: occupied ? 'occupied' : null,
+    type: kind, hostId: p.id, valid: !occupied, reason: occupied ? 'occupied' : null,
     x: d.mid[0], z: d.mid[1], base: d.base, yaw: d.yaw,
     aim: { x: best.lx, y: best.ly, distance: best.t },
   };
@@ -898,7 +964,7 @@ function freeFurnitureCandidateForRay(ray, kind) {
 function furnaceCandidateForRay(ray) { return freeFurnitureCandidateForRay(ray, 'furnace'); }
 
 function deployCandidateFor(kind, ray) {
-  if (kind === 'door') return doorCandidateForRay(ray);
+  if (isDoorType(kind)) return doorCandidateForRay(ray, kind);
   if (kind === 'ladder') return ladderCandidateForRay(ray);
   if (kind === 'furnace' || kind === 'chest' || kind === 'small_chest') return freeFurnitureCandidateForRay(ray, kind);
   // The lock query sweeps a Raycaster against door meshes (the other
@@ -964,12 +1030,13 @@ function updateDoor(door, dt) {
 function placeDoor(cand) {
   const frame = BUILD.pieces.find((p) => p.id === cand.hostId && p.type === 'wall_doorway');
   if (!frame) return null;
-  const model = buildDoorModel(false);
+  const kind = isDoorType(cand.type) ? cand.type : 'door';
+  const model = buildDoorModel(false, kind);
   model.root.position.set(cand.x, cand.base, cand.z);
   model.root.rotation.y = cand.yaw;
   deployGroup.add(model.root);
   const door = {
-    id: DEPLOY.nextId++, type: 'door', hostId: frame.id,
+    id: DEPLOY.nextId++, type: kind, hostId: frame.id,
     group: model.root, pivot: model.pivot, meshes: model.meshes,
     x: cand.x, z: cand.z, base: cand.base, yaw: cand.yaw,
     open: false, openT: 0, angle: 0, animDuration: DOOR_ANIM_TIME,
@@ -1120,7 +1187,7 @@ function placeChest(cand) {
 }
 
 function removeDeployable(rec) {
-  if (rec.type === 'door') {
+  if (isDoorType(rec.type)) {
     removeDoorCollider(rec);
     if (codePadOpen && codePadDoorRec === rec) closeCodePad(false);
     if (codeLockRadialOpen && codeLockRadialDoor === rec) closeCodeLockRadial(false);
@@ -1155,7 +1222,7 @@ function tryToggleDoor() {
   _deployRay.setFromCamera(_deployCenter, camera);
   let best = null, bestDist = DOOR_REACH;
   for (const rec of DEPLOY.placed) {
-    if (rec.type !== 'door') continue;
+    if (!isDoorType(rec.type)) continue;
     let dist = Infinity;
     rec.group.updateMatrixWorld(true);
     const hits = _deployRay.intersectObject(rec.group, true);
@@ -1904,7 +1971,7 @@ function attachCodeLockModel(door, side) {
 
 // Apply the full replicated state to a door. Passing null removes the lock.
 function applyCodeLockState(door, raw) {
-  if (!door || door.type !== 'door') return null;
+    if (!door || !isDoorType(door.type)) return null;
   const state = normalizeCodeLockState(raw);
   if (!state) {
     if (door.lockModel) { door.pivot.remove(door.lockModel.root); door.lockModel = null; }
@@ -1944,7 +2011,7 @@ function updateCodeLockEffects(door, dt) {
 }
 
 function triggerCodeLockZap(door) {
-  if (!door || door.type !== 'door' || !door.lockModel) return false;
+    if (!door || !isDoorType(door.type) || !door.lockModel) return false;
   const m = door.lockModel;
   m.zapT = CODE_LOCK_ZAP_TIME;
   // Each lock owns a cloned animated material, so flashing stays local.
@@ -1955,7 +2022,7 @@ function triggerCodeLockZap(door) {
 function codeLockCandidateForRay(ray) {
   let best = null, bestDist = CODE_LOCK_REACH;
   for (const rec of DEPLOY.placed) {
-    if (rec.type !== 'door') continue;
+    if (!isDoorType(rec.type)) continue;
     rec.group.updateMatrixWorld(true);
     const hits = ray.intersectObject(rec.group, true);
     for (const h of hits) {
@@ -1972,7 +2039,7 @@ function codeLockCandidateForRay(ray) {
 
 function placeCodeLock(cand) {
   if (!cand || cand.type !== 'code_lock') return null;
-  const door = DEPLOY.placed.find((q) => q.type === 'door' && q.id === cand.doorId);
+    const door = DEPLOY.placed.find((q) => isDoorType(q.type) && q.id === cand.doorId);
   if (!door || door.lock) return null;
   const state = normalizeCodeLockState({ locked: false, code: null, authorized: [], side: cand.side });
   applyCodeLockState(door, state);
@@ -1984,14 +2051,14 @@ function placeCodeLock(cand) {
 // modal; a locked/allowed lock toggles; a locked/unauthorized lock asks for
 // the code. The unlocked state never toggles through this tap path.
 function interactDoor(door) {
-  if (!door || door.type !== 'door') return false;
+    if (!door || !isDoorType(door.type)) return false;
   if (!door.lock) { toggleDoor(door); return true; }
   if (!door.lock.locked) { openCodePad(door, 'set'); return true; }
   if (isDoorLockAuthorized(door)) { toggleDoor(door); return true; }
   openCodePad(door, 'authorize'); return true;
 }
 
-function doorByLocalId(id) { return DEPLOY.placed.find((q) => q.type === 'door' && q.id === id) || null; }
+  function doorByLocalId(id) { return DEPLOY.placed.find((q) => isDoorType(q.type) && q.id === id) || null; }
 
 // ---- Blurred full-screen keypad modal --------------------------------------
 const codePadEl = document.getElementById('code-pad');
@@ -2015,7 +2082,7 @@ function updateCodePadUI() {
 }
 
 function openCodePad(door, mode) {
-  if (playerDead || codePadOpen || codeLockRadialOpen || !door || door.type !== 'door' || !door.lock) return false;
+  if (playerDead || codePadOpen || codeLockRadialOpen || !door || !isDoorType(door.type) || !door.lock) return false;
   codePadMode = mode === 'set' ? 'set' : 'authorize';
   if (codePadMode === 'set' && door.lock.locked) codePadMode = 'authorize';
   if (codePadMode === 'authorize' && !door.lock.locked) codePadMode = 'set';
@@ -2171,7 +2238,7 @@ function updateCodeLockRadialHighlight() {
 }
 
 function openCodeLockRadial(door) {
-  if (playerDead || codeLockRadialOpen || codePadOpen || !door || door.type !== 'door' || !door.lock || !DEPLOY.placed.includes(door)) return false;
+  if (playerDead || codeLockRadialOpen || codePadOpen || !door || !isDoorType(door.type) || !door.lock || !DEPLOY.placed.includes(door)) return false;
   // A locked lock's hardware radial (Unlock / Open-Close / Knock) is for
   // players who have already entered its code. A locked-out player holding E
   // gets the normal code prompt on release instead.
@@ -2214,7 +2281,7 @@ function playKnockSound() {
 }
 
 function knockDoor(door, remote = false) {
-  if (!door || door.type !== 'door' || !DEPLOY.placed.includes(door)) return false;
+  if (!door || !isDoorType(door.type) || !DEPLOY.placed.includes(door)) return false;
   door.knockT = DOOR_KNOCK_TIME; door.knockCount = (door.knockCount || 0) + 1;
   if (!remote) {
     playKnockSound();
@@ -2224,7 +2291,7 @@ function knockDoor(door, remote = false) {
 }
 
 function removeCodeLockToInventory(door) {
-  if (!door || door.type !== 'door' || !door.lock) return false;
+  if (!door || !isDoorType(door.type) || !door.lock) return false;
   const x = door.x, z = door.z, base = door.base, yaw = door.yaw;
   applyCodeLockState(door, null);
   if (MP && MP.online && !applyingRemote) MP.publishLockRemove(door);
@@ -2235,7 +2302,7 @@ function removeCodeLockToInventory(door) {
 }
 
 function applyCodeLockRadialAction(door, action) {
-  if (!door || door.type !== 'door' || !door.lock || !DEPLOY.placed.includes(door)) return false;
+  if (!door || !isDoorType(door.type) || !door.lock || !DEPLOY.placed.includes(door)) return false;
   if (action === 'lock') return openCodePad(door, 'set');
   if (action === 'unlock') {
     const state = normalizeCodeLockState({ locked: false, code: null, authorized: [], side: door.lock.side });
@@ -2266,7 +2333,7 @@ function codeLockUnderCrosshair(maxDist = CODE_LOCK_REACH) {
   _deployRay.setFromCamera(_deployCenter, camera);
   let best = null, bestDist = maxDist;
   for (const door of DEPLOY.placed) {
-    if (door.type !== 'door' || !door.lockModel) continue;
+    if (!isDoorType(door.type) || !door.lockModel) continue;
     door.lockModel.root.updateMatrixWorld(true);
     const hits = _deployRay.intersectObject(door.lockModel.root, true);
     for (const h of hits) if (h.object && h.object.isMesh && h.distance < bestDist) { bestDist = h.distance; best = { door, distance: h.distance }; }
@@ -2309,7 +2376,7 @@ const codeLockAPI = {
   get config() { return { width: CODE_LOCK_W, height: CODE_LOCK_H, depth: CODE_LOCK_T, mountX: CODE_LOCK_MOUNT_X, mountY: CODE_LOCK_MOUNT_Y,
     reach: CODE_LOCK_REACH, holdTime: CODE_LOCK_HOLD_TIME, zapTime: CODE_LOCK_ZAP_TIME, defaultCount: 3,
     greenOn: CODE_LOCK_GREEN_ON, greenOff: CODE_LOCK_GREEN_OFF, redOn: CODE_LOCK_RED_ON, redOff: CODE_LOCK_RED_OFF }; },
-  get lockedDoors() { return DEPLOY.placed.filter((q) => q.type === 'door' && q.lock).map((q) => ({ id: q.id, lock: codeLockSyncState(q.lock) })); },
+  get lockedDoors() { return DEPLOY.placed.filter((q) => isDoorType(q.type) && q.lock).map((q) => ({ id: q.id, lock: codeLockSyncState(q.lock) })); },
   get padOpen() { return codePadOpen; },
   get padMode() { return codePadMode; },
   get entry() { return codePadEntry; },

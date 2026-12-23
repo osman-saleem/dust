@@ -11,17 +11,41 @@ import { MultiplayerClient } from '../multiplayer.js';
 import { loadGunModels, makeGunStudioEnvironment } from '../gun-models.js';
 import { GunAudioEngine, gunAudioMixForDistance, GUN_AUDIO_CONFIG } from '../gun-audio.js';
 import { ITEM_RENDERED_ICON_URLS } from '../item-icons.js';
+import * as DustRockFormations from '../rock-formations.js';
+import {
+  loadOperatorCharacter, OperatorCharacter, sanitizeEquipment, sanitizeNodeName,
+  carryKindForItem, OPERATOR_SLOTS, OPERATOR_OUTFIT_NAMES, solveArmIK,
+} from '../operator-character.js';
 
 // The authored Rifle/Uzi GLBs are loaded before any stage executes so their
 // synchronous viewmodel/world-model builders never show a placeholder.
 const gunModels = await loadGunModels();
+// Rigged humanoid + layered animations. A load failure leaves the legacy
+// blocky-player path usable, so boot never strands a player on a bad asset.
+let operatorCharacter = null;
+let operatorCharacterError = null;
+try { operatorCharacter = await loadOperatorCharacter('./assets/operator/'); }
+catch (error) { operatorCharacterError = error; console.warn('[Dust] operator rig unavailable, falling back to blocky avatars', error); }
+// Optional first-person item pose/animation overrides, exported by
+// pose-tuner.html. The default file is an empty object; replace it with an
+// exported snapshot to make tuned item poses and keyframes part of the build.
+// Per-browser tuning overrides are layered on later in stage 17b (localStorage),
+// so iteration never needs a rebuild.
+let operatorGripOverrides = null;
+try {
+  const gripRes = await fetch('./assets/operator/operator_grip_overrides.json', { cache: 'no-store' });
+  if (gripRes.ok) operatorGripOverrides = await gripRes.json();
+} catch (error) { console.warn('[Dust] operator grip overrides unavailable', error); }
 
 Object.assign(globalThis, {
   THREE, createItemModels, buildFurnaceModel, updateFurnaceFire,
   FURNACE_BODY_PROFILE, BlockyPlayer, MultiplayerClient,
   gunModels, makeGunStudioEnvironment,
   GunAudioEngine, gunAudioMixForDistance, GUN_AUDIO_CONFIG,
-  ITEM_RENDERED_ICON_URLS,
+  ITEM_RENDERED_ICON_URLS, DustRockFormations,
+  operatorCharacter, operatorCharacterError, OperatorCharacter, sanitizeEquipment, sanitizeNodeName,
+  carryKindForItem, OPERATOR_SLOTS, OPERATOR_OUTFIT_NAMES, loadOperatorCharacter, solveArmIK,
+  operatorGripOverrides,
 });
 
 // Order is the architecture: foundation -> world -> input -> inventory -> build
@@ -29,11 +53,13 @@ Object.assign(globalThis, {
 export const CLIENT_STAGE_FILES = [
   '../shared/terrain-height.js',
   '../shared/game-rules.js',
+  '../shared/building-pieces.js',
   './stages/01-foundation.js',
   './stages/02-world-scene.js',
   './stages/03-cabin-ground-foliage.js',
   './stages/04-collision-world.js',
   './stages/05-resources-sparks-ocean.js',
+  './stages/05a-rock-formations.js',
   './stages/06-player-input-physics.js',
   './stages/07-items-visuals-icons.js',
   './stages/08-inventory-vitals-ui.js',
@@ -54,6 +80,7 @@ export const CLIENT_STAGE_FILES = [
   './stages/17f-berry-eating.js',
   './stages/17g-survival.js',
   './stages/17h-commands.js',
+  './stages/17b-operator.js',
   './stages/17-loop-multiplayer.js',
 ];
 

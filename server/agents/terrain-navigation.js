@@ -25,7 +25,9 @@
 // tactics and missions in shared mode) with short-lived per-door leases.
 // Explicit legacy arena probes still use their own NavigationRuntime.
 const terrain = require('../../shared/terrain-height');
+const pieces = require('../../shared/building-pieces');
 const { clampNum } = require('../util');
+const isDoorType = pieces.isDoorType;
 
 const SQRT2 = Math.SQRT2;
 // Physical body radius used only while a walk is following a plan: slightly
@@ -652,7 +654,13 @@ class TerrainWalker {
     const res = room.agents.actions.start(id, 'open_door', { uid: gate.uid, open: kind === 'open' });
     if (!res.ok) {
       if (kind === 'open') { this._failWalk(rec, state, 'door_' + res.reason, { doorUid: gate.uid, cause: 'door_action' }); }
-      else { gate.stage = 'done'; this.runtime.record('nav:door_close_skipped', { botId: id, uid: gate.uid, reason: res.reason }); }
+      else {
+        gate.stage = 'done';
+        this.runtime.record('nav:door_close_skipped', { botId: id, uid: gate.uid, reason: res.reason,
+          x: Math.round(p.x * 100) / 100, y: Math.round(p.y * 100) / 100, z: Math.round(p.z * 100) / 100,
+          gateX: gate.x, gateZ: gate.z, gateBase: gate.base, dist: Math.round(Math.hypot(gate.x - p.x, (gate.base || 0) + 1 - (p.y + 1.7), gate.z - p.z) * 100) / 100,
+          stateIndex: state.index, nearIndex: gate.nearIndex, clearIndex: gate.clearIndex, waypointCount: state.waypoints.length, clearWp: state.waypoints[gate.clearIndex] });
+      }
       return false;
     }
     state.phase = 'await_door';
@@ -672,7 +680,7 @@ class TerrainWalker {
     const act = actions.get(id);
     const same = !!act && act.id === wait.actionId;
     const doorRec = room.world.deployables.get(wait.uid);
-    const doorOk = !!doorRec && doorRec.type === 'door';
+    const doorOk = !!doorRec && isDoorType(doorRec.type);
     const done = same && act.status === 'done';
     const finish = (stage) => {
       state.phase = 'walking'; state.doorWait = null;
@@ -782,7 +790,7 @@ class TerrainWalker {
       if (gate.stage === 'pending') {
         if (state.index <= gate.nearIndex) return true;
         const doorRec = room.world.deployables.get(gate.uid);
-        if (!doorRec || doorRec.type !== 'door') { this._replan(rec, state, 'door_changed', { doorUid: gate.uid }); return false; }
+        if (!doorRec || !isDoorType(doorRec.type)) { this._replan(rec, state, 'door_changed', { doorUid: gate.uid }); return false; }
         const holder = this._doorLeaseLive(gate.uid);
         if (holder && holder.botId !== id) return this._waitForGate(rec, state, gate);
         if (doorRec.data.open) { gate.stage = 'done'; state.gateWaitUid = null; continue; } // opened by someone else meanwhile
@@ -793,7 +801,7 @@ class TerrainWalker {
       if (gate.stage === 'open') {
         if (state.index <= gate.clearIndex) return true;
         const doorRec = room.world.deployables.get(gate.uid);
-        if (!doorRec || doorRec.type !== 'door') {
+        if (!doorRec || !isDoorType(doorRec.type)) {
           this._releaseDoorLease(gate.uid, id, null, 'door_gone'); gate.stage = 'done'; continue;
         }
         if (!doorRec.data.open) {
