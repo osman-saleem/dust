@@ -10,7 +10,20 @@
 // A vertex shader supplies the gentle wind sway; distance fade uses a
 // smoothstep plus ordered dithering so the outer cutoff is a soft dissolve,
 // never a hard circular boundary, and geometry past fadeEnd is discarded.
-const SHORT_GRASS = {
+const SHORT_GRASS = DUST_QUALITY.lowEnd ? {
+  // Low-end: a tighter, sparser local carpet with far fewer blades per tuft.
+  // It keeps the same wind/fade shader and remains a single instanced draw.
+  capacity: 8000,
+  spacing: 0.48,
+  accept: 0.62,
+  fadeStart: 14.0,
+  fadeEnd: 24.0,
+  regenStep: 4.0,
+  padding: 4.4,
+  tuftHeight: 0.30,
+  windAmp: 0.058,
+  windSpeed: 1.9,
+} : {
   capacity: 42000,      // reusable instance slots (nothing is saved to the map)
   spacing: 0.32,        // metres between potential tuft sites
   accept: 0.68,         // fraction of lattice sites that grow a tuft
@@ -36,7 +49,7 @@ const shortGrass = { mesh: null, regenCenter: new THREE.Vector2(1e9, 1e9), regen
 const shortGrassGeometry = (() => {
   const pos = [], col = [], nrm = [];
   const rng = mulberry32(0x52107a55);
-  const blades = 8, segs = 3;
+  const blades = DUST_QUALITY.lowEnd ? 4 : 8, segs = DUST_QUALITY.lowEnd ? 2 : 3;
   const dark = [0.145, 0.27, 0.078], light = [0.43, 0.65, 0.225];
   for (let b = 0; b < blades; b++) {
     const ang = (b / blades) * Math.PI * 2 + (rng() - 0.5) * 0.9;

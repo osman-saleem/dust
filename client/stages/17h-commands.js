@@ -66,11 +66,12 @@ function applyCommandTreeSpawn(msg) {
   S.nextTreeSlot = slot + 1;
   const p = new THREE.Vector3(x, y, z), q = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, yaw, 0)), sv = new THREE.Vector3(sc, sc, sc), m = new THREE.Matrix4().compose(p, q, sv);
   const col = { t: 0, x, z, r: .3 * sc, topY: y + 12 * sc };
-  const tree = { sp, index: slot, inst: slot, netIndex: i, matrix0: m.clone(), matrix: m.clone(), base: new THREE.Vector3(x, y, z), scale: sc,
+  const tree = { sp, index: slot, inst: slot, bbInst: slot, netIndex: i, matrix0: m.clone(), matrix: m.clone(), base: new THREE.Vector3(x, y, z), scale: sc,
     pivot: new THREE.Vector3(x, y + 1.0 + S.trunkRB * sc, z), health: CHOP_HITS, state: 'alive', fall: null, fallDir: new THREE.Vector3(1, 0, 0), axis: new THREE.Vector3(0, 0, 1), decals: [], col, mesh: S.trunkMesh, canopyMesh: S.canopyMesh, bbMesh: S.bbMesh, dynamic: true, spawned: true };
   trees.push(tree); S.trees.push(tree); treeCount = trees.length; addCollider(col);
   S.trunkMesh.setMatrixAt(slot, m); S.canopyMesh.setMatrixAt(slot, m); S.trunkMesh.instanceMatrix.needsUpdate = true; S.canopyMesh.instanceMatrix.needsUpdate = true;
   if (S.bbMesh) { const bm = new THREE.Matrix4().compose(p, new THREE.Quaternion(), sv); S.bbMesh.setMatrixAt(slot, bm); S.bbMesh.instanceMatrix.needsUpdate = true; }
+  if (lowEndForest.enabled) markLowEndSceneDirty();
   respawnAPI.registerSpawn('tree:' + sp, x, z);
   return tree;
 }
@@ -99,13 +100,14 @@ function clearCommandSpawnedWorld() {
   for (let i = trees.length - 1; i >= 0; i--) {
     const t = trees[i]; if (!t.dynamic) continue;
     const S = SPECIES[t.sp]; if (t.col && colliders.includes(t.col)) removeCollider(t.col);
-    S.trunkMesh.setMatrixAt(t.inst, zero); S.canopyMesh.setMatrixAt(t.inst, zero); if (S.bbMesh) S.bbMesh.setMatrixAt(t.inst, zero);
+    S.trunkMesh.setMatrixAt(t.inst, zero); S.canopyMesh.setMatrixAt(t.inst, zero); if (S.bbMesh) S.bbMesh.setMatrixAt(t.bbInst === undefined ? t.inst : t.bbInst, zero);
     S.trunkMesh.instanceMatrix.needsUpdate = true; S.canopyMesh.instanceMatrix.needsUpdate = true; if (S.bbMesh) S.bbMesh.instanceMatrix.needsUpdate = true;
     const si = S.trees.indexOf(t); if (si >= 0) S.trees.splice(si, 1);
     respawnAPI.unregisterSpawn('tree:' + t.sp, t.base.x, t.base.z); trees.splice(i, 1);
   }
   for (const S of SPECIES) if (S.baseTreeCount !== undefined) S.nextTreeSlot = S.baseTreeCount;
   treeCount = trees.length;
+  if (lowEndForest.enabled) markLowEndSceneDirty();
   for (let i = hempBushes.length - 1; i >= 0; i--) {
     const b = hempBushes[i]; if (!b.dynamic) continue;
     b.alive = false; setHempBushMatrix(b); respawnAPI.unregisterSpawn('hemp', b.x, b.z); hempBushes.splice(i, 1);

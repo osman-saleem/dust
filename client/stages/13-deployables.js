@@ -95,7 +95,9 @@ const FURNACES = []; // convenient direct references to every placed furnace rec
 // copies the nearest active ones onto these real lights. The ten nearest
 // burning furnaces get dynamic light; any beyond that still show animated
 // flames, embers and sprites.
-const FURNACE_LIGHT_POOL_SIZE = 10;
+// Low-end uses a smaller always-resident pool so the lit shader loop has two
+// furnace lights instead of ten (the two nearest burning furnaces still glow).
+const FURNACE_LIGHT_POOL_SIZE = DUST_QUALITY.lowEnd ? 2 : 10;
 const furnaceLightPool = [];
 for (let i = 0; i < FURNACE_LIGHT_POOL_SIZE; i++) {
   const light = new THREE.PointLight(0xff9145, 0, 5.4, 1.75);

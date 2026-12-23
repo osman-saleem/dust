@@ -331,7 +331,12 @@ function makeSurfaceDecalGeometry(geo, hit, matrix, width, lift) {
 }
 
 function addChopDecal(tree, hit) {
-  hit.object.getMatrixAt(hit.instanceId, _dm);
+  // High quality reads the original float32 instance matrix. Low-end uses the
+  // canonical tree.matrix: its compact near-only slot can differ from the
+  // original mesh slot and a remote hit may reference a tree outside the draw
+  // range, while the canonical matrix is always current.
+  if (DUST_QUALITY.lowEnd) _dm.copy(tree.matrix);
+  else hit.object.getMatrixAt(hit.instanceId, _dm);
   const geo = makeSurfaceDecalGeometry(hit.object.geometry, hit, _dm, TREE_DECAL_WIDTH, DECAL_LIFT);
   if (!geo) return;
   const mesh = new THREE.Mesh(geo, decalMat);
@@ -372,7 +377,7 @@ function chopHit() {
   for (const S of SPECIES) {
     if (!S.trunkMesh) continue;
     for (const h of chopRay.intersectObject(S.trunkMesh, false)) {
-      const t = S.trees[h.instanceId];
+      const t = (S.nearTrees && S.nearTrees[h.instanceId]) || S.trees[h.instanceId];
       if (t && t.state === 'alive' && h.distance <= CHOP_REACH &&
           (!tree || hitObj.distance > h.distance)) {
         tree = t; hitObj = h;
@@ -465,7 +470,7 @@ function startFell(tree, dir = null) {
   if (tree.col) tree.col.r = 0; // no longer a standing obstacle
   // The far-distance sprite must never show a standing tree again.
   if (tree.bbMesh) {
-    tree.bbMesh.setMatrixAt(tree.inst, _zeroM);
+    tree.bbMesh.setMatrixAt(tree.bbInst === undefined ? tree.inst : tree.bbInst, _zeroM);
     tree.bbMesh.instanceMatrix.needsUpdate = true;
   }
   for (const d of tree.decals) d.mesh.matrixAutoUpdate = false;

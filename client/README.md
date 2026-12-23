@@ -119,6 +119,18 @@ small, cohesive stages under `client/stages/`.
   task projections; leave removes them. World effects remain ordinary world
   messages and the browser proof never drives the bot.
 - Movement/ladders/vitals: stage 06 (render HUD in 08; network state in 17).
+- Graphics quality / low-end profile: `DUST_QUALITY` is detected in stage 01
+  before the renderer exists (`?quality=low|high`, `localStorage['dust.quality']`,
+  or automatic integrated-GPU detection); `window.__island.quality` exposes
+  the active mode, render scale and LOD counters. Stage 02 owns renderer
+  creation, MSAA/DPR and the shared LOD distance; stage 03 owns the camera-
+  distance tree/foliage compaction (`updateLowEndTreeFoliageLOD`), stage 05
+  owns shader-ocean, hemp/berry/resource culling and low-end detail, stage 04
+  owns low short-grass geometry/fade, stage 13 limits the furnace light pool,
+  stage 17e compacts berries (`updateLowEndBerryLOD`) and stage 17-loop calls
+  the per-frame LOD/adaptation hooks plus one-time `applyLowEndMaterialDowngrade`.
+  The high-quality path is unchanged; keep new low-end-only work behind
+  `DUST_QUALITY.lowEnd` so the 300 m / full-PBR probes stay valid.
 - Escape options/mouse look: stage06 holds `MOUSE_LOOK_BASE=0.0022`,
   `MOUSE_SENSITIVITY {min:.2,max:3,step:.05,default:1}` and live
   `mouseSensitivity`; its mousemove handler multiplies normal yaw/pitch and

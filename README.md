@@ -38,6 +38,11 @@ Optional URL parameters:
 
 - `?name=YourName` chooses a display name (otherwise a guest name is assigned).
 - `?room=other-room` creates a separate shared world for testing or groups.
+- `?quality=low` / `?quality=high` forces the graphics profile. Left unset,
+  Dust automatically selects **low** on integrated Intel/AMD and basic GPUs
+  and **high** on discrete NVIDIA/AMD cards; see “Low-end / integrated-GPU
+  rendering profile” below. A `localStorage['dust.quality']` value of `low`
+  or `high` is honored when no URL override is present.
 
 Multiplayer is automatic when the page is served by `server.js`. If the
 WebSocket cannot be reached (for example, a plain static file server), the HUD
@@ -745,6 +750,92 @@ bounding volume.
   instancing richness): PASS. Real-GPU frame-rate soak on the owner's hardware
   was not available in this environment; no gameplay behavior, density,
   inventory or network state was changed by these optimizations.
+
+## Low-end / integrated-GPU rendering profile (2026-12-23)
+
+The original rendering path is preserved as **high**. A second **low** profile
+is selected automatically from `WEBGL_debug_renderer_info` on integrated
+Intel/AMD/basic GPUs (the 10-year-old laptop case) and can be forced with
+`?quality=low` / `?quality=high` (a `localStorage['dust.quality']` value is
+honoured when the URL has no override). Software rasterizers are deliberately
+left on high so the historical headless contracts keep working; force
+`?quality=low` when testing on SwiftShader. The active profile, detected GPU
+name, reasons, draw counts and render scale are exposed as
+`window.__island.quality`.
+
+- **What low changes — and what stays identical.** The world generator,
+  terrain grid (`sampleTerrain` stays 320²), tree/foliage/berry placement,
+  colliders, navigation, recipes, inventory and network protocol are
+  unchanged. On the live spawn, high and low both generate exactly 26,683
+  trees, 35,152 foliage instances, 70,440 berry slices and 2,013 resource
+  nodes in the same order. Low only changes presentation:
+  - `antialias:false` + no alpha/stencil backbuffer; an internal ~560k-pixel
+    budget (0.78× at 1280×720, CSS upscales) with a feedback controller that
+    steps down toward 0.45× if capped rAF drops below 50 fps and recovers
+    headroom when it exceeds 57 fps.
+  - Camera-distance **instance compaction**: the 40 static scatter meshes are
+    rebuilt only after 8 m of movement (18 m margin), copying just the nearby
+    instances into their existing `InstancedMesh` buffers and shrinking
+    `mesh.count`. LOD=95 m (from 300 m) for trees/foliage/berries/hemp; at
+    spawn that draws 82 trees, 151 foliage clumps, 312 berries and 12 hemp
+    bushes instead of 258k+ instances. Trees keep canonical `tree.matrix` and
+    an original `bbInst` billboard slot; low-end `tree.inst` is the compact
+    trunk/canopy slot and `S.nearTrees` maps raycast hits back to the real
+    record. Falling/shrink animations, decals, remote tree-gone/spawn messages
+    and respawns all write through the canonical state. Hemp/berry compaction
+    marks the scatter dirty on pick/ripen/spawn/respawn so dynamic state stays
+    in sync; all six berry slice indices and all pick messages are preserved
+    for cross-profile multiplayer.
+  - Ore nodes have individual meshes (247 of 382 baseline draw calls); low
+    distance-culls them beyond 88 m (visual `mesh.visible` only; records,
+    colliders, respawn, pickaxe targeting and commands are untouched).
+  - Static world MeshStandard/Physical materials are replaced once at boot by
+    MeshLambert materials with the same colour/map/vertex-colour/side and
+    copied LOD/fog shader hooks (2,124 surfaces, 38 unique materials), dropping
+    PBR/Bump/normal-map cost from terrain, trees, foliage, hemp, berries and
+    scenery. Terrain detail stays at its 1024² colour map with anisotropy 2
+    instead of 16; tree texture anisotropy is 2. Held viewmodel and firearm
+    overlay materials stay authored. The furnace light pool shrinks from 10
+    always-resident lights to 2 (plus the cabin fire light), so lit shaders
+    loop over 3 point lights instead of 11.
+  - The ocean's three-sine swell and analytic normals run in the vertex
+    shader (opaque Lambert, no per-frame CPU vertex/normal rewrite). Low short
+    grass uses 4 blades × 2 segments (16 tris/tuft), spacing 0.48, fadeEnd 24,
+    regenStep 4 (≈6–7k tufts), and the low-end respawn ledger short-circuits
+    its ~30k-entity scan while nothing is dead.
+- **Measured result (headless Edge 1280×720, NVIDIA RTX 3080 for relative
+  measurement, capped 60 Hz and uncapped rAF).** At the default spawn:
+  **29,354,231 → 689,581 submitted triangles (42.6× fewer)**, **382 → 136
+  draw calls**, **11 → 3 point lights**, **2,178 → 53 MeshStandardMaterial
+  mesh surfaces**, internal scale 0.78, MSAA off. Uncapped rAF goes
+  **193.7 → 1,693.7 fps (8.7×)**; main-thread frame time in the uncapped sample
+  is ~0.6 ms. Capped rAF is 60.2 fps low vs 59.97 high on this machine. The
+  owner's actual 10-year-old Intel laptop is not physically available from
+  this environment, so the 5→45+ fps hardware claim is unverified here; the
+  profile auto-activates on its Intel GPU and the adaptive resolution is the
+  safety margin. On the CPU SwiftShader proxy, page-online time dropped from
+  15.2 s to 4.3 s and baseline 13.1 s frames became sub-millisecond frames
+  with a single cold outlier (noisy proxy; not a hardware-FPS claim).
+- **Evidence & verification.**
+  `BASE_URL=http://localhost:<port> SHOT=1 node dbg/task75_low_end_performance.js`
+  → **ALL PASS 15/15** (exit 0): profile/MSAA/scale, >=30× triangle reduction,
+  draw-call drop, Lambert material counts, light-pool drop, compacted near-set
+  sizes, exact high/low world+ordering signature, capped >45 fps check,
+  axe-raycast→decal→20-hit fall→gone lifecycle, distance-culled ore harvest,
+  authoritative berry pick, hemp pick leaving the compact draw range, zero
+  page errors. Screenshot `dbg/task75_low_end_world.png` inspected: same
+  forest/cabin/rocks/tools, slightly sparser near grass, softer PBR removed.
+  High-quality regressions on this branch: `task64_performance` 7/7,
+  `task7_tree_models` PASS, `task5_foliage` PASS, `task4_door` 20/20,
+  `task8_building_models` PASS, `task62_berries` 14/14,
+  `task72_berry_lod_cutoff` 6/6, `task58_hemp_cloth` 13/13. The required suite
+  (`task1_hq_metal` 14/14, `task2_item_models` 37/37, `task3_furnace` 72/72,
+  `task13_multiplayer` 40/40 = 163/163) is rerun on merged master.
+  Pre-existing, unrelated-to-low-end probes `task3_tree_decal` (fails on the
+  unmodified integrated master too), `task9_short_grass` (expects the old 60
+  resource nodes) and `task14_furnace_lag` (placement fixture predates the
+  authoritative building rules) remain red/historical and are not in the
+  required suite.
 
 ## Selected-hotbar drag invariant (ghost held item fix)
 

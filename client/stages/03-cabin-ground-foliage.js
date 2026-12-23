@@ -524,7 +524,7 @@ const treeRng = mulberry32(20251210);
         axis: new THREE.Vector3(0, 0, 1),
         decals: [],
         col,
-        mesh: null, canopyMesh: null, inst: 0, bbMesh: null,
+        mesh: null, canopyMesh: null, inst: 0, bbInst: spMatrices[sp].length - 1, bbMesh: null,
       });
     }
   }
@@ -580,6 +580,7 @@ const treeRng = mulberry32(20251210);
     t.mesh = S.trunkMesh;
     t.canopyMesh = S.canopyMesh;
     t.inst = t.index;
+    t.bbInst = t.index;
   }
 
   // ---------------- Tree billboards (distance LOD) ----------------
@@ -766,7 +767,18 @@ const treeModelAPI = {
 // exact same BILLBOARD_DIST as trees do (the swap lives in the vertex shader).
 const foliageEntries = []; // { type, variant, x, y, z, scale, yaw }
 const foliageVariants = [];
+const foliageLODGroups = []; // low-end camera-distance compaction groups (static scatter)
 const FOLIAGE_TYPES = ['bush', 'fern', 'tall_grass'];
+// Low-end forest/foliage LOD bookkeeping. High quality keeps every instance
+// alive in its InstancedMesh and relies on the original GPU vertex-shader LOD;
+// low-end instead compacts the mesh count to just the nearby instances so the
+// GPU never transforms all ~73k far vertices. See updateLowEndTreeFoliageLOD.
+const lowEndForest = {
+  enabled: DUST_QUALITY.lowEnd, dirty: true, hasCenter: false, lastX: 0, lastZ: 0,
+  nearDist: 0, rebuilds: 0, treeNear: 0, foliageNear: 0,
+};
+if (DUST_QUALITY.lowEnd) DUST_QUALITY.forestLOD = lowEndForest;
+function markLowEndSceneDirty() { lowEndForest.dirty = true; }
 
 // Thin grass ribbons are double-sided, but a blade is not an opaque two-faced
 // solid: flipping its mostly-upward normal on the back face points it into the
@@ -972,6 +984,7 @@ function patchGrassSoftNormals(material, cacheKey) {
   const rng = mulberry32(0x70f011a9);
   const spacing = 8;
   const perVariant = FOLIAGE_DEFS.map(() => []);
+  const perVariantEntries = FOLIAGE_DEFS.map(() => []);
   const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), eul = new THREE.Euler(), pv = new THREE.Vector3(), sv = new THREE.Vector3();
   for (let x = -PR; x <= PR; x += spacing) {
     for (let z = -PR; z <= PR; z += spacing) {
@@ -994,7 +1007,9 @@ function patchGrassSoftNormals(material, cacheKey) {
       eul.set(0, yaw, 0);
       m4.compose(pv.set(px, yy, pz), q.setFromEuler(eul), sv.set(scale, scale, scale));
       perVariant[defIdx].push(m4.clone());
-      foliageEntries.push({ type: FOLIAGE_DEFS[defIdx].type, variant, x: px, y: yy, z: pz, scale, yaw });
+      const entry = { type: FOLIAGE_DEFS[defIdx].type, variant, x: px, y: yy, z: pz, scale, yaw, defIdx, slot: perVariant[defIdx].length - 1 };
+      perVariantEntries[defIdx].push(entry);
+      foliageEntries.push(entry);
     }
   }
 
@@ -1107,6 +1122,7 @@ function patchGrassSoftNormals(material, cacheKey) {
     billboards.name = 'foliage_' + def.type + '_v' + def.variant + '_billboard';
     scene.add(billboards);
     foliageBillboardMeshes.push(billboards);
+    foliageLODGroups.push({ detail, entries: perVariantEntries[i], matrices: list, nearEntries: [], nearCount: 0 });
 
     foliageVariants.push({
       type: def.type, variant: def.variant, name: def.name, color: def.color, count: list.length,
@@ -1116,9 +1132,92 @@ function patchGrassSoftNormals(material, cacheKey) {
   }
 }
 
+// Low-end camera-distance compaction for the static forest and ground foliage.
+// The original shaders still collapse anything beyond BILLBOARD_DIST; this
+// routine also shrinks the drawn instance ranges to the nearby set so the GPU
+// no longer transforms the other ~250k far vertices every frame. Trees keep
+// their canonical matrix in tree.matrix and their original billboard slot in
+// tree.bbInst; tree.inst becomes the compact trunk/canopy slot (S.nearTrees
+// maps it back for axe raycasts). Foliage is immutable scatter, so each group
+// only copies its nearby matrices. Rebuilds happen every 8 m of movement; a
+// 18 m margin guarantees the drawn set covers everything inside BILLBOARD_DIST
+// until the next rebuild.
+function updateLowEndTreeFoliageLOD(force) {
+  if (!lowEndForest.enabled) return;
+  const cam = camera.position;
+  if (!force && !lowEndForest.dirty && lowEndForest.hasCenter) {
+    const mx = cam.x - lowEndForest.lastX, mz = cam.z - lowEndForest.lastZ;
+    const step = DUST_QUALITY.foliageRebuildMeters;
+    if (mx * mx + mz * mz <= step * step) return;
+  }
+  const near = BILLBOARD_DIST + DUST_QUALITY.foliageNearMargin;
+  const near2 = near * near;
+  let treeNear = 0, foliageNear = 0;
+  for (const S of SPECIES) {
+    if (!S.trunkMesh) continue;
+    if (!S.nearTrees) S.nearTrees = [];
+    const map = S.nearTrees;
+    let n = 0;
+    // Far trees have no valid compact 3D slot; mutation helpers use bbInst
+    // for billboards and skip stale 3D slots safely.
+    for (const t of S.trees) t.inst = -1;
+    for (const t of S.trees) {
+      if (t.state === 'gone') continue;
+      const dx = t.base.x - cam.x, dz = t.base.z - cam.z;
+      // Trees that are mid-fall are always retained so their animation cannot
+      // pop out at the LOD boundary; they are at most a handful.
+      if (t.state !== 'falling' && dx * dx + dz * dz > near2) continue;
+      map[n] = t;
+      t.inst = n;
+      S.trunkMesh.setMatrixAt(n, t.matrix);
+      S.canopyMesh.setMatrixAt(n, t.matrix);
+      n++;
+    }
+    map.length = n;
+    S.trunkMesh.count = n;
+    S.canopyMesh.count = n;
+    S.trunkMesh.instanceMatrix.needsUpdate = true;
+    S.canopyMesh.instanceMatrix.needsUpdate = true;
+    treeNear += n;
+  }
+  for (const g of foliageLODGroups) {
+    const map = g.nearEntries;
+    const entries = g.entries, mats = g.matrices;
+    let n = 0;
+    for (let k = 0; k < entries.length; k++) {
+      const e = entries[k];
+      const dx = e.x - cam.x, dz = e.z - cam.z;
+      if (dx * dx + dz * dz > near2) continue;
+      g.detail.setMatrixAt(n, mats[k]);
+      map[n] = e;
+      e.inst = n;
+      n++;
+    }
+    map.length = n;
+    g.nearCount = n;
+    g.detail.count = n;
+    g.detail.instanceMatrix.needsUpdate = true;
+    foliageNear += n;
+  }
+  lowEndForest.lastX = cam.x; lowEndForest.lastZ = cam.z;
+  lowEndForest.hasCenter = true; lowEndForest.dirty = false;
+  lowEndForest.nearDist = near;
+  lowEndForest.treeNear = treeNear;
+  lowEndForest.foliageNear = foliageNear;
+  lowEndForest.rebuilds++;
+  DUST_QUALITY.treeInstancesDrawn = treeNear;
+  DUST_QUALITY.foliageInstancesDrawn = foliageNear;
+  // Berry and hemp compaction depend only on the same camera center and
+  // distance radius. Piggyback on this movement-gated rebuild instead of
+  // scanning those lists every frame.
+  if (typeof updateLowEndBerryLOD === 'function') updateLowEndBerryLOD();
+  if (typeof updateLowEndHempLOD === 'function') updateLowEndHempLOD();
+}
+
 const foliageAPI = {
   lodDistance: BILLBOARD_DIST,
   treeLodDistance: BILLBOARD_DIST,
+  get lowEndLOD() { return { enabled: lowEndForest.enabled, nearDist: lowEndForest.nearDist, treeNear: lowEndForest.treeNear, foliageNear: lowEndForest.foliageNear, rebuilds: lowEndForest.rebuilds }; },
   types: FOLIAGE_TYPES.slice(),
   get total() { return foliageEntries.length; },
   get instances() { return foliageEntries; },

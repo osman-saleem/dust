@@ -5,6 +5,8 @@
 // picked with E and regrows on its own five-minute clock (room-authoritative
 // online, local offline). Locker/mesh hiding is per berry via its matrix.
 const { BERRY_REGROW_MS } = globalThis.DustRules;
+// Keep all six slice indices in every quality mode so multiplayer pick/ripen
+// messages stay consistent between a low-end client and a full-detail client.
 const BERRY_SLICES_PER_BUSH = 6;
 const berryBushes = [];
 const berrySlices = [];
@@ -14,6 +16,9 @@ const berryCellKey = (x, z) => Math.floor(x / BERRY_GRID_CELL) + ',' + Math.floo
 const berryStats = { bushes: 0, total: 0, picked: 0, regrown: 0, requests: 0 };
 let berryMesh = null;
 let targetBerry = null;
+const lowEndBerryLOD = { enabled: DUST_QUALITY.lowEnd, near: 0, drawn: 0, total: 0, bushesNear: 0, rebuilds: 0 };
+const lowEndBerryNear = [];
+if (lowEndBerryLOD.enabled) DUST_QUALITY.berryLOD = lowEndBerryLOD;
 const _berryDir = new THREE.Vector3(), _berryEye = new THREE.Vector3();
 
 {
@@ -60,7 +65,7 @@ attribute vec3 aBerryBushOrigin;`);
     const bush = { id, index: bi, entry: e, berries: [] };
     berryBushes.push(bush);
   }
-  berryMesh = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 0), redMat, berryBushes.length * BERRY_SLICES_PER_BUSH);
+  berryMesh = new THREE.InstancedMesh(DUST_QUALITY.lowEnd ? new THREE.OctahedronGeometry(1, 0) : new THREE.IcosahedronGeometry(1, 0), redMat, berryBushes.length * BERRY_SLICES_PER_BUSH);
   berryMesh.name = 'bush_berries_instanced';
   berryMesh.frustumCulled = false;
   const berryBushOrigins = new Float32Array(berryBushes.length * BERRY_SLICES_PER_BUSH * 3);
@@ -102,12 +107,52 @@ attribute vec3 aBerryBushOrigin;`);
   berryMesh.geometry.setAttribute('aBerryBushOrigin', new THREE.InstancedBufferAttribute(berryBushOrigins, 3));
   scene.add(berryMesh);
   berryStats.bushes = berryBushes.length; berryStats.total = berrySlices.length;
+  // In low-end mode the mesh count is compacted to near berries by
+  // updateLowEndBerryLOD; -1 means "not currently in the draw range".
+  if (lowEndBerryLOD.enabled) for (const berry of berrySlices) berry.instance = -1;
 }
 
 function setBerrySliceMatrix(berry) {
   if (!berry || !berryMesh) return;
+  if (DUST_QUALITY.lowEnd) markLowEndSceneDirty();
+  if (DUST_QUALITY.lowEnd && !(berry.instance >= 0)) return;
   berryMesh.setMatrixAt(berry.instance, berry.ripe ? berry.matrix : new THREE.Matrix4().makeScale(0, 0, 0));
   berryMesh.instanceMatrix.needsUpdate = true;
+}
+const _berryLodZero = new THREE.Matrix4().makeScale(0, 0, 0);
+// Low-end berry compaction: the logical six slices per bush and every pick
+// index stay untouched (so cross-quality multiplayer messages agree); only
+// which berry matrices occupy the InstancedMesh range changes with distance.
+// Rebuilt every frame over ~11.7k bushes (cheap distance checks), writing
+// only the ~100-200 near berries. The original shader cutoff still collapses
+// anything beyond BILLBOARD_DIST inside the 18 m margin.
+function updateLowEndBerryLOD() {
+  if (!lowEndBerryLOD.enabled || !berryMesh) return;
+  const cam = camera.position;
+  const near = BILLBOARD_DIST + DUST_QUALITY.foliageNearMargin;
+  const near2 = near * near;
+  for (const berry of lowEndBerryNear) berry.instance = -1;
+  lowEndBerryNear.length = 0;
+  let n = 0, bushesNear = 0;
+  for (const bush of berryBushes) {
+    const e = bush.entry;
+    const dx = e.x - cam.x, dz = e.z - cam.z;
+    if (dx * dx + dz * dz > near2) continue;
+    bushesNear++;
+    for (const berry of bush.berries) {
+      berry.instance = n;
+      lowEndBerryNear.push(berry);
+      berryMesh.setMatrixAt(n, berry.ripe ? berry.matrix : _berryLodZero);
+      n++;
+    }
+  }
+  berryMesh.count = n;
+  berryMesh.instanceMatrix.needsUpdate = true;
+  lowEndBerryLOD.near = near;
+  lowEndBerryLOD.drawn = n;
+  lowEndBerryLOD.bushesNear = bushesNear;
+  lowEndBerryLOD.total = berrySlices.length;
+  lowEndBerryLOD.rebuilds++;
 }
 function resetBerryBaseline() {
   for (const b of berrySlices) { b.ripe = true; b.pickedAt = 0; b.growAt = 0; setBerrySliceMatrix(b); }

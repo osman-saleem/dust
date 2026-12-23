@@ -37,6 +37,76 @@ const SNAP_DIST = 0.6;       // how far the feet may leave the surface while
                              // grounded — the step-up/step-down limit (cf.
                              // Godot's floor_snap_length, Unity's Step Offset)
 
+// ---------------- Graphics quality profile ----------------
+// Low-end mode is automatic on integrated/software GPUs (the 10-year-old
+// laptop case) and can be forced with ?quality=low / ?quality=high. It keeps
+// the same world, physics, crafting and multiplayer rules; only rendering
+// frequency, instance draw ranges, resolution and light/material cost change.
+// The high-quality path stays byte-for-byte compatible in behaviour so the
+// existing visual probes continue to exercise it on discrete GPUs.
+const DUST_QUALITY = (() => {
+  const params = new URLSearchParams(location.search);
+  const valid = (v) => v === 'low' || v === 'high';
+  let gpu = '', gpuKnown = false;
+  try {
+    const probe = document.createElement('canvas');
+    const gl = probe.getContext('webgl2') || probe.getContext('webgl');
+    if (gl) {
+      const ext = gl.getExtension('WEBGL_debug_renderer_info');
+      gpu = String(ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER) || '');
+      gpuKnown = true;
+      const lose = gl.getExtension('WEBGL_lose_context');
+      if (lose) lose.loseContext();
+    }
+  } catch (e) { /* detection is best-effort */ }
+  let saved = '';
+  try { saved = localStorage.getItem('dust.quality') || ''; } catch (e) { /* private mode */ }
+  const forced = String(params.get('quality') || '').toLowerCase();
+  let mode = valid(forced) ? forced : (valid(saved) ? saved : null);
+  let source = valid(forced) ? 'url' : (valid(saved) ? 'saved' : 'auto');
+  let reason = source === 'auto' ? 'automatic GPU detection' : (source + ' override');
+  if (!mode) {
+    // Integrated Intel/AMD, mobile GPUs and software rasterizers all take the
+    // low-end path. Discrete NVIDIA/AMD cards keep the full-detail path.
+    // Software rasterizers are deliberately NOT auto-classified: headless CI
+    // probes run on SwiftShader and assert the historical high-quality
+    // contracts. Real laptops expose an Intel/AMD integrated GPU string here;
+    // anyone on a software fallback can still opt in with ?quality=low.
+    const lowGpu = /intel|hd graphics|uhd graphics|gma|iris\(tm\)|iris graphics|basic render|mali|adreno|powervr|radeon\(tm\) graphics|radeon graphics|radeon hd|radeon r[2-9]|radeon.*m[0-9]|vega/i;
+    if (lowGpu.test(gpu)) { mode = 'low'; reason = 'integrated/software GPU: ' + gpu; }
+    else if (!gpuKnown) {
+      const cores = Number(navigator.hardwareConcurrency) || 0;
+      const mem = Number(navigator.deviceMemory) || 0;
+      if ((cores && cores <= 2) || (mem && mem <= 2)) { mode = 'low'; reason = 'limited CPU/memory'; }
+    }
+    if (!mode) { mode = 'high'; reason = gpuKnown ? 'discrete GPU: ' + gpu : 'default'; }
+  }
+  const lowEnd = mode === 'low';
+  return {
+    mode, lowEnd, source, reason, gpu, gpuKnown,
+    // Rendering knobs used by later stages. The low-end LOD radius is shared by
+    // trees, ground foliage and berries; high quality keeps the historical 300 m.
+    lodDistance: lowEnd ? 95 : 300,
+    foliageNearMargin: 18,
+    foliageRebuildMeters: 8,
+    resourceDrawDistance: lowEnd ? 88 : 0,
+    // Keep the terrain grid identical in both modes: sampleTerrain() is used
+    // by every client to place trees/foliage/berries/colliders and to assign
+    // multiplayer IDs. A different grid would desync low-end clients from
+    // full-detail ones, so geometry stays 320² and only material cost changes.
+    terrainSegments: SEGMENTS,
+    antialias: !lowEnd,
+    renderScale: 1,
+    renderScaleMin: 0.45,
+    renderScaleMax: 1,
+    fps: 0,
+    targetFps: 50,
+    scaleChanges: 0,
+    lastScaleReason: 'initial',
+  };
+})();
+document.documentElement.dataset.quality = DUST_QUALITY.mode;
+
 // ---------------- Seeded Perlin noise / island height field ----------------
 // The deterministic noise and height field live in shared/terrain-height.js:
 // the browser mesh and authoritative Node navigation sample the same values.
