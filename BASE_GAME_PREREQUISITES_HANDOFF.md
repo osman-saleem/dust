@@ -292,3 +292,71 @@ use the existing test harness and isolated state on a non-8021 port. At minimum 
 - Do not remove `/basegen`, `/buildrequest`, `/buildstatus`, `/buildstop`, `/spawnbot` or existing
   operator/bot test workflows; update expected test fixtures where the new command gate or starter kit
   intentionally changes behavior.
+
+## 7. Required Slice A/B revision after these base-game changes land
+
+The owner confirmed (2026-12-23) that Slice A and Slice B must be brought forward before
+Slice C starts. Slice B's earlier completion was for the pre-prerequisite game (axe +
+pickaxe starter kit, no sleeping bag/Tool Cupboard requirement, 1x1 hut allowed). After
+this handoff lands, do the following retrofit and get it green before resuming Slice C.
+
+### Slice A compatibility pass
+
+- The shared movement/activity architecture stays. Update its fixtures, workers and
+  onboarding paths so ordinary bots start with the **new rock + torch starter kit**, not a
+  free axe/pickaxe. `/work`, `/base`, `/campaign`, `/tactics`, `/spawnbot`, showcase
+  scripts and probes must stop assuming free iron tools at spawn; any deliberately
+  sandboxed fixture that grants extra tools must say so and must not be the construction
+  economy path.
+- Add the operator/regular-player gate to the shared command/activity regression setup
+  (first persistent profile/operator behavior as needed) so Slice C work is not built on
+  bypass-prone test clients.
+- Recheck worker/action selection with the new item types: rock can hit trees, logs and
+  nodes at the reduced rate; stone/metal tools are separate items; torch right-click state
+  and the new deployables must pass through the shared authoritative action path. Do not
+  add a second mover or controller.
+
+### Slice B construction retrofit
+
+- **Starter/progression:** ordinary builders spawned for `/buildrequest` start with only
+  rock + torch. Before accumulating the full base material stock they must gather enough
+  with the rock (50% yield), then craft and equip both **Stone Axe** (200 wood + 100 stone)
+  and **Stone Pickaxe** (200 wood + 100 stone), and use those stone tools (75% yield) for
+  the main gathering. Metal tools/furnaces may come later through the ordinary recipe
+  chain; no free axe/pickaxe grant may remain on the normal path.
+- **Completion package:** every bot blueprint is complete only when the existing required
+  package plus a **Sleeping Bag** and a **Tool Cupboard** are physically installed and
+  owned by the builder. Both are now required target slots; an unbuilt/missing one
+  reopens the ledger like any other target piece. Tool Cupboard placement must satisfy
+  its foundation/floor-only rule and fit within the cell/footprint rules; Sleeping Bag
+  accepts ground/foundation/floor per its placement rules. The old target is not
+  considered complete under the new package.
+- **Minimum footprint:** a bot base must be at least **2×1 tiles (1×2 / 6 m × 3 m)**.
+  The old 1×1 single-foundation `hut` is no longer eligible as a bot target or terrain
+  fallback. Remove `/buildrequest hut` from the bot style choices or remap it to a new
+  >=1×2 compact target, and make `/buildrequest auto` / terrain retries refuse to fall
+  back below 1×2. Keep `/basegen`'s old sandbox hut only if clearly sandbox-only; it must
+  never be accepted as a bot blueprint. Add a compact 1×2 template if needed so tight
+  sites still have a legitimate bot minimum with room for the required items.
+- **Costs/BOM/planner:** update blueprint required-slot generation, validation,
+  `ProductionPlanner`, demands, raw needs, target inventory costs and construction
+  probes for the new mandatory items (Sleeping Bag 30 cloth; Tool Cupboard 1000 wood).
+  Ensure the cloth supply path is real (hemp/cloth or a known source in the Slice B
+  provisioned-source fixture), and that the added Tool Cupboard/Sleeping Bag change the
+  hut/BOM expected totals and completion checks. Update construction UI/help/docs so
+  the bot target and sandbox commands are honest about the new package/minimum size.
+- **Legacy saves:** do not silently mark pre-retrofit saved sites complete under the new
+  requirements. Version or reconcile old blueprints explicitly: either reopen them to
+  add the new mandatory slots or keep them as clearly legacy completed targets. New
+  generated sites must always include both new required slots.
+- **Tests/browser:** update `construction_b_unit.js`, `construction_b_browser.js`,
+  `building_tiers_unit.js`, `base_blueprints_unit.js`, `activity_slice_unit.js` and
+  related required-suite fixtures for the new starter kit, 1×2 minimum, required
+  Sleeping Bag/Tool Cupboard, stone-tool bootstrap and operator command gate. Add
+  deterministic coverage that a rock+torch builder crafts both stone tools before bulk
+  base gathering, that a 1×1 target is rejected/never selected for bots, and that the
+  real-Edge `/spawnbot` → `/buildrequest` flow ends with all old + new required items
+  installed (including a placeable Tool Cupboard and Sleeping Bag) before completion.
+- Only after this retrofit is green may Slice C begin; its discovery/survival plan then
+  uses the new tools, sleeping bags and protected building rules rather than bypassing
+  them.

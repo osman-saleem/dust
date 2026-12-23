@@ -8,9 +8,13 @@ Project: `C:\Users\Osman\Documents\deepseek-harness\default-workspace\qwen4-loca
 > implemented and verified. The owner requires ordinary base-game features first:
 > operator/identity rules and name changes, rock + torch starter kit, stone tools,
 > real-model inventory icons, sleeping bags and respawn, Tool Cupboard/build
-> authorization, and Hammer pickup of deployables. See `AGENTS.md` section 0 for
-> the standing reuse conventions (rendered 3D item icons, shared radial menus,
-> existing models/animations/placement/action pipelines).
+> authorization, and Hammer pickup of deployables. After that, do the Slice A
+> compatibility pass and Slice B retrofit: bots start with rock + torch, craft
+> Stone Axe + Stone Pickaxe before bulk gathering, require a Sleeping Bag and
+> Tool Cupboard to finish a base, and build a minimum 1×2 footprint (no 1×1 hut
+> target/fallback). See `AGENTS.md` section 0 for the standing reuse conventions
+> (rendered 3D item icons, shared radial menus, existing models/animations/
+> placement/action pipelines).
 
 This file is the **current-state** handoff. The older design document
 [`AI_AGENT_HANDOFF.md`](AI_AGENT_HANDOFF.md) still holds the original design,

@@ -26,7 +26,10 @@ multiplayer world over WebSockets.
 > until [`BASE_GAME_PREREQUISITES_HANDOFF.md`](BASE_GAME_PREREQUISITES_HANDOFF.md)
 > is complete: player identity/operators/name changes, rock + torch starter kit,
 > stone tools and real-model inventory icons, sleeping bags/respawn rules, Tool
-> Cupboard/build authorization, and Hammer pickup of deployables. `AGENTS.md`
+> Cupboard/build authorization, and Hammer pickup of deployables. Then rework
+> Slice A and Slice B before Slice C: builders start rock+torch, craft stone tools
+> first, require a Sleeping Bag + Tool Cupboard for completion, and use a minimum
+> 1×2 footprint (the 1×1 hut is no longer bot-eligible). `AGENTS.md`
 > section 0 records the owner's standing expectation to reuse existing code,
 > models, icon pipeline, radial menus and interaction conventions by default.
 
