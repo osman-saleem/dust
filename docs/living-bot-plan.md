@@ -3,16 +3,14 @@
 **Status:** Slice A landed on `master` (`e55804c`, 2026-12-22); its temporary commands were removed after review. Slice B is complete for the pre-prerequisite baseline (finalized 2026-12-23). **Slice C is on hold**: first finish [`BASE_GAME_PREREQUISITES_HANDOFF.md`](../BASE_GAME_PREREQUISITES_HANDOFF.md) (identity/operators, starter items and real-model icons, sleeping bags, Tool Cupboard/build authorization, Hammer pickup), then complete the Slice A compatibility pass and Slice B retrofit (only rock+torch starter and stone-tool bootstrap, required Sleeping Bag + Tool Cupboard, minimum 1×2 bot footprint). Slices C–F remain proposed after that rework.
 **Baseline:** `f242914` (2026-12-22), after terrain/building navigation, physical bot
 collision, door traversal and bot gravity landed  
-**Read with:** [`NAVIGATION_HANDOFF.md`](../NAVIGATION_HANDOFF.md),
-[`BOT_WORK_HANDOFF.md`](../BOT_WORK_HANDOFF.md), and
-[`AI_AGENT_HANDOFF.md`](../AI_AGENT_HANDOFF.md)
+**Read with:** [`README.md`](../README.md), [`server/README.md`](../server/README.md), and
+[`BASE_GAME_PREREQUISITES_HANDOFF.md`](../BASE_GAME_PREREQUISITES_HANDOFF.md).
 
 This document is the plan for turning the existing bot machinery and the working
-layered navigator into agents that live in ordinary Dust rooms. It is not a
-replacement for the implemented-scope records in the handoffs. Those handoffs
-remain the source of truth for what works and how to verify it; this file says
-what to build next, in what order, and which existing pieces must not be rebuilt
-by accident.
+layered navigator into agents that live in ordinary Dust rooms. Implemented
+scope, commands and verification live in `README.md`, `server/README.md` and
+the append-only `todo-progress.md` ledger; this file says what to build next,
+in what order, and which existing pieces must not be rebuilt by accident.
 
 ## 0. The result we are working toward
 
