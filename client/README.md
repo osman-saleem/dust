@@ -9,7 +9,9 @@ small, cohesive stages under `client/stages/`.
 1. The browser loads `main.js` as a module.
 2. `client/boot.js` imports the reusable ES libraries (`three.module.js`,
    `item-models.js`, `furnace-model.js`, `player-models.js`, `multiplayer.js`,
-   `gun-models.js`, `gun-audio.js`) and exposes their exports as globals: `THREE`,
+   `gun-models.js`, `gun-audio.js`, `rock-formations.js`) and exposes their
+   exports as globals: `THREE`, `DustRockFormations` (the landmark rock
+   formation library: definitions, mesh builder, chunk-collider builder),
    `createItemModels`, `buildFurnaceModel`, `updateFurnaceFire`,
    `FURNACE_BODY_PROFILE`, `BlockyPlayer`, `MultiplayerClient`. It awaits
    `loadGunModels()` before any stage runs, so the authored Rifle/Uzi geometry,
@@ -63,6 +65,7 @@ small, cohesive stages under `client/stages/`.
 | `stages/03-cabin-ground-foliage.js` | Cabin model/colliders, terrain/ground samples, solid prop-top helpers, foliage scatter and grass variants. | `cabin`, `groundAt`, `playerGroundAt`, `propSurfaceAt`, `foliageAPI`. |
 | `stages/04-collision-world.js` | Short-grass carpet, collision footprints/hulls, fallen wood, cell-bucketed collision grid, shared add/remove collider + floor registration. Its live `colliders` array is read by the multiplayer stage as the authoritative scene-side source for `/walkto` dynamic obstacle sync (types 0/2/3 plus original cabin type-4 identities captured at welcome). | `cells`, `addCollider`, `removeCollider`, `addFloor`, `removeFloor`, `resolvePolygon`, `pushOutBox`. |
 | `stages/05-resources-sparks-ocean.js` | Harvestable ore nodes/models/distribution, tool sparks, blood droplets/update, ocean mesh/waves. | `resourceNodes`, `RESOURCE_TYPES`, `spawnToolSparks`, `spawnBloodSplatter`, `water`, `updateWater`. |
+| `stages/05a-rock-formations.js` | Landmark rock formations runtime glue: owns the fog-capped flat-shaded `rockFormationMaterial`, empty-at-boot `rockFormationRecords`, `spawnRockFormation(id,x,z,{yaw,scale,y,sink})` (seats on terrain, adds the mesh + one t:3 collider per convex chunk through `addCollider`, tags `navExclude` pebbles), `removeRockFormation`/`clearRockFormations`, and the `rockFormationsAPI` debug/placement handle. Loaded after collision + resources, before player physics. | `rockFormationsAPI` → `window.__island.rockFormations` (`spawn`, `remove`, `clear`, `list`, `count`, `defs`, `ids`, `info`, `navCircles`, `seatHeight`), `rockFormationRecords` (read by building-placement conflicts), `rockFormationMaterial`. Nothing is spawned by this stage at startup. |
 | `stages/06-player-input-physics.js` | Player position/velocity/vitals variables, pointer-lock/mouse/keyboard, ladder-zone math and `updatePlayer`. | `pos`, `vel`, `keys`, `BUILD` state shell, `updatePlayer`, `ladderZoneAt`, `damagePlayer` inputs. |
 | `stages/07-items-visuals-icons.js` | Item catalog/stacks, tool/bow/resource/deployable mesh builders, generated PNG icon URLs; Rifle/Uzi catalog entries, 128-stack reserve ammo, rendered transparent `icons/*.png` URLs, brass bullet icons and gun studio lighting. | `ITEMS`, `MAX_STACK`, `buildAxeMesh`, `buildBowMesh`, `buildArrowMesh`, icon URL helpers, `GUN_STUDIO_ENV`. |
 | `stages/08-inventory-vitals-ui.js` | Spawn-default inventory factory, inventory grid state, chat, vitals HUD, damage/death/respawn dialog, Escape options and Q/Tab/Escape menu routing. `craftOpen` is declared here so earlier input code can reference it. Chat lines preserve server `system:true` feedback styling and normal text uses textContent. | `inv`, `makeDefaultInventory`, `renderVitals`, `enterDeath`, `respawnPlayer`, chat helpers. |
@@ -116,6 +119,15 @@ small, cohesive stages under `client/stages/`.
   `#mouse-sensitivity-slider` / `#mouse-sensitivity-value` percentage readout
   and clamping; `__island.mouseSensitivity` exposes it to probes. Option widget
   markup/styling is in root `index.html` beside the FOV slider.
+- Landmark rock formations: model geometry, palettes, chunk collision slices
+  and `buildRockFormationColliders` live in the root `rock-formations.js`
+  (preview at `/rock-studio.html`); client placement/mesh/collider wiring is
+  `rockFormationsAPI` in stage 05a; `navObstacleTriple` in stage 17 adds each
+  collider's reachable-level circles to the live navmesh feed (and skips
+  `navExclude` pebbles). Large chunks register in every collision grid cell
+  they touch via `gridHalfX/gridHalfZ` in stage 04. The map placement pass is
+  intentionally not wired yet — call `spawn` from wherever formations should be
+  scattered.
 - Crafting: stage08 is the only owner of `let craftOpen`; stage08a adds catalog,
   rendering and timed queue. `animate` in stage17 calls `updateCrafting(dt)`
   before render. Q normal→crafting; Q from inventory→crafting; Q/Tab from

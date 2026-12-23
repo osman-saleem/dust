@@ -11,6 +11,7 @@ import { MultiplayerClient } from '../multiplayer.js';
 import { loadGunModels, makeGunStudioEnvironment } from '../gun-models.js';
 import { GunAudioEngine, gunAudioMixForDistance, GUN_AUDIO_CONFIG } from '../gun-audio.js';
 import { ITEM_RENDERED_ICON_URLS } from '../item-icons.js';
+import * as DustRockFormations from '../rock-formations.js';
 
 // The authored Rifle/Uzi GLBs are loaded before any stage executes so their
 // synchronous viewmodel/world-model builders never show a placeholder.
@@ -21,7 +22,7 @@ Object.assign(globalThis, {
   FURNACE_BODY_PROFILE, BlockyPlayer, MultiplayerClient,
   gunModels, makeGunStudioEnvironment,
   GunAudioEngine, gunAudioMixForDistance, GUN_AUDIO_CONFIG,
-  ITEM_RENDERED_ICON_URLS,
+  ITEM_RENDERED_ICON_URLS, DustRockFormations,
 });
 
 // Order is the architecture: foundation -> world -> input -> inventory -> build
@@ -34,6 +35,7 @@ export const CLIENT_STAGE_FILES = [
   './stages/03-cabin-ground-foliage.js',
   './stages/04-collision-world.js',
   './stages/05-resources-sparks-ocean.js',
+  './stages/05a-rock-formations.js',
   './stages/06-player-input-physics.js',
   './stages/07-items-visuals-icons.js',
   './stages/08-inventory-vitals-ui.js',
