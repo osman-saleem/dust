@@ -109,6 +109,11 @@
     l_stairs: { wood: 45 },
     u_stairs: { wood: 50 },
   };
+  // Slice B terrain rule shared by /basegen, /builddemo and authoritative
+  // foundation placement: one shared finished floor level may sit above a
+  // whole base whose sampled ground range is at most this many metres; each
+  // foundation gets its own deep skirt down to its local lowest ground - 0.6.
+  const FOUNDATION_MAX_RELIEF = 4.5;
 
   // Harvestable-node total yields over the node's 14 pickaxe hits. The last
   // hit breaks the node; per-hit awards use cumulative floor shares.
@@ -162,7 +167,7 @@
   };
 
   return {
-    MAX_STACK, GIVE_MAX_STACK, GRAVITY, ITEMS, CRAFT_DEFAULT_TIME_MS, CRAFT_CATEGORIES, CRAFT_RECIPES, BUILD_COSTS,
+    MAX_STACK, GIVE_MAX_STACK, GRAVITY, ITEMS, CRAFT_DEFAULT_TIME_MS, CRAFT_CATEGORIES, CRAFT_RECIPES, BUILD_COSTS, FOUNDATION_MAX_RELIEF,
     RESOURCE_NODE_HITS, RESOURCE_TYPES, TREE_WOOD_TOTAL, TREE_WOOD_PER_HIT,
     LOG_WOOD_PER_HIT, HEMP_REWARD, BANDAGE_APPLY_MS, BANDAGE_HEAL, C4_FUSE_MS, C4_BUILD_DAMAGE, C4_DOOR_DAMAGE,
     BERRY_REGROW_MS, BERRY_EAT_MS, BERRY_HUNGER_RESTORE, BERRY_WATER_RESTORE, SURVIVAL_RATES, SWING_CFG, GUN_SPECS,

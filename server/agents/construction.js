@@ -21,7 +21,7 @@ const config = require('../config');
 const terrain = require('../../shared/terrain-height');
 const blueprints = require('../base-blueprints');
 const { ProductionPlanner } = require('./production');
-const { countInventory, BUILD_REACH, DOOR_REACH, FURNACE_REACH } = require('./actions');
+const { countInventory, BUILD_REACH, DOOR_REACH, FURNACE_REACH, polygonDistance } = require('./actions');
 const { buildLayout } = require('./worker');
 
 const WALLS = new Set(['wall', 'wall_window', 'wall_doorway']);
@@ -60,11 +60,17 @@ function pointPolyDist(x, z, poly) {
   return best;
 }
 
-// Choose a placement for any generated single- or multi-storey target on real
-// terrain. Every foundation footprint must be dry, in bounds and reasonably
-// level (so the authoritative 0.9 m deep foundation reaches the ground); at
-// least one entrance gets a walkable step onto its threshold. Seeded/player
-// preference picks the first feasible rotation from the tested angles.
+// Pure terrain fit for any generated single- or multi-storey target. This is
+// the SAME rule /basegen uses (planBlueprintSiteAtYaw / planBlueprintSite in
+// commands.js, which /builddemo calls with live room obstacles):
+//  - one shared finished floor level, baseY = highest sampled ground + 0.3;
+//  - global sampled relief up to rules.FOUNDATION_MAX_RELIEF (4.5 m);
+//  - each foundation gets its own deep skirt down to localLow - 0.6 m;
+//  - every foundation footprint and every entrance approach is dry/in bounds,
+//    and every entrance's first two 3-sample rows are checked for the 0.55 m
+//    step-over (rise <= 0.54) and not being buried (rise >= -0.12).
+// options.blockers (optional circles) additionally reject foundations or
+// approach samples they overlap, mirroring /basegen's obstacle preflight.
 function fitBlueprintToSite(blueprint, target, options = {}) {
   const sampler = typeof options.sampler === 'function' ? options.sampler : terrain.sampleTerrain;
   const limit = terrain.WORLD_SIZE / 2 - 4;
@@ -72,53 +78,65 @@ function fitBlueprintToSite(blueprint, target, options = {}) {
   const blockers = Array.isArray(options.blockers) ? options.blockers.filter((b) => b && Number.isFinite(Number(b.x)) && Number.isFinite(Number(b.z))) : [];
   const tx = Number(target && target.x), tz = Number(target && target.z);
   if (!Number.isFinite(tx) || !Number.isFinite(tz)) return { ok: false, reason: 'bad target position' };
-  const angles = [preferred]; for (let i = 1; i < 24; i++) angles.push(preferred + i * Math.PI / 12);
-  let reason = 'no valid foundation site for this blueprint at that spot';
-  const rise = blueprints._internals.foundRise;
-  for (const yaw of angles) {
+  const rise = blueprints._internals.foundRise, maxRelief = rules.FOUNDATION_MAX_RELIEF;
+  function tryYaw(yaw) {
     const placement = { x: tx, z: tz, yaw };
-    let ok = true, maxY = -Infinity, minY = Infinity;
-    for (const part of blueprint.parts) {
-      if (part.role !== 'foundation') continue;
-      const d = blueprints.worldDescriptor(part, placement, 0), poly = d.poly;
-      const xs = poly.map((p) => p[0]), zs = poly.map((p) => p[1]);
-      const minX = Math.min(...xs), maxX = Math.max(...xs), minZ = Math.min(...zs), maxZ = Math.max(...zs);
-      const pts = poly.slice();
-      for (let i = 0; i < poly.length; i++) { const a = poly[i], b = poly[(i + 1) % poly.length]; pts.push([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]); }
-      for (let x = minX; x <= maxX + 1e-6; x += 0.35) for (let z = minZ; z <= maxZ + 1e-6; z += 0.35) if (pointInPoly(x, z, poly)) pts.push([x, z]);
-      let hi = -Infinity, lo = Infinity;
-      for (const [x, z] of pts) {
-        if (Math.abs(x) > limit || Math.abs(z) > limit) { ok = false; reason = 'the foundation would extend outside the island'; break; }
-        const h = Number(sampler(x, z));
-        if (!Number.isFinite(h) || h <= 0.2) { ok = false; reason = 'the foundation would be underwater or on the shoreline'; break; }
-        if (h > hi) hi = h; if (h < lo) lo = h; if (h > maxY) maxY = h; if (h < minY) minY = h;
-      }
-      if (!ok) break;
-      if (hi - lo > 0.58) { ok = false; reason = 'the foundation ground is too steep here'; break; }
-      for (const b of blockers) {
-        const gap = pointPolyDist(Number(b.x), Number(b.z), poly);
-        if (gap < (Number.isFinite(Number(b.radius)) ? Number(b.radius) : 0.6) + 0.2) { ok = false; reason = 'a tree or resource node is in the way of the foundation'; break; }
-      }
-      if (!ok) break;
-    }
-    if (!ok) continue;
-    const baseY = maxY + rise;
-    // One usable entrance approach (same first two rows / 0.15 and 0.40 m of
-    // the existing terrain-fit rule): no step above 0.545 m and no buried door.
     const geo = blueprints.worldGeometry(blueprint, placement);
-    const byEntrance = {};
-    for (const a of geo.approach) (byEntrance[a.entranceId] = byEntrance[a.entranceId] || []).push(a);
-    let approachOk = false;
-    for (const en of blueprint.entrances || []) {
-      const arr = byEntrance[en.id] || []; if (!arr.length) continue;
-      let good = true;
-      for (const s of arr.slice(0, 6)) { const h = Number(sampler(s.x, s.z)); if (!Number.isFinite(h) || h <= 0.2 || baseY - h > 0.545 + 1e-9) { good = false; break; } }
-      if (good) { approachOk = true; break; }
+    let peak = -Infinity, low = Infinity;
+    const foundationBottoms = {};
+    for (const f of geo.foundations) {
+      const xs = f.poly.map((p) => p[0]), zs = f.poly.map((p) => p[1]);
+      const minX = Math.min(...xs), maxX = Math.max(...xs), minZ = Math.min(...zs), maxZ = Math.max(...zs);
+      if (minX < -limit || maxX > limit || minZ < -limit || maxZ > limit) return { ok: false, reason: 'The base would extend outside the island.' };
+      const samples = f.poly.slice();
+      for (let x = minX; x <= maxX + 1e-6; x += 0.4) for (let z = minZ; z <= maxZ + 1e-6; z += 0.4) {
+        if (pointInPoly(x, z, f.poly) || pointPolyDist(x, z, f.poly) < 0.03) samples.push([x, z]);
+      }
+      let localLow = Infinity;
+      for (const [x, z] of samples) {
+        const h = Number(sampler(x, z));
+        if (!Number.isFinite(h) || h <= 0.2) return { ok: false, reason: 'The foundations would be underwater or on the shoreline.' };
+        if (h > peak) peak = h; if (h < low) low = h; if (h < localLow) localLow = h;
+      }
+      foundationBottoms[f.partId] = localLow - 0.6;
+      for (const b of blockers) {
+        const radius = Number.isFinite(Number(b.radius)) ? Number(b.radius) : 0.6;
+        if (pointPolyDist(Number(b.x), Number(b.z), f.poly) < radius + 0.08) return { ok: false, reason: 'a tree or resource node is in the way of the foundations.' };
+      }
     }
-    if (!approachOk) { reason = 'no entrance has a walkable step onto its threshold'; continue; }
-    return { ok: true, placement: { x: tx, z: tz, yaw, baseY }, peak: maxY, low: minY };
+    if (!Number.isFinite(peak) || peak - low > maxRelief + 1e-9) return { ok: false, reason: 'The ground is too steep for one shared floor level here (height range ' + (Number.isFinite(peak) ? (peak - low).toFixed(2) : '?') + ' m).' };
+    const baseY = peak + rise;
+    let maxRise = -Infinity;
+    const seen = new Map();
+    for (const p of geo.approach) {
+      if (Math.abs(p.x) > limit || Math.abs(p.z) > limit) return { ok: false, reason: 'An entrance path would extend outside the island.' };
+      const h = Number(sampler(p.x, p.z));
+      if (!Number.isFinite(h) || h <= 0.2) return { ok: false, reason: 'An entrance would open onto water or shore.' };
+      const idx = seen.get(p.entranceId) || 0; seen.set(p.entranceId, idx + 1);
+      if (idx < 6) {
+        const head = baseY - h;
+        if (head > maxRise) maxRise = head;
+        if (head > 0.54 + 1e-9) return { ok: false, reason: 'A doorway opens onto ground too far below its threshold for the 0.55 m step-over.' };
+        if (head < -0.12) return { ok: false, reason: 'A doorway is buried below higher ground.' };
+      }
+      for (const b of blockers) {
+        const radius = Number.isFinite(Number(b.radius)) ? Number(b.radius) : 0.6;
+        if (Math.hypot(p.x - Number(b.x), p.z - Number(b.z)) < radius + 0.32) return { ok: false, reason: 'a tree or resource node is blocking an entrance approach.' };
+      }
+    }
+    placement.baseY = baseY; placement.foundationBottoms = foundationBottoms;
+    return { ok: true, yaw, baseY, peak, low, maxRise, placement, geometry: geo };
   }
-  return { ok: false, reason };
+  let lastReason = 'no valid foundation site for this blueprint at that spot';
+  const first = tryYaw(preferred); if (first.ok) return first; lastReason = first.reason;
+  const candidates = [];
+  for (let i = 1; i <= 8; i++) for (const yaw of [preferred + i * Math.PI / 8, preferred - i * Math.PI / 8]) {
+    const c = tryYaw(yaw);
+    if (c.ok) candidates.push(c); else lastReason = c.reason;
+  }
+  if (!candidates.length) return { ok: false, reason: lastReason };
+  candidates.sort((a, b) => a.maxRise - b.maxRise || Math.abs(a.yaw - preferred) - Math.abs(b.yaw - preferred));
+  return candidates[0];
 }
 
 // Total raw/material demand of a whole blueprint from the one shared recipe and
@@ -155,7 +173,7 @@ class ConstructionRuntime {
     for (const slot of site.blueprint.slots) if (slot.required) { const t = validTargetType(slot); site.ledger.slots[slot.id] = { state: 'planned', uid: null, type: t, role: slot.role || slot.category || 'slot', everInstalled: false }; }
   }
 
-  normalizeSources(raw) {
+  normalizeSources(raw, storedCatalog = null) {
     const src = raw && typeof raw === 'object' ? raw : {};
     const trees = Array.isArray(src.trees) ? [...new Set(src.trees.map(Number).filter((n) => Number.isSafeInteger(n) && n >= 0))].slice(0, 200) : [];
     const resources = Array.isArray(src.resources) ? [...new Set(src.resources.map((s) => String(s)))].slice(0, 200) : [];
@@ -163,13 +181,22 @@ class ConstructionRuntime {
     // known physical site is the Slice B allowance; it is not discovery and
     // never creates an item or world record.
     const view = this.runtime.worldView;
+    const catTrees = storedCatalog && Array.isArray(storedCatalog.trees) ? storedCatalog.trees : [];
+    const catRes = storedCatalog && Array.isArray(storedCatalog.resources) ? storedCatalog.resources : [];
     for (const index of trees) {
       if (view.treeCatalog.has(index)) continue;
+      // On restore the WorldView catalog is empty: re-register only the known
+      // physical source rows saved with the site (same identities/positions
+      // the client reported when the site was created; not new discovery).
+      const known = catTrees.find((t) => t && Number(t.index) === index);
+      if (known && view.addTree(known)) continue;
       const rec = this.room.world.trees.get(index);
       if (rec) view.addTree({ index, x: rec.x !== undefined ? rec.x : rec.base && rec.base.x, y: rec.y !== undefined ? rec.y : rec.base && rec.base.y, z: rec.z !== undefined ? rec.z : rec.base && rec.base.z, radius: rec.radius || rec.col && rec.col.r || 1, species: rec.species || 0 });
     }
     for (const id of resources) {
       if (view.resourceCatalog.has(id)) continue;
+      const known = catRes.find((t) => t && t.id === id);
+      if (known && view.addResource(known)) continue;
       const rec = this.room.world.resources.get(id);
       if (rec) view.addResource({ id, type: rec.type, x: rec.x, y: rec.y, z: rec.z, radius: rec.radius });
     }
@@ -211,9 +238,13 @@ class ConstructionRuntime {
     if (!id) { do { id = 'build-' + this.nextSiteSeq++; } while (this.sites.has(id)); }
     if (this.sites.has(id)) return { ok: false, reason: 'site_id_exists' };
     const name = String(options.name || (blueprint.title || 'Generated base') + ' ' + id).slice(0, 80);
+    const normalizedSources = this.normalizeSources(options.sources);
+    const sourceCatalog = { trees: [], resources: [] };
+    for (const index of normalizedSources.trees) { const info = this.runtime.worldView.treeCatalog.get(index); if (info) sourceCatalog.trees.push(clone(info)); }
+    for (const rid of normalizedSources.resources) { const info = this.runtime.worldView.resourceCatalog.get(rid); if (info) sourceCatalog.resources.push(clone(info)); }
     const site = {
       id, name, owner, blueprint, placement,
-      sources: this.normalizeSources(options.sources), createdAt: Date.now(), updatedAt: Date.now(),
+      sources: normalizedSources, sourceCatalog, createdAt: Date.now(), updatedAt: Date.now(),
       status: 'active', paused: false, speed: Math.max(0.5, Math.min(8, Number(options.speed) || 2.8)),
       stats: { ordersStarted: 0, ordersDone: 0, ordersFailed: 0, gathers: 0, crafts: 0, smelts: 0, deliveries: 0, partsInstalled: 0, slotsInstalled: 0, removals: 0, reopened: 0, approachBlocks: 0, completedAt: null },
     };
@@ -371,11 +402,17 @@ class ConstructionRuntime {
   _preflight(rec, targetX, targetZ, point, reach, standoff, standY, options = {}) {
     const p = rec.player;
     const selfOk = !options.minSelfDist || Math.hypot(p.x - targetX, p.z - targetZ) >= options.minSelfDist;
-    if (selfOk && this._inReach(rec, point, reach)) return { ok: true, inReach: true };
+    const avoidOk = !Array.isArray(options.avoidPoly) || polygonDistance(p.x, p.z, options.avoidPoly) >= (Number.isFinite(Number(options.avoidMargin)) ? Number(options.avoidMargin) : 0.3);
+    if (selfOk && avoidOk && this._inReach(rec, point, reach)) return { ok: true, inReach: true };
     const activities = this.runtime.activities;
     if (!activities || !activities.enabled) return { ok: false, reason: 'shared_activities_off' };
-    const pick = activities.chooseApproach(rec, targetX, targetZ, point, reach, standoff, standY, { autoDoors: true });
-    return pick && pick.ok ? { ok: true, goal: pick.goal } : { ok: false, reason: pick && pick.reason || 'no_approach', blockedGates: pick && pick.blockedGates || [] };
+    const pick = activities.chooseApproach(rec, targetX, targetZ, point, reach, standoff, standY, { autoDoors: true, ...(Array.isArray(options.avoidPoly) ? { avoidPoly: options.avoidPoly, avoidMargin: options.avoidMargin } : {}) });
+    if (pick && pick.ok) return { ok: true, goal: pick.goal };
+    // Close-range deployable placement fallback (see WorkerRunner._tickPlace
+    // and ActionRuntime._impactPlace self-push-out). Structural building never
+    // takes this path: its avoidPoly stance requirement stays strict.
+    if (options.allowCloseFallback && this._inReach(rec, point, reach)) return { ok: true, inReach: true, fallback: true };
+    return { ok: false, reason: pick && pick.reason || 'no_approach', blockedGates: pick && pick.blockedGates || [] };
   }
   _startOrder(site, rec, order) {
     const board = this.runtime.jobs;
@@ -431,7 +468,7 @@ class ConstructionRuntime {
     if (APPROACH_REASONS.has(reason) || (detail && detail.phase === 'approach')) {
       site.ledger.skipUntil[claim.key] = at + 3000;
       if (claim.kind === 'install_part' || claim.kind === 'install_slot') { site.ledger.navigationBlocks[claim.key] = { reason, blockedGates: detail && detail.blockedGates || [], at }; site.stats.approachBlocks++; }
-    }
+    } else site.ledger.skipUntil[claim.key] = at + 1500; // never tight-loop the same rejected order; let the dispatcher try another ready candidate
     site.updatedAt = at;
     this._event(site, 'order_failed', { claimId: claim.id, kind: claim.kind, key: claim.key, reason });
     this.runtime.record('construction:order_failed', { siteId: site.id, jobId: claim.id, kind: claim.kind, key: claim.key, reason });
@@ -466,7 +503,7 @@ class ConstructionRuntime {
       if (!near(hostRec.d.top, wp.base, 0.03)) return null;
       tx = wp.x; tz = wp.z; point = [tx, Number(hostRec.d.top) + 0.5, tz]; reach = FURNACE_REACH; standoff = 1.6; standY = Number(hostRec.d.top);
     }
-    const pf = this._preflight(rec, tx, tz, point, reach, standoff, standY, { minSelfDist: radius + 0.35 });
+    const pf = this._preflight(rec, tx, tz, point, reach, standoff, standY, { minSelfDist: radius + 0.35, allowCloseFallback: true });
     if (!pf.ok) {
       L.navigationBlocks[key] = { reason: pf.reason, blockedGates: pf.blockedGates || [], at: now };
       return null;
@@ -501,7 +538,7 @@ class ConstructionRuntime {
     let host = null;
     if (step.hostUid) { host = this.room.world.builds.get(step.hostUid); if (!host || host.owner !== site.owner) return null; }
     const layout = buildLayout(step, host, rec.player); if (!layout) return null;
-    const pf = this._preflight(rec, layout.tx, layout.tz, layout.point, BUILD_REACH, 2.2, layout.standY);
+    const pf = this._preflight(rec, layout.tx, layout.tz, layout.point, BUILD_REACH, 2.2, layout.standY, layout.avoidPoly ? { avoidPoly: layout.avoidPoly, avoidMargin: layout.avoidMargin } : {});
     if (!pf.ok) {
       L.navigationBlocks[key] = { reason: pf.reason, blockedGates: pf.blockedGates || [], at: now };
       return null;
@@ -757,7 +794,7 @@ class ConstructionRuntime {
   }
 
   exportState() {
-    return [...this.sites.values()].map((s) => ({ id: s.id, name: s.name, owner: s.owner, blueprint: clone(s.blueprint), placement: { ...s.placement }, sources: clone(s.sources),
+    return [...this.sites.values()].map((s) => ({ id: s.id, name: s.name, owner: s.owner, blueprint: clone(s.blueprint), placement: { ...s.placement }, sources: clone(s.sources), sourceCatalog: clone(s.sourceCatalog || { trees: [], resources: [] }),
       createdAt: s.createdAt, updatedAt: s.updatedAt, status: s.status, paused: s.paused, speed: s.speed, stats: clone(s.stats) }));
   }
   restoreState(raw) {
@@ -770,8 +807,9 @@ class ConstructionRuntime {
       const p = r.placement || {}; const placement = { x: Number(p.x), z: Number(p.z), yaw: Number(p.yaw) || 0, baseY: Number(p.baseY) };
       if (![placement.x, placement.z, placement.yaw, placement.baseY].every(Number.isFinite)) continue;
       const owner = typeof r.owner === 'string' && this.runtime.get(r.owner) ? r.owner : null;
+      const sourceCatalog = r.sourceCatalog && typeof r.sourceCatalog === 'object' ? clone(r.sourceCatalog) : { trees: [], resources: [] };
       const site = { id, name: String(r.name || id).slice(0, 80), owner: owner || String(r.owner || ''), blueprint: bp, placement,
-        sources: this.normalizeSources(r.sources), createdAt: Number(r.createdAt) || Date.now(), updatedAt: Number(r.updatedAt) || Date.now(),
+        sources: this.normalizeSources(r.sources, sourceCatalog), sourceCatalog, createdAt: Number(r.createdAt) || Date.now(), updatedAt: Number(r.updatedAt) || Date.now(),
         status: r.status === 'complete' ? 'complete' : (r.paused ? 'paused' : 'active'), paused: !!r.paused, speed: Math.max(0.5, Math.min(8, Number(r.speed) || 2.8)),
         stats: { ordersStarted: 0, ordersDone: 0, ordersFailed: 0, gathers: 0, crafts: 0, smelts: 0, deliveries: 0, partsInstalled: 0, slotsInstalled: 0, removals: 0, reopened: 0, approachBlocks: 0, completedAt: null, ...(r.stats && typeof r.stats === 'object' ? r.stats : {}) } };
       this._initLedger(site);

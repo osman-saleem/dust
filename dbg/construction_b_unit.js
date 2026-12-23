@@ -54,11 +54,19 @@ function mk(name) {
   r.enableWorldView({ heightAt: flat, resources: cat.resources, trees: cat.trees });
   return r;
 }
+function mkHeight(name, heightAt) {
+  const r = new Room(name); clearInterval(r.timer); r._msgCounts = {};
+  r.broadcast = (m) => { if (m && m.t) r._msgCounts[m.t] = (r._msgCounts[m.t] || 0) + 1; };
+  r.agents.terrainWalker.navigator = new TerrainNavigator({ heightAt });
+  const c = catalog();
+  r.enableWorldView({ heightAt, resources: c.resources.map((x) => ({ ...x, y: heightAt(x.x, x.z) })), trees: c.trees.map((t) => ({ ...t, y: heightAt(t.x, t.z) })) });
+  return r;
+}
 const SOURCES = () => { const c = catalog(); return { trees: c.trees.map((t) => t.index), resources: c.resources.map((x) => x.id) }; };
 let botSeq = 0;
-function addBuilder(r, x = 0, z = 12) {
+function addBuilder(r, x = 0, z = 12, y = FLAT_Y) {
   const id = 'builder' + (++botSeq);
-  const bot = r.spawnBot({ id, name: 'Builder', teamId: 'blue', position: [x, FLAT_Y, z], yaw: 0, loadout: { tool: 'axe', items: [{ id: 'axe', count: 1 }, { id: 'pickaxe', count: 1 }] } });
+  const bot = r.spawnBot({ id, name: 'Builder', teamId: 'blue', position: [x, y, z], yaw: 0, loadout: { tool: 'axe', items: [{ id: 'axe', count: 1 }, { id: 'pickaxe', count: 1 }] } });
   return bot ? r.agents.get(bot.id) : null;
 }
 let viewerSeq = 0;
@@ -69,9 +77,9 @@ function viewer(r) {
 }
 function clockBegin() { const real = Date.now; const env = { real, fake: real() }; env.restore = () => { Date.now = real; }; Date.now = () => env.fake; return env; }
 function step(r, env, ms = 100) { env.fake += ms; r.lastTick = env.fake - ms; r.tick(); }
-function startSite(r, owner, style, seed, target = { x: 0, z: 0 }) {
+function startSite(r, owner, style, seed, target = { x: 0, z: 0 }, sampler = flat) {
   const bp = blueprints.generateBlueprint({ style, seed });
-  const fit = fitBlueprintToSite(bp, target, { sampler: flat });
+  const fit = fitBlueprintToSite(bp, target, { sampler });
   if (!fit.ok) throw new Error('fixture fit failed: ' + fit.reason);
   const res = r.createConstructionSite({ owner, blueprint: bp, placement: fit.placement, sources: SOURCES(), speed: 2.8 });
   return { bp, fit, res };
@@ -237,6 +245,45 @@ function newHut(r, id) { return startSite(r, id, 'hut', 'b-hut'); }
         check('B9 temporary progress commands: /buildstatus prints the live ledger summary (pieces, delivered stock, complete), /buildstop pauses the site leaving all installed pieces/stock physically intact, and resume restores its complete state',
           status.ok && /Construction build-1 \[complete\]/.test(status.message) && /pieces 6\/6/.test(status.message) && /\(delivered\)/.test(status.message) && stopped.ok && stopped.stopped.includes(siteId) && stoppedSnap.paused === true && pausedAtStop && resumed.ok === true && resumed.status === 'complete',
           { status: status.message, stopped, resumed, paused: stoppedSnap.paused, pausedAtStop });
+
+        // B11 — close-range placement fallback. Remove the installed door
+        // through the real world record, put the physical door item back in
+        // the site chest, stand the builder barely inside the doorway (inside
+        // the future door panel clearance), and make chooseApproach always
+        // report unreachable (as on the real-terrain doorway node). The
+        // dispatcher + WorkerRunner must still place from the in-reach
+        // position and the authoritative impact must push the placer's body
+        // clear of the new door solid.
+        {
+          const live = r.agents.constructions.get(siteId);
+          const ds = live.blueprint.slots.find((q) => q.required && q.accepts[0] === 'door');
+          const oldDoorUid = live.ledger.slots[ds.id].uid, oldDoor = r.world.deployables.get(oldDoorUid);
+          r.world.deployables.delete(oldDoorUid); r.broadcast({ t: 'deploy:remove', uid: oldDoorUid, by: 'probe-human' });
+          const freeSlot = chestRec.state.items.findIndex((x) => !x); chestRec.state.items[freeSlot] = { id: 'door', count: 1 };
+          const baseY = 5.3, yaw = live.placement.yaw;
+          // doorway host wall actual descriptor center and yaw
+          const hostPart = live.blueprint.parts.find((p) => p.id === ds.pose.hostPartId);
+          const hostRec = r.world.builds.get(live.ledger.parts[hostPart.id].uid);
+          bot.player.x = Number(hostRec.d.cx) - Math.sin(yaw) * 0.2;
+          bot.player.z = Number(hostRec.d.cz) - Math.cos(yaw) * 0.2;
+          bot.player.y = baseY; bot.player.onGround = true;
+          const beforePos = { x: bot.player.x, z: bot.player.z };
+          const origChoose = r.agents.activities.chooseApproach.bind(r.agents.activities);
+          r.agents.activities.chooseApproach = () => ({ ok: false, reason: 'unreachable', blockedGates: [] });
+          let fixedDoor = -1;
+          try {
+            step(r, env);
+            for (let i = 0; i < 600; i++) { if (r.agents.constructions.get(siteId).status === 'complete') { fixedDoor = i; break; } step(r, env); }
+          } finally { r.agents.activities.chooseApproach = origChoose; }
+          const afterSnap = r.getConstructionSite(siteId);
+          const newDoorSlot = afterSnap.ledger.slots.find((s) => s.id === ds.id);
+          const newDoor = newDoorSlot && newDoorSlot.uid ? r.world.deployables.get(newDoorSlot.uid) : null;
+          const overlap = r.getNavWorld().resolveBody(bot.player.x, bot.player.z, bot.player.y, { radius: 0.25 });
+          const moved = Math.hypot(bot.player.x - beforePos.x, bot.player.z - beforePos.z);
+          check('B11 close-range placement fallback: when no clear ring stance is navigable (chooseApproach=unreachable) but the builder is already in action reach, the door order still starts and completes; the authoritative impact pushes the placer out of the new door solid (final body has no collision overlap) and the finished site is complete again',
+            fixedDoor >= 0 && afterSnap.status === 'complete' && afterSnap.progress.partsInstalled === 6 && afterSnap.progress.slotsInstalled === 3 && newDoor && newDoor.type === 'door' && newDoorSlot.uid !== oldDoorUid && newDoor.data.open === false && moved > 0.02 && overlap && overlap.hit === false && afterSnap.ledger.claims.length === 0,
+            { fixedDoor, status: afterSnap.status, progress: afterSnap.progress, newDoorUid: newDoorSlot && newDoorSlot.uid, beforePos, afterPos: [bot.player.x, bot.player.y, bot.player.z], moved, overlap, navBlocks: afterSnap.ledger.navigationBlocks, stats: afterSnap.stats });
+        }
         env.restore(); env = null;
       }
 
@@ -272,7 +319,11 @@ function newHut(r, id) { return startSite(r, id, 'hut', 'b-hut'); }
           }
           if (saved) {
             rB = mk('construction_b_resume_b');
-            // rB is a fresh Room: it must reconstruct its own bot/runtime from the save and world from real records only.
+            // rB is a fresh Room after a server restart: the derived WorldView
+            // catalog is empty and must be rebuilt from the site's saved known
+            // source rows, not from a live client scene.
+            rB.worldView.treeCatalog.clear(); rB.worldView.resourceCatalog.clear();
+            // it must reconstruct its own bot/runtime from the save and world from real records only.
             const restoredOk = rB.restoreState(saved);
             restored = { restoredOk, snap: rB.getConstructionSite(sid), inv: invString(rB.agents.get(bA.id)) };
             const rg = rB.agents.constructions.get(sid);
@@ -281,9 +332,10 @@ function newHut(r, id) { return startSite(r, id, 'hut', 'b-hut'); }
             const physicalChest = chestRest ? Object.fromEntries((rB.world.deployables.get(chestRest.uid).state.items || []).filter(Boolean).map((x) => [x.id, x.count])) : {};
             check('B5b a fresh Room restored from a mid-build save rebuilds the same construction ledger from ACTUAL world records: installed part/slot state+UIDs equal the saved snapshot, delivered/carried stock is the real chest/inventory, claims and transient tasks start empty, activities re-enable and the site stays active',
               restoredOk === true && restored.snap && savedSnap.progress.partsInstalled >= 2 && savedSnap.status === 'active' && restored.snap.status === 'active' && savedSnap.progress.partsInstalled < 6 && sameInstalledUids && restored.snap.progress.partsInstalled === savedSnap.progress.partsInstalled && restored.snap.progress.slotsInstalled === savedSnap.progress.slotsInstalled &&
+              rB.worldView.treeCatalog.size === 10 && rB.worldView.resourceCatalog.size === 8 &&
               restored.snap.ledger.claims.length === 0 && rB.botTask(bA.id) === null && rB.agents.jobs.list().filter((j) => j.type === 'construction').length === 0 && rB.agents.activities.enabled === true && restored.inv === invString(bA) &&
               JSON.stringify(restored.snap.ledger.delivered) === JSON.stringify(physicalChest) && JSON.stringify(savedSnap.ledger.delivered) === JSON.stringify(physicalChest) && JSON.stringify(restored.snap.ledger.carried) === JSON.stringify(savedSnap.ledger.carried) && rg && rg.ledger.required.rawNeeds.wood === 507,
-              { restoredOk, savedProgress: savedSnap.progress, savedStatus: savedSnap.status, restoredProgress: restored.snap && restored.snap.progress, restoredStatus: restored.snap && restored.snap.status, savedUids: savedSnap.ledger.parts.filter((p) => p.uid).map((p) => p.uid), restoredUids: restored.snap && restored.snap.ledger.parts.filter((p) => p.uid).map((p) => p.uid), inventory: restored.inv, physicalChest, savedDelivered: savedSnap.ledger.delivered, restoredDelivered: restored.snap && restored.snap.ledger.delivered, savedClaims: savedSnap.ledger.claims });
+              { restoredOk, savedProgress: savedSnap.progress, savedStatus: savedSnap.status, restoredProgress: restored.snap && restored.snap.progress, restoredStatus: restored.snap && restored.snap.status, savedUids: savedSnap.ledger.parts.filter((p) => p.uid).map((p) => p.uid), restoredUids: restored.snap && restored.snap.ledger.parts.filter((p) => p.uid).map((p) => p.uid), inventory: restored.inv, physicalChest, savedDelivered: savedSnap.ledger.delivered, restoredDelivered: restored.snap && restored.snap.ledger.delivered, savedClaims: savedSnap.ledger.claims, restoredCatalogs: [rB.worldView.treeCatalog.size, rB.worldView.resourceCatalog.size] });
           }
         } finally { envA.restore(); }
         let resumeTicks = -1;
@@ -306,6 +358,23 @@ function newHut(r, id) { return startSite(r, id, 'hut', 'b-hut'); }
           } finally { envB.restore(); }
         } else {
           check('B5c after restore the same ledger/site finishes the SAME hut to completion from real state', false, { interruptedAt, hasSaved: !!saved, restored });
+        }
+        // B5d — migration for saves written before sourceCatalog persistence:
+        // the derived WorldView catalog is empty after a restart; typing
+        // /buildstatus with the real nearby browser scene re-registers ONLY the
+        // site's already-known source rows (never discovers new sites).
+        if (saved) {
+          const rC = mk('construction_b_legacy_restore'); rC.worldView.treeCatalog.clear(); rC.worldView.resourceCatalog.clear();
+          const oldSaved = clone(saved); for (const sc of oldSaved.agents.constructions || []) delete sc.sourceCatalog;
+          const okC = rC.restoreState(oldSaved);
+          const knownBefore = [rC.worldView.treeCatalog.size, rC.worldView.resourceCatalog.size];
+          const cat = catalog();
+          const refreshReply = commands.handleChatCommand(rC, viewer(rC), '/buildstatus ' + sid, { scene: { trees: cat.trees, resources: cat.resources } });
+          const knownAfter = [rC.worldView.treeCatalog.size, rC.worldView.resourceCatalog.size];
+          const scC = rC.agents.constructions.get(sid);
+          check('B5d an older save without persisted source metadata recovers its known raw sites when the browser sends the nearby scene with /buildstatus: only the site\'s 18 known rows are re-registered in WorldView and saved back into the site catalog for future restores',
+            okC && knownBefore[0] === 0 && knownBefore[1] === 0 && refreshReply.ok && /Refreshed 18 known source row\(s\) from the nearby browser scene\./.test(refreshReply.message) && knownAfter[0] === 10 && knownAfter[1] === 8 && scC.sourceCatalog.trees.length === 10 && scC.sourceCatalog.resources.length === 8 && rC.getConstructionSite(sid).status === 'active',
+            { okC, knownBefore, knownAfter, refreshedText: refreshReply.message.slice(-120), savedCatalog: scC && scC.sourceCatalog && [scC.sourceCatalog.trees.length, scC.sourceCatalog.resources.length] });
         }
       }
 
@@ -392,6 +461,33 @@ function newHut(r, id) { return startSite(r, id, 'hut', 'b-hut'); }
           check('B8c the finished two-storey building is truly walkable from real records: the shared NavWorld/TerrainWalker routes the bot from the ground floor up the actual constructed 18-tread staircase through the upper floor opening and arrives on the storey-1 slab (y = baseY+3)',
             ok, { walked: walked.ok, ws: wsW && [wsW.status, wsW.reason], pos: [p.x, p.y, p.z], target: [wx, wy, wz], walkTicks, walkPathGates: wsW && wsW.gates });
         } finally { envW.restore(); }
+      }
+
+      // ---------------- B10: shared-level sloped terrain + owner-scoped edge namespace ----------------
+      {
+        const slope = (x, z) => FLAT_Y + 0.025 * x + 0.01 * z;
+        const rS = mkHeight('construction_b_slope', slope);
+        const bS = addBuilder(rS, 0, 12, slope(0, 12));
+        const sS = startSite(rS, bS.id, 'shed', 'b-slope', { x: 0, z: 0 }, slope);
+        const sidS = sS.res.siteId, bpS = sS.bp, cs = rS.agents.constructions;
+        // An unrelated owner's build may legitimately share numeric nid/e values
+        // (they are per-owner namespaces). Plant such a record far away with the
+        // same fid/e as the first wall's host; it must not block our shed.
+        const wallS = bpS.parts.filter((p) => p.role === 'wall').sort((a, b) => { const ka = cs._partSortKey(a), kb = cs._partSortKey(b); return ka[0] - kb[0] || ka[1] - kb[1] || (a.nid || 0) - (b.nid || 0); })[0];
+        const hostNid = bpS.parts.find((p) => p.id === wallS.support.partId).nid;
+        const foreign = { uid: 'other-owner:b1', owner: 'other-owner', nid: 1, type: 'wall', d: { type: 'wall', fid: hostNid, e: wallS.d.e, mid: [500, 500], cx: 500, cz: 500, yaw: 0, base: 0, top: 3, poly: [[499, 499], [501, 499], [501, 501], [499, 501]], minY: 0, maxY: 3 } };
+        rS.world.builds.set(foreign.uid, foreign);
+        const fitS = sS.fit, relief = fitS.peak - fitS.low;
+        const envS = clockBegin(); let completeS = -1;
+        try { for (let i = 0; i < 10000; i++) { if (cs.get(sidS).status === 'complete') { completeS = i; break; } step(rS, envS); } } finally { envS.restore(); }
+        const snapS = rS.getConstructionSite(sidS), ownedS = [...rS.world.builds.values()].filter((b) => b.owner === bS.id);
+        const foundations = ownedS.filter((b) => b.type === 'foundation_sq' || b.type === 'foundation_tri');
+        const expectedFoundations = bpS.parts.filter((p) => p.role === 'foundation').length;
+        const bottoms = foundations.map((b) => b.d.bottom);
+        const varied = new Set(bottoms.map((v) => Math.round(v * 1000))).size > 1;
+        check('B10 shared-level sloped terrain uses the /basegen rule: the fitted shed places ONE shared floor top at highest ground + 0.3 over real relief (' + relief.toFixed(2) + ' m, within the 4.5 m limit) and the tools-only bot completes every foundation (deep per-foundation localLow-0.6 skirts, differing bottoms) and all ' + bpS.parts.length + ' pieces + required deployables with zero new bad_ground_fit/edge failures; an unrelated owner build sharing numeric nid/e does not block the first wall',
+          sS.res.ok && relief > 0.2 && relief <= rules.FOUNDATION_MAX_RELIEF + 1e-9 && completeS >= 0 && snapS.status === 'complete' && snapS.progress.partsInstalled === bpS.parts.length && snapS.progress.slotsInstalled === snapS.progress.slotsTotal && snapS.stats.ordersFailed === 0 && ownedS.length === bpS.parts.length && foundations.length === expectedFoundations && varied && foundations.every((b) => Math.abs(b.d.top - fitS.placement.baseY) < 1e-9) && Math.min(...bottoms) < fitS.placement.baseY - 0.7 && Math.max(...bottoms) < fitS.placement.baseY - 0.6 && rS.world.builds.get(foreign.uid) === foreign && ledgerConsistent(cs.get(sidS), rS),
+          { completeTick: completeS, ok: sS.res.ok, reason: sS.res.reason, placement: fitS.placement, peak: fitS.peak, low: fitS.low, relief, progress: snapS && snapS.progress, stats: snapS && snapS.stats, bottoms: bottoms.map((v) => +v.toFixed(3)), expectedFoundations, owned: ownedS.length, lastError: snapS && snapS.ledger.lastError, failures: snapS && snapS.ledger.failures.slice(-4) });
       }
     }
   } catch (e) {

@@ -10,7 +10,7 @@
 // the durable facts remain the bot, its inventory and real world containers.
 const rules = require('../../shared/game-rules');
 const { cleanText, clampNum } = require('../util');
-const { countInventory, CHOP_REACH, CONTAINER_REACH, DOOR_REACH, FURNACE_REACH, BUILD_REACH, polyEdges } = require('./actions');
+const { countInventory, CHOP_REACH, CONTAINER_REACH, DOOR_REACH, FURNACE_REACH, BUILD_REACH, polyEdges, edgeRect, foundationPoly, polygonDistance } = require('./actions');
 const blueprints = require('../base-blueprints');
 
 const { ITEMS } = rules;
@@ -155,15 +155,20 @@ function buildLayout(step, host, p) {
     const top = fitted ? Number(step.top) : p.y;
     const params = { piece: step.piece, x: step.x, z: step.z, yaw: step.yaw };
     if (fitted) params.top = top;
-    return { tx: step.x, tz: step.z, point: [step.x, fitted ? top : top + 0.3, step.z], standY: top, params };
+    return { tx: step.x, tz: step.z, point: [step.x, fitted ? top : top + 0.3, step.z], standY: top, params,
+      avoidPoly: foundationPoly(step.piece, step.x, step.z, step.yaw), avoidMargin: 0.3 };
   }
   if (!host || !host.d || !Array.isArray(host.d.poly)) return null;
   const wall = step.piece === 'wall' || step.piece === 'wall_window' || step.piece === 'wall_doorway';
   const slab = step.piece === 'floor_sq' || step.piece === 'floor_tri';
-  if (wall) {
-    const E = polyEdges(host.d.poly)[step.edge]; if (!E) return null;
-    return { tx: E.mid[0], tz: E.mid[1], point: [E.mid[0], host.d.top - 1, E.mid[1]], standY: Number(host.d.top),
-      params: { piece: step.piece, hostUid: host.uid, edge: step.edge } };
+    if (wall) {
+      const E = polyEdges(host.d.poly)[step.edge]; if (!E) return null;
+      const descriptor = { type: step.piece, e: step.edge, mid: E.mid.slice(), cx: E.mid[0], cz: E.mid[1], yaw: E.wallYaw, base: host.d.top, top: host.d.top + 3, poly: edgeRect(E.mid, E.wallYaw) };
+      return { tx: E.mid[0], tz: E.mid[1], point: [E.mid[0], host.d.top - 1, E.mid[1]], standY: Number(host.d.top),
+        params: { piece: step.piece, hostUid: host.uid, edge: step.edge },
+        // A builder already standing on this future wall line must step to a
+        // clear stance first; otherwise the wall would be built through it.
+        avoidPoly: descriptor.poly, avoidMargin: 0.3 };
   }
   if (slab) {
     const anchorWall = host.type === 'wall' || host.type === 'wall_window' || host.type === 'wall_doorway';
@@ -176,7 +181,8 @@ function buildLayout(step, host, p) {
   if (step.piece === 'stairs' || step.piece === 'l_stairs' || step.piece === 'u_stairs') {
     const descriptor = blueprints.stairDescriptor(step.piece, { ...host.d, maxY: host.d.top }, step.yaw, host.nid);
     return { tx: descriptor.cx, tz: descriptor.cz, point: [descriptor.cx, Number(host.d.top) + 1, descriptor.cz], standY: Number(host.d.top),
-      params: { piece: step.piece, hostUid: host.uid, yaw: step.yaw } };
+      params: { piece: step.piece, hostUid: host.uid, yaw: step.yaw },
+      avoidPoly: Array.isArray(descriptor.polys) && descriptor.polys[0] ? descriptor.polys[0] : null, avoidMargin: 0.3 };
   }
   return null;
 }
@@ -413,12 +419,24 @@ class WorkerRunner {
     // Placements must not happen from on top of the footprint (the action
     // rejects overlapping bodies); a too-close builder first walks to a clear ring.
     const selfOk = !options || !(options.minSelfDist > 0) || Math.hypot(p.x - targetX, p.z - targetZ) >= options.minSelfDist;
-    if (!ctx.navStarted && selfOk && this._inReach(rec, actionPoint, reach)) { ctx.navStarted = true; ctx.atTarget = true; return { ready: true }; }
+    const avoidOk = !options || !Array.isArray(options.avoidPoly) || polygonDistance(p.x, p.z, options.avoidPoly) >= (Number.isFinite(Number(options.avoidMargin)) ? options.avoidMargin : 0.3);
+    if (!ctx.navStarted && selfOk && avoidOk && this._inReach(rec, actionPoint, reach)) { ctx.navStarted = true; ctx.atTarget = true; return { ready: true }; }
     if (!ctx.navStarted) {
       if (shared) {
         const autoDoors = step.type !== 'openDoor' && !(step.type === 'plantC4' && step.targetKind === 'door') ? true : false;
-        const pick = this.runtime.activities.chooseApproach(rec, targetX, targetZ, actionPoint, reach, standoff, standY, { autoDoors });
+        const pickOpts = { autoDoors };
+        if (options && Array.isArray(options.avoidPoly)) { pickOpts.avoidPoly = options.avoidPoly; pickOpts.avoidMargin = options.avoidMargin; }
+        const pick = this.runtime.activities.chooseApproach(rec, targetX, targetZ, actionPoint, reach, standoff, standY, pickOpts);
         if (!pick.ok) {
+          // Close-range placement fallback: if a clear ring stance cannot be
+          // planned (e.g. the local layered graph has no floor-height goal
+          // reachable from the doorway node), the action may still run from
+          // the current in-reach position; the authoritative placement then
+          // pushes this body out of the new solid (see ActionRuntime impact).
+          if (options && options.fallbackInReach && this._inReach(rec, actionPoint, reach)) {
+            ctx.navStarted = true; ctx.atTarget = true;
+            return { ready: true, fallback: true };
+          }
           return { failed: this._failStep(ctx, rec, step, pick.reason || 'no_approach', { blockedGates: pick.blockedGates || [], phase: 'approach' }) };
         }
         const requested = this.runtime.activities.requestMove(rec, pick.goal, { speed, doorPolicy: 'close' });
@@ -733,7 +751,8 @@ class WorkerRunner {
     const layout = buildLayout(step, host, p);
     if (!layout) return this._failStep(ctx, rec, step, 'bad_edge');
     const { tx, tz, point, standY, params } = layout;
-    const ap = this._approach(ctx, rec, step, tx, tz, point, BUILD_REACH, 2.2, ctx.run.speed, dt, standY);
+    const buildOpts = layout.avoidPoly ? { avoidPoly: layout.avoidPoly, avoidMargin: layout.avoidMargin } : null;
+    const ap = this._approach(ctx, rec, step, tx, tz, point, BUILD_REACH, 2.2, ctx.run.speed, dt, standY, buildOpts);
     if (ap.failed || ap.wait) return true;
     if (!ctx.aimed) { this.room.botAimAt(rec.id, point); ctx.aimed = true; }
     const res = this._startAction(ctx, rec, 'build', params);
@@ -755,13 +774,13 @@ class WorkerRunner {
     const standY = door ? Number(host.d.base) : Number(host.d.top);
     const radius = step.kind === 'chest' ? 0.75 : 0.5;
     const minSelfDist = (door ? 0.3 : radius) + 0.35;
-    const ap = this._approach(ctx, rec, step, step.x, step.z, point, door ? DOOR_REACH : FURNACE_REACH, door ? 1.7 : 1.6, ctx.run.speed, dt, standY, { minSelfDist });
+    const ap = this._approach(ctx, rec, step, step.x, step.z, point, door ? DOOR_REACH : FURNACE_REACH, door ? 1.7 : 1.6, ctx.run.speed, dt, standY, { minSelfDist, fallbackInReach: true });
     if (ap.failed || ap.wait) return true;
-    // A snapped goal must really leave the furniture footprint clear. If it
-    // does not, forget this approach and let the next tick pick another ring.
+    // Close-range fallback: if no clear ring stance was navigable (or a snapped
+    // goal is still close), place from the current in-reach position; the
+    // authoritative impact pushes the placer's body out of the new solid.
     if (Math.hypot(rec.player.x - step.x, rec.player.z - step.z) < minSelfDist - 1e-3) {
-      ctx.navStarted = false; ctx.atTarget = false; ctx.navGoal = null; ctx.approachGoal = null;
-      return true;
+      if (!ctx.navStarted) { ctx.navStarted = true; ctx.atTarget = true; }
     }
     if (!ctx.aimed) { this.room.botAimAt(rec.id, point); ctx.aimed = true; }
     const res = this._startAction(ctx, rec, 'place', { type: step.kind, hostUid: host.uid, x: step.x, z: step.z, yaw: step.yaw });

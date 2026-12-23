@@ -6,10 +6,12 @@
 // materialised or stocked. `/buildstatus` is typed mid-build for live detail.
 // The server ticks happen in real time, so this probe takes ~3 minutes.
 // Run: node dbg/construction_b_browser.js
+const fs = require('fs');
 const { createDustServer } = require('../server.js');
 const puppeteer = require('../dbg/virtual_input.js');
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const storageCounts = (rec) => { const out = {}; const items = rec && rec.state && Array.isArray(rec.state.items) ? rec.state.items : []; for (const s of items) if (s && s.id && s.count > 0) out[s.id] = (out[s.id] || 0) + s.count; return out; };
 
 (async () => {
   let server = null, browser = null;
@@ -18,7 +20,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   try {
     server = createDustServer({ persistence: false });
     await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
-    browser = await puppeteer.launch({ executablePath: EDGE, headless: 'shell', args: ['--no-sandbox', '--enable-unsafe-swiftshader', '--disable-dev-shm-usage'] });
+    browser = await puppeteer.launch({ executablePath: EDGE, headless: 'shell', protocolTimeout: 300000, args: ['--no-sandbox', '--enable-unsafe-swiftshader', '--disable-dev-shm-usage'] });
     const port = server.address().port;
     const page = await browser.newPage(); await page.setViewport({ width: 1280, height: 720 });
     const errs = []; page.on('pageerror', (e) => errs.push(e.message)); page.on('console', (m) => { if (m.type() === 'error') errs.push(m.text()); });
@@ -85,15 +87,23 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       { started, initSnap: initSnap && { status: initSnap.status, progress: initSnap.progress, placement: initSnap.placement, required: initSnap.ledger.required.rawNeeds, sources: initSnap.sources }, initInv, initPage, attempts: attempts.length });
 
     const saw = { gather: false, craft: false, smelt: false, deliver: false, install_part: false, install_slot: false };
-    let maxBuilds = 0, maxDeploys = 0, maxDelivered = 0, maxParts = 0, statusText = '', statusSaid = false, lastFailCount = 0, polled = 0, renderedMid = 0;
+    let maxBuilds = 0, maxDeploys = 0, maxDelivered = 0, maxParts = 0, statusText = '', statusSaid = false, lastFailCount = 0, polled = 0, renderedMid = 0, idlePolls = 0;
     const t0 = Date.now(); let snap = room.getConstructionSite(siteId);
-    while (Date.now() - t0 < 280000) {
+    while (Date.now() - t0 < 420000) {
       snap = room.getConstructionSite(siteId); if (!snap) break;
       for (const c of snap.ledger.claims) saw[c.kind] = true;
       maxBuilds = Math.max(maxBuilds, room.world.builds.size); maxDeploys = Math.max(maxDeploys, room.world.deployables.size);
       maxDelivered = Math.max(maxDelivered, Object.values(snap.ledger.delivered || {}).reduce((a, b) => a + b, 0));
       maxParts = Math.max(maxParts, snap.progress.partsInstalled);
-      if (!statusSaid && snap.progress.partsInstalled >= 1 && snap.ledger.claims.length) {
+      if (snap.status === 'active' && snap.ledger.claims.length === 0) idlePolls++; else idlePolls = 0;
+      if (idlePolls > 80) break; // ~12 s with an active site and no claimed order => stalled dispatcher
+      // Do browser-evaluated checks only while the worker is stationary in a
+      // long timed action (smelt/craft) when the server tick is light. During
+      // live walking every scenery-catalog sync can trigger an expensive
+      // terrain+overlay replan on the same Node event loop as CDP; polling the
+      // page then can time out even though the build is progressing.
+      if (!statusSaid && snap.progress.partsInstalled >= 3 && snap.ledger.claims.some((c) => c.kind === 'smelt' || c.kind === 'craft')) {
+        renderedMid = Math.max(renderedMid, await page.evaluate(() => __island.build.pieces.length));
         await say('/buildstatus ' + siteId); await sleep(360);
         // systemMessage(room, client, ...) is a private reply (not room.chatLog);
         // the real browser renders it into #chat-log, so read what the player sees.
@@ -101,10 +111,38 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
         const at = domText.lastIndexOf('Construction build-');
         if (at >= 0 && /pieces \d+\/6/.test(domText.slice(at))) { statusText = domText.slice(at).trim(); statusSaid = true; }
       }
-      if (polled % 12 === 0) renderedMid = Math.max(renderedMid, await page.evaluate(() => __island.build.pieces.length));
       polled++;
       if (snap.status === 'complete') break;
       await sleep(140);
+    }
+    if (snap.status !== 'complete') {
+      // Node-side diagnostic only (no browser evaluate, so it works even if
+      // the renderer is busy). Captures the exact dispatch/preflight state.
+      try {
+        const rt = room.agents.constructions, st = rt.get(siteId), ownerD = room.agents.get(botId), p = ownerD.player;
+        const missingSlots = st.blueprint.slots.filter((sl) => sl.required && st.ledger.slots[sl.id] && st.ledger.slots[sl.id].state !== 'installed');
+        const diag = { status: snap.status, progress: snap.progress, stats: snap.stats, delivered: snap.ledger.delivered, carried: snap.ledger.carried, navBlocks: snap.ledger.navigationBlocks, lastError: snap.ledger.lastError, skipUntil: st.ledger.skipUntil, failures: snap.ledger.failures.slice(-3), owner: { x: p.x, y: p.y, z: p.z, onGround: p.onGround, tool: p.tool, health: p.health }, missingSlots: missingSlots.map((sl) => sl.id), slots: snap.ledger.slots, parts: snap.ledger.parts, checks: [] };
+        const overlay = room.getTerrainObstacleOverlay(), world = room.getNavWorld();
+        const from = { x: p.x, y: p.y, z: p.z };
+        const probeGoal = { x: st.placement.x, z: st.placement.z, y: st.placement.baseY };
+        const path = world.findPath(from, probeGoal, { overlay, botId, autoDoors: true });
+        diag.pathToEntrance = path.ok ? { ok: true, goal: path.goal } : { ok: false, reason: path.reason };
+        for (const sl of missingSlots) {
+          const wp = rt._expectedSlot(st, sl), type = sl.accepts[0];
+          const chestRec = st.ledger.deliveredUid ? room.world.deployables.get(st.ledger.deliveredUid) : null;
+          const withdraw = rt._withdrawPlan(ownerD, { [type]: 1 }, rt._siteChests(st));
+          let pick = null;
+          try {
+            const door = type === 'door', point = door ? [wp.x, wp.base + 1, wp.z] : [wp.x, wp.base + 0.5, wp.z];
+            const reach = door ? 4.0 : 8.0, standoff = door ? 1.7 : 1.6, radius = type === 'chest' ? 0.75 : (type === 'small_chest' || type === 'furnace' ? 0.5 : 0.3);
+            pick = rt._preflight(ownerD, wp.x, wp.z, point, reach, standoff, wp.base, { minSelfDist: (door ? 0.3 : radius) + 0.35 });
+          } catch (e) { pick = { error: e.message }; }
+          diag.checks.push({ slot: sl.id, type, wp, chestUid: st.ledger.deliveredUid, chestExists: !!chestRec, chestCountType: chestRec ? (storageCounts(chestRec)[type] || 0) : 0, withdrawOK: !!withdraw, preflight: pick });
+        }
+        diag.skip = st.ledger.skipUntil;
+        fs.writeFileSync('.qwen/tmp/browser_fail_diag.json', JSON.stringify(diag, null, 2));
+        console.log('NODE_DIAG', JSON.stringify(diag).slice(0, 2200));
+      } catch (e) { console.log('NODE_DIAG_ERR', e.stack); }
     }
     const snapF = room.getConstructionSite(siteId);
     check('B2 the real-time ordinary room drives the same tools-only hut to complete through real work orders (gather/craft/smelt/deliver/install_part/install_slot): ledger 6/6 pieces and 3/3 required deployables, all real world records owned by the builder, zero materialisation',

@@ -28,7 +28,7 @@ const WORK_ORE_RADIUS = 18;
 const WORK_HITS = 5;
 const WORK_SPEED = 2.5;
 const MAX_SCENE_ITEMS = 64;
-const BASEGEN_MAX_RELIEF = 4.5;       // per-base shared top; each foundation gets its own deep terrain-following skirt
+const BASEGEN_MAX_RELIEF = rules.FOUNDATION_MAX_RELIEF; // shared with authoritative foundation build checks
 const BASEGEN_MAX_ENTRY_RISE = 0.54;  // one-step threshold (game step-over is 0.55)
 
 function pointInPoly(x, z, poly) {
@@ -1040,7 +1040,7 @@ function siteObstacleCircles(room) {
 // Preflight the whole footprint against the real terrain and room before
 // placing a single record. The target is the outside threshold of the main
 // entrance; the base extends away from the player and faces its requester.
-function planBlueprintSiteAtYaw(room, blueprint, target, yaw, sampler) {
+function planBlueprintSiteAtYaw(room, blueprint, target, yaw, sampler, extraObstacles = []) {
   const placement = { x: target.x, z: target.z, yaw };
   const geo = baseBlueprints.worldGeometry(blueprint, placement);
   const limit = terrain.WORLD_SIZE / 2 - 4;
@@ -1083,7 +1083,7 @@ function planBlueprintSiteAtYaw(room, blueprint, target, yaw, sampler) {
       if (rise < -0.12) return { ok: false, reason: 'A doorway is buried below higher ground.' };
     }
   }
-  const obstacle = blueprintObstacleReason(room, geo);
+  const obstacle = blueprintObstacleReason(room, geo, extraObstacles);
   if (obstacle) return { ok: false, reason: obstacle };
   placement.foundationBottoms = foundationBottoms;
   return { ok: true, yaw: placement.yaw, baseY, peak, low, maxRise, placement, geometry: geo };
@@ -1094,7 +1094,7 @@ function planBlueprintSiteAtYaw(room, blueprint, target, yaw, sampler) {
 // other orientations and prefer the one with the easiest uphill-side entry.
 // Each foundation then follows its own local ground depth under the shared
 // finished floor, so slopes become retaining plinths instead of refusals.
-function planBlueprintSite(room, blueprint, target, player, sampler = terrain.sampleTerrain) {
+function planBlueprintSite(room, blueprint, target, player, sampler = terrain.sampleTerrain, extraObstacles = []) {
   const dx = player.x - target.x, dz = player.z - target.z;
   if (Math.hypot(dx, dz) < 0.05) return { ok: false, reason: 'Aim a little further in front of you.' };
   const preferredYaw = Math.atan2(dx, dz), yaws = [preferredYaw];
@@ -1109,7 +1109,7 @@ function planBlueprintSite(room, blueprint, target, player, sampler = terrain.sa
     const origin = { x: target.x + awayX * distance, z: target.z + awayZ * distance };
     const candidates = [];
     for (const yaw of yaws) {
-      const fit = planBlueprintSiteAtYaw(room, blueprint, origin, yaw, sampler);
+      const fit = planBlueprintSiteAtYaw(room, blueprint, origin, yaw, sampler, extraObstacles);
       if (!fit.ok) { last = fit; continue; }
       fit.shift = distance;
       if (yaw === preferredYaw) return fit;
@@ -1122,8 +1122,8 @@ function planBlueprintSite(room, blueprint, target, player, sampler = terrain.sa
   }
   return last || { ok: false, reason: 'No orientation fits.' };
 }
-function blueprintObstacleReason(room, geo) {
-  for (const o of siteObstacleCircles(room)) {
+function blueprintObstacleReason(room, geo, extraObstacles = []) {
+  for (const o of [...siteObstacleCircles(room), ...extraObstacles]) {
     for (const f of geo.foundations) if (polygonDistance(o.x, o.z, f.poly) < o.radius + 0.08) return 'There is ' + o.label + ' in the way of the foundations.';
     for (const p of geo.approach) if (Math.hypot(o.x - p.x, o.z - p.z) < o.radius + 0.32) return 'There is ' + o.label + ' blocking an entrance approach.';
   }
@@ -1471,9 +1471,16 @@ function buildDemoCommand(room, client, args, payload) {
   try { blueprint = baseBlueprints.generateBlueprint({ style, seed }); } catch (e) { return fail('Blueprint generation failed: ' + (e && e.message || e)); }
   const demand = construction.blueprintDemand(blueprint);
   if (!demand.ok) return fail('This blueprint needs items with no production route: ' + demand.gaps.map((g) => g.item + ' (' + g.reason + ')').join(', '));
-  const blockers = regRes.map((r) => ({ x: r.x, z: r.z, radius: r.radius })).concat(regTrees.map((t) => ({ x: t.x, z: t.z, radius: t.radius })));
-  const fit = construction.fitBlueprintToSite(blueprint, target, { preferYaw: Number(client.player.yaw) || 0, blockers });
+  // Same radii /basegen uses for live obstacles; these are the nearby rendered
+  // resource/tree rows the client reported (world maps may not hold them yet).
+  const blockers = regRes.map((r) => ({ x: r.x, z: r.z, radius: 1.0 })).concat(regTrees.map((t) => ({ x: t.x, z: t.z, radius: 1.15 })));
+  // Same terrain/orientation/obstacle preflight as /basegen: shared finished
+  // floor level over up to BASEGEN_MAX_RELIEF of sampled ground relief, deep
+  // per-foundation skirts, every entrance's first two rows checked for the
+  // 0.55 m step-over, live obstacle checks and anchor slides along the aim.
+  const fit = planBlueprintSite(room, blueprint, target, client.player, undefined, blockers);
   if (!fit.ok) return fail('No valid build site for a ' + style + ' there: ' + fit.reason + '. Aim at a larger open dry patch near trees and ore.');
+  fit.placement.baseY = fit.baseY; // planBlueprintSite keeps baseY on the fit result, materialize takes it separately
   const dist = (q) => Math.hypot(q.x - target.x, q.z - target.z);
   const rawItems = Object.keys(demand.rawNeeds || {});
   const sources = { trees: [], resources: [] };
@@ -1491,11 +1498,11 @@ function buildDemoCommand(room, client, args, payload) {
   }
   // A dry, clear spawn spot outside the whole target footprint.
   const geo = baseBlueprints.worldGeometry(blueprint, fit.placement);
-  let extent = 0; for (const f of geo.foundations) for (const [x, z] of f.poly) extent = Math.max(extent, Math.hypot(x - target.x, z - target.z));
+  let extent = 0; for (const f of geo.foundations) for (const [x, z] of f.poly) extent = Math.max(extent, Math.hypot(x - fit.placement.x, z - fit.placement.z));
   let spot = null;
   for (const extra of [1.6, 2.4, 3.2]) {
     for (let k = 0; k < 24; k++) {
-      const a = k * Math.PI / 12, x = target.x + Math.cos(a) * (extent + extra), z = target.z + Math.sin(a) * (extent + extra);
+      const a = k * Math.PI / 12, x = fit.placement.x + Math.cos(a) * (extent + extra), z = fit.placement.z + Math.sin(a) * (extent + extra);
       const y = terrain.sampleTerrain(x, z); if (!Number.isFinite(y) || y <= 0.2) continue;
       if (geo.foundations.some((f) => construction.pointInPoly(x, z, f.poly))) continue;
       if (blockers.some((b) => Math.hypot(x - b.x, z - b.z) < b.radius + 0.55)) continue;
@@ -1518,11 +1525,32 @@ function buildDemoCommand(room, client, args, payload) {
   return { handled: true, command: 'builddemo', ok: true, seq, siteId: started.siteId, botId: bot.id, style, seed, blueprint, placement: fit.placement, snapshot: snap, message };
 }
 
-function buildStatusCommand(room, client, args) {
+function buildStatusCommand(room, client, args, payload = {}) {
   let id = String(args || '').trim();
   if (!id) { const rec = room._buildDemoRecord; id = rec && rec.siteId ? rec.siteId : (room.agents.constructions.list().slice(-1)[0] || {}).id || ''; }
+  // After a server restart the derived WorldView catalog is empty. The real
+  // browser scene sent with this command can re-register metadata ONLY for
+  // this site's already-known source IDs/indices (same provisioned-scene
+  // allowance as /builddemo; no new site is discovered or added).
+  const site = id ? room.agents.constructions.get(id) : null;
+  const scene = payload && payload.scene && typeof payload.scene === 'object' ? payload.scene : null;
+  let refreshed = 0;
+  if (site && scene) {
+    const view = room.worldView, cat = site.sourceCatalog || (site.sourceCatalog = { trees: [], resources: [] });
+    const knownTree = new Set(site.sources.trees.map(Number)), knownRes = new Set(site.sources.resources.map(String));
+    for (const raw of Array.isArray(scene.trees) ? scene.trees.slice(0, MAX_SCENE_ITEMS * 2) : []) {
+      if (!raw || !knownTree.has(Number(raw.index)) || view.treeCatalog.has(Number(raw.index))) continue;
+      const info = view.addTree(raw);
+      if (info) { cat.trees = (cat.trees || []).filter((t) => Number(t.index) !== info.index).concat([info]); refreshed++; }
+    }
+    for (const raw of Array.isArray(scene.resources) ? scene.resources.slice(0, MAX_SCENE_ITEMS * 2) : []) {
+      if (!raw || !knownRes.has(String(raw.id)) || view.resourceCatalog.has(String(raw.id))) continue;
+      const info = view.addResource(raw);
+      if (info) { cat.resources = (cat.resources || []).filter((t) => t.id !== info.id).concat([info]); refreshed++; }
+    }
+  }
   const d = id ? room.describeConstructionSite(id) : null;
-  const message = d ? d.text : 'No construction site "' + (id || '') + '". Aim at open ground and try /builddemo hut.';
+  const message = d ? d.text + (refreshed ? ' Refreshed ' + refreshed + ' known source row(s) from the nearby browser scene.' : '') : 'No construction site "' + (id || '') + '". Aim at open ground and try /builddemo hut.';
   systemMessage(room, client, message);
   return { handled: true, command: 'buildstatus', ok: !!d, siteId: id || null, message, snapshot: d ? d.snapshot : null };
 }
@@ -1564,7 +1592,7 @@ function handleChatCommand(room, client, text, payload = {}) {
   if (command === 'navstatus') return navStatusCommand(room, client, args);
   if (command === 'navmesh') return navMeshCommand(room, client, args);
   if (command === 'builddemo') return buildDemoCommand(room, client, args, payload && typeof payload === 'object' ? payload : {});
-  if (command === 'buildstatus') return buildStatusCommand(room, client, args);
+  if (command === 'buildstatus') return buildStatusCommand(room, client, args, payload && typeof payload === 'object' ? payload : {});
   if (command === 'buildstop') return buildStopCommand(room, client, args);
   if (command === 'squad') return squadOrderCommand(room, client, args);
   if (command === 'formation') return squadFormationCommand(room, client, args);

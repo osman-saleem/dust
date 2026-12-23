@@ -187,6 +187,19 @@ function polyEdges(poly) {
   }
   return out;
 }
+function polygonDistance(x, z, poly) {
+  if (pointInPoly(x, z, poly)) return 0;
+  let best = Infinity;
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i], b = poly[(i + 1) % poly.length];
+    const dx = b[0] - a[0], dz = b[1] - a[1], l2 = dx * dx + dz * dz;
+    let t = l2 > 1e-12 ? ((x - a[0]) * dx + (z - a[1]) * dz) / l2 : 0;
+    t = Math.max(0, Math.min(1, t));
+    const d = Math.hypot(x - (a[0] + dx * t), z - (a[1] + dz * t));
+    if (d < best) best = d;
+  }
+  return best;
+}
 function edgeRect(mid, yaw) {
   const cs = Math.cos(yaw), sn = Math.sin(yaw), hl = BUILD_CELL / 2, ht = WALL_T / 2;
   return [[-hl, -ht], [hl, -ht], [hl, ht], [-hl, ht]].map(([lx, lz]) =>
@@ -622,19 +635,21 @@ class ActionRuntime {
     return missing;
   }
 
-  // Terrain truth under a foundation footprint, sampled from the same height
-  // function the world view / navigator use. Returns the highest sample.
+  // Terrain truth under a foundation footprint, sampled exactly like /basegen
+  // (blueprint polygon vertices plus a 0.4 m grid inside or within 3 cm of the
+  // footprint boundary). Returns both the highest and lowest ground sample.
   _terrainFit(poly) {
     const sample = this.runtime.worldView && this.runtime.worldView.heightAt;
     if (typeof sample !== 'function' || !Array.isArray(poly) || poly.length < 3) return { ok: false };
     const xs = poly.map((p) => p[0]), zs = poly.map((p) => p[1]);
     const minX = Math.min(...xs), maxX = Math.max(...xs), minZ = Math.min(...zs), maxZ = Math.max(...zs);
     const points = poly.slice();
-    for (let i = 0; i < poly.length; i++) { const a = poly[i], b = poly[(i + 1) % poly.length]; points.push([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]); }
-    for (let x = minX; x <= maxX + 1e-6; x += 0.4) for (let z = minZ; z <= maxZ + 1e-6; z += 0.4) if (pointInPoly(x, z, poly)) points.push([x, z]);
-    let high = -Infinity;
-    for (const [x, z] of points) { const h = Number(sample(x, z)); if (!Number.isFinite(h)) return { ok: false }; if (h > high) high = h; }
-    return Number.isFinite(high) ? { ok: true, high } : { ok: false };
+    for (let x = minX; x <= maxX + 1e-6; x += 0.4) for (let z = minZ; z <= maxZ + 1e-6; z += 0.4) {
+      if (pointInPoly(x, z, poly) || polygonDistance(x, z, poly) < 0.03) points.push([x, z]);
+    }
+    let high = -Infinity, low = Infinity;
+    for (const [x, z] of points) { const h = Number(sample(x, z)); if (!Number.isFinite(h)) return { ok: false }; if (h > high) high = h; if (h < low) low = h; }
+    return Number.isFinite(high) && Number.isFinite(low) ? { ok: true, high, low } : { ok: false };
   }
 
   // Geometry the client/navigator already understands, mirrored exactly from
@@ -688,16 +703,23 @@ class ActionRuntime {
       if (!finite(x) || !finite(z)) return { ok: false, reason: 'bad_position' };
       const poly = foundationPoly(piece, x, z, yaw);
       let top = p.y + FOUND_RISE, bottom = p.y - FOUND_SINK;
-      // Blueprint construction passes the intended ground-storey base height.
-      // It is accepted only when it matches terrain truth under the actual
-      // footprint (highest ground sample + the ordinary 0.3 m foundation rise).
+      // Blueprint construction passes the shared finished-floor top. It must
+      // satisfy the SAME rule /basegen uses for a shared-level base: never
+      // below this foundation's local highest ground + 0.3 m, and within
+      // FOUNDATION_MAX_RELIEF of the local lowest ground under its footprint.
+      // The foundation then gets its own deep terrain-following skirt down to
+      // local lowest ground - 0.6 m (so downhill cells are not refused with
+      // bad_ground_fit and do not float).
       if (act.params.top !== undefined) {
         const requested = Number(act.params.top);
         if (!finite(requested)) return { ok: false, reason: 'bad_position' };
         const fit = this._terrainFit(poly);
         if (!fit.ok) return { ok: false, reason: 'no_terrain_support' };
-        if (Math.abs((fit.high + FOUND_RISE) - requested) > 0.06) return { ok: false, reason: 'bad_ground_fit', detail: { expected: fit.high + FOUND_RISE, got: requested } };
-        top = requested; bottom = requested - (FOUND_RISE + FOUND_SINK);
+        const localNominal = fit.high + FOUND_RISE, relief = requested - FOUND_RISE - fit.low;
+        if (requested < localNominal - 0.06 || relief > rules.FOUNDATION_MAX_RELIEF + 0.06) {
+          return { ok: false, reason: 'bad_ground_fit', detail: { expected: localNominal, got: requested, localHigh: fit.high, localLow: fit.low, relief, maxRelief: rules.FOUNDATION_MAX_RELIEF } };
+        }
+        top = requested; bottom = fit.low - FOUND_SINK;
       }
       const point = [x, top, z];
       const near = this._nearTarget(rec, point, BUILD_REACH);
@@ -705,6 +727,13 @@ class ActionRuntime {
       for (const b of w.builds.values()) {
         const bp = b.d && b.d.poly;
         if (bp && polysOverlap(poly, bp)) return { ok: false, reason: 'overlaps_build' };
+      }
+      // A foundation may not rise through a living body (including the
+      // builder's own feet); the worker runner walks out to a clear stance.
+      for (const q of w.players.values()) {
+        if (!q || q.alive === false) continue;
+        if (Math.abs((Number(q.y) || 0) - top) > 2) continue;
+        if (polygonDistance(Number(q.x) || 0, Number(q.z) || 0, poly) < 0.28) return { ok: false, reason: 'overlaps_entity' };
       }
       act.data = { piece, x, z, yaw, poly, foundation: true, top, bottom };
       return { ok: true, windupMs: 650, durationMs: 650 };
@@ -717,7 +746,8 @@ class ActionRuntime {
     if (piece === 'wall' || piece === 'wall_window' || piece === 'wall_doorway') {
       point = [geo.E.mid[0], host.d.top - 1, geo.E.mid[1]];
       for (const b of w.builds.values()) {
-        if (b.d && (b.d.fid === host.nid || b.d.sup === host.nid) && b.d.e === geo.edge) return { ok: false, reason: 'edge_occupied' };
+        // fid/sup/e are only unique within one owner's build namespace.
+        if (b.owner === rec.id && b.d && (b.d.fid === host.nid || b.d.sup === host.nid) && b.d.e === geo.edge) return { ok: false, reason: 'edge_occupied' };
       }
     } else if (piece === 'floor_sq' || piece === 'floor_tri') {
       point = [geo.x, geo.top - 0.2, geo.z];
@@ -748,6 +778,11 @@ class ActionRuntime {
     // time in which a host can be destroyed or another builder can take the spot.
     if (d.foundation) {
       for (const b of w.builds.values()) if (b.d && Array.isArray(b.d.poly) && polysOverlap(d.poly, b.d.poly)) return { ok: false, reason: 'overlaps_build' };
+      for (const q of w.players.values()) {
+        if (!q || q.alive === false) continue;
+        if (Math.abs((Number(q.y) || 0) - d.top) > 2) continue;
+        if (polygonDistance(Number(q.x) || 0, Number(q.z) || 0, d.poly) < 0.28) return { ok: false, reason: 'overlaps_entity' };
+      }
       for (const [id, n] of Object.entries(cost)) if (!removeInventory(rec, id, n)) return { ok: false, reason: 'missing_materials' };
       const top = d.top, bottom = d.bottom;
       const nid = rec.nextBuildNid++;
@@ -763,7 +798,7 @@ class ActionRuntime {
     if (piece === 'wall' || piece === 'wall_window' || piece === 'wall_doorway') {
       const geo = this._buildGeometry(piece, host, act.params, p);
       if (geo.error) return { ok: false, reason: geo.error };
-      for (const b of w.builds.values()) if (b.d && (b.d.fid === host.nid || b.d.sup === host.nid) && b.d.e === geo.edge) return { ok: false, reason: 'edge_occupied' };
+      for (const b of w.builds.values()) if (b.owner === rec.id && b.d && (b.d.fid === host.nid || b.d.sup === host.nid) && b.d.e === geo.edge) return { ok: false, reason: 'edge_occupied' };
       d.descriptor = geo.descriptor;
     } else if (piece === 'floor_sq' || piece === 'floor_tri') {
       const geo = this._buildGeometry(piece, host, act.params, p);
@@ -851,6 +886,20 @@ class ActionRuntime {
     this.room.broadcast({ t: 'deploy:add', uid, owner: rec.id, nid, type: d.type, data: deployRec.data,
       ...(d.type === 'furnace' ? { state: furnace.cloneFurnaceState(deployRec.state) } : {}),
       ...(deployRec.state && (d.type === 'chest' || d.type === 'small_chest') ? { state: { items: cloneStacks(deployRec.state.items) } } : {}) });
+    // Close-range placement fallback: the placer may have stood within the
+    // new piece's clearance area (WorkerRunner could not plan a clear ring
+    // stance from a doorway node). Now that the real solid exists, push only
+    // the placer's body out with the same resolver the walker uses, so it is
+    // never left standing inside a freshly placed door or furniture item.
+    if (typeof this.room.getNavWorld === 'function') {
+      const nw = this.room.getNavWorld();
+      if (nw && typeof nw.resolveBody === 'function') {
+        const q = rec.player, pushed = nw.resolveBody(q.x, q.z, q.y, { radius: 0.25 });
+        if (pushed && pushed.hit && (Math.abs(pushed.x - q.x) > 1e-6 || Math.abs(pushed.z - q.z) > 1e-6)) {
+          q.x = pushed.x; q.z = pushed.z; this._broadcastState(rec);
+        }
+      }
+    }
     return { ok: true, result: { uid, nid, type: d.type, hostUid: d.hostUid, data: { ...deployRec.data }, base: d.base } };
   }
 
@@ -1171,6 +1220,6 @@ class ActionRuntime {
 module.exports = {
   ActionRuntime, countInventory, removeInventory, addInventory, inventoryCapacity,
   storageCount, storageCapacity, storageAdd, storageRemove, storageClone,
-  foundationPoly, polyEdges, edgeRect, pointInPoly, polysOverlap,
+  foundationPoly, polyEdges, edgeRect, pointInPoly, polysOverlap, polygonDistance,
   CHOP_REACH, CONTAINER_REACH, FURNACE_REACH, BUILD_REACH, DOOR_REACH,
 };

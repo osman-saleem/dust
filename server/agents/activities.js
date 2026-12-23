@@ -1,4 +1,5 @@
 'use strict';
+const { polygonDistance } = require('./actions');
 // Slice A of the post-navigation bot work: one shared activity/movement layer.
 //
 // This module does not replace WorkerRunner, tactics or missions. It gives them
@@ -103,6 +104,10 @@ class AgentActivityRuntime {
         const ringError = Math.abs(Math.hypot(end.x - targetX, end.z - targetZ) - r);
         if (ringError > 0.28) {
           if (!diagnostic) diagnostic = { reason: 'stance_ring_snap', wantedRing: r, gotDistance: Math.hypot(end.x - targetX, end.z - targetZ) };
+          continue;
+        }
+        if (Array.isArray(options.avoidPoly) && polygonDistance(end.x, end.z, options.avoidPoly) < (Number.isFinite(Number(options.avoidMargin)) ? Number(options.avoidMargin) : 0.3)) {
+          if (!diagnostic) diagnostic = { reason: 'stance_in_build_footprint' };
           continue;
         }
         if (Math.hypot(end.x - targetX, end.z - targetZ) > reach - 0.04) continue;
