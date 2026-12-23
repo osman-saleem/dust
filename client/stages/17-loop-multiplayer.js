@@ -32,6 +32,12 @@ function createGameMultiplayer() {
     lastLoadoutKey: '', loadoutTimer: 0,
     navSyncSeq: 0, navBaseColliders: null, navCircleCache: new WeakMap(), navSyncLast: null,
     navSyncTimer: 0, navSyncSig: null, navSyncCount: 0,
+    // Compact nav catalog cache: rebuilt ONLY when the collider list changed
+    // (add/remove hooks set navDirty) or a /walkto explicitly forces a sync.
+    // The old code walked every scenery collider, rebuilt arrays and hashed the
+    // whole flat list twice a second even when nothing had changed.
+    navDirty: true, navCatalogSig: null, navCircles: [], navFlat: [],
+    navStats: { calls: 0, rebuilds: 0, skipped: 0, sends: 0, lastMs: 0, lastRebuildMs: 0, maxMs: 0, totalMs: 0, lastTotal: 0, lastSig: null },
   };
   let statusEl = null, countEl = null, playersEl = null, roomEl = null, hudEl = null, workerEl = null, workerListEl = null;
 
@@ -498,15 +504,18 @@ function createGameMultiplayer() {
     peer.set(msg.nid, localId);
     const remap = (v) => (v == null ? v : (peer.has(v) ? peer.get(v) : v));
     d.id = localId; d.type = msg.type || d.type;
+    // Missing tier on old saves/snapshots defaults to Wood.
+    d.tier = normalizeTier(msg.tier != null ? msg.tier : d.tier);
     if (d.fid != null) d.fid = remap(d.fid);
     if (d.sup != null) d.sup = remap(d.sup);
     if (d.snapFloor != null) d.snapFloor = remap(d.snapFloor);
     const piece = {
-      type: d.type, id: localId, fid: d.fid, yaw: d.yaw, e: d.e, poly: d.poly,
+      type: d.type, id: localId, tier: d.tier, fid: d.fid, yaw: d.yaw, e: d.e, poly: d.poly,
       minY: d.minY, maxY: d.maxY, d, group: new THREE.Group(), meshes: [], colliders: [], floors: [],
     };
     if (d.x != null) { piece.x = d.x; piece.z = d.z; }
     withRemoteApply(() => buildPieceInto(d, piece.group, piece.colliders, piece.floors, false));
+    attachBuildVisualMeta(piece);
     for (const c of piece.colliders) c.buildPieceRef = piece;
     buildGroup.add(piece.group);
     BUILD.pieces.push(piece);
@@ -516,6 +525,21 @@ function createGameMultiplayer() {
     // client already enforced collapse before/at placement; a remote welcome
     // snapshot may arrive in arbitrary member order, so never destroy here.
     recalculateBuildingStability({ breakUnstable: false });
+  }
+
+  // Authoritative in-place tier change (build:tier). Only the visual children
+  // of this SAME group are swapped; colliders, floor regions, uid, links,
+  // doors and stability are untouched. No gibs/shards are spawned.
+  let lastBuildTierEvent = null;
+  function applyRemoteBuildTier(msg) {
+    if (!msg || !msg.uid || !isStructuralTier(msg.tier)) return false;
+    const p = BUILD.pieces.find((q) => q.netUid === msg.uid);
+    if (!p) return false;
+    if (normalizeTier(p.tier) === msg.tier) return true;
+    withRemoteApply(() => rebuildPieceTierVisual(p, msg.tier));
+    lastBuildTierEvent = { uid: msg.uid, tier: msg.tier, by: msg.by || null, at: performance.now(), pieceId: p.id };
+    S.hudDirty = true;
+    return true;
   }
 
   function applyRemoteBuildRemove(uid) {
@@ -535,8 +559,8 @@ function createGameMultiplayer() {
     if (hostId == null) return;
     let rec = null;
     withRemoteApply(() => {
-      if (msg.type === 'door') {
-        rec = placeDoor({ hostId, x: data.x, z: data.z, base: data.base, yaw: data.yaw });
+      if (isDoorType(msg.type)) {
+        rec = placeDoor({ type: msg.type, hostId, x: data.x, z: data.z, base: data.base, yaw: data.yaw });
       } else if (msg.type === 'ladder') {
         rec = placeLadder({ hostId, x: data.x, z: data.z, base: data.base, yaw: data.yaw,
           normal: { x: data.nx, z: data.nz }, tangent: { x: data.tx, z: data.tz } });
@@ -548,7 +572,7 @@ function createGameMultiplayer() {
       if (rec) {
         rec.netUid = msg.uid; rec.netNid = msg.nid; rec.netOwner = msg.owner;
         peerDeploy.set(msg.nid, rec.id);
-        if (rec.type === 'door') {
+        if (isDoorType(rec.type)) {
           applyDoorOpen(rec, data.open, instant !== false);
           if (data.lock) applyCodeLockState(rec, data.lock);
         }
@@ -1033,7 +1057,7 @@ function createGameMultiplayer() {
     // applied below. Remember the original type-4 cabin-only set for /walkto
     // static-obstacle sync; types 0/2/3 are always current terrain obstacles.
     if (!S.navBaseColliders) S.navBaseColliders = new Set(colliders.filter((c) => c && c.t === 4));
-    S.navSyncSig = null; S.navSyncTimer = 0;
+    S.navSyncSig = null; S.navSyncTimer = 0; S.navDirty = true; S.navCatalogSig = null; S.navCircles = []; S.navFlat = []; S.navCircleCache = new WeakMap();
     resetChatHistory(msg.chat || []);
     resetWorkerTasks(msg.tasks || []);
     S.localSeq = 1; S.peerBuilds.clear(); S.peerDeploys.clear(); clearRemotePlayers();
@@ -1244,6 +1268,42 @@ function createGameMultiplayer() {
     scene.add(navMeshPointsObject);
   }
 
+  // Server-authoritative inventory snapshot: build:add/build:upgrade charges
+  // are applied to the room's profile copy first, then pushed here so the local
+  // hotbar/inventory and the next loadout stream match exactly.
+  function applyInventorySet(msg) {
+    if (!msg || !Array.isArray(msg.inventory)) return false;
+    for (let i = 0; i < inv.length; i++) {
+      const s = msg.inventory[i];
+      const def = s && typeof s.id === 'string' ? ITEMS[s.id] : null;
+      const count = s ? Math.floor(Number(s.count)) : 0;
+      inv[i] = def && count > 0 ? { id: s.id, count: Math.min(Number.MAX_SAFE_INTEGER, count) } : null;
+    }
+    S.lastInventorySet = { reason: msg.reason || '', uid: msg.uid || null, cost: msg.cost || null, at: performance.now() };
+    renderSlots();
+    selectHotbar(selected);
+    syncLoadoutNow(true);
+    return true;
+  }
+  function buildFeedback(text) {
+    if (typeof addChatMessage === 'function') addChatMessage({ from: 'system', name: 'Build', color: '#e9b765', text, system: true });
+  }
+  // A rejected optimistic local placement is removed without debris/shards and
+  // without refund side effects: the server never charged this client.
+  function applyBuildRejected(msg) {
+    S.lastBuildReject = { uid: msg.uid || null, nid: msg.nid || null, reason: msg.reason || 'rejected', at: performance.now() };
+    const uid = msg.uid || null;
+    const p = BUILD.pieces.find((q) => (uid && q.netUid === uid) || (q.netNid === msg.nid && q.netOwner === S.id));
+    if (p) withRemoteApply(() => removePiece(p, { debris: false, stability: false }));
+    buildFeedback('Placement rejected: ' + String(msg.reason || 'server said no').replace(/_/g, ' ') + '. No resources were charged.');
+    return !!p;
+  }
+  function applyBuildUpgradeRejected(msg) {
+    S.lastUpgradeReject = { uid: msg.uid || null, tier: msg.tier || null, reason: msg.reason || 'rejected', at: performance.now() };
+    buildFeedback('Upgrade rejected: ' + String(msg.reason || 'server said no').replace(/_/g, ' ') + '. The piece is unchanged.');
+    return true;
+  }
+
   function handleMessage(msg) {
     switch (msg.t) {
       case 'welcome': applyWelcome(msg); break;
@@ -1259,6 +1319,7 @@ function createGameMultiplayer() {
       case 'player:heal': applyPlayerHeal(msg); break;
       case 'player:fed': applyPlayerFed(msg); break;
       case 'inventory:grant': applyInventoryGrant(msg); break;
+      case 'inventory:set': applyInventorySet(msg); break;
       case 'gun:fire': applyRemoteGunShot(msg); break;
       case 'player:leave': removeRosterPlayer(msg.id); break;
       case 'clock':
@@ -1283,24 +1344,27 @@ function createGameMultiplayer() {
       case 'berry:ripe': applyBerryRipeMessage(msg); break;
       case 'build:add': applyRemoteBuildAdd(msg); break;
       case 'build:remove': applyRemoteBuildRemove(msg.uid); break;
+      case 'build:tier': applyRemoteBuildTier(msg); break;
+      case 'build:rejected': applyBuildRejected(msg); break;
+      case 'build:upgrade:rejected': applyBuildUpgradeRejected(msg); break;
       case 'deploy:add': applyRemoteDeployAdd(msg, false); break;
       case 'deploy:remove': applyRemoteDeployRemove(msg.uid); break;
       case 'door:set': {
         if (msg.by === S.id) break;
         const rec = findDeployByNet(msg.uid);
-        if (rec && rec.type === 'door') applyDoorOpen(rec, msg.open, false);
+        if (rec && isDoorType(rec.type)) applyDoorOpen(rec, msg.open, false);
         break;
       }
       case 'lock:set': {
         const rec = findDeployByNet(msg.uid);
-        if (!rec || rec.type !== 'door') break;
+        if (!rec || !isDoorType(rec.type)) break;
         applyCodeLockState(rec, msg.lock);
         if (codePadOpen && codePadDoorRec === rec && msg.authorizedBy === S.id) closeCodePad(true);
         break;
       }
       case 'lock:zap': {
         const rec = findDeployByNet(msg.uid);
-        if (!rec || rec.type !== 'door') break;
+        if (!rec || !isDoorType(rec.type)) break;
         triggerCodeLockZap(rec);
         if (codePadOpen && codePadDoorRec === rec) {
           codePadEntry = '';
@@ -1322,7 +1386,7 @@ function createGameMultiplayer() {
       }
       case 'lock:knock': {
         const rec = findDeployByNet(msg.uid);
-        if (rec && rec.type === 'door' && msg.by !== S.id) knockDoor(rec, true);
+        if (rec && isDoorType(rec.type) && msg.by !== S.id) knockDoor(rec, true);
         break;
       }
       case 'furnace:set': {
@@ -1395,12 +1459,16 @@ function createGameMultiplayer() {
     if (!client.online) return;
     client.op('build:remove', { uid: piece.netUid || ownUid('b', piece.id) });
   }
+  function publishBuildUpgrade(piece, tier) {
+    if (!client.online || !piece) return false;
+    return client.op('build:upgrade', { uid: piece.netUid || ownUid('b', piece.id), tier });
+  }
   function publishDeployAdd(rec) {
     if (!client.online) return;
     const uid = ownUid('e', rec.id);
     rec.netUid = uid; rec.netNid = rec.id; rec.netOwner = S.id;
     let data;
-    if (rec.type === 'door') data = { hostNid: rec.hostId, x: rec.x, z: rec.z, base: rec.base, yaw: rec.yaw, open: !!rec.open };
+    if (isDoorType(rec.type)) data = { hostNid: rec.hostId, x: rec.x, z: rec.z, base: rec.base, yaw: rec.yaw, open: !!rec.open };
     else if (rec.type === 'ladder') data = { hostNid: rec.hostId, x: rec.x, z: rec.z, base: rec.base, yaw: rec.yaw,
       nx: rec.normal.x, nz: rec.normal.z, tx: rec.tangent.x, tz: rec.tangent.z };
     else if (rec.type === 'chest' || rec.type === 'small_chest') data = { hostNid: rec.hostId, x: rec.x, z: rec.z, base: rec.base, yaw: rec.yaw, supportType: rec.supportType };
@@ -1414,31 +1482,31 @@ function createGameMultiplayer() {
     client.op('deploy:remove', { uid: rec.netUid || ownUid('e', rec.id) });
   }
   function publishDoor(door) {
-    if (!client.online || !door || door.type !== 'door') return;
+    if (!client.online || !door || !isDoorType(door.type)) return;
     client.op('door:set', { uid: door.netUid || ownUid('e', door.id), open: !!door.open });
   }
   function publishLockPlace(door, side) {
-    if (!client.online || !door || door.type !== 'door') return;
+    if (!client.online || !door || !isDoorType(door.type)) return;
     client.op('lock:place', { uid: door.netUid || ownUid('e', door.id), side: side === -1 ? -1 : 1 });
   }
   function publishLockSetCode(door, code) {
-    if (!client.online || !door || door.type !== 'door') return;
+    if (!client.online || !door || !isDoorType(door.type)) return;
     client.op('lock:code', { uid: door.netUid || ownUid('e', door.id), code: String(code) });
   }
   function publishLockAuthorize(door, code) {
-    if (!client.online || !door || door.type !== 'door') return;
+    if (!client.online || !door || !isDoorType(door.type)) return;
     client.op('lock:authorize', { uid: door.netUid || ownUid('e', door.id), code: String(code) });
   }
   function publishLockUnlock(door) {
-    if (!client.online || !door || door.type !== 'door') return;
+    if (!client.online || !door || !isDoorType(door.type)) return;
     client.op('lock:unlock', { uid: door.netUid || ownUid('e', door.id) });
   }
   function publishLockRemove(door) {
-    if (!client.online || !door || door.type !== 'door') return;
+    if (!client.online || !door || !isDoorType(door.type)) return;
     client.op('lock:remove', { uid: door.netUid || ownUid('e', door.id) });
   }
   function publishLockKnock(door) {
-    if (!client.online || !door || door.type !== 'door') return;
+    if (!client.online || !door || !isDoorType(door.type)) return;
     client.op('lock:knock', { uid: door.netUid || ownUid('e', door.id) });
   }
   function publishFurnace(rec) {
@@ -1618,28 +1686,41 @@ function createGameMultiplayer() {
     }
     S.navCircleCache.set(c, out); return out;
   }
-  // Send the current collision catalog to the server in bounded chunks when
-  // its compact signature changes. The catalog is derived scene data, not
-  // saved room state; every real change gets a fresh sequence number. It is
-  // checked shortly after online, re-checked twice a second in update(), and
-  // forced before a /walkto chat message so a newly spawned piece is included
-  // in that very route. add/remove of dynamic trees, resource nodes, logs or
-  // rocks therefore revises the server's walkable overlay live.
-  function syncNavObstaclesNow() {
-    if (!client.online || !S.online) return null;
+  // Rebuild the compact triples/flat/hash ONLY when the collider list changed
+  // (add/remove hooks mark S.navDirty) or /walkto explicitly forces it. The
+  // 0.5 s periodic check now just reads the cached signature and returns — no
+  // full collider walk, no array rebuild, no whole-list hash while idle.
+  function rebuildNavCatalogNow() {
+    const t0 = performance.now();
     const circles = [];
     for (const c of colliders) { const triple = navObstacleTriple(c); if (triple) circles.push(triple); }
-    const flat = [];
-    for (const t of circles) { flat.push(t[0], t[1], t[2]); }
+    const flat = new Array(circles.length * 3);
+    let k = 0;
+    for (const t of circles) { flat[k++] = t[0]; flat[k++] = t[1]; flat[k++] = t[2]; }
     let hash = 2166136261;
     for (let i = 0; i < flat.length; i++) { hash ^= flat[i] | 0; hash = Math.imul(hash, 16777619); }
     const sig = flat.length + ':' + (hash >>> 0);
+    S.navCircles = circles; S.navFlat = flat; S.navCatalogSig = sig;
+    S.navDirty = false;
+    const ms = performance.now() - t0;
+    const st = S.navStats; st.rebuilds++; st.lastRebuildMs = ms; st.lastTotal = circles.length;
+    return sig;
+  }
+  function syncNavObstaclesNow(force) {
+    if (!client.online || !S.online) return null;
+    const t0 = performance.now(), st = S.navStats;
+    st.calls++;
+    let sig;
+    if (S.navDirty || force === true || S.navCatalogSig === null) sig = rebuildNavCatalogNow();
+    else { st.skipped++; sig = S.navCatalogSig; }
+    const ms = performance.now() - t0; st.lastMs = ms; st.totalMs += ms; if (ms > st.maxMs) st.maxMs = ms;
     if (sig === S.navSyncSig) return S.navSyncLast;
+    const circles = S.navCircles, flat = S.navFlat;
     const seq = ++S.navSyncSeq, parts = Math.max(1, Math.ceil(circles.length / 3000));
     for (let part = 0; part < parts; part++) {
       client.op('nav:obstacles', { v: 1, seq, total: circles.length, parts, part, circles: flat.slice(part * 9000, (part + 1) * 9000) });
     }
-    S.navSyncSig = sig; S.navSyncCount++;
+    S.navSyncSig = sig; S.navSyncCount++; st.sends++; st.lastSig = sig;
     S.navSyncLast = { seq, total: circles.length, parts, sig, at: performance.now() };
     return S.navSyncLast;
   }
@@ -1650,7 +1731,7 @@ function createGameMultiplayer() {
     // /spawnbot needs a real world-space look-ray hit. screenToGround's normal
     // build-aim fallback would invent a point when looking at the sky, so use
     // strict mode: no hit simply sends no target and the server explains why.
-    if (/^\/(?:spawnbot|spawnnode|spawntree|spawnhemp|tactics|basegen|base|mission|campaign|walkto|builddemo|buildstatus)(?:\s|$)/i.test(raw.trim())) {
+    if (/^\/(?:spawnbot|spawnnode|spawntree|spawnhemp|tactics|basegen|base|mission|campaign|walkto|builddemo|buildrequest|buildstatus)(?:\s|$)/i.test(raw.trim())) {
       // /walkto aims at the surface really under the crosshair (real building
       // meshes first: a ground-floor slab inside a roofed hut, a stair tread,
       // or open ground); the other commands keep the strict height-field hit.
@@ -1659,11 +1740,11 @@ function createGameMultiplayer() {
         : screenToGround(window.innerWidth / 2, window.innerHeight / 2, { strict: true });
       if (hit) payload.target = [+hit.x.toFixed(4), +hit.y.toFixed(4), +hit.z.toFixed(4)];
     }
-    if (/^\/(?:work|builddemo|buildstatus)(?:\s|$)/i.test(raw.trim())) {
+    if (/^\/(?:work|builddemo|buildrequest|buildstatus)(?:\s|$)/i.test(raw.trim())) {
       const hit = screenToGround(window.innerWidth / 2, window.innerHeight / 2, { strict: true });
       if (hit) {
         payload.target = [+hit.x.toFixed(4), +hit.y.toFixed(4), +hit.z.toFixed(4)];
-        const buildDemo = /^\/(?:builddemo|buildstatus)(?:\s|$)/i.test(raw.trim());
+        const buildDemo = /^\/(?:builddemo|buildrequest|buildstatus)(?:\s|$)/i.test(raw.trim());
         const resourceRadius = buildDemo ? 56 : 22, treeRadius = buildDemo ? 64 : 42;
         // The rendered deterministic scenery is the catalog source for this
         // sandbox command. Only nearby physical identities/locations are sent;
@@ -1681,7 +1762,7 @@ function createGameMultiplayer() {
     // ordered WebSocket: all chunks arrive before chat:send). The server's
     // planner then avoids trees, ore/resource rocks, logs, boulders and cabin
     // boxes; dynamic constructed bases/doors are a later navigation slice.
-    if (/^\/walkto(?:\s|$)/i.test(raw.trim())) syncNavObstaclesNow();
+    if (/^\/walkto(?:\s|$)/i.test(raw.trim())) syncNavObstaclesNow(true);
     return client.op('chat:send', payload);
   }
 
@@ -1732,6 +1813,10 @@ function createGameMultiplayer() {
     if (S.hudDirty || S.hudTimer <= 0) renderHud();
   }
 
+  // Collider add/remove hooks (stage 04) only flip this cheap dirty flag. The
+  // next periodic check then rebuilds once; unchanged ticks do zero work.
+  window.__dustNavColliderChanged = () => { S.navDirty = true; };
+
   return {
     start() { client.start(); },
     get online() { return client.online; },
@@ -1754,7 +1839,7 @@ function createGameMultiplayer() {
     },
     get remoteArrows() { return [...S.remoteArrows.values()]; },
     get botTasks() { return [...S.tasks.values()].map((t) => JSON.parse(JSON.stringify(t))); },
-    get stats() { return { localDropUpdates: S.localDropUpdates, lastSendAt: S.lastSendAt, status: client.status, navSync: S.navSyncLast ? { ...S.navSyncLast } : null, navSyncCount: S.navSyncCount }; },
+    get stats() { return { localDropUpdates: S.localDropUpdates, lastSendAt: S.lastSendAt, status: client.status, navSync: S.navSyncLast ? { ...S.navSyncLast } : null, navSyncCount: S.navSyncCount, navSyncStats: { ...S.navStats, dirty: !!S.navDirty, catalogSig: S.navCatalogSig, colliders: colliders.length }, lastBuildReject: S.lastBuildReject || null, lastUpgradeReject: S.lastUpgradeReject || null, lastInventorySet: S.lastInventorySet || null, lastBuildTierEvent: lastBuildTierEvent ? { ...lastBuildTierEvent } : null }; },
     get chat() { return { open: chatOpen, messages: chatMessages.map((m) => ({ ...m })), input: chatInputEl ? chatInputEl.value : '' }; },
     client,
     update,
@@ -1762,7 +1847,7 @@ function createGameMultiplayer() {
     syncLoadoutNow,
     publishPlayerHit, publishGunFire, notifyRespawn, publishDeath, publishBackpackSet,
     playerCanCarryArrow, isPlayerPresent, capturePlayerEmbed,
-    publishBuildAdd, publishBuildRemove, publishDeployAdd, publishDeployRemove, publishDoor, publishFurnace, publishChest,
+    publishBuildAdd, publishBuildRemove, publishBuildUpgrade, publishDeployAdd, publishDeployRemove, publishDoor, publishFurnace, publishChest,
     publishLockPlace, publishLockSetCode, publishLockAuthorize, publishLockUnlock, publishLockRemove, publishLockKnock,
     publishDropAdd, publishDropUpdate, publishDropRemove,
     armC4: publishC4Arm,
@@ -1792,6 +1877,7 @@ animate();
 // Debug hook for browser console inspection.
 window.__island = { scene, camera, renderer, terrain, water, sampleTerrain, groundAt, playerGroundAt, cabin, floorRegions, addItem, items: ITEMS, itemModels: ITEM_MODELS, player: { pos, vel }, keys, get walkSpeed() { return WALK_SPEED; }, get runSpeed() { return RUN_SPEED; }, get airMove() { return AIR_MOVE; }, get airControl() { return AIR_CONTROL; }, get jumpVelocity() { return JUMP_VELOCITY; }, get jumpHeight() { return JUMP_HEIGHT; }, get wallTopMargin() { return WALL_TOP_MARGIN; }, setYaw: (v) => { yaw = v; headYaw = v; }, setPitch: (v) => { pitch = v; }, get yaw() { return yaw; }, get headYaw() { return headYaw; }, get altHeld() { return altHeld; }, get optionsOpen() { return optionsOpen; }, get started() { return started; }, warp: (x, z) => { pos.set(x, groundAt(x, z), z); vel.set(0, 0, 0); onGround = true; }, tick: updatePlayer, get onGround() { return onGround; }, get landPause() { return landPause; }, colliderCount: colliders.length, colliders, treeCount, trees, CHOP_HITS, TREE_WOOD_PER_HIT, RESOURCE_NODE_HITS, resourceNodes, resourceTypes: RESOURCE_TYPES, get sparkStats() { return { ...SPARK_STATS, active: sparks.length }; }, get swingState() { const pose = swingT >= 0 && swingTool && SWING_ANIM[swingTool] ? swingPose(swingTool, THREE.MathUtils.clamp(swingT, 0, 1)) : null; return { t: swingT, tool: swingTool, cooldown: swingCooldown, primaryHeld, pose }; }, swing: startSwing, pickaxeHit, chopHit, get swingCfg() { return { axe: { ...SWING_CFG.axe }, pickaxe: { ...SWING_CFG.pickaxe } }; }, swingPoseAt: (tool, u) => swingPose(tool, u), get swingAnimKeys() { return SWING_ANIM; }, get swinging() { return swingT >= 0; }, get vm() { return vmId; }, get vmGroup() { return vmGroup; }, get vmBowRest() { return { p: VM_BOW_REST.p.slice(), r: VM_BOW_REST.r.slice() }; }, get vmBowAim() { return { p: VM_BOW_AIM.p.slice(), r: VM_BOW_AIM.r.slice() }; }, get vmSway() { return { phase: VM_SWAY.phase, blend: VM_SWAY.blend, sprintMix: VM_SWAY.sprintMix, rate: VM_SWAY.rate, offset: { ...VM_SWAY.offset } }; }, get sprintingNow() { return playerSprinting; }, get bow() { return { drawTime: BOW.drawTime, chambered: BOW.chambered, magazineSize: BOW.magazineSize, drawing: BOW.drawing, drawT: BOW.drawT, drawProgress: BOW.drawing ? BOW.drawT / BOW.drawTime : 0, ready: BOW.ready, rmbHeld: BOW.rmbHeld, shots: BOW.shots, ammo: countArrows(), returnT: BOW.returnT, returnTime: BOW.returnTime }; }, get bowArrowView() { return vmBowArrow; }, get bowTipNdc() { return bowTipNdcNow(); }, get arrowProjectiles() { return flyingArrows; }, get arrowSpeed() { return ARROW_SPEED; }, bowStart: startBowDraw, bowRelease: releaseBowDraw, bowFire: tryFireBow, get vmLookSway() { return { yawVel: VM_LOOK.yawVel, pitchVel: VM_LOOK.pitchVel, rawYawVel: VM_LOOK.rawYawVel, rawPitchVel: VM_LOOK.rawPitchVel, targetX: VM_LOOK.targetX, targetY: VM_LOOK.targetY, x: VM_LOOK.x, y: VM_LOOK.y, maxX: VM_LOOK.maxX, maxY: VM_LOOK.maxY, ref: VM_LOOK.ref, velTau: VM_LOOK.velTau, offsetTau: VM_LOOK.offsetTau }; }, treeDebug, treePositions, treeBillboards, get treeSpCounts() { return SPECIES.map((s) => s.trees.length); }, species: SPECIES.map((s) => ({ id: s.id, trunkColor: s.trunkColor, canopyColor: s.canopyColor })), boulderCount, boulderPositions, logCount, branchCount, logPositions, branchPositions, woodDiag, setDayTime: (t) => { timeOfDay = ((t % 1) + 1) % 1; if (MP && MP.online) MP.setClock(timeOfDay); }, dayLength: DAY_LENGTH, get timeOfDay() { return timeOfDay; }, chat: { get open() { return chatOpen; }, get messages() { return chatMessages; }, get input() { return chatInputEl.value; }, openChat, closeChat, sendChatMessage }, inventory: { slots: inv, dropped, defaults: () => makeDefaultInventory(), get open() { return invOpen; }, get selected() { return selected; }, get target() { return target; }, toggle: toggleInventory, selectHotbar, throwItem, tryPickup, setLocked: (v) => { locked = v; syncOverlay(); } }, build: buildAPI, deploy: deployAPI, furnace: deployAPI, foliage: foliageAPI, treeModels: treeModelAPI, buildModels: buildModelsAPI, shortGrass: shortGrassAPI, grass: shortGrassAPI, multiplayer: MP, damagePlayer, respawnPlayer, get vitals() { return vitalsSnapshot(); }, get bloodStats() { return { ...BLOOD_STATS, active: bloodDrops.length, config: BLOOD_CONFIG }; }, get arrowHitStats() { return { ...ARROW_HIT_STATS }; }, spawnBloodSplatter, get billboardDist() { return BILLBOARD_DIST; }, backpacks: backpackAPI, corpses: corpseAPI, buildingShards: buildingShardsAPI, guns: gunAPI, GUN_VIEW_POSES, gunViewCamera, gunViewScene, get vmGunPose() { return isGunViewId(vmId) ? { id: vmId, reference: GUN_VIEW_POSES[vmId].reference, rest: GUN_VIEW_POSES[vmId].rest, position: vmGroup.position.toArray(), rotation: vmGroup.rotation.toArray().slice(0, 3), quaternion: vmGroup.quaternion.toArray(), groupScale: vmGroup.scale.toArray(), modelScale: GUN_VIEW_POSES[vmId].scale, cameraFov: gunViewCamera.fov, overlayPass: vmGroup.parent === gunViewCamera, children: vmMesh ? vmMesh.children.length : 0 } : null; } };
 
+window.__island.upgrade = upgradeAPI;
 Object.defineProperty(window.__island, 'viewmodelLighting', {
   enumerable: true,
   get() {
@@ -1862,6 +1948,7 @@ function animate() {
   updateWater(clock.elapsedTime);
   updatePickupUI();
   updateBuild(dt);
+  updateBuildingLOD();
   updateShortGrass(dt);
   MP.update(dt);
   updateGunTracers(dt);

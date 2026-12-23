@@ -665,10 +665,16 @@ const cells = new Array(GW * GW).fill(null);
 // Kept in the collision stage (before resources/build stages) because world
 // generation registers colliders while the stages load. Grid + arrays stay
 // in sync; removing a piece removes it from both the flat list and its cell.
+// Visual-only rebuilds (tier swaps) run the canonical builder but must not
+// re-register physics. These guards mute the global grid/floor registration for
+// that synchronous call only; ordinary placement never changes them.
+let mutePhysicsRegistration = 0;
 function addCollider(c) {
+  if (mutePhysicsRegistration) return;
   colliders.push(c);
   const k = Math.floor((c.z + COFF) / CELL) * GW + Math.floor((c.x + COFF) / CELL);
   (cells[k] || (cells[k] = [])).push(c);
+  if (window.__dustNavColliderChanged) window.__dustNavColliderChanged();
 }
 function removeCollider(c) {
   const idx = colliders.indexOf(c);
@@ -676,8 +682,9 @@ function removeCollider(c) {
   const k = Math.floor((c.z + COFF) / CELL) * GW + Math.floor((c.x + COFF) / CELL);
   const cell = cells[k];
   if (cell) { const j = cell.indexOf(c); if (j >= 0) cell.splice(j, 1); }
+  if (window.__dustNavColliderChanged) window.__dustNavColliderChanged();
 }
-function addFloor(f) { floorRegions.push(f); }
+function addFloor(f) { if (!mutePhysicsRegistration) floorRegions.push(f); }
 function removeFloor(f) { const i = floorRegions.indexOf(f); if (i >= 0) floorRegions.splice(i, 1); }
 for (const c of colliders) {
   const k = Math.floor((c.z + COFF) / CELL) * GW + Math.floor((c.x + COFF) / CELL);

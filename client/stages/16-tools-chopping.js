@@ -35,6 +35,12 @@ const SWING_ANIM = {
     hit: { p: [-0.018, 0.026, -0.458], r: [-0.05, -0.90, 0.15], s: [1.14, 1.16, 1.14] },
     follow: { p: [-0.096, -0.112, -0.452], r: [-0.27, -0.67, 0.30], s: [1.03, 1.04, 1.03] },
   },
+  // Short mallet tap shown when a hammer upgrade is accepted.
+  hammer: {
+    windup: { p: [0.39, 0.16, -0.50], r: [0.52, -1.25, -0.24], s: [0.97, 0.97, 0.97] },
+    hit: { p: [-0.015, 0.02, -0.47], r: [-0.08, -0.92, 0.12], s: [1.06, 1.08, 1.06] },
+    follow: { p: [-0.07, -0.09, -0.47], r: [-0.30, -0.78, 0.26], s: [1.02, 1.03, 1.02] },
+  },
 };
 
 // Smooth (C1 at all joins) per-tool swing pose for normalized swing progress
@@ -136,7 +142,7 @@ function swingAngle(u) {
 
 function updateSwing(dt) {
   if (swingCooldown > 0) swingCooldown = Math.max(0, swingCooldown - dt);
-  const tool = (vmId === 'axe' || vmId === 'pickaxe') ? vmId : null;
+  const tool = (vmId === 'axe' || vmId === 'pickaxe' || vmId === 'hammer') ? vmId : null;
   if (!tool || !hasPointerControl() || invOpen || BUILD.mode === 'build') {
     primaryHeld = false;
     swingT = -1; swingTool = null;
@@ -147,7 +153,7 @@ function updateSwing(dt) {
     swingT += dt / cfg.duration;
     if (swingT >= cfg.impact && !swingHit) {
       swingHit = true;
-      if (swingTool === 'pickaxe') pickaxeHit(); else chopHit();
+      if (swingTool === 'pickaxe') pickaxeHit(); else if (swingTool === 'axe') chopHit();
     }
     if (swingT >= 1) { swingT = -1; swingTool = null; }
   }

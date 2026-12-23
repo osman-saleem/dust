@@ -102,6 +102,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   const setup = await ev(async () => {
     const isl = window.__island; const p = isl.player.pos;
+    // Human structural placement is now charged: give the player real Wood
+    // (the reusable build_plan is already in the default hotbar) and sync the
+    // authoritative profile inventory before the debug placeAt fixtures.
+    isl.addItem('wood', 2000); renderSlots(); isl.multiplayer.syncLoadoutNow(true);
+    await new Promise((r) => setTimeout(r, 280));
     let main = null;
     for (const [dx, dz] of [[2, -3], [3, -3], [-2, -3], [2, 3], [-2, -4], [4, -2], [0, -4], [0, 4], [4, 0], [-4, 0], [6, 2], [-6, 2]]) {
       const x = p.x + dx, z = p.z + dz; const r = isl.build.placeAt('foundation_sq', { type: 'foundation_sq', x, z, yaw: 0 });

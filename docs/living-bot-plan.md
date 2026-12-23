@@ -582,3 +582,7 @@ These are game-design choices, not reasons to delay the integration work:
   constructed pieces through shared game rules. The generated target should be
   expensive in real play; the sandbox `/basegen` command can remain a deliberate
   free placement tool distinct from bot construction.
+
+## Status note (2026-12-22 owner-trial follow-up)
+
+The building-piece/tier/hammer/door handoff is implemented on owner-trial branch `feature/building-tiers`; see the README section "Building tiers, hammer upgrades and door family (owner trial, 2026-12-22)" and the appended `todo-progress.md` entry for exact behavior, cost tables, C4 thresholds and verification. Blueprint construction now prices every structural piece and upgrade through `shared/building-pieces.js` (Wood only for blueprints/bots; humans pay for new placements and hammer upgrades; all-Wood hut raw demand 1520 wood + 200 stone). Slice C organic discovery / survival choice / ordinary-bot combat and raids remain out of scope and untouched.

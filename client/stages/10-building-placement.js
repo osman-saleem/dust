@@ -3,6 +3,13 @@
 // Loaded in manifest order by client/boot.js as a classic script so stages share
 // the same global lexical environment. See client/README.md before editing.
 // ---------------- Building system ----------------
+// Shared building-piece + tier manifest (shared/building-pieces.js). This is
+// the only structural piece/tier/cost/C4 table; these names are stage-wide.
+const {
+  TIERS, PIECES, normalizeTier, isStructuralPiece, isStructuralTier, tierIndex,
+  buildCost, upgradeCost, buildC4Hits, isDoorType, DOOR_TYPES, doorC4Hits,
+  detailBuilderKey, lodBuilderKey, BUILD_LOD_DISTANCE,
+} = globalThis.DustBuildingPieces;
 // ============================================================
 // Eight piece types build on a shared 3 m module: foundations are placed
 // freely at the aim point (equilateral triangles get the same side length as
@@ -56,7 +63,30 @@ const buildMatStoneD = new THREE.MeshStandardMaterial({ color: 0x625f59, roughne
 const buildMatMortar = new THREE.MeshStandardMaterial({ color: 0x46423c, roughness: 1 });
 const buildMatIronD = new THREE.MeshStandardMaterial({ color: 0x333940, roughness: 0.55, metalness: 0.55 });
 const buildMatBrassD = new THREE.MeshStandardMaterial({ color: 0xcda14b, roughness: 0.4, metalness: 0.6 });
-for (const m of [buildMatStone, buildMatPlank, buildMatPlankD, buildMatGlass, buildMatPlankL, buildMatPlankR, buildMatTimber, buildMatTimberL, buildMatStoneL, buildMatStoneD, buildMatMortar, buildMatIronD, buildMatBrassD]) capFog(m);
+// Stone / Metal / High Quality Metal structural palettes. Each tier gets its
+// own material family plus its own high-detail geometry builders (stage 11).
+const buildMatBlock = new THREE.MeshStandardMaterial({ color: 0x8f8c83, roughness: 1 });
+const buildMatBlockL = new THREE.MeshStandardMaterial({ color: 0xb2ada1, roughness: 1 });
+const buildMatBlockD = new THREE.MeshStandardMaterial({ color: 0x6c6a64, roughness: 1 });
+const buildMatSteel = new THREE.MeshStandardMaterial({ color: 0x69747e, roughness: 0.52, metalness: 0.62 });
+const buildMatSteelL = new THREE.MeshStandardMaterial({ color: 0x99a6b1, roughness: 0.42, metalness: 0.68 });
+const buildMatSteelD = new THREE.MeshStandardMaterial({ color: 0x3b444d, roughness: 0.58, metalness: 0.6 });
+const buildMatSteelTrim = new THREE.MeshStandardMaterial({ color: 0x8b98a4, roughness: 0.36, metalness: 0.75 });
+const buildMatHq = new THREE.MeshStandardMaterial({ color: 0x35424f, roughness: 0.28, metalness: 0.82 });
+const buildMatHqL = new THREE.MeshStandardMaterial({ color: 0xaebcca, roughness: 0.2, metalness: 0.9 });
+const buildMatHqD = new THREE.MeshStandardMaterial({ color: 0x1d2630, roughness: 0.34, metalness: 0.8 });
+const buildMatHqGold = new THREE.MeshStandardMaterial({ color: 0xe2bc64, roughness: 0.22, metalness: 0.88 });
+for (const m of [buildMatStone, buildMatPlank, buildMatPlankD, buildMatGlass, buildMatPlankL, buildMatPlankR, buildMatTimber, buildMatTimberL, buildMatStoneL, buildMatStoneD, buildMatMortar, buildMatIronD, buildMatBrassD,
+  buildMatBlock, buildMatBlockL, buildMatBlockD, buildMatSteel, buildMatSteelL, buildMatSteelD, buildMatSteelTrim, buildMatHq, buildMatHqL, buildMatHqD, buildMatHqGold]) capFog(m);
+// Far-LOD solid-colour materials: one per tier, shared by every piece/tier far
+// primitive. LOD meshes are never colliders and never carry buildDetail flags.
+const buildLodMats = {
+  wood: new THREE.MeshStandardMaterial({ color: 0x927453, roughness: 1 }),
+  stone: new THREE.MeshStandardMaterial({ color: 0x908d85, roughness: 1 }),
+  metal: new THREE.MeshStandardMaterial({ color: 0x6f7b86, roughness: 0.6, metalness: 0.4 }),
+  high_quality_metal: new THREE.MeshStandardMaterial({ color: 0x596b7d, roughness: 0.35, metalness: 0.6 }),
+};
+for (const m of Object.values(buildLodMats)) capFog(m);
 
 // Ghost preview material: recoloured green/red per frame from validity.
 const buildGhostMat = new THREE.MeshBasicMaterial({
@@ -74,6 +104,7 @@ const buildRivetGeo = new THREE.IcosahedronGeometry(1, 0);
 function addBuildDetail(group, x, y, z, ry) {
   const det = new THREE.Group();
   det.name = 'build-detail';
+  det.userData.buildHigh = true;
   det.position.set(x || 0, y || 0, z || 0);
   if (ry) det.rotation.y = ry;
   group.add(det);
@@ -317,18 +348,9 @@ function pointInPoly(p, poly) {
 
 // Ordered piece list = radial menu order (one wedge per entry, evenly spaced)
 // and Q/wheel cycle order.
-const BUILD_PIECES = [
-  { id: 'foundation_sq', name: 'Square Foundation', desc: 'Every structure starts on a solid base.' },
-  { id: 'foundation_tri', name: 'Triangle Foundation', desc: 'A wedge for angled corners.' },
-  { id: 'wall', name: 'Wall', desc: 'Raises the walls of your build.' },
-  { id: 'wall_window', name: 'Window Wall', desc: 'A wall that lets the light in.' },
-  { id: 'wall_doorway', name: 'Doorway Wall', desc: 'Leaves a way through.' },
-  { id: 'floor_sq', name: 'Square Floor', desc: 'Covers the ground beneath.' },
-  { id: 'floor_tri', name: 'Triangle Floor', desc: 'Fills odd corners of a floor.' },
-  { id: 'stairs', name: 'Stairs', desc: 'A straight flight between levels.' },
-  { id: 'l_stairs', name: 'L Stairs', desc: 'Turns a corner, climbing off a floor.' },
-  { id: 'u_stairs', name: 'U Stairs', desc: 'Doubles back, climbing off a floor.' },
-];
+// Ordered piece list = radial menu order and Q/wheel cycle order. Ids, names,
+// descriptions and order all come from the shared manifest.
+const BUILD_PIECES = PIECES.map((p) => ({ id: p.id, name: p.name, desc: p.desc }));
 
 // Line-art pictograms for the radial ring and its hub (48x48, stroked with
 // currentColor so the ring reads red and the highlight reads white).

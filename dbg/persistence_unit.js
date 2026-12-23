@@ -201,7 +201,7 @@ function fakeClient(room, opts = {}) {
     const w1 = c1.sent.find((m) => m.t === 'welcome'), w2 = c2.sent.find((m) => m.t === 'welcome');
     const firstIds = { id: c1.id, id2: c2.id, token: w1.you.token, restored: w1.you.restored, you2: w2.you.restored };
     room.onClientMessage(c1, { t: 'op', op: 'player:state', state: { x: 1.25, y: 2.5, z: -3.75, yaw: 0.5, headYaw: 0.6, pitch: -0.25, health: 72, alive: true, tool: 'bow', onGround: true, moving: false, sprinting: false, speed: 0 } });
-    room.onClientMessage(c1, { t: 'op', op: 'player:loadout', inventory: [{ id: 'stone', count: 7 }, null, { id: 'axe', count: 1 }], selected: 2,
+    room.onClientMessage(c1, { t: 'op', op: 'player:loadout', inventory: [{ id: 'stone', count: 7 }, null, { id: 'axe', count: 1 }, { id: 'build_plan', count: 1 }, { id: 'wood', count: 423 }], selected: 2,
       guns: { magazines: { rifle: 9, uzi: 12 }, futureGunField: 'keep' }, bow: { chambered: 1, futureBowField: 3 } });
     room.onClientMessage(c1, { t: 'op', op: 'chat:send', text: 'hello persisted room' });
     room.onClientMessage(c1, { t: 'op', op: 'clock:set', timeOfDay: 0.125 });
@@ -213,9 +213,15 @@ function fakeClient(room, opts = {}) {
     room.onClientMessage(c1, { t: 'op', op: 'log:gone', i: 10 });
     for (let i = 0; i < 2; i++) room.onClientMessage(c1, { t: 'op', op: 'resource:hit', id: 'stone-1' });
     for (let i = 0; i < RESOURCE_HITS; i++) room.onClientMessage(c1, { t: 'op', op: 'resource:hit', id: 'metal-2' });
-    room.onClientMessage(c1, { t: 'op', op: 'build:add', nid: 1, d: { type: 'foundation_sq', x: 5, z: 6, yaw: 0.25, e: 0, top: 1, base: 0.5, futureBuildField: { nested: ['keep', 1] } } });
-    room.onClientMessage(c1, { t: 'op', op: 'build:add', nid: 2, d: { type: 'wall', fid: 1, sup: 1, e: 1, extra: 'wall-extra' } });
-    room.onClientMessage(c2, { t: 'op', op: 'build:add', nid: 1, d: { type: 'foundation_sq', x: 11, z: 6, yaw: 0 } });
+    const poly5 = [[3.39, 4.6], [6.61, 5.05], [6.05, 7.75], [2.95, 7.15]];
+    room.onClientMessage(c1, { t: 'op', op: 'build:add', nid: 1, d: { type: 'foundation_sq', x: 5, z: 6, cx: 5, cz: 6, yaw: 0.25, e: 0, top: 1, bottom: 0.5, minY: 0.5, maxY: 1, poly: poly5, futureBuildField: { nested: ['keep', 1] } } });
+    room.onClientMessage(c1, { t: 'op', op: 'build:add', nid: 2, d: { type: 'wall', fid: 1, sup: 1, e: 1, extra: 'wall-extra', mid: [5, 6], cx: 5, cz: 6, yaw: 0.25, base: 1, top: 4, minY: 1, maxY: 4, poly: [[3.5, 5.0], [6.5, 5.0], [6.5, 5.25], [3.5, 5.25]] } });
+    // Bob is a fresh null-inventory profile: give him the real plan+Wood cost
+    // for this authoritative placement, then restore his profile to null.
+    const bobProfile = room.profiles.get('UNIT_TOKEN_BOB_000002'); bobProfile.inventory = new Array(30).fill(null);
+    bobProfile.inventory[0] = { id: 'build_plan', count: 1 }; bobProfile.inventory[1] = { id: 'wood', count: 400 };
+    room.onClientMessage(c2, { t: 'op', op: 'build:add', nid: 1, d: { type: 'foundation_sq', x: 11, z: 6, cx: 11, cz: 6, yaw: 0, top: 0.3, bottom: -0.5, minY: -0.5, maxY: 0.3, poly: [[9.5, 4.5], [12.5, 4.5], [12.5, 7.5], [9.5, 7.5]] } });
+    room.onClientMessage(c2, { t: 'op', op: 'player:loadout', inventory: [], selected: 0 });
     room.onClientMessage(c1, { t: 'op', op: 'deploy:add', nid: 1, type: 'door', data: { hostNid: 1, x: 5, z: 6, base: 0.5, yaw: 0, open: true, futureDoorField: { a: 1 } } });
     const doorUid = c1.id + ':e1', furnaceUid = c1.id + ':e2';
     room.onClientMessage(c1, { t: 'op', op: 'lock:place', uid: doorUid, side: -1 });
@@ -360,8 +366,8 @@ function fakeClient(room, opts = {}) {
     const conn = await wsConnect(p1, `room=${roomName}&name=Alice&player=UNIT_WS_TOKEN_ALICE_01`);
     const w = await conn.waitType('welcome');
     conn.op('player:state', { state: { x: 22.5, y: 7.5, z: -14.25, yaw: 2.2, headYaw: 2.3, pitch: 0.15, health: 55, alive: true, tool: 'rifle', onGround: true } });
-    conn.op('player:loadout', { inventory: [{ id: 'wood', count: 23 }, null, { id: 'rifle', count: 1 }], selected: 1, guns: { magazines: { rifle: 3, uzi: 17 } }, bow: { chambered: 0 } });
-    conn.op('build:add', { nid: 1, d: { type: 'foundation_sq', x: 3, z: 4, yaw: 0, e: 0, top: 0, base: 0, wsExtra: true } });
+    conn.op('player:loadout', { inventory: [{ id: 'wood', count: 223 }, null, { id: 'rifle', count: 1 }, { id: 'build_plan', count: 1 }], selected: 1, guns: { magazines: { rifle: 3, uzi: 17 } }, bow: { chambered: 0 } });
+    conn.op('build:add', { nid: 1, d: { type: 'foundation_sq', x: 3, z: 4, cx: 3, cz: 4, yaw: 0, e: 0, top: 0, bottom: -0.5, minY: -0.5, maxY: 0, poly: [[1.5, 2.5], [4.5, 2.5], [4.5, 5.5], [1.5, 5.5]], wsExtra: true } });
     conn.op('deploy:add', { nid: 1, type: 'furnace', data: { hostNid: 1, x: 3, z: 4, base: 0, top: 1, yaw: 0 },
       state: { on: true, fuel: { id: 'wood', count: 20 }, ore: [{ id: 'metal_ore', count: 2 }, null], output: [null, null, null], burnedWood: 0, burnTime: 0, charcoalProgress: 0, smeltProgress: { metal_ore: 0, sulfur_ore: 0, high_quality_metal_ore: 0 }, produced: { metal: 0, high_quality_metal: 0, sulfur: 0, charcoal: 0 }, blocked: false, stopReason: null } });
     conn.op('tree:hit', { i: 77 });
@@ -424,7 +430,8 @@ function fakeClient(room, opts = {}) {
       w3.players.length === 1, { sizes: { builds: w3.snapshot.builds.length, players: w3.players && w3.players.length } });
 
     // Existing close() path: save, stop persistence, close WS clients so the callback fires.
-    conn3.op('build:add', { nid: 2, d: { type: 'wall', fid: 1, sup: 1, e: 0 } });
+    conn3.op('player:loadout', { inventory: [{ id: 'wood', count: 423 }, { id: 'build_plan', count: 1 }], selected: 0 });
+    conn3.op('build:add', { nid: 2, d: { type: 'wall', fid: 1, sup: 1, e: 0, mid: [3, 4], cx: 3, cz: 4, yaw: 0, base: 0, top: 3, minY: 0, maxY: 3, poly: [[1.5, 3.875], [4.5, 3.875], [4.5, 4.125], [1.5, 4.125]] } });
     await sleep(80);
     const closeStart = Date.now();
     await new Promise((resolve, reject) => {
@@ -456,7 +463,8 @@ function fakeClient(room, opts = {}) {
     const p4 = await listen(s4);
     const conn5 = await wsConnect(p4, `room=${roomName}&name=Survivor`);
     const w5 = await conn5.waitType('welcome');
-    conn5.op('build:add', { nid: 1, d: { type: 'foundation_sq', x: 1, z: 1, yaw: 0 } });
+    conn5.op('player:loadout', { inventory: [{ id: 'wood', count: 400 }, { id: 'build_plan', count: 1 }], selected: 0 });
+    conn5.op('build:add', { nid: 1, d: { type: 'foundation_sq', x: 1, z: 1, cx: 1, cz: 1, yaw: 0, top: 0.3, bottom: -0.5, minY: -0.5, maxY: 0.3, poly: [[-0.5, -0.5], [2.5, -0.5], [2.5, 2.5], [-0.5, 2.5]] } });
     await sleep(100);
     await s4.dustShutdown();
     check('C9 a corrupt state file is ignored (fresh world, no crash) and replaced by a valid atomic snapshot on the next save',
@@ -506,7 +514,8 @@ function fakeClient(room, opts = {}) {
     const cliRoom = 'cli-signal-room';
     const cliConn = await wsConnect(cliPort, `room=${cliRoom}&name=Grace&player=UNIT_CLI_TOKEN_GRACE_1`);
     const wCli = await cliConn.waitType('welcome');
-    cliConn.op('build:add', { nid: 3, d: { type: 'foundation_sq', x: 9, z: 9, yaw: 0 } });
+    cliConn.op('player:loadout', { inventory: [{ id: 'build_plan', count: 1 }, { id: 'wood', count: 500 }], selected: 0 });
+    cliConn.op('build:add', { nid: 3, d: { type: 'foundation_sq', x: 9, z: 9, cx: 9, cz: 9, yaw: 0, top: 0.3, bottom: -0.5, minY: -0.5, maxY: 0.3, poly: [[7.5, 7.5], [10.5, 7.5], [10.5, 10.5], [7.5, 10.5]] } });
     cliConn.op('clock:set', { timeOfDay: 0.77 });
     cliConn.op('chat:send', { text: 'said before SIGINT' });
     await sleep(120);
@@ -529,8 +538,8 @@ function fakeClient(room, opts = {}) {
     const crashConn = await wsConnect(crashPort, `room=${crashRoom}&name=Crasher&player=UNIT_CLI_TOKEN_CRASH_1`);
     const wCrash = await crashConn.waitType('welcome');
     crashConn.op('player:state', { state: { x: 4.5, y: 6.5, z: 7.5, yaw: 0.1, headYaw: 0.1, pitch: 0, health: 80, alive: true, tool: 'axe' } });
-    crashConn.op('player:loadout', { inventory: [{ id: 'wood', count: 41 }], selected: 0, guns: { magazines: { rifle: 16, uzi: 30 } }, bow: { chambered: 1 } });
-    crashConn.op('build:add', { nid: 1, d: { type: 'foundation_sq', x: -4, z: 2, yaw: 0 } });
+    crashConn.op('player:loadout', { inventory: [{ id: 'wood', count: 241 }, { id: 'build_plan', count: 1 }], selected: 0, guns: { magazines: { rifle: 16, uzi: 30 } }, bow: { chambered: 1 } });
+    crashConn.op('build:add', { nid: 1, d: { type: 'foundation_sq', x: -4, z: 2, cx: -4, cz: 2, yaw: 0, top: 0.3, bottom: -0.5, minY: -0.5, maxY: 0.3, poly: [[-5.5, 0.5], [-2.5, 0.5], [-2.5, 3.5], [-5.5, 3.5]] } });
     crashConn.op('deploy:add', { nid: 1, type: 'door', data: { hostNid: 1, x: -4, z: 2, base: 0, yaw: 0, open: false } });
     crashConn.op('lock:place', { uid: wCrash.id + ':e1', side: 1 });
     crashConn.op('lock:code', { uid: wCrash.id + ':e1', code: '1357' });

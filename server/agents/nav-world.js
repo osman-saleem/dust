@@ -51,7 +51,9 @@
 // rather than patched tile-by-tile.
 
 const terrain = require('../../shared/terrain-height');
+const pieces = require('../../shared/building-pieces');
 const { DIRS, MinHeap } = require('./terrain-navigation');
+const isDoorType = pieces.isDoorType;
 
 // ---- geometry constants mirrored from the client building/deployable code
 const GRID = 0.2;            // local cell pitch (m)
@@ -264,7 +266,7 @@ function doorGeometry(rec) {
 function deployPieceGeometry(rec) {
   const t = rec.type, d = rec.data;
   if (!d || typeof d !== 'object') return null;
-  if (t === 'door') {
+  if (isDoorType(t)) {
     const door = doorGeometry(rec); if (!door) return null;
     return { doors: [door], surfaces: [], solids: [], bbox: shapeBBox(polyFromBox(door.x, door.z, door.yaw, DOOR_PANEL_W / 2, DOOR_PANEL_T / 2)) };
   }
@@ -1054,12 +1056,13 @@ class NavWorld {
       // A gate is a sign change of the door-plane side along the raw polyline,
       // with the crossing inside the 1.5 m doorway and at the door's own level.
       const gates = [];
+      const gateInserts = [];
       if (autoDoors) {
         for (const d of this.doors) {
           if ((d.open && !(reservedDoors && reservedDoors.has(d.uid))) || !doorOperableBy(d, botId)) continue;
           const sn = Math.sin(d.yaw), cs = Math.cos(d.yaw);
           const side = (p) => (p.x - d.x) * sn + (p.z - d.z) * cs;
-          let crossIdx = -1, crossLat = 0;
+          let crossIdx = -1, crossLat = 0, crossT = 0;
           for (let k = 1; k < pts.length; k++) {
             const s0 = side(pts[k - 1]), s1 = side(pts[k]);
             if (Math.abs(s0) < 1e-9 || (s0 < 0) === (s1 < 0)) continue;
@@ -1069,17 +1072,56 @@ class NavWorld {
             const yy = pts[k - 1].y + (pts[k].y - pts[k - 1].y) * t;
             if (Math.abs(lat) > DOOR_W / 2 + 0.05) continue;
             if (Math.abs(yy - d.base) > 0.6) continue;
-            crossIdx = k; crossLat = lat; break;
+            crossIdx = k; crossLat = lat; crossT = t; break;
           }
           if (crossIdx < 0) continue;
           const farSign = side(pts[crossIdx]) >= 0 ? 1 : -1;
-          let clearIdx = pts.length - 1;
+          let clearIdx = -1;
           for (let j = crossIdx; j < pts.length; j++) { if (side(pts[j]) * farSign >= CLOSE_MARGIN) { clearIdx = j; break; } }
-          const nearRef = pts[crossIdx - 1], clearRef = pts[clearIdx];
+          let clearRef;
+          if (clearIdx >= 0) clearRef = pts[clearIdx];
+          else if (Math.hypot(pts[pts.length - 1].x - d.x, pts[pts.length - 1].y - d.y, pts[pts.length - 1].z - d.z) <= 3.0) {
+            // The goal itself is still within door reach: keep the original
+            // behaviour and close the door on arrival (it is reported closed
+            // there by the walker's own arrival cleanup).
+            clearRef = pts[pts.length - 1];
+          } else {
+            // The path can leave the doorway and immediately turn parallel to
+            // the door plane (for example walking out of a hut then along its
+            // wall). No sampled waypoint then reaches CLOSE_MARGIN on the far
+            // side of the infinite plane, but the bot has still clearly passed
+            // through the doorway: insert a clear waypoint CLOSE_MARGIN along
+            // the actual path from the crossing point so the walker closes
+            // the door it opened instead of leaving it open until the goal.
+            const a = pts[crossIdx - 1], b = pts[crossIdx];
+            const startX = a.x + (b.x - a.x) * crossT, startZ = a.z + (b.z - a.z) * crossT, startY = a.y + (b.y - a.y) * crossT;
+            let need = CLOSE_MARGIN, px = startX, py = startY, pz = startZ;
+            let afterRef = null, made = null;
+            for (let j = crossIdx; j < pts.length; j++) {
+              const p = pts[j], dx = p.x - px, dz = p.z - pz, dy = p.y - py, len = Math.hypot(dx, dz);
+              if (len >= need - 1e-9) {
+                const f = len > 1e-9 ? need / len : 0;
+                made = { x: px + dx * f, y: py + dy * f, z: pz + dz * f, terrain: false, keep: true };
+                afterRef = j === crossIdx ? a : pts[j - 1];
+                break;
+              }
+              need -= len; px = p.x; py = p.y; pz = p.z;
+            }
+            if (made) { clearRef = made; gateInserts.push({ afterRef, point: made }); }
+            else clearRef = pts[pts.length - 1];
+          }
+          const nearRef = pts[crossIdx - 1];
           nearRef.keep = true; clearRef.keep = true;
           gates.push({ uid: d.uid, x: d.x, z: d.z, base: d.base, yaw: d.yaw, nearRef, clearRef, nearIndex: crossIdx - 1, clearIndex: clearIdx,
             crossingLat: Math.round(crossLat * 100) / 100 });
         }
+      }
+      // Apply synthetic clear-waypoint insertions after every gate has been
+      // detected on the original polyline (inserting during detection would
+      // shift the indices of later doors).
+      for (const ins of gateInserts) {
+        const at = pts.indexOf(ins.afterRef);
+        if (at >= 0) pts.splice(at + 1, 0, ins.point);
       }
 
       // Collapse collinear runs (terrain runs only need endpoints because the
@@ -1386,7 +1428,7 @@ function navWorldSignature(room) {
   parts.push('#');
   for (const rec of w.deployables.values()) {
     parts.push(rec.uid, rec.type);
-    if (rec.type === 'door') {
+    if (isDoorType(rec.type)) {
       const d = rec.data || {}, l = d.lock;
       parts.push(d.open ? 'O' : 'C');
       if (l) parts.push(l.locked ? 'L' : 'U', Array.isArray(l.authorized) ? l.authorized.join(',') : ''); else parts.push('N');

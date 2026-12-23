@@ -8,8 +8,19 @@
 // the physics world (preview only).
 function buildPieceInto(d, group, colliders, floors, ghost) {
   const t = d.type;
+  const tier = normalizeTier(d.tier);
+  // Physical collider/floor generation stays canonical and tier-independent:
+  // run the original builder in a throwaway group for its physics only, then
+  // swap in the tier's own high-detail visual builder on the real group.
+  if (!ghost && tier !== 'wood') {
+    const scratch = new THREE.Group();
+    buildPieceInto(Object.assign({}, d, { tier: 'wood' }), scratch, colliders, floors, false);
+    buildTierHighVisual(tier, d, group);
+    return;
+  }
   const addMesh = (geo, mat, sx, sy, sz, x, y, z, ry) => {
     const mesh = new THREE.Mesh(geo, ghost ? buildGhostMat : mat);
+    mesh.userData.buildHigh = true;
     mesh.scale.set(sx, sy, sz);
     mesh.position.set(x, y, z);
     if (ry) mesh.rotation.y = ry;
@@ -421,14 +432,785 @@ function buildPieceInto(d, group, colliders, floors, ghost) {
   }
 }
 
+// ============================================================================
+// Tier high-detail visual builders (Stone / Metal / High Quality Metal).
+// Each tier builds its own base material family AND its own geometry: masonry
+// courses and flagstones, riveted plates/frames, polished panels with gold/pale
+// trim. Collision/floors are never built here — buildPieceInto runs the
+// canonical physical builder first and only then selects one of these.
+// ============================================================================
+function tierMesh(group, geo, mat, sx, sy, sz, x, y, z, ry) {
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.scale.set(sx, sy, sz); mesh.position.set(x, y, z);
+  if (ry) mesh.rotation.y = ry;
+  mesh.userData.buildHigh = true;
+  group.add(mesh);
+  return mesh;
+}
+// Fill a rectangular face bay with individual raised blocks (relief > 0)
+// separated by visible mortar/plate gaps. Local x runs along the bay.
+function tierBrickPanel(parent, x0, x1, y0, y1, z, rows, cols, gap, mats, thick = 0.032) {
+  rows = Math.max(1, rows | 0); cols = Math.max(1, cols | 0);
+  const w = ((x1 - x0) - gap * (cols - 1)) / cols;
+  const h = ((y1 - y0) - gap * (rows - 1)) / rows;
+  if (!(w > 0) || !(h > 0)) return;
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+    const mat = mats[(r + c * 2) % mats.length];
+    bdBox(parent, w, h, thick, x0 + w / 2 + c * (w + gap), y0 + h / 2 + r * (h + gap), z, mat);
+  }
+}
+function tierRivetRow(parent, x0, x1, n, y, z, size, mat) {
+  for (let i = 0; i < n; i++) bdRivet(parent, x0 + (i + 0.5) * ((x1 - x0) / n), y, z, size, size, size * 0.55, mat);
+}
+function tierPanelFrame(parent, x0, x1, y0, y1, z, t, mat) {
+  bdBox(parent, x1 - x0, t, 0.028, (x0 + x1) / 2, y1 - t / 2, z, mat);
+  bdBox(parent, x1 - x0, t, 0.028, (x0 + x1) / 2, y0 + t / 2, z, mat);
+  bdBox(parent, t, y1 - y0, 0.028, x0 + t / 2, (y0 + y1) / 2, z, mat);
+  bdBox(parent, t, y1 - y0, 0.028, x1 - t / 2, (y0 + y1) / 2, z, mat);
+}
+function tierTriTri(det, scale, y, thick, mat) {
+  const m = new THREE.Mesh(TRI_GEO, mat);
+  m.scale.set(scale, thick, scale); m.position.set(0, y, 0);
+  m.userData.buildDetail = true; m.userData.buildHigh = true; det.add(m); return m;
+}
+function tierTriEdgeBox(det, a, b, inset, y, h, d, mat, zOut = 0) {
+  const mx = ((a[0] + b[0]) / 2) * inset, mz = ((a[1] + b[1]) / 2) * inset;
+  const nx = (b[1] - a[1]), nz = -(b[0] - a[0]); // outward for CCW triLocalPoly? sign only used for small offset
+  return bdBox(det, Math.hypot(b[0] - a[0], b[1] - a[1]) * inset, h, d, mx + nx * zOut, y, mz + nz * zOut, mat, 0, Math.atan2(-(b[1] - a[1]), b[0] - a[0]), 0);
+}
+
+// ---- Stone: masonry blocks, deep mortar joints, flagstone paving ----------
+function buildStoneHighVisual(d, group) {
+  const t = d.type;
+  const box = (mat, w, h, dep, x, y, z, ry) => tierMesh(group, unitBox, mat, w, h, dep, x, y, z, ry);
+  if (t === 'foundation_sq' || t === 'foundation_tri') {
+    const h = d.top - d.bottom;
+    if (t === 'foundation_sq') box(buildMatStone, BUILD_CELL, h, BUILD_CELL, d.cx, (d.top + d.bottom) / 2, d.cz, d.yaw);
+    else tierMesh(group, TRI_GEO, buildMatStone, 1, h, 1, d.x, d.bottom, d.z, -d.yaw);
+    const det = addBuildDetail(group, t === 'foundation_sq' ? d.cx : d.x, d.bottom, t === 'foundation_sq' ? d.cz : d.z, t === 'foundation_sq' ? d.yaw : -d.yaw);
+    if (t === 'foundation_sq') {
+      const rows = Math.max(2, Math.round((h - 0.12) / 0.56));
+      for (let s = 0; s < 4; s++) {
+        const sg = new THREE.Group(); sg.rotation.y = s * Math.PI / 2; det.add(sg);
+        tierBrickPanel(sg, -1.32, 1.32, 0.05, h - 0.07, 1.508, rows, 4, 0.03, [buildMatBlockL, buildMatBlock, buildMatBlockD], 0.044);
+        for (const sx of [-1, 1]) for (let k = 0; k < 4; k++)
+          bdBox(sg, 0.32, Math.max(0.16, (h - 0.1) / 4 - 0.028), 0.06, sx * 1.43, 0.055 + (k + 0.5) * ((h - 0.1) / 4), 1.512, k % 2 ? buildMatBlockL : buildMatBlockD);
+        bdBox(sg, 2.88, 0.075, 0.07, 0, h - 0.035, 1.508, buildMatBlockD);
+      }
+      for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++)
+        bdBox(det, 0.955, 0.024, 0.955, -0.985 + i * 0.985 + (j % 2 ? 0.025 : -0.025), h + 0.004, -0.985 + j * 0.985,
+          (i + j) % 3 === 0 ? buildMatBlockD : (i + j) % 3 === 1 ? buildMatBlock : buildMatBlockL);
+      for (const s of [-1, 1]) {
+        bdBox(det, 2.985, 0.036, 0.075, 0, h - 0.038, s * 1.485, buildMatBlockD);
+        bdBox(det, 0.075, 0.036, 2.985, s * 1.485, h - 0.038, 0, buildMatBlockD);
+      }
+    } else {
+      const pts = triLocalPoly(0);
+      const rows = Math.max(2, Math.round((h - 0.12) / 0.56));
+      for (let k = 0; k < 3; k++) {
+        const a = pts[k], b = pts[(k + 1) % 3], dx = b[0] - a[0], dz = b[1] - a[1];
+        const eg = new THREE.Group(); eg.position.set((a[0] + b[0]) / 2, 0, (a[1] + b[1]) / 2); eg.rotation.y = Math.atan2(-dz, dx); det.add(eg);
+        tierBrickPanel(eg, -1.26, 1.26, 0.05, h - 0.07, 0.010, rows, 3, 0.03, [buildMatBlockL, buildMatBlockD], 0.05);
+        bdBox(eg, 0.26, Math.max(0.2, (h - 0.1) / 2 - 0.03), 0.07, -1.44, 0.06 + (h - 0.1) / 4, 0.014, buildMatBlockD);
+        bdBox(eg, 0.30, Math.max(0.2, (h - 0.1) / 2 - 0.03), 0.07, 1.44, 0.06 + (h - 0.1) * 3 / 4, 0.014, buildMatBlockL);
+      }
+      for (let k = 0; k < 3; k++) {
+        const a = pts[k], b = pts[(k + 1) % 3];
+        bdBox(det, Math.hypot(b[0] - a[0], b[1] - a[1]) * 0.925, 0.036, 0.085, ((a[0] + b[0]) / 2) * 0.965, h - 0.036, ((a[1] + b[1]) / 2) * 0.965, buildMatBlockD, 0, Math.atan2(-(b[1] - a[1]), b[0] - a[0]), 0);
+      }
+      tierTriTri(det, 0.78, h + 0.006, 0.022, buildMatBlockL);
+      tierTriTri(det, 0.50, h + 0.010, 0.020, buildMatBlock);
+      tierTriTri(det, 0.24, h + 0.014, 0.020, buildMatBlockD);
+      for (let k = 0; k < 3; k++) { const a = pts[k]; bdRivet(det, a[0] * 0.72, h + 0.02, a[1] * 0.72, 0.075, 0.018, 0.075, buildMatBlockD); }
+    }
+    return;
+  }
+  if (t === 'wall' || t === 'wall_window' || t === 'wall_doorway') {
+    const yaw = d.yaw, cs = Math.cos(yaw), sn = Math.sin(yaw), base = d.base;
+    const [mx, mz] = d.mid;
+    if (t === 'wall') box(buildMatStone, BUILD_CELL, WALL_H, WALL_T, mx, base + WALL_H / 2, mz, yaw);
+    else if (t === 'wall_doorway') {
+      const side = (BUILD_CELL - DOOR_W) / 2, sc = DOOR_W / 2 + side / 2;
+      for (const lx of [-sc, sc]) box(buildMatStone, side, WALL_H, WALL_T, mx + lx * cs, base + WALL_H / 2, mz - lx * sn, yaw);
+      box(buildMatStone, DOOR_W, WALL_H - DOOR_H, WALL_T, mx, base + DOOR_H + (WALL_H - DOOR_H) / 2, mz, yaw);
+    } else {
+      const side = (BUILD_CELL - WIN_W) / 2, sc = WIN_W / 2 + side / 2;
+      for (const lx of [-sc, sc]) box(buildMatStone, side, WALL_H, WALL_T, mx + lx * cs, base + WALL_H / 2, mz - lx * sn, yaw);
+      box(buildMatStone, WIN_W, WIN_SILL, WALL_T, mx, base + WIN_SILL / 2, mz, yaw);
+      box(buildMatStone, WIN_W, WALL_H - WIN_SILL - WIN_H, WALL_T, mx, base + WALL_H - (WALL_H - WIN_SILL - WIN_H) / 2, mz, yaw);
+      box(buildMatGlass, WIN_W, WIN_H, 0.06, mx, base + WIN_SILL + WIN_H / 2, mz, yaw);
+    }
+    const det = addBuildDetail(group, mx, base, mz, yaw);
+    for (const side of [1, -1]) {
+      const z = side * 0.143;
+      const regions = [];
+      if (t === 'wall') regions.push([-1.47, 1.47, 0.05, 2.93, 5, 4]);
+      else if (t === 'wall_doorway') regions.push([-1.47, -0.79, 0.05, 2.93, 5, 1], [0.79, 1.47, 0.05, 2.93, 5, 1], [-0.75, 0.75, 2.26, 2.93, 1, 2]);
+      else regions.push([-1.47, -0.64, 0.05, 2.93, 5, 1], [0.64, 1.47, 0.05, 2.93, 5, 1], [-0.60, 0.60, 0.05, 1.0, 2, 1], [-0.60, 0.60, 2.22, 2.93, 1, 1]);
+      for (const [x0, x1, y0, y1, rows, cols] of regions)
+        tierBrickPanel(det, x0, x1, y0, y1, z, rows, cols, 0.028, [buildMatBlockL, buildMatBlock, buildMatBlockD], 0.038);
+      // Stone capstones on top and a dark plinth course along the base.
+      if (t === 'wall') { bdBox(det, 3.0, 0.12, 0.05, 0, 2.94, z, buildMatBlockD); bdBox(det, 3.0, 0.14, 0.05, 0, 0.07, z, buildMatBlockD); }
+      if (t === 'wall_window') {
+        tierPanelFrame(det, -0.63, 0.63, 0.98, 2.23, side * 0.15, 0.12, buildMatBlockL);
+        bdBox(det, 1.5, 0.11, 0.14, 0, 0.965, z, buildMatBlockD);
+        bdBox(det, 1.5, 0.1, 0.14, 0, 2.245, z, buildMatBlockD);
+      }
+      if (t === 'wall_doorway') {
+        bdBox(det, 0.17, 2.2, 0.14, -0.82, 1.1, z, buildMatBlockL);
+        bdBox(det, 0.17, 2.2, 0.14, 0.82, 1.1, z, buildMatBlockL);
+        bdBox(det, 1.9, 0.18, 0.14, 0, 2.205, z, buildMatBlockL);
+        bdBox(det, 0.5, 0.2, 0.16, 0, 2.35, side * 0.15, buildMatBlockD);
+      }
+    }
+    bdBox(det, 3.02, 0.045, BUILD_CELL - 0.1, 0, 2.985, 0, buildMatBlockD);
+    return;
+  }
+  if (t === 'floor_sq' || t === 'floor_tri') {
+    if (t === 'floor_sq') box(buildMatStone, BUILD_CELL, FLOOR_T, BUILD_CELL, d.cx, d.top - FLOOR_T / 2, d.cz, d.yaw);
+    else tierMesh(group, TRI_GEO, buildMatStone, 1, FLOOR_T, 1, d.x, d.top - FLOOR_T, d.z, -d.yaw);
+    const det = addBuildDetail(group, t === 'floor_sq' ? d.cx : d.x, d.top, t === 'floor_sq' ? d.cz : d.z, t === 'floor_sq' ? d.yaw : -d.yaw);
+    if (t === 'floor_sq') {
+      for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++)
+        bdBox(det, 0.96, 0.022, 0.96, -0.985 + i * 0.985 + (j % 2 ? 0.022 : -0.022), 0.005, -0.985 + j * 0.985,
+          (i + j) % 3 === 0 ? buildMatBlockL : (i + j) % 3 === 1 ? buildMatBlock : buildMatBlockD);
+      for (const s of [-1, 1]) {
+        bdBox(det, 3.03, 0.085, 0.08, 0, -0.045, s * 1.49, buildMatBlockD);
+        bdBox(det, 0.08, 0.085, 3.03, s * 1.49, -0.045, 0, buildMatBlockD);
+      }
+      for (const u of [-1.05, 0, 1.05]) bdBox(det, 0.17, 0.07, 2.94, u, -0.245, 0, buildMatBlockD);
+    } else {
+      tierTriTri(det, 0.88, 0.002, 0.020, buildMatBlock);
+      tierTriTri(det, 0.66, 0.007, 0.020, buildMatBlockL);
+      tierTriTri(det, 0.44, 0.011, 0.020, buildMatBlock);
+      tierTriTri(det, 0.21, 0.015, 0.020, buildMatBlockD);
+      const pts = triLocalPoly(0);
+      for (let k = 0; k < 3; k++) {
+        const a = pts[k], b = pts[(k + 1) % 3], dx = b[0] - a[0], dz = b[1] - a[1];
+        bdBox(det, Math.hypot(dx, dz) * 0.985, 0.022, 0.10, ((a[0] + b[0]) / 2) * 0.993, 0.004, ((a[1] + b[1]) / 2) * 0.993, buildMatBlockL, 0, Math.atan2(-dz, dx), 0);
+        bdBox(det, 2.84, 0.085, 0.10, ((a[0] + b[0]) / 2) * 0.92, -0.08, ((a[1] + b[1]) / 2) * 0.92, buildMatBlockD, 0, Math.atan2(-dz, dx), 0);
+        bdRivet(det, a[0] * 0.86, 0.012, a[1] * 0.86, 0.075, 0.018, 0.075, buildMatBlockD);
+      }
+    }
+    return;
+  }
+  if (t === 'stairs') {
+    const commonBottom = d.terrainFoot - 0.3;
+    for (const tr of d.treads) {
+      const h = tr.top - commonBottom; if (h <= 0) continue;
+      box(buildMatStone, ST_W, h, ST_TREAD, tr.x, (commonBottom + tr.top) / 2, tr.z, tr.yaw);
+    }
+    if (d.land) { const padH = d.land.top - commonBottom; if (padH > 0) box(buildMatStone, ST_W, padH, ST_W, d.land.x, (commonBottom + d.land.top) / 2, d.land.z, d.land.yaw); }
+    const det = addBuildDetail(group, 0, 0, 0, 0);
+    let ti = 0;
+    for (const tr of d.treads) {
+      if (tr.top - commonBottom <= 0) continue;
+      const cs = Math.cos(tr.yaw), sn = Math.sin(tr.yaw);
+      const fx = Math.sin(tr.yaw), fz = Math.cos(tr.yaw);
+      bdBox(det, ST_W - 0.08, 0.026, ST_TREAD * 0.86, tr.x, tr.top + 0.006, tr.z, ti % 2 ? buildMatBlockL : buildMatBlock, 0, tr.yaw, 0);
+      bdBox(det, ST_W - 0.05, 0.20, 0.032, tr.x + fx * (ST_TREAD / 2 + 0.008), tr.top - 0.13, tr.z + fz * (ST_TREAD / 2 + 0.008), buildMatBlockD, 0, tr.yaw, 0);
+      for (const side of [-1, 1]) {
+        const px = tr.x + cs * side * (ST_W / 2 - 0.045), pz = tr.z - sn * side * (ST_W / 2 - 0.045);
+        bdBox(det, 0.08, 0.11, ST_TREAD + 0.03, px, tr.top - 0.03, pz, ti % 2 ? buildMatBlockD : buildMatBlock, 0, tr.yaw, 0);
+      }
+      ti++;
+    }
+    if (d.land && d.land.top - commonBottom > 0) {
+      const L = d.land;
+      for (let i = 0; i < 2; i++) for (let j = 0; j < 2; j++)
+        bdBox(det, ST_W / 2 - 0.03, 0.024, ST_W / 2 - 0.03, L.x - ST_W / 4 + i * (ST_W / 2) + 0.0, L.top + 0.007, L.z - ST_W / 4 + j * (ST_W / 2), (i + j) % 2 ? buildMatBlockL : buildMatBlock);
+      bdBox(det, ST_W + 0.04, 0.06, 0.08, L.x, L.top - 0.02, L.z + ST_W / 2 - 0.02, buildMatBlockD);
+      bdBox(det, ST_W + 0.04, 0.06, 0.08, L.x, L.top - 0.02, L.z - ST_W / 2 + 0.02, buildMatBlockD);
+    }
+    return;
+  }
+  if (t === 'l_stairs' || t === 'u_stairs') {
+    const RAIL_T = 0.14, RAIL_H = 0.16, TREAD_T = 0.09;
+    for (const tr of d.treads) tierMesh(group, unitBox, buildMatStone, ST_W, TREAD_T, d.tread, tr.x, tr.top - TREAD_T / 2, tr.z, tr.yaw);
+    if (d.land) tierMesh(group, unitBox, buildMatStone, d.land.hx * 2, 0.08, d.land.hz * 2, d.land.x, d.land.top - 0.04, d.land.z, d.land.yaw);
+    for (const fl of d.flights) {
+      const slope = Math.atan2(fl.y1 - fl.y0, fl.len), cs = Math.cos(fl.yaw), sn = Math.sin(fl.yaw);
+      const midx = fl.x + sn * fl.len / 2, midz = fl.z + cs * fl.len / 2, midy = (fl.y0 + fl.y1) / 2 + 0.12 - (RAIL_H / 2) * Math.cos(slope);
+      for (const side of [-1, 1]) {
+        const off = side * (ST_W / 2 - RAIL_T / 2);
+        const m = tierMesh(group, unitBox, buildMatBlockD, RAIL_T, RAIL_H, fl.len, midx + cs * off, midy, midz - sn * off, 0);
+        m.rotation.order = 'YXZ'; m.rotation.y = fl.yaw; m.rotation.x = -slope;
+      }
+    }
+    const det = addBuildDetail(group, 0, 0, 0, 0);
+    let ti = 0;
+    for (const tr of d.treads) {
+      const cs = Math.cos(tr.yaw), sn = Math.sin(tr.yaw);
+      bdBox(det, ST_W - 0.08, 0.026, d.tread * 0.72, tr.x, tr.top + 0.006, tr.z, ti % 2 ? buildMatBlockL : buildMatBlock, 0, tr.yaw, 0);
+      for (const side of [-1, 1]) {
+        const ox = cs * side * (ST_W / 2 - 0.075), oz = -sn * side * (ST_W / 2 - 0.075);
+        bdBox(det, 0.09, 0.04, d.tread * 0.8, tr.x + ox, tr.top + 0.014, tr.z + oz, buildMatBlockD, 0, tr.yaw, 0);
+      }
+      ti++;
+    }
+    if (d.land) {
+      const L = d.land, cs = Math.cos(L.yaw), sn = Math.sin(L.yaw), n = 3, gap = 0.025;
+      const w = (L.hx * 2 - gap * (n - 1)) / n;
+      for (let i = 0; i < n; i++) {
+        const lx = -L.hx + w / 2 + i * (w + gap);
+        bdBox(det, w, 0.026, L.hz * 2 * 0.86, L.x + lx * cs, L.top + 0.006, L.z - lx * sn, i % 2 ? buildMatBlockL : buildMatBlock, 0, L.yaw, 0);
+      }
+    }
+    for (const fl of d.flights) {
+      const slope = Math.atan2(fl.y1 - fl.y0, fl.len), cs = Math.cos(fl.yaw), sn = Math.sin(fl.yaw);
+      const midx = fl.x + sn * fl.len / 2, midz = fl.z + cs * fl.len / 2, midy = (fl.y0 + fl.y1) / 2 + 0.12 - (RAIL_H / 2) * Math.cos(slope);
+      for (const side of [-1, 1]) {
+        const off = side * (ST_W / 2 - RAIL_T / 2);
+        const rg = new THREE.Group(); rg.position.set(midx + cs * off, midy, midz - sn * off); rg.rotation.order = 'YXZ'; rg.rotation.x = -slope; rg.rotation.y = fl.yaw; det.add(rg);
+        bdBox(rg, RAIL_T + 0.024, 0.036, fl.len * 0.98, 0, RAIL_H / 2 + 0.008, 0, buildMatBlockL);
+        for (const u of [-0.32, 0, 0.32]) bdBox(rg, 0.11, 0.05, 0.2, 0, RAIL_H / 2 + 0.034, u * fl.len, buildMatBlockD);
+      }
+    }
+    return;
+  }
+}
+
+// ---- Metal: riveted steel plates, angle-iron frames, gusset corners ------
+function buildMetalHighVisual(d, group) {
+  const t = d.type;
+  const box = (mat, w, h, dep, x, y, z, ry) => tierMesh(group, unitBox, mat, w, h, dep, x, y, z, ry);
+  if (t === 'foundation_sq' || t === 'foundation_tri') {
+    const h = d.top - d.bottom;
+    if (t === 'foundation_sq') box(buildMatSteelD, BUILD_CELL, h, BUILD_CELL, d.cx, (d.top + d.bottom) / 2, d.cz, d.yaw);
+    else tierMesh(group, TRI_GEO, buildMatSteelD, 1, h, 1, d.x, d.bottom, d.z, -d.yaw);
+    const det = addBuildDetail(group, t === 'foundation_sq' ? d.cx : d.x, d.bottom, t === 'foundation_sq' ? d.cz : d.z, t === 'foundation_sq' ? d.yaw : -d.yaw);
+    if (t === 'foundation_sq') {
+      for (let s = 0; s < 4; s++) {
+        const sg = new THREE.Group(); sg.rotation.y = s * Math.PI / 2; det.add(sg);
+        for (const sx of [-1, 1]) {
+          const cx0 = sx * 0.735;
+          bdBox(sg, 1.43, h - 0.16, 0.05, cx0, h / 2 + 0.01, 1.508, sx > 0 ? buildMatSteel : buildMatSteelL);
+          bdBox(sg, 1.38, 0.05, 0.03, cx0, 0.09, 1.542, buildMatSteelTrim); bdBox(sg, 1.38, 0.05, 0.03, cx0, h - 0.06, 1.542, buildMatSteelTrim);
+          for (const rx of [-0.62, 0, 0.62]) for (const ry of [0.18, h - 0.16]) bdRivet(sg, cx0 + rx, ry, 1.545, 0.052, 0.052, 0.03, buildMatSteelTrim);
+          // L-shaped gusset plate at the top/bottom corner.
+          bdBox(sg, 0.28, 0.34, 0.026, sx * 1.34, 0.25, 1.545, buildMatSteelL);
+          bdBox(sg, 0.34, 0.28, 0.026, sx * 1.44, 0.25, 1.55, buildMatSteel);
+        }
+        bdBox(sg, 3.0, 0.14, 0.04, 0, h * 0.5 + 0.01, 1.548, buildMatSteelTrim);
+        for (const rx of [-1.2, -0.72, 0, 0.72, 1.2]) bdRivet(sg, rx, h * 0.5 + 0.01, 1.572, 0.06, 0.06, 0.034, buildMatSteelD);
+      }
+      // Top deck: inset tread plates with raised diamond seams and rivet rows.
+      bdBox(det, 3.0, 0.045, 0.16, 0, h + 0.014, 1.42, buildMatSteelTrim); bdBox(det, 3.0, 0.045, 0.16, 0, h + 0.014, -1.42, buildMatSteelTrim);
+      bdBox(det, 0.16, 0.045, 3.0, 1.42, h + 0.014, 0, buildMatSteelTrim); bdBox(det, 0.16, 0.045, 3.0, -1.42, h + 0.014, 0, buildMatSteelTrim);
+      for (const u of [-0.47, 0.47]) { bdBox(det, 0.06, 0.022, 2.62, u, h + 0.026, 0, buildMatSteelD); bdBox(det, 2.62, 0.022, 0.06, 0, h + 0.026, u, buildMatSteelD); }
+      bdBox(det, 0.62, 0.03, 0.62, 0, h + 0.03, 0, buildMatSteelL);
+      for (const sx of [-1, 1]) for (const sz of [-1, 1]) bdRivet(det, sx * 0.25, h + 0.05, sz * 0.25, 0.06, 0.03, 0.06, buildMatSteelTrim);
+      tierRivetRow(det, -1.25, 1.25, 6, h + 0.03, 1.28, 0.05, buildMatSteelL); tierRivetRow(det, -1.25, 1.25, 6, h + 0.03, -1.28, 0.05, buildMatSteelL);
+    } else {
+      const pts = triLocalPoly(0);
+      for (let k = 0; k < 3; k++) {
+        const a = pts[k], b = pts[(k + 1) % 3], dx = b[0] - a[0], dz = b[1] - a[1], len = Math.hypot(dx, dz);
+        const eg = new THREE.Group(); eg.position.set((a[0] + b[0]) / 2, 0, (a[1] + b[1]) / 2); eg.rotation.y = Math.atan2(-dz, dx); det.add(eg);
+        bdBox(eg, len * 0.8, h - 0.2, 0.055, 0, h / 2, 0.008, k % 2 ? buildMatSteel : buildMatSteelL);
+        bdBox(eg, len * 0.82, 0.11, 0.04, 0, 0.12, 0.045, buildMatSteelTrim); bdBox(eg, len * 0.82, 0.11, 0.04, 0, h - 0.12, 0.045, buildMatSteelTrim);
+        for (const u of [-0.32, 0, 0.32]) { bdRivet(eg, u * len, 0.12, 0.072, 0.06, 0.06, 0.03, buildMatSteelD); bdRivet(eg, u * Math.min(1, len / 2.9), h - 0.12, 0.072, 0.06, 0.06, 0.03, buildMatSteelD); }
+        bdRivet(eg, len * 0.32, h / 2, 0.045, 0.06, 0.06, 0.03, buildMatSteelTrim); bdRivet(eg, -len * 0.32, h / 2, 0.045, 0.06, 0.06, 0.03, buildMatSteelTrim);
+      }
+      tierTriTri(det, 0.90, h + 0.014, 0.035, buildMatSteel);
+      tierTriTri(det, 0.63, h + 0.034, 0.03, buildMatSteelL);
+      tierTriTri(det, 0.35, h + 0.052, 0.03, buildMatSteelTrim);
+      tierTriTri(det, 0.17, h + 0.068, 0.03, buildMatSteelD);
+      for (let k = 0; k < 3; k++) { const a = pts[k]; bdRivet(det, a[0] * 0.80, h + 0.045, a[1] * 0.80, 0.075, 0.035, 0.075, buildMatSteelTrim); }
+    }
+    return;
+  }
+  if (t === 'wall' || t === 'wall_window' || t === 'wall_doorway') {
+    const yaw = d.yaw, cs = Math.cos(yaw), sn = Math.sin(yaw), base = d.base, [mx, mz] = d.mid;
+    if (t === 'wall') box(buildMatSteelD, BUILD_CELL, WALL_H, WALL_T, mx, base + WALL_H / 2, mz, yaw);
+    else if (t === 'wall_doorway') {
+      const side = (BUILD_CELL - DOOR_W) / 2, sc = DOOR_W / 2 + side / 2;
+      for (const lx of [-sc, sc]) box(buildMatSteelD, side, WALL_H, WALL_T, mx + lx * cs, base + WALL_H / 2, mz - lx * sn, yaw);
+      box(buildMatSteelD, DOOR_W, WALL_H - DOOR_H, WALL_T, mx, base + DOOR_H + (WALL_H - DOOR_H) / 2, mz, yaw);
+    } else {
+      const side = (BUILD_CELL - WIN_W) / 2, sc = WIN_W / 2 + side / 2;
+      for (const lx of [-sc, sc]) box(buildMatSteelD, side, WALL_H, WALL_T, mx + lx * cs, base + WALL_H / 2, mz - lx * sn, yaw);
+      box(buildMatSteelD, WIN_W, WIN_SILL, WALL_T, mx, base + WIN_SILL / 2, mz, yaw);
+      box(buildMatSteelD, WIN_W, WALL_H - WIN_SILL - WIN_H, WALL_T, mx, base + WALL_H - (WALL_H - WIN_SILL - WIN_H) / 2, mz, yaw);
+      box(buildMatGlass, WIN_W, WIN_H, 0.06, mx, base + WIN_SILL + WIN_H / 2, mz, yaw);
+    }
+    const det = addBuildDetail(group, mx, base, mz, yaw);
+    for (const side of [1, -1]) {
+      const z = side * 0.14;
+      const plate = (x0, x1, y0, y1, rows, cols) => {
+        const gap = 0.035, w = ((x1 - x0) - gap * (cols - 1)) / cols, h = ((y1 - y0) - gap * (rows - 1)) / rows;
+        for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+          const px = x0 + w / 2 + c * (w + gap), py = y0 + h / 2 + r * (h + gap);
+          bdBox(det, w, h, 0.045, px, py, z, (r + c) % 2 ? buildMatSteel : buildMatSteelL);
+          for (const ax of [-1, 1]) for (const ay of [-1, 1]) bdRivet(det, px + ax * (w / 2 - 0.075), py + ay * (h / 2 - 0.075), z + side * 0.03, 0.047, 0.047, 0.03, buildMatSteelTrim);
+        }
+      };
+      if (t === 'wall') plate(-1.45, 1.45, 0.15, 2.85, 3, 2);
+      else if (t === 'wall_window') { plate(-1.45, -0.66, 0.15, 2.85, 3, 1); plate(0.66, 1.45, 0.15, 2.85, 3, 1); plate(-0.61, 0.61, 0.15, 0.95, 1, 1); plate(-0.61, 0.61, 2.25, 2.85, 1, 1); }
+      else { plate(-1.45, -0.81, 0.15, 2.85, 3, 1); plate(0.81, 1.45, 0.15, 2.85, 3, 1); plate(-0.78, 0.78, 2.3, 2.85, 1, 2); }
+      bdBox(det, 3.0, 0.14, 0.05, 0, 0.07, z, buildMatSteelTrim); bdBox(det, 3.0, 0.14, 0.05, 0, 2.93, z, buildMatSteelTrim);
+      for (const rx of [-1.15, -0.38, 0.38, 1.15]) { bdRivet(det, rx, 0.07, z + side * 0.036, 0.052, 0.052, 0.03, buildMatSteelD); bdRivet(det, rx, 2.93, z + side * 0.036, 0.052, 0.052, 0.03, buildMatSteelD); }
+      if (t === 'wall_window') tierPanelFrame(det, -0.66, 0.66, 0.96, 2.26, z + side * 0.035, 0.13, buildMatSteelTrim);
+      if (t === 'wall_doorway') {
+        bdBox(det, 0.17, 2.14, 0.07, -0.82, 1.07, z, buildMatSteelTrim); bdBox(det, 0.17, 2.14, 0.07, 0.82, 1.07, z, buildMatSteelTrim);
+        bdBox(det, 1.82, 0.19, 0.07, 0, 2.185, z, buildMatSteelTrim);
+        for (const sx of [-1, 1]) for (const sy of [0.2, 1.05, 1.95]) bdRivet(det, sx * 0.82, sy, z + side * 0.046, 0.055, 0.055, 0.03, buildMatSteelD);
+      }
+    }
+    bdBox(det, 3.04, 0.08, BUILD_CELL + 0.02, 0, 2.985, 0, buildMatSteelTrim);
+    return;
+  }
+  if (t === 'floor_sq' || t === 'floor_tri') {
+    if (t === 'floor_sq') box(buildMatSteelD, BUILD_CELL, FLOOR_T, BUILD_CELL, d.cx, d.top - FLOOR_T / 2, d.cz, d.yaw);
+    else tierMesh(group, TRI_GEO, buildMatSteelD, 1, FLOOR_T, 1, d.x, d.top - FLOOR_T, d.z, -d.yaw);
+    const det = addBuildDetail(group, t === 'floor_sq' ? d.cx : d.x, d.top, t === 'floor_sq' ? d.cz : d.z, t === 'floor_sq' ? d.yaw : -d.yaw);
+    if (t === 'floor_sq') {
+      for (const u of [-0.74, 0, 0.74]) for (const v of [-0.74, 0, 0.74]) {
+        const idx = Math.round((u + 0.74) / 0.74), idz = Math.round((v + 0.74) / 0.74);
+        bdBox(det, 0.70, 0.045, 0.70, u, 0.018, v, (idx + idz) % 2 ? buildMatSteel : buildMatSteelL);
+        for (const sx of [-1, 1]) for (const sz of [-1, 1]) bdRivet(det, u + sx * 0.28, 0.044, v + sz * 0.28, 0.044, 0.026, 0.044, buildMatSteelTrim);
+      }
+      for (const s of [-1, 1]) {
+        bdBox(det, 3.05, 0.12, 0.1, 0, -0.07, s * 1.48, buildMatSteelTrim);
+        bdBox(det, 0.1, 0.12, 3.05, s * 1.48, -0.07, 0, buildMatSteelTrim);
+      }
+      for (const u of [-1.05, 0, 1.05]) bdBox(det, 0.16, 0.11, 2.88, u, -0.245, 0, buildMatSteelD);
+    } else {
+      tierTriTri(det, 0.90, 0.012, 0.035, buildMatSteel);
+      tierTriTri(det, 0.70, 0.032, 0.03, buildMatSteelL);
+      tierTriTri(det, 0.48, 0.048, 0.03, buildMatSteel);
+      tierTriTri(det, 0.26, 0.064, 0.03, buildMatSteelTrim);
+      tierTriTri(det, 0.11, 0.078, 0.03, buildMatSteelD);
+      const pts = triLocalPoly(0);
+      for (let k = 0; k < 3; k++) {
+        const a = pts[k], b = pts[(k + 1) % 3], dx = b[0] - a[0], dz = b[1] - a[1];
+        bdBox(det, Math.hypot(dx, dz) * 0.96, 0.09, 0.11, ((a[0] + b[0]) / 2) * 0.972, -0.03, ((a[1] + b[1]) / 2) * 0.972, buildMatSteelTrim, 0, Math.atan2(-dz, dx), 0);
+        bdRivet(det, a[0] * 0.86, 0.055, a[1] * 0.86, 0.068, 0.03, 0.068, buildMatSteelD);
+      }
+    }
+    return;
+  }
+  if (t === 'stairs') {
+    const commonBottom = d.terrainFoot - 0.3;
+    for (const tr of d.treads) { const h = tr.top - commonBottom; if (h > 0) box(buildMatSteelD, ST_W, h, ST_TREAD, tr.x, (commonBottom + tr.top) / 2, tr.z, tr.yaw); }
+    if (d.land) { const padH = d.land.top - commonBottom; if (padH > 0) box(buildMatSteelD, ST_W, padH, ST_W, d.land.x, (commonBottom + d.land.top) / 2, d.land.z, d.land.yaw); }
+    const det = addBuildDetail(group, 0, 0, 0, 0);
+    let ti = 0;
+    for (const tr of d.treads) {
+      if (tr.top - commonBottom <= 0) continue;
+      const cs = Math.cos(tr.yaw), sn = Math.sin(tr.yaw), fx = Math.sin(tr.yaw), fz = Math.cos(tr.yaw);
+      bdBox(det, ST_W - 0.06, 0.035, ST_TREAD * 0.9, tr.x, tr.top + 0.012, tr.z, ti % 2 ? buildMatSteel : buildMatSteelL, 0, tr.yaw, 0);
+      bdBox(det, ST_W - 0.04, 0.26, 0.035, tr.x + fx * (ST_TREAD / 2 + 0.012), tr.top - 0.16, tr.z + fz * (ST_TREAD / 2 + 0.012), buildMatSteelTrim, 0, tr.yaw, 0);
+      for (const side of [-1, 1]) {
+        const px = tr.x + cs * side * (ST_W / 2 - 0.075), pz = tr.z - sn * side * (ST_W / 2 - 0.075);
+        bdRivet(det, px, tr.top + 0.036, pz, 0.045, 0.028, 0.045, buildMatSteelD, tr.yaw);
+      }
+      ti++;
+    }
+    if (d.land && d.land.top - commonBottom > 0) {
+      const L = d.land;
+      for (let i = 0; i < 2; i++) for (let j = 0; j < 2; j++) {
+        const px = L.x - ST_W / 4 + i * (ST_W / 2), pz = L.z - ST_W / 4 + j * (ST_W / 2);
+        bdBox(det, ST_W / 2 - 0.035, 0.035, ST_W / 2 - 0.035, px, L.top + 0.014, pz, (i + j) % 2 ? buildMatSteel : buildMatSteelL);
+        for (const sx of [-1, 1]) for (const sz of [-1, 1]) bdRivet(det, px + sx * 0.24, L.top + 0.036, pz + sz * 0.24, 0.04, 0.026, 0.04, buildMatSteelTrim);
+      }
+      bdBox(det, ST_W + 0.06, 0.1, 0.09, L.x, L.top - 0.03, L.z + ST_W / 2 - 0.02, buildMatSteelTrim);
+      bdBox(det, ST_W + 0.06, 0.1, 0.09, L.x, L.top - 0.03, L.z - ST_W / 2 + 0.02, buildMatSteelTrim);
+    }
+    return;
+  }
+  if (t === 'l_stairs' || t === 'u_stairs') {
+    const RAIL_T = 0.14, RAIL_H = 0.16, TREAD_T = 0.09;
+    for (const tr of d.treads) tierMesh(group, unitBox, buildMatSteelD, ST_W, TREAD_T, d.tread, tr.x, tr.top - TREAD_T / 2, tr.z, tr.yaw);
+    if (d.land) tierMesh(group, unitBox, buildMatSteelD, d.land.hx * 2, 0.08, d.land.hz * 2, d.land.x, d.land.top - 0.04, d.land.z, d.land.yaw);
+    for (const fl of d.flights) {
+      const slope = Math.atan2(fl.y1 - fl.y0, fl.len), cs = Math.cos(fl.yaw), sn = Math.sin(fl.yaw);
+      const midx = fl.x + sn * fl.len / 2, midz = fl.z + cs * fl.len / 2, midy = (fl.y0 + fl.y1) / 2 + 0.12 - (RAIL_H / 2) * Math.cos(slope);
+      for (const side of [-1, 1]) {
+        const off = side * (ST_W / 2 - RAIL_T / 2);
+        const m = tierMesh(group, unitBox, buildMatSteelTrim, RAIL_T, RAIL_H, fl.len, midx + cs * off, midy, midz - sn * off, 0);
+        m.rotation.order = 'YXZ'; m.rotation.y = fl.yaw; m.rotation.x = -slope;
+      }
+    }
+    const det = addBuildDetail(group, 0, 0, 0, 0);
+    let ti = 0;
+    for (const tr of d.treads) {
+      const cs = Math.cos(tr.yaw), sn = Math.sin(tr.yaw);
+      bdBox(det, ST_W - 0.07, 0.035, d.tread * 0.78, tr.x, tr.top + 0.012, tr.z, ti % 2 ? buildMatSteel : buildMatSteelL, 0, tr.yaw, 0);
+      for (const side of [-1, 1]) {
+        const ox = cs * side * (ST_W / 2 - 0.07), oz = -sn * side * (ST_W / 2 - 0.07);
+        bdRivet(det, tr.x + ox, tr.top + 0.036, tr.z + oz, 0.043, 0.026, 0.043, buildMatSteelD, tr.yaw);
+      }
+      ti++;
+    }
+    if (d.land) {
+      const L = d.land, cs = Math.cos(L.yaw), sn = Math.sin(L.yaw), n = 3, gap = 0.035;
+      const w = (L.hx * 2 - gap * (n - 1)) / n;
+      for (let i = 0; i < n; i++) {
+        const lx = -L.hx + w / 2 + i * (w + gap);
+        bdBox(det, w, 0.035, L.hz * 2 * 0.86, L.x + lx * cs, L.top + 0.014, L.z - lx * sn, i % 2 ? buildMatSteel : buildMatSteelL, 0, L.yaw, 0);
+        for (const zz of [-L.hz + 0.12, L.hz - 0.12]) bdRivet(det, L.x + lx * cs + zz * sn, L.top + 0.036, L.z - lx * sn + zz * cs, 0.043, 0.026, 0.043, buildMatSteelTrim, L.yaw);
+      }
+    }
+    for (const fl of d.flights) {
+      const slope = Math.atan2(fl.y1 - fl.y0, fl.len), cs = Math.cos(fl.yaw), sn = Math.sin(fl.yaw);
+      const midx = fl.x + sn * fl.len / 2, midz = fl.z + cs * fl.len / 2, midy = (fl.y0 + fl.y1) / 2 + 0.12 - (RAIL_H / 2) * Math.cos(slope);
+      for (const side of [-1, 1]) {
+        const off = side * (ST_W / 2 - RAIL_T / 2);
+        const rg = new THREE.Group(); rg.position.set(midx + cs * off, midy, midz - sn * off); rg.rotation.order = 'YXZ'; rg.rotation.x = -slope; rg.rotation.y = fl.yaw; det.add(rg);
+        bdBox(rg, RAIL_T + 0.02, 0.036, fl.len * 0.98, 0, RAIL_H / 2 + 0.006, 0, buildMatSteelL);
+        for (const u of [-0.34, 0, 0.34]) bdRivet(rg, 0, RAIL_H / 2 + 0.03, u * fl.len, 0.05, 0.034, 0.05, buildMatSteelD);
+      }
+    }
+    return;
+  }
+}
+
+// ---- High Quality Metal: polished dark panels, pale bevels, gold trim -----
+function buildHqHighVisual(d, group) {
+  const t = d.type;
+  const box = (mat, w, h, dep, x, y, z, ry) => tierMesh(group, unitBox, mat, w, h, dep, x, y, z, ry);
+  const frame = (det, x0, x1, y0, y1, z, mat, thick = 0.05) => tierPanelFrame(det, x0, x1, y0, y1, z, thick, mat);
+  if (t === 'foundation_sq' || t === 'foundation_tri') {
+    const h = d.top - d.bottom;
+    if (t === 'foundation_sq') box(buildMatHqD, BUILD_CELL, h, BUILD_CELL, d.cx, (d.top + d.bottom) / 2, d.cz, d.yaw);
+    else tierMesh(group, TRI_GEO, buildMatHqD, 1, h, 1, d.x, d.bottom, d.z, -d.yaw);
+    const det = addBuildDetail(group, t === 'foundation_sq' ? d.cx : d.x, d.bottom, t === 'foundation_sq' ? d.cz : d.z, t === 'foundation_sq' ? d.yaw : -d.yaw);
+    if (t === 'foundation_sq') {
+      for (let s = 0; s < 4; s++) {
+        const sg = new THREE.Group(); sg.rotation.y = s * Math.PI / 2; det.add(sg);
+        bdBox(sg, 3.0, h - 0.12, 0.05, 0, h / 2, 1.508, buildMatHq);
+        frame(sg, -1.44, 1.44, 0.1, h - 0.1, 1.535, buildMatHqL, 0.055);
+        bdBox(sg, 2.1, 0.05, 0.03, 0, h * 0.5, 1.552, buildMatHqGold);
+        const diamond = bdBox(sg, 0.42, 0.42, 0.03, 0, h * 0.5, 1.556, buildMatHqL, 0, 0, Math.PI / 4);
+        bdRivet(sg, -1.36, 0.2, 1.55, 0.06, 0.06, 0.034, buildMatHqGold); bdRivet(sg, 1.36, 0.2, 1.55, 0.06, 0.06, 0.034, buildMatHqGold);
+        bdRivet(sg, -1.36, h - 0.2, 1.55, 0.06, 0.06, 0.034, buildMatHqGold); bdRivet(sg, 1.36, h - 0.2, 1.55, 0.06, 0.06, 0.034, buildMatHqGold);
+        for (const sx of [-1, 1]) { bdBox(sg, 0.09, h - 0.08, 0.07, sx * 1.46, h / 2, 1.52, buildMatHqGold); }
+      }
+      bdBox(det, 2.72, 0.045, 2.72, 0, h + 0.016, 0, buildMatHqL);
+      frame(det, -1.42, 1.42, -1.42, 1.42, h + 0.042, buildMatHqD, 0.13);
+      const dia = bdBox(det, 1.25, 0.03, 1.25, 0, h + 0.05, 0, buildMatHqD, 0, Math.PI / 4, 0);
+      const dia2 = bdBox(det, 0.72, 0.03, 0.72, 0, h + 0.058, 0, buildMatHqGold, 0, Math.PI / 4, 0);
+      for (const sx of [-1, 1]) for (const sz of [-1, 1]) bdRivet(det, sx * 1.3, h + 0.055, sz * 1.3, 0.09, 0.035, 0.09, buildMatHqGold);
+    } else {
+      const pts = triLocalPoly(0);
+      for (let k = 0; k < 3; k++) {
+        const a = pts[k], b = pts[(k + 1) % 3], dx = b[0] - a[0], dz = b[1] - a[1], len = Math.hypot(dx, dz);
+        const eg = new THREE.Group(); eg.position.set((a[0] + b[0]) / 2, 0, (a[1] + b[1]) / 2); eg.rotation.y = Math.atan2(-dz, dx); det.add(eg);
+        bdBox(eg, len * 0.9, h - 0.12, 0.055, 0, h / 2, 0.008, k % 2 ? buildMatHq : buildMatHqD);
+        bdBox(eg, len * 0.78, 0.06, 0.03, 0, 0.17, 0.044, buildMatHqL); bdBox(eg, len * 0.78, 0.06, 0.03, 0, h - 0.17, 0.044, buildMatHqL);
+        bdBox(eg, len * 0.78, 0.035, 0.03, 0, h / 2, 0.044, buildMatHqGold);
+        const dg = bdBox(eg, 0.32, 0.32, 0.03, 0, h / 2, 0.05, buildMatHqL, 0, 0, Math.PI / 4);
+        bdRivet(eg, 0, 0.09, 0.035, 0.065, 0.065, 0.04, buildMatHqGold); bdRivet(eg, 0, h - 0.09, 0.035, 0.065, 0.065, 0.04, buildMatHqGold);
+      }
+      tierTriTri(det, 0.9, h + 0.014, 0.035, buildMatHq);
+      tierTriTri(det, 0.70, h + 0.032, 0.03, buildMatHqL);
+      tierTriTri(det, 0.46, h + 0.048, 0.03, buildMatHqD);
+      tierTriTri(det, 0.26, h + 0.064, 0.03, buildMatHqGold);
+      tierTriTri(det, 0.1, h + 0.078, 0.03, buildMatHqL);
+      for (let k = 0; k < 3; k++) { const a = pts[k]; bdRivet(det, a[0] * 0.8, h + 0.04, a[1] * 0.8, 0.075, 0.03, 0.075, buildMatHqGold); }
+    }
+    return;
+  }
+  if (t === 'wall' || t === 'wall_window' || t === 'wall_doorway') {
+    const yaw = d.yaw, cs = Math.cos(yaw), sn = Math.sin(yaw), base = d.base, [mx, mz] = d.mid;
+    if (t === 'wall') box(buildMatHqD, BUILD_CELL, WALL_H, WALL_T, mx, base + WALL_H / 2, mz, yaw);
+    else if (t === 'wall_doorway') {
+      const side = (BUILD_CELL - DOOR_W) / 2, sc = DOOR_W / 2 + side / 2;
+      for (const lx of [-sc, sc]) box(buildMatHqD, side, WALL_H, WALL_T, mx + lx * cs, base + WALL_H / 2, mz - lx * sn, yaw);
+      box(buildMatHqD, DOOR_W, WALL_H - DOOR_H, WALL_T, mx, base + DOOR_H + (WALL_H - DOOR_H) / 2, mz, yaw);
+    } else {
+      const side = (BUILD_CELL - WIN_W) / 2, sc = WIN_W / 2 + side / 2;
+      for (const lx of [-sc, sc]) box(buildMatHqD, side, WALL_H, WALL_T, mx + lx * cs, base + WALL_H / 2, mz - lx * sn, yaw);
+      box(buildMatHqD, WIN_W, WIN_SILL, WALL_T, mx, base + WIN_SILL / 2, mz, yaw);
+      box(buildMatHqD, WIN_W, WALL_H - WIN_SILL - WIN_H, WALL_T, mx, base + WALL_H - (WALL_H - WIN_SILL - WIN_H) / 2, mz, yaw);
+      box(buildMatGlass, WIN_W, WIN_H, 0.06, mx, base + WIN_SILL + WIN_H / 2, mz, yaw);
+    }
+    const det = addBuildDetail(group, mx, base, mz, yaw);
+    for (const side of [1, -1]) {
+      const z = side * 0.137;
+      const panel = (x0, x1, y0, y1) => {
+        frame(det, x0, x1, y0, y1, z, buildMatHqL, 0.06);
+        bdBox(det, (x1 - x0) - 0.16, (y1 - y0) - 0.16, 0.028, (x0 + x1) / 2, (y0 + y1) / 2, z + side * 0.012, (Math.round(x0 * 10) % 2) ? buildMatHqD : buildMatHq);
+        const my = (y0 + y1) / 2, mx0 = (x0 + x1) / 2, w = (x1 - x0) - 0.34, hh = (y1 - y0) - 0.34;
+        if (w > 0.2 && hh > 0.2) {
+          bdBox(det, w, 0.035, 0.028, mx0, my, z + side * 0.022, buildMatHqGold);
+          bdBox(det, Math.min(w, hh) * 0.42, Math.min(w, hh) * 0.42, 0.03, mx0, my, z + side * 0.03, buildMatHqL, 0, 0, Math.PI / 4);
+        }
+        for (const sx of [-1, 1]) for (const sy of [-1, 1]) bdRivet(det, mx0 + sx * ((x1 - x0) / 2 - 0.055), my + sy * ((y1 - y0) / 2 - 0.055), z + side * 0.02, 0.05, 0.05, 0.03, buildMatHqGold);
+      };
+      if (t === 'wall') panel(-1.46, 1.46, 0.12, 2.9);
+      else if (t === 'wall_window') { panel(-1.46, -0.64, 0.12, 2.9); panel(0.64, 1.46, 0.12, 2.9); panel(-0.6, 0.6, 0.12, 0.98); panel(-0.6, 0.6, 2.24, 2.9); }
+      else { panel(-1.46, -0.79, 0.12, 2.9); panel(0.79, 1.46, 0.12, 2.9); panel(-0.75, 0.75, 2.27, 2.9); }
+      bdBox(det, 3.02, 0.075, 0.055, 0, 0.085, z, buildMatHqGold); bdBox(det, 3.02, 0.075, 0.055, 0, 2.93, z, buildMatHqGold);
+      if (t === 'wall_window') frame(det, -0.64, 0.64, 0.96, 2.26, z + side * 0.03, buildMatHqGold, 0.08);
+      if (t === 'wall_doorway') {
+        bdBox(det, 0.16, 2.12, 0.07, -0.82, 1.06, z, buildMatHqL); bdBox(det, 0.16, 2.12, 0.07, 0.82, 1.06, z, buildMatHqL);
+        bdBox(det, 1.82, 0.16, 0.07, 0, 2.2, z, buildMatHqL);
+        bdBox(det, 1.55, 0.04, 0.08, 0, 2.2, z + side * 0.02, buildMatHqGold);
+      }
+    }
+    bdBox(det, 3.04, 0.095, BUILD_CELL + 0.03, 0, 2.985, 0, buildMatHqL);
+    const crest = bdBox(det, 0.5, 0.06, BUILD_CELL * 0.55, 0, 3.04, 0, buildMatHqGold);
+    return;
+  }
+  if (t === 'floor_sq' || t === 'floor_tri') {
+    if (t === 'floor_sq') box(buildMatHqD, BUILD_CELL, FLOOR_T, BUILD_CELL, d.cx, d.top - FLOOR_T / 2, d.cz, d.yaw);
+    else tierMesh(group, TRI_GEO, buildMatHqD, 1, FLOOR_T, 1, d.x, d.top - FLOOR_T, d.z, -d.yaw);
+    const det = addBuildDetail(group, t === 'floor_sq' ? d.cx : d.x, d.top, t === 'floor_sq' ? d.cz : d.z, t === 'floor_sq' ? d.yaw : -d.yaw);
+    if (t === 'floor_sq') {
+      bdBox(det, 2.72, 0.035, 2.72, 0, 0.012, 0, buildMatHqL);
+      frame(det, -1.43, 1.43, -1.43, 1.43, 0.03, buildMatHqD, 0.14);
+      const a = bdBox(det, 1.35, 0.026, 1.35, 0, 0.034, 0, buildMatHq, 0, Math.PI / 4, 0);
+      const b2 = bdBox(det, 0.8, 0.026, 0.8, 0, 0.05, 0, buildMatHqGold, 0, Math.PI / 4, 0);
+      const c2 = bdBox(det, 0.3, 0.03, 0.3, 0, 0.066, 0, buildMatHqL, 0, Math.PI / 4, 0);
+      for (const sx of [-1, 1]) for (const sz of [-1, 1]) bdRivet(det, sx * 1.31, 0.04, sz * 1.31, 0.085, 0.032, 0.085, buildMatHqGold);
+      for (const s of [-1, 1]) { bdBox(det, 3.06, 0.1, 0.08, 0, -0.055, s * 1.49, buildMatHqGold); bdBox(det, 0.08, 0.1, 3.06, s * 1.49, -0.055, 0, buildMatHqGold); }
+      for (const u of [-1.05, 0, 1.05]) bdBox(det, 0.15, 0.1, 2.9, u, -0.245, 0, buildMatHqD);
+    } else {
+      tierTriTri(det, 0.9, 0.012, 0.03, buildMatHqL);
+      tierTriTri(det, 0.74, 0.03, 0.03, buildMatHqD);
+      tierTriTri(det, 0.54, 0.048, 0.03, buildMatHq);
+      tierTriTri(det, 0.34, 0.064, 0.03, buildMatHqGold);
+      tierTriTri(det, 0.16, 0.08, 0.03, buildMatHqL);
+      const pts = triLocalPoly(0);
+      for (let k = 0; k < 3; k++) {
+        const a = pts[k], b = pts[(k + 1) % 3], dx = b[0] - a[0], dz = b[1] - a[1];
+        bdBox(det, Math.hypot(dx, dz) * 0.975, 0.075, 0.095, ((a[0] + b[0]) / 2) * 0.982, -0.03, ((a[1] + b[1]) / 2) * 0.982, buildMatHqGold, 0, Math.atan2(-dz, dx), 0);
+        bdRivet(det, a[0] * 0.85, 0.05, a[1] * 0.85, 0.07, 0.03, 0.07, buildMatHqGold);
+      }
+    }
+    return;
+  }
+  if (t === 'stairs') {
+    const commonBottom = d.terrainFoot - 0.3;
+    for (const tr of d.treads) { const h = tr.top - commonBottom; if (h > 0) box(buildMatHqD, ST_W, h, ST_TREAD, tr.x, (commonBottom + tr.top) / 2, tr.z, tr.yaw); }
+    if (d.land) { const padH = d.land.top - commonBottom; if (padH > 0) box(buildMatHqD, ST_W, padH, ST_W, d.land.x, (commonBottom + d.land.top) / 2, d.land.z, d.land.yaw); }
+    const det = addBuildDetail(group, 0, 0, 0, 0);
+    let ti = 0;
+    for (const tr of d.treads) {
+      if (tr.top - commonBottom <= 0) continue;
+      const cs = Math.cos(tr.yaw), sn = Math.sin(tr.yaw), fx = Math.sin(tr.yaw), fz = Math.cos(tr.yaw);
+      bdBox(det, ST_W - 0.08, 0.03, ST_TREAD * 0.86, tr.x, tr.top + 0.012, tr.z, ti % 2 ? buildMatHq : buildMatHqL, 0, tr.yaw, 0);
+      bdBox(det, ST_W - 0.16, 0.035, 0.035, tr.x + fx * (ST_TREAD / 2 - 0.02), tr.top - 0.01, tr.z + fz * (ST_TREAD / 2 - 0.02), buildMatHqGold, 0, tr.yaw, 0);
+      bdBox(det, ST_W - 0.05, 0.24, 0.03, tr.x + fx * (ST_TREAD / 2 + 0.01), tr.top - 0.152, tr.z + fz * (ST_TREAD / 2 + 0.01), buildMatHq, 0, tr.yaw, 0);
+      for (const side of [-1, 1]) {
+        const px = tr.x + cs * side * (ST_W / 2 - 0.07), pz = tr.z - sn * side * (ST_W / 2 - 0.07);
+        bdRivet(det, px, tr.top + 0.036, pz, 0.052, 0.028, 0.052, buildMatHqGold, tr.yaw);
+      }
+      ti++;
+    }
+    if (d.land && d.land.top - commonBottom > 0) {
+      const L = d.land;
+      bdBox(det, ST_W - 0.14, 0.03, ST_W - 0.14, L.x, L.top + 0.014, L.z, buildMatHqL);
+      const dia = bdBox(det, 0.6, 0.028, 0.6, L.x, L.top + 0.032, L.z, buildMatHqGold, 0, Math.PI / 4, 0);
+      for (const sx of [-1, 1]) for (const sz of [-1, 1]) bdRivet(det, L.x + sx * (ST_W / 2 - 0.12), L.top + 0.036, L.z + sz * (ST_W / 2 - 0.12), 0.065, 0.03, 0.065, buildMatHqGold);
+      bdBox(det, ST_W + 0.02, 0.09, 0.08, L.x, L.top - 0.03, L.z + ST_W / 2 - 0.02, buildMatHqGold);
+      bdBox(det, ST_W + 0.02, 0.09, 0.08, L.x, L.top - 0.03, L.z - ST_W / 2 + 0.02, buildMatHqGold);
+    }
+    return;
+  }
+  if (t === 'l_stairs' || t === 'u_stairs') {
+    const RAIL_T = 0.14, RAIL_H = 0.16, TREAD_T = 0.09;
+    for (const tr of d.treads) tierMesh(group, unitBox, buildMatHqD, ST_W, TREAD_T, d.tread, tr.x, tr.top - TREAD_T / 2, tr.z, tr.yaw);
+    if (d.land) tierMesh(group, unitBox, buildMatHqD, d.land.hx * 2, 0.08, d.land.hz * 2, d.land.x, d.land.top - 0.04, d.land.z, d.land.yaw);
+    for (const fl of d.flights) {
+      const slope = Math.atan2(fl.y1 - fl.y0, fl.len), cs = Math.cos(fl.yaw), sn = Math.sin(fl.yaw);
+      const midx = fl.x + sn * fl.len / 2, midz = fl.z + cs * fl.len / 2, midy = (fl.y0 + fl.y1) / 2 + 0.12 - (RAIL_H / 2) * Math.cos(slope);
+      for (const side of [-1, 1]) {
+        const off = side * (ST_W / 2 - RAIL_T / 2);
+        const m = tierMesh(group, unitBox, buildMatHqD, RAIL_T, RAIL_H, fl.len, midx + cs * off, midy, midz - sn * off, 0);
+        m.rotation.order = 'YXZ'; m.rotation.y = fl.yaw; m.rotation.x = -slope;
+      }
+    }
+    const det = addBuildDetail(group, 0, 0, 0, 0);
+    let ti = 0;
+    for (const tr of d.treads) {
+      const cs = Math.cos(tr.yaw), sn = Math.sin(tr.yaw);
+      bdBox(det, ST_W - 0.09, 0.03, d.tread * 0.75, tr.x, tr.top + 0.012, tr.z, ti % 2 ? buildMatHq : buildMatHqL, 0, tr.yaw, 0);
+      for (const side of [-1, 1]) {
+        const ox = cs * side * (ST_W / 2 - 0.075), oz = -sn * side * (ST_W / 2 - 0.075);
+        bdBox(det, 0.065, 0.03, d.tread * 0.8, tr.x + ox, tr.top + 0.034, tr.z + oz, buildMatHqGold, 0, tr.yaw, 0);
+      }
+      ti++;
+    }
+    if (d.land) {
+      const L = d.land, cs = Math.cos(L.yaw), sn = Math.sin(L.yaw), n = 3, gap = 0.032;
+      const w = (L.hx * 2 - 0.14 - gap * (n - 1)) / n;
+      for (let i = 0; i < n; i++) {
+        const lx = -L.hx + 0.07 + w / 2 + i * (w + gap);
+        bdBox(det, w, 0.03, L.hz * 2 * 0.82, L.x + lx * cs, L.top + 0.014, L.z - lx * sn, i % 2 ? buildMatHq : buildMatHqL, 0, L.yaw, 0);
+      }
+      bdBox(det, L.hx * 2 - 0.1, 0.03, 0.06, L.x, L.top + 0.03, L.z + L.hz - 0.1, buildMatHqGold);
+      bdBox(det, L.hx * 2 - 0.1, 0.03, 0.06, L.x, L.top + 0.03, L.z - L.hz + 0.1, buildMatHqGold);
+      bdBox(det, 0.06, 0.03, L.hz * 2 - 0.14, L.x + L.hx - 0.1, L.top + 0.03, L.z, buildMatHqGold);
+    }
+    for (const fl of d.flights) {
+      const slope = Math.atan2(fl.y1 - fl.y0, fl.len), cs = Math.cos(fl.yaw), sn = Math.sin(fl.yaw);
+      const midx = fl.x + sn * fl.len / 2, midz = fl.z + cs * fl.len / 2, midy = (fl.y0 + fl.y1) / 2 + 0.12 - (RAIL_H / 2) * Math.cos(slope);
+      for (const side of [-1, 1]) {
+        const off = side * (ST_W / 2 - RAIL_T / 2);
+        const rg = new THREE.Group(); rg.position.set(midx + cs * off, midy, midz - sn * off); rg.rotation.order = 'YXZ'; rg.rotation.x = -slope; rg.rotation.y = fl.yaw; det.add(rg);
+        bdBox(rg, RAIL_T + 0.02, 0.04, fl.len * 0.985, 0, RAIL_H / 2 + 0.006, 0, buildMatHqGold);
+        bdBox(rg, RAIL_T * 0.5, 0.03, fl.len * 0.985, 0, RAIL_H / 2 + 0.034, 0, buildMatHqL);
+        for (const u of [-0.34, 0, 0.34]) bdRivet(rg, 0, RAIL_H / 2 + 0.021, u * fl.len, 0.05, 0.03, 0.05, buildMatHqD);
+      }
+    }
+    return;
+  }
+}
+
+function buildTierHighVisual(tier, d, group) {
+  if (tier === 'stone') return buildStoneHighVisual(d, group);
+  if (tier === 'metal') return buildMetalHighVisual(d, group);
+  if (tier === 'high_quality_metal') return buildHqHighVisual(d, group);
+  return buildWoodPieceHighFallback(d, group);
+}
+// Wood normally runs through the original builder; this is only used if a
+// caller explicitly asks the tier dispatcher for wood.
+function buildWoodPieceHighFallback(d, group) {
+  const scratch = new THREE.Group();
+  buildPieceInto(Object.assign({}, d, { tier: 'wood' }), scratch, [], [], true);
+  const g = scratch.clone();
+  g.userData.buildHigh = true; group.add(g);
+}
+
+// ---- Far LOD primitives: blocky solid-colour stand-ins, one per piece ------
+// Built per piece/tier (tier selects the shared colour material) and attached
+// as group.userData.buildLod. They are NEVER physics colliders or nav input.
+function buildLodPrimitive(tier, d) {
+  const g = new THREE.Group();
+  g.name = 'build-lod';
+  g.userData.buildLod = true;
+  // LOD meshes live on render layer 1 (the main camera enables it). Every
+  // default Raycaster only tests layer 0, so the far stand-in primitive can
+  // never steal crosshair/furniture/placement raycasts even while hidden.
+  g.layers.set(1);
+  g.visible = false;
+  const mat = buildLodMats[normalizeTier(tier)] || buildLodMats.wood;
+  const add = (sx, sy, sz, x, y, z, ry) => { const m = new THREE.Mesh(unitBox, mat); m.scale.set(sx, sy, sz); m.position.set(x, y, z); if (ry) m.rotation.y = ry; m.userData.buildLod = true; m.layers.set(1); g.add(m); return m; };
+  const t = d.type;
+  if (t === 'foundation_sq') add(BUILD_CELL, d.top - d.bottom, BUILD_CELL, d.cx, (d.top + d.bottom) / 2, d.cz, d.yaw);
+  else if (t === 'foundation_tri') { const m = new THREE.Mesh(TRI_GEO, mat); m.scale.set(1, d.top - d.bottom, 1); m.position.set(d.x, d.bottom, d.z); m.rotation.y = -d.yaw; m.userData.buildLod = true; m.layers.set(1); g.add(m); }
+  else if (t === 'wall') add(BUILD_CELL, WALL_H, WALL_T, d.mid[0], d.base + WALL_H / 2, d.mid[1], d.yaw);
+  else if (t === 'wall_window' || t === 'wall_doorway') {
+    // Far wall stand-in: one flat body plus a darker opening notch is not worth
+    // a mesh — a single full-cell thin slab reads as the wall from 40+ m.
+    add(BUILD_CELL, WALL_H, WALL_T, d.mid[0], d.base + WALL_H / 2, d.mid[1], d.yaw);
+  } else if (t === 'floor_sq') add(BUILD_CELL, FLOOR_T, BUILD_CELL, d.cx, d.top - FLOOR_T / 2, d.cz, d.yaw);
+  else if (t === 'floor_tri') { const m = new THREE.Mesh(TRI_GEO, mat); m.scale.set(1, FLOOR_T, 1); m.position.set(d.x, d.top - FLOOR_T, d.z); m.rotation.y = -d.yaw; m.userData.buildLod = true; m.layers.set(1); g.add(m); }
+  else if (t === 'stairs') {
+    const commonBottom = d.terrainFoot - 0.3;
+    const n = d.treads.length || 1;
+    for (const tr of d.treads) { const h = Math.max(0.05, tr.top - commonBottom); add(ST_W, h, ST_TREAD, tr.x, (commonBottom + tr.top) / 2, tr.z, tr.yaw); }
+    if (d.land) { const ph = Math.max(0.05, d.land.top - commonBottom); add(ST_W, ph, ST_W, d.land.x, (commonBottom + d.land.top) / 2, d.land.z, d.land.yaw); }
+  } else if (t === 'l_stairs' || t === 'u_stairs') {
+    for (const tr of d.treads) add(ST_W, 0.09, d.tread, tr.x, tr.top - 0.045, tr.z, tr.yaw);
+    if (d.land) add(d.land.hx * 2, 0.08, d.land.hz * 2, d.land.x, d.land.top - 0.04, d.land.z, d.land.yaw);
+    for (const fl of d.flights) {
+      const slope = Math.atan2(fl.y1 - fl.y0, fl.len), cs = Math.cos(fl.yaw), sn = Math.sin(fl.yaw);
+      const midx = fl.x + sn * fl.len / 2, midz = fl.z + cs * fl.len / 2, midy = (fl.y0 + fl.y1) / 2 + 0.06;
+      const m = add(0.16, 0.16, fl.len, midx, midy, midz, 0); m.rotation.order = 'YXZ'; m.rotation.y = fl.yaw; m.rotation.x = -slope;
+    }
+  }
+  return g;
+}
+// Let the main camera see the far-LOD render layer (raycasters stay on 0).
+camera.layers.enable(1);
+
+function pieceVisualCenter(d) {
+  const x = Number(d.cx != null ? d.cx : (Array.isArray(d.mid) ? d.mid[0] : d.x)) || 0;
+  const z = Number(d.cz != null ? d.cz : (Array.isArray(d.mid) ? d.mid[1] : d.z)) || 0;
+  let y0 = Number.isFinite(Number(d.minY)) ? Number(d.minY) : (Number.isFinite(Number(d.bottom)) ? Number(d.bottom) : Number(d.base) || 0);
+  let y1 = Number.isFinite(Number(d.maxY)) ? Number(d.maxY) : (Number.isFinite(Number(d.top)) ? Number(d.top) : ((Number(d.base) || 0) + WALL_H));
+  if (!(y1 > y0)) y1 = y0 + WALL_H;
+  return new THREE.Vector3(x, (y0 + y1) / 2, z);
+}
+// Attach (or refresh) the tier high/LOD pair on a piece group after visuals
+// were built. Purely visual bookkeeping: no collider/floor/nav work.
+function attachBuildVisualMeta(piece) {
+  const group = piece.group, d = piece.d || {};
+  const old = group.userData.buildLod;
+  if (old && old.parent === group) group.remove(old);
+  const lod = buildLodPrimitive(piece.tier || 'wood', d);
+  group.add(lod);
+  group.userData.buildLod = lod;
+  piece.lodGroup = lod;
+  piece.lodActive = false;
+  piece.center = pieceVisualCenter(d);
+  piece.visualKey = detailBuilderKey(d.type, piece.tier || 'wood');
+  piece.lodKey = lodBuilderKey(d.type);
+  setPieceLod(piece, false);
+}
+function setPieceLod(piece, far) {
+  if (!piece || !piece.group) return;
+  const lod = piece.group.userData.buildLod || piece.lodGroup;
+  if (!lod) return;
+  piece.lodActive = !!far;
+  lod.visible = !!far;
+  for (const child of piece.group.children) {
+    if (child === lod) continue;
+    // Ghosts/debug helpers have no buildHigh flag; leave their visibility.
+    if (child.userData.buildLod) { child.visible = !!far; continue; }
+    if (child.userData.buildHigh || child.isMesh) child.visible = !far;
+  }
+}
+function updateBuildingLOD() {
+  for (const piece of BUILD.pieces) {
+    if (!piece.group || !piece.group.userData.buildLod) continue;
+    const c = piece.center || (piece.center = pieceVisualCenter(piece.d || {}));
+    const far = camera.position.distanceToSquared(c) > BUILD_LOD_DISTANCE * BUILD_LOD_DISTANCE;
+    if (!!piece.lodActive !== far) setPieceLod(piece, far);
+  }
+}
+// In-place tier visual swap for build:tier. Only the rendered children of the
+// SAME group are rebuilt; colliders, floors, uid/links and physics are untouched
+// and no shard/gib path is entered.
+function rebuildPieceTierVisual(piece, tier) {
+  if (!piece || !piece.group) return false;
+  const next = normalizeTier(tier), d = piece.d || {};
+  piece.group.clear();
+  delete piece.group.userData.buildDetail;
+  delete piece.group.userData.buildLod;
+  piece.tier = next;
+  piece.d.tier = next;
+  buildTierVisualForPiece(piece);
+  attachBuildVisualMeta(piece);
+  return true;
+}
+function buildTierVisualForPiece(piece) {
+  const d = Object.assign({}, piece.d, { tier: piece.tier || 'wood' });
+  // Physics already exists: only run the visual builder (canonical physics is
+  // never regenerated for an upgrade).
+  buildPieceVisualOnly(d, piece.group);
+}
+function buildPieceVisualOnly(d, group) {
+  const tier = normalizeTier(d.tier);
+  if (tier === 'wood') {
+    mutePhysicsRegistration++;
+    try {
+      const scratchColliders = [], scratchFloors = [];
+      buildPieceInto(Object.assign({}, d, { tier: 'wood' }), group, scratchColliders, scratchFloors, false);
+    } finally { mutePhysicsRegistration--; }
+  } else buildTierHighVisual(tier, d, group);
+}
+
 // Read-only summary of the detailed building-piece models for browser probes.
 function describeBuildPiece(piece) {
   const g = piece.group, det = g.userData.buildDetail;
-  const direct = g.children.filter((c) => c.isMesh);
+  const lod = g.userData.buildLod || null;
+  const direct = g.children.filter((c) => c.isMesh && !c.userData.buildLod);
   const detail = [];
   if (det) det.traverse((o) => { if (o.isMesh) detail.push(o); });
+  const lodMeshes = lod ? lod.children.filter((c) => c.isMesh) : [];
   return {
-    type: piece.type, id: piece.id,
+    type: piece.type, id: piece.id, tier: normalizeTier(piece.tier),
+    highBuilderKey: detailBuilderKey(piece.type, normalizeTier(piece.tier)),
+    lodBuilderKey: lodBuilderKey(piece.type),
+    lodKey: piece.lodKey || lodBuilderKey(piece.type),
+    visualKey: piece.visualKey || detailBuilderKey(piece.type, normalizeTier(piece.tier)),
+    hasLod: !!lod, lodMeshes: lodMeshes.length, lodColors: [...new Set(lodMeshes.map((m) => '#' + m.material.color.getHexString()))],
+    lodVisible: !!(lod && lod.visible), lodActive: !!piece.lodActive,
+    highVisible: direct.length > 0 && direct.every((m) => m.visible !== false) && detail.every((m) => m.visible !== false),
     directMeshes: direct.length, detailMeshes: detail.length, totalVisibleMeshes: direct.length + detail.length,
     hasDetailGroup: !!det, detailGroupName: det ? det.name : null,
     detailColors: [...new Set(detail.map((m) => '#' + m.material.color.getHexString()))],
@@ -603,12 +1385,13 @@ function commitSlot(slot) {
   }
   const d = v.d;
   const piece = {
-    type: d.type, id: BUILD.nextId++, fid: d.fid, yaw: d.yaw, e: d.e,
+    type: d.type, id: BUILD.nextId++, tier: normalizeTier(d.tier), fid: d.fid, yaw: d.yaw, e: d.e,
     poly: d.poly, minY: d.minY, maxY: d.maxY, d,
     group: new THREE.Group(), meshes: [], colliders: [], floors: [],
   };
   if (d.x != null) { piece.x = d.x; piece.z = d.z; }
   buildPieceInto(d, piece.group, piece.colliders, piece.floors, false);
+  attachBuildVisualMeta(piece);
   // C4 contact needs to know which structural piece a solid collider belongs
   // to; the geometry and collision rules themselves are unchanged.
   for (const c of piece.colliders) c.buildPieceRef = piece;
@@ -718,6 +1501,12 @@ function beginShardSettle(r) {
 
 function spawnBuildingShards(piece) {
   if (!piece || !piece.group) return [];
+  // Shards are tessellated from the HIGH-detail level even when the far LOD is
+  // currently displayed: show high children and skip the LOD primitives.
+  const lodRoot = piece.group.userData.buildLod || null;
+  if (lodRoot) lodRoot.visible = false;
+  for (const child of piece.group.children) if (child !== lodRoot) child.visible = true;
+  piece.lodActive = false;
   piece.group.updateMatrixWorld(true);
   // Gather triangles (world-space) with their original material.
   const sources = [];
@@ -725,6 +1514,9 @@ function spawnBuildingShards(piece) {
   piece.group.traverse((mesh) => {
     if (!mesh.isMesh || !mesh.geometry || !mesh.geometry.attributes || !mesh.geometry.attributes.position) return;
     if (mesh.visible === false) return;
+    for (let up = mesh; up && up !== piece.group; up = up.parent) {
+      if (up.userData && (up.userData.buildLod || up.name === 'build-lod')) return;
+    }
     const geo = mesh.geometry, pos = geo.attributes.position, norm = geo.attributes.normal, uv = geo.attributes.uv;
     const index = geo.index ? geo.index.array : null;
     const triCount = Math.floor((index ? index.length : pos.count) / 3);

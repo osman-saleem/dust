@@ -401,7 +401,11 @@ function samplePath(wps, fn) {
         if (i === 8 && !added) {
           const wx = -223.3, wz = -131.3, yaw = Math.atan2(5.3, 2.5), g0 = terrain.sampleTerrain(wx, wz);
           const b0 = g0 - 0.3, top = b0 + 3.4;
-          const d = { type: 'wall', mid: [wx, wz], cx: wx, cz: wz, yaw, base: b0, top, minY: b0, maxY: top, poly: boxPts(wx, wz, yaw, 1.5, 0.125) };
+          // Authoritative build:add now needs the plan + Wood cost in the real
+          // profile inventory. A standalone foundation is a valid support-less
+          // manifest piece and blocks the outdoor approach like the old wall.
+          if (c2.profile) { c2.profile.inventory = new Array(30).fill(null); c2.profile.inventory[0] = { id: 'build_plan', count: 1 }; c2.profile.inventory[1] = { id: 'wood', count: 500 }; }
+          const d = { type: 'foundation_sq', x: wx, z: wz, cx: wx, cz: wz, yaw, bottom: b0, top, minY: b0, maxY: top, poly: boxPts(wx, wz, yaw, 1.5, 1.5) };
           r2.handleOp(c2, { op: 'build:add', nid: 900, d });
           added = true;
         }

@@ -204,6 +204,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const buildSetup = await ev(A, async () => {
     const isl = window.__island, Bld = isl.build, p = isl.player.pos, sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     isl.inventory.setLocked(true);
+    // Structural placement now deducts Wood on the authoritative server; provision
+    // the fixture resources and sync the profile before placing (plan is default).
+    isl.addItem('wood', 3000); renderSlots(); isl.multiplayer.syncLoadoutNow(true);
+    await sleep(300);
     let main = null;
     for (const [dx, dz] of [[2, -3], [3, -3], [-2, -3], [2, 3], [-2, 4], [4, -2], [0, -4], [0, 4], [4, 0], [-4, 0], [6, 2], [-6, 2]]) {
       const r = Bld.placeAt('foundation_sq', { type: 'foundation_sq', x: p.x + dx, z: p.z + dz, yaw: 0 }); if (r.ok) { main = r.piece; break; }
@@ -272,7 +276,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     isl.warp(dep.obs.x, dep.obs.z); await sleep(300); isl.tick(0.001); const eye = isl.camera.position, x = dep.main.x, y = dep.main.top + 0.012, z = dep.main.z;
     isl.setYaw(Math.atan2(-(x - eye.x), -(z - eye.z))); isl.setPitch(Math.atan2(y - eye.y, Math.hypot(x - eye.x, z - eye.z))); isl.tick(0.001);
     await sleep(400); D.update(0); const pv = D.preview ? { type: D.preview.type, valid: D.preview.valid } : null; const ok = D.place(); await sleep(80);
-    const f = D.furnaces[0]; if (!f) return { pv, ok, error: 'no furnace' };
+    const f = D.furnaces[0];
+    if (!f) {
+      const rc = new THREE.Raycaster(); rc.setFromCamera(new THREE.Vector2(0, 0), isl.camera);
+      const hits = rc.intersectObjects(isl.build.pieces.map((q) => q.group), true).slice(0, 6).map((h) => { let own = h.object, pp = null; while (own) { pp = isl.build.pieces.find((q) => q.group === own) || null; if (pp) break; own = own.parent; } return { d: +h.distance.toFixed(2), y: +h.point.y.toFixed(2), type: pp && pp.type, lod: !!h.object.userData.buildLod, detail: !!h.object.userData.buildDetail, mesh: h.object.isMesh }; });
+      return { pv, ok, error: 'no furnace', vm: isl.vm, inv29: inv[29], placed: D.placed.length, dep, pos: [isl.player.pos.x, isl.player.pos.y, isl.player.pos.z], sel: isl.inventory.selected, pieces: isl.build.pieces.map((q) => ({ id: q.id, type: q.type })), hits, stats: isl.multiplayer.stats.lastInventorySet };
+    }
     f.fuel.id = 'wood'; f.fuel.count = 600; f.ore[0] = { id: 'sulfur_ore', count: 100 }; f.ore[1] = null; f.output[0] = null; f.output[1] = null; f.output[2] = null;
     D.toggleFurnace(f, true); D.tickFurnace(f, 12);
     return { pv, ok, f: { id: f.id, x: f.x, z: f.z, base: f.base, yaw: f.yaw, width: f.width, height: f.height, on: f.on, fuel: f.fuel.count, ore: f.ore.map((s) => s && { ...s }), output: f.output.map((s) => s && { ...s }), net: f.netUid } };
@@ -280,7 +289,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await front(B, 620);
   const furnB = await ev(B, () => { const isl = window.__island, f = isl.deploy.furnaces[0]; if (!f) return null; window.__mpFurn = f; return { id: f.id, x: f.x, z: f.z, base: f.base, yaw: f.yaw, width: f.width, height: f.height, support: f.supportType, on: f.on, fuel: f.fuel.count, ore: f.ore.map((s) => s && { ...s }), output: f.output.map((s) => s && { ...s }), net: f.netUid, hostExists: isl.build.pieces.some((p) => p.id === f.hostId), flame: f.model.parts.flameGroup.visible, light: f.model.parts.light.intensity, meshes: f.meshes.length }; });
   const sulfurB = furnB && furnB.output.find((s) => s && s.id === 'sulfur'), charcoalB = furnB && furnB.output.find((s) => s && s.id === 'charcoal'), oreB = furnB && furnB.ore[0];
-  check('a furnace placed on a foundation replicates its model, position and initial smelting state', furnA.ok && furnA.pv && furnA.pv.type === 'furnace' && furnA.pv.valid && furnB && near(furnA.f.x, furnB.x, 0.001) && near(furnA.f.z, furnB.z, 0.001) && near(furnA.f.base, furnB.base, 0.001) && furnA.f.net === furnB.net && furnB.hostExists && furnB.width === 1 && furnB.height === 1.405 && furnB.meshes >= 30, { furnA: furnA.f, furnB });
+  check('a furnace placed on a foundation replicates its model, position and initial smelting state', furnA.ok && furnA.pv && furnA.pv.type === 'furnace' && furnA.pv.valid && furnB && near(furnA.f.x, furnB.x, 0.001) && near(furnA.f.z, furnB.z, 0.001) && near(furnA.f.base, furnB.base, 0.001) && furnA.f.net === furnB.net && furnB.hostExists && furnB.width === 1 && furnB.height === 1.405 && furnB.meshes >= 30, { furnA, furnB });
   check('furnace fuel, ore and first smelted outputs replicate to the other player', furnB && furnB.on === true && near(furnB.fuel, furnA.f.fuel, 2.5) && oreB && oreB.id === 'sulfur_ore' && oreB.count <= 92 && oreB.count >= 90 && sulfurB && sulfurB.count >= 8 && charcoalB && charcoalB.count >= 5 && furnB.flame === true && furnB.light > 1.5, { a: furnA.f, b: furnB && { fuel: furnB.fuel, ore: furnB.ore, output: furnB.output, flame: furnB.flame, light: furnB.light } });
   const fuelBefore = furnB ? furnB.fuel : 0;
   await sleep(1300);

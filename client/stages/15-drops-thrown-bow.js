@@ -11,7 +11,7 @@ const pickupTmp = new THREE.Vector3();
 const TOOL_DROP_SCALE = 0.245; // a 0.64 m axe / 0.60 m pickaxe, not the ~2.6 m modelling units
 
 function buildDroppedDeployable(id) {
-  const built = id === 'door' ? buildDoorModel(false) : buildLadderModel(false);
+  const built = isDoorType(id) ? buildDoorModel(false, id) : buildLadderModel(false);
   const root = built.root;
   root.name = id + '-dropped-model';
   root.updateMatrixWorld(true);
@@ -43,8 +43,8 @@ function buildItemMesh(id) {
     gun.userData.pickupCenter = { x: 0, y: 0, z: 0 };
     return gun;
   }
-  if (id === 'axe' || id === 'pickaxe') {
-    const tool = id === 'axe' ? buildAxeMesh(TOOL_DROP_SCALE) : buildPickaxeMesh(TOOL_DROP_SCALE);
+  if (id === 'axe' || id === 'pickaxe' || id === 'hammer') {
+    const tool = id === 'axe' ? buildAxeMesh(TOOL_DROP_SCALE) : (id === 'pickaxe' ? buildPickaxeMesh(TOOL_DROP_SCALE) : buildHammerMesh(TOOL_DROP_SCALE));
     tool.updateMatrixWorld(true);
     const box = new THREE.Box3().setFromObject(tool);
     // Tools have real thickness now that they are at human scale: rest on the
@@ -56,7 +56,7 @@ function buildItemMesh(id) {
   }
   if (id === 'bow') return buildBowMesh(1);
   if (id === 'arrow') return buildArrowMesh(1);
-  if (id === 'door' || id === 'ladder') return buildDroppedDeployable(id);
+  if (isDoorType(id) || id === 'ladder') return buildDroppedDeployable(id);
   if (id === 'code_lock') return buildCodeLockModel({ ghost: false }).root;
   if (id === 'chest' || id === 'small_chest') {
     // A dropped chest is the exact same procedural wooden trunk model that is

@@ -11,12 +11,14 @@
 // Phase 2 deliberately has no planner or navigation. The harness positions and
 // aims the bot (room.botAimAt), then asks for one concrete action at a time.
 const rules = require('../../shared/game-rules');
+const pieces = require('../../shared/building-pieces');
 const config = require('../config');
 const { clampNum, cleanText, cloneStacks } = require('../util');
 const furnace = require('../furnace');
 const blueprints = require('../base-blueprints');
 
 const { ITEMS, SWING_CFG, RESOURCE_TYPES, RESOURCE_NODE_HITS, TREE_WOOD_PER_HIT, LOG_WOOD_PER_HIT, HEMP_REWARD } = rules;
+const isDoorType = pieces.isDoorType;
 const { CHOP_HITS, LOG_HITS, ARROW_EYE_HEIGHT, BACKPACK_SLOTS, MAX_STACK, FURNACE_WOOD_CAPACITY,
   FURNACE_ORE_KINDS, CHEST_GRIDS, GUN_SPECS } = config;
 
@@ -230,7 +232,7 @@ function deployRadius(type) {
   if (type === 'chest') return 0.75;
   if (type === 'small_chest') return 0.50;
   if (type === 'furnace') return 0.50;
-  if (type === 'door') return 0.30;
+  if (isDoorType(type)) return 0.30;
   if (type === 'ladder') return 0.20;
   return 0.25;
 }
@@ -626,7 +628,7 @@ class ActionRuntime {
   //                                top anchor), x, z, yaw
   //   stairs / l_stairs / u_stairs hostUid (foundation or floor slab), yaw
   _buildMissing(rec, piece) {
-    const cost = rules.BUILD_COSTS[piece];
+    const cost = pieces.buildCost(piece, 'wood');
     const missing = {};
     for (const [id, n] of Object.entries(cost || {})) {
       const have = countInventory(rec, id);
@@ -694,7 +696,7 @@ class ActionRuntime {
     const piece = act.params.piece;
     const p = rec.player, w = this.room.world;
     if (countInventory(rec, 'build_plan') < 1) return { ok: false, reason: 'missing_build_plan' };
-    if (!rules.BUILD_COSTS[piece]) return { ok: false, reason: 'unsupported_piece' };
+    if (!pieces.isStructuralPiece(piece)) return { ok: false, reason: 'unsupported_piece' };
     const missing = this._buildMissing(rec, piece);
     if (Object.keys(missing).length) return { ok: false, reason: 'missing_materials', detail: { piece, missing } };
     const foundation = piece === 'foundation_sq' || piece === 'foundation_tri';
@@ -770,7 +772,7 @@ class ActionRuntime {
     const d = act.data, p = rec.player, w = this.room.world;
     const piece = act.params.piece;
     if (countInventory(rec, 'build_plan') < 1) return { ok: false, reason: 'missing_build_plan' };
-    const cost = rules.BUILD_COSTS[piece];
+    const cost = pieces.buildCost(piece, 'wood');
     if (!cost) return { ok: false, reason: 'unsupported_piece' };
     const missing = this._buildMissing(rec, piece);
     if (Object.keys(missing).length) return { ok: false, reason: 'missing_materials', detail: { piece, missing } };
@@ -788,7 +790,7 @@ class ActionRuntime {
       const nid = rec.nextBuildNid++;
       const descriptor = { type: d.piece, x: d.x, z: d.z, cx: d.x, cz: d.z, yaw: d.yaw, poly: d.poly, top, bottom, minY: bottom, maxY: top };
       const uid = `${rec.id}:b${nid}`;
-      const buildRec = { uid, owner: rec.id, nid, type: d.piece, d: descriptor };
+      const buildRec = { uid, owner: rec.id, nid, type: d.piece, tier: pieces.DEFAULT_TIER, d: descriptor };
       w.builds.set(uid, buildRec);
       this.room.broadcast({ t: 'build:add', ...buildRec });
       return { ok: true, result: { uid, nid, type: d.piece, top, bottom, consumed: { ...cost } } };
@@ -816,7 +818,7 @@ class ActionRuntime {
     const descriptor = JSON.parse(JSON.stringify(d.descriptor));
     descriptor.type = piece;
     const uid = `${rec.id}:b${nid}`;
-    const buildRec = { uid, owner: rec.id, nid, type: piece, d: descriptor };
+    const buildRec = { uid, owner: rec.id, nid, type: piece, tier: pieces.DEFAULT_TIER, d: descriptor };
     w.builds.set(uid, buildRec);
     this.room.broadcast({ t: 'build:add', ...buildRec });
     const result = { uid, nid, type: piece, hostUid: d.hostUid, base: descriptor.base !== undefined ? descriptor.base : descriptor.minY, top: descriptor.maxY !== undefined ? descriptor.maxY : descriptor.top, consumed: { ...cost } };
@@ -826,13 +828,13 @@ class ActionRuntime {
 
   _preparePlace(rec, act) {
     const type = act.params.type || act.params.item;
-    if (!['chest', 'small_chest', 'furnace', 'door'].includes(type)) return { ok: false, reason: 'unsupported_deployable' };
+    if (!['chest', 'small_chest', 'furnace'].includes(type) && !isDoorType(type)) return { ok: false, reason: 'unsupported_deployable' };
     if (countInventory(rec, type) < 1) return { ok: false, reason: 'item_not_in_inventory' };
     const w = this.room.world;
     const host = this._ownedBuild(rec, act.params.hostUid !== undefined ? act.params.hostUid : act.params.hostNid);
     if (!host) return { ok: false, reason: 'unknown_host' };
     let x, z, yaw, base;
-    if (type === 'door') {
+    if (isDoorType(type)) {
       if (host.type !== 'wall_doorway') return { ok: false, reason: 'invalid_support' };
       x = host.d.mid[0]; z = host.d.mid[1]; yaw = host.d.yaw; base = host.d.base;
     } else {
@@ -844,7 +846,7 @@ class ActionRuntime {
       // of already placed deployables/bodies on the same level.
       for (const [vx, vz] of host.d.poly) if (Math.hypot(x - vx, z - vz) < r) return { ok: false, reason: 'overhangs_support' };
       for (const other of w.deployables.values()) {
-        if (other.type === 'door' || other.type === 'ladder') continue;
+        if (isDoorType(other.type) || other.type === 'ladder') continue;
         const dx = x - other.data.x, dz = z - other.data.z, min = r + deployRadius(other.type) + 0.03;
         if (Math.abs((other.data.base || 0) - base) < 2 && dx * dx + dz * dz < min * min) return { ok: false, reason: 'overlaps_deployable' };
       }
@@ -868,11 +870,11 @@ class ActionRuntime {
     if (countInventory(rec, d.type) < 1) return { ok: false, reason: 'item_not_in_inventory' };
     const host = w.builds.get(d.hostUid);
     if (!host || host.nid !== d.hostNid || host.owner !== rec.id) return { ok: false, reason: 'unknown_host' };
-    if ((d.type === 'door' && host.type !== 'wall_doorway') || (d.type !== 'door' && !host.d.poly)) return { ok: false, reason: 'invalid_support' };
+    if ((isDoorType(d.type) && host.type !== 'wall_doorway') || (!isDoorType(d.type) && !host.d.poly)) return { ok: false, reason: 'invalid_support' };
     const nid = rec.nextDeployNid++;
     const uid = `${rec.id}:e${nid}`;
     let data, state;
-    if (d.type === 'door') {
+    if (isDoorType(d.type)) {
       data = { hostNid: host.nid, x: d.x, z: d.z, base: d.base, yaw: d.yaw, open: false };
     } else {
       data = { hostNid: host.nid, x: d.x, z: d.z, base: d.base, yaw: d.yaw, supportType: host.type };
@@ -1017,7 +1019,7 @@ class ActionRuntime {
   }
 
   _door(rec, act) {
-    const d = this._deployable(act.params.uid || act.params.doorUid, ['door']);
+    const d = this._deployable(act.params.uid || act.params.doorUid, pieces.DOOR_TYPES);
     if (d.error) return d;
     const near = this._nearTarget(rec, [d.rec.data.x, d.rec.data.base + 1, d.rec.data.z], DOOR_REACH);
     return near ? { error: near } : d;
@@ -1058,7 +1060,7 @@ class ActionRuntime {
   }
   _impactDoor(rec, act) {
     const d = act.data, door = this.room.world.deployables.get(d.uid);
-    if (!door || door.type !== 'door') return { ok: false, reason: 'unknown_door' };
+    if (!door || !isDoorType(door.type)) return { ok: false, reason: 'unknown_door' };
     if (act.type === 'lock_door') {
       if (door.data.lock && door.data.lock.locked) return { ok: false, reason: 'already_locked' };
       if (d.consume && countInventory(rec, 'code_lock') < 1) return { ok: false, reason: 'item_not_in_inventory' };
@@ -1112,7 +1114,7 @@ class ActionRuntime {
       const near = this._nearTarget(rec, point, BUILD_REACH, 0.2); if (near) return { ok: false, reason: near };
       act.data = { kind, uid, point, index: w.builds.size };
     } else {
-      const d = w.deployables.get(uid); if (!d || d.type !== 'door') return { ok: false, reason: 'unknown_breach_target' };
+      const d = w.deployables.get(uid); if (!d || !isDoorType(d.type)) return { ok: false, reason: 'unknown_breach_target' };
       const point = [Number(d.data.x), Number(d.data.base) + 0.8, Number(d.data.z)];
       const near = this._nearTarget(rec, point, DOOR_REACH, 0.2); if (near) return { ok: false, reason: near };
       act.data = { kind, uid, point };
@@ -1123,7 +1125,7 @@ class ActionRuntime {
   _impactPlantC4(rec, act) {
     const d = act.data, w = this.room.world;
     if (countInventory(rec, 'c4') < 1) return { ok: false, reason: 'item_not_in_inventory' };
-    if (d.kind === 'build' ? !w.builds.has(d.uid) : (!w.deployables.get(d.uid) || w.deployables.get(d.uid).type !== 'door')) return { ok: false, reason: 'breach_target_gone' };
+    if (d.kind === 'build' ? !w.builds.has(d.uid) : (!w.deployables.get(d.uid) || !isDoorType(w.deployables.get(d.uid).type))) return { ok: false, reason: 'breach_target_gone' };
     removeInventory(rec, 'c4', 1);
     rec.c4Seq = (rec.c4Seq || 0) + 1;
     const uid = `${rec.id}:c4-${rec.c4Seq}`, now = Date.now();

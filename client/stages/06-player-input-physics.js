@@ -136,7 +136,7 @@ document.addEventListener('pointerlockchange', () => {
   // their own dialog flag set before exitPointerLock(), so they are ignored
   // here. A blur (Alt-Tab) also releases the lock but is not an Escape press.
   if (!playerDead && !locked && wasLocked && started && document.hasFocus() &&
-      !optionsOpen && !invOpen && !craftOpen && !furnaceOpen && !furnaceRadialOpen && !backpackOpen && !chestOpen && !BUILD.radialOpen && !chatOpen && !codePadOpen && !codeLockRadialOpen) {
+      !optionsOpen && !invOpen && !craftOpen && !furnaceOpen && !furnaceRadialOpen && !backpackOpen && !chestOpen && !BUILD.radialOpen && !window.__dustUpgradeOpen && !chatOpen && !codePadOpen && !codeLockRadialOpen) {
     if (BUILD.mode === 'build') exitBuildMode(); // a browser-consumed Esc leaves build mode too
     openOptions();
   }
@@ -145,7 +145,7 @@ document.addEventListener('pointerlockchange', () => {
 // a virtual cursor driven by pointer-lock relative motion (see below).
 const mouse = { x: window.innerWidth / 2, y: window.innerHeight / 2 };
 document.addEventListener('mousemove', (e) => {
-  if (BUILD.radialOpen) {
+  if (BUILD.radialOpen || window.__dustUpgradeOpen) {
     // Keep native pointer lock held for the whole radial interaction. That
     // gives unlimited relative mouselook immediately on release (the physical
     // cursor never hits a screen edge) and avoids Edge's broken cursor-restore

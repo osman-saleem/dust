@@ -29,6 +29,7 @@ Object.assign(globalThis, {
 export const CLIENT_STAGE_FILES = [
   '../shared/terrain-height.js',
   '../shared/game-rules.js',
+  '../shared/building-pieces.js',
   './stages/01-foundation.js',
   './stages/02-world-scene.js',
   './stages/03-cabin-ground-foliage.js',

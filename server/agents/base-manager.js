@@ -11,6 +11,7 @@
 // ingredient; the worker deposits the product back into the chest. It never
 // moves an item itself. Smelting/furnace chains remain a later slice.
 const rules = require('../../shared/game-rules');
+const pieces = require('../../shared/building-pieces');
 const config = require('../config');
 const { cleanText } = require('../util');
 const { countInventory } = require('./actions');
@@ -520,7 +521,7 @@ class BaseManager {
         // Shared Slice B material costs: a build order takes the real piece
         // materials from the same supply chest before the physical build step.
         let missingMaterials = null;
-        for (const [itemId, need] of Object.entries(rules.BUILD_COSTS[f.type] || {})) {
+        for (const [itemId, need] of Object.entries(pieces.buildCost(f.type, 'wood') || {})) {
           const take = Math.max(0, need - countInventory(rec, itemId));
           if (take <= 0) continue;
           if (!job.params.containerUid) { missingMaterials = itemId; break; }
