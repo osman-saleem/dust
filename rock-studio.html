@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dust rock formation studio</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: light; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #eceae5; font-family: 'Segoe UI', 'Helvetica Neue', Arial, sans-serif; }
+  #stage { position: fixed; inset: 0; }
+  #stage canvas { display: block; width: 100vw; height: 100vh; }
+  #labels { position: fixed; inset: 0; pointer-events: none; }
+  .label { position: absolute; color: #24231f; line-height: 1.1; letter-spacing: .01em; }
+  .label .head { font-size: clamp(13px, 1.55vw, 24px); font-weight: 750; text-transform: uppercase; }
+  .label .sub { margin-top: .42em; font-size: clamp(11px, 1.25vw, 19px); font-weight: 500; color: #3c3a34; }
+  #hint { position: fixed; left: 50%; bottom: 10px; transform: translateX(-50%); font-size: 12px; color: #6d6a62; display: none; }
+  body.single #labels { display: none; }
+</style>
+<script type="importmap">{ "imports": { "three": "./three.module.js" } }</script>
+</head>
+<body>
+<div id="stage"></div>
+<div id="labels"></div>
+<div id="hint">Studio preview — click a rock to inspect it</div>
+<script type="module">
+  import * as THREE from 'three';
+  import {
+    ROCK_FORMATION_DEFS, ROCK_FORMATION_IDS, createRockFormationMaterial,
+    getRockFormation, buildRockFormationMesh,
+  } from './rock-formations.js';
+
+  // ---------------------------------------------------------------------
+  // Model studio for the four landmark rock formations. It uses the exact
+  // game module, the game's key/hemisphere light recipe and the same matte
+  // flat-shaded stone material, so a screenshot here previews what the
+  // client will render. Nothing here touches the live map.
+  // ---------------------------------------------------------------------
+
+  const stage = document.getElementById('stage');
+  const labelsEl = document.getElementById('labels');
+  const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true, alpha: false });
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.setPixelRatio(1);          // contact-sheet captures want crisp fixed pixels
+  renderer.setClearColor(0xeceae5, 1);
+  renderer.autoClear = false;
+  stage.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const hemi = new THREE.HemisphereLight(0xcfe5ff, 0x8f7a5a, 1.1);
+  scene.add(hemi);
+  // Same warm sun / cool sky split as the game, angled front-left like the
+  // reference sheet so the hero faces read clearly in studio captures.
+  const sun = new THREE.DirectionalLight(0xfff1d6, 2.4);
+  sun.position.set(-110, 180, 150);
+  scene.add(sun);
+  const fill = new THREE.DirectionalLight(0xbfd0de, 0.30);
+  fill.position.set(100, 50, 70);
+  scene.add(fill);
+
+  const material = createRockFormationMaterial();
+  material.fog = false;
+  const groundMat = new THREE.MeshStandardMaterial({ color: 0xdedad2, roughness: 1, metalness: 0 });
+  const ground = new THREE.Mesh(new THREE.CircleGeometry(3200, 64).rotateX(-Math.PI / 2), groundMat);
+  ground.position.y = -0.04;
+  ground.renderOrder = -2;
+  ground.visible = false; // plain studio backdrop like the reference sheet; the painted contact shadow grounds the model
+  scene.add(ground);
+
+  // Soft painted contact shadow. The real game has no shadow maps for scenery;
+  // this is purely a studio presentation aid to echo the reference sheet.
+  function makeShadowTexture() {
+    const cv = document.createElement('canvas'); cv.width = 256; cv.height = 128;
+    const c = cv.getContext('2d');
+    const g = c.createRadialGradient(128, 64, 2, 128, 64, 126);
+    g.addColorStop(0, 'rgba(45,42,36,0.42)'); g.addColorStop(0.45, 'rgba(45,42,36,0.2)');
+    g.addColorStop(0.78, 'rgba(45,42,36,0.07)'); g.addColorStop(1, 'rgba(45,42,36,0)');
+    c.fillStyle = g; c.fillRect(0, 0, 256, 128);
+    const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace; return tex;
+  }
+  const shadowTex = makeShadowTexture();
+  const shadowMat = new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false, opacity: 0.9, toneMapped: false });
+
+  const entries = new Map();
+  for (const def of ROCK_FORMATION_DEFS) {
+    const f = getRockFormation(def.id);
+    const root = new THREE.Group(); root.name = 'studio-' + def.id;
+    const mesh = buildRockFormationMesh(def.id, { material });
+    mesh.name = 'rock-formation-' + def.id;
+    root.add(mesh);
+    const b = f.bounds, cx = (b.minX + b.maxX) / 2, cz = (b.minZ + b.maxZ) / 2;
+    const radius = Math.hypot(b.maxX - b.minX, b.maxZ - b.minZ) * 0.5;
+    const shadow = new THREE.Mesh(new THREE.PlaneGeometry(radius * 2.75, radius * 1.5), shadowMat);
+    shadow.rotation.x = -Math.PI / 2; shadow.position.set(cx + radius * 0.16, 0.05, cz + radius * 0.06);
+    shadow.name = 'studio-shadow'; shadow.renderOrder = -1;
+    root.add(shadow);
+    root.visible = false;
+    scene.add(root);
+    entries.set(def.id, { def, f, root, mesh, shadow, radius, centerX: cx, centerZ: cz });
+  }
+
+  const state = { mode: 'sheet', single: null, camera: null, view: {}, labels: true, background: null };
+  const viewCamera = new THREE.PerspectiveCamera(34, 1, 0.5, 3000);
+  const fitCache = new Map();
+
+  function frameFormation(id, opts = {}) {
+    const e = entries.get(id);
+    if (!e) throw new Error('Unknown formation ' + id);
+    const f = e.f, b = f.bounds;
+    const W = opts.width || window.innerWidth, H = opts.height || window.innerHeight;
+    const fov = opts.fov || 34;
+    const cam = viewCamera;
+    cam.fov = fov; cam.aspect = W / H;
+    const cx = (b.minX + b.maxX) / 2, cy = (b.minY + b.maxY) / 2 + (opts.targetLift || 0), cz = (b.minZ + b.maxZ) / 2;
+    const target = new THREE.Vector3(cx, cy, cz);
+    // Fit a bounding sphere with margin, then convert to a camera offset.
+    const aspectFit = Math.max(1, 1 / cam.aspect);
+    const radius = Math.hypot(b.maxX - b.minX, b.maxY - b.minY, b.maxZ - b.minZ) * 0.5;
+    const dist = radius / Math.sin(THREE.MathUtils.degToRad(fov) * 0.5) * (opts.padding || 1.04) * aspectFit;
+    const az = opts.azimuth === undefined ? 0 : opts.azimuth;        // radians around +Y from +Z
+    const elev = opts.elevation === undefined ? 0.22 : opts.elevation; // radians above the target
+    let camX, camY, camZ;
+    if (opts.camera) { [camX, camY, camZ] = opts.camera; }
+    else {
+      camX = cx + Math.sin(az) * Math.cos(elev) * dist;
+      camY = cy + Math.sin(elev) * dist;
+      camZ = cz + Math.cos(az) * Math.cos(elev) * dist;
+    }
+    cam.position.set(camX, camY, camZ);
+    cam.up.set(0, 1, 0);
+    cam.lookAt(target);
+    cam.near = Math.max(0.3, dist * 0.01); cam.far = dist * 6 + 800;
+    cam.updateProjectionMatrix();
+    return { cam, dist, target };
+  }
+
+  function renderQuadrant(e, vp, opts = {}) {
+    const x = Math.round(vp.x), y = Math.round(vp.y), w = Math.round(vp.w), h = Math.round(vp.h);
+    renderer.setViewport(x, y, w, h);
+    renderer.setScissor(x, y, w, h);
+    renderer.setScissorTest(true);
+    renderer.setClearColor(opts.clearColor === undefined ? 0xeceae5 : opts.clearColor, 1);
+    renderer.clear(true, true, false);
+    const { cam } = frameFormation(e.def.id, { width: w, height: h, fov: opts.fov || 32,
+      elevation: opts.elevation === undefined ? 0.25 : opts.elevation,
+      azimuth: opts.azimuth === undefined ? 0 : opts.azimuth, padding: opts.padding || 1.0 });
+    renderer.render(scene, cam);
+  }
+
+  function layoutLabels() {
+    labelsEl.innerHTML = '';
+    if (!state.labels || state.mode !== 'sheet') return;
+    const W = window.innerWidth, H = window.innerHeight;
+    const padX = W * 0.03, padTop = H * 0.028;
+    ROCK_FORMATION_DEFS.forEach((def) => {
+      const idx = def.index - 1, col = idx % 2, row = Math.floor(idx / 2);
+      const el = document.createElement('div');
+      el.className = 'label';
+      el.style.left = (col * W / 2 + padX) + 'px';
+      el.style.top = (row * H / 2 + padTop) + 'px';
+      el.innerHTML = '<div class="head">' + def.heading + '</div><div class="sub">' + def.caption + '</div>';
+      labelsEl.appendChild(el);
+    });
+    const l = document.createElement('div'); l.className = 'label';
+    l.style.left = (W - padX * 2.6) + 'px'; l.style.top = (H - padTop * 1.9) + 'px';
+    l.style.opacity = '0.55'; l.style.fontSize = 'clamp(10px, 0.9vw, 14px)';
+    l.textContent = 'Dust · landmark rock formations'; labelsEl.appendChild(l);
+  }
+
+  function renderSheet() {
+    state.mode = 'sheet'; state.single = null;
+    document.body.classList.remove('single');
+    for (const e of entries.values()) e.root.visible = false;
+    renderer.setScissorTest(false);
+    renderer.setViewport(0, 0, window.innerWidth, window.innerHeight);
+    renderer.setClearColor(0xeceae5, 1);
+    renderer.clear(true, true, false);
+    scene.background = new THREE.Color(0xeceae5);
+    ground.visible = false;
+    const W = window.innerWidth, H = window.innerHeight;
+    // 2x2, matching the reference sheet. WebGL y is bottom-up.
+    const quads = [
+      { x: 0, y: H / 2, w: W / 2, h: H / 2 }, { x: W / 2, y: H / 2, w: W / 2, h: H / 2 },
+      { x: 0, y: 0, w: W / 2, h: H / 2 }, { x: W / 2, y: 0, w: W / 2, h: H / 2 },
+    ];
+    ROCK_FORMATION_DEFS.forEach((def, i) => {
+      // Each quadrant shows only its own formation (they share the origin).
+      for (const other of entries.values()) other.root.visible = (other === entries.get(def.id));
+      renderQuadrant(entries.get(def.id), quads[i], { fov: 31, elevation: 0.23, padding: 0.84 });
+    });
+    for (const e of entries.values()) e.root.visible = false;
+    renderer.setScissorTest(false);
+    layoutLabels();
+    return true;
+  }
+
+  function renderSingle(id, opts = {}) {
+    if (!entries.has(id)) throw new Error('Unknown formation ' + id);
+    state.mode = 'single'; state.single = id;
+    document.body.classList.add('single');
+    for (const e of entries.values()) e.root.visible = (e.def.id === id);
+    const e = entries.get(id);
+    renderer.setScissorTest(false);
+    renderer.setViewport(0, 0, window.innerWidth, window.innerHeight);
+    const bg = opts.background === undefined ? 0xeceae5 : opts.background;
+    renderer.setClearColor(bg, 1);
+    renderer.clear(true, true, false);
+    scene.background = new THREE.Color(bg);
+    ground.visible = false;
+    const { cam } = frameFormation(id, { width: window.innerWidth, height: window.innerHeight, ...opts });
+    renderer.render(scene, cam);
+    return true;
+  }
+
+  function render() {
+    if (state.mode === 'sheet') renderSheet();
+    else renderSingle(state.single, state.view);
+  }
+  function resize() {
+    renderer.setSize(window.innerWidth, window.innerHeight, false);
+    render();
+  }
+  window.addEventListener('resize', resize);
+
+  const api = {
+    THREE, ROCK_FORMATION_DEFS, ROCK_FORMATION_IDS, getRockFormation,
+    renderer, scene, camera: viewCamera, hemi, sun, material,
+    sheet(opts = {}) { if (opts.labels !== undefined) state.labels = !!opts.labels; return renderSheet(); },
+    show(id, opts = {}) { state.view = { ...opts }; return renderSingle(id, state.view); },
+    info(id) {
+      const f = getRockFormation(id), b = f.bounds;
+      return { id, bounds: { width: b.width, depth: b.depth, height: b.height, maxY: b.maxY }, stats: f.stats, chunks: f.chunks.length };
+    },
+    allInfo() { return ROCK_FORMATION_IDS.map((id) => api.info(id)); },
+    render,
+  };
+  window.rockStudio = api;
+  resize();
+  window.rockStudioReady = true;
+</script>
+</body>
+</html>

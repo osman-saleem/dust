@@ -881,6 +881,21 @@ function conflictReason(d) {
     }
     if (hit) return 'a boulder is here';
   }
+  // Landmark rock formations are collider chunks like oversized boulders, but
+  // each chunk can be tall and narrow (arch pillars, the anvil stem): test the
+  // piece footprint against the exact horizontal slices inside the piece's
+  // vertical band instead of treating every chunk as a full-height boulder.
+  for (const rec of rockFormationRecords) {
+    for (const c of rec.colliders) {
+      let hit = false;
+      for (const lv of c.levels) {
+        if (lv.y < d.minY - 0.05 || lv.y > d.maxY + 0.05) continue;
+        for (const q of polysOf(d)) if (polysOverlap(q, lv.poly)) { hit = true; break; }
+        if (hit) break;
+      }
+      if (hit) return 'a rock formation is here';
+    }
+  }
   {
     const hx = 4.9, hz = 3.9; // cabin footprint + margin
     const cabinPoly = [[-hx, -hz], [hx, -hz], [hx, hz], [-hx, hz]].map(([lx, lz]) =>

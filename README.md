@@ -587,6 +587,95 @@ work. `/work` creates the worker and starts its script.
   re-growth at moved clear green sites with visual collider restoration, and a
   late browser joining the same room. No Dust server remains after the runs.
 
+## Landmark rock formations (modelled; not placed on the map yet)
+
+Four oversized cover landmarks modelled from the owner's reference sheet
+(`Type 1: Tall & Sharp Spire`, `Type 2: Natural Arch`, `Type 3: Cantilevered
+Anvil`, `Type 4: Natural Hollow Tor`) live in `rock-formations.js` as
+deterministic, dependency-free procedural meshes, with `rock-studio.html` as
+their preview studio. **Nothing is spawned at world load** — the island, seeds,
+saved state and 32,657 base colliders are unchanged; the placement API is
+ready for the later map pass.
+
+| Reference type | id | Footprint W×D×H (m, bbox incl. buried skirt) | Above ground | Chunks / tris | vs largest boulder (bbox volume) |
+|---|---|---|---|---|---|
+| 1. Tall & Sharp Spire | `tall-sharp-spire` | 61.8 × 47.3 × 102.3 | 96.0 m | 23 / 868 | 3.28× |
+| 2. Natural Arch | `natural-arch` | 139.2 × 49.4 × 87.0 | 80.4 m | 41 / 1,100 | 6.55× |
+| 3. Cantilevered Anvil | `cantilevered-anvil` | 100.5 × 65.1 × 70.0 | 64.5 m | 29 / 892 | 5.02× |
+| 4. Natural Hollow Tor | `natural-hollow-tor` | 99.9 × 48.4 × 91.3 | 89.5 m | 46 / 1,236 | 4.84× |
+
+The largest existing scattered boulder was measured from stage 04's displaced
+icosahedron math at its widest instance (2.3× scale): **57.1 × 39.5 × 40.4 m**,
+~91,200 m³ bbox. Every formation is larger on **every** axis and 3.3–6.6× its
+bounding volume.
+
+- **In-game look.** Each formation is one merged, non-indexed `BufferGeometry`
+  (one draw call) with flat face normals and baked per-face linear vertex
+  colours: cool grey slate in shadowed facets, warm sand/taupe limestone and
+  sun-dried pale tops. The material is the same matte `MeshStandardMaterial`
+  recipe as the scenery boulders (`roughness 1`, `metalness 0`, `flatShading`,
+  vertex colours) and runs through the existing half-strength fog cap. The
+  sculpts are assemblies of closed, convex hull chunks (faceted lumps, pointed
+  shards, and voussoir/tower ring sections) so they match Dust's low-poly rock
+  language rather than smooth sculpts.
+- **Collision.** `buildRockFormationColliders(id, placement, options)` returns
+  one ordinary `t: 3` boulder collider per convex chunk: the exact rendered
+  triangles (`tris`, used for standing/support and arrows) plus 0.4 m-spaced
+  horizontal convex hull slices (`levels`) covering the walking/jumping band.
+  Because each chunk is its own convex collider, openings are genuinely open:
+  the Arch leaves a ~48 m-wide ground passage (centre column has ~39 m head
+  clearance) with solid pillars/feet; the Tor window is a real hole; the Anvil
+  slab has **no slice levels** (11 overhang-only chunks) and only its stem,
+  foot and skirt block at ground level. Small step-over pebbles stay walkable
+  and are tagged `navExclude`.
+- **Navmesh.** The existing navmesh obstacle feed serialises each collider
+  through stage 17's `navObstacleTriple()` → `nav:obstacles` → server
+  `TerrainNavigator.buildObstacleOverlay()` with no protocol change. On flat
+  ground the Spire/Arch/Anvil/Tor contribute **15/13/14/13** conservative
+  circles: the Arch adds 13 on legs, feet and buttresses while leaving the
+  whole central corridor uncovered (no red nodes in the 20 m × 32 m core,
+  15 green terrain nodes open there); pebbles add none. The nav signature
+  changes on spawn/remove, so `/walkto` planning and the `/navmesh` overlay
+  update and revert live.
+- **Collision grid.** A rock chunk can be wider than the 32 m collision cell
+  (Anvil slabs reach 59 m). Formation colliders carry `gridHalfX/gridHalfZ`;
+  `addCollider()` registers those in every cell they touch and
+  `nearbyColliders()` de-duplicates by identity. Ordinary boulders keep their
+  single-cell registration. `removeCollider()` removes every registration.
+- **Placement API (idle at boot).** `window.__island.rockFormations` exposes
+  `defs`, `ids`, `list`, `count`, `material`, `info(id)`, `navCircles(record)`,
+  `seatHeight(id,x,z,{yaw,scale})`, `spawn(id,x,z,{yaw,scale,y,sink})`,
+  `remove(recordOrUid)` and `clear()`. `spawn` seats a formation under the
+  highest terrain under its footprint minus 4.5% of its height (clamped
+  2–5.5 m, scaled), supports any yaw/uniform scale, adds the mesh plus its
+  chunk colliders through `addCollider`, and returns the record. Building
+  placement (`conflictReason`) now also rejects pieces whose vertical band
+  overlaps a formation's exact collision slices. Tree/ore/boulder seeding at
+  world load is untouched; future map placement only needs to call `spawn`
+  (and `remove` when unloading).
+- **Preview & screenshots.** With the project server running, open
+  `/rock-studio.html` for the reference-style 2×2 sheet (same module, material
+  and game light recipe; fake contact shadows only in the studio). Committed
+  evidence: `docs/rock-formations/overview.png`,
+  `docs/rock-formations/in-game-{spire,arch,anvil,tor}.png`,
+  `dbg/rock_formations_walkthrough.png` (standing under the arch) and
+  `dbg/rock_formations_navmesh.png` (`/navmesh on 80` after spawning).
+- **Checks.**
+  - `node dbg/rock_formations_unit.js` → **33/33**: watertight outward chunks,
+    deterministic hashes, scale gate vs the largest boulder formula, baked
+    colours/flat normals, collider slice bands, 16 m arch corridor & rays,
+    Tor window, Anvil overhang chunks, yaw/scale/offset transform.
+  - `BASE_URL=http://localhost:<port> node dbg/rock_formations_browser.js` →
+    **15/15** on the live game+server: API present / count 0 at boot, mesh +
+    colliders, real player physics walking through the arch, walls stopping
+    the player at the Spire/Anvil/Tor/Arch pillar without resting inside rock,
+    nav feed count grows by the formation's circles, `/navmesh` red nodes
+    0 → 59 → 0 with the centre corridor open, clean removal, zero page errors.
+    `SHOT=1` refreshes the walkthrough + navmesh PNGs.
+  - `BASE_URL=http://localhost:<port> node dbg/rock_formations_studio.js` →
+    **3/3** WebGL studio render + per-quadrant pixel proof; `SHOT=1` refreshes
+    `docs/rock-formations/overview.png`.
+
 ## Source layout
 
 - `main.js` is now only the browser entry module importing `client/boot.js`.

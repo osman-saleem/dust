@@ -1597,6 +1597,7 @@ function createGameMultiplayer() {
   // footprint so the server needs no THREE geometry to avoid them.
   function navObstacleTriple(c) {
     if (!c) return null;
+    if (c.navExclude) return null; // step-over pebbles / tiny rubble support feet, not walls
     if (c.t === 2 && c.alive === false) return null;
     if (c.t !== 0 && c.t !== 2 && c.t !== 3 && c.t !== 4) return null;
     if (c.t === 4 && !(S.navBaseColliders && S.navBaseColliders.has(c))) return null;
@@ -1734,6 +1735,7 @@ function createGameMultiplayer() {
 
   return {
     start() { client.start(); },
+    navObstacleTriple,
     get online() { return client.online; },
     get id() { return S.id; },
     get name() { return S.name; },
@@ -1802,6 +1804,11 @@ Object.defineProperty(window.__island, 'viewmodelLighting', {
       overlayStudio: vmGroup.parent === gunViewCamera, lights: { hemi: hemi.intensity, sun: sun.intensity, moon: moonLight.intensity } };
   },
 });
+
+// Landmark rock formation placement API (stage 05a). Nothing is placed on the
+// island at startup; the owner-trial / future map pass spawns and removes them
+// through this handle, which wires meshes, collision chunks and nav obstacles.
+window.__island.rockFormations = rockFormationsAPI;
 
 // Crafting menu/timed queue diagnostics and automation hooks (stage 08a).
 window.__island.crafting = craftAPI;
