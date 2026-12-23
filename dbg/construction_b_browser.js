@@ -4,11 +4,14 @@
 // rendered and replicated to the browser) choose work orders, gather real
 // scene trees/ore, craft/smelt, haul and build the generated hut. No base is
 // materialised or stocked. `/buildstatus` is typed mid-build for live detail.
+// The all-Wood economy needs no smelt; after completion the builder must be
+// able to walk out of its 1x1 hut (the closed-door clearance regression).
 // The server ticks happen in real time, so this probe takes ~3 minutes.
 // Run: node dbg/construction_b_browser.js
 const fs = require('fs');
 const { createDustServer } = require('../server.js');
 const puppeteer = require('../dbg/virtual_input.js');
+const blueprints = require('../server/base-blueprints');
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const storageCounts = (rec) => { const out = {}; const items = rec && rec.state && Array.isArray(rec.state.items) ? rec.state.items : []; for (const s of items) if (s && s.id && s.count > 0) out[s.id] = (out[s.id] || 0) + s.count; return out; };
@@ -145,8 +148,8 @@ const storageCounts = (rec) => { const out = {}; const items = rec && rec.state 
       } catch (e) { console.log('NODE_DIAG_ERR', e.stack); }
     }
     const snapF = room.getConstructionSite(siteId);
-    check('B2 the real-time ordinary room drives the same tools-only hut to complete through real work orders (gather/craft/smelt/deliver/install_part/install_slot): ledger 6/6 pieces and 3/3 required deployables, all real world records owned by the builder, zero materialisation',
-      snapF && snapF.status === 'complete' && snapF.progress.partsInstalled === 6 && snapF.progress.slotsInstalled === 3 && snapF.ledger.claims.length === 0 && Object.values(saw).every(Boolean) && maxDelivered > 0 && maxParts >= 6 && maxBuilds <= 6 && maxDeploys <= 3 &&
+    check('B2 the real-time ordinary room drives the same tools-only hut to complete through real work orders (gather/craft/deliver/install_part/install_slot; all-Wood = no smelt): ledger 6/6 pieces and 3/3 required deployables, all real world records owned by the builder, zero materialisation',
+      snapF && snapF.status === 'complete' && snapF.progress.partsInstalled === 6 && snapF.progress.slotsInstalled === 3 && snapF.ledger.claims.length === 0 && saw.gather && saw.craft && !saw.smelt && saw.deliver && saw.install_part && saw.install_slot && maxDelivered > 0 && maxParts >= 6 && maxBuilds <= 6 && maxDeploys <= 3 &&
       room.world.builds.size === 6 && room.world.deployables.size === 3 && [...room.world.builds.values()].every((b) => b.owner === botId) && [...room.world.deployables.values()].every((d) => d.owner === botId) && room.baseBlueprints.length === 0 && snapF.stats.ordersFailed === 0 && snapF.stats.ordersDone === snapF.stats.ordersStarted,
       { elapsedMs: Date.now() - t0, polled, snap: snapF && { status: snapF.status, progress: snapF.progress, stats: snapF.stats, delivered: snapF.ledger.delivered, failures: snapF.ledger.failures, lastError: snapF.ledger.lastError }, saw, maxBuilds, maxDeploys, maxDelivered, maxParts, worldBuilds: room.world.builds.size, worldDeploys: room.world.deployables.size, baseBlueprints: room.baseBlueprints.length });
     check('B3 typed `/buildstatus` during the build returns the live ledger text: site/style, pieces count, carried stock and current work order or wait reason; the browser has received live replicated pieces before completion',
@@ -163,11 +166,56 @@ const storageCounts = (rec) => { const out = {}; const items = rec && rec.state 
     const furnace = [...room.world.deployables.values()].find((d) => d.type === 'furnace');
     const door = [...room.world.deployables.values()].find((d) => d.type === 'door');
     const chest = [...room.world.deployables.values()].find((d) => d.type === 'small_chest');
-    check('B4 replication/rendering agree with authoritative world truth: the browser renders all 6 built pieces and 3 real deployables (closed door, small chest, furnace), the builder appears as an ordinary remote player, the furnace really smelted metal, the site chest holds the physical delivered stock, and there are zero page errors',
+    check('B4 replication/rendering agree with authoritative world truth: the browser renders all 6 built pieces and 3 real deployables (closed door, small chest, furnace), the builder appears as an ordinary remote player, the furnace stays idle because the all-Wood hut needs no smelt, the site chest holds the physical delivered stock, and there are zero page errors',
       finalPage.pieces === 6 && finalPage.placed.length === 3 && finalPage.placed.filter((d) => d.type === 'door').length === 1 && finalPage.placed.filter((d) => d.type === 'door')[0].open === false && finalPage.placed.filter((d) => d.type === 'small_chest').length === 1 && finalPage.placed.filter((d) => d.type === 'furnace').length === 1 &&
       finalPage.remote && finalPage.remote.alive !== false && Math.hypot(finalPage.remote.x - owner.player.x, finalPage.remote.z - owner.player.z) < 0.25 && Math.abs(finalPage.remote.y - owner.player.y) < 0.25 &&
-      finalInv === 'axe:1,build_plan:1,pickaxe:1' && furnace && furnace.state.produced.metal >= 10 && furnace.state.produced.charcoal >= 13 && door.data.open === false && chest && Object.keys(snapF.ledger.delivered).length >= 3 && JSON.stringify(Object.fromEntries(chest.state.items.filter(Boolean).map((s) => [s.id, s.count]))) === JSON.stringify(snapF.ledger.delivered) && errs.length === 0,
+      finalInv === 'axe:1,build_plan:1,pickaxe:1' && furnace && furnace.state.produced.metal === 0 && furnace.state.produced.charcoal === 0 && furnace.state.on === false && door.data.open === false && chest && Object.keys(snapF.ledger.delivered).length >= 2 && JSON.stringify(Object.fromEntries(chest.state.items.filter(Boolean).map((s) => [s.id, s.count]))) === JSON.stringify(snapF.ledger.delivered) && errs.length === 0,
       { finalPage, finalInv, furnaceProduced: furnace && furnace.state.produced, doorOpen: door && door.data.open, delivered: snapF.ledger.delivered, chest: chest && chest.state.items.filter(Boolean), errs: errs.slice(0, 6), ownerPos: [owner.player.x, owner.player.y, owner.player.z] });
+    // A completed hut must not trap its builder inside by the chest/furnace it
+    // placed. Route out through the real closed door and check the body really
+    // moves outside (same bot, real-time tick, no teleport).
+    const siteObj = room.agents.constructions.get(siteId);
+    const est = siteObj && siteObj.blueprint && siteObj.blueprint.rules && siteObj.blueprint.rules.entryStanceLocal;
+    const insidePos = [owner.player.x, owner.player.y, owner.player.z];
+    const placement = siteObj.placement, pcs = Math.cos(placement.yaw), psn = Math.sin(placement.yaw);
+    const localAt = (x, z) => { const dx = x - placement.x, dz = z - placement.z; return [dx * pcs - dz * psn, dx * psn + dz * pcs]; };
+    const inLocal = localAt(insidePos[0], insidePos[2]);
+    const startedInside = Math.abs(inLocal[0]) < 1.35 && inLocal[1] < -0.25 && inLocal[1] > -3.0;
+    if (!startedInside) {
+      // Some seeds finish on the doorstep; put the same bot on a known clear
+      // interior floor cell so the escape contract is exercised regardless.
+      const [ix, iz] = blueprints.transformXZ(-0.45, -1.75, placement);
+      Object.assign(owner.player, { x: ix, y: placement.baseY, z: iz, onGround: true, moving: false, speed: 0 });
+    }
+    const exitStart = [owner.player.x, owner.player.y, owner.player.z];
+    // The first metre outside the threshold can be a tree/slope on the seed's
+    // real terrain. Pick any reachable exterior approach near this doorway.
+    const outsideCandidates = [];
+    let outside = [0, 0];
+    {
+      const w = room.getNavWorld(), overlay = room.getTerrainObstacleOverlay ? room.getTerrainObstacleOverlay() : null;
+      searchOutside: for (let d = 0.8; d <= 4.4; d += 0.6) for (const lat of [0, 0.5, -0.5, 1.0, -1.0]) {
+        if (!est) break;
+        const [ox, oz] = blueprints.transformXZ(est.x + lat, est.z + d, siteObj.placement);
+        outsideCandidates.push([ox, oz]);
+        const pth = w.findPath({ x: exitStart[0], y: exitStart[1], z: exitStart[2] }, { x: ox, z: oz, level: 0 }, { botId, overlay, autoDoors: true });
+        if (pth.ok && pth.goal && pth.goal.terrain) { outside = [ox, oz]; break searchOutside; }
+      }
+    }
+    const wasInside = insidePos[0] !== outside[0] || insidePos[2] !== outside[1];
+    const walkOut = wasInside ? room.botWalkTo(botId, { x: outside[0], z: outside[1], level: 0 }, { speed: 2.8 }) : { ok: false, reason: 'fixture_not_inside' };
+    let walkOutState = null;
+    for (let waited = 0; waited < 25000; waited += 200) {
+      walkOutState = room.botWalkState(botId);
+      if (walkOutState && walkOutState.status === 'arrived') break;
+      if (!room.agents.terrainWalker.isWalking(botId)) break;
+      await sleep(200);
+    }
+    const walkOutDist = Math.hypot(owner.player.x - outside[0], owner.player.z - outside[1]);
+    const exitGates = walkOut && Array.isArray(walkOut.gates) ? walkOut.gates.length : 0;
+    check('B5 the completed 1x1 hut builder is not stuck in its furniture/door: from inside the finished room (its real final pose when inside, otherwise the former back-wall pocket) it walks out through the closed door, ends at the outside entry approach, and leaves the door closed',
+      walkOut.ok === true && walkOutState && walkOutState.status === 'arrived' && walkOutDist < 0.35 && door.data.open === false && exitGates >= 1 && walkOutState.doorsOpened >= 1,
+      { walkOut: walkOut.ok, reason: walkOut.reason, startedInside, inLocal, insidePos, outside, dist: walkOutDist, exitGates, state: walkOutState && { status: walkOutState.status, reason: walkOutState.reason, gates: walkOutState.gates, doorsOpened: walkOutState.doorsOpened, doorsClosed: walkOutState.doorsClosed, collisionHits: walkOutState.collisionHits }, doorOpen: door.data.open, errs: errs.slice(0, 3) });
     try { await page.screenshot({ path: '.qwen/construction_b_browser.png' }); } catch (e) {}
     await page.close();
   } catch (e) { check('browser probe completed without unexpected exception', false, e && e.stack || String(e)); }

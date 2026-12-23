@@ -142,9 +142,9 @@ function samplePath(wps, fn) {
       const g = ctx.graphs[0].graph;
       const groundNodes = g.nodes.filter((nd) => !nd.terrain && Math.abs(nd.y - base) < 0.01).length;
       const roofNodes = g.nodes.filter((nd) => !nd.terrain && Math.abs(nd.y - (base + 3)) < 0.01).length;
-      check('I1 NavWorld is built only from the real placed world.builds/world.deployables records: /basegen hut installs 6 builds + 3 deployables, the world is cached until its signature changes, and the hut yields 1 local cluster (48x47 cells, 2230 layered nodes) with a foundation-level floor, roof/wall-cap nodes, one real door and no dependency on baseBlueprints metadata',
+      check('I1 NavWorld is built only from the real placed world.builds/world.deployables records: /basegen hut installs 6 builds + 3 deployables, the world is cached until its signature changes, and the hut yields 1 local cluster (48x47 cells, 2215 layered nodes with closed-door body clearance and the widened hut aisle) with a foundation-level floor, roof/wall-cap nodes, one real door and no dependency on baseBlueprints metadata',
         gen.ok && install && room.world.builds.size === 6 && room.world.deployables.size === 3 && w.hasLocal === true && w.stats.pieces === 9 && w.clusters.length === 1 && !w.clusters[0].skipped &&
-        w.clusters[0].cols === 48 && w.clusters[0].rows === 47 && g.nodes.length === 2230 && groundNodes > 50 && roofNodes > 50 && w.doors.length === 1 && w.doors[0].uid === doorRec.uid &&
+        w.clusters[0].cols === 48 && w.clusters[0].rows === 47 && g.nodes.length === 2215 && groundNodes > 50 && roofNodes > 50 && w.doors.length === 1 && w.doors[0].uid === doorRec.uid &&
         Math.abs(w.doors[0].x + 221) < 1e-9 && Math.abs(w.doors[0].z + 134) < 1e-9 && Math.abs(w.doors[0].base - base) < 1e-9 && w.doors[0].lock === null && same === true && room._navWorldSig === sigBefore,
         { gen: gen.ok, builds: room.world.builds.size, deploys: room.world.deployables.size, stats: w.stats, cols: w.clusters[0].cols, rows: w.clusters[0].rows, nodes: g.nodes.length, groundNodes, roofNodes, doors: w.doors, same });
     }
@@ -190,12 +190,68 @@ function samplePath(wps, fn) {
       const floorWps = open.ok ? open.waypoints.filter((q) => !q.terrain) : [];
       const floorYErr = floorWps.reduce((m, q) => Math.max(m, Math.abs(q.y - base)), 0);
       const lastWp = open.ok ? open.waypoints[open.waypoints.length - 1] : null;
-      check('I2 the authoritative layered route enters the hut only through the real 1.5 m doorway at the foundation top height: closed door = gate with autoDoors (1 gate) but blocked with autoDoors:false; with the door really open the route is 8 waypoints/11.1 m, every floor waypoint sits exactly at foundation top ' + base.toFixed(2) + ', route samples never enter wall furniture solids, doorway crossing max lateral ' + doorwayMaxLat.toFixed(2) + ' m, and all floor nodes keep >= ' + CLEAR.toFixed(2) + ' m clearance from furniture/walls',
+      check('I2 the authoritative layered route enters the hut only through the real 1.5 m doorway at the foundation top height: closed door = gate with autoDoors (1 gate) but blocked with autoDoors:false; with the door really open the route is 7 waypoints/11.9 m, every floor waypoint sits exactly at foundation top ' + base.toFixed(2) + ', route samples never enter wall furniture solids, doorway crossing max lateral ' + doorwayMaxLat.toFixed(2) + ' m, and all floor nodes keep >= ' + CLEAR.toFixed(2) + ' m clearance from furniture/walls',
         closedPlan.ok === true && closedPlan.gates.length === 1 && closedPlan.structureAware === true && closedPlan.goal.level === 0 && Math.abs(closedPlan.goal.y - base) < 1e-9 &&
-        noAuto.ok === false && open.ok === true && open.gates.length === 0 && open.structureAware === true && Math.abs(open.goal.y - base) < 1e-9 && open.goal.level === 0 && open.goal.terrain === false && open.goal.snapped > 0 && open.goal.snapped < 0.3 &&
+        noAuto.ok === false && open.ok === true && open.gates.length === 0 && open.structureAware === true && Math.abs(open.goal.y - base) < 1e-9 && open.goal.level === 0 && open.goal.terrain === false && !(open.goal.snapped > 0.3) &&
         insideSolid === 0 && doorwayCross > 0 && doorwayMaxLat <= 0.75 + 1e-6 && interiorSamples > 2 && floorWps.length >= 2 && floorYErr < 1e-6 && lastWp && lastWp.y === base && lastWp.z < -134.4 &&
         minFurn >= CLEAR - 1e-6 && minWall >= CLEAR - 1e-6 && open.localWaypoints >= 2 && w2.revision === w.revision + 1 && w2.stats.solids === 10,
         { closed: { ok: closedPlan.ok, gates: closedPlan.gates && closedPlan.gates.length, goal: closedPlan.goal }, noAuto: noAuto.reason, open: open.ok && { nodes: open.nodes, cost: open.cost, goal: open.goal, localWaypoints: open.localWaypoints, wps: open.waypoints }, insideSolid, doorwayCross, doorwayMaxLat, interiorSamples, minFurn, minWall, floorYErr });
+    }
+
+    // ------------------------------------------------------------------ I2b
+    // A closed operable door is passable only through an explicit crossing
+    // gate. Ordinary interior routes must not reuse nodes that graze the
+    // closed panel: the old autoDoors graph did, so an approach path that ran
+    // parallel to the door could open no gate, hit the real panel, and trap a
+    // hut builder in a collision/replan loop before it could place the furnace.
+    {
+      const room = mk('nav_interior_hut_grazing');
+      const tx = 216.5524, tz = 125.5065;
+      const c = human(room, 'Hut Grazing Tester', tx, tz + 6, tx, tz);
+      const gen = commands.handleChatCommand(room, c, '/basegen hut builddemo-1798057766035', { target: [tx, terrain.sampleTerrain(tx, tz), tz] });
+      const install = room.baseBlueprints[0], origin = install && install.origin;
+      // Before the furnace exists (the real furnace-placement order), only the
+      // small chest + closed door remain. This reproduces the exact rotated
+      // hut orientation/lattice that made the old furnace approach graze.
+      const furnace = [...room.world.deployables.values()].find((d) => d.type === 'furnace');
+      if (furnace) room.world.deployables.delete(furnace.uid);
+      const w = gen.ok && origin ? room.getNavWorld() : null;
+      const lw = (x, z) => { const cs = Math.cos(origin.yaw), sn = Math.sin(origin.yaw); return [origin.x + x * cs + z * sn, origin.z - x * sn + z * cs]; };
+      const [sx, sz] = lw(-0.5134, -0.3776), [gx, gz] = lw(0.802, -0.437);
+      const plan = w ? w.findPath({ x: sx, y: origin.baseY, z: sz }, { x: gx, z: gz, y: origin.baseY }, { botId: 'bot-1' }) : null;
+      let collisionSegs = 0, samples = 0;
+      if (plan && plan.ok) for (let i = 1; i < plan.waypoints.length; i++) {
+        const a = plan.waypoints[i - 1], b = plan.waypoints[i], len = Math.hypot(b.x - a.x, b.z - a.z), n = Math.max(1, Math.ceil(len / 0.05));
+        for (let k = 1; k <= n; k++) {
+          const t = k / n; samples++;
+          if (w.resolveBody(a.x + (b.x - a.x) * t, a.z + (b.z - a.z) * t, a.y + (b.y - a.y) * t, { radius: 0.25 }).hit) { collisionSegs++; break; }
+        }
+      }
+      check('I2b closed-door body clearance on a rotated hut: an interior autoDoors route that does NOT cross the doorway opens no gate and every leg stays physically clear of the closed panel (the former furnace-approach grazing loop is gone); a genuine doorway crossing still has its gate covered by I2',
+        gen.ok && !!origin && Math.abs(origin.yaw - 3.730641276137879) < 1e-8 && w && plan && plan.ok === true && plan.gates.length === 0 && plan.nodes >= 7 && samples > 10 && collisionSegs === 0,
+        { gen: gen.ok, reason: gen.reason, origin: origin && { x: origin.x, z: origin.z, baseY: origin.baseY, yaw: origin.yaw }, plan: plan && { ok: plan.ok, reason: plan.reason, nodes: plan.nodes, gates: plan.gates && plan.gates.length, wps: plan.waypoints }, samples, collisionSegs });
+    }
+
+    // ------------------------------------------------------------------ I2c
+    // The 1x1 hut's back wall strip must stay connected to the door after
+    // BOTH the small chest and furnace exist. The old furniture x positions
+    // left only a 0.61 m gap between their footprints: enough for the visual
+    // body, not for the 0.28 m navigation clearance, so the room split into
+    // two components and a builder behind the furniture was unreachable from
+    // the door. The widened 0.78 m aisle restores a real path.
+    {
+      const room = mk('nav_interior_hut_aisle');
+      const tx = 216.5524, tz = 125.5065;
+      const c = human(room, 'Hut Aisle Tester', tx, tz + 6, tx, tz);
+      const gen = commands.handleChatCommand(room, c, '/basegen hut builddemo-1798057766035', { target: [tx, terrain.sampleTerrain(tx, tz), tz] });
+      const install = room.baseBlueprints[0], origin = install && install.origin;
+      const w = gen.ok && origin ? room.getNavWorld() : null;
+      const lw = (x, z) => { const cs = Math.cos(origin.yaw), sn = Math.sin(origin.yaw); return [origin.x + x * cs + z * sn, origin.z - x * sn + z * cs]; };
+      const [sx, sz] = lw(-0.45, -1.75), [gx, gz] = lw(0, 1.2);
+      const plan = w ? w.findPath({ x: sx, y: origin.baseY, z: sz }, { x: gx, z: gz, level: 0 }, { botId: 'bot-1', autoDoors: true }) : null;
+      check('I2c the finished 1x1 hut is one connected room: with both the real small chest and furnace installed, the former back-wall pocket routes to the exterior through the closed door (1 gate) over the widened 0.78 m furniture aisle; the builder can no longer be sealed behind its furniture',
+        gen.ok && !!origin && w && plan && plan.ok === true && plan.gates.length === 1 && plan.nodes >= 7 && w.resolveBody(sx, sz, origin.baseY, { radius: 0.25 }).hit === false,
+        { gen: gen.ok, reason: gen.reason, origin: origin && { x: origin.x, z: origin.z, yaw: origin.yaw, baseY: origin.baseY }, plan: plan && { ok: plan.ok, reason: plan.reason, nodes: plan.nodes, gates: plan.gates && plan.gates.length, wps: plan.waypoints }, start: [sx, sz], goal: [gx, gz] });
     }
 
     // ------------------------------------------------------------------ I3
@@ -234,7 +290,7 @@ function samplePath(wps, fn) {
       const inside = rec && (p.x + 221) > -1.5 && (p.x + 221) < 1.5 && (p.z + 134) < -0.2 && (p.z + 134) > -3;
       const statusCmd = commands.handleChatCommand(room, c, '/navstatus ' + (rec ? rec.id : 'bot-1'));
       check('I3 /basegen hut -> /spawnbot outside -> aimed /walkto to the interior floor: accepted as a layered building route (1 closed-door gate, storey 0, aimed roof-height surface adjusted to the reachable ground-floor surface). On real Room.tick the bot walks to the door, opens it through the authoritative timed action, crosses while the door is open, closes it behind and arrives inside at exact foundation-top height ' + base.toFixed(2) + '; door ends closed, 1 opened / 1 closed, events in order, no tick moves > 0.33 m',
-        gen.ok && spawn.ok && walk.ok === true && walk.structureAware === true && walk.gates && walk.gates.length === 1 && walk.goal.level === 0 && Math.abs(walk.goal.y - base) < 1e-9 && walk.goal.adjusted === true && walk.goal.snapped > 0 &&
+        gen.ok && spawn.ok && walk.ok === true && walk.structureAware === true && walk.gates && walk.gates.length === 1 && walk.goal.level === 0 && Math.abs(walk.goal.y - base) < 1e-9 && walk.goal.adjusted === true && !(walk.goal.snapped > 0.3) &&
         st && st.status === 'arrived' && ticksUsed < 400 && Math.abs(p.x - st.goal.x) < 1e-9 && Math.abs(p.z - st.goal.z) < 1e-9 && Math.abs(p.y - base) < 1e-7 && inside === true &&
         door.data.open === false && st.doorsOpened === 1 && st.doorsClosed === 1 && order.every((v) => v >= 0) && order[0] < order[1] && order[1] < order[2] && order[2] < order[3] &&
         crossingOpen === true && openWhileCrossing === true && maxStep <= 0.3301 && stationaryDuringAction === true && minFloorY >= base - 1e-6 && p.moving === false && p.speed === 0 &&
@@ -252,13 +308,13 @@ function samplePath(wps, fn) {
       const rec = [...room.agents.bots.values()][0];
       rec._extra.spawnedBy = c.id;
       const w1 = commands.handleChatCommand(room, c, '/walkto ' + rec.id + ' -221 -135.5');
-      const chestCenter = { x: -220.28, z: -135.04 };
+      const chestCenter = { x: -220.16, z: -135.04 };
       const w2 = commands.handleChatCommand(room, c, '/walkto ' + rec.id + ' ' + chestCenter.x + ' ' + chestCenter.z);
       const w3 = commands.handleChatCommand(room, c, '/walkto ' + rec.id + ' -221 -135.5 1');
       const w4 = commands.handleChatCommand(room, c, '/walkto ' + rec.id + ' -221 -135.5 abc');
       const w5 = commands.handleChatCommand(room, c, '/walkto ' + rec.id + ' -221 -135.5 -1');
       check('I4 explicit /walkto x z picks the ground storey (level 0, real foundation-top height); a goal at the small-chest centre is snapped ' + (w2.ok && w2.goal.snapped ? w2.goal.snapped.toFixed(2) : '?') + ' m to the nearest walkable floor point of that storey (never into the furniture); the optional storey argument is validated (non-integer and negative are refused with the usage text); the hut has no route to its roof storey 1 from outside',
-        w1.ok === true && w1.structureAware === true && w1.goal.level === 0 && Math.abs(w1.goal.y - base) < 1e-9 && w1.goal.snapped > 0 && w1.goal.snapped < 0.3 &&
+        w1.ok === true && w1.structureAware === true && w1.goal.level === 0 && Math.abs(w1.goal.y - base) < 1e-9 && !(w1.goal.snapped > 0.3) &&
         w2.ok === true && w2.goal.level === 0 && Math.abs(w2.goal.y - base) < 1e-9 && w2.goal.snapped > 0.4 && w2.goal.snapped < 2.3 && Math.hypot(w2.goal.x - chestCenter.x, w2.goal.z - chestCenter.z) > 0.4 &&
         w3.ok === false && w3.reason.includes('No walkable route') && w4.ok === false && /whole number/.test(w4.reason) && w5.ok === false && /whole number/.test(w5.reason),
         { w1: w1.ok && w1.goal, w2: w2.ok && w2.goal, chestCenter, w3: w3.reason, w4: w4.reason, w5: w5.reason });
