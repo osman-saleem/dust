@@ -3,7 +3,7 @@
 // green ground. Run: node dbg/task5_foliage.js   (expects http://localhost:8021 serving)
 const puppeteer = require('./virtual_input');
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
-const URL = 'http://localhost:8021/index.html';
+const URL = (process.env.BASE_URL || 'http://localhost:8021') + '/index.html';
 
 (async () => {
   const browser = await puppeteer.launch({

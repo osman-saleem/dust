@@ -340,7 +340,11 @@ const HEMP_REWARD = globalThis.DustRules.HEMP_REWARD;
 const HEMP_DYNAMIC_SLOTS = 96; // command-spawned bushes reuse these zeroed instance slots
 const hempBushes = [];
 const hempVariants = [];
+const lowEndHempLOD = { enabled: DUST_QUALITY.lowEnd, near: 0, total: 0, drawn: 0, rebuilds: 0 };
+const lowEndHempNear = [];
+if (lowEndHempLOD.enabled) DUST_QUALITY.hempLOD = lowEndHempLOD;
 function buildHempGeometry(seed) {
+  const lowDetail = DUST_QUALITY.lowEnd;
   const rng = mulberry32(seed);
   const positions = [], normals = [], colors = [];
   const col = new THREE.Color();
@@ -361,24 +365,24 @@ function buildHempGeometry(seed) {
   const stemPalette = [0x648b3c, 0x719b47, 0x577e36];
   const budPalette = [0xaab86a, 0xc3be70, 0xd4ad5c, 0x93a85e, 0xdcc37a];
   const stalks = [];
-  const count = 6 + Math.floor(rng() * 3);
+  const count = lowDetail ? 3 : 6 + Math.floor(rng() * 3);
   for (let s = 0; s < count; s++) {
     const az = (s / count) * Math.PI * 2 + (rng() - 0.5) * 0.7;
     const lean = 0.07 + rng() * 0.23;
     const h = 1.18 + rng() * 0.62 - lean * 0.25;
     d.set(Math.sin(lean) * Math.cos(az), Math.cos(lean), Math.sin(lean) * Math.sin(az)).normalize();
     const r0 = 0.026 + rng() * 0.012, r1 = 0.014 + rng() * 0.007;
-    const g = new THREE.CylinderGeometry(r1, r0, h, 6, 1, false);
+    const g = new THREE.CylinderGeometry(r1, r0, h, lowDetail ? 4 : 6, 1, false);
     q.setFromUnitVectors(up, d); g.applyQuaternion(q);
     g.translate(d.x * h * 0.5, d.y * h * 0.5, d.z * h * 0.5);
     add(g, stemPalette[s % stemPalette.length]);
     stalks.push({ az, lean, h, d: d.clone() });
     // Alternate palmate leaf fans and compact flower clusters up each stalk.
-    const nodes = 4 + Math.floor(rng() * 2);
+    const nodes = lowDetail ? 2 : 4 + Math.floor(rng() * 2);
     for (let k = 0; k < nodes; k++) {
       const t = 0.25 + (k / nodes) * 0.63;
       const bx = d.x * h * t, by = d.y * h * t, bz = d.z * h * t;
-      const fan = 5 + Math.floor(rng() * 2);
+      const fan = lowDetail ? 2 : 5 + Math.floor(rng() * 2);
       for (let j = 0; j < fan; j++) {
         const a = az + (j / fan) * Math.PI * 2 + rng() * 0.32;
         const reach = (0.20 + rng() * 0.15) * (1 - t * 0.24);
@@ -395,7 +399,7 @@ function buildHempGeometry(seed) {
         add(leaf, leafPalette[Math.floor(rng() * leafPalette.length)]);
       }
       // Dense terminal flowers only on the upper nodes.
-      if (t > 0.63) {
+      if (!lowDetail && t > 0.63) {
         const buds = 4 + Math.floor(rng() * 3);
         for (let j = 0; j < buds; j++) {
           const a = rng() * Math.PI * 2, rr = 0.018 + rng() * 0.055;
@@ -408,7 +412,7 @@ function buildHempGeometry(seed) {
       }
     }
     // A pointed, resinous crown bud finishes every main cola.
-    const tip = new THREE.ConeGeometry(0.060, 0.21, 6);
+    const tip = new THREE.ConeGeometry(0.060, 0.21, lowDetail ? 4 : 6);
     q.setFromUnitVectors(up, d); tip.applyQuaternion(q);
     tip.translate(d.x * h, d.y * h, d.z * h);
     add(tip, 0x9eaa51);
@@ -423,6 +427,11 @@ function buildHempGeometry(seed) {
 
 function setHempBushMatrix(bush) {
   if (!bush) return;
+  if (DUST_QUALITY.lowEnd) markLowEndSceneDirty();
+  // In low-end mode bush.inst is the compact near-only draw slot assigned by
+  // updateLowEndHempLOD; -1 means it is out of range and not drawn. Its world
+  // coordinates/state remain canonical, so it reappears correctly on approach.
+  if (DUST_QUALITY.lowEnd && !(bush.inst >= 0)) return;
   const m = new THREE.Matrix4();
   if (bush.alive && bush.variant != null && bush.variantMesh) {
     m.compose(new THREE.Vector3(bush.x, bush.y, bush.z),
@@ -435,6 +444,40 @@ function setHempBushMatrix(bush) {
   }
 }
 
+function updateLowEndHempLOD() {
+  if (!lowEndHempLOD.enabled) return;
+  for (const b of lowEndHempNear) b.inst = -1;
+  lowEndHempNear.length = 0;
+  const cam = camera.position;
+  const near = BILLBOARD_DIST + DUST_QUALITY.foliageNearMargin;
+  const near2 = near * near;
+  const counts = [0, 0, 0], totals = [0, 0, 0];
+  const m = new THREE.Matrix4(), p = new THREE.Vector3(), q = new THREE.Quaternion(), e = new THREE.Euler(), s = new THREE.Vector3();
+  for (const b of hempBushes) {
+    if (!b.alive) { b.inst = -1; continue; }
+    const v = b.variant;
+    if (!(v >= 0 && v < 3) || !hempVariants[v]) { b.inst = -1; continue; }
+    totals[v]++;
+    const dx = b.x - cam.x, dz = b.z - cam.z;
+    if (dx * dx + dz * dz > near2) { b.inst = -1; continue; }
+    const slot = counts[v]++;
+    b.inst = slot;
+    m.compose(p.set(b.x, b.y, b.z), q.setFromEuler(e.set(0, b.yaw || 0, 0)), s.set(b.scale || 1, b.scale || 1, b.scale || 1));
+    hempVariants[v].setMatrixAt(slot, m);
+    lowEndHempNear.push(b);
+  }
+  for (let v = 0; v < 3; v++) {
+    const mesh = hempVariants[v];
+    if (!mesh) continue;
+    mesh.count = counts[v];
+    mesh.instanceMatrix.needsUpdate = true;
+  }
+  lowEndHempLOD.near = near;
+  lowEndHempLOD.drawn = lowEndHempNear.length;
+  lowEndHempLOD.total = totals[0] + totals[1] + totals[2];
+  lowEndHempLOD.rebuilds++;
+}
+
 {
   const rng = mulberry32(0x4e3b0a17 | 0);
   const spacing = 20;
@@ -442,6 +485,31 @@ function setHempBushMatrix(bush) {
   const matrices = [[], [], []];
   const hempMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.86, metalness: 0, side: THREE.DoubleSide });
   capFog(hempMaterial);
+  if (DUST_QUALITY.lowEnd) {
+    // Low-end hemp is already a much smaller model; collapse it beyond the
+    // shared low-end LOD distance. There is no separate hemp billboard, so it
+    // fades out of the instancing workload rather than drawing full geometry
+    // at every distance across the island.
+    const priorHempCompile = hempMaterial.onBeforeCompile;
+    hempMaterial.onBeforeCompile = (shader) => {
+      if (priorHempCompile) priorHempCompile(shader);
+      shader.vertexShader = shader.vertexShader.replace('#include <project_vertex>', `vec4 mvPosition = vec4( transformed, 1.0 );
+#ifdef USE_INSTANCING
+	mvPosition = instanceMatrix * mvPosition;
+	vec3 wOrigin = ( modelMatrix * instanceMatrix * vec4( 0.0, 0.0, 0.0, 1.0 ) ).xyz;
+	if ( distance( wOrigin, cameraPosition ) > ${BILLBOARD_DIST.toFixed(1)} ) {
+		gl_Position = vec4( 0.0, 0.0, 0.0, 1.0 );
+	} else {
+		mvPosition = modelViewMatrix * mvPosition;
+		gl_Position = projectionMatrix * mvPosition;
+	}
+#else
+	mvPosition = modelViewMatrix * mvPosition;
+	gl_Position = projectionMatrix * mvPosition;
+#endif`);
+    };
+    hempMaterial.customProgramCacheKey = () => 'dust-hemp-low-end-lod-v1';
+  }
   for (let x = -maxExtent; x <= maxExtent; x += spacing) {
     for (let z = -maxExtent; z <= maxExtent; z += spacing) {
       const px = x + (rng() - 0.5) * 0.82 * spacing, pz = z + (rng() - 0.5) * 0.82 * spacing;
@@ -484,6 +552,36 @@ function setHempBushMatrix(bush) {
   // Set the variant meshes on every record (the loop above already assigns
   // them, this also keeps records usable if another variant had zero sites).
   for (const b of hempBushes) b.variantMesh = hempVariants[b.variant];
+  if (lowEndHempLOD.enabled) for (const b of hempBushes) b.inst = -1;
+}
+
+// Low-end resource Culling: every ore node is its own Mesh (+ draw call), and
+// the island has ~2,000 of them. They are all tiny (80 triangles each), so a
+// few dozen draw calls near the player is cheap, while the ~340 in-frustum
+// calls seen from the default view add real driver/CPU overhead on old GPUs.
+// Visual-only visibility toggling leaves node records, colliders, respawn and
+// raycast gameplay untouched (definitions are re-shown when within range).
+const lowEndResourceLOD = {
+  enabled: DUST_QUALITY.lowEnd,
+  visible: 0, hidden: 0, total: 0, radius: DUST_QUALITY.resourceDrawDistance,
+};
+if (lowEndResourceLOD.enabled) DUST_QUALITY.resourceLOD = lowEndResourceLOD;
+function updateLowEndResourceLOD() {
+  if (!lowEndResourceLOD.enabled) return;
+  const R = DUST_QUALITY.resourceDrawDistance, R2 = R * R;
+  const px = pos.x, pz = pos.z;
+  let visible = 0, hidden = 0;
+  for (const node of resourceNodes) {
+    const mesh = node.mesh;
+    if (!mesh) continue;
+    const dx = node.x - px, dz = node.z - pz;
+    const show = !!node.alive && dx * dx + dz * dz <= R2;
+    if (mesh.visible !== show) mesh.visible = show;
+    if (show) visible++; else hidden++;
+  }
+  lowEndResourceLOD.visible = visible;
+  lowEndResourceLOD.hidden = hidden;
+  lowEndResourceLOD.total = visible + hidden;
 }
 
 // Sparks: small bright octahedra burst outward on a successful axe/pickaxe
@@ -875,15 +973,45 @@ function resolveCollisions() {
 const waterGeo = new THREE.PlaneGeometry(WORLD_SIZE * 6, WORLD_SIZE * 6, 64, 64);
 waterGeo.rotateX(-Math.PI / 2);
 const WATER_BASE = new THREE.Color(0x1d6fa8);
-const waterMat = new THREE.MeshStandardMaterial({
-  color: WATER_BASE, transparent: true, opacity: 0.84, roughness: 0.25, metalness: 0.05
-});
+const waterTimeUniform = { value: 0 };
+const waterMat = DUST_QUALITY.lowEnd
+  ? new THREE.MeshLambertMaterial({ color: WATER_BASE })
+  : new THREE.MeshStandardMaterial({ color: WATER_BASE, transparent: true, opacity: 0.84, roughness: 0.25, metalness: 0.05 });
 capFog(waterMat);
+if (DUST_QUALITY.lowEnd) {
+  // Low-end ocean: the three-sine swell and its analytic normals run in the
+  // vertex shader instead of rewriting 4,225 positions and recomputing all
+  // normals on the CPU every frame (~1 ms/frame saved). The material is
+  // opaque Lambert so the ocean also avoids the transparent PBR pass.
+  const priorWaterCompile = waterMat.onBeforeCompile;
+  waterMat.onBeforeCompile = (shader) => {
+    if (priorWaterCompile) priorWaterCompile(shader);
+    shader.uniforms.uWaterTime = waterTimeUniform;
+    shader.vertexShader = shader.vertexShader.replace('#include <common>', `#include <common>
+uniform float uWaterTime;
+float dustWaterWaves( vec2 p ) {
+  float t = uWaterTime;
+  return 2.8 * sin( p.x * 0.0055 + t * 1.1 ) + 1.8 * sin( p.y * 0.007 - t * 0.9 ) + 1.2 * sin( ( p.x + p.y ) * 0.009 + t * 1.6 );
+}
+vec3 dustWaterNormal( vec2 p ) {
+  float t = uWaterTime;
+  float dx = 2.8 * 0.0055 * cos( p.x * 0.0055 + t * 1.1 ) + 1.2 * 0.009 * cos( ( p.x + p.y ) * 0.009 + t * 1.6 );
+  float dz = 1.8 * 0.007 * cos( p.y * 0.007 - t * 0.9 ) + 1.2 * 0.009 * cos( ( p.x + p.y ) * 0.009 + t * 1.6 );
+  return normalize( vec3( -dx, 1.0, -dz ) );
+}`).replace('#include <beginnormal_vertex>', `vec3 objectNormal = dustWaterNormal( position.xz );
+#ifdef USE_TANGENT
+  vec3 objectTangent = vec3( tangent.xyz );
+#endif`).replace('#include <begin_vertex>', `#include <begin_vertex>
+transformed.y += dustWaterWaves( position.xz );`);
+  };
+  waterMat.customProgramCacheKey = () => 'dust-low-end-water-v1';
+}
 const water = new THREE.Mesh(waterGeo, waterMat);
 scene.add(water);
 
 const waterPos = waterGeo.attributes.position;
 function updateWater(t) {
+  if (DUST_QUALITY.lowEnd) { waterTimeUniform.value = t; return; }
   for (let i = 0; i < waterPos.count; i++) {
     const x = waterPos.getX(i), z = waterPos.getZ(i);
     waterPos.setY(i,

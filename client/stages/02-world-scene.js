@@ -33,10 +33,30 @@ camera.rotation.order = 'YXZ';
 // Let the browser discard the back buffer after presentation (explicit
 // readback helpers may render to a target; normal screenshots use the
 // compositor). Asking for the high-performance GPU and a bounded DPR avoids
-// wasting fill rate on integrated GPUs / very high DPI displays.
-const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: false, powerPreference: 'high-performance' });
+// wasting fill rate on integrated GPUs / very high DPI displays. The low-end
+// profile drops MSAA, uses a cheaper opaque backbuffer and renders a bounded
+// internal pixel budget that CSS scales to the window (adaptive scaling can
+// lower it further when frames run behind the 50 fps target).
+const rendererInit = { antialias: DUST_QUALITY.antialias, preserveDrawingBuffer: false, powerPreference: 'high-performance' };
+if (DUST_QUALITY.lowEnd) { rendererInit.alpha = false; rendererInit.stencil = false; }
+const renderer = new THREE.WebGLRenderer(rendererInit);
 renderer.setSize(window.innerWidth, window.innerHeight);
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+if (DUST_QUALITY.lowEnd) {
+  const cssArea = Math.max(1, window.innerWidth * window.innerHeight);
+  const baseScale = Math.max(0.5, Math.min(0.8, Math.sqrt(560000 / cssArea)));
+  DUST_QUALITY.renderScaleMax = baseScale;
+  DUST_QUALITY.renderScale = baseScale;
+  DUST_QUALITY.renderScaleMin = Math.max(0.4, baseScale * 0.58);
+}
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5, DUST_QUALITY.lowEnd ? DUST_QUALITY.renderScale : 1.5));
+function applyLowEndRenderScale(scale) {
+  if (!DUST_QUALITY.lowEnd) return;
+  const next = Math.max(DUST_QUALITY.renderScaleMin, Math.min(DUST_QUALITY.renderScaleMax, Number(scale) || DUST_QUALITY.renderScale));
+  if (Math.abs(next - DUST_QUALITY.renderScale) < 0.01) return;
+  DUST_QUALITY.renderScale = next;
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5, next));
+  DUST_QUALITY.scaleChanges++;
+}
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 document.body.appendChild(renderer.domElement);
 
@@ -175,8 +195,9 @@ function updateSky(dt) {
 }
 
 // ---------------- Terrain mesh + vertex colors ----------------
-const heights = new Float32Array((SEGMENTS + 1) * (SEGMENTS + 1));
-const terrainGeo = new THREE.PlaneGeometry(WORLD_SIZE, WORLD_SIZE, SEGMENTS, SEGMENTS);
+const TERRAIN_SEGMENTS = DUST_QUALITY.terrainSegments;
+const heights = new Float32Array((TERRAIN_SEGMENTS + 1) * (TERRAIN_SEGMENTS + 1));
+const terrainGeo = new THREE.PlaneGeometry(WORLD_SIZE, WORLD_SIZE, TERRAIN_SEGMENTS, TERRAIN_SEGMENTS);
 terrainGeo.rotateX(-Math.PI / 2);
 
 let maxH = -Infinity;
@@ -363,7 +384,7 @@ const groundDetailNrm = makeDetailNormalTexture();
 const groundRepeat = WORLD_SIZE / DETAIL_TILE_M;
 for (const tex of [groundDetailTex, groundDetailNrm]) {
   tex.repeat.set(groundRepeat, groundRepeat);
-  tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  tex.anisotropy = DUST_QUALITY.lowEnd ? 2 : renderer.capabilities.getMaxAnisotropy();
 }
 
 const terrainMat = new THREE.MeshStandardMaterial({
@@ -381,12 +402,12 @@ scene.add(terrain);
 // index buffer into triangles (h00,h01,h10) and (h01,h11,h10) — the
 // barycentric formulas below reproduce the GPU's linear interpolation.
 function sampleTerrain(x, z) {
-  const gx = THREE.MathUtils.clamp((x + WORLD_SIZE / 2) / WORLD_SIZE * SEGMENTS, 0, SEGMENTS);
-  const gz = THREE.MathUtils.clamp((z + WORLD_SIZE / 2) / WORLD_SIZE * SEGMENTS, 0, SEGMENTS);
-  const ix = Math.min(Math.floor(gx), SEGMENTS - 1);
-  const iz = Math.min(Math.floor(gz), SEGMENTS - 1);
+  const gx = THREE.MathUtils.clamp((x + WORLD_SIZE / 2) / WORLD_SIZE * TERRAIN_SEGMENTS, 0, TERRAIN_SEGMENTS);
+  const gz = THREE.MathUtils.clamp((z + WORLD_SIZE / 2) / WORLD_SIZE * TERRAIN_SEGMENTS, 0, TERRAIN_SEGMENTS);
+  const ix = Math.min(Math.floor(gx), TERRAIN_SEGMENTS - 1);
+  const iz = Math.min(Math.floor(gz), TERRAIN_SEGMENTS - 1);
   const fx = gx - ix, fz = gz - iz;
-  const s = SEGMENTS + 1;
+  const s = TERRAIN_SEGMENTS + 1;
   const h00 = heights[iz * s + ix], h10 = heights[iz * s + ix + 1];
   const h01 = heights[(iz + 1) * s + ix], h11 = heights[(iz + 1) * s + ix + 1];
   if (fx + fz <= 1) {
@@ -439,7 +460,7 @@ function isGreenGround(x, z, slopeLimit = 0.45) {
 // stand on grass only.
 const TREE_MAX_DENSITY = 1 / 480; // peak trees per m^2, an eighth of the old 1/60
 const TREE_SCALE = 5; // world-scale bump: the ~10 m models read ~50 m here
-const BILLBOARD_DIST = 300; // meters: past this, trees render as camera-facing sprites
+const BILLBOARD_DIST = DUST_QUALITY.lodDistance; // meters: past this, trees render as camera-facing sprites
 const CHOP_HITS = 20; // axe swings needed to fell a tree
 const DYNAMIC_TREE_SLOTS = 128; // reserved zero-matrix slots per species for chat-spawned trees
 const trees = []; // per-tree chop/fall state; tree.sp picks the species, tree.inst its slot in that species' meshes
@@ -573,7 +594,7 @@ function makeBarkTexture(species) {
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(P.style === 'lenticels' ? 2 : 2, P.style === 'flakes' ? 1.3 : 1.7);
-  tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  tex.anisotropy = DUST_QUALITY.lowEnd ? 2 : Math.min(8, renderer.capabilities.getMaxAnisotropy());
   tex.needsUpdate = true;
   return tex;
 }
@@ -617,7 +638,7 @@ function makeLeafTexture(species) {
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(2, 2);
-  tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  tex.anisotropy = DUST_QUALITY.lowEnd ? 2 : Math.min(8, renderer.capabilities.getMaxAnisotropy());
   tex.needsUpdate = true;
   return tex;
 }

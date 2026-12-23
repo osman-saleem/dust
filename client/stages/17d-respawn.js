@@ -86,7 +86,8 @@ function respawnApplyTree(msg) {
   for (const d of tree.decals) scene.remove(d.mesh); tree.decals.length = 0;
   tree.mesh.setMatrixAt(tree.inst, tree.matrix0); tree.canopyMesh.setMatrixAt(tree.inst, tree.matrix0);
   tree.mesh.instanceMatrix.needsUpdate = true; tree.canopyMesh.instanceMatrix.needsUpdate = true;
-  if (tree.bbMesh) { const up = new THREE.Quaternion(), bm = new THREE.Matrix4(); bm.compose(p, up, s); tree.bbMesh.setMatrixAt(tree.inst, bm); tree.bbMesh.instanceMatrix.needsUpdate = true; }
+  if (tree.bbMesh) { const up = new THREE.Quaternion(), bm = new THREE.Matrix4(); bm.compose(p, up, s); tree.bbMesh.setMatrixAt(tree.bbInst === undefined ? tree.inst : tree.bbInst, bm); tree.bbMesh.instanceMatrix.needsUpdate = true; }
+  if (lowEndForest.enabled) markLowEndSceneDirty();
   return true;
 }
 function respawnApplyNode(msg) {
@@ -142,7 +143,19 @@ function respawnTargetsSnapshot() {
 function updateRespawn(force = false, onlyCategory = null) {
   const now = respawnNow();
   if (!force && now < respawnNextCheck) return false;
-  respawnNextCheck = now + RESPAWN_CHECK_MS;
+  respawnNextCheck = now + (DUST_QUALITY.lowEnd ? 500 : RESPAWN_CHECK_MS);
+  // Low-end fast path: on a fresh/healthy world there is nothing to respawn,
+  // yet the full ledger rebuild below walks ~30k entities (3.7-5.1 ms burst
+  // every 220 ms measured). A short-circuit existence scan avoids that work
+  // until something actually dies; the 60 s respawn delay absorbs the 0.5 s
+  // check cadence with no behavioural change.
+  if (DUST_QUALITY.lowEnd && !force && !onlyCategory) {
+    let anyDead = false;
+    for (const t of trees) if (t.state === 'gone') { anyDead = true; break; }
+    if (!anyDead) for (const n of resourceNodes) if (!n.alive) { anyDead = true; break; }
+    if (!anyDead) for (const b of hempBushes) if (!b.alive) { anyDead = true; break; }
+    if (!anyDead) return false;
+  }
   // Expire stale client reservations if a request was rejected/raced.
   for (const [token, p] of RESPAWN_PENDING) if (now - p.at > RESPAWN_RETRY_MS) RESPAWN_PENDING.delete(token);
   const targets = new Map();

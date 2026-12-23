@@ -416,7 +416,7 @@ function createGameMultiplayer() {
         t.matrix.copy(t.matrix0);
       }
       if (t.bbMesh) {
-        t.matrix0.decompose(p, up, s); up.identity(); m.compose(p, up, s); t.bbMesh.setMatrixAt(t.inst, m);
+        t.matrix0.decompose(p, up, s); up.identity(); m.compose(p, up, s); t.bbMesh.setMatrixAt(t.bbInst === undefined ? t.inst : t.bbInst, m);
       }
     }
     for (const sp of SPECIES) {
@@ -425,6 +425,7 @@ function createGameMultiplayer() {
       if (sp.bbMesh) sp.bbMesh.instanceMatrix.needsUpdate = true;
     }
     fallingTrees.length = 0;
+    if (lowEndForest.enabled) markLowEndSceneDirty();
   }
 
   function resetLogsBaseline() {
@@ -488,7 +489,7 @@ function createGameMultiplayer() {
       tree.mesh.setMatrixAt(tree.inst, _zeroM); tree.canopyMesh.setMatrixAt(tree.inst, _zeroM);
       tree.mesh.instanceMatrix.needsUpdate = true; tree.canopyMesh.instanceMatrix.needsUpdate = true;
     }
-    if (tree.bbMesh) { tree.bbMesh.setMatrixAt(tree.inst, _zeroM); tree.bbMesh.instanceMatrix.needsUpdate = true; }
+    if (tree.bbMesh) { tree.bbMesh.setMatrixAt(tree.bbInst === undefined ? tree.inst : tree.bbInst, _zeroM); tree.bbMesh.instanceMatrix.needsUpdate = true; }
     tree.matrix.makeScale(0, 0, 0); tree.state = 'gone'; tree.health = 0; tree.col.r = 0;
     if (!Number.isFinite(tree.deadAt)) tree.deadAt = performance.now();
     tree.goneAt = tree.goneAt || performance.now();
@@ -1895,12 +1896,14 @@ MP.start();
 // Run the first frame before exposing the diagnostic facade: probes wait for
 // window.__island, and that guarantees the aim/build/ghost systems have
 // already updated once even on slow headless software-rendered startup.
+if (DUST_QUALITY.lowEnd) applyLowEndMaterialDowngrade();
 animate();
 
 // Debug hook for browser console inspection.
 window.__island = { scene, camera, renderer, terrain, water, sampleTerrain, groundAt, playerGroundAt, cabin, floorRegions, addItem, items: ITEMS, itemModels: ITEM_MODELS, player: { pos, vel }, keys, get walkSpeed() { return WALK_SPEED; }, get runSpeed() { return RUN_SPEED; }, get airMove() { return AIR_MOVE; }, get airControl() { return AIR_CONTROL; }, get jumpVelocity() { return JUMP_VELOCITY; }, get jumpHeight() { return JUMP_HEIGHT; }, get wallTopMargin() { return WALL_TOP_MARGIN; }, setYaw: (v) => { yaw = v; headYaw = v; }, setPitch: (v) => { pitch = v; }, get yaw() { return yaw; }, get headYaw() { return headYaw; }, get altHeld() { return altHeld; }, get optionsOpen() { return optionsOpen; }, get started() { return started; }, warp: (x, z) => { pos.set(x, groundAt(x, z), z); vel.set(0, 0, 0); onGround = true; }, tick: updatePlayer, get onGround() { return onGround; }, get landPause() { return landPause; }, colliderCount: colliders.length, colliders, treeCount, trees, CHOP_HITS, TREE_WOOD_PER_HIT, RESOURCE_NODE_HITS, resourceNodes, resourceTypes: RESOURCE_TYPES, get sparkStats() { return { ...SPARK_STATS, active: sparks.length }; }, get swingState() { const pose = swingT >= 0 && swingTool && SWING_ANIM[swingTool] ? swingPose(swingTool, THREE.MathUtils.clamp(swingT, 0, 1)) : null; return { t: swingT, tool: swingTool, cooldown: swingCooldown, primaryHeld, pose }; }, swing: startSwing, pickaxeHit, chopHit, get swingCfg() { return { axe: { ...SWING_CFG.axe }, pickaxe: { ...SWING_CFG.pickaxe } }; }, swingPoseAt: (tool, u) => swingPose(tool, u), get swingAnimKeys() { return SWING_ANIM; }, get swinging() { return swingT >= 0; }, get vm() { return vmId; }, get vmGroup() { return vmGroup; }, get vmBowRest() { return { p: VM_BOW_REST.p.slice(), r: VM_BOW_REST.r.slice() }; }, get vmBowAim() { return { p: VM_BOW_AIM.p.slice(), r: VM_BOW_AIM.r.slice() }; }, get vmSway() { return { phase: VM_SWAY.phase, blend: VM_SWAY.blend, sprintMix: VM_SWAY.sprintMix, rate: VM_SWAY.rate, offset: { ...VM_SWAY.offset } }; }, get sprintingNow() { return playerSprinting; }, get bow() { return { drawTime: BOW.drawTime, chambered: BOW.chambered, magazineSize: BOW.magazineSize, drawing: BOW.drawing, drawT: BOW.drawT, drawProgress: BOW.drawing ? BOW.drawT / BOW.drawTime : 0, ready: BOW.ready, rmbHeld: BOW.rmbHeld, shots: BOW.shots, ammo: countArrows(), returnT: BOW.returnT, returnTime: BOW.returnTime }; }, get bowArrowView() { return vmBowArrow; }, get bowTipNdc() { return bowTipNdcNow(); }, get arrowProjectiles() { return flyingArrows; }, get arrowSpeed() { return ARROW_SPEED; }, bowStart: startBowDraw, bowRelease: releaseBowDraw, bowFire: tryFireBow, get vmLookSway() { return { yawVel: VM_LOOK.yawVel, pitchVel: VM_LOOK.pitchVel, rawYawVel: VM_LOOK.rawYawVel, rawPitchVel: VM_LOOK.rawPitchVel, targetX: VM_LOOK.targetX, targetY: VM_LOOK.targetY, x: VM_LOOK.x, y: VM_LOOK.y, maxX: VM_LOOK.maxX, maxY: VM_LOOK.maxY, ref: VM_LOOK.ref, velTau: VM_LOOK.velTau, offsetTau: VM_LOOK.offsetTau }; }, treeDebug, treePositions, treeBillboards, get treeSpCounts() { return SPECIES.map((s) => s.trees.length); }, species: SPECIES.map((s) => ({ id: s.id, trunkColor: s.trunkColor, canopyColor: s.canopyColor })), boulderCount, boulderPositions, logCount, branchCount, logPositions, branchPositions, woodDiag, setDayTime: (t) => { timeOfDay = ((t % 1) + 1) % 1; if (MP && MP.online) MP.setClock(timeOfDay); }, dayLength: DAY_LENGTH, get timeOfDay() { return timeOfDay; }, chat: { get open() { return chatOpen; }, get messages() { return chatMessages; }, get input() { return chatInputEl.value; }, openChat, closeChat, sendChatMessage }, inventory: { slots: inv, dropped, defaults: () => makeDefaultInventory(), get open() { return invOpen; }, get selected() { return selected; }, get target() { return target; }, toggle: toggleInventory, selectHotbar, throwItem, tryPickup, setLocked: (v) => { locked = v; syncOverlay(); } }, build: buildAPI, deploy: deployAPI, furnace: deployAPI, foliage: foliageAPI, treeModels: treeModelAPI, buildModels: buildModelsAPI, shortGrass: shortGrassAPI, grass: shortGrassAPI, multiplayer: MP, damagePlayer, respawnPlayer, get vitals() { return vitalsSnapshot(); }, get bloodStats() { return { ...BLOOD_STATS, active: bloodDrops.length, config: BLOOD_CONFIG }; }, get arrowHitStats() { return { ...ARROW_HIT_STATS }; }, spawnBloodSplatter, get billboardDist() { return BILLBOARD_DIST; }, backpacks: backpackAPI, corpses: corpseAPI, buildingShards: buildingShardsAPI, guns: gunAPI, GUN_VIEW_POSES, gunViewCamera, gunViewScene, get vmGunPose() { return isGunViewId(vmId) ? { id: vmId, reference: GUN_VIEW_POSES[vmId].reference, rest: GUN_VIEW_POSES[vmId].rest, position: vmGroup.position.toArray(), rotation: vmGroup.rotation.toArray().slice(0, 3), quaternion: vmGroup.quaternion.toArray(), groupScale: vmGroup.scale.toArray(), modelScale: GUN_VIEW_POSES[vmId].scale, cameraFov: gunViewCamera.fov, overlayPass: vmGroup.parent === gunViewCamera, children: vmMesh ? vmMesh.children.length : 0 } : null; } };
 
 window.__island.upgrade = upgradeAPI;
+window.__island.quality = DUST_QUALITY;
 if (typeof operatorPublicAPI === 'function') window.__island.operator = operatorPublicAPI();
 Object.defineProperties(window.__island.player, {
   crouching: { enumerable: true, get() { return playerCrouching; } },
@@ -1947,8 +1950,124 @@ Object.defineProperty(window.__island, 'mouseSensitivity', {
   set(value) { applyMouseSensitivity(value); },
 });
 
+// Low-end world-material pass: once every static stage has built its objects,
+// replace the expensive PBR (MeshStandard/Physical) materials on the world
+// scene with the equivalent MeshLambertMaterial, preserving colour, textures,
+// vertex colours, transparency and the custom LOD/fog shader hooks. This drops
+// the GGX specular/roughness machinery from the full-screen terrain, trees,
+// foliage, water and scenery while keeping their exact geometry and textures.
+// The held viewmodel subtree (camera child vmGroup) and the separate gun
+// overlay scene keep their authored materials; dynamically created pieces
+// after boot also keep their original materials.
+function applyLowEndMaterialDowngrade() {
+  if (!DUST_QUALITY.lowEnd || !scene) return;
+  const cache = new Map();
+  let replaced = 0, kept = 0;
+  const downgrade = (oldMat) => {
+    if (!oldMat || !oldMat.isMeshStandardMaterial) return oldMat;
+    if (cache.has(oldMat)) return cache.get(oldMat);
+    const isWater = oldMat === waterMat;
+    const props = {
+      name: oldMat.name || '',
+      color: oldMat.color ? oldMat.color.clone() : 0xffffff,
+      map: oldMat.map || null,
+      alphaMap: oldMat.alphaMap || null,
+      vertexColors: !!oldMat.vertexColors,
+      side: oldMat.side,
+      transparent: isWater ? false : !!oldMat.transparent,
+      opacity: isWater ? 1 : oldMat.opacity,
+      alphaTest: oldMat.alphaTest || 0,
+      depthTest: oldMat.depthTest !== false,
+      depthWrite: isWater ? true : oldMat.depthWrite !== false,
+      blending: oldMat.blending,
+      blendSrc: oldMat.blendSrc,
+      blendDst: oldMat.blendDst,
+      premultipliedAlpha: oldMat.premultipliedAlpha,
+      fog: oldMat.fog !== false,
+      toneMapped: oldMat.toneMapped !== false,
+      flatShading: !!oldMat.flatShading,
+      polygonOffset: !!oldMat.polygonOffset,
+      polygonOffsetFactor: oldMat.polygonOffsetFactor || 0,
+      polygonOffsetUnits: oldMat.polygonOffsetUnits || 0,
+    };
+    if (oldMat.emissive) {
+      props.emissive = oldMat.emissive.clone();
+      props.emissiveIntensity = oldMat.emissiveIntensity;
+      props.emissiveMap = oldMat.emissiveMap || null;
+    }
+    const mat = new THREE.MeshLambertMaterial(props);
+    mat.userData = { ...oldMat.userData, lowEndDowngraded: true };
+    if (oldMat.onBeforeCompile) mat.onBeforeCompile = oldMat.onBeforeCompile;
+    if (typeof oldMat.customProgramCacheKey === 'function') mat.customProgramCacheKey = oldMat.customProgramCacheKey;
+    if (oldMat.defines) mat.defines = { ...oldMat.defines };
+    cache.set(oldMat, mat);
+    return mat;
+  };
+  scene.traverse((obj) => {
+    if (!obj || !obj.isMesh || !obj.material) return;
+    // Held first-person models and the firearm overlay keep authored shading.
+    let p = obj, held = false;
+    while (p) { if (p === vmGroup) { held = true; break; } p = p.parent; }
+    if (held) return;
+    if (Array.isArray(obj.material)) {
+      obj.material = obj.material.map((m) => { const n = downgrade(m); if (n !== m) replaced++; else kept++; return n; });
+    } else {
+      const old = obj.material;
+      const next = downgrade(old);
+      if (next !== old) { obj.material = next; replaced++; } else kept++;
+    }
+  });
+  DUST_QUALITY.materials = { replaced, kept, unique: cache.size };
+}
+
+// Low-end adaptive resolution: keep the 50 fps target by lowering the internal
+// pixel budget in small steps when frames run behind, and recovering headroom
+// gradually (60 Hz vsync naturally caps fps around 60). Only the low-end
+// profile participates; high quality keeps its original fixed DPR.
+function updateLowEndAdaptiveQuality(now) {
+  if (!DUST_QUALITY.lowEnd) return;
+  // Lazy state: animate() is invoked before this file's bottom consts execute.
+  const lowEndPerf = DUST_QUALITY._perf || (DUST_QUALITY._perf = { emaMs: 16.7, lastAt: 0, startedAt: now, frames: 0, overSamples: 0, underSamples: 0 });
+  if (!lowEndPerf.lastAt) { lowEndPerf.lastAt = now; return; }
+  const raw = now - lowEndPerf.lastAt;
+  lowEndPerf.lastAt = now;
+  if (raw <= 0 || raw > 2000) return; // ignore tab-switch / startup stalls
+  lowEndPerf.emaMs += (raw - lowEndPerf.emaMs) * 0.08;
+  const fps = 1000 / lowEndPerf.emaMs;
+  DUST_QUALITY.fps = +fps.toFixed(1);
+  lowEndPerf.frames++;
+  if (now - lowEndPerf.startedAt < 2500) return; // let shader compilation/streaming settle
+  if (fps < DUST_QUALITY.targetFps) {
+    lowEndPerf.overSamples++;
+    lowEndPerf.underSamples = 0;
+    // React faster when deeply below target (old iGPU at ~5-15 fps); normal
+    // 45-49 fps dips take a slightly longer confirmation window.
+    const needed = fps < 35 ? 8 : 24;
+    if (lowEndPerf.overSamples >= needed) {
+      const next = DUST_QUALITY.renderScale - (fps < 35 ? 0.08 : 0.06);
+      if (next >= DUST_QUALITY.renderScaleMin - 1e-4) {
+        applyLowEndRenderScale(next);
+        DUST_QUALITY.lastScaleReason = 'fps ' + fps.toFixed(1) + ' below ' + DUST_QUALITY.targetFps;
+      }
+      lowEndPerf.overSamples = 0;
+    }
+  } else if (fps > 57.2) {
+    lowEndPerf.underSamples++;
+    lowEndPerf.overSamples = 0;
+    if (lowEndPerf.underSamples >= 180) {
+      const next = DUST_QUALITY.renderScale + 0.04;
+      if (next <= DUST_QUALITY.renderScaleMax + 1e-4) {
+        applyLowEndRenderScale(next);
+        DUST_QUALITY.lastScaleReason = 'fps ' + fps.toFixed(1) + ' headroom';
+      }
+      lowEndPerf.underSamples = 0;
+    }
+  } else { lowEndPerf.overSamples = 0; lowEndPerf.underSamples = 0; }
+}
+
 function animate() {
   requestAnimationFrame(animate);
+  updateLowEndAdaptiveQuality(performance.now());
   const dt = Math.min(clock.getDelta(), 0.05);
   if (cabin.fireLight) {
     const t = clock.elapsedTime;
@@ -1989,6 +2108,8 @@ function animate() {
   MP.update(dt);
   updateGunTracers(dt);
   if (typeof updateOperatorLocal === 'function') updateOperatorLocal(dt);
+  if (lowEndForest.enabled) updateLowEndTreeFoliageLOD();
+  if (lowEndResourceLOD.enabled) updateLowEndResourceLOD();
   renderer.render(scene, camera);
   // Firearms use the dedicated reference-matched lens and fixed studio fill.
   // The overlay shares the depth buffer with the world only until clearDepth:
