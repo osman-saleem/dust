@@ -101,7 +101,7 @@ git push origin master
 
 ## 5. Where the current work briefs live
 
-- Root `*_HANDOFF.md` / `BUILDING_SYSTEM_HANDOFF.md`: owner-assigned task briefs (read the one named by the owner completely; it is your scope).
+- Root `*_HANDOFF.md`: owner-assigned task briefs (read the one named by the owner completely; it is your scope). Completed/outdated handoffs were removed on 2026-12-23; their durable outcomes live in `README.md`, `docs/living-bot-plan.md`, and `todo-progress.md`.
 - `BASE_GAME_PREREQUISITES_HANDOFF.md`: blocking base-game work (identity/operators, starter tools and real-model icons, sleeping bags, Tool Cupboard/build authorization, Hammer pickup) plus the required Slice A/B retrofit. **Finish this, then update Slice A/B for the new rock+torch starter, stone-tool bootstrap, Sleeping Bag + Tool Cupboard base requirement and 1×2 bot minimum before starting Slice C or later bot slices.**
 - `docs/living-bot-plan.md`: long-term slices (Slice A landed, Slice B pre-prerequisite baseline complete; Slice A compatibility pass + Slice B retrofit and then Slice C+ are blocked pending the handoff above).
 - `instructions.txt`: general contributor/agent hygiene, test commands, definition of done (except where an owner-trial handoff explicitly overrides the automatic-merge/todo.txt defaults as above).

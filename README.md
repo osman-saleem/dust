@@ -8,14 +8,6 @@ multiplayer world over WebSockets.
 > physical blueprint construction, discovery and survival, universal combat,
 > adaptive raids, and long-lived organic variety.
 
-> **Current bot-work handoff:** [`BOT_WORK_HANDOFF.md`](BOT_WORK_HANDOFF.md) —
-> status (Phases 1�7 done, including the autonomous tools-only arms race;
-> base blueprint generation is merged; navigation slices 1 + 2 � whole-island
-> terrain walking, live dynamic collision-obstacle avoidance, bot survival
-> vitals, and layered real-base interior navigation through real doors/stairs
-> with `/walkto` � are in place; Phase 8 hardening remains), test commands,
-> in-game showcase commands and next steps for another agent.
-
 > **Bot Slice B status (2026-12-23):** complete. Spawn an ordinary starter bot
 > with `/spawnbot`, then aim at open ground near trees/ore and use
 > `/buildrequest [style] [seed]`; `/buildstatus` and `/buildstop` are permanent
@@ -2092,7 +2084,8 @@ prop, held viewmodel, ground drop and icon render.
 
 ## Server-owned bot actors (AI roadmap Phases 1–2)
 
-Phases 1 and 2 of [`AI_AGENT_HANDOFF.md`](AI_AGENT_HANDOFF.md) are implemented.
+The original bot-actor phases 1 and 2 are implemented; the current plan and status live in
+[`docs/living-bot-plan.md`](docs/living-bot-plan.md).
 `Room.spawnBot(options)` creates a server-owned actor directly in
 `room.world.players`; it is not a WebSocket client and owns no socket. Every
 client renders it through the existing remote-player avatar path. `welcome`
