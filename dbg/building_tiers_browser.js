@@ -90,6 +90,10 @@ function check(name, ok, detail) {
       // Tier swap keeps the same collider objects/floor regions untouched.
       const p = made.foundation_sq; const cols = p.colliders.slice(), floors = p.floors.slice();
       rebuildPieceTierVisual(p, 'stone'); rebuildPieceTierVisual(p, 'wood');
+      const woodAllColors = [], woodDirectColors = [];
+      p.group.traverse((o) => { if (o.isMesh && !o.userData.buildLod) woodAllColors.push('#' + o.material.color.getHexString()); });
+      for (const c of p.group.children) if (c.isMesh && !c.userData.buildLod) woodDirectColors.push('#' + c.material.color.getHexString());
+      const woodFoundation = { allColors: [...new Set(woodAllColors)], directColors: woodDirectColors };
       const sameColliders = p.colliders.length === cols.length && p.colliders.every((c, i) => c === cols[i]);
       const sameFloors = p.floors.length === floors.length && p.floors.every((f, i) => f === floors[i]);
       // Far LOD auto-selection at the tunable distance (camera distance).
@@ -99,12 +103,41 @@ function check(name, ok, detail) {
       I.camera.position.set(c.x, c.y, c.z + 45); updateBuildingLOD(); const autoFar = p.lodGroup.visible === true;
       I.camera.position.set(c.x, c.y, c.z + 15); updateBuildingLOD(); const autoNear = p.lodGroup.visible === false;
       I.camera.position.copy(oldCam);
+      // The three upgraded wall families must cap only their wall thickness.
+      // Measure every vertex in the top 15 cm of each wall in the wall's own
+      // frame: a room-spanning square/crest plate shows up as a ~3 m / 1.65 m
+      // local Z span, while real cap rails stay within ~0.4 m.
+      const wallTops = {};
+      for (const tier of ['stone', 'metal', 'high_quality_metal']) {
+        rebuildPieceTierVisual(made.wall, tier);
+        made.wall.group.updateMatrixWorld(true);
+        const d = made.wall.d, cs = Math.cos(d.yaw), sn = Math.sin(d.yaw), base = Number(d.base) || 0;
+        let maxDepth = 0, maxLength = 0, topMeshes = 0;
+        made.wall.group.traverse((o) => {
+          if (!o.isMesh || o.userData.buildLod) return;
+          const pos = o.geometry.attributes.position; if (!pos) return;
+          let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity, any = false;
+          for (let k = 0; k < pos.count; k++) {
+            const v = new THREE.Vector3(pos.getX(k), pos.getY(k), pos.getZ(k)).applyMatrix4(o.matrixWorld);
+            if (v.y < base + 2.85) continue;
+            any = true;
+            const dx = v.x - d.mid[0], dz = v.z - d.mid[1];
+            const lx = dx * cs - dz * sn, lz = dx * sn + dz * cs;
+            if (lx < minX) minX = lx; if (lx > maxX) maxX = lx; if (lz < minZ) minZ = lz; if (lz > maxZ) maxZ = lz;
+          }
+          if (!any) return;
+          topMeshes++;
+          maxDepth = Math.max(maxDepth, maxZ - minZ);
+          maxLength = Math.max(maxLength, maxX - minX);
+        });
+        wallTops[tier] = { maxDepth, maxLength, topMeshes };
+      }
       B.clearAll();
       const first = made.foundation_sq;
       setPieceLod(first, true);
       const farChildren = first.group.children.map((c) => ({ name: c.name, isMesh: !!c.isMesh, high: !!c.userData.buildHigh, lod: !!c.userData.buildLod, vis: c.visible }));
       setPieceLod(first, false);
-      return { out, sameColliders, sameFloors, autoFar, autoNear, total: out.length, madeTypes: Object.keys(made), farChildren };
+      return { out, sameColliders, sameFloors, autoFar, autoNear, total: out.length, madeTypes: Object.keys(made), farChildren, woodFoundation, wallTops };
     });
     const hs = new Set(models.out.map((o) => o.sig));
     const keys = new Set(models.out.map((o) => o.key));
@@ -112,6 +145,14 @@ function check(name, ok, detail) {
     const lodOk = (o) => o.hasLod && o.lodMeshes >= 1 && o.highVisible && !o.lodVisible && o.near.lodVisible === false && o.near.highVisible === true && o.far.lodVisible === true && o.far.highVisible === false && o.lodColors.length >= 1;
     check('every piece/tier has both visual levels: high-detail near, one shared far LOD primitive hidden near/visible far; LOD colour differs per tier', models.out.every(lodOk) && new Set(models.out.filter((o) => o.type === 'wall').map((o) => o.lodColors.join())).size === 4, { fail: models.out.filter((o) => !lodOk(o)).slice(0, 3), farChildren: models.farChildren });
     check('tier visual swap leaves the exact same collider/floor-region objects and the 40m auto LOD switches far/near', models.sameColliders && models.sameFloors && models.autoFar && models.autoNear, { sc: models.sameColliders, sf: models.sameFloors, far: models.autoFar, near: models.autoNear });
+    const isBrown = (h) => { const n = parseInt(h.slice(1), 16), r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255; return r - b >= 25 && r >= g && g >= b; };
+    const stonePalette = ['#7d7a72', '#a29d92', '#625f59', '#46423c'];
+    check('Wood foundations read as timber, not masonry: the structural foundation mesh uses a warm brown material and no old stone-palette material remains on any high-detail wood-foundation mesh',
+      models.woodFoundation.directColors.length > 0 && models.woodFoundation.directColors.every(isBrown) && models.woodFoundation.allColors.every((c) => !stonePalette.includes(c)),
+      models.woodFoundation);
+    const wt = models.wallTops;
+    check('Stone, Metal and High Quality Metal walls no longer carry a flat room-wide plate above their cap: every mesh in the top band stays within the wall thickness (<= 0.5 m local depth) and the normal 3.05 m wall length, including the HQM crest rail',
+      ['stone', 'metal', 'high_quality_metal'].every((t) => wt[t] && wt[t].topMeshes >= 3 && wt[t].maxDepth <= 0.5 && wt[t].maxLength <= 3.2), wt);
 
     // ---- C. Hammer viewmodel + real radial upgrade flow --------------------
     const prep = await ev(async () => {
@@ -186,6 +227,38 @@ function check(name, ok, detail) {
     });
     check('Metal current: Wood/Stone greyed and non-selectable; Metal -> High Quality Metal skip upgrade works via radial release, charges 20 HQM, swaps the tier model in place', hqFlow.tier === 'high_quality_metal' && hqFlow.hq === 0 && hqFlow.hov && hqFlow.hub.name === 'High Quality Metal' && hqFlow.lowDisabled && hqFlow.tgt && hqFlow.tgt.tier === 'metal' && hqFlow.desc.tier === 'high_quality_metal' && hqFlow.desc.detailMeshes > 0, hqFlow);
     if (process.env.SHOT) await page.screenshot({ path: path.join(__dirname, 'building_tiers_hq.png') });
+
+    // Screenshot-only geometry proof: wood foundations under a row of
+    // Stone / Metal / HQM walls. Used to visually inspect the brown timber
+    // foundations and the corrected slim wall caps; no network publish.
+    if (process.env.SHOT) {
+      await ev(() => {
+        const I = __island, B = I.build;
+        B.clearAll(); B.exitBuild(); I.warp(150, -120);
+        const p = I.player.pos;
+        withRemoteApply(() => {
+          const tiers = ['stone', 'metal', 'high_quality_metal'];
+          const ws = [];
+          for (let i = 0; i < 3; i++) {
+            const f = B.placeAt('foundation_sq', { type: 'foundation_sq', x: p.x + (i - 1) * 4, z: p.z + 6, yaw: 0 });
+            const w = B.placeAt('wall', { type: 'wall', fid: f.piece.id, e: 2 });
+            if (w.ok) { rebuildPieceTierVisual(w.piece, tiers[i]); ws.push(w.piece); }
+          }
+          window.__probeWallShow = ws[1] ? { mid: ws[1].d.mid.slice(), yaw: ws[1].d.yaw, base: ws[1].d.base } : null;
+        });
+        const v = window.__probeWallShow;
+        if (v) {
+          const nx = Math.sin(v.yaw), nz = Math.cos(v.yaw);
+          const cx = v.mid[0] + nx * 6.2, cz = v.mid[1] + nz * 6.2;
+          I.warp(cx, cz); I.tick(0.01);
+          const pos = I.player.pos, dx = v.mid[0] - pos.x, dz = v.mid[1] - pos.z, dy = (v.base + 1.65) - (pos.y + 1.7);
+          I.setYaw(Math.atan2(-dx, -dz)); I.setPitch(Math.atan2(dy, Math.hypot(dx, dz))); I.tick(0.01);
+        }
+      });
+      await sleep(700);
+      await page.screenshot({ path: path.join(__dirname, 'building_tiers_wall_caps.png') });
+      await ev(() => { __island.build.clearAll(); });
+    }
 
     // ---- D. Nav sync cache / lag evidence ---------------------------------
     const navA = await ev(() => { const I = __island; I.warp(150, -120); return null; });

@@ -67,9 +67,12 @@ try {
   // ---- terrain-first single-foundation fallback ------------------------------
   const hut = bp.generateBlueprint({ style: 'hut', seed: 'hut-unit' }), hutCheck = bp.validateBlueprint(hut);
   const hutTampered = clone(hut); hutTampered.slots.find((s) => s.id === 'furnace-required-1').pose.x = 0;
-  check('hut style is a real supported one-foundation blueprint: one foundation, sealed by four walls/one door and roof, required furnace and chest share the tile without overlapping collision footprints, and a clear entry stance exists',
-    bp.STYLES.includes('hut') && hut.style === 'hut' && hut.layout === 'single-room-hut' && hutCheck.ok && hutCheck.stats.parts === 6 && hutCheck.stats.required.total === 3 && hut.parts.filter((p) => p.type === 'foundation_sq').length === 1 && hut.parts.some((p) => p.type === 'wall_doorway') && hut.parts.some((p) => p.slabRole === 'roof') && !bp.validateBlueprint(hutTampered).ok,
-    { hutCheck, tampered: bp.validateBlueprint(hutTampered).errors });
+  const hutLegacy = clone(hut);
+  Object.assign(hutLegacy.slots.find((s) => s.id === 'chest-required-1').pose, { x: 0.72, z: -1.04, yaw: 0 });
+  Object.assign(hutLegacy.slots.find((s) => s.id === 'furnace-required-1').pose, { x: -0.85, z: -0.85, yaw: 0 });
+  check('hut style is a real supported one-foundation blueprint: one foundation, sealed by four walls/one door and roof, required furnace and chest share the tile without overlapping collision footprints, a clear entry stance exists, and the exact legacy (pre-aisle) hut template still validates for saved-state restore while arbitrary edits are refused',
+    bp.STYLES.includes('hut') && hut.style === 'hut' && hut.layout === 'single-room-hut' && hutCheck.ok && hutCheck.stats.parts === 6 && hutCheck.stats.required.total === 3 && hut.parts.filter((p) => p.type === 'foundation_sq').length === 1 && hut.parts.some((p) => p.type === 'wall_doorway') && hut.parts.some((p) => p.slabRole === 'roof') && bp.validateBlueprint(hutLegacy).ok && !bp.validateBlueprint(hutTampered).ok,
+    { hutCheck, legacy: bp.validateBlueprint(hutLegacy).errors, tampered: bp.validateBlueprint(hutTampered).errors });
   for (const [x, z, label] of [[216.25, 116.55, 'sloping spawn hillside'], [-110, -54, 'uneven slope'], [-221, -134, 'flat test field'], [0, 0, 'open slope']]) {
     const fit = bp.fitSingleRoomHutToTerrain({ x, z }, { preferYaw: 0, seed: 'fit-' + label });
     const checkFit = fit.ok && bp.validateBlueprint(fit.blueprint).ok && fit.maxRise <= 0.545 + 1e-9 && fit.maxRise > 0 && fit.baseY === fit.peak + 0.3 && fit.low <= fit.peak && fit.yaw !== undefined;

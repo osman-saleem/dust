@@ -598,11 +598,17 @@ class NavWorld {
       const reserved = !!(reservedDoors && reservedDoors.has(d.uid));
       if ((d.open && !reserved) || (autoDoors && doorOperableBy(d, botId))) passable.push(d.uid);
     }
-    const key = passable.slice().sort().join(',');
+    // A closed operable door now keeps its panel clearance blocker and gets
+    // explicit crossing edges, while a physically open one is ordinary free
+    // space. The same passable uid therefore has two different graphs: include
+    // the live open state so a door closing after someone else opened it can
+    // never reuse the stale open graph and graze the panel again.
+    const passableSet = new Set(passable);
+    const key = cluster.doors.filter((d) => passableSet.has(d.uid)).map((d) => d.uid + ((d.open && !(reservedDoors && reservedDoors.has(d.uid))) ? ':open' : ':closed')).sort().join(',');
     let cache = this._graphCache.get(cluster.id);
     if (!cache) { cache = new Map(); this._graphCache.set(cluster.id, cache); }
     if (cache.has(key)) return cache.get(key);
-    const graph = buildLocalGraph(this, cluster, new Set(passable));
+    const graph = buildLocalGraph(this, cluster, new Set(passable), reservedDoors);
     cache.set(key, graph);
     this.stats.lastGraphMs = graph.buildMs;
     return graph;
@@ -1218,7 +1224,7 @@ function surfaceHeightAt(surface, x, z) {
   return pointInPoly(x, z, surface.pts) ? surface.y : null;
 }
 
-function buildLocalGraph(world, cluster, passableSet) {
+function buildLocalGraph(world, cluster, passableSet, reservedDoors = null) {
   const t0 = Date.now();
   const nav = world.nav, heightAt = world.heightAt;
   const { gx0, gz0, cols, rows } = cluster;
@@ -1226,7 +1232,24 @@ function buildLocalGraph(world, cluster, passableSet) {
   // blockers = solids + closed door panels, with a per-cell bucket index of
   // inflated bounding boxes so each cell only tests nearby blockers.
   const blockers = cluster.solids.slice();
-  for (const d of cluster.doors) if (!passableSet.has(d.uid)) { const s = doorSolid(d); if (s) blockers.push(s); }
+  // A closed door that the path is allowed to operate is NOT free walking
+  // space. Keep its panel in the body-clearance blockers so ordinary local
+  // nodes cannot graze it (a path that merely runs parallel to a closed door
+  // has no gate and would collide with the real panel). Explicit crossing
+  // edges are added below instead; those are the only paths that may approach
+  // the panel closely, and the walker opens the gated door before using them.
+  const operableClosedDoors = [];
+  for (const d of cluster.doors) {
+    if (!passableSet.has(d.uid)) { const s = doorSolid(d); if (s) blockers.push(s); }
+    else if (!d.open || (reservedDoors && reservedDoors.has(d.uid))) {
+      // An open door leased to another bot is physically open, but this bot
+      // cannot use it until the holder releases it. Treat it like a closed
+      // gated door for graph clearance: never let a waiter stand in the panel's
+      // clearance while the holder opens/re-closes it.
+      const s = doorSolid(d);
+      if (s) { blockers.push(s); operableClosedDoors.push({ door: d, solid: s }); }
+    }
+  }
   const buckets = new Array(N);
   for (let bi = 0; bi < blockers.length; bi++) {
     const b = blockers[bi]; const bb = blockerBBox(b);
@@ -1307,6 +1330,47 @@ function buildLocalGraph(world, cluster, passableSet) {
         }
         link(i, j, Math.hypot(dx * GRID, dy, dz * GRID));
       }
+    }
+  }
+
+  // Closed operable doors: connect the nearest clear nodes on opposite sides
+  // through the real doorway. The panel remains a clearance blocker for all
+  // other nodes/edges, so A* has to use (and therefore gate/open) the door to
+  // cross it and can never graze a closed panel on an unrelated path.
+  for (const { door: d, solid } of operableClosedDoors) {
+    const sn = Math.sin(d.yaw), cs = Math.cos(d.yaw);
+    const sides = [[], []];
+    for (let i = 0; i < nodes.length; i++) {
+      const nd = nodes[i];
+      if (Math.abs(nd.y - d.base) > STEP_UP + 1e-6) continue;
+      const dx = nd.x - d.x, dz = nd.z - d.z;
+      const side = dx * sn + dz * cs, lat = dx * cs - dz * sn;
+      if (Math.abs(side) < 1e-6 || Math.abs(side) > 1.2) continue;
+      if (Math.abs(lat) > DOOR_W / 2 - BOT_RADIUS) continue;
+      sides[side > 0 ? 0 : 1].push({ i, x: nd.x, y: nd.y, z: nd.z, side, lat });
+    }
+    const otherBlockers = blockers.filter((bl) => bl !== solid);
+    const clearCrossing = (a, b) => {
+      const dx = b.x - a.x, dz = b.z - a.z, dy = b.y - a.y, len = Math.hypot(dx, dz);
+      if (len < 1e-9 || len > 1.4) return false;
+      const n = Math.max(1, Math.ceil(len / 0.05));
+      for (let k = 0; k <= n; k++) {
+        const t = k / n, x = a.x + dx * t, z = a.z + dz * t, y = a.y + dy * t;
+        for (const bl of otherBlockers) {
+          if (!bl.alwaysBlock && bl.y1 <= y + STEP_UP + 1e-6) continue;
+          if (bl.y0 >= y + BODY_H - 1e-6) continue;
+          if (bl.y1 <= y + 0.02) continue;
+          if (blockerDist(bl, x, z) < CLEAR - 1e-9) return false;
+        }
+      }
+      return true;
+    };
+    for (const a of sides[0]) for (const b of sides[1]) {
+      if (Math.abs(a.y - b.y) > STEP_UP + 1e-6) continue;
+      if (adj[a.i].some((e) => e.to === b.i)) continue;
+      if (!clearCrossing(a, b)) continue;
+      const cost = Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
+      link(a.i, b.i, cost); link(b.i, a.i, cost);
     }
   }
 

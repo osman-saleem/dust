@@ -287,7 +287,10 @@ function actQueueFixture(r, c, target) {
       // Real wall fixture with a proper NavWorld blocker: use a generated hut's
       // existing wall/furniture occlusion and ask cover around a threat outside.
       const c = human(r, TX, TZ + 6, TX, TZ), fx = baseFixture(r, c, aim(c, TX, TZ, TY));
-      r.spawnBot({ id: 'bot-cover-blue', name: 'Cover Blue', teamId: 'blue', position: [fx.install.origin.x, fx.install.origin.baseY, fx.install.origin.z], loadout: { tool: 'uzi', items: [{ id: 'uzi', count: 1 }] } });
+      // A real standing spot on the foundation just inside the doorway. The
+      // doorway centre itself is occupied by the closed door panel and is not
+      // a valid body start (the door-clearance graph correctly rejects it).
+      r.spawnBot({ id: 'bot-cover-blue', name: 'Cover Blue', teamId: 'blue', position: [fx.install.origin.x, fx.install.origin.baseY, fx.install.origin.z - 0.6], loadout: { tool: 'uzi', items: [{ id: 'uzi', count: 1 }] } });
       r.spawnBot({ id: 'bot-cover-red', name: 'Cover Red', teamId: 'red', position: [fx.install.origin.x, terrain.sampleTerrain(fx.install.origin.x, fx.install.origin.z + 6), fx.install.origin.z + 6], loadout: { tool: 'uzi', items: [{ id: 'uzi', count: 1 }] } });
       t.register('bot-cover-blue', { weapon: 'uzi', squadId: 'blue', reactionMs: 0, aimErrorDeg: 0 });
       const covers = t.findCover('bot-cover-blue', 'bot-cover-red', { radius: 10 });

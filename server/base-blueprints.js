@@ -629,12 +629,18 @@ function buildCandidate(style, rng) {
 // the terrain-first generator when no larger flat layout fits the spot.
 const HUT_LAYOUT = 'single-room-hut';
 // The tiny hut uses a small chest (1.0 x 0.58 m box) on the right of the back
-// wall and a furnace in the back-left corner. The full-size chest was too deep:
-// even against the wall its collision face plus the player's radius reached
-// past the threshold and blocked entry. Both pieces now sit inside the inner
-// wall faces with visible gaps and leave the central entry strip and a standing
-// area in front of them clear for a 0.6 m-radius player.
-const HUT_FURNITURE = Object.freeze({ chest: Object.freeze({ x: 0.72, z: -1.04, yaw: 0 }), furnace: Object.freeze({ x: -0.85, z: -0.85, yaw: 0 }) });
+// wall and a furnace in the back-left corner. Besides the entry stance, the
+// center gap must stay traversable after BOTH pieces exist: otherwise the back
+// strip of the 1x1 room becomes a sealed pocket and a builder that walks there
+// (or places a piece from there) can never reach the door. These positions
+// leave a 0.78 m gap between the real footprints (0.22 m wider than the old
+// layout) inside the inner wall faces, enough for the 0.25 m body plus its
+// 0.28 m navigation clearance.
+const HUT_FURNITURE = Object.freeze({ chest: Object.freeze({ x: 0.84, z: -1.04, yaw: 0 }), furnace: Object.freeze({ x: -0.90, z: -0.85, yaw: 0 }) });
+// Pre-feedback saves used these closer-to-center poses. Keep validating that
+// exact old template so saved /basegen huts and construction sites are not
+// dropped on restore; newly generated huts always use the widened aisle.
+const HUT_LEGACY_FURNITURE = Object.freeze({ chest: Object.freeze({ x: 0.72, z: -1.04, yaw: 0 }), furnace: Object.freeze({ x: -0.85, z: -0.85, yaw: 0 }) });
 function generateHutBlueprint(seed) {
   const parts = [], slots = [], foundationPoly4 = foundationPoly('foundation_sq', 0, -1.5, 0), F = polyEdges(foundationPoly4);
   const foundation = { id: 'foundation:c0r0', role: 'foundation', type: 'foundation_sq', storey: 0, room: 'structure', grid: { cell: [0, 0] }, support: null,
@@ -668,7 +674,16 @@ function validateSingleRoomHut(blueprint) {
   const errors = [];
   let expected;
   try { expected = generateHutBlueprint(blueprint.seed); } catch (e) { return { ok: false, errors: ['bad hut blueprint'], stats: null }; }
-  if (JSON.stringify(expected) !== JSON.stringify(blueprint)) errors.push('single-room hut geometry, supports, real descriptors or furniture/clearance slots do not match the supported template');
+  if (JSON.stringify(expected) !== JSON.stringify(blueprint)) {
+    const legacy = JSON.parse(JSON.stringify(expected));
+    const c = legacy.slots.find((s) => s.id === 'chest-required-1'), f = legacy.slots.find((s) => s.id === 'furnace-required-1');
+    if (c) Object.assign(c.pose, HUT_LEGACY_FURNITURE.chest);
+    if (f) Object.assign(f.pose, HUT_LEGACY_FURNITURE.furnace);
+    // Accept only the exact legacy furniture poses; any other edited geometry
+    // still fails the template check below.
+    if (JSON.stringify(legacy) === JSON.stringify(blueprint)) expected = legacy;
+    else errors.push('single-room hut geometry, supports, real descriptors or furniture/clearance slots do not match the supported template');
+  }
   let stability = null;
   if (!errors.length) {
     stability = stabilityReport(blueprint);

@@ -30,10 +30,11 @@ function buildPieceInto(d, group, colliders, floors, ghost) {
 
   if (t === 'foundation_sq' || t === 'foundation_tri') {
     const h = d.top - d.bottom;
+    const isWood = tier === 'wood';
     if (t === 'foundation_sq') {
-      addMesh(unitBox, buildMatStone, BUILD_CELL, h, BUILD_CELL, d.cx, (d.top + d.bottom) / 2, d.cz, d.yaw);
+      addMesh(unitBox, isWood ? buildMatTimber : buildMatStone, BUILD_CELL, h, BUILD_CELL, d.cx, (d.top + d.bottom) / 2, d.cz, d.yaw);
     } else {
-      addMesh(TRI_GEO, buildMatStone, 1, h, 1, d.x, d.bottom, d.z, -d.yaw);
+      addMesh(TRI_GEO, isWood ? buildMatTimber : buildMatStone, 1, h, 1, d.x, d.bottom, d.z, -d.yaw);
     }
     if (!ghost) {
       const f = t === 'foundation_sq'
@@ -53,23 +54,39 @@ function buildPieceInto(d, group, colliders, floors, ghost) {
       }
     }
     if (!ghost) {
-      // Masonry detail: alternating dressed capstone blocks around every side,
-      // mortar joints on the top paving, and radial inlays on triangle slabs.
+      // Wood uses warm timber trim and boards; the stone detail below stays
+      // available for any legacy/ghost call that explicitly uses this builder.
       const det = addBuildDetail(group, t === 'foundation_sq' ? d.cx : d.x, d.bottom, t === 'foundation_sq' ? d.cz : d.z, t === 'foundation_sq' ? d.yaw : -d.yaw);
       const h = d.top - d.bottom;
-      const capMats = [buildMatStoneL, buildMatStone, buildMatStoneL, buildMatStoneD];
+      const capMats = isWood
+        ? [buildMatPlankL, buildMatPlank, buildMatPlankR, buildMatTimberL]
+        : [buildMatStoneL, buildMatStone, buildMatStoneL, buildMatStoneD];
+      const nailMat = isWood ? buildMatIronD : buildMatStoneD;
       if (t === 'foundation_sq') {
         for (let s = 0; s < 4; s++) {
           const sg = new THREE.Group(); sg.rotation.y = s * Math.PI / 2; det.add(sg);
           for (let i = 0; i < 4; i++) {
             bdBox(sg, 0.705, 0.175, 0.07, -1.11 + i * 0.74, h - 0.105, 1.502, capMats[(i + s) % 4]);
-            bdRivet(sg, -1.11 + i * 0.74 + 0.27, h - 0.105, 1.539, 0.024, 0.024, 0.012, buildMatStoneD);
+            bdRivet(sg, -1.11 + i * 0.74 + 0.27, h - 0.105, 1.539, 0.024, 0.024, 0.012, nailMat);
           }
         }
-        // Top paving grout joints (8 mm relief only, walkable as before).
-        for (const u of [-0.75, 0, 0.75]) {
-          bdBox(det, 0.03, 0.008, 2.88, u, h + 0.004, 0, buildMatMortar);
-          bdBox(det, 2.88, 0.008, 0.03, 0, h + 0.004, u, buildMatMortar);
+        if (isWood) {
+          // Running timber boards across the whole top; the 12 mm relief is
+          // visual only, so walking height remains the unchanged d.top.
+          const gap = 0.015, w = (2.92 - gap * 4) / 5;
+          const topMats = [buildMatPlankL, buildMatPlank, buildMatPlankR, buildMatPlank, buildMatPlankD];
+          for (let i = 0; i < 5; i++) {
+            const px = -1.46 + w / 2 + i * (w + gap);
+            bdBox(det, w, 0.012, 2.92, px, h + 0.006, 0, topMats[i]);
+            bdRivet(det, px, h + 0.015, -1.34, 0.028, 0.012, 0.028, buildMatBrassD);
+            bdRivet(det, px, h + 0.015, 1.34, 0.028, 0.012, 0.028, buildMatBrassD);
+          }
+        } else {
+          // Top paving grout joints (8 mm relief only, walkable as before).
+          for (const u of [-0.75, 0, 0.75]) {
+            bdBox(det, 0.03, 0.008, 2.88, u, h + 0.004, 0, buildMatMortar);
+            bdBox(det, 2.88, 0.008, 0.03, 0, h + 0.004, u, buildMatMortar);
+          }
         }
       } else {
         const pts = triLocalPoly(0);
@@ -77,11 +94,18 @@ function buildPieceInto(d, group, colliders, floors, ghost) {
           const a = pts[k], b = pts[(k + 1) % 3], dx = b[0] - a[0], dz = b[1] - a[1];
           const midx = (a[0] + b[0]) / 2 * 0.9746, midz = (a[1] + b[1]) / 2 * 0.9746;
           bdBox(det, 2.90, 0.175, 0.07, midx, h - 0.105, midz, capMats[k], 0, Math.atan2(-dz, dx), 0);
-          for (let j = 0; j < 3; j++) bdRivet(det, midx + (dx / 3) * (j - 1), h - 0.105, midz + (dz / 3) * (j - 1), 0.024, 0.024, 0.014, buildMatStoneD, Math.atan2(-dz, dx));
+          for (let j = 0; j < 3; j++) bdRivet(det, midx + (dx / 3) * (j - 1), h - 0.105, midz + (dz / 3) * (j - 1), 0.024, 0.024, 0.014, nailMat, Math.atan2(-dz, dx));
           const vx = pts[k][0], vz = pts[k][1];
-          bdBox(det, TRI_R * 0.70, 0.008, 0.032, vx * 0.47, h + 0.004, vz * 0.47, buildMatMortar, 0, Math.atan2(-vz, vx), 0);
+          bdBox(det, TRI_R * 0.70, 0.008, 0.032, vx * 0.47, h + 0.004, vz * 0.47, isWood ? buildMatTimber : buildMatMortar, 0, Math.atan2(-vz, vx), 0);
         }
-        bdRivet(det, 0, h + 0.008, 0, 0.11, 0.016, 0.11, buildMatStoneD);
+        if (isWood) {
+          for (let k = 0; k < 3; k++) {
+            const pts = triLocalPoly(0), a = pts[k], b = pts[(k + 1) % 3], dx = b[0] - a[0], dz = b[1] - a[1];
+            const len = Math.hypot(dx, dz) * 0.58;
+            bdBox(det, len, 0.010, 0.46, ((a[0] + b[0]) / 2) * 0.62, h + 0.005, ((a[1] + b[1]) / 2) * 0.62, k === 1 ? buildMatPlankL : buildMatPlank, 0, Math.atan2(-dz, dx), 0);
+          }
+        }
+        bdRivet(det, 0, h + 0.012, 0, 0.11, 0.016, 0.11, isWood ? buildMatBrassD : buildMatStoneD);
       }
     }
     return;
@@ -563,7 +587,7 @@ function buildStoneHighVisual(d, group) {
         bdBox(det, 0.5, 0.2, 0.16, 0, 2.35, side * 0.15, buildMatBlockD);
       }
     }
-    bdBox(det, 3.02, 0.045, BUILD_CELL - 0.1, 0, 2.985, 0, buildMatBlockD);
+    bdBox(det, 3.02, 0.045, WALL_T + 0.06, 0, 2.985, 0, buildMatBlockD);
     return;
   }
   if (t === 'floor_sq' || t === 'floor_tri') {
@@ -756,7 +780,7 @@ function buildMetalHighVisual(d, group) {
         for (const sx of [-1, 1]) for (const sy of [0.2, 1.05, 1.95]) bdRivet(det, sx * 0.82, sy, z + side * 0.046, 0.055, 0.055, 0.03, buildMatSteelD);
       }
     }
-    bdBox(det, 3.04, 0.08, BUILD_CELL + 0.02, 0, 2.985, 0, buildMatSteelTrim);
+    bdBox(det, 3.04, 0.08, WALL_T + 0.06, 0, 2.985, 0, buildMatSteelTrim);
     return;
   }
   if (t === 'floor_sq' || t === 'floor_tri') {
@@ -949,8 +973,9 @@ function buildHqHighVisual(d, group) {
         bdBox(det, 1.55, 0.04, 0.08, 0, 2.2, z + side * 0.02, buildMatHqGold);
       }
     }
-    bdBox(det, 3.04, 0.095, BUILD_CELL + 0.03, 0, 2.985, 0, buildMatHqL);
-    const crest = bdBox(det, 0.5, 0.06, BUILD_CELL * 0.55, 0, 3.04, 0, buildMatHqGold);
+    bdBox(det, 3.04, 0.095, WALL_T + 0.07, 0, 2.985, 0, buildMatHqL);
+    // Slim gold crest rail along the cap; never a plate spanning the room.
+    const crest = bdBox(det, 2.4, 0.035, 0.07, 0, 3.045, 0, buildMatHqGold);
     return;
   }
   if (t === 'floor_sq' || t === 'floor_tri') {
