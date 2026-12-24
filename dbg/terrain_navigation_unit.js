@@ -25,7 +25,7 @@ const rooms = [];
 let pn = 0;
 function humanAt(room, name, px, pz, aimx, aimz) {
   const id = 'pnav' + String(++pn).padStart(4, '0');
-  const c = { id, name, color: '#4f8fc0', guestId: id, guestName: name, guestColor: '#4f8fc0', tokenRequested: '', requestedName: '', sent: [], room: null, send(m) { this.sent.push(m); } };
+  const c = { id, name, color: '#4f8fc0', guestId: id, remoteAddress: '127.0.0.1', guestName: name, guestColor: '#4f8fc0', tokenRequested: '', requestedName: '', sent: [], room: null, send(m) { this.sent.push(m); } };
   room.join(c); c.sent.length = 0;
   const p = c.player, y = terrain.sampleTerrain(px, pz), targetY = terrain.sampleTerrain(aimx, aimz);
   const dx = aimx - px, dz = aimz - pz, dy = targetY - (y + config.ARROW_EYE_HEIGHT);

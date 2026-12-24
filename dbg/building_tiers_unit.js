@@ -33,7 +33,7 @@ function mk(name) {
 let seq = 0;
 function addClient(r, inv) {
   const id = 'tester' + String(++seq).padStart(4, '0');
-  const c = { id, name: 'Tier Tester', color: '#4f8fc0', guestId: id, guestName: 'Tier Tester', guestColor: '#4f8fc0', tokenRequested: '', requestedName: '', sent: [], room: null, send(m) { this.sent.push(m); } };
+  const c = { id, name: 'Tier Tester', color: '#4f8fc0', guestId: id, remoteAddress: '127.0.0.1', guestName: 'Tier Tester', guestColor: '#4f8fc0', tokenRequested: '', requestedName: '', sent: [], room: null, send(m) { this.sent.push(m); } };
   r.join(c); c.sent.length = 0;
   c.profile.inventory = inv || new Array(30).fill(null);
   c.player.x = 0; c.player.y = 5; c.player.z = 4; c.player.alive = true; c.player.health = 100;
@@ -108,7 +108,7 @@ const placeInv = () => { const inv = new Array(30).fill(null); slot(inv, 'build_
   check('hammer: reusable stack-1 tool item, 100-wood Construction recipe, default 5 s, no durability field, never consumed by upgrade',
     rules.ITEMS.hammer && rules.ITEMS.hammer.name === 'Hammer' && rules.ITEMS.hammer.stack === 1 && rules.ITEMS.hammer.durability === undefined &&
     hammer && hammer.category === 'construction' && hammer.outId === 'hammer' && hammer.outCount === 1 && hammer.cost.wood === 100 && Object.keys(hammer.cost).length === 1 && hammer.timeMs === 5000 &&
-    rules.CRAFT_RECIPES.length === 19 && rules.CRAFT_RECIPES.filter((r) => r.outId === 'hammer').length === 1);
+    rules.CRAFT_RECIPES.length === 25 && rules.CRAFT_RECIPES.filter((r) => r.outId === 'hammer').length === 1);
   const d = rec('door'), md = rec('metal_door'), ad = rec('armored_door');
   check('door family: Wood Door door=300 wood, Metal Door=250 metal, Armored Door=25 HQM; Construction tab, outCount 1, default time',
     rules.ITEMS.door.name === 'Wood Door' && rules.ITEMS.metal_door.name === 'Metal Door' && rules.ITEMS.armored_door.name === 'Armored Door' &&
@@ -137,16 +137,20 @@ const placeInv = () => { const inv = new Array(30).fill(null); slot(inv, 'build_
     allOk && r.world.builds.size === 10 && spent === 1150 && invCount(c.profile.inventory, 'build_plan') === 1 && invCount(c.profile.inventory, 'wood') === before - 1150 &&
     r._msg['build:add'] === 10 && c.sent.filter((m) => m.t === 'inventory:set' && m.reason === 'build:add').length === 10 &&
     [...r.world.builds.values()].every((b) => b.tier === 'wood'), { spent, inv: c.profile.inventory.filter(Boolean), msg: r._msg });
-  check('bot build cost uses the same shared table for every piece (_buildMissing parity) and blueprint demand is raw-wood only',
+  check('bot build cost uses the same shared table for every piece (_buildMissing parity) and the compact bot blueprint demand includes the new mandatory items, stone-tool bootstrap and real cloth',
     P.PIECES.every((p) => {
       const rec = { inventory: new Array(30).fill(null) };
       const miss = r.agents.actions._buildMissing(rec, p.id);
       return Object.keys(miss).length === 1 && miss.wood === P.buildCost(p.id, 'wood').wood;
     }) && (() => {
-      const bp = blueprints.generateBlueprint({ style: 'hut', seed: 'b-hut' });
+      const bp = blueprints.generateBlueprint({ style: 'compact', seed: 'b-hut' });
       const d = blueprintDemand(bp);
-      return d.ok && d.rawNeeds.wood === 1520 && d.rawNeeds.stone === 200 && d.rawNeeds.metal_ore === undefined && d.operations.every((o) => o.kind !== 'smelt') &&
-        d.operations.some((o) => o.kind === 'craft' && o.output === 'door') && d.operations.some((o) => o.kind === 'craft' && o.output === 'build_plan');
+      const outs = d.operations.filter((o) => o.kind === 'craft').map((o) => o.output);
+      return d.ok && d.rawNeeds.wood === 3620 && d.rawNeeds.stone === 400 && d.rawNeeds.cloth === 30 && d.rawNeeds.metal_ore === undefined && d.operations.every((o) => o.kind !== 'smelt') &&
+        ['build_plan', 'stone_axe', 'stone_pickaxe', 'door', 'small_chest', 'furnace', 'sleeping_bag', 'tool_cupboard'].every((x) => outs.includes(x)) &&
+        d.bootstrap.wood.hits === 17 && d.bootstrap.wood.harvested === 425 && d.bootstrap.stone.hits === 6 && d.bootstrap.stone.harvested === 214 &&
+        d.harvest.wood.tool === 'stone_axe' && d.harvest.wood.need === 3195 && d.harvest.wood.hits === 86 && d.harvest.stone.tool === 'stone_pickaxe' && d.harvest.stone.hits === 4 &&
+        d.harvest.cloth.hempPlants === 3 && d.harvest.cloth.need === 30;
     })(), c.profile.inventory.filter(Boolean));
   // Insufficient resources: no world change and no charge.
   const r2 = mk('tiers_place_insuff'); const c2 = addClient(r2, placeInv());
@@ -314,10 +318,10 @@ const placeInv = () => { const inv = new Array(30).fill(null); slot(inv, 'build_
 // ---------------- 7. Blueprint ledger keeps the same UID after upgrade ------
 {
   const r = mk('tiers_ledger');
-  const bp = blueprints.generateBlueprint({ style: 'hut', seed: 'tiers-ledger' });
+  const bp = blueprints.generateBlueprint({ style: 'compact', seed: 'tiers-ledger' });
   const fit = fitBlueprintToSite(bp, { x: 0, z: 2.5 }, { sampler: flat });
   const bot = r.spawnBot({ id: 'ledgerbot', name: 'Ledger Bot', position: [0, 5, 12], loadout: { tool: 'axe', items: [{ id: 'axe', count: 1 }, { id: 'pickaxe', count: 1 }] } });
-  const res = r.createConstructionSite({ owner: bot.id, blueprint: bp, placement: fit.placement, sources: { trees: [], resources: [] }, speed: 2.8 });
+  const res = r.createConstructionSite({ owner: bot.id, blueprint: bp, placement: fit.placement, sources: { trees: [], resources: [], hemp: [] }, speed: 2.8 });
   const site = r.agents.constructions.get(res.siteId);
   // Install the real generated records directly (fixture) then reconcile: the
   // ledger must recognise them from real world UIDs, never from saved labels.
@@ -331,6 +335,10 @@ const placeInv = () => { const inv = new Array(30).fill(null); slot(inv, 'build_
   if (targetBuild) {
     const up = addClient(r, new Array(30).fill(null));
     slot(up.profile.inventory, 'hammer', 1); slot(up.profile.inventory, 'metal', 500);
+    // The installed required Tool Cupboard covers the site: the human upgrader
+    // must be authorized to it (owner never auto-authorizes anyone).
+    const cup = [...r.world.deployables.values()].find((d) => d.type === 'tool_cupboard');
+    if (cup) cup.authorized = [up.id];
     const d = targetBuild.d || {};
     const cx = d.cx != null ? d.cx : (d.mid ? d.mid[0] : 0), cz = d.cz != null ? d.cz : (d.mid ? d.mid[1] : 0);
     // Stand on the open side of the target wall, away from its surface, on the foundation top.
@@ -358,13 +366,14 @@ const placeInv = () => { const inv = new Array(30).fill(null); slot(inv, 'build_
   const r = mk('tiers_request'); const c = addClient(r, placeInv());
   const commands = require('../server/commands');
   // No bots -> honest refusal, no spawn, no site.
-  const bare = commands.handleChatCommand(r, c, '/buildrequest hut req-bare', {});
+  const bare = commands.handleChatCommand(r, c, '/buildrequest compact req-bare', {});
   check('/buildrequest with no existing bot refuses honestly: no bot spawned, no site created, nothing materialised',
     bare.ok === false && /No existing bot/i.test(bare.message || '') && r.agents.bots.size === 0 && r.agents.constructions.list().length === 0 && r.world.builds.size === 0 && r.world.deployables.size === 0);
   // Add an ordinary existing bot + known scene rows around the flat target, then request.
-  const bot = r.spawnBot({ id: 'ordinarybot', name: 'Ordinary Bot', position: [6, 5, 8], loadout: { tool: 'axe', items: [{ id: 'axe', count: 1 }, { id: 'pickaxe', count: 1 }] } });
+  const bot = r.spawnBot({ id: 'ordinarybot', name: 'Ordinary Bot', position: [6, 5, 8], loadout: { tool: 'rock', items: rules.starterInventory() } });
   const scene = { trees: Array.from({ length: 12 }, (_, i) => ({ index: 500 + i, x: -14 - i, y: 5, z: 5 + i * 2, radius: 0.8, species: 0 })),
-    resources: Array.from({ length: 8 }, (_, i) => ({ id: (i % 2 ? 'stone-' : 'metal-') + (77000 + i), type: i % 2 ? 'stone' : 'metal', x: 14 + i, y: 5, z: 4 + i, radius: 0.6, scale: 1 })) };
+    resources: Array.from({ length: 8 }, (_, i) => ({ id: (i % 2 ? 'stone-' : 'metal-') + (77000 + i), type: i % 2 ? 'stone' : 'metal', x: 14 + i, y: 5, z: 4 + i, radius: 0.6, scale: 1 })),
+    hemp: Array.from({ length: 6 }, (_, i) => ({ id: 'hemp-' + (88000 + i), x: 10 + i, y: 5, z: 8 + i * 0.5, radius: 0.5, scale: 1, yaw: 0 })) };
   const cc = addClient(r, placeInv());
   cc.player.x = 0; cc.player.y = 5; cc.player.z = 11; cc.player.yaw = 0; cc.player.headYaw = 0; cc.player.pitch = -0.5;
   // Build a real look-ray payload toward open ground at target (0, 5, 2.5) — validateGroundTarget requires alignment >= .97.
@@ -374,15 +383,22 @@ const placeInv = () => { const inv = new Array(30).fill(null); slot(inv, 'build_
   cc.player.pitch = Math.asin(ddy / dl); cc.player.headYaw = Math.atan2(-ddx, -ddz); cc.player.yaw = cc.player.headYaw;
   const payload = { target: [tx, ty, tz], scene };
   const before = { bots: r.agents.bots.size, builds: r.world.builds.size, deploys: r.world.deployables.size, bases: r.baseBlueprints.length };
-  const req = commands.handleChatCommand(r, cc, '/buildrequest hut req-seed', payload);
+  const hutReq = commands.handleChatCommand(r, cc, '/buildrequest hut req-hut', payload);
+  const sitesAfterHut = r.agents.constructions.list().length;
+  const req = commands.handleChatCommand(r, cc, '/buildrequest compact req-seed', payload);
   const site = req.ok && r.agents.constructions.get(req.siteId);
-  check('/buildrequest [style] [seed]: uses the existing ordinary bot via the normal ConstructionRuntime ledger; does NOT spawn or materialise',
+  check('/buildrequest hut is refused (1x1 sandbox-only, not a bot target) with no side effects; /buildrequest compact [seed] uses the existing ordinary Rock+Torch bot via the normal ConstructionRuntime ledger; does NOT spawn or materialise',
+    hutReq.ok === false && /1x1 hut is sandbox-only/.test(hutReq.message || '') && /compact/.test(hutReq.message || '') && sitesAfterHut === 0 &&
     req.ok && req.command === 'buildrequest' && req.botId === bot.id && site && site.owner === bot.id && site.temporary === false && site.origin === 'buildrequest' &&
     r.agents.bots.size === before.bots && r.world.builds.size === before.builds && r.world.deployables.size === before.deploys && r.baseBlueprints.length === before.bases &&
     site.ledger && Object.values(site.ledger.parts).every((p) => p.state === 'planned' && p.uid === null) && Object.keys(site.ledger.delivered).length === 0 &&
-    site.sources.trees.length > 0 && site.sources.resources.length > 0, { req: req.message, site: site && { id: site.id, owner: site.owner, temporary: site.temporary, origin: site.origin } });
+    site.sources.trees.length === 0 && site.sources.resources.length === 0 && site.sources.hemp.length === 0 &&
+    r.worldView.treeCatalog.size >= 12 && r.worldView.resourceCatalog.size >= 8 && r.worldView.hempCatalog.size >= 6 &&
+    site.ledger.required.rawNeeds.cloth === 30 &&
+    site.ledger.required.bootstrap.wood.hits === 17 && site.ledger.required.bootstrap.stone.hits === 6 && site.ledger.required.harvest.wood.tool === 'stone_axe' && site.blueprint.version === 2 && site.blueprint.style === 'compact',
+    { hutReq: hutReq.message, site: site && { id: site.id, owner: site.owner, temporary: site.temporary, origin: site.origin, hemp: site.sources.hemp, src: site.sources, req: site.ledger.required && { raw: site.ledger.required.rawNeeds, boot: site.ledger.required.bootstrap, harv: site.ledger.required.harvest }, ver: site.blueprint.version, style: site.blueprint.style, bots: [before.bots, r.agents.bots.size], world: [before.builds, r.world.builds.size, before.deploys, r.world.deployables.size, before.bases, r.baseBlueprints.length], planned: Object.values(site.ledger.parts).every((p) => p.state === 'planned' && p.uid === null), deliv: Object.keys(site.ledger.delivered).length } });
   // A second request while the only bot already owns the active site is refused cleanly.
-  const second = commands.handleChatCommand(r, cc, '/buildrequest hut req-two', payload);
+  const second = commands.handleChatCommand(r, cc, '/buildrequest compact req-two', payload);
   check('/buildrequest refuses when every existing ordinary bot already owns an active/paused site (no multi-builder crew, no spawn, one site)',
     second.ok === false && /already owns/i.test(second.message || '') && r.agents.constructions.list().length === 1 && r.agents.bots.size === 1);
   // The site is a normal room fact: it survives export/restore and is inspectable by /buildstatus.
@@ -401,8 +417,31 @@ const placeInv = () => { const inv = new Array(30).fill(null); slot(inv, 'build_
   const requestHelp = commands.handleChatCommand(r3, c3, '/buildrequest help', {});
   check('/builddemo is retired with no spawn/site side effects; /buildrequest help describes the one permanent request/status/stop flow without TEMPORARY labels',
     retired.ok === false && /Unknown command/.test(retired.message || '') && r3.agents.constructions.list().length === 0 && r3.agents.bots.size === 0 &&
-    requestHelp.ok === true && requestHelp.help === true && /\/buildrequest/.test(requestHelp.message || '') && /\/buildstatus/.test(requestHelp.message || '') && /\/buildstop/.test(requestHelp.message || '') && !/TEMPORARY|builddemo/i.test(requestHelp.message || ''),
+    requestHelp.ok === true && requestHelp.help === true && /\/buildrequest/.test(requestHelp.message || '') && /compact/.test(requestHelp.message || '') && /Rock \+ Torch/.test(requestHelp.message || '') &&
+    /Sleeping Bag/.test(requestHelp.message || '') && /Tool Cupboard/.test(requestHelp.message || '') && /sandbox-only/.test(requestHelp.message || '') &&
+    /\/buildstatus/.test(requestHelp.message || '') && /\/buildstop/.test(requestHelp.message || '') && !/TEMPORARY|builddemo/i.test(requestHelp.message || ''),
     { retired, requestHelp });
+  // Terrain/family retries never fall below 1x2: when every generated family
+  // cannot fit, /buildrequest auto and explicit generated styles fall back to
+  // the compact 1x2 bunk (never the 1x1 hut).
+  const r4 = mk('tiers_request_fallback'); const c4 = addClient(r4, placeInv());
+  Object.assign(c4.player, { x: cc.player.x, y: cc.player.y, z: cc.player.z, yaw: cc.player.yaw, headYaw: cc.player.headYaw, pitch: cc.player.pitch });
+  r4.spawnBot({ id: 'fallbackbot', name: 'Fallback Bot', position: [6, 5, 8], loadout: { tool: 'rock', items: rules.starterInventory() } });
+  r4.spawnBot({ id: 'fallbackbot2', name: 'Fallback Bot 2', position: [7, 5, 8], loadout: { tool: 'rock', items: rules.starterInventory() } });
+  const origGen = blueprints.generateBlueprint;
+  blueprints.generateBlueprint = (opts) => { if (opts && opts.style !== 'compact') throw new Error('simulated terrain refusal for ' + opts.style); return origGen(opts); };
+  let autoReq, explicitReq;
+  try {
+    autoReq = commands.handleChatCommand(r4, c4, '/buildrequest auto fb-auto', payload);
+    explicitReq = commands.handleChatCommand(r4, c4, '/buildrequest tower fb-tower', payload);
+  } finally { blueprints.generateBlueprint = origGen; }
+  const autoSite = autoReq.ok && r4.agents.constructions.get(autoReq.siteId);
+  const explicitSite = explicitReq.ok && r4.agents.constructions.get(explicitReq.siteId);
+  check('/buildrequest auto and explicit generated styles retry other families and fall back to the compact 1x2 bunk (never the 1x1 hut) when generated bases cannot fit; fallback sites are valid v2 bot blueprints with the full required package',
+    autoReq.ok && autoReq.style === 'compact' && autoReq.requestedStyle === 'auto' && autoSite && autoSite.blueprint.style === 'compact' && autoSite.blueprint.layout === blueprints.COMPACT_LAYOUT &&
+    blueprints.isBotEligibleBlueprint(autoSite.blueprint) && autoSite.blueprint.slots.filter((s) => s.required).length === 5 && autoSite.sources.trees.length === 0 && autoSite.sources.hemp.length === 0 &&
+    explicitReq.ok && explicitReq.style === 'compact' && explicitReq.requestedStyle === 'tower' && explicitSite && explicitSite.blueprint.style === 'compact' && r4.agents.constructions.list().length === 2 && r4.agents.bots.size === 2,
+    { auto: { ok: autoReq.ok, style: autoReq.style, requested: autoReq.requestedStyle, msg: autoReq.message && autoReq.message.slice(0, 240) }, explicit: { ok: explicitReq.ok, style: explicitReq.style, requested: explicitReq.requestedStyle, msg: explicitReq.message && explicitReq.message.slice(0, 240) }, sites: r4.agents.constructions.list().length });
   } finally { terrain.sampleTerrain = origSampleTerrain; }
 }
 

@@ -6,7 +6,7 @@ const path = require('path');
 const puppeteer = require('./virtual_input');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
-const URL = 'http://localhost:8021/index.html';
+const URL = (process.env.BASE_URL || 'http://localhost:8021') + '/index.html';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 (async () => {
@@ -53,7 +53,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     ['old "Island Walk" name is gone from the rendered document', r.includesOld === false && !/island\s*walk/i.test(r.paragraph)],
     ['index source uses Dust in title and overlay heading and contains no old name', files.indexTitleDust && files.indexHeadingDust && !files.indexOld],
     ['launcher comments/window/error messages use Dust and contain no old name', files.batDust && !files.batOld],
-    ['game still boots normally after rename', r.runtime.ready && r.runtime.vm === 'axe'],
+    ['game still boots normally after rename', r.runtime.ready && r.runtime.vm === 'rock'],
     ['no page errors', errs.length === 0],
   ];
   let failures = 0;

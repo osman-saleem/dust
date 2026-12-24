@@ -4,6 +4,7 @@
 'use strict';
 const path = require('path');
 const puppeteer = require('./virtual_input');
+const { grantLegacyKit, LEGACY_KIT_NO_CLOTHES } = require('./probe_kit');
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const BASE = process.env.BASE_URL || 'http://localhost:8021';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -18,7 +19,8 @@ const { sanitizeInventory } = require('../server/util');
   try {
     // ---------- Authoritative command / parser unit coverage ----------
     const room = new Room('give_unit_' + Date.now()); clearInterval(room.timer);
-    const c = { id: 'pgiveunit001', name: 'Admin', color: '#9dd8ff', guestId: 'pgiveunit001', guestName: 'Admin', guestColor: '#9dd8ff', tokenRequested: '', requestedName: '', sent: [], room: null, send(m) { this.sent.push(m); } };
+    // Loopback connection => automatically an operator (command-gate fixture).
+    const c = { id: 'pgiveunit001', name: 'Admin', color: '#9dd8ff', guestId: 'pgiveunit001', remoteAddress: '127.0.0.1', guestName: 'Admin', guestColor: '#9dd8ff', tokenRequested: '', requestedName: '', sent: [], room: null, send(m) { this.sent.push(m); } };
     room.join(c); c.player.health = 100; c.player.alive = true; c.player.ready = true;
     c.profile.inventory = new Array(30).fill(null); c.sent.length = 0;
     const g1 = handleChatCommand(room, c, '/give cloth 5000', {});
@@ -35,29 +37,36 @@ const { sanitizeInventory } = require('../server/util');
     check('missing/unknown items, zero/negative/fractional/non-numeric/unsafe/extra arguments are refused with private feedback and no inventory change or grant event', badResults.every((r) => r.handled && r.command === 'give' && r.ok === false && typeof r.reason === 'string') && badReplies.length === bad.length && badReplies.every((m) => m.text.length > 5) && c.sent.filter((m) => m.t === 'inventory:grant').length === 0 && JSON.stringify(c.profile.inventory) === beforeBad, { reasons: badResults.map((r) => r.reason), replies: badReplies.length });
     c.sent.length = 0;
     // Every real catalog entry can be given, including stack=1 tools/guns and
-    // limited ammunition, at amounts larger than its ordinary cap.
+    // limited ammunition, at amounts larger than its ordinary cap. The catalog
+    // (now 38 items incl. the base-game rock/torch/stone tools/bags/cupboard) is
+    // larger than the 30-slot pack, so exercise each item against its own empty
+    // 30-slot inventory on the same real operator client/room.
     const others = Object.keys(rules.ITEMS).filter((id) => id !== 'cloth');
-    const before = { ...c.profile.inventory };
     let allOk = true; const rows = [];
     for (let i = 0; i < others.length; i++) {
       const id = others[i], amount = 1001 + i * 137;
+      c.profile.inventory = new Array(30).fill(null); c.sent.length = 0;
       const r = handleChatCommand(room, c, '/give ' + id + ' ' + amount, {});
       const s = r.ok ? c.profile.inventory[r.slot] : null;
-      if (!r.ok || !s || s.id !== id || s.count !== amount || r.count !== amount) allOk = false;
+      if (!r.ok || !s || s.id !== id || s.count !== amount || r.count !== amount || r.slot !== 24 || c.sent.filter((m) => m.t === 'inventory:grant').length !== 1) allOk = false;
       rows.push({ id, amount, slot: r.slot, count: s && s.count });
     }
-    check('all remaining catalog items (tools, guns, ammo, deployables, resources, consumables) accept amounts above their normal cap and land in distinct inventory slots', others.length === Object.keys(rules.ITEMS).length - 1 && allOk && new Set(rows.map((r) => r.slot)).size === others.length && rows.every((r) => r.count === r.amount) && c.profile.inventory.filter(Boolean).length === Object.keys(rules.ITEMS).length && c.sent.filter((m) => m.t === 'inventory:grant').length === others.length, { totalItems: Object.keys(rules.ITEMS).length, rows: rows.slice(0, 6), last: rows.slice(-3) });
+    check('all remaining catalog items (tools, guns, ammo, deployables, resources, consumables) accept amounts above their normal cap into a fresh pack (hotbar slot 0 first)', others.length === Object.keys(rules.ITEMS).length - 1 && allOk && rows.every((r) => r.count === r.amount && r.slot === 24), { totalItems: Object.keys(rules.ITEMS).length, rows: rows.slice(0, 6), last: rows.slice(-3) });
     // Existing stack at the safe integer edge: adding one more is refused
     // atomically; the maximum exact stack survives an ordinary loadout echo.
-    c.profile.inventory[24] = { id: 'cloth', count: rules.GIVE_MAX_STACK }; c.sent.length = 0;
+    c.profile.inventory = new Array(30).fill(null); c.profile.inventory[24] = { id: 'cloth', count: rules.GIVE_MAX_STACK }; c.sent.length = 0;
     const overflow = handleChatCommand(room, c, '/give cloth 1', {});
     const echo = c.profile.inventory.map((s) => s && { ...s }); echo[24].count = rules.GIVE_MAX_STACK;
     room.handleOp(c, { op: 'player:loadout', inventory: echo, selected: 0 });
-    check('safe-integer maximum stack is exact and one-more-unit overflow is refused atomically; player:loadout keeps a legitimately oversized stack intact', rules.GIVE_MAX_STACK === Number.MAX_SAFE_INTEGER && overflow.ok === false && c.profile.inventory[24].count === rules.GIVE_MAX_STACK && c.profile.inventory[24].id === 'cloth' && c.sent.filter((m) => m.t === 'inventory:grant').length === 0 && c.profile.inventory[24].count === Number.MAX_SAFE_INTEGER && c.profile.inventory.filter(Boolean).length === Object.keys(rules.ITEMS).length, { max: rules.GIVE_MAX_STACK, overflow: overflow.reason, after: c.profile.inventory[24] });
+    check('safe-integer maximum stack is exact and one-more-unit overflow is refused atomically; player:loadout keeps a legitimately oversized stack intact', rules.GIVE_MAX_STACK === Number.MAX_SAFE_INTEGER && overflow.ok === false && c.profile.inventory[24].count === rules.GIVE_MAX_STACK && c.profile.inventory[24].id === 'cloth' && c.sent.filter((m) => m.t === 'inventory:grant').length === 0 && c.profile.inventory[24].count === Number.MAX_SAFE_INTEGER && c.profile.inventory.filter(Boolean).length === 1, { max: rules.GIVE_MAX_STACK, overflow: overflow.reason, after: c.profile.inventory[24] });
+    // A second oversized stack beside it (bullets beyond their usual 128 cap)
+    // so export/restore checks both kinds of oversized stack survive.
+    c.sent.length = 0;
+    const bullets = handleChatCommand(room, c, '/give rifle_bullets 5000', {});
     const saved = JSON.parse(JSON.stringify(room.exportState()));
     const restored = new Room('give_restore_' + Date.now()); clearInterval(restored.timer); restored.restoreState(saved);
-    const restoredProfile = restored.profiles.get(c.playerToken), idx = others.findIndex((id) => id === 'rifle_bullets');
-    check('export/restore persistence preserves every oversized given stack, including the MAX_SAFE_INTEGER cloth stack and bullets beyond their usual 128 cap', restoredProfile && Array.isArray(restoredProfile.inventory) && restoredProfile.inventory[24].id === 'cloth' && restoredProfile.inventory[24].count === rules.GIVE_MAX_STACK && restoredProfile.inventory.length === 30 && others.every((id, i) => { const rr = rows[i], s = restoredProfile.inventory[rr.slot]; return s && s.id === id && s.count === rr.amount; }) && restoredProfile.inventory.some((s) => s && s.id === 'rifle_bullets' && s.count > 128) && idx >= 0, { cloth: restoredProfile && restoredProfile.inventory[24], savedBullets: idx >= 0 ? restoredProfile.inventory[rows[idx].slot] : null });
+    const restoredProfile = restored.profiles.get(c.playerToken), bulletSlot = bullets.ok ? bullets.slot : -1;
+    check('export/restore persistence preserves oversized given stacks: the MAX_SAFE_INTEGER cloth stack and rifle bullets beyond their usual 128 cap', restoredProfile && Array.isArray(restoredProfile.inventory) && restoredProfile.inventory[24].id === 'cloth' && restoredProfile.inventory[24].count === rules.GIVE_MAX_STACK && restoredProfile.inventory.length === 30 && bullets.ok && bulletSlot !== 24 && restoredProfile.inventory[bulletSlot] && restoredProfile.inventory[bulletSlot].id === 'rifle_bullets' && restoredProfile.inventory[bulletSlot].count === 5000 && restoredProfile.inventory.filter(Boolean).length === 2, { cloth: restoredProfile && restoredProfile.inventory[24], bullets: restoredProfile && bulletSlot >= 0 ? restoredProfile.inventory[bulletSlot] : null });
     clearInterval(restored.timer);
     // Parser accepts display names/id variants; normal containers still enforce
     // their own caps (death bags remain capped exactly as before).
@@ -65,7 +74,7 @@ const { sanitizeInventory } = require('../server/util');
     check('human display names with spaces, numeric-leading ids, punctuation variants and default amount are accepted', named[0].ok && named[0].id === 'high_quality_metal' && named[0].amount === 4321 && named[1].ok && named[1].id === '9mm_bullets' && named[1].amount === 99999 && named[2].ok && named[2].id === 'build_plan' && named[2].amount === 1 && named[3].ok && named[3].id === 'small_chest' && named[3].amount === 17, named);
     const normalCap = sanitizeInventory([{ id: 'wood', count: 99999 }]), raisedCap = sanitizeInventory([{ id: 'wood', count: 99999 }], rules.GIVE_MAX_STACK);
     const fullRoom = new Room('give_full_' + Date.now()); clearInterval(fullRoom.timer);
-    const fc = { id: 'pgivefull001', name: 'Full', color: '#9dd8ff', guestId: 'pgivefull001', guestName: 'Full', guestColor: '#9dd8ff', tokenRequested: '', requestedName: '', sent: [], room: null, send(m) { this.sent.push(m); } };
+    const fc = { id: 'pgivefull001', name: 'Full', color: '#9dd8ff', guestId: 'pgivefull001', remoteAddress: '127.0.0.1', guestName: 'Full', guestColor: '#9dd8ff', tokenRequested: '', requestedName: '', sent: [], room: null, send(m) { this.sent.push(m); } };
     fullRoom.join(fc); fc.player.health = 100; fc.player.alive = true; fc.player.ready = true; fc.profile.inventory = Array.from({ length: 30 }, () => ({ id: 'stone', count: 1000 })); fc.sent.length = 0;
     const fullFail = handleChatCommand(fullRoom, fc, '/give cloth 5', {}), fullReply = fc.sent.find((m) => m.t === 'chat');
     const fullAdd = handleChatCommand(fullRoom, fc, '/give stone 5', {});
@@ -79,6 +88,11 @@ const { sanitizeInventory } = require('../server/util');
     page.on('pageerror', (e) => errs.push('PAGEERROR ' + e.message)); page.on('console', (m) => { if (m.type() === 'error') errs.push(m.text()); });
     await page.goto(`${BASE}/index.html?room=${roomName}&name=Giver`, { waitUntil: 'domcontentloaded', timeout: 180000 });
     await page.waitForFunction('window.__island && window.__island.multiplayer.online === true', { timeout: 120000 });
+    // Base-game handoff: restore the historical starter fixture as an explicit
+    // legacy kit WITHOUT the five starter garments (upper slots 9..13 empty), so
+    // /give lands Cloth in upper slot 9 and High Quality Metal in slot 10 as the
+    // probe's historical slot expectations describe.
+    await grantLegacyKit(page, LEGACY_KIT_NO_CLOTHES);
     await page.mouse.click(640, 360); await sleep(750);
     const ev = (fn, ...args) => page.evaluate(fn, ...args);
     const snapshot = () => ev(() => {

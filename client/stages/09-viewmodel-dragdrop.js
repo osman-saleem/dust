@@ -96,6 +96,38 @@ const VM_LOOK = {
   targetX: 0, targetY: 0, x: 0, y: 0,
   prevYaw: null, prevPitch: null,
 };
+// ---- Torch: local lit state and a fixed warm light pool -------------------
+// The starter torch is off whenever it is first equipped. RMB toggles it while
+// it is the held item; switching away or dying turns it off again. The light
+// pool is created here (stage 09 loads before stage 13 warms the renderer's
+// shaders) and stays in the scene at intensity 0: toggling only moves/changes
+// pool lights, never adds or removes one, so no material recompiles on a
+// torch click. Slot 0 follows the local player's torch; the rest follow the
+// nearest lit remote players' torch tips.
+const TORCH_LIGHT_RADIUS = globalThis.DustRules.TORCH_LIGHT_RADIUS;
+const TORCH_LIGHT_POOL_SIZE = DUST_QUALITY.lowEnd ? 2 : 8;
+const TORCH_LOCAL_INTENSITY = 2.85;
+const TORCH_REMOTE_INTENSITY = 2.55;
+const TORCH_LIGHT_COLOR = 0xffa24d;
+const TORCH_LIGHT_DECAY = 1.6;
+const torchLightPool = [];
+for (let i = 0; i < TORCH_LIGHT_POOL_SIZE; i++) {
+  const light = new THREE.PointLight(TORCH_LIGHT_COLOR, 0, TORCH_LIGHT_RADIUS, TORCH_LIGHT_DECAY);
+  light.name = 'torch-light-pool-' + i;
+  light.position.set(0, 1.5, 0);
+  light.castShadow = false;
+  light.userData.torchLightSlot = i;
+  scene.add(light);
+  torchLightPool.push(light);
+}
+let torchLit = false;
+let torchMesh = null; // equipped first-person torch group (userData.torch = { flame, ember })
+let torchLightTime = 0;
+let torchLitPublished = false; // last lit state sent to the room (avoids per-frame publishes)
+const _torchPos = new THREE.Vector3();
+const _torchDir = new THREE.Vector3();
+const _torchUp = new THREE.Vector3();
+const _torchRemote = []; // reusable scratch: [{ id, x, y, z, d2, phase }]
 // Per-item viewmodel poses. The axe keeps its original constants above; the
 // bow rests low across the bottom-right like bow-resting.png, then raises and
 // cants diagonally into the drawn pose inspired by bow-aiming.png.
@@ -114,6 +146,12 @@ const VM_BOW_START = { p: [0.34, -0.78, -0.42], r: [0.05, -0.35, -1.08] };
 const VM_BOW_AIM = { p: [0.16722, -0.14418, -0.36737], r: [0.2228, 0.19557, -0.02195] };
 const VM_BOW_AIM_SCALE = 0.23;
 const BOW_AIM_TIP_Z = 1.0; // camera-local aim tip: straight through screen centre
+// Starter rock and torch carry poses. Both builders use the same "head at
+// origin, haft down" tool frame as the axe; these keep the stone and the
+// flame clear of the crosshair and sit slightly lower than the axe so the
+// world stays readable while holding them.
+ITEM_VIEWMODEL_POSES.rock = { rest: { p: [0.335, -0.175, -0.56], r: [0.13, -1.49, 0.085] } };
+ITEM_VIEWMODEL_POSES.torch = { rest: { p: [0.30, -0.175, -0.555], r: [0.10, -1.47, 0.07] } };
 // Bow gameplay state. `chambered` is the imaginary size-one magazine; taking
 // an arrow out of the inventory happens when RMB starts a pull, and firing
 // empties the chamber. Releasing RMB early cancels the draw but keeps the
@@ -223,9 +261,18 @@ function prepareViewmodelObj(obj, baseOrder) {
       // nocked-arrow aiming overlay stays on top so its reticle tip is never
       // hidden behind the bow limb during a draw.)
       const keepDepth = o.userData.vmDepthTest === true;
+      // Translucent self-lit pieces (the torch flame tongue and its bright
+      // core) author depthWrite=false so the core stays visible through the
+      // outer flame; keep that even though they depth-test against the world.
+      const authoredNoWrite = o.material.transparent === true && o.material.depthWrite === false;
       o.material.depthTest = keepDepth;
-      o.material.depthWrite = keepDepth;
-      o.renderOrder = baseOrder + (o.userData.vmOrder || 0);
+      o.material.depthWrite = keepDepth && !authoredNoWrite;
+      // Models with vmOrder keep the exact historical mapping. An explicit
+      // authored renderOrder without vmOrder (torch flame 6 / core 7) is added
+      // on top of the base order so its layering survives preparation.
+      const authoredOrder = o.userData.vmOrder !== undefined
+        ? (o.userData.vmOrder || 0) : Math.max(0, o.renderOrder || 0);
+      o.renderOrder = baseOrder + authoredOrder;
     }
   });
 }
@@ -242,9 +289,14 @@ function tintViewmodelObject(root, r, g, b) {
   if (!root) return;
   root.traverse((o) => {
     if (!o.isMesh || !o.material) return;
+    // Self-lit pieces (the torch flame, core, ember and coals) opt out of the
+    // night tint so the fire stays warm and readable after dark. Stage 07
+    // flags the mesh userData (and materials, which survive the equip clone).
+    if (o.userData && o.userData.noNightTint) return;
     const mats = Array.isArray(o.material) ? o.material : [o.material];
     for (const mat of mats) {
       if (!mat || !mat.color) continue;
+      if (mat.userData && mat.userData.noNightTint) continue;
       if (!mat.userData.vmNightBase) {
         mat.userData.vmNightBase = { color: mat.color.clone(),
           emissive: mat.emissive ? mat.emissive.clone() : null, emissiveIntensity: mat.emissiveIntensity };
@@ -279,6 +331,14 @@ function bowAimNockCameraLocal() {
 
 function equipViewmodel(id) {
   if (id === vmId) return;
+  // Torch: every equip starts off and switching away extinguishes it. Both
+  // directions publish the off state if it was lit and hide the flame at once;
+  // the light pool is driven from torchLit every frame in updateTorchLights().
+  if (vmId === 'torch' || id === 'torch') {
+    if (torchLit) setTorchLit(false);
+    const prevTorch = torchMesh && torchMesh.userData && torchMesh.userData.torch;
+    if (prevTorch && prevTorch.flame) prevTorch.flame.visible = false;
+  }
   if (vmId === 'bow' && id !== 'bow') {
     // Holstering the bow cancels the pull; a chambered arrow stays in the
     // imaginary size-one magazine until it is actually fired.
@@ -288,12 +348,32 @@ function equipViewmodel(id) {
   if (id === 'bow') BOW.returnT = 0; // a freshly equipped bow raises from its normal start pose
   vmId = id;
   if (vmMesh) { vmGroup.remove(vmMesh); vmMesh = null; }
+  torchMesh = null;
   if (vmBowArrow) vmBowArrow.visible = false;
-  if (!id || (id !== 'axe' && id !== 'bow' && id !== 'pickaxe' && id !== 'hammer' && !isGunViewId(id) && !ITEM_VIEWMODEL_BUILDERS[id])) { vmGroup.visible = false; return; }
+  const toolViewId = id === 'stone_axe' || id === 'stone_pickaxe' || id === 'rock' || id === 'torch';
+  if (!id || (id !== 'axe' && id !== 'bow' && id !== 'pickaxe' && id !== 'hammer' && !toolViewId && !isGunViewId(id) && !ITEM_VIEWMODEL_BUILDERS[id])) { vmGroup.visible = false; return; }
   if (id === 'axe') {
     vmMesh = buildAxeMesh(0.187);
+  } else if (id === 'stone_axe') {
+    // Same extruded axe silhouette as the metal original, stone head palette.
+    vmMesh = typeof buildAxeMesh === 'function' ? buildAxeMesh(0.187, 'stone') : null;
   } else if (id === 'pickaxe') {
     vmMesh = buildPickaxeMesh(0.187);
+  } else if (id === 'stone_pickaxe') {
+    vmMesh = typeof buildPickaxeMesh === 'function' ? buildPickaxeMesh(0.187, 'stone') : null;
+  } else if (id === 'rock') {
+    // Bare hand cobble (~1.8 model units wide): 0.11 keeps the rock hand-sized
+    // (~0.20 m across) instead of filling the right third of the screen; the
+    // rest pose below sits it right/down clear of the crosshair.
+    vmMesh = typeof buildRockToolMesh === 'function' ? buildRockToolMesh(0.11) : null;
+  } else if (id === 'torch') {
+    vmMesh = typeof buildTorchMesh === 'function' ? buildTorchMesh(0.187) : null;
+    torchMesh = vmMesh || null;
+    if (torchMesh && torchMesh.userData && torchMesh.userData.torch) {
+      const torch = torchMesh.userData.torch;
+      if (torch.flame) torch.flame.visible = false; // a fresh torch always starts unlit
+      if (torch.ember) torch.ember.visible = true;
+    }
   } else if (id === 'hammer') {
     vmMesh = buildHammerMesh(0.187);
   } else if (id === 'bow') {
@@ -325,6 +405,7 @@ function equipViewmodel(id) {
       vmMesh.scale.setScalar(def.scale);
     }
   }
+  if (!vmMesh) { torchMesh = null; vmGroup.visible = false; return; }
   prepareViewmodelObj(vmMesh, 10);
   if (isGunViewId(id)) {
     gunViewCamera.add(vmGroup); // keep vmGroup's local pose; only the projection camera changes
@@ -469,6 +550,186 @@ function updateViewmodel(dt) {
   // view, so hide the aiming overlay rather than leaving it floating.
   if (isBow && vmBowArrow && Math.abs(altOff) > 1e-5) vmBowArrow.visible = false;
 }
+
+// ---- Torch lit state, RMB toggle and light-pool follower -------------------
+// Everything that can toggle or extinguish the torch funnels through
+// setTorchLit(): it flips the local state, shows/hides the authored flame,
+// publishes the change to the room and is the sink for server refusals
+// (stage 17-loop's player:torch handler calls torchAPI.setLit(false)).
+function torchGameplayControlsAvailable() {
+  if (typeof hasPointerControl === 'function' && !hasPointerControl()) return false;
+  if (typeof invOpen !== 'undefined' && invOpen) return false;
+  if (typeof optionsOpen !== 'undefined' && optionsOpen) return false;
+  if (typeof playerDead !== 'undefined' && playerDead) return false;
+  if (typeof BUILD !== 'undefined' && BUILD && (BUILD.mode === 'build' || BUILD.radialOpen)) return false;
+  if (typeof chatOpen !== 'undefined' && chatOpen) return false;
+  if (typeof craftOpen !== 'undefined' && craftOpen) return false;
+  if (typeof furnaceOpen !== 'undefined' && furnaceOpen) return false;
+  if (typeof furnaceRadialOpen !== 'undefined' && furnaceRadialOpen) return false;
+  if (typeof backpackOpen !== 'undefined' && backpackOpen) return false;
+  if (typeof chestOpen !== 'undefined' && chestOpen) return false;
+  if (typeof codePadOpen !== 'undefined' && codePadOpen) return false;
+  if (typeof codeLockRadialOpen !== 'undefined' && codeLockRadialOpen) return false;
+  if (typeof deployOverlayOpen === 'function' && deployOverlayOpen()) return false;
+  return true;
+}
+
+function publishLocalTorchState() {
+  const online = !!(typeof MP !== 'undefined' && MP && MP.online);
+  if (!online || (typeof applyingRemote !== 'undefined' && applyingRemote)) return false;
+  if (typeof MP.publishTorch !== 'function') return false;
+  MP.publishTorch(!!torchLit);
+  torchLitPublished = !!torchLit;
+  return true;
+}
+
+// Single write path for the local lit state. A torch can only be lit while it
+// is the equipped item with a live mesh, so any other state forces it off.
+// Only an actual state flip publishes, which keeps equip/death/server-echo
+// paths from spamming the room.
+function setTorchLit(on) {
+  const next = !!on && vmId === 'torch' && !!torchMesh;
+  const was = torchLit;
+  torchLit = next;
+  const torch = torchMesh && torchMesh.userData && torchMesh.userData.torch;
+  if (torch) {
+    if (torch.flame) torch.flame.visible = next;
+    if (torch.ember) torch.ember.visible = true;
+  }
+  if (was !== next) publishLocalTorchState();
+  return torchLit;
+}
+
+// Global alias kept for stage 17-loop's authoritative player:torch handler.
+function setTorchLitState(on) { return setTorchLit(on); }
+
+// RMB on the held torch. Gated exactly like the other active-item controls
+// (bow draw, swing): requires pointer control and no blocking dialog/mode.
+// Returns the new lit state (false also when the toggle was refused).
+function toggleTorch() {
+  if (vmId !== 'torch' || !torchMesh) return false;
+  if (!torchGameplayControlsAvailable()) return torchLit;
+  setTorchLit(!torchLit);
+  return torchLit;
+}
+
+// Warm candle-like breathing: slow sway + quick crackle + a small flutter.
+// Multiplies the base intensities into roughly 2.35-3.0 (local) at rest.
+function torchLightFlicker(t, phase) {
+  return 0.94 + 0.06 * Math.sin(t * 7.7 + phase * 1.7) + 0.035 * Math.sin(t * 19.3 + phase * 3.1) + 0.02 * Math.sin(t * 31.7 + phase * 0.7);
+}
+
+// World-space light anchor of the local torch: the flame mesh's world position
+// (the burning head, ~0.1 m above the grip). updateWorldMatrix refreshes the
+// camera -> vmGroup -> torch chain for this frame's pose without waiting for
+// renderer.render(). Falls back to a camera-relative point if the model is
+// missing its torch userData.
+function localTorchLightWorldPosition(out) {
+  const torch = torchMesh && torchMesh.userData && torchMesh.userData.torch;
+  const anchor = torch && (torch.flame || torch.ember);
+  if (anchor) {
+    anchor.updateWorldMatrix(true, false);
+    return out.setFromMatrixPosition(anchor.matrixWorld);
+  }
+  camera.getWorldDirection(_torchDir);
+  _torchUp.set(0, 1, 0).applyQuaternion(camera.quaternion);
+  return out.copy(camera.position).addScaledVector(_torchDir, 0.55).addScaledVector(_torchUp, -0.07);
+}
+
+// Per-frame driver for the fixed torch light pool, called from the main loop.
+// Slot 0 is the local player's torch; slots 1..N follow lit remote players
+// (nearest first). Remote rows come from MP.remotePlayers and carry `.avatar`
+// (BlockyPlayer) plus `.torchLit`; the BlockyPlayer's own torch state is used
+// as a fallback so the light still follows if the row only forwards state.
+function updateTorchLights(dt) {
+  const step = Number.isFinite(dt) ? Math.max(0, Math.min(0.1, dt)) : 0;
+  torchLightTime += step;
+  const t = torchLightTime;
+  // A lit torch is only valid while actually held by a living player, so any
+  // path that skips equipViewmodel (death, forced unequip) still extinguishes
+  // it and tells the room on the very next frame.
+  if (torchLit && (vmId !== 'torch' || !torchMesh ||
+      (typeof playerDead !== 'undefined' && playerDead))) setTorchLit(false);
+  const online = !!(typeof MP !== 'undefined' && MP && MP.online);
+  if (!online) torchLitPublished = false;
+  else if (torchLitPublished !== torchLit && !(typeof applyingRemote !== 'undefined' && applyingRemote)) publishLocalTorchState();
+
+  // Slot 0: local player's torch at its burning head.
+  const local = torchLightPool[0];
+  if (local) {
+    if (torchLit && vmId === 'torch' && torchMesh) {
+      localTorchLightWorldPosition(_torchPos);
+      local.position.copy(_torchPos);
+      local.intensity = TORCH_LOCAL_INTENSITY * torchLightFlicker(t, 0.37);
+      local.userData.torchOwner = 'local';
+    } else {
+      local.intensity = 0;
+      local.userData.torchOwner = null;
+    }
+  }
+
+  // Remaining slots: the nearest lit remote players (one pool light each).
+  _torchRemote.length = 0;
+  let rows = null;
+  try { rows = (typeof MP !== 'undefined' && MP && MP.remotePlayers) || null; } catch (e) { rows = null; }
+  if (rows && torchLightPool.length > 1) {
+    for (const row of rows) {
+      if (!row || !row.avatar) continue;
+      const av = row.avatar;
+      if (row.alive === false) continue;
+      if (av.root && av.root.visible === false) continue;
+      const lit = row.torchLit === true ||
+        (row.torchLit == null && (av.torchLit === true || av._torchLit === true));
+      if (!lit) continue;
+      let pos = null;
+      if (typeof av.getTorchTipWorld === 'function') {
+        try { pos = av.getTorchTipWorld(_torchPos); } catch (e) { pos = null; }
+      }
+      if (!pos) {
+        // Non-BlockyPlayer fallback: above the replicated root position.
+        pos = _torchPos.set(Number(row.x) || 0, (Number(row.y) || 0) + 1.5, Number(row.z) || 0);
+      }
+      const dx = pos.x - camera.position.x, dy = pos.y - camera.position.y, dz = pos.z - camera.position.z;
+      let phase = 1.31;
+      const idStr = String(row.id || '');
+      for (let k = 0; k < idStr.length; k++) phase += idStr.charCodeAt(k) * 0.017;
+      _torchRemote.push({ id: row.id || null, x: pos.x, y: pos.y, z: pos.z, d2: dx * dx + dy * dy + dz * dz, phase });
+    }
+    _torchRemote.sort((a, b) => a.d2 - b.d2);
+  }
+  for (let i = 1; i < torchLightPool.length; i++) {
+    const light = torchLightPool[i];
+    const entry = _torchRemote[i - 1];
+    if (!entry) {
+      light.intensity = 0;
+      light.userData.torchOwner = null;
+      continue;
+    }
+    light.position.set(entry.x, entry.y, entry.z);
+    light.intensity = TORCH_REMOTE_INTENSITY * torchLightFlicker(t, entry.phase);
+    light.userData.torchOwner = entry.id;
+  }
+
+  let litLights = 0;
+  for (const light of torchLightPool) if (light.intensity > 0) litLights++;
+  return { lit: torchLit, litLights, localIntensity: local ? local.intensity : 0 };
+}
+
+// Debug/API surface. Lead exposes this as window.__island.torch.
+const torchAPI = {
+  get lit() { return torchLit; },
+  toggle: toggleTorch,
+  setLit: setTorchLit,
+  radius: TORCH_LIGHT_RADIUS,
+  pool: torchLightPool,
+  get localMesh() { return torchMesh; },
+  get localIntensity() { const l = torchLightPool[0]; return l ? l.intensity : 0; },
+  get litLights() { let n = 0; for (const l of torchLightPool) if (l.intensity > 0) n++; return n; },
+  get published() { return torchLitPublished; },
+  intensities: { local: TORCH_LOCAL_INTENSITY, remote: TORCH_REMOTE_INTENSITY },
+  poolSize: TORCH_LIGHT_POOL_SIZE,
+  flicker: torchLightFlicker,
+};
 
 function selectHotbar(i) {
   selected = THREE.MathUtils.clamp(i, 0, 5);

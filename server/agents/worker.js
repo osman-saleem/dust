@@ -11,16 +11,16 @@
 const rules = require('../../shared/game-rules');
 const pieces = require('../../shared/building-pieces');
 const { cleanText, clampNum } = require('../util');
-const { countInventory, CHOP_REACH, CONTAINER_REACH, DOOR_REACH, FURNACE_REACH, BUILD_REACH, polyEdges, edgeRect, foundationPoly, polygonDistance } = require('./actions');
+const { countInventory, deployRadius, CHOP_REACH, CONTAINER_REACH, DOOR_REACH, FURNACE_REACH, BUILD_REACH, polyEdges, edgeRect, foundationPoly, polygonDistance } = require('./actions');
 const blueprints = require('../base-blueprints');
 
-const { ITEMS } = rules;
+const { ITEMS, toolCanHarvest } = rules;
 const isDoorType = pieces.isDoorType;
 const MAX_STEPS = 64;
 const MAX_REPEATS = 1000;
 const DEFAULT_SPEED = 2.4;
 const ACTION_STEP_TYPES = new Set(['equip', 'gather', 'craft', 'deposit', 'withdraw', 'pickup', 'build', 'place', 'load_furnace', 'operate_furnace', 'unload_furnace', 'lock_door', 'authorize_door', 'unlock_door', 'open_door']);
-const STEP_TYPES = new Set(['goto', 'equip', 'gather', 'chopTree', 'withdraw', 'deposit', 'openDoor', 'plantC4', 'loadFurnace', 'operateFurnace', 'unloadFurnace', 'waitFurnace', 'build', 'place', 'action']);
+const STEP_TYPES = new Set(['goto', 'equip', 'gather', 'chopTree', 'pickHemp', 'pickBerry', 'eat', 'authorizeCupboard', 'withdraw', 'deposit', 'openDoor', 'plantC4', 'loadFurnace', 'operateFurnace', 'unloadFurnace', 'waitFurnace', 'build', 'place', 'action']);
 const xzOf = (raw) => {
   if (Array.isArray(raw) && raw.length >= 3 && Number.isFinite(Number(raw[0])) && Number.isFinite(Number(raw[2]))) return { x: Number(raw[0]), z: Number(raw[2]) };
   if (raw && typeof raw === 'object' && Number.isFinite(Number(raw.x)) && Number.isFinite(Number(raw.z))) return { x: Number(raw.x), z: Number(raw.z) };
@@ -58,6 +58,24 @@ function normalizeSteps(raw) {
       if (!Number.isSafeInteger(treeIndex) || treeIndex < 0 || treeIndex > 200000) return { ok: false, reason: 'bad_chop_tree', index: i };
       if (!Number.isSafeInteger(hits) || hits <= 0 || hits > 100000) return { ok: false, reason: 'bad_chop_hits', index: i };
       step = { type: 'chopTree', treeIndex, hits };
+    } else if (src.type === 'pickHemp') {
+      const hempId = src.hempId || src.id;
+      if (typeof hempId !== 'string' || !/^hemp-\d+$/.test(hempId)) return { ok: false, reason: 'bad_hemp_step', index: i };
+      step = { type: 'pickHemp', hempId };
+    } else if (src.type === 'pickBerry') {
+      const berryId = src.berryId || src.id;
+      const count = src.count === undefined ? 1 : Math.floor(Number(src.count));
+      if (typeof berryId !== 'string' || !/^berry-\d+$/.test(berryId) || !Number.isSafeInteger(count) || count <= 0 || count > 64) return { ok: false, reason: 'bad_berry_step', index: i };
+      step = { type: 'pickBerry', berryId, count };
+    } else if (src.type === 'eat') {
+      const itemId = src.itemId || src.item || 'berries';
+      const count = src.count === undefined ? 1 : Math.floor(Number(src.count));
+      if (itemId !== 'berries' || !Number.isSafeInteger(count) || count <= 0 || count > 100) return { ok: false, reason: 'bad_eat_step', index: i };
+      step = { type: 'eat', itemId, count };
+    } else if (src.type === 'authorizeCupboard') {
+      const cupboardUid = src.cupboardUid || src.uid;
+      if (typeof cupboardUid !== 'string' || !cupboardUid) return { ok: false, reason: 'bad_cupboard_step', index: i };
+      step = { type: 'authorizeCupboard', cupboardUid };
     } else if (src.type === 'withdraw') {
       const containerUid = src.containerUid || src.uid;
       const count = Math.floor(Number(src.count));
@@ -127,12 +145,13 @@ function normalizeSteps(raw) {
       }
     } else if (src.type === 'place') {
       const kind = src.kind || src.item || src.deployable;
-      if (!['furnace', 'chest', 'small_chest'].includes(kind) && !isDoorType(kind)) return { ok: false, reason: 'bad_place_kind', index: i };
+      if (!['furnace', 'chest', 'small_chest', 'sleeping_bag', 'tool_cupboard'].includes(kind) && !isDoorType(kind)) return { ok: false, reason: 'bad_place_kind', index: i };
       if (!Number.isFinite(Number(src.x)) || !Number.isFinite(Number(src.z))) return { ok: false, reason: 'bad_place_position', index: i };
       step = { type: 'place', kind, x: Number(src.x), z: Number(src.z), yaw: Number.isFinite(Number(src.yaw)) ? Number(src.yaw) : 0 };
       if (src.hostStep !== undefined) { const hs = Math.floor(Number(src.hostStep)); if (!Number.isInteger(hs) || hs < 0 || hs >= i) return { ok: false, reason: 'bad_host_step', index: i }; step.hostStep = hs; }
       else if (typeof src.hostUid === 'string' && src.hostUid) step.hostUid = src.hostUid;
-      else return { ok: false, reason: 'bad_host_step', index: i };
+      else if (kind !== 'sleeping_bag') return { ok: false, reason: 'bad_host_step', index: i };
+      if (src.base !== undefined) { const b = Number(src.base); if (!Number.isFinite(b)) return { ok: false, reason: 'bad_place_position', index: i }; step.base = b; }
     } else {
       const action = src.action || src.name;
       if (typeof action !== 'string' || !ACTION_STEP_TYPES.has(action)) return { ok: false, reason: 'bad_action_step', index: i };
@@ -380,6 +399,26 @@ class WorkerRunner {
       this._publish(ctx, true);
       return true;
     }
+    if (step.type === 'pickBerry') {
+      if (!result || result.kind !== 'berry') return this._failStep(ctx, rec, step, 'pick_no_result');
+      ctx.berryDone = (ctx.berryDone || 0) + 1;
+      if (ctx.berryDone >= step.count) {
+        return this._completeStep(ctx, rec, step, { kind: 'berry', id: step.berryId, picked: ctx.berryDone, gained: { berries: ctx.berryDone } });
+      }
+      ctx.actionId = null; ctx.aimed = true;
+      this._publish(ctx, true);
+      return true;
+    }
+    if (step.type === 'eat') {
+      if (!result || result.kind !== 'eat') return this._failStep(ctx, rec, step, 'eat_no_result');
+      ctx.eatDone = (ctx.eatDone || 0) + 1;
+      if (ctx.eatDone >= step.count) {
+        return this._completeStep(ctx, rec, step, { kind: 'eat', itemId: step.itemId, eaten: ctx.eatDone, hunger: result.hunger, water: result.water });
+      }
+      ctx.actionId = null;
+      this._publish(ctx, true);
+      return true;
+    }
     if (step.type === 'openDoor') syncDoorGates(this.room);
     return this._completeStep(ctx, rec, step, result === undefined ? null : result);
   }
@@ -391,7 +430,7 @@ class WorkerRunner {
     this.stats.stepsDone++;
     this.runtime.record('worker:step_done', { botId: rec.id, runId: run.id, step: run.stepIndex, stepType: step.type });
     ctx.actionId = null; ctx.navStarted = false; ctx.navGoal = null; ctx.navStartDistance = undefined; ctx.atTarget = false; ctx.aimed = false; ctx.approachGoal = null; ctx.committed = null; ctx.depositCount = undefined;
-    ctx.gatherDone = 0; ctx.gatherGained = {}; ctx.gatherDepleted = false; ctx.treeFelled = false;
+    ctx.gatherDone = 0; ctx.gatherGained = {}; ctx.gatherDepleted = false; ctx.treeFelled = false; ctx.berryDone = 0; ctx.eatDone = 0;
     run.stepIndex++;
     this._publish(ctx, true);
     if (run.stepIndex >= run.steps.length) {
@@ -583,8 +622,11 @@ class WorkerRunner {
     const info = view.resourceState(step.resourceId);
     if (!info) return this._failStep(ctx, rec, step, 'unknown_resource');
     if (!info.alive) return this._failStep(ctx, rec, step, 'target_gone');
-    if (rec.player.tool !== 'pickaxe') return this._failStep(ctx, rec, step, 'wrong_tool', { expected: 'pickaxe', held: rec.player.tool || null });
-    if (countInventory(rec, 'pickaxe') < 1) return this._failStep(ctx, rec, step, 'missing_tool', { tool: 'pickaxe' });
+    // Shared tool table: pickaxe (100%), stone_pickaxe (75%) or the starter
+    // rock (50%) can all mine nodes; the held tool decides yield and interval.
+    const held = rec.player.tool;
+    if (!toolCanHarvest(held, 'node')) return this._failStep(ctx, rec, step, 'wrong_tool', { expected: 'pickaxe', eligible: ['pickaxe', 'stone_pickaxe', 'rock'], held: held || null });
+    if (countInventory(rec, held) < 1) return this._failStep(ctx, rec, step, 'missing_tool', { tool: held });
     const point = [info.x, info.y + 0.5, info.z];
     const ap = this._approach(ctx, rec, step, info.x, info.z, point, CHOP_REACH, info.radius + 1.2, ctx.run.speed, dt, info.y);
     if (ap.failed || ap.wait) return true;
@@ -607,8 +649,9 @@ class WorkerRunner {
       return this._completeStep(ctx, rec, step, { kind: 'tree', index: step.treeIndex, hits: ctx.gatherDone, gained: { ...ctx.gatherGained }, fell: !!ctx.treeFelled });
     }
     if (!info.alive) return this._failStep(ctx, rec, step, 'target_gone');
-    if (rec.player.tool !== 'axe') return this._failStep(ctx, rec, step, 'wrong_tool', { expected: 'axe', held: rec.player.tool || null });
-    if (countInventory(rec, 'axe') < 1) return this._failStep(ctx, rec, step, 'missing_tool', { tool: 'axe' });
+    const held = rec.player.tool;
+    if (!toolCanHarvest(held, 'tree')) return this._failStep(ctx, rec, step, 'wrong_tool', { expected: 'axe', eligible: ['axe', 'stone_axe', 'rock'], held: held || null });
+    if (countInventory(rec, held) < 1) return this._failStep(ctx, rec, step, 'missing_tool', { tool: held });
     const point = [info.x, info.y + 0.5, info.z];
     const ap = this._approach(ctx, rec, step, info.x, info.z, point, CHOP_REACH, info.radius + 1.2, ctx.run.speed, dt, info.y);
     if (ap.failed || ap.wait) return true;
@@ -617,6 +660,56 @@ class WorkerRunner {
     if (res.ok) return true;
     if (res.reason === 'cooldown') return true;
     return this._failStep(ctx, rec, step, res.reason || 'chop_failed', res.detail);
+  }
+
+  // Forage a known hemp bush with the shared pick_hemp action (E-forage rules:
+  // no tool, +HEMP_REWARD.count cloth). The bush's real world record is flipped
+  // to alive:false and replicated, exactly like a human pick.
+  _tickPickHemp(ctx, rec, step, dt) {
+    const view = this.runtime.worldView;
+    if (!view) return this._failStep(ctx, rec, step, 'no_world_view');
+    const info = typeof view.hempState === 'function' ? view.hempState(step.hempId) : null;
+    const live = this.room.world.hemp.get(step.hempId);
+    if (!info && !live) return this._failStep(ctx, rec, step, 'unknown_hemp');
+    if ((info && !info.alive) || (live && live.alive === false)) return this._failStep(ctx, rec, step, 'target_gone');
+    const hx = info ? info.x : Number(live.x), hy = info ? info.y : Number(live.y), hz = info ? info.z : Number(live.z);
+    const point = [hx, hy + 0.6, hz];
+    const radius = (info && info.radius) || (live && live.radius) || 0.5;
+    const ap = this._approach(ctx, rec, step, hx, hz, point, CHOP_REACH, radius + 1.0, ctx.run.speed, dt, hy);
+    if (ap.failed || ap.wait) return true;
+    if (!ctx.aimed) { this.room.botAimAt(rec.id, point); ctx.aimed = true; }
+    const res = this._startAction(ctx, rec, 'pick_hemp', { id: step.hempId, point });
+    if (res.ok) return true;
+    return this._failStep(ctx, rec, step, res.reason || 'pick_hemp_failed', res.detail);
+  }
+
+  // Slice C: pick real berries through the authoritative action (the bush's
+  // regrow state lives in room.world.berries; no client-side "alive" flag).
+  _tickPickBerry(ctx, rec, step, dt) {
+    const view = this.runtime.worldView;
+    if (!view) return this._failStep(ctx, rec, step, 'no_world_view');
+    const info = typeof view.berryState === 'function' ? view.berryState(step.berryId) : null;
+    if (!info || !(info.ripe > 0)) {
+      if ((ctx.berryDone || 0) > 0) return this._completeStep(ctx, rec, step, { kind: 'berry', id: step.berryId, picked: ctx.berryDone, gained: { berries: ctx.berryDone } });
+      return this._failStep(ctx, rec, step, 'target_gone');
+    }
+    const point = [info.x, info.y + 0.5, info.z];
+    const ap = this._approach(ctx, rec, step, info.x, info.z, point, CHOP_REACH, info.radius + 1.0, ctx.run.speed, dt, info.y);
+    if (ap.failed || ap.wait) return true;
+    if (!ctx.aimed) { this.room.botAimAt(rec.id, point); ctx.aimed = true; }
+    const res = this._startAction(ctx, rec, 'pick_berry', { id: step.berryId, point });
+    if (res.ok) return true;
+    if (res.reason === 'cooldown') return true;
+    if ((ctx.berryDone || 0) > 0) return this._completeStep(ctx, rec, step, { kind: 'berry', id: step.berryId, picked: ctx.berryDone, gained: { berries: ctx.berryDone } });
+    return this._failStep(ctx, rec, step, res.reason || 'pick_berry_failed', res.detail);
+  }
+
+  _tickEat(ctx, rec, step) {
+    if (countInventory(rec, step.itemId) < 1) return this._failStep(ctx, rec, step, 'item_not_in_inventory');
+    const res = this._startAction(ctx, rec, 'eat', { itemId: step.itemId });
+    if (res.ok) return true;
+    if (res.reason === 'cooldown') return true;
+    return this._failStep(ctx, rec, step, res.reason || 'eat_failed', res.detail);
   }
 
   _tickDeposit(ctx, rec, step, dt) {
@@ -767,15 +860,24 @@ class WorkerRunner {
   // an earlier build step (hostStep); the deployable item must be in inventory.
   _tickPlace(ctx, rec, step, dt) {
     const hostUid = this._hostUidFromStep(ctx, step), host = hostUid ? this.room.world.builds.get(hostUid) : null;
-    if (!host || !host.d) return this._failStep(ctx, rec, step, 'unknown_host');
+    const groundBag = step.kind === 'sleeping_bag' && !hostUid;
+    let groundY = null;
+    if (groundBag) {
+      const heightAt = this.runtime.worldView && this.runtime.worldView.heightAt;
+      const gy = typeof heightAt === 'function' ? Number(heightAt(step.x, step.z)) : NaN;
+      if (!Number.isFinite(gy) || gy <= 0.2) return this._failStep(ctx, rec, step, 'invalid_ground');
+      groundY = gy;
+    } else if (!host || !host.d) return this._failStep(ctx, rec, step, 'unknown_host');
     if (countInventory(rec, step.kind) < 1) return this._failStep(ctx, rec, step, 'item_not_in_inventory', { item: step.kind });
     // Doors hang in a doorway wall at the floor beneath its base; furniture
     // sits on the top surface of its foundation/floor host.
     const door = isDoorType(step.kind);
-    const point = door ? [Number(host.d.cx), Number(host.d.base) + 1, Number(host.d.cz)] : [step.x, Number(host.d.top) + 0.5, step.z];
-    const standY = door ? Number(host.d.base) : Number(host.d.top);
-    const radius = step.kind === 'chest' ? 0.75 : 0.5;
-    const minSelfDist = (door ? 0.3 : radius) + 0.35;
+    let point, standY;
+    if (door) { point = [Number(host.d.cx), Number(host.d.base) + 1, Number(host.d.cz)]; standY = Number(host.d.base); }
+    else if (groundBag) { standY = groundY; point = [step.x, standY + 0.5, step.z]; }
+    else { point = [step.x, Number(host.d.top) + 0.5, step.z]; standY = Number(host.d.top); }
+    const radius = deployRadius(step.kind);
+    const minSelfDist = radius + 0.35;
     const ap = this._approach(ctx, rec, step, step.x, step.z, point, door ? DOOR_REACH : FURNACE_REACH, door ? 1.7 : 1.6, ctx.run.speed, dt, standY, { minSelfDist, fallbackInReach: true });
     if (ap.failed || ap.wait) return true;
     // Close-range fallback: if no clear ring stance was navigable (or a snapped
@@ -785,9 +887,27 @@ class WorkerRunner {
       if (!ctx.navStarted) { ctx.navStarted = true; ctx.atTarget = true; }
     }
     if (!ctx.aimed) { this.room.botAimAt(rec.id, point); ctx.aimed = true; }
-    const res = this._startAction(ctx, rec, 'place', { type: step.kind, hostUid: host.uid, x: step.x, z: step.z, yaw: step.yaw });
+    const params = { type: step.kind, x: step.x, z: step.z, yaw: step.yaw };
+    if (host) params.hostUid = host.uid;
+    if (groundBag && step.base !== undefined) params.base = step.base;
+    const res = this._startAction(ctx, rec, 'place', params);
     if (res.ok) return true;
     return this._failStep(ctx, rec, step, res.reason || 'place_failed', res.detail);
+  }
+
+  // Walk/aim at a Tool Cupboard and run the authoritative self-authorization
+  // action (idempotent: an already-authorized bot completes without an action).
+  _tickAuthorizeCupboard(ctx, rec, step, dt) {
+    const c = this.room.world.deployables.get(step.cupboardUid);
+    if (!c || c.type !== 'tool_cupboard') return this._failStep(ctx, rec, step, 'unknown_cupboard');
+    const d = c.data, point = [Number(d.x), Number(d.base) + 1, Number(d.z)];
+    const ap = this._approach(ctx, rec, step, Number(d.x), Number(d.z), point, CONTAINER_REACH, 1.6, ctx.run.speed, dt, Number(d.base));
+    if (ap.failed || ap.wait) return true;
+    if (!ctx.aimed) { this.room.botAimAt(rec.id, point); ctx.aimed = true; }
+    if (Array.isArray(c.authorized) && c.authorized.includes(rec.id)) return this._completeStep(ctx, rec, step, { uid: c.uid, authorized: true, already: true });
+    const res = this._startAction(ctx, rec, 'cupboard_authorize', { uid: c.uid });
+    if (res.ok) return true;
+    return this._failStep(ctx, rec, step, res.reason || 'cupboard_authorize_failed', res.detail);
   }
 
   _tickPlantC4(ctx, rec, step, dt) {
@@ -832,6 +952,10 @@ class WorkerRunner {
       ctx.committed = { actionType: 'open_door', result: act.result, stepIndex: ctx.run.stepIndex };
     } else if (step.type === 'action') {
       ctx.committed = { actionType: step.action, result: act.result, stepIndex: ctx.run.stepIndex };
+    } else if (step.type === 'pickHemp' && act.result) {
+      ctx.committed = { actionType: 'pick_hemp', result: act.result, stepIndex: ctx.run.stepIndex };
+    } else if (step.type === 'authorizeCupboard' && act.result) {
+      ctx.committed = { actionType: 'cupboard_authorize', result: act.result, stepIndex: ctx.run.stepIndex };
     } else if ((step.type === 'build' || step.type === 'place') && act.result) {
       ctx.committed = { actionType: step.type, result: act.result, stepIndex: ctx.run.stepIndex };
     } else if (step.type === 'equip' && act.result.tool) {
@@ -870,6 +994,10 @@ class WorkerRunner {
     if (step.type === 'equip') return this._tickEquip(ctx, rec, step);
     if (step.type === 'gather') return this._tickGather(ctx, rec, step, dt);
     if (step.type === 'chopTree') return this._tickChopTree(ctx, rec, step, dt);
+    if (step.type === 'pickHemp') return this._tickPickHemp(ctx, rec, step, dt);
+    if (step.type === 'pickBerry') return this._tickPickBerry(ctx, rec, step, dt);
+    if (step.type === 'eat') return this._tickEat(ctx, rec, step);
+    if (step.type === 'authorizeCupboard') return this._tickAuthorizeCupboard(ctx, rec, step, dt);
     if (step.type === 'withdraw') return this._tickWithdraw(ctx, rec, step, dt);
     if (step.type === 'deposit') return this._tickDeposit(ctx, rec, step, dt);
     if (step.type === 'openDoor') return this._tickOpenDoor(ctx, rec, step, dt);

@@ -6,6 +6,7 @@
 // Run: SHOT=1 node dbg/task16_furnace_tab.js   (expects http://localhost:8021)
 const path = require('path');
 const puppeteer = require('./virtual_input');
+const { grantLegacyKit } = require('./probe_kit');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const URL = (process.env.BASE_URL || 'http://localhost:8021') + '/index.html?room=furnacetab_' + Date.now();
@@ -25,6 +26,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await page.goto(URL + '?room=furnace_tab_' + Date.now(), { waitUntil: 'domcontentloaded', timeout: 180000 });
   await page.waitForFunction('window.__island && window.__island.deploy && window.__island.build && window.__island.inventory', { timeout: 60000 });
   await sleep(1300);
+  // Base-game handoff: restore the historical 20-stack starter kit (furnace
+  // stack in upper slot 1) as an explicit fixture.
+  await grantLegacyKit(page);
 
   const checks = [];
   const check = (name, ok, detail) => {
@@ -57,12 +61,26 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   // directly under the crosshair so the actual E key opens its GUI.
   const setup = await page.evaluate(async () => {
     const isl = window.__island, p = isl.player.pos;
+    // Base-game prerequisite: the foundation below costs 200 Wood and needs the
+    // build_plan fixture; stage wood in a free upper slot and sync first.
+    isl.inventory.slots[23] = { id: 'wood', count: 400 };
+    renderSlots(); isl.multiplayer.syncLoadoutNow(true);
+    await new Promise((r) => setTimeout(r, 280));
     let main = null;
     for (const [dx, dz] of [[2, -3], [3, -3], [-2, -3], [2, 3], [-2, -4], [4, -2], [0, -4], [0, 4], [4, 0], [-4, 0], [6, 2], [-6, 2]]) {
       const r = isl.build.placeAt('foundation_sq', { type: 'foundation_sq', x: p.x + dx, z: p.z + dz, yaw: 0 });
       if (r.ok) { main = r.piece; break; }
     }
     if (!main) return { ok: false, stage: 'foundation' };
+    // The charged foundation placement makes the room echo an authoritative
+    // inventory:set (Wood 400 -> 200). Wait for that echo before moving the
+    // furnace stack to hotbar 6, otherwise it would overwrite the local slot
+    // swap back to the fixture's door on hotbar 6.
+    for (let k = 0; k < 50; k++) {
+      const w = isl.inventory.slots.reduce((n, s) => n + (s && s.id === 'wood' ? s.count : 0), 0);
+      if (w === 200) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
     // Free furnace placement is collision-aware, including the placer's own
     // body: stand clear of the aim point instead of on top of it.
     isl.warp(main.x + 1.05, main.z + 0.95);

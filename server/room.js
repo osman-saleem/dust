@@ -11,10 +11,28 @@ const { handleChatCommand, buildNavMeshMessage } = require('./commands');
 const baseBlueprints = require('./base-blueprints');
 const terrain = require('../shared/terrain-height');
 const building = require('../shared/building-pieces');
+const gameRules = require('../shared/game-rules');
+const { isHostLocalAddress, localHostAddresses } = require('./operators');
 const { ROOT, DEFAULT_PORT, WS_GUID, DAY_LENGTH, CHOP_HITS, LOG_HITS, RESOURCE_HITS, ARROW_SPEED, ARROW_GRAVITY, ARROW_LEN, ARROW_EMBED, ARROW_MAX_AGE, ARROW_STEP_METERS, ARROW_EYE_HEIGHT, ARROW_DAMAGE_BODY, ARROW_DAMAGE_HEADSHOT, GUN_SPECS, BANDAGE_APPLY_MS, BANDAGE_HEAL, C4_FUSE_MS, BERRY_REGROW_MS, BERRY_HUNGER_RESTORE, BERRY_WATER_RESTORE, BACKPACK_LIFETIME_MS, BACKPACK_SLOTS, MAX_PLAYER_PROFILES, MAX_STACK, GIVE_MAX_STACK, CHEST_GRIDS, CHAT_MAX_LENGTH, CHAT_HISTORY_LIMIT, FURNACE_WOOD_CAPACITY, FURNACE_WOOD_PER_SECOND, FURNACE_CHARCOAL_PER_WOOD, FURNACE_SIM_STEP, FURNACE_ORE_KINDS, FURNACE_OUTPUT_KINDS, FURNACE_RECIPES, PLAYER_COLORS, MIME } = config;
 const { clampNum, vec3, vec4, cleanText, sanitizeHit, sanitizeRoom, sanitizePlayerToken, normalizeStack, sanitizeInventory, cloneStacks, zeroMap, normalizeChestState, cloneChestState } = util;
-const DEPLOY_TYPES = [...building.DOOR_TYPES, 'ladder', 'furnace', 'chest', 'small_chest'];
+const DEPLOY_TYPES = [...building.DOOR_TYPES, 'ladder', 'furnace', 'chest', 'small_chest', 'sleeping_bag', 'tool_cupboard'];
 const BUILD_UPGRADE_REACH = 8;
+const PLAYER_NAME_MAX = 18;
+// Deployable types that exist as physical world records but can never be
+// picked up with the Hammer (the only exclusion: Tool Cupboard).
+const UNPICKABLE_DEPLOY_TYPES = new Set(['tool_cupboard']);
+const CUPBOARD_TYPE = 'tool_cupboard';
+const SLEEPING_BAG_TYPE = 'sleeping_bag';
+const {
+  STARTER_KIT_REVISION, starterInventory, SLEEPING_BAG_COOLDOWN_MS, SLEEPING_BAG_RADIUS,
+  SLEEPING_BAG_NAME_MAX, SLEEPING_BAG_DEFAULT_NAME, TOOL_CUPBOARD_RADIUS, TOOL_CUPBOARD_MIN_SEPARATION,
+} = gameRules;
+const TERRAIN_WATER_LEVEL = 0.2;
+const BEACH_SPAWN_MIN_HEIGHT = 0.45;
+const BEACH_SPAWN_MAX_HEIGHT = 6.0;
+const BEACH_SPAWN_MAX_SLOPE = 0.45;
+const BEACH_SPAWN_SEA_RANGE = 160;
+const BEACH_SPAWN_CANDIDATES = 48;
 function isChestType(type) { return Object.prototype.hasOwnProperty.call(CHEST_GRIDS, type); }
 const isDoorType = building.isDoorType;
 const { normalizeFurnaceState, cloneFurnaceState, furnaceOreCount, furnaceOutputFree, furnaceOutputCanAccept, addFurnaceOutput, takeFurnaceOre, furnaceSecondsOfFuel, simulateFurnace } = furnace;
@@ -38,11 +56,11 @@ function restoreLock(raw) {
   return { ...raw, locked, code: locked ? code : null, authorized: locked ? authorized : [], side: raw.side === -1 ? -1 : 1 };
 }
 
-const ROOM_STATE_KEYS = new Set(['name', 'savedAt', 'clock', 'timeOfDay', 'trees', 'logs', 'resources', 'hemp', 'berries', 'builds', 'deployables', 'drops', 'arrows', 'backpacks', 'chat', 'chatSeq', 'chatLog', 'backpackSeq', 'profiles', 'agents', 'baseBlueprints']);
+const ROOM_STATE_KEYS = new Set(['name', 'savedAt', 'clock', 'timeOfDay', 'trees', 'logs', 'resources', 'hemp', 'berries', 'builds', 'deployables', 'drops', 'arrows', 'backpacks', 'chat', 'chatSeq', 'chatLog', 'backpackSeq', 'profiles', 'agents', 'baseBlueprints', 'starterKitRevision']);
 // Ops that do not change persistent room state on their own. Everything else
 // goes through handleOp as a durable mutation and schedules a quick save.
 const QUIET_OPS = new Set(['player:state', 'player:hit', 'arrow:update', 'lock:knock']);
-const PROFILE_STATE_KEYS = new Set(['token', 'player', 'inventory', 'selected', 'guns', 'bow', 'equipment', 'lastSeenAt']);
+const PROFILE_STATE_KEYS = new Set(['token', 'player', 'inventory', 'selected', 'guns', 'bow', 'equipment', 'lastSeenAt', 'operator', 'operatorExplicit']);
 const PLAYER_COLORS_SET = new Set(PLAYER_COLORS);
 const EQUIPMENT_IDS = Object.freeze({ shirt: 'field_shirt', jacket: 'field_jacket', trousers: 'cargo_trousers', boots: 'field_boots', rig: 'chest_rig' });
 
@@ -56,7 +74,13 @@ function sanitizeEquipment(raw) {
 function freshPlayer(id, name, color) {
   return { id, name, color, x: 0, y: 0, z: 0, yaw: 0, headYaw: 0, pitch: 0, ready: false,
     health: 100, hunger: 100, water: 100, alive: true, diedAt: null,
-    vx: 0, vz: 0, crouching: false, crouchBlend: 0, anim: null, equipment: {} };
+    vx: 0, vz: 0, crouching: false, crouchBlend: 0, anim: null, equipment: {}, torchLit: false };
+}
+
+function privateSystemMessage(c, text) {
+  if (!c || typeof c.send !== 'function') return;
+  try { c.send({ t: 'chat', from: 'server', name: 'Dust', color: '#8fd5ff', text, at: Date.now(), system: true }); }
+  catch (e) { /* client may be closing */ }
 }
 
 class Room {
@@ -71,6 +95,14 @@ class Room {
     this.chatLog = [];
     this.chatSeq = 0;
     this.backpackSeq = 0;
+    // Host-local operator default: cached interface addresses (tests may pass
+    // their own set) and an injectable RNG for server-authoritative beach
+    // respawn selection (probes seed it for repeatable picks).
+    this.hostAddresses = options.hostAddresses || null;
+    this.respawnRandom = typeof options.respawnRandom === 'function' ? options.respawnRandom : Math.random;
+    // Room-level marker for the one-time starter-kit reset (legacy save
+    // migration). Restored saves below this revision are reset exactly once.
+    this.starterKitRevision = STARTER_KIT_REVISION;
     // token -> persistent player profile. Profiles outlive connections: one is
     // created on first join, updated live while its player is online, and kept
     // (offline) so the same browser token resumes the character after restart.
@@ -118,12 +150,13 @@ class Room {
       logs: [...w.logs.entries()].map(([i, t]) => ({ i, ...t })),
       resources: [...w.resources.entries()].map(([id, t]) => ({ id, ...t })),
       hemp: [...w.hemp.entries()].map(([id, t]) => ({ id, ...t })),
-      berries: [...w.berries.entries()].map(([id, t]) => ({ id, picked: { ...t.picked } })),
+      berries: [...w.berries.entries()].map(([id, t]) => ({ ...t, id, picked: { ...t.picked } })),
       builds: [...w.builds.values()],
       deployables: [...w.deployables.values()].map((rec) => ({
         uid: rec.uid, owner: rec.owner, nid: rec.nid, type: rec.type, data: rec.data,
         ...(rec.type === 'furnace' ? { state: cloneFurnaceState(rec.state) } : {}),
         ...(isChestType(rec.type) ? { state: cloneChestState(rec.state) } : {}),
+        ...(rec.type === CUPBOARD_TYPE ? { authorized: Array.isArray(rec.authorized) ? rec.authorized.slice() : [] } : {}),
       })),
       drops: [...w.drops.values()],
       arrows: [...w.arrows.values()].map((a) => {
@@ -143,6 +176,7 @@ class Room {
   attachProfile(client) {
     const now = Date.now();
     const requested = sanitizePlayerToken(client.tokenRequested || '');
+    const hostLocal = isHostLocalAddress(client.remoteAddress, this.hostAddresses || undefined);
     let token = '';
     let profile = null;
     let restored = false;
@@ -167,13 +201,19 @@ class Room {
       if (!id || this.clients.has(id) || this.world.players.has(id) || this.profileById(id)) id = 'p' + crypto.randomBytes(5).toString('hex');
       let name = cleanText(client.requestedName || client.name || '', 18, 'Wanderer');
       const color = PLAYER_COLORS_SET.has(client.guestColor) ? client.guestColor : PLAYER_COLORS[0];
-      profile = { token, player: freshPlayer(id, name, color), inventory: null, selected: 0, guns: null, bow: null, equipment: {},
-        lastSeenAt: now, _extra: {} };
+      profile = { token, player: freshPlayer(id, name, color), inventory: starterInventory(), selected: 0, guns: null, bow: null, equipment: {},
+        // Operator default is derived from the connection address for every
+        // new profile (first tab, extra host tabs, remote players alike).
+        // An explicit grant/revoke sets operatorExplicit and wins forever.
+        operator: hostLocal, operatorExplicit: false, lastSeenAt: now, _extra: {} };
       this.profiles.set(token, profile);
-    } else if (client.requestedName) {
-      // An explicit ?name= in a returning browser's URL still wins, matching
-      // the old behaviour where the URL always chose the display name.
-      profile.player.name = client.requestedName;
+    } else if (profile.operatorExplicit !== true) {
+      // No explicit operator decision was ever made for this character: the
+      // current connection address decides (a host-local profile is an
+      // operator, a remote one is a regular player). Display names never
+      // participate: a returning profile keeps the name set by the last
+      // rename instead of having a stale ?name= URL value overwrite it.
+      profile.operator = hostLocal;
     }
     const p = profile.player;
     profile.equipment = sanitizeEquipment(profile.equipment);
@@ -208,6 +248,7 @@ class Room {
     if (!pr) return null;
     return {
       token: client.playerToken, restored,
+      operator: pr.operator === true, operatorExplicit: pr.operatorExplicit === true,
       player: restored ? { ...pr.player } : null,
       inventory: restored && Array.isArray(pr.inventory) ? cloneStacks(pr.inventory) : null,
       selected: restored ? pr.selected : 0,
@@ -215,6 +256,55 @@ class Room {
       bow: restored && pr.bow ? { ...pr.bow, chambered: pr.bow.chambered ? 1 : 0 } : null,
       equipment: restored ? sanitizeEquipment(pr.equipment) : {},
     };
+  }
+
+  // ---- Operators ----------------------------------------------------------
+  // Operator status is keyed by stable player id (profile.player.id), never by
+  // display name. `profile.operator` is the effective flag shown in the list;
+  // `profile.operatorExplicit` records whether an operator grant/revoke set it
+  // (authoritative across reconnects) or it is still the host-local default.
+  _profileForOperatorRef(ref) {
+    if (!ref) return null;
+    if (typeof ref === 'object') {
+      if (ref.profile) return ref.profile;
+      if (ref.id) return this.profileById(String(ref.id));
+      return null;
+    }
+    return this.profileById(String(ref));
+  }
+
+  isOperator(ref) {
+    const pr = this._profileForOperatorRef(ref);
+    return !!(pr && pr.operator === true);
+  }
+
+  // Grant/revoke for any player by stable id. Explicit by default so reconnect
+  // and host-local default logic never undo the decision. Returns a structured
+  // result for commands/tests; callers enforce the operator-only command gate.
+  setOperator(playerId, on, opts = {}) {
+    const pr = this.profileById(String(playerId || ''));
+    if (!pr) return { ok: false, reason: 'unknown_player' };
+    pr.operator = !!on;
+    pr.operatorExplicit = opts.explicit !== false;
+    const online = this.clients.get(pr.player.id);
+    if (online) {
+      try { online.send({ t: 'operator:changed', id: pr.player.id, operator: pr.operator, name: pr.player.name }); }
+      catch (e) { /* client may be closing */ }
+    }
+    this.changed(true);
+    return { ok: true, id: pr.player.id, name: pr.player.name, operator: pr.operator, explicit: pr.operatorExplicit, online: !!online };
+  }
+
+  // Every human profile (online + offline) with stable id, display name and
+  // effective operator flag, for `/operator list`.
+  operatorList() {
+    const rows = [];
+    for (const pr of this.profiles.values()) {
+      const p = pr.player;
+      rows.push({ id: p.id, name: p.name, operator: pr.operator === true, explicit: pr.operatorExplicit === true, online: this.clients.has(p.id) });
+    }
+    rows.sort((a, b) => (b.online - a.online) || (b.operator - a.operator) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+    return rows;
   }
 
   join(client) {
@@ -232,6 +322,7 @@ class Room {
       you: this.youPayload(client),
     });
     this.broadcast({ t: 'player:join', player: { ...client.player } }, client.id);
+    if (client.player.alive === false) this._sendBagsState(client);
     this.changed(true);
   }
 
@@ -287,6 +378,189 @@ class Room {
   _sendInventory(c, reason, extra = {}) {
     if (!c || !c.profile || !Array.isArray(c.profile.inventory)) return;
     c.send({ t: 'inventory:set', inventory: cloneStacks(c.profile.inventory), reason: reason || 'sync', ...extra });
+  }
+
+  // ---- Inventory grants / capacity (server-authoritative pickup returns) ----
+  _inventoryLimit(id) {
+    return Object.prototype.hasOwnProperty.call(config.ITEM_STACK_LIMITS, id) ? config.ITEM_STACK_LIMITS[id] : MAX_STACK;
+  }
+  _inventoryRoomFor(pr, id, count = 1) {
+    if (!pr || !Array.isArray(pr.inventory)) return false;
+    const limit = this._inventoryLimit(id);
+    let room = 0;
+    for (const s of pr.inventory) {
+      if (!s) room += limit;
+      else if (s.id === id && s.count < limit) room += limit - s.count;
+      if (room >= count) return true;
+    }
+    return room >= count;
+  }
+  // Add `count` of an item through the ordinary stack/slot inventory rules
+  // (top up matching stacks first, then empty slots). All-or-nothing: the
+  // caller checks _inventoryRoomFor first, so a short grant is never partial.
+  _grantInventory(pr, id, count = 1) {
+    if (!pr || !Array.isArray(pr.inventory)) return false;
+    if (!this._inventoryRoomFor(pr, id, count)) return false;
+    const limit = this._inventoryLimit(id);
+    let left = count;
+    for (let i = 0; i < pr.inventory.length && left > 0; i++) {
+      const s = pr.inventory[i];
+      if (s && s.id === id && s.count < limit) { const add = Math.min(limit - s.count, left); s.count += add; left -= add; }
+    }
+    for (let i = 0; i < pr.inventory.length && left > 0; i++) {
+      if (!pr.inventory[i]) { const add = Math.min(limit, left); pr.inventory[i] = { id, count: add }; left -= add; }
+    }
+    return left === 0;
+  }
+
+  // ---- Tool Cupboard protection + build authorization -----------------------
+  // Each Tool Cupboard is a 50 m protection circle. A placement/pickup target
+  // inside a covering cupboard requires the acting player's stable id in that
+  // cupboard's `authorized` list (ownership never implies authorization).
+  _pointInPoly(x, z, poly) {
+    if (!Array.isArray(poly) || poly.length < 3) return false;
+    let inside = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const xi = Number(poly[i][0]), zi = Number(poly[i][1]);
+      const xj = Number(poly[j][0]), zj = Number(poly[j][1]);
+      if (![xi, zi, xj, zj].every(Number.isFinite)) continue;
+      if (((zi > z) !== (zj > z)) && (x < (xj - xi) * (z - zi) / (zj - zi) + xi)) inside = !inside;
+    }
+    return inside;
+  }
+  _cupboardAuthorized(rec, playerId) {
+    return !!(rec && Array.isArray(rec.authorized) && rec.authorized.includes(playerId));
+  }
+  // Every Tool Cupboard whose 50 m circle covers (x,z), nearest first.
+  _coveringCupboards(x, z) {
+    const out = [];
+    for (const rec of this.world.deployables.values()) {
+      if (rec.type !== CUPBOARD_TYPE) continue;
+      const cx = Number(rec.data && rec.data.x), cz = Number(rec.data && rec.data.z);
+      if (!Number.isFinite(cx) || !Number.isFinite(cz)) continue;
+      const d = Math.hypot(cx - x, cz - z);
+      if (d <= TOOL_CUPBOARD_RADIUS + 1e-9) out.push({ rec, d });
+    }
+    out.sort((a, b) => a.d - b.d);
+    return out.map((o) => o.rec);
+  }
+  _coveringCupboard(x, z) { return this._coveringCupboards(x, z)[0] || null; }
+  // Null when the target is unprotected or the player is authorized to a
+  // covering cupboard; otherwise the rejection reason.
+  _cupboardGate(playerId, x, z) {
+    const covering = this._coveringCupboards(Number(x), Number(z));
+    if (!covering.length) return null;
+    for (const rec of covering) if (this._cupboardAuthorized(rec, playerId)) return null;
+    return 'cupboard_unauthorized';
+  }
+  // Two 50 m protection circles intersect when centres are closer than 100 m;
+  // footprint overlap is strictly implied by that distance.
+  _cupboardSpacingConflict(x, z) {
+    for (const rec of this.world.deployables.values()) {
+      if (rec.type !== CUPBOARD_TYPE) continue;
+      const cx = Number(rec.data && rec.data.x), cz = Number(rec.data && rec.data.z);
+      if (!Number.isFinite(cx) || !Number.isFinite(cz)) continue;
+      if (Math.hypot(cx - x, cz - z) < TOOL_CUPBOARD_MIN_SEPARATION) return rec;
+    }
+    return null;
+  }
+  _orientedFootprint(x, z, yaw, width, depth) {
+    const cs = Math.cos(yaw), sn = Math.sin(yaw), hx = width / 2, hz = depth / 2;
+    return [[-hx, -hz], [hx, -hz], [hx, hz], [-hx, hz]].map(([lx, lz]) =>
+      [x + lx * cs + lz * sn, z - lx * sn + lz * cs]);
+  }
+  // Tool Cupboard placement is valid only when its whole 1.15 x 0.70 footprint
+  // sits on a foundation or floor slab at the reported base height. Bare
+  // ground (no slab record) is rejected here. Returns {ok, base} or {reason}.
+  _validCupboardPlacement(data) {
+    const dims = gameRules.DEPLOYABLE_DIMS.tool_cupboard;
+    const x = Number(data.x), z = Number(data.z), yaw = Number(data.yaw) || 0;
+    const base = Number(data.base);
+    if (![x, z, base].every(Number.isFinite)) return { ok: false, reason: 'invalid_placement' };
+    if (Math.abs(x) > 10000 || Math.abs(z) > 10000 || base < -1000 || base > 5000) return { ok: false, reason: 'invalid_placement' };
+    const footprint = this._orientedFootprint(x, z, yaw, dims.width, dims.depth);
+    let best = null;
+    for (const rec of this.world.builds.values()) {
+      if (!rec || !rec.d) continue;
+      const t = rec.type;
+      if (t !== 'foundation_sq' && t !== 'foundation_tri' && t !== 'floor_sq' && t !== 'floor_tri') continue;
+      const d = rec.d;
+      const top = Number(d.top != null ? d.top : d.maxY);
+      if (!Number.isFinite(top)) continue;
+      if (Math.abs(top - base) > 0.12) continue;
+      if (!Array.isArray(d.poly) || d.poly.length < 3) continue;
+      if (!footprint.every(([px, pz]) => this._pointInPoly(px, pz, d.poly))) continue;
+      if (!best || Math.abs(top - base) < Math.abs(best.top - base)) best = { top, uid: rec.uid, type: t };
+    }
+    if (!best) return { ok: false, reason: 'not_on_foundation' };
+    return { ok: true, base: best.top, host: best };
+  }
+
+  // ---- Sleeping bags: ownership, cooldowns, respawn projections -------------
+  _bagName(rec) {
+    const raw = rec && rec.data && typeof rec.data.name === 'string' ? rec.data.name : '';
+    return cleanText(raw, SLEEPING_BAG_NAME_MAX, SLEEPING_BAG_DEFAULT_NAME) || SLEEPING_BAG_DEFAULT_NAME;
+  }
+  _bagCooldownUntil(rec) {
+    const n = Number(rec && rec.data && rec.data.cooldownUntil);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  }
+  // All sleeping bags owned by one stable player id, ordered by creation (uid).
+  _ownedBags(playerId) {
+    const out = [];
+    for (const rec of this.world.deployables.values()) {
+      if (rec.type === SLEEPING_BAG_TYPE && rec.owner === playerId) out.push(rec);
+    }
+    out.sort((a, b) => String(a.uid).localeCompare(String(b.uid)));
+    return out;
+  }
+  // Death-list projection: server-owned cooldown timestamps projected against
+  // the room clock; expired bags are immediately available again.
+  bagListFor(playerId, now = Date.now()) {
+    const bags = [];
+    for (const rec of this._ownedBags(playerId)) {
+      const until = this._bagCooldownUntil(rec);
+      const remainingMs = Math.max(0, until - now);
+      bags.push({
+        uid: rec.uid, name: this._bagName(rec), cooldownUntil: until,
+        remainingMs, available: remainingMs <= 0,
+        x: Number(rec.data && rec.data.x) || 0, z: Number(rec.data && rec.data.z) || 0,
+        base: Number(rec.data && rec.data.base) || 0,
+      });
+    }
+    return bags;
+  }
+  bagsStatePayload(playerId, now = Date.now()) {
+    return { t: 'bags:state', bags: this.bagListFor(playerId, now), now };
+  }
+  _sendBagsState(c) {
+    if (!c || !c.profile) return;
+    try { c.send(this.bagsStatePayload(c.id)); } catch (e) { /* client may be closing */ }
+  }
+  _broadcastBagUpdate(rec, now = Date.now()) {
+    try {
+      this.broadcast({ t: 'bag:update', uid: rec.uid, owner: rec.owner, name: this._bagName(rec),
+        cooldownUntil: this._bagCooldownUntil(rec), remainingMs: Math.max(0, this._bagCooldownUntil(rec) - now), now });
+    } catch (e) { /* ignore */ }
+  }
+  // Starting a bag's cooldown also puts every OTHER bag owned by the same
+  // player within 100 m of the used bag on the same cooldown. Returns changed.
+  _startBagCooldown(usedRec, now = Date.now()) {
+    const until = now + SLEEPING_BAG_COOLDOWN_MS;
+    const ux = Number(usedRec.data && usedRec.data.x) || 0;
+    const uz = Number(usedRec.data && usedRec.data.z) || 0;
+    const changed = [];
+    for (const rec of this._ownedBags(usedRec.owner)) {
+      const rx = Number(rec.data && rec.data.x) || 0;
+      const rz = Number(rec.data && rec.data.z) || 0;
+      if (rec === usedRec || Math.hypot(rx - ux, rz - uz) <= SLEEPING_BAG_RADIUS + 1e-9) {
+        const prev = this._bagCooldownUntil(rec);
+        rec.data.cooldownUntil = until;
+        changed.push(rec);
+        if (prev !== until) this._broadcastBagUpdate(rec, now);
+      }
+    }
+    return changed;
   }
 
   // ---- Structural placement validation (server-side, uses the manifest) ---
@@ -348,6 +622,172 @@ class Room {
       return [Number(d.cx != null ? d.cx : d.x) || 0, Number(d.top) - 0.15, Number(d.cz != null ? d.cz : d.z) || 0];
     }
     return [Number(d.cx != null ? d.cx : d.x) || 0, (Number(d.base) || 0) + 1.2, Number(d.cz != null ? d.cz : d.z) || 0];
+  }
+
+  // World XZ target of a structural placement descriptor (the same centre
+  // fallbacks _validBuildPlacement accepts). Used by the Tool Cupboard gate.
+  _buildPlacementPoint(d) {
+    if (!d || typeof d !== 'object') return null;
+    const x = Number(d.cx != null ? d.cx : (Number.isFinite(Number(d.x)) ? d.x : (Array.isArray(d.mid) ? d.mid[0] : NaN)));
+    const z = Number(d.cz != null ? d.cz : (Number.isFinite(Number(d.z)) ? d.z : (Array.isArray(d.mid) ? d.mid[1] : NaN)));
+    return Number.isFinite(x) && Number.isFinite(z) ? [x, z] : null;
+  }
+
+  // ---- Server-authoritative random beach respawn -----------------------------
+  // Dry, low, gently sloped shoreline ground, clear of structures, deployables,
+  // trees, resource nodes, static nav obstacles and other players. Randomness
+  // comes from room.respawnRandom (injectable) with a deterministic fallback
+  // sweep so a respawn always lands on valid dry walkable shoreline.
+  _beachSpawnBlocked(x, z, y) {
+    for (const rec of this.world.builds.values()) {
+      const box = this._buildBounds(rec);
+      if (box && x > box.minX - 1.0 && x < box.maxX + 1.0 && z > box.minZ - 1.0 && z < box.maxZ + 1.0 && y < box.maxY + 1.5) return true;
+      if (rec && rec.d && Array.isArray(rec.d.poly) && this._pointInPoly(x, z, rec.d.poly)) return true;
+    }
+    for (const rec of this.world.deployables.values()) {
+      const px = Number(rec.data && rec.data.x), pz = Number(rec.data && rec.data.z);
+      if (Number.isFinite(px) && Number.isFinite(pz) && Math.hypot(px - x, pz - z) < 1.6) return true;
+    }
+    for (const t of this.world.trees.values()) {
+      if (t && t.state === 'alive' && Number.isFinite(Number(t.x)) && Math.hypot(Number(t.x) - x, Number(t.z) - z) < 1.4) return true;
+    }
+    for (const r of this.world.resources.values()) {
+      if (r && r.alive !== false && Number.isFinite(Number(r.x)) && Math.hypot(Number(r.x) - x, Number(r.z) - z) < 1.6) return true;
+    }
+    const circles = this.navObstacles && Array.isArray(this.navObstacles.circles) ? this.navObstacles.circles : [];
+    for (const c of circles) {
+      if (!c || !Number.isFinite(Number(c.x)) || !Number.isFinite(Number(c.z))) continue;
+      const r = Math.max(0, Number(c.r != null ? c.r : c.radius) || 0);
+      if (Math.hypot(Number(c.x) - x, Number(c.z) - z) < r + 0.9) return true;
+    }
+    for (const p of this.world.players.values()) {
+      if (p && Number.isFinite(Number(p.x)) && Math.hypot(Number(p.x) - x, Number(p.z) - z) < 1.0) return true;
+    }
+    return false;
+  }
+  _beachCandidateAt(x, z) {
+    const limit = terrain.WORLD_SIZE / 2 - 4;
+    if (Math.abs(x) > limit || Math.abs(z) > limit) return null;
+    const h = terrain.sampleTerrain(x, z);
+    if (!(h >= BEACH_SPAWN_MIN_HEIGHT) || h > BEACH_SPAWN_MAX_HEIGHT) return null;
+    const step = 1.2;
+    for (const [dx, dz] of [[step, 0], [-step, 0], [0, step], [0, -step]]) {
+      const dh = Math.abs(terrain.sampleTerrain(x + dx, z + dz) - h) / step;
+      if (dh > BEACH_SPAWN_MAX_SLOPE) return null;
+    }
+    // Near the shoreline: walking seaward reaches open water within 44 m.
+    const len = Math.hypot(x, z) || 1;
+    const ox = x / len, oz = z / len;
+    let seaDist = -1;
+    for (let d = 4; d <= BEACH_SPAWN_SEA_RANGE; d += 4) {
+      if (terrain.sampleTerrain(x + ox * d, z + oz * d) < TERRAIN_WATER_LEVEL) { seaDist = d; break; }
+    }
+    if (seaDist < 0) return null;
+    if (this._beachSpawnBlocked(x, z, h)) return null;
+    return { x, y: h, z, seaDistance: seaDist };
+  }
+  _shoreCandidate(angle, inland) {
+    const ox = Math.cos(angle), oz = Math.sin(angle);
+    // Walk inward from open water until the first dry-enough shoreline sample.
+    let shoreR = null;
+    for (let r = 4300; r >= 800; r -= 5) {
+      if (terrain.sampleTerrain(ox * r, oz * r) >= BEACH_SPAWN_MIN_HEIGHT) { shoreR = r; break; }
+    }
+    if (shoreR === null) return null;
+    for (const off of [inland, inland + 10, inland + 20, inland + 30]) {
+      const r = shoreR - off;
+      if (r < 500) continue;
+      const c = this._beachCandidateAt(ox * r, oz * r);
+      if (c) return c;
+    }
+    return null;
+  }
+  _pickBeachSpawn() {
+    const rng = typeof this.respawnRandom === 'function' ? this.respawnRandom : Math.random;
+    for (let i = 0; i < BEACH_SPAWN_CANDIDATES; i++) {
+      const a = (Number(rng()) || 0) * Math.PI * 2;
+      const inland = (Number(rng()) || 0) * 120;
+      const c = this._shoreCandidate(a, inland);
+      if (c) return c;
+    }
+    // Deterministic sweep fallback: same shoreline rule, fixed angles.
+    for (let ai = 0; ai < 120; ai++) {
+      const a = (ai / 120) * Math.PI * 2 + 0.013;
+      for (const inland of [20, 50, 80, 0, 100, 120, 140]) {
+        const c = this._shoreCandidate(a, inland);
+        if (c) return c;
+      }
+    }
+    // Last resort inside the island (still dry land, never open water).
+    for (let r = 3000; r >= 1200; r -= 20) {
+      for (let ai = 0; ai < 72; ai++) {
+        const a = ai * (Math.PI * 2 / 72);
+        const x = Math.cos(a) * r, z = Math.sin(a) * r;
+        const h = terrain.sampleTerrain(x, z);
+        if (h >= BEACH_SPAWN_MIN_HEIGHT && h <= 10) return { x, y: h, z, seaDistance: 0 };
+      }
+    }
+    return { x: 0, y: terrain.sampleTerrain(0, 0), z: 0, seaDistance: 0 };
+  }
+
+  // A safe standing point on/adjacent to a sleeping bag's host surface.
+  _bagSpawnBlocked(rec, x, z, y) {
+    for (const b of this.world.builds.values()) {
+      if (!b || !b.d) continue;
+      const box = this._buildBounds(b);
+      if (box && x > box.minX + 0.22 && x < box.maxX - 0.22 && z > box.minZ + 0.22 && z < box.maxZ - 0.22 && y < box.maxY - 0.3) return true;
+    }
+    for (const r of this.world.deployables.values()) {
+      // Sleeping bags are low walk-over bedrolls: another bag does not make a
+      // respawn spot unsafe (a second bag can sit right beside the first).
+      if (r === rec || r.type === SLEEPING_BAG_TYPE) continue;
+      const px = Number(r.data && r.data.x), pz = Number(r.data && r.data.z);
+      if (Number.isFinite(px) && Math.hypot(px - x, pz - z) < 0.7) return true;
+    }
+    for (const t of this.world.trees.values()) {
+      if (t && t.state === 'alive' && Number.isFinite(Number(t.x)) && Math.hypot(Number(t.x) - x, Number(t.z) - z) < 0.7) return true;
+    }
+    for (const r of this.world.resources.values()) {
+      if (r && r.alive !== false && Number.isFinite(Number(r.x)) && Math.hypot(Number(r.x) - x, Number(r.z) - z) < 0.9) return true;
+    }
+    return false;
+  }
+  _bagRespawnPoint(rec) {
+    const d = rec.data || {};
+    const bx = Number(d.x) || 0, bz = Number(d.z) || 0;
+    let baseY = Number(d.base);
+    // Prefer the real host slab top when the bag sits on a structure.
+    let hostTop = null;
+    for (const b of this.world.builds.values()) {
+      if (!b || !b.d || !Array.isArray(b.d.poly)) continue;
+      const t = b.type;
+      if (t !== 'foundation_sq' && t !== 'foundation_tri' && t !== 'floor_sq' && t !== 'floor_tri') continue;
+      const top = Number(b.d.top != null ? b.d.top : b.d.maxY);
+      if (Number.isFinite(top) && Math.abs(top - baseY) <= 0.15 && this._pointInPoly(bx, bz, b.d.poly)) { hostTop = top; break; }
+    }
+    if (hostTop != null) baseY = hostTop;
+    if (!Number.isFinite(baseY)) baseY = terrain.sampleTerrain(bx, bz);
+    const offsets = [[0, 0], [0, 0.9], [0, -0.9], [0.9, 0], [-0.9, 0], [0.7, 0.7], [-0.7, 0.7], [0.7, -0.7], [-0.7, -0.7]];
+    for (const [dx, dz] of offsets) {
+      const x = bx + dx, z = bz + dz;
+      let h = baseY;
+      if (dx !== 0 || dz !== 0) {
+        let slabTop = null;
+        for (const b of this.world.builds.values()) {
+          if (!b || !b.d || !Array.isArray(b.d.poly)) continue;
+          const t = b.type;
+          if (t !== 'foundation_sq' && t !== 'foundation_tri' && t !== 'floor_sq' && t !== 'floor_tri') continue;
+          const top = Number(b.d.top != null ? b.d.top : b.d.maxY);
+          if (Number.isFinite(top) && Math.abs(top - baseY) < 0.4 && this._pointInPoly(x, z, b.d.poly)) { slabTop = top; break; }
+        }
+        h = slabTop != null ? slabTop : terrain.sampleTerrain(x, z);
+        // A ground bag's adjacent standing spot must be on the same ground
+        // level; never teleport the respawn onto an arbitrary cliff slope.
+        if (slabTop == null && Math.abs(h - baseY) > 0.4) continue;
+      }
+      if (!this._bagSpawnBlocked(rec, x, z, h)) return { x, y: h, z, yaw: Number(d.yaw) || 0 };
+    }
+    return { x: bx, y: baseY, z: bz, yaw: Number(d.yaw) || 0 };
   }
   _validBuildPlacement(c, d) {
     const type = d.type;
@@ -669,6 +1109,9 @@ class Room {
     p.moving = !!s.moving; p.sprinting = !!s.sprinting; p.onGround = !!s.onGround;
     p.speed = clampNum(s.speed, 0, 100, 0);
     p.tool = cleanText(s.tool, 24, '');
+    // The torch only lights while it is the actively held item; equipping or
+    // switching to another item always reports/forces the lit state off.
+    p.torchLit = p.tool === 'torch' && s.torchLit === true && p.alive !== false;
     p.swing = s.swing && typeof s.swing === 'object'
       ? { tool: cleanText(s.swing.tool, 24, ''), t: clampNum(s.swing.t, 0, 1, 0) } : null;
     p.bow = s.bow && typeof s.bow === 'object'
@@ -687,14 +1130,28 @@ class Room {
     // The owner client drains hunger/water on game time and reports the
     // rounded values. Like health, stale state can only LOWER these values;
     // healing/feeding raises them solely through explicit room APIs below.
-    const wasAlive = p.health > 0;
-        p.health = Math.min(p.health, clampNum(s.health, 0, 100, p.health));
-    p.hunger = Math.min(p.hunger, clampNum(s.hunger, 0, 100, p.hunger));
-    p.water = Math.min(p.water, clampNum(s.water, 0, 100, p.water));
-        p.alive = p.health > 0;
-        if (!p.alive) delete client.bandageUse;
-    if (!p.alive && wasAlive) p.diedAt = Date.now();
-    else if (p.alive) p.diedAt = null;
+    // Right after an authoritative respawn the room briefly ignores owner-
+    // reported vitals: the client is still showing the death screen until it
+    // receives player:respawned, so a health-0 player:state that was already
+    // in flight would otherwise re-kill the fresh character on the server.
+    const respawnGuard = !!(client.respawnGuardUntil && Date.now() < client.respawnGuardUntil);
+    if (!respawnGuard) {
+      const wasAlive = p.health > 0;
+      p.health = Math.min(p.health, clampNum(s.health, 0, 100, p.health));
+      p.hunger = Math.min(p.hunger, clampNum(s.hunger, 0, 100, p.hunger));
+      p.water = Math.min(p.water, clampNum(s.water, 0, 100, p.water));
+      p.alive = p.health > 0;
+      if (!p.alive) delete client.bandageUse;
+      if (!p.alive && wasAlive) {
+        p.diedAt = Date.now();
+        p.torchLit = false;
+        // Project the dying player's owned sleeping bags (with server-owned
+        // cooldown timestamps) so the death screen can list them immediately.
+        this._sendBagsState(client);
+      } else if (p.alive) p.diedAt = null;
+    } else if (Number(s.health) > 0) {
+      client.respawnGuardUntil = 0; // fresh alive state arrived: guard no longer needed
+    }
     p.ready = true;
     this.broadcast({ t: 'player:state', state: { ...p } }, client.id);
     if (typeof this.onPlayerReady === 'function') {
@@ -816,21 +1273,94 @@ class Room {
         pr.lastSeenAt = Date.now();
         return;
       }
+      case 'player:rename': {
+        // Display-name change only: keyed state (player id, token, operator
+        // flag, ownership, authorizations, bags, builds, locks) never moves.
+        const pr = c.profile, p = c.player;
+        if (!pr || !p) return;
+        const reject = (reason, message) => c.send({ t: 'player:rename:rejected', reason, message });
+        const raw = typeof msg.name === 'string' ? msg.name : '';
+        const cleaned = raw.replace(/[\u0000-\u001f\u007f<>]/g, '').trim();
+        if (!cleaned) return reject('empty', 'Name cannot be empty.');
+        if (cleaned.length > PLAYER_NAME_MAX) return reject('too_long', 'Name must be ' + PLAYER_NAME_MAX + ' characters or fewer.');
+        p.name = cleaned; c.name = cleaned; pr.player.name = cleaned;
+        // Everyone (including the renaming client) gets the authoritative new
+        // display name; the client updates its own roster row and the remote
+        // avatars/roster names from this single broadcast.
+        this.broadcast({ t: 'player:renamed', id: c.id, name: cleaned });
+        return;
+      }
+      case 'player:torch': {
+        // Right-click torch toggle, validated against the authoritative held
+        // tool + real inventory. The torch has no fuel and can toggle freely;
+        // switching away (p.tool !== 'torch') always forces the lit state off.
+        const p = c.player, pr = c.profile;
+        if (!p || p.alive === false || !(p.health > 0)) return;
+        const want = msg.lit === true;
+        if (want) {
+          if (p.tool !== 'torch') return c.send({ t: 'player:torch', id: c.id, lit: false, reason: 'not_equipped' });
+          if (!pr || !Array.isArray(pr.inventory) || !pr.inventory.some((s) => s && s.id === 'torch' && s.count > 0)) {
+            return c.send({ t: 'player:torch', id: c.id, lit: false, reason: 'missing_torch' });
+          }
+        }
+        p.torchLit = want;
+        this.broadcast({ t: 'player:torch', id: c.id, lit: want });
+        return;
+      }
       case 'player:respawn': {
-        // Explicit death-screen respawn resets the server-owned health. The
-        // resulting full state goes to everyone (including the target's other
-        // views/observers); the local target already reset its own HUD.
+        // Explicit death-screen respawn. Three kinds share the same reset:
+        //   legacy (no kind; older clients/direct API): reset vitals + starter
+        //     kit at the client's own spawn position;
+        //   random: server-authoritative dry shoreline beach point, never
+        //     touching any sleeping-bag cooldown;
+        //   bag: respawn on/adjacent to an available owned sleeping bag and
+        //     start its 5-minute cooldown + same-owner 100 m propagation.
         const p = c.player;
+        if (!p) return;
+        const kind = msg.kind === 'bag' ? 'bag' : msg.kind === 'random' ? 'random' : 'legacy';
+        const now = Date.now();
+        const rejectSpawn = (reason, message) => {
+          c.send({ t: 'player:respawn:rejected', kind, bagUid: kind === 'bag' ? cleanText(msg.bagUid, 96, '') : null, reason, message });
+          try { c.send(this.bagsStatePayload(c.id, now)); } catch (e) { /* ignore */ }
+        };
+        let bagRec = null;
+        let spawn = null;
+        if (kind === 'bag') {
+          const uid = cleanText(msg.bagUid, 96, '');
+          bagRec = w.deployables.get(uid) || null;
+          if (!bagRec || bagRec.type !== SLEEPING_BAG_TYPE) return rejectSpawn('unknown_bag', 'That sleeping bag no longer exists.');
+          if (bagRec.owner !== c.id) return rejectSpawn('not_owner', 'That sleeping bag belongs to another player.');
+          if (this._bagCooldownUntil(bagRec) > now) return rejectSpawn('cooldown', 'That sleeping bag is still on cooldown.');
+          spawn = this._bagRespawnPoint(bagRec);
+        } else if (kind === 'random') {
+          spawn = this._pickBeachSpawn();
+        }
         p.health = 100; p.hunger = 100; p.water = 100; p.alive = true;
         p.diedAt = null; c.deathBackpackId = null; delete c.bandageUse;
-        // A respawn is a fresh character. Clear the saved loadout to "use
-        // client defaults" so a crash in the brief window before the client's
-        // first post-respawn loadout sync can never restore the old empty
-        // death inventory onto the reborn player.
         p.vx = 0; p.vz = 0; p.crouching = false; p.crouchBlend = 0; p.anim = null;
-        if (c.profile) { c.profile.inventory = null; c.profile.selected = 0; c.profile.guns = null; c.profile.bow = null; c.profile.equipment = {}; }
+        // A respawn is a fresh character: exactly the shared starter kit (one
+        // Rock + one Torch) and the Rock slot selected.
+        if (c.profile) {
+          c.profile.inventory = starterInventory(); c.profile.selected = 0;
+          c.profile.guns = null; c.profile.bow = null; c.profile.equipment = {};
+        }
         p.equipment = {};
+        p.torchLit = false;
+        c.respawnGuardUntil = now + 1500;
+        if (spawn) {
+          p.x = clampNum(spawn.x, -10000, 10000, p.x);
+          p.y = clampNum(spawn.y, -1000, 5000, p.y);
+          p.z = clampNum(spawn.z, -10000, 10000, p.z);
+          p.yaw = clampNum(spawn.yaw != null ? spawn.yaw : p.yaw, -1e6, 1e6, p.yaw);
+          p.headYaw = p.yaw;
+          p.pitch = 0;
+          p.onGround = true;
+        }
+        if (bagRec) this._startBagCooldown(bagRec, now);
         this.broadcast({ t: 'player:state', state: { ...p } });
+        c.send({ t: 'player:respawned', id: c.id, kind, bagUid: bagRec ? bagRec.uid : null,
+          x: p.x, y: p.y, z: p.z, yaw: p.yaw });
+        try { c.send(this.bagsStatePayload(c.id, now)); } catch (e) { /* ignore */ }
         return;
       }
       case 'player:bandage:start': {
@@ -1087,6 +1617,11 @@ class Room {
         if (w.builds.has(uid)) return reject('duplicate');
         const why = this._validBuildPlacement(c, d);
         if (why) return reject(why);
+        // Tool Cupboard protection: new structural placements inside a 50 m
+        // cupboard circle require authorization (no charge, no build on refusal).
+        const placePoint = this._buildPlacementPoint(d);
+        const placeGate = placePoint ? this._cupboardGate(c.id, placePoint[0], placePoint[1]) : null;
+        if (placeGate) return reject(placeGate);
         if (this._inventoryCount(pr, 'build_plan') < 1) return reject('missing_build_plan');
         const cost = building.buildCost(d.type, building.DEFAULT_TIER);
         if (!cost) return reject('unsupported_piece');
@@ -1128,6 +1663,9 @@ class Room {
         const eye = [p.x, p.y + ARROW_EYE_HEIGHT, p.z];
         if (Math.hypot(point[0] - eye[0], point[1] - eye[1], point[2] - eye[2]) > BUILD_UPGRADE_REACH + 0.5) return reject('too_far');
         if (!this._lineOfSightToBuild(p, uid, point)) return reject('no_line_of_sight');
+        // Same 50 m protection for hammer upgrades inside a covering cupboard.
+        const upgradeGate = this._cupboardGate(c.id, point[0], point[2]);
+        if (upgradeGate) return reject(upgradeGate);
         const cost = building.upgradeCost(rec.type, tier);
         if (!cost) return reject('invalid_tier');
         if (!this._canAfford(pr, cost)) return reject('missing_materials');
@@ -1141,33 +1679,66 @@ class Room {
         const nid = Number(msg.nid), type = cleanText(msg.type, 16, '');
         if (!Number.isSafeInteger(nid) || nid < 1 || !DEPLOY_TYPES.includes(type)) return;
         const uid = `${c.id}:e${nid}`;
+        const reject = (reason) => { try { c.send({ t: 'deploy:rejected', op: 'deploy:add', uid, nid, type, reason }); } catch (e) { /* ignore */ } };
         if (w.deployables.has(uid) || w.deployables.size >= 2000) return;
+        const p = c.player;
+        if (!p || p.alive === false || !(p.health > 0)) return reject('dead');
         const raw = msg.data && typeof msg.data === 'object' ? msg.data : {};
+        const px = Number(raw.x), pz = Number(raw.z);
+        if (!Number.isFinite(px) || !Number.isFinite(pz) || Math.abs(px) > 10000 || Math.abs(pz) > 10000) return reject('invalid_placement');
         let data;
         if (isChestType(type)) {
           // Free-placed furniture only needs its placement transform and host
           // build reference; rebuild the record instead of trusting raw fields.
           data = {
             hostNid: Number.isSafeInteger(Number(raw.hostNid)) ? Number(raw.hostNid) : null,
-            x: clampNum(raw.x, -10000, 10000, 0), z: clampNum(raw.z, -10000, 10000, 0),
+            x: px, z: pz,
             base: clampNum(raw.base, -1000, 5000, 0), yaw: clampNum(raw.yaw, -1e6, 1e6, 0),
           };
           if (typeof raw.supportType === 'string') data.supportType = cleanText(raw.supportType, 32, '');
+        } else if (type === CUPBOARD_TYPE) {
+          // Server-owned placement shape: only the transform/host are accepted
+          // from the client; `authorized` starts empty and is never trusted.
+          data = {
+            hostNid: Number.isSafeInteger(Number(raw.hostNid)) ? Number(raw.hostNid) : null,
+            x: px, z: pz, base: clampNum(raw.base, -1000, 5000, 0), yaw: clampNum(raw.yaw, -1e6, 1e6, 0),
+            supportType: typeof raw.supportType === 'string' ? cleanText(raw.supportType, 32, '') : '',
+          };
+          const valid = this._validCupboardPlacement(data);
+          if (!valid.ok) return reject(valid.reason);
+          data.base = valid.base;
+          if (this._cupboardSpacingConflict(data.x, data.z)) return reject('cupboard_too_close');
+        } else if (type === SLEEPING_BAG_TYPE) {
+          // Physical bag placement: ground or platform. The name and cooldown
+          // are server-owned; the client only supplies its transform/host.
+          data = {
+            hostNid: Number.isSafeInteger(Number(raw.hostNid)) ? Number(raw.hostNid) : null,
+            x: px, z: pz, base: clampNum(raw.base, -1000, 5000, 0), yaw: clampNum(raw.yaw, -1e6, 1e6, 0),
+            supportType: typeof raw.supportType === 'string' ? cleanText(raw.supportType, 32, '') : '',
+            name: SLEEPING_BAG_DEFAULT_NAME, cooldownUntil: 0,
+          };
         } else {
           data = raw;
           if (isDoorType(type)) { data.open = !!data.open; delete data.lock; }
         }
+        // Tool Cupboard protection applies to EVERY deployable placement from
+        // an unauthorized player (doors, furniture, bags, ladders, cupboards).
+        const gate = this._cupboardGate(c.id, px, pz);
+        if (gate) return reject(gate);
         const rec = { uid, owner: c.id, nid, type, data };
         if (type === 'furnace') {
           rec.state = normalizeFurnaceState(msg.state); rec.lastTick = Date.now();
           rec.lastSetBy = null; rec.lastSetSeq = 0;
         } else if (isChestType(type)) {
           rec.state = normalizeChestState(type, msg.state);
+        } else if (type === CUPBOARD_TYPE) {
+          rec.authorized = [];
         }
         w.deployables.set(uid, rec);
         this.broadcast({ t: 'deploy:add', uid, owner: rec.owner, nid, type, data: rec.data,
           ...(type === 'furnace' ? { state: cloneFurnaceState(rec.state) } : {}),
-          ...(isChestType(type) ? { state: cloneChestState(rec.state) } : {}) });
+          ...(isChestType(type) ? { state: cloneChestState(rec.state) } : {}),
+          ...(type === CUPBOARD_TYPE ? { authorized: [] } : {}) });
         return;
       }
       case 'chest:set': {
@@ -1186,6 +1757,139 @@ class Room {
         if (!rec) return;
         w.deployables.delete(uid);
         this.broadcast({ t: 'deploy:remove', uid });
+        return;
+      }
+      case 'deploy:pickup': {
+        // Hammer pickup: owned ordinary deployable only (Tool Cupboard is the
+        // single exclusion), server-validated for hammer, reach/facing, a
+        // covering Tool Cupboard's authorization, empty contents/lock, and
+        // inventory room. On success the real record disappears and the item
+        // is returned through the ordinary authoritative inventory path.
+        const p = c.player, pr = c.profile;
+        const uid = cleanText(msg.uid, 96, '');
+        const reject = (reason, message) => {
+          try { c.send({ t: 'deploy:pickup:rejected', op: 'deploy:pickup', uid, reason }); } catch (e) { /* ignore */ }
+          if (message) privateSystemMessage(c, message);
+        };
+        if (!p || p.alive === false || !(p.health > 0)) return reject('dead', 'You must be alive to pick up a deployable.');
+        if (!pr || !Array.isArray(pr.inventory)) return reject('inventory_unavailable');
+        const rec = w.deployables.get(uid);
+        if (!rec) return reject('unknown_deployable', 'That deployable no longer exists.');
+        if (UNPICKABLE_DEPLOY_TYPES.has(rec.type)) return reject('not_pickable', 'The Tool Cupboard cannot be picked up.');
+        if (rec.owner !== c.id) return reject('not_owner', 'You can only pick up your own deployables.');
+        if (this._inventoryCount(pr, 'hammer') < 1) return reject('missing_hammer', 'You need a Hammer to pick up deployables.');
+        const dx = Number(rec.data && rec.data.x), dz = Number(rec.data && rec.data.z);
+        const db = Number(rec.data && rec.data.base) || 0;
+        if (!Number.isFinite(dx) || !Number.isFinite(dz)) return reject('unknown_deployable');
+        const eye = [p.x, p.y + ARROW_EYE_HEIGHT, p.z];
+        const dist = Math.hypot(dx - eye[0], (db + 0.5) - eye[1], dz - eye[2]);
+        if (dist > BUILD_UPGRADE_REACH + 0.5) return reject('too_far', 'That deployable is too far away to pick up.');
+        const hx = dx - p.x, hz = dz - p.z, hlen = Math.hypot(hx, hz);
+        if (hlen > 0.6) {
+          const lookX = -Math.sin(p.headYaw != null ? p.headYaw : p.yaw), lookZ = -Math.cos(p.headYaw != null ? p.headYaw : p.yaw);
+          if ((hx * lookX + hz * lookZ) / hlen < 0.3) return reject('not_facing', 'Look at the deployable you want to pick up.');
+        }
+        const gate = this._cupboardGate(c.id, dx, dz);
+        if (gate) return reject(gate, 'You are not authorized to build in this Tool Cupboard area.');
+        if (isChestType(rec.type) && rec.state && Array.isArray(rec.state.items) && rec.state.items.some(Boolean)) {
+          return reject('container_has_contents', 'Empty the container before picking it up.');
+        }
+        if (rec.type === 'furnace') {
+          const st = rec.state || {};
+          const fuel = Number(st.fuel && st.fuel.count) || 0;
+          const hasOre = Array.isArray(st.ore) && st.ore.some(Boolean);
+          const hasOut = Array.isArray(st.output) && st.output.some(Boolean);
+          if (st.on || fuel > 0 || hasOre || hasOut) return reject('container_has_contents', 'Empty the furnace fuel, ore and output before picking it up.');
+        }
+        if (isDoorType(rec.type) && rec.data && rec.data.lock) {
+          return reject('remove_code_lock_first', 'Remove the Code Lock before picking up this door.');
+        }
+        if (!this._inventoryRoomFor(pr, rec.type, 1)) return reject('inventory_full', 'Your inventory is full.');
+        w.deployables.delete(uid);
+        this._grantInventory(pr, rec.type, 1);
+        this.broadcast({ t: 'deploy:remove', uid, by: c.id, reason: 'pickup' });
+        this._sendInventory(c, 'deploy:pickup', { uid, item: rec.type });
+        return;
+      }
+      case 'cupboard:set-self': {
+        // Dynamic Authorize/Deauthorize wedge: idempotent explicit desired
+        // state for the acting player's own stable id (never a blind toggle).
+        const uid = cleanText(msg.uid, 96, '');
+        const rec = w.deployables.get(uid);
+        const reject = (reason, message) => {
+          try { c.send({ t: 'cupboard:rejected', op: 'cupboard:set-self', uid, reason }); } catch (e) { /* ignore */ }
+          if (message) privateSystemMessage(c, message);
+        };
+        if (!rec || rec.type !== CUPBOARD_TYPE) return reject('unknown_cupboard');
+        if (!c.player || c.player.alive === false || !(c.player.health > 0)) return reject('dead');
+        const want = msg.authorized === true;
+        const list = Array.isArray(rec.authorized) ? rec.authorized.slice() : [];
+        const has = list.includes(c.id);
+        if (want && !has) list.push(c.id);
+        if (!want && has) list.splice(list.indexOf(c.id), 1);
+        rec.authorized = list;
+        this.broadcast({ t: 'cupboard:set', uid, authorized: rec.authorized.slice(), by: c.id });
+        return;
+      }
+      case 'cupboard:clear': {
+        // Only a currently authorized player may clear the authorization list.
+        const uid = cleanText(msg.uid, 96, '');
+        const rec = w.deployables.get(uid);
+        const reject = (reason, message) => {
+          try { c.send({ t: 'cupboard:rejected', op: 'cupboard:clear', uid, reason }); } catch (e) { /* ignore */ }
+          if (message) privateSystemMessage(c, message);
+        };
+        if (!rec || rec.type !== CUPBOARD_TYPE) return reject('unknown_cupboard');
+        if (!c.player || c.player.alive === false || !(c.player.health > 0)) return reject('dead');
+        if (!this._cupboardAuthorized(rec, c.id)) return reject('not_authorized', 'Only an authorized player can clear this Tool Cupboard list.');
+        rec.authorized = [];
+        this.broadcast({ t: 'cupboard:set', uid, authorized: [], by: c.id });
+        return;
+      }
+      case 'bag:rename': {
+        const uid = cleanText(msg.uid, 96, '');
+        const rec = w.deployables.get(uid);
+        const reject = (reason, message) => {
+          try { c.send({ t: 'bag:rejected', op: 'bag:rename', uid, reason, message }); } catch (e) { /* ignore */ }
+          if (message) privateSystemMessage(c, message);
+        };
+        if (!rec || rec.type !== SLEEPING_BAG_TYPE) return reject('unknown_bag', 'That sleeping bag no longer exists.');
+        if (rec.owner !== c.id) return reject('not_owner', 'You can only rename your own sleeping bag.');
+        const raw = typeof msg.name === 'string' ? msg.name : '';
+        const cleaned = raw.replace(/[\u0000-\u001f\u007f<>]/g, '').trim();
+        if (!cleaned) return reject('empty', 'Sleeping bag name cannot be empty.');
+        if (cleaned.length > SLEEPING_BAG_NAME_MAX) return reject('too_long', 'Sleeping bag name must be ' + SLEEPING_BAG_NAME_MAX + ' characters or fewer.');
+        rec.data.name = cleaned;
+        const now = Date.now();
+        this.broadcast({ t: 'bag:update', uid, owner: rec.owner, name: cleaned,
+          cooldownUntil: this._bagCooldownUntil(rec), remainingMs: Math.max(0, this._bagCooldownUntil(rec) - now), now, by: c.id });
+        return;
+      }
+      case 'bag:give': {
+        // Ownership transfer by stable player id. The giver must still own the
+        // physical bag at confirmation; the recipient must be online right now.
+        const uid = cleanText(msg.uid, 96, '');
+        const rec = w.deployables.get(uid);
+        const reject = (reason, message) => {
+          try { c.send({ t: 'bag:rejected', op: 'bag:give', uid, reason, message }); } catch (e) { /* ignore */ }
+          if (message) privateSystemMessage(c, message);
+        };
+        if (!rec || rec.type !== SLEEPING_BAG_TYPE) return reject('unknown_bag', 'That sleeping bag no longer exists.');
+        if (rec.owner !== c.id) return reject('not_owner', 'You no longer own that sleeping bag.');
+        const to = cleanText(msg.to, 64, '');
+        if (!to) return reject('unknown_player', 'Choose a player on the server.');
+        if (to === c.id) return reject('same_player', 'Choose another player to give the sleeping bag to.');
+        const target = this.profileById(to);
+        if (!target || !this.clients.has(to)) return reject('player_gone', 'That player has left the server.');
+        const prev = rec.owner;
+        rec.owner = to;
+        const now = Date.now();
+        this.broadcast({ t: 'bag:update', uid, owner: to, previousOwner: prev, name: this._bagName(rec),
+          cooldownUntil: this._bagCooldownUntil(rec), remainingMs: Math.max(0, this._bagCooldownUntil(rec) - now), now, by: c.id, givenTo: to });
+        const msgLine = 'Gave "' + this._bagName(rec) + '" to ' + target.player.name + ' (' + to + ').';
+        privateSystemMessage(c, msgLine);
+        const tc = this.clients.get(to);
+        if (tc) privateSystemMessage(tc, c.name + ' gave you the sleeping bag "' + this._bagName(rec) + '".');
         return;
       }
       case 'door:set': {
@@ -1473,7 +2177,9 @@ class Room {
       const ripe = [];
       for (const [index, at] of Object.entries(rec.picked)) if (now - Number(at) >= BERRY_REGROW_MS) { delete rec.picked[index]; ripe.push(Number(index)); }
       if (ripe.length) this.broadcast({ t: 'berry:ripe', id, berries: ripe, by: 'server' });
-      if (!Object.keys(rec.picked).length) this.world.berries.delete(id);
+      // A registered bush (with a real position) stays in the world as an
+      // empty, regrowing bush; only a legacy picked-only stub is dropped.
+      if (!Object.keys(rec.picked).length && !Number.isFinite(Number(rec.x))) this.world.berries.delete(id);
     }
     // Scripted bot controllers share the room clock but replicate through the
     // normal player:state message; they never run their own timers or sockets.
@@ -1570,6 +2276,7 @@ class Room {
         selected: pr.selected, guns: pr.guns ? { ...pr.guns, magazines: { ...pr.guns.magazines } } : null,
         bow: pr.bow ? { ...pr.bow, chambered: pr.bow.chambered ? 1 : 0 } : null,
         equipment: sanitizeEquipment(pr.equipment),
+        operator: pr.operator === true, operatorExplicit: pr.operatorExplicit === true,
         lastSeenAt: pr.lastSeenAt || 0,
       });
     }
@@ -1591,7 +2298,7 @@ class Room {
       logs: [...w.logs.entries()].map(([i, t]) => ({ ...t, i })),
       resources: [...w.resources.entries()].map(([id, t]) => ({ ...t, id })),
       hemp: [...w.hemp.entries()].map(([id, t]) => ({ ...t, id })),
-      berries: [...w.berries.entries()].map(([id, t]) => ({ id, picked: { ...t.picked } })),
+    berries: [...w.berries.entries()].map(([id, t]) => ({ ...t, id, picked: { ...t.picked } })),
       builds: [...w.builds.values()].map((b) => ({ ...b, tier: building.normalizeTier(b.tier) })),
       deployables,
       drops,
@@ -1602,6 +2309,7 @@ class Room {
       profiles,
       agents: this.agents.exportState(),
       baseBlueprints: this.baseBlueprints.map((rec) => ({ ...rec })),
+      starterKitRevision: this.starterKitRevision,
     };
     // JSON round-trip gives a detached snapshot safe to keep in the store and
     // strips anything non-serialisable (all live values should already be JSON).
@@ -1686,7 +2394,14 @@ class Room {
         const i = Number(index), stamp = Number(at);
         if (Number.isInteger(i) && i >= 0 && i < 64 && Number.isFinite(stamp)) picked[String(i)] = stamp;
       }
-      if (Object.keys(picked).length) w.berries.set(raw.id, { picked });
+      const kept = { picked };
+      if (Number.isFinite(Number(raw.x)) && Number.isFinite(Number(raw.z))) {
+        kept.x = Number(raw.x); kept.y = Number.isFinite(Number(raw.y)) ? Number(raw.y) : 0; kept.z = Number(raw.z);
+        if (Number.isFinite(Number(raw.radius))) kept.radius = Number(raw.radius);
+        if (Number.isFinite(Number(raw.scale))) kept.scale = Number(raw.scale);
+        if (Number.isFinite(Number(raw.yaw))) kept.yaw = Number(raw.yaw);
+      }
+      if (Object.keys(picked).length || Number.isFinite(Number(raw.x))) w.berries.set(raw.id, kept);
     }
 
     for (const raw of Array.isArray(saved.builds) ? saved.builds : []) {
@@ -1719,11 +2434,38 @@ class Room {
       } else if (type === 'furnace') {
         rec.state = normalizeFurnaceState(raw.state);
         rec.lastTick = now; rec.lastSetBy = null; rec.lastSetSeq = 0;
-      } else {
+      } else if (isChestType(type)) {
         // Chests store their fixed-size item grid in state.items. The same
         // normalizer the live room uses validates a restored grid.
         rec.state = normalizeChestState(type, raw.state);
         delete rec.lastTick; delete rec.lastSetBy; delete rec.lastSetSeq;
+      } else if (type === CUPBOARD_TYPE) {
+        // Authorization is a separate server-owned list of stable player ids.
+        const authorized = [];
+        if (Array.isArray(raw.authorized)) for (const id of raw.authorized) {
+          if (typeof id === 'string' && id && id.length <= 64 && !authorized.includes(id)) authorized.push(id);
+        }
+        rec.authorized = authorized;
+        rec.data = {
+          hostNid: Number.isSafeInteger(Number(data.hostNid)) ? Number(data.hostNid) : null,
+          x: clampNum(data.x, -10000, 10000, 0), z: clampNum(data.z, -10000, 10000, 0),
+          base: clampNum(data.base, -1000, 5000, 0), yaw: clampNum(data.yaw, -1e6, 1e6, 0),
+          supportType: typeof data.supportType === 'string' ? cleanText(data.supportType, 32, '') : '',
+        };
+        delete rec.state; delete rec.lastTick;
+      } else if (type === SLEEPING_BAG_TYPE) {
+        const name = cleanText(typeof data.name === 'string' ? data.name : '', SLEEPING_BAG_NAME_MAX, SLEEPING_BAG_DEFAULT_NAME);
+        const cooldownUntil = Number.isFinite(Number(data.cooldownUntil)) && Number(data.cooldownUntil) > 0 ? Number(data.cooldownUntil) : 0;
+        rec.data = {
+          hostNid: Number.isSafeInteger(Number(data.hostNid)) ? Number(data.hostNid) : null,
+          x: clampNum(data.x, -10000, 10000, 0), z: clampNum(data.z, -10000, 10000, 0),
+          base: clampNum(data.base, -1000, 5000, 0), yaw: clampNum(data.yaw, -1e6, 1e6, 0),
+          supportType: typeof data.supportType === 'string' ? cleanText(data.supportType, 32, '') : '',
+          name: name || SLEEPING_BAG_DEFAULT_NAME, cooldownUntil,
+        };
+        delete rec.state; delete rec.lastTick;
+      } else {
+        delete rec.state; delete rec.lastTick;
       }
       w.deployables.set(uid, rec);
     }
@@ -1809,6 +2551,7 @@ class Room {
         ready: rp.ready === true, health, hunger: clampNum(rp.hunger, 0, 100, 100), water: clampNum(rp.water, 0, 100, 100), alive,
         diedAt: alive ? null : (Number.isFinite(Number(rp.diedAt)) ? Number(rp.diedAt) : null),
         tool: typeof rp.tool === 'string' ? rp.tool.slice(0, 24) : '',
+        torchLit: false,
       };
       const extra = {};
       for (const [key, value] of Object.entries(raw)) if (!PROFILE_STATE_KEYS.has(key)) extra[key] = value;
@@ -1824,8 +2567,24 @@ class Room {
       const equipment = sanitizeEquipment(raw.equipment);
       player.equipment = { ...equipment };
       this.profiles.set(token, { _extra: extra, token, player, inventory, selected: Math.max(0, Math.min(5, Math.floor(clampNum(raw.selected, 0, 5, 0)))),
-        guns, bow, equipment, lastSeenAt: Number.isFinite(Number(raw.lastSeenAt)) ? Number(raw.lastSeenAt) : 0 });
+        guns, bow, equipment, operator: raw.operator === true, operatorExplicit: raw.operatorExplicit === true,
+        lastSeenAt: Number.isFinite(Number(raw.lastSeenAt)) ? Number(raw.lastSeenAt) : 0 });
       seenIds.add(id);
+    }
+    // One-time legacy starter reset. Saves from before this release lack the
+    // current starter-kit revision: every saved profile (online and offline) is
+    // reset to the shared starter inventory with Rock selected. The revision
+    // marker is persisted so later restarts never wipe inventories again.
+    const savedRevision = Number.isFinite(Number(saved.starterKitRevision)) ? Math.floor(Number(saved.starterKitRevision)) : 0;
+    if (savedRevision < STARTER_KIT_REVISION) {
+      for (const pr of this.profiles.values()) {
+        pr.inventory = starterInventory();
+        pr.selected = 0;
+        pr.guns = null; pr.bow = null;
+      }
+      this.starterKitRevision = STARTER_KIT_REVISION;
+    } else {
+      this.starterKitRevision = savedRevision;
     }
     return true;
   }

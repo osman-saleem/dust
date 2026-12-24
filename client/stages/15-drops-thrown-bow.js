@@ -24,11 +24,31 @@ function buildDroppedDeployable(id) {
   return root;
 }
 
+// Generic lying-rest measurements for hand-held items that are not tools:
+// restItem() lays a dropped mesh on rotation.x=+PI/2, so local +Z becomes
+// world down and the item's max local Z is the exact ground-contact lift.
+function measureItemRest(mesh) {
+  mesh.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(mesh);
+  mesh.userData.restLift = Math.max(0.02, box.max.z);
+  mesh.userData.pickupCenter = { x: (box.min.x + box.max.x) / 2, y: 0, z: 0 };
+  return mesh;
+}
+
 // World mesh for a dropped item. Tools, every resource chunk, wood and the
 // building plan each have their real model; unknown future items keep the
 // old small wooden stand-in.
 function buildItemMesh(id) {
   if (id === 'c4') return buildC4Mesh(1);
+  if (id === 'bandage') return measureItemRest(buildBandageMesh(1));
+  if (id === 'berries') return measureItemRest(buildBerriesMesh(1));
+  if (id === 'metal' || id === 'high_quality_metal' || id === 'sulfur' || id === 'charcoal'
+    || id === 'gunpowder' || id === 'cloth' || id === 'rifle_bullets' || id === '9mm_bullets') {
+    // Loose material piles and ammunition boxes share the operator-held model
+    // builder so the dropped stack and the inventory icon are the same mesh.
+    const loose = buildLooseItemMesh(id, 1);
+    if (loose) return measureItemRest(loose);
+  }
   if (id === 'rifle' || id === 'uzi') {
     // Dropped firearms are the real authored GLB model, at the same compact
     // 0.25 scale as the held viewmodel (so the visible gun is the same object),
@@ -43,8 +63,15 @@ function buildItemMesh(id) {
     gun.userData.pickupCenter = { x: 0, y: 0, z: 0 };
     return gun;
   }
-  if (id === 'axe' || id === 'pickaxe' || id === 'hammer') {
-    const tool = id === 'axe' ? buildAxeMesh(TOOL_DROP_SCALE) : (id === 'pickaxe' ? buildPickaxeMesh(TOOL_DROP_SCALE) : buildHammerMesh(TOOL_DROP_SCALE));
+  if (id === 'axe' || id === 'pickaxe' || id === 'hammer' || id === 'stone_axe' || id === 'stone_pickaxe'
+    || id === 'rock' || id === 'torch') {
+    const tool = id === 'axe' ? buildAxeMesh(TOOL_DROP_SCALE)
+      : id === 'stone_axe' ? buildAxeMesh(TOOL_DROP_SCALE, 'stone')
+      : id === 'pickaxe' ? buildPickaxeMesh(TOOL_DROP_SCALE)
+      : id === 'stone_pickaxe' ? buildPickaxeMesh(TOOL_DROP_SCALE, 'stone')
+      : id === 'hammer' ? buildHammerMesh(TOOL_DROP_SCALE)
+      : id === 'rock' ? buildRockToolMesh(TOOL_DROP_SCALE)
+      : buildTorchMesh(TOOL_DROP_SCALE);
     tool.updateMatrixWorld(true);
     const box = new THREE.Box3().setFromObject(tool);
     // Tools have real thickness now that they are at human scale: rest on the
@@ -69,6 +96,23 @@ function buildItemMesh(id) {
   if (id === 'furnace') {
     const root = buildFurnaceModel({ scale: 1, withLight: false }).root;
     root.userData.pickupCenter = { x: 0, y: 0.68, z: 0 };
+    return root;
+  }
+  if (id === 'sleeping_bag' && typeof buildSleepingBagModel === 'function') {
+    // The dropped bag is the same upright ground-origin model stage 13 places.
+    const root = buildSleepingBagModel({ ghost: false }).root;
+    root.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(root);
+    root.userData.restUpright = true; root.userData.restLift = 0;
+    root.userData.pickupCenter = { x: (box.min.x + box.max.x) / 2, y: (box.min.y + box.max.y) / 2, z: (box.min.z + box.max.z) / 2 };
+    return root;
+  }
+  if (id === 'tool_cupboard' && typeof buildToolCupboardModel === 'function') {
+    const root = buildToolCupboardModel({ ghost: false }).root;
+    root.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(root);
+    root.userData.restUpright = true; root.userData.restLift = 0;
+    root.userData.pickupCenter = { x: (box.min.x + box.max.x) / 2, y: (box.min.y + box.max.y) / 2, z: (box.min.z + box.max.z) / 2 };
     return root;
   }
   const modelled = ITEM_MODELS.buildItemMesh(id);

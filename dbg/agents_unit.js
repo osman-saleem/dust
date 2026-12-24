@@ -21,7 +21,7 @@ let fakeCounter = 0;
 function human(room, name = 'Human', keepWelcome = false) {
   fakeCounter++;
   const id = 'ptest' + String(fakeCounter).padStart(4, '0');
-  const c = { id, name, color: '#4f8fc0', guestId: id, guestName: name, guestColor: '#4f8fc0',
+  const c = { id, name, color: '#4f8fc0', guestId: id, remoteAddress: '127.0.0.1', guestName: name, guestColor: '#4f8fc0',
     tokenRequested: '', requestedName: '', sent: [], room: null,
     send(m) { this.sent.push(m); } };
   room.join(c);

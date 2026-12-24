@@ -5,9 +5,10 @@
 // Run: SHOT=1 node dbg/task8_bow_arrows.js   (expects http://localhost:8021 serving)
 const path = require('path');
 const puppeteer = require('./virtual_input');
+const { grantLegacyKit } = require('./probe_kit');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
-const URL = 'http://localhost:8021/index.html';
+const URL = (process.env.BASE_URL || 'http://localhost:8021') + '/index.html';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 (async () => {
@@ -24,6 +25,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await page.goto(URL, { waitUntil: 'domcontentloaded', timeout: 180000 });
   await page.waitForFunction('window.__island && window.__island.build', { timeout: 60000 });
   await sleep(300);
+  // Base-game handoff: restore the historical 20-stack starter kit (bow on
+  // hotbar 3 + arrow x40 on hotbar 4) as an explicit fixture.
+  await grantLegacyKit(page);
   const r = {};
 
   // ---- A. Default inventory and bow item ----------------------------------
@@ -236,6 +240,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     await sp.setViewport({ width: 1280, height: 720 });
     await sp.goto(URL, { waitUntil: 'domcontentloaded', timeout: 180000 });
     await sp.waitForFunction('window.__island && window.__island.build', { timeout: 60000 });
+    await grantLegacyKit(sp);
     await sleep(300);
     await sp.mouse.click(640, 360);
     await sleep(350);

@@ -25,7 +25,7 @@ let humanN = 0;
 function human(room, name) {
   humanN++;
   const id = 'bpgen' + String(humanN).padStart(6, '0');
-  const c = { id, name, color: '#4f8fc0', guestId: id, guestName: name, guestColor: '#4f8fc0', tokenRequested: '', requestedName: '', sent: [], room: null, send(m) { this.sent.push(m); } };
+  const c = { id, name, color: '#4f8fc0', guestId: id, remoteAddress: '127.0.0.1', guestName: name, guestColor: '#4f8fc0', tokenRequested: '', requestedName: '', sent: [], room: null, send(m) { this.sent.push(m); } };
   room.join(c); c.sent.length = 0; return c;
 }
 function aimAtGround(c, tx, tz, standDz = 6) {
@@ -41,8 +41,8 @@ try {
   // ---- deterministic and varied generation --------------------------------
   const d1 = bp.generateBlueprint({ style: 'tower', seed: 'same-seed' }), d2 = bp.generateBlueprint({ style: 'tower', seed: 'same-seed' }), d3 = bp.generateBlueprint({ style: 'tower', seed: 'other-seed' });
   check('same seed returns the same blueprint; another seed changes it; result is plain JSON data',
-    JSON.stringify(d1) === JSON.stringify(d2) && JSON.stringify(d1) !== JSON.stringify(d3) && JSON.parse(JSON.stringify(d1)).schema === bp.BLUEPRINT_SCHEMA && d1.version === 1 && d1.storeys === 3,
-    { same: JSON.stringify(d1) === JSON.stringify(d2), storeys: d1.storeys });
+    JSON.stringify(d1) === JSON.stringify(d2) && JSON.stringify(d1) !== JSON.stringify(d3) && JSON.parse(JSON.stringify(d1)).schema === bp.BLUEPRINT_SCHEMA && d1.version === 2 && d1.storeys === 3,
+    { same: JSON.stringify(d1) === JSON.stringify(d2), storeys: d1.storeys, version: d1.version });
   let threw = false; try { bp.generateBlueprint({ style: 'castle', seed: 'x' }); } catch (e) { threw = true; }
   check('unknown styles and overlong seeds are refused clearly', threw && /Unknown base style/.test((() => { try { bp.generateBlueprint({ style: 'castle' }); } catch (e) { return e.message; } })()), null);
 
@@ -56,9 +56,11 @@ try {
     stylesSeen.length === 4 && [1, 2, 3].every((n) => storeysSeen.includes(n)) && shapesSeen.includes('rect') && shapesSeen.includes('ell') && shapesSeen.includes('tee') &&
     survey.some((x) => x.entrances.some((e) => e.kind === 'airlock')) && survey.some((x) => x.entrances.length > 1) && survey.some((x) => x.style === 'shed' && x.entrances[0].kind === 'door'),
     { stylesSeen, shapesSeen, storeysSeen });
-  check('all 120 generated blueprints pass the independent validator; required doors, furnace and chest exist and at least one optional slot is offered',
+  check('all 120 generated blueprints are v2 bot-eligible and pass the independent validator; required doors, furnace, chest, Sleeping Bag and Tool Cupboard exist, >= 2 ground tiles, and at least one optional slot is offered',
     validationAll.every((v) => v.ok) && survey.every((x) => x.slots.filter((s) => s.required && s.accepts.includes('door')).length >= 1 &&
-      x.slots.some((s) => s.required && s.accepts.includes('furnace')) && x.slots.some((s) => s.required && s.accepts.includes('chest')) && x.slots.some((s) => !s.required && s.initial === 'empty')),
+      x.slots.some((s) => s.required && s.accepts.includes('furnace')) && x.slots.some((s) => s.required && s.accepts.includes('chest')) &&
+      x.slots.some((s) => s.required && s.accepts.includes('sleeping_bag')) && x.slots.some((s) => s.required && s.accepts.includes('tool_cupboard')) &&
+      x.slots.some((s) => !s.required && s.initial === 'empty') && x.version === bp.BLUEPRINT_VERSION && bp.isBotEligibleBlueprint(x) && bp.validateBlueprint(x).stats.tiles >= 2),
     validationAll.filter((v) => !v.ok).slice(0, 3));
   const statsFor = (style) => bp.validateBlueprint(bp.generateBlueprint({ style, seed: 'stats-' + style }));
   check('style promises hold: shed is a single storey, townhouse is two storeys, tower has three storeys with two staircases; every piece is a real game type',
@@ -71,7 +73,7 @@ try {
   Object.assign(hutLegacy.slots.find((s) => s.id === 'chest-required-1').pose, { x: 0.72, z: -1.04, yaw: 0 });
   Object.assign(hutLegacy.slots.find((s) => s.id === 'furnace-required-1').pose, { x: -0.85, z: -0.85, yaw: 0 });
   check('hut style is a real supported one-foundation blueprint: one foundation, sealed by four walls/one door and roof, required furnace and chest share the tile without overlapping collision footprints, a clear entry stance exists, and the exact legacy (pre-aisle) hut template still validates for saved-state restore while arbitrary edits are refused',
-    bp.STYLES.includes('hut') && hut.style === 'hut' && hut.layout === 'single-room-hut' && hutCheck.ok && hutCheck.stats.parts === 6 && hutCheck.stats.required.total === 3 && hut.parts.filter((p) => p.type === 'foundation_sq').length === 1 && hut.parts.some((p) => p.type === 'wall_doorway') && hut.parts.some((p) => p.slabRole === 'roof') && bp.validateBlueprint(hutLegacy).ok && !bp.validateBlueprint(hutTampered).ok,
+    bp.STYLES.includes('hut') && !bp.BOT_STYLES.includes('hut') && bp.SANDBOX_ONLY_STYLES.includes('hut') && hut.style === 'hut' && hut.layout === 'single-room-hut' && hut.version === bp.LEGACY_BLUEPRINT_VERSION && hutCheck.ok && hutCheck.stats.parts === 6 && hutCheck.stats.required.total === 3 && hutCheck.stats.tiles === 1 && hut.parts.filter((p) => p.type === 'foundation_sq').length === 1 && hut.parts.some((p) => p.type === 'wall_doorway') && hut.parts.some((p) => p.slabRole === 'roof') && bp.validateBlueprint(hutLegacy).ok && !bp.validateBlueprint(hutTampered).ok && !bp.isBotEligibleBlueprint(hut) && bp.validateBotBlueprint(hut).errors.some((e) => /1x1 hut is sandbox-only/.test(e)),
     { hutCheck, legacy: bp.validateBlueprint(hutLegacy).errors, tampered: bp.validateBlueprint(hutTampered).errors });
   for (const [x, z, label] of [[216.25, 116.55, 'sloping spawn hillside'], [-110, -54, 'uneven slope'], [-221, -134, 'flat test field'], [0, 0, 'open slope']]) {
     const fit = bp.fitSingleRoomHutToTerrain({ x, z }, { preferYaw: 0, seed: 'fit-' + label });
@@ -85,6 +87,42 @@ try {
   }
   const ocean = bp.fitSingleRoomHutToTerrain({ x: 0, z: 0 }, { sampler: () => 0, seed: 'ocean' });
   check('the last-resort hut still refuses where even one foundation cannot be placed: underwater returns a clear reason and no blueprint', ocean.ok === false && /underwater|shoreline/.test(ocean.reason) && ocean.blueprint === undefined, ocean);
+
+  // ---- compact 1x2 bot minimum + v2/legacy bot eligibility ------------------
+  {
+    const compact = bp.generateBlueprint({ style: 'compact', seed: 'compact-unit' });
+    const cv = bp.validateBlueprint(compact), cb = bp.validateBotBlueprint(compact);
+    const fnd = compact.parts.filter((p) => p.type === 'foundation_sq').length;
+    const cbSlot = compact.slots.find((s) => s.accepts.includes('tool_cupboard')), bagSlot = compact.slots.find((s) => s.accepts.includes('sleeping_bag'));
+    check('compact style is the explicit 1x2 (6 m x 3 m) bot minimum: 2 foundations, 6 perimeter walls + 1 doorway, 2 roof slabs, and required door/small_chest/furnace/sleeping_bag/tool_cupboard slots with no optional slots; validates and is bot-eligible',
+      compact.style === 'compact' && compact.layout === bp.COMPACT_LAYOUT && compact.version === 2 && cv.ok && cb.ok && fnd === 2 && compact.parts.length === 10 &&
+      cv.stats.required.total === 5 && cv.stats.required.sleepingBags === 1 && cv.stats.required.toolCupboards === 1 && cv.stats.tiles === 2 && cv.stats.counts.walls === 6 && cv.stats.counts.doorways === 1 && cv.stats.counts.roofs === 2 &&
+      compact.footprint.width === 6 && compact.footprint.depth === 3 && compact.storeys === 1 && compact.parts.every((p) => bp.PIECE_TYPES.has(p.type)) &&
+      cbSlot && cbSlot.required && cbSlot.pose.hostPartId.startsWith('foundation:') && ['foundation_sq', 'floor_sq'].includes(compact.parts.find((p) => p.id === cbSlot.pose.hostPartId).type) &&
+      bagSlot && bagSlot.required && compact.slots.every((s) => s.required), { stats: cv.stats, errors: cv.errors });
+    const tampered = clone(compact); tampered.slots.find((s) => s.id === 'tool-cupboard-required-1').pose.x = 0.5;
+    check('compact template validation is exact: a moved required slot pose is refused; the explicit poses leave a walkable, collision-free interior (validator BFS)',
+      !bp.validateBlueprint(tampered).ok && bp.validateBlueprint(tampered).errors.some((e) => /do not match the supported template/.test(e)), bp.validateBlueprint(tampered).errors);
+    const madeC = bp.materializeBlueprint(compact, { x: 10, z: 20, yaw: 0.4, baseY: 30, owner: 'compact-mat' });
+    const cups = madeC.deployables.filter((d) => d.type === 'tool_cupboard'), bags = madeC.deployables.filter((d) => d.type === 'sleeping_bag');
+    check('materializing a compact bot blueprint stamps real owned records for the Tool Cupboard (authorized: [] — never auto-authorized) and Sleeping Bag (default name, cooldownUntil 0) on the right hosts',
+      madeC.builds.length === 10 && madeC.deployables.length === 5 && !!madeC.install.filled['tool-cupboard-required-1'] && !!madeC.install.filled['sleeping-bag-required-1'] &&
+      cups.length === 1 && bags.length === 1 && Array.isArray(cups[0].authorized) && cups[0].authorized.length === 0 && bags[0].data.name === 'Sleeping Bag' && bags[0].data.cooldownUntil === 0 &&
+      madeC.builds.find((b) => b.nid === cups[0].data.hostNid).type === 'foundation_sq' && madeC.builds.find((b) => b.nid === bags[0].data.hostNid).type === 'foundation_sq' &&
+      cups[0].data.supportType === 'foundation_sq' && bags[0].data.supportType === 'foundation_sq', { cups, bags });
+    // v2 without the new required slots is refused; v1 legacy is readable but not bot-eligible.
+    const genT = bp.generateBlueprint({ style: 'townhouse', seed: 'townhouse1' });
+    const noBag = clone(genT); noBag.slots = noBag.slots.filter((s) => !s.accepts.includes('sleeping_bag'));
+    const noCup = clone(genT); noCup.slots = noCup.slots.filter((s) => !s.accepts.includes('tool_cupboard'));
+    check('a v2 generated blueprint without the required Sleeping Bag or Tool Cupboard is rejected by validateBlueprint and validateBotBlueprint',
+      !bp.validateBlueprint(noBag).ok && bp.validateBlueprint(noBag).errors.some((e) => /required sleeping bag/.test(e)) && !bp.validateBlueprint(noCup).ok && bp.validateBlueprint(noCup).errors.some((e) => /required tool cupboard/.test(e)),
+      { noBag: bp.validateBlueprint(noBag).errors.slice(0, 4), noCup: bp.validateBlueprint(noCup).errors.slice(0, 4) });
+    const oldTown = clone(genT);
+    oldTown.version = bp.LEGACY_BLUEPRINT_VERSION; oldTown.slots = oldTown.slots.filter((s) => !s.accepts.includes('sleeping_bag') && !s.accepts.includes('tool_cupboard'));
+    const oldV = bp.validateBlueprint(oldTown), oldB = bp.validateBotBlueprint(oldTown);
+    check('a v1 (pre-retrofit) generated blueprint without bag/cupboard still validates for inspection/restore but is explicitly NOT bot-eligible (legacy)',
+      oldV.ok && !bp.isBotEligibleBlueprint(oldTown) && oldB.ok === false && oldB.errors.some((e) => /version 2/.test(e)) && oldB.errors.some((e) => /Sleeping Bag/.test(e)) && oldB.errors.some((e) => /Tool Cupboard/.test(e)), { valid: oldV.ok, errors: oldV.errors.slice(0, 4), botErrors: oldB.errors });
+  }
   const t = bp.generateBlueprint({ style: 'tower', seed: 'same-seed' });
   const stairParts = t.parts.filter((p) => p.role === 'stairs');
   const floorsAt = [0, 1, 2].map((l) => new Set(t.parts.filter((p) => (p.role === 'foundation' && l === 0) || (p.slabRole === 'floor' && p.storey === l)).map((p) => p.grid.cell.join(','))));
@@ -194,7 +232,7 @@ try {
   rough.handleOp(carol, { op: 'chat:send', text: '/basegen townhouse townhouse1', target: [roughTarget.x, roughTarget.y, roughTarget.z] });
   reply = carol.sent.filter((m) => m.t === 'chat' && m.system).pop();
   const roughInstall = rough.baseBlueprints[0], roughFoundations = roughInstall ? roughInstall.buildUids.slice(0, roughInstall.blueprint.parts.filter((p) => p.role === 'foundation').length).map((u) => rough.world.builds.get(u)) : [];
-  check('on the uneven slope that used to be refused, /basegen townhouse now fits a real rotated larger building with individual terrain-following foundation skirts instead of falling back to a 1x1 hut', reply && /^Generated Two-storey townhouse \[townhouse, seed "townhouse1#3"\]/.test(reply.text) && rough.world.builds.size === 71 && rough.world.deployables.size === 4 && rough.baseBlueprints.length === 1 &&
+  check('on the uneven slope that used to be refused, /basegen townhouse now fits a real rotated larger building with individual terrain-following foundation skirts instead of falling back to a 1x1 hut', reply && /^Generated Two-storey townhouse \[townhouse, seed "townhouse1#3"\]/.test(reply.text) && rough.world.builds.size === 71 && rough.world.deployables.size === 6 && rough.baseBlueprints.length === 1 &&
     roughInstall.blueprint.style === 'townhouse' && roughInstall.blueprint.storeys === 2 && roughInstall.blueprint.layout === undefined && bp.validateBlueprint(roughInstall.blueprint).ok && rough.chatLog.length === 1 &&
     roughFoundations.length === 16 && roughFoundations.every((f) => f.d.top === roughInstall.origin.baseY && f.d.bottom <= f.d.top - 0.9) && Math.min(...roughFoundations.map((f) => f.d.bottom)) < roughInstall.origin.baseY - 1.5, { reply, builds: rough.world.builds.size, deploys: rough.world.deployables.size, origin: roughInstall && roughInstall.origin, bottoms: roughFoundations.map((f) => f.d.bottom) });
   // Same larger-on-slope behaviour on the naturally sloping spawn hillside,
@@ -205,7 +243,7 @@ try {
   slopeRoom.handleOp(dave, { op: 'chat:send', text: '/basegen tower steep-test', target: [slopeTarget.x, slopeTarget.y, slopeTarget.z] });
   reply = dave.sent.filter((m) => m.t === 'chat' && m.system).pop(); const slopeInstall = slopeRoom.baseBlueprints[0];
   const slopeFoundations = slopeInstall ? slopeInstall.buildUids.slice(0, slopeInstall.blueprint.parts.filter((p) => p.role === 'foundation').length).map((u) => slopeRoom.world.builds.get(u)) : [];
-  check('on the steep spawn hillside /basegen tower places without refusing and chooses a 42-piece rotated lodge rather than a hut: terrain selects the uphill-facing yaw, slides the anchor along the aim to stay off the player, and gives foundations deep terrain-following skirts', reply && /^Generated L-shaped lodge \[lodge, seed "steep-test#3"\]/.test(reply.text) && /anchor moved 4\.5 m along your aim/.test(reply.text) && slopeRoom.world.builds.size === 42 && slopeRoom.world.deployables.size === 4 && slopeInstall && slopeInstall.blueprint.style === 'lodge' && slopeInstall.blueprint.parts.length === 42 && slopeInstall.origin.yaw !== 0 &&
+  check('on the steep spawn hillside /basegen tower places without refusing and chooses a 42-piece rotated lodge rather than a hut: terrain selects the uphill-facing yaw, slides the anchor along the aim to stay off the player, and gives foundations deep terrain-following skirts', reply && /^Generated L-shaped lodge \[lodge, seed "steep-test#3"\]/.test(reply.text) && /anchor moved 4\.5 m along your aim/.test(reply.text) && slopeRoom.world.builds.size === 42 && slopeRoom.world.deployables.size === 6 && slopeInstall && slopeInstall.blueprint.style === 'lodge' && slopeInstall.blueprint.parts.length === 42 && slopeInstall.origin.yaw !== 0 &&
     Math.abs(slopeInstall.origin.z - (slopeTarget.z - 4.5)) < 1e-9 && slopeFoundations.length === 12 && slopeFoundations.some((f) => f.d.bottom < slopeInstall.origin.baseY - 1.5) && slopeFoundations.every((f) => f.d.bottom <= f.d.top - 0.9), { reply, origin: slopeInstall && slopeInstall.origin, bottoms: slopeFoundations.map((f) => f.d.bottom) });
   const saved = r.exportState();
   check('placed build/deployable records and installation metadata are part of the ordinary persistent room export', saved.baseBlueprints.length === 1 && saved.baseBlueprints[0].owner === install.owner && saved.builds.length === install.buildUids.length && saved.deployables.length === install.deployUids.length && saved.baseBlueprints[0].blueprint.schema === bp.BLUEPRINT_SCHEMA, { savedbp: saved.baseBlueprints.length, builds: saved.builds.length, deploys: saved.deployables.length });
@@ -214,9 +252,28 @@ try {
   const exportAgain = restoredRoom.exportState();
   check('a second export after restore keeps the base metadata (install records are recognised room state, not dropped as unknown extras)', exportAgain.baseBlueprints.length === 1 && exportAgain.baseBlueprints[0].blueprint.parts.length === saved.baseBlueprints[0].blueprint.parts.length && exportAgain.builds.length === saved.builds.length, { bp: exportAgain.baseBlueprints.length });
 
+  // ---- /basegen compact (1x2 bunk with bag + cupboard) + sandbox hut -------
+  {
+    const cr = makeRoom('basegen_unit_compact'); const erin = human(cr, 'Erin');
+    const ct = aimAtGround(erin, -221, -134);
+    cr.handleOp(erin, { op: 'chat:send', text: '/basegen compact compact1', target: [ct.x, ct.y, ct.z] });
+    const creply = erin.sent.filter((m) => m.t === 'chat' && m.system).pop(); const ci = cr.baseBlueprints[0];
+    const cd = ci ? ci.deployUids.map((u) => cr.world.deployables.get(u)) : [];
+    check('/basegen compact places the 1x2 compact bunk as real records: 10 pieces and 5 real deployables incl. Sleeping Bag + Tool Cupboard; it is bot-eligible while the sandbox 1x1 hut stays ineligible',
+      creply && /^Generated Compact bunk \[compact, seed "compact1"\]/.test(creply.text) && cr.world.builds.size === 10 && cr.world.deployables.size === 5 &&
+      ci && ci.blueprint.style === 'compact' && ci.blueprint.layout === bp.COMPACT_LAYOUT && cd.filter((d) => d.type === 'sleeping_bag').length === 1 && cd.filter((d) => d.type === 'tool_cupboard').length === 1 &&
+      cd.every((d) => d && d.owner === ci.owner) && !bp.isBotEligibleBlueprint(bp.generateHutBlueprint('x')),
+      { reply: creply && creply.text, b: cr.world.builds.size, d: cr.world.deployables.size, types: cd.map((d) => d && d.type) });
+    const hr = makeRoom('basegen_unit_sandbox_hut'); const frank = human(hr, 'Frank');
+    const ht = aimAtGround(frank, -221, -134);
+    hr.handleOp(frank, { op: 'chat:send', text: '/basegen hut sandbox1', target: [ht.x, ht.y, ht.z] });
+    const hreply = frank.sent.filter((m) => m.t === 'chat' && m.system).pop();
+    check('/basegen hut still works as the sandbox-only 1x1 template (never accepted as a bot target)', hreply && /^Generated Compact hut \[hut, seed "sandbox1"\]/.test(hreply.text) && hr.world.builds.size === 6 && hr.world.deployables.size === 3 && !bp.isBotEligibleBlueprint(hr.baseBlueprints[0].blueprint), { reply: hreply && hreply.text, b: hr.world.builds.size, d: hr.world.deployables.size });
+  }
+
   // ---- standalone validator reports useful summary --------------------------
   const finalStats = goodCheck.stats;
-  check('validator summary reports storeys/styles, required vs optional counts, door/airlock/entrance counts and minimum structural stability', goodCheck.ok && finalStats.required.doors === finalStats.counts.doorways && finalStats.required.doors >= 2 && finalStats.required.furnaces === 1 && finalStats.required.chests === 1 && finalStats.optional > 0 && finalStats.airlocks >= 1 && finalStats.minimumStability > 0 && typeof finalStats.minimumStability === 'number', finalStats);
+  check('validator summary reports storeys/styles, required vs optional counts (incl. Sleeping Bag + Tool Cupboard), tiles, door/airlock/entrance counts and minimum structural stability', goodCheck.ok && finalStats.required.doors === finalStats.counts.doorways && finalStats.required.doors >= 2 && finalStats.required.furnaces === 1 && finalStats.required.chests === 1 && finalStats.required.sleepingBags === 1 && finalStats.required.toolCupboards === 1 && finalStats.tiles >= 2 && finalStats.optional > 0 && finalStats.airlocks >= 1 && finalStats.minimumStability > 0 && typeof finalStats.minimumStability === 'number', finalStats);
 } catch (e) {
   console.error(e && e.stack || e);
   checks.push(false);

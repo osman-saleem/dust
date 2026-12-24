@@ -11,9 +11,10 @@
 // Run: node dbg/task8_radial_rotate.js   (expects http://localhost:8021 serving)
 const path = require('path');
 const puppeteer = require('./virtual_input');
+const { grantLegacyKit } = require('./probe_kit');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
-const URL = 'http://localhost:8021/index.html';
+const URL = (process.env.BASE_URL || 'http://localhost:8021') + '/index.html';
 const SHOT = process.env.SHOT ? path.join(__dirname, 'task8_radial_hold.png') : null;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const PIECES = ['foundation_sq', 'foundation_tri', 'wall', 'wall_window', 'wall_doorway', 'floor_sq', 'floor_tri', 'stairs', 'l_stairs', 'u_stairs'];
@@ -32,6 +33,9 @@ const PIECES = ['foundation_sq', 'foundation_tri', 'wall', 'wall_window', 'wall_
   await page.goto(URL, { waitUntil: 'domcontentloaded', timeout: 180000 });
   await page.waitForFunction('window.__island && window.__island.build', { timeout: 60000 });
   await sleep(250);
+  // Base-game handoff: restore the historical 20-stack starter kit (build plan
+  // on hotbar 2) as an explicit fixture for the build radial probe.
+  await grantLegacyKit(page);
 
   const wedgeCenter = (idx) => page.evaluate((i) => {
     const w = document.querySelectorAll('#radial .wedge')[i];

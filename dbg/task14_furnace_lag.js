@@ -7,6 +7,7 @@
 // counts around the player-visible actions.
 // Run: node dbg/task14_furnace_lag.js   (expects http://localhost:8021)
 const puppeteer = require('./virtual_input');
+const { grantLegacyKit } = require('./probe_kit');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const URL = (process.env.BASE_URL || 'http://localhost:8021') + '/index.html?room=furnacelag_' + Date.now();
@@ -25,6 +26,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   page.on('pageerror', (e) => errs.push('PAGEERROR ' + e.message));
   await page.goto(URL + '?room=furnace_lag_' + Date.now(), { waitUntil: 'domcontentloaded', timeout: 180000 });
   await page.waitForFunction('window.__island && window.__island.deploy && window.__island.build && window.__island.inventory', { timeout: 60000 });
+  // Base-game handoff: restore the historical 20-stack starter kit (six
+  // furnaces in upper slot 1, axe selected) as an explicit fixture.
+  await grantLegacyKit(page);
 
   // Real animation-frame monitor plus a stable snapshot of renderer state.
   await page.evaluate(() => {
@@ -111,8 +115,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   check('holstering the furnace back to the axe is also smooth', holster.vm === 'axe' && Math.max(...holster.frames) < 80 && holster.after.programs === holster.before.programs && holster.after.visiblePointLights === holster.before.visiblePointLights, { maxFrameMs: +Math.max(...holster.frames).toFixed(1), before: holster.before, after: holster.after });
 
   // ---------- actual world placement on a foundation ----------
-  const setup = await page.evaluate(() => {
+  const setup = await page.evaluate(async () => {
     const isl = window.__island, p = isl.player.pos;
+    // Base-game prerequisite: the foundation below costs 200 Wood and needs the
+    // build_plan fixture; stage wood in a free upper slot and sync first.
+    isl.inventory.slots[23] = { id: 'wood', count: 400 };
+    renderSlots(); isl.multiplayer.syncLoadoutNow(true);
+    await new Promise((r) => setTimeout(r, 280));
     let main = null;
     for (const [dx, dz] of [[2, -3], [3, -3], [-2, -3], [2, 3], [-2, -4], [4, -2], [0, -4], [0, 4], [4, 0], [-4, 0], [6, 2], [-6, 2]]) {
       const r = isl.build.placeAt('foundation_sq', { type: 'foundation_sq', x: p.x + dx, z: p.z + dz, yaw: 0 });

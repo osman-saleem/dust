@@ -19,6 +19,8 @@ const { BaseManager } = require('./base-manager');
 const { TerrainWalker } = require('./terrain-navigation');
 const { AgentActivityRuntime } = require('./activities');
 const { ConstructionRuntime } = require('./construction');
+const { KnowledgeRuntime } = require('./knowledge');
+const { DiscoveryRuntime } = require('./discovery');
 const rules = require('../../shared/game-rules');
 const { PLAYER_COLORS, BACKPACK_SLOTS, ARROW_SPEED, ARROW_GRAVITY, ARROW_EYE_HEIGHT } = config;
 
@@ -27,7 +29,9 @@ const MAX_ROUTE_POINTS = 64;
 const MAX_EVENTS = 200;
 const DEFAULT_SPEED = 2.4;
 const BOT_ID_RE = /^[A-Za-z0-9_-]{3,40}$/;
-const BOT_TOOLS = new Set(['', 'axe', 'pickaxe', 'bow', 'rifle', 'uzi']);
+// Held-item vocabulary for bots. Tools (rock/stone/metal tiers, hammer) and the
+// torch are ordinary held items; weapons stay for the tactical runtimes.
+const BOT_TOOLS = new Set(['', 'axe', 'pickaxe', 'rock', 'stone_axe', 'stone_pickaxe', 'torch', 'hammer', 'bow', 'rifle', 'uzi']);
 // The same downward acceleration as the browser player (shared/game-rules.js).
 // BOT_GROUND_SNAP mirrors the client's SNAP_DIST: a floor within one step is
 // followed, a floor that disappears from under the feet by more means a fall.
@@ -125,6 +129,9 @@ class AgentRuntime {
     this.worker = new WorkerRunner(room, this);
     this.jobs = new JobBoard();
     this.constructions = new ConstructionRuntime(this); // Slice B physical construction ledgers
+    this.knowledge = new KnowledgeRuntime(this); // Slice C limited knowledge (per bot + per team)
+    this.discovery = new DiscoveryRuntime(this); // Slice C exploration, utility work choice, survival pre-emption
+    this.knowledgeSeed = 0;
     this.baseManagers = new Map();
     this.tactics = null; // opt-in Phase 6 tactical runtime
     this.missions = null; // opt-in Phase 7 campaign / mission runtime
@@ -329,6 +336,10 @@ class AgentRuntime {
     // Slice B: construction ledgers reconcile from real world records, then
     // dispatch at most one concrete physical work order to an idle builder.
     if (this.constructions) this.constructions.tick();
+    // Slice C: perception -> knowledge; survival pre-empts safely; idle bots
+    // search or take a utility-chosen job. It hands work to the same worker /
+    // action / mover path below and never mutates the world itself.
+    if (this.discovery) this.discovery.tick();
     for (const rec of this.bots.values()) {
       const p = rec.player;
       if (world.players.get(rec.id) !== p) continue;
@@ -427,7 +438,8 @@ class AgentRuntime {
         player: { ...rec.player },
       });
     }
-    return { nextBotSeq: this.nextBotSeq, bots, constructions: this.constructions ? this.constructions.exportState() : [] };
+    return { nextBotSeq: this.nextBotSeq, bots, constructions: this.constructions ? this.constructions.exportState() : [],
+      knowledge: this.knowledge ? this.knowledge.exportState() : null, discovery: this.discovery ? this.discovery.exportState() : null };
   }
 
   restoreState(raw) {
@@ -442,6 +454,8 @@ class AgentRuntime {
     if (this.worldView) this.worldView.resetMemory();
     this.jobs = new this.jobs.constructor();
     if (this.constructions) this.constructions.reset();
+    if (this.knowledge) this.knowledge.reset();
+    if (this.discovery) this.discovery.reset();
     this.baseManagers.clear();
     if (this.missions) this.missions.reset();
     if (this.terrainWalker) this.terrainWalker.reset();
@@ -473,7 +487,35 @@ class AgentRuntime {
       const suffix = /^bot-(\d+)$/.exec(id);
       if (suffix) this.nextBotSeq = Math.max(this.nextBotSeq, Number(suffix[1]) + 1);
     }
+    // The derived WorldView catalog always follows authoritative world
+    // records, so a restart never depends on a client list to target known
+    // physical scenery (and an unserialized catalog row is not knowledge).
+    this._restoreWorldViewCatalogs();
+    if (this.knowledge) this.knowledge.restoreState(saved.knowledge);
+    if (this.discovery) this.discovery.restoreState(saved.discovery);
     return true;
+  }
+
+  _restoreWorldViewCatalogs() {
+    const v = this.worldView, w = this.room.world;
+    if (!v || !w) return;
+    const fin = (n) => Number.isFinite(Number(n));
+    for (const [id, r] of w.resources) {
+      if (!r || v.resourceCatalog.has(id) || !fin(r.x) || !fin(r.z) || !r.type) continue;
+      v.addResource({ id, type: r.type, x: Number(r.x), y: Number(r.y) || 0, z: Number(r.z), radius: r.radius, scale: r.scale });
+    }
+    for (const [index, r] of w.trees) {
+      if (!r || v.treeCatalog.has(Number(index)) || !fin(r.x) || !fin(r.z)) continue;
+      v.addTree({ index: Number(index), x: Number(r.x), y: Number(r.y) || 0, z: Number(r.z), radius: r.radius, species: r.species });
+    }
+    for (const [id, r] of w.hemp) {
+      if (!r || v.hempCatalog.has(id) || !fin(r.x) || !fin(r.z)) continue;
+      v.addHemp({ id, x: Number(r.x), y: Number(r.y) || 0, z: Number(r.z), radius: r.radius, scale: r.scale, yaw: r.yaw });
+    }
+    for (const [id, r] of w.berries) {
+      if (!r || v.berryCatalog.has(id) || !fin(r.x) || !fin(r.z)) continue;
+      v.addBerry({ id, x: Number(r.x), y: Number(r.y) || 0, z: Number(r.z), radius: r.radius, scale: r.scale, yaw: r.yaw });
+    }
   }
 
   // The room uses these two small aim helpers before calling its ordinary

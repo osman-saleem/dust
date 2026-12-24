@@ -17,9 +17,12 @@ const { clampNum, cleanText, cloneStacks } = require('../util');
 const furnace = require('../furnace');
 const blueprints = require('../base-blueprints');
 
-const { ITEMS, SWING_CFG, RESOURCE_TYPES, RESOURCE_NODE_HITS, TREE_WOOD_PER_HIT, LOG_WOOD_PER_HIT, HEMP_REWARD } = rules;
+const { ITEMS, SWING_CFG, RESOURCE_TYPES, RESOURCE_NODE_HITS, TREE_WOOD_TOTAL, TREE_HITS, LOG_HITS, LOG_WOOD_TOTAL,
+  HEMP_REWARD, DEPLOYABLE_DIMS, SLEEPING_BAG_DEFAULT_NAME,
+  BERRY_EAT_MS, BERRY_HUNGER_RESTORE, BERRY_WATER_RESTORE, BERRY_REGROW_MS, BERRY_SLICES_PER_BUSH,
+  toolCanHarvest, toolSwingInterval, toolYieldForHit } = rules;
 const isDoorType = pieces.isDoorType;
-const { CHOP_HITS, LOG_HITS, ARROW_EYE_HEIGHT, BACKPACK_SLOTS, MAX_STACK, FURNACE_WOOD_CAPACITY,
+const { ARROW_EYE_HEIGHT, BACKPACK_SLOTS, MAX_STACK, FURNACE_WOOD_CAPACITY,
   FURNACE_ORE_KINDS, CHEST_GRIDS, GUN_SPECS } = config;
 
 const CHOP_REACH = 4.0;
@@ -234,6 +237,8 @@ function deployRadius(type) {
   if (type === 'furnace') return 0.50;
   if (isDoorType(type)) return 0.30;
   if (type === 'ladder') return 0.20;
+  if (type === 'sleeping_bag') return Math.max(DEPLOYABLE_DIMS.sleeping_bag.width, DEPLOYABLE_DIMS.sleeping_bag.depth) / 2;
+  if (type === 'tool_cupboard') return Math.hypot(DEPLOYABLE_DIMS.tool_cupboard.width, DEPLOYABLE_DIMS.tool_cupboard.depth) / 2;
   return 0.25;
 }
 
@@ -352,12 +357,15 @@ class ActionRuntime {
       case 'equip': return this._prepareEquip(rec, act);
       case 'gather': return this._prepareGather(rec, act);
       case 'pick_hemp': return this._prepareHemp(rec, act);
+      case 'pick_berry': return this._prepareBerryPick(rec, act);
+      case 'eat': return this._prepareEat(rec, act);
       case 'craft': return this._prepareCraft(rec, act);
       case 'deposit':
       case 'withdraw': return this._prepareTransfer(rec, act);
       case 'pickup': return this._preparePickup(rec, act);
       case 'build': return this._prepareBuild(rec, act);
       case 'place': return this._preparePlace(rec, act);
+      case 'cupboard_authorize': return this._prepareCupboardAuthorize(rec, act);
       case 'load_furnace':
       case 'operate_furnace':
       case 'unload_furnace': return this._prepareFurnace(rec, act);
@@ -385,45 +393,94 @@ class ActionRuntime {
     return { ok: true, result: { tool: item } };
   }
 
+  // The ONLY point a harvest action may aim at is derived from the live
+  // authoritative world record's CURRENT position. A caller-supplied point is
+  // merely a request: it can be stale after a client-respawn relocated the
+  // same slot, and it can never create or stand in for a world entity.
+  _harvestAnchor(entry) {
+    if (!entry) return null;
+    const x = Number(entry.x), y = Number(entry.y), z = Number(entry.z);
+    if (![x, y, z].every(Number.isFinite)) return null;
+    return [x, y + 0.5, z];
+  }
+
   _prepareGather(rec, act) {
     const params = act.params, p = rec.player;
     const kind = params.kind;
-    const tool = kind === 'tree' || kind === 'log' ? 'axe' : kind === 'resource' ? 'pickaxe' : '';
-    if (!tool) return { ok: false, reason: 'unknown_gather_target' };
-    if (p.tool !== tool) return { ok: false, reason: 'wrong_tool', detail: { expected: tool, held: p.tool || null } };
+    const targetKind = kind === 'tree' || kind === 'log' ? kind : kind === 'resource' ? 'node' : '';
+    if (!targetKind) return { ok: false, reason: 'unknown_gather_target' };
+    // Shared tool table: axe/stone_axe/rock chop trees+logs, pickaxe/
+    // stone_pickaxe/rock mine nodes. The held tool decides the yield and swing
+    // interval for this hit (no per-tool branches below).
+    const tool = p.tool;
+    if (!toolCanHarvest(tool, targetKind)) {
+      return { ok: false, reason: 'wrong_tool', detail: {
+        expected: targetKind === 'node' ? 'pickaxe' : 'axe',
+        eligible: targetKind === 'node' ? ['pickaxe', 'stone_pickaxe', 'rock'] : ['axe', 'stone_axe', 'rock'],
+        held: tool || null,
+      } };
+    }
     if (countInventory(rec, tool) < 1) return { ok: false, reason: 'missing_tool', detail: { tool } };
-    const point = pointOf(params.point || params.hit);
-    if (!point) return { ok: false, reason: 'missing_hit_point' };
-    const near = this._nearTarget(rec, point, CHOP_REACH);
-    if (near) return { ok: false, reason: near };
+    // The requested aim point still has to be a plausible in-reach facing
+    // point (keeps the ordinary protocol validation), but it is not the
+    // target: the anchor below is what actually gets hit and paid out.
+    const requested = pointOf(params.point || params.hit);
+    if (!requested) return { ok: false, reason: 'missing_hit_point' };
+    const nearRequested = this._nearTarget(rec, requested, CHOP_REACH);
+    if (nearRequested) return { ok: false, reason: nearRequested };
     const cfg = SWING_CFG[tool];
+    const interval = toolSwingInterval(tool, targetKind);
     const cd = this.cooldowns.get(rec.id) || 0;
     if (this.nowMs + 1e-9 < cd) return { ok: false, reason: 'cooldown', detail: { remainingMs: Math.ceil(cd - this.nowMs) } };
-    const data = { kind, point, tool };
+    const data = { kind, tool };
+    let anchor;
     if (kind === 'tree' || kind === 'log') {
-      const index = Number(params.index);
+      const index = Number(params.index !== undefined ? params.index : params.i);
       if (!Number.isSafeInteger(index) || index < 0 || index > 200000) return { ok: false, reason: 'bad_target_index' };
       const map = kind === 'tree' ? this.room.world.trees : this.room.world.logs;
       const entry = map.get(index);
-      if (kind === 'tree' && entry && (entry.state !== 'alive' || entry.health <= 0)) return { ok: false, reason: 'target_gone' };
-      if (kind === 'log' && entry && (!entry.alive || entry.gone || entry.health <= 0)) return { ok: false, reason: 'target_gone' };
-      if (inventoryCapacity(rec, 'wood') < (kind === 'tree' ? TREE_WOOD_PER_HIT : LOG_WOOD_PER_HIT)) return { ok: false, reason: 'no_space' };
+      // A missing world record is NOT a fresh full-health target. Existence is
+      // a fact owned by room.world, never invented by an action.
+      if (!entry) return { ok: false, reason: 'target_gone' };
+      if (kind === 'tree' && (entry.state !== 'alive' || !(entry.health > 0))) return { ok: false, reason: 'target_gone' };
+      if (kind === 'log' && (!entry.alive || entry.gone || !(entry.health > 0))) return { ok: false, reason: 'target_gone' };
+      anchor = this._harvestAnchor(entry);
+      if (!anchor) return { ok: false, reason: 'target_unpositioned' };
+      // Exact next-hit share from the shared cumulative integer schedule.
+      const hits = kind === 'tree' ? TREE_HITS : LOG_HITS;
+      const base = kind === 'tree' ? TREE_WOOD_TOTAL : LOG_WOOD_TOTAL;
+      const remaining = Math.max(0, Number(entry.health));
+      const hitNo = Math.max(1, Math.min(hits, hits - remaining + 1));
+      const gain = toolYieldForHit(tool, base, hits, hitNo);
+      if (gain > 0 && inventoryCapacity(rec, 'wood') < gain) return { ok: false, reason: 'no_space' };
       data.index = index;
     } else {
       const id = cleanText(params.id, 64, '');
-      const type = params.nodeType || params.resourceType;
-      if (!Object.prototype.hasOwnProperty.call(RESOURCE_TYPES, type || '')) return { ok: false, reason: 'unknown_resource_type' };
-      if (!/^[a-z_]+-\d+$/.test(id) || !id.startsWith(type + '-')) return { ok: false, reason: 'bad_resource_id' };
+      const paramType = params.nodeType || params.resourceType;
+      if (!Object.prototype.hasOwnProperty.call(RESOURCE_TYPES, paramType || '')) return { ok: false, reason: 'unknown_resource_type' };
+      if (!/^[a-z_]+-\d+$/.test(id) || !id.startsWith(paramType + '-')) return { ok: false, reason: 'bad_resource_id' };
       const entry = this.room.world.resources.get(id);
-      if (entry && (!entry.alive || entry.health <= 0)) return { ok: false, reason: 'target_gone' };
+      if (!entry) return { ok: false, reason: 'target_gone' };
+      const type = RESOURCE_TYPES[entry.type] ? entry.type : paramType;
+      if (!RESOURCE_TYPES[type] || !id.startsWith(type + '-')) return { ok: false, reason: 'bad_resource_id' };
+      if (entry.alive === false || !(entry.health > 0)) return { ok: false, reason: 'target_gone' };
+      anchor = this._harvestAnchor(entry);
+      if (!anchor) return { ok: false, reason: 'target_unpositioned' };
+      const hitNo = Math.max(1, (Number(entry.hitsTaken) || 0) + 1);
       for (const [item, total] of Object.entries(RESOURCE_TYPES[type].rewards)) {
-        if (inventoryCapacity(rec, item) < Math.ceil(total / RESOURCE_NODE_HITS)) return { ok: false, reason: 'no_space' };
+        const amount = toolYieldForHit(tool, total, RESOURCE_NODE_HITS, hitNo);
+        if (amount > 0 && inventoryCapacity(rec, item) < amount) return { ok: false, reason: 'no_space' };
       }
       data.id = id; data.nodeType = type;
     }
+    // The actor must really be at the live entity's current position. A stale
+    // requested point near an emptied spot cannot satisfy this.
+    const nearAnchor = this._nearTarget(rec, anchor, CHOP_REACH);
+    if (nearAnchor) return { ok: false, reason: nearAnchor };
+    data.point = anchor;
     act.data = data;
     p.swing = { tool, t: 0 };
-    this.cooldowns.set(rec.id, this.nowMs + cfg.interval * 1000);
+    this.cooldowns.set(rec.id, this.nowMs + interval * 1000);
     return { ok: true, windupMs: cfg.duration * 1000 * cfg.impact, durationMs: cfg.duration * 1000 };
   }
 
@@ -431,25 +488,97 @@ class ActionRuntime {
     const id = cleanText(act.params.id || act.params.hempId, 64, '');
     if (!/^hemp-\d+$/.test(id)) return { ok: false, reason: 'bad_hemp_id' };
     const entry = this.room.world.hemp.get(id);
-    if (entry && !entry.alive) return { ok: false, reason: 'target_gone' };
-    const point = pointOf(act.params.point);
-    if (!point) return { ok: false, reason: 'missing_hit_point' };
-    const near = this._nearTarget(rec, point, CHOP_REACH);
+    if (!entry || entry.alive === false) return { ok: false, reason: 'target_gone' };
+    const requested = pointOf(act.params.point);
+    if (!requested) return { ok: false, reason: 'missing_hit_point' };
+    const nearRequested = this._nearTarget(rec, requested, CHOP_REACH);
+    if (nearRequested) return { ok: false, reason: nearRequested };
+    const anchor = this._harvestAnchor(entry);
+    if (!anchor) return { ok: false, reason: 'target_unpositioned' };
+    const near = this._nearTarget(rec, anchor, CHOP_REACH);
     if (near) return { ok: false, reason: near };
     if (inventoryCapacity(rec, HEMP_REWARD.item) < HEMP_REWARD.count) return { ok: false, reason: 'no_space' };
-    act.data = { id, point };
+    act.data = { id, point: anchor };
     return { ok: true, windupMs: 220, durationMs: 450 };
   }
 
   _impactHemp(rec, act) {
     const d = act.data, entry = this.room.world.hemp.get(d.id);
-    if (entry && !entry.alive) return { ok: false, reason: 'target_gone' };
+    if (!entry || entry.alive === false) return { ok: false, reason: 'target_gone' };
+    const anchor = this._harvestAnchor(entry);
+    if (!anchor || this._nearTarget(rec, anchor, CHOP_REACH)) return { ok: false, reason: 'target_gone' };
     if (inventoryCapacity(rec, HEMP_REWARD.item) < HEMP_REWARD.count) return { ok: false, reason: 'no_space' };
     addInventory(rec, HEMP_REWARD.item, HEMP_REWARD.count);
-    this.room.world.hemp.set(d.id, { alive: false, pickedBy: rec.id, pickedAt: Date.now() });
+    // Keep the physical plant's location/scale fields so snapshot/restore and
+    // a later /buildstatus scene refresh still know where this bush was.
+    this.room.world.hemp.set(d.id, { ...entry, alive: false, pickedBy: rec.id, pickedAt: Date.now() });
     const gained = { [HEMP_REWARD.item]: HEMP_REWARD.count };
     this.room.broadcast({ t: 'hemp:pick', id: d.id, alive: false, by: rec.id, gained });
     return { ok: true, result: { kind: 'hemp', id: d.id, gained } };
+  }
+
+  // ---- Slice C: real food from real bushes + shared consumption ------------
+  _berryRipeIndex(rec, id, now, preferred) {
+    const picked = rec && rec.picked && typeof rec.picked === 'object' ? rec.picked : {};
+    const ripe = (i) => { const at = Number(picked[String(i)]); return !(Number.isFinite(at) && now - at < BERRY_REGROW_MS); };
+    if (preferred !== undefined && preferred !== null) {
+      const i = Number(preferred);
+      return Number.isSafeInteger(i) && i >= 0 && i < BERRY_SLICES_PER_BUSH && ripe(i) ? i : -1;
+    }
+    for (let i = 0; i < BERRY_SLICES_PER_BUSH; i++) if (ripe(i)) return i;
+    return -1;
+  }
+  _prepareBerryPick(rec, act) {
+    const id = cleanText(act.params.id || act.params.berryId, 64, '');
+    if (!/^berry-\d+$/.test(id)) return { ok: false, reason: 'bad_berry_id' };
+    const entry = this.room.world.berries.get(id);
+    if (!entry) return { ok: false, reason: 'target_gone' };
+    const anchor = this._harvestAnchor(entry);
+    if (!anchor) return { ok: false, reason: 'target_unpositioned' };
+    const requested = pointOf(act.params.point);
+    if (requested) { const nearReq = this._nearTarget(rec, requested, CHOP_REACH); if (nearReq) return { ok: false, reason: nearReq }; }
+    const near = this._nearTarget(rec, anchor, CHOP_REACH);
+    if (near) return { ok: false, reason: near };
+    const index = this._berryRipeIndex(entry, id, Date.now(), act.params.index);
+    if (index < 0) return { ok: false, reason: 'no_ripe_berries' };
+    if (inventoryCapacity(rec, 'berries') < 1) return { ok: false, reason: 'no_space' };
+    act.data = { id, index, point: anchor };
+    return { ok: true, windupMs: 240, durationMs: 480 };
+  }
+  _impactBerryPick(rec, act) {
+    const d = act.data, entry = this.room.world.berries.get(d.id);
+    if (!entry) return { ok: false, reason: 'target_gone' };
+    const anchor = this._harvestAnchor(entry);
+    if (!anchor || this._nearTarget(rec, anchor, CHOP_REACH)) return { ok: false, reason: 'target_gone' };
+    const now = Date.now();
+    if (this._berryRipeIndex(entry, d.id, now, d.index) < 0) return { ok: false, reason: 'no_ripe_berries' };
+    if (inventoryCapacity(rec, 'berries') < 1) return { ok: false, reason: 'no_space' };
+    if (!entry.picked || typeof entry.picked !== 'object') entry.picked = {};
+    entry.picked[String(d.index)] = now;
+    this.room.world.berries.set(d.id, entry);
+    addInventory(rec, 'berries', 1);
+    const gained = { berries: 1 };
+    this.room.broadcast({ t: 'berry:pick', id: d.id, index: d.index, by: rec.id, at: now, gained });
+    return { ok: true, result: { kind: 'berry', id: d.id, index: d.index, gained } };
+  }
+  _prepareEat(rec, act) {
+    const itemId = typeof act.params.itemId === 'string' ? act.params.itemId : (act.params.food || 'berries');
+    if (itemId !== 'berries') return { ok: false, reason: 'unknown_food' };
+    if (countInventory(rec, itemId) < 1) return { ok: false, reason: 'item_not_in_inventory' };
+    act.data = { itemId };
+    return { ok: true, windupMs: BERRY_EAT_MS, durationMs: BERRY_EAT_MS };
+  }
+  _impactEat(rec, act) {
+    const itemId = act.data.itemId, p = rec.player;
+    if (countInventory(rec, itemId) < 1) return { ok: false, reason: 'item_not_in_inventory' };
+    removeInventory(rec, itemId, 1);
+    const applied = Math.min(BERRY_HUNGER_RESTORE, 100 - p.hunger);
+    const appliedWater = Math.min(BERRY_WATER_RESTORE, 100 - p.water);
+    p.hunger = Math.min(100, p.hunger + BERRY_HUNGER_RESTORE);
+    p.water = Math.min(100, p.water + BERRY_WATER_RESTORE);
+    this._broadcastState(rec);
+    this.room.broadcast({ t: 'player:fed', target: rec.id, food: itemId, amount: applied, appliedWater, hunger: p.hunger, water: p.water, by: rec.id });
+    return { ok: true, result: { kind: 'eat', itemId, consumed: 1, hunger: p.hunger, water: p.water, applied, appliedWater } };
   }
 
   _hitPayload(rec, act) {
@@ -462,14 +591,18 @@ class ActionRuntime {
 
   _impactGather(rec, act) {
     const p = rec.player, d = act.data, w = this.room.world;
-    if (p.tool !== d.tool || countInventory(rec, d.tool) < 1) return { ok: false, reason: 'missing_tool' };
+    const targetKind = d.kind === 'resource' ? 'node' : d.kind;
+    if (p.tool !== d.tool || !toolCanHarvest(d.tool, targetKind) || countInventory(rec, d.tool) < 1) return { ok: false, reason: 'missing_tool' };
     const hit = this._hitPayload(rec, act);
     if (d.kind === 'tree' || d.kind === 'log') {
-      const wood = d.kind === 'tree' ? TREE_WOOD_PER_HIT : LOG_WOOD_PER_HIT;
-      if (inventoryCapacity(rec, 'wood') < wood) return { ok: false, reason: 'no_space' };
       if (d.kind === 'tree') {
-        const t = w.trees.get(d.index) || { health: CHOP_HITS, state: 'alive' };
-        if (t.state !== 'alive' || t.health <= 0) return { ok: false, reason: 'target_gone' };
+        const t = w.trees.get(d.index);
+        if (!t || t.state !== 'alive' || !(t.health > 0)) return { ok: false, reason: 'target_gone' };
+        const anchor = this._harvestAnchor(t);
+        if (!anchor || this._nearTarget(rec, anchor, CHOP_REACH)) return { ok: false, reason: 'target_gone' };
+        const hitNo = Math.max(1, Math.min(TREE_HITS, TREE_HITS - Math.max(0, Number(t.health)) + 1));
+        const wood = toolYieldForHit(d.tool, TREE_WOOD_TOTAL, TREE_HITS, hitNo);
+        if (wood > 0 && inventoryCapacity(rec, 'wood') < wood) return { ok: false, reason: 'no_space' };
         t.health = Math.max(0, t.health - 1);
         const fell = t.health === 0;
         if (fell) {
@@ -478,25 +611,32 @@ class ActionRuntime {
           t.fallDir = [fx, fz];
         }
         w.trees.set(d.index, t);
-        addInventory(rec, 'wood', wood);
-        this.room.broadcast({ t: 'tree:hit', i: d.index, health: t.health, state: t.state, by: rec.id, fell, hit, fallDir: t.fallDir || [1, 0] });
-        return { ok: true, result: { kind: 'tree', index: d.index, health: t.health, state: t.state, fell, gained: { wood } } };
+        if (wood > 0) addInventory(rec, 'wood', wood);
+        this.room.broadcast({ t: 'tree:hit', i: d.index, health: t.health, state: t.state, by: rec.id, fell, hit, fallDir: t.fallDir || [1, 0], tool: d.tool, gained: { wood } });
+        return { ok: true, result: { kind: 'tree', index: d.index, tool: d.tool, health: t.health, state: t.state, fell, gained: { wood } } };
       }
-      const log = w.logs.get(d.index) || { health: LOG_HITS, alive: true, gone: false };
-      if (!log.alive || log.gone || log.health <= 0) return { ok: false, reason: 'target_gone' };
+      const log = w.logs.get(d.index);
+      if (!log || !log.alive || log.gone || !(log.health > 0)) return { ok: false, reason: 'target_gone' };
+      const anchor = this._harvestAnchor(log);
+      if (!anchor || this._nearTarget(rec, anchor, CHOP_REACH)) return { ok: false, reason: 'target_gone' };
+      const hitNo = Math.max(1, Math.min(LOG_HITS, LOG_HITS - Math.max(0, Number(log.health)) + 1));
+      const wood = toolYieldForHit(d.tool, LOG_WOOD_TOTAL, LOG_HITS, hitNo);
+      if (wood > 0 && inventoryCapacity(rec, 'wood') < wood) return { ok: false, reason: 'no_space' };
       log.health = Math.max(0, log.health - 1);
       if (log.health === 0) log.alive = false;
       w.logs.set(d.index, log);
-      addInventory(rec, 'wood', wood);
-      this.room.broadcast({ t: 'log:hit', i: d.index, health: log.health, alive: log.alive, by: rec.id, hit });
-      return { ok: true, result: { kind: 'log', index: d.index, health: log.health, alive: log.alive, gained: { wood } } };
+      if (wood > 0) addInventory(rec, 'wood', wood);
+      this.room.broadcast({ t: 'log:hit', i: d.index, health: log.health, alive: log.alive, by: rec.id, hit, tool: d.tool, gained: { wood } });
+      return { ok: true, result: { kind: 'log', index: d.index, tool: d.tool, health: log.health, alive: log.alive, gained: { wood } } };
     }
-    const node = w.resources.get(d.id) || { health: RESOURCE_NODE_HITS, hitsTaken: 0, alive: true };
-    if (node.alive === false || node.health <= 0) return { ok: false, reason: 'target_gone' };
+    const node = w.resources.get(d.id);
+    if (!node || node.alive === false || !(node.health > 0)) return { ok: false, reason: 'target_gone' };
+    const anchor = this._harvestAnchor(node);
+    if (!anchor || this._nearTarget(rec, anchor, CHOP_REACH)) return { ok: false, reason: 'target_gone' };
     const hitNo = Math.max(0, Number(node.hitsTaken) || 0) + 1;
     const rewards = RESOURCE_TYPES[d.nodeType].rewards, gained = {};
     for (const [item, total] of Object.entries(rewards)) {
-      const amount = Math.floor(total * hitNo / RESOURCE_NODE_HITS) - Math.floor(total * (hitNo - 1) / RESOURCE_NODE_HITS);
+      const amount = toolYieldForHit(d.tool, total, RESOURCE_NODE_HITS, hitNo);
       if (amount > 0) {
         if (inventoryCapacity(rec, item) < amount) return { ok: false, reason: 'no_space' };
         gained[item] = amount;
@@ -509,7 +649,7 @@ class ActionRuntime {
     w.resources.set(d.id, node);
     for (const [item, amount] of Object.entries(gained)) addInventory(rec, item, amount);
     this.room.broadcast({ t: 'resource:hit', id: d.id, health: node.health, hitsTaken: node.hitsTaken, alive: node.alive, by: rec.id, hit });
-    return { ok: true, result: { kind: 'resource', id: d.id, nodeType: d.nodeType, health: node.health, hitsTaken: node.hitsTaken, alive: node.alive, gained } };
+    return { ok: true, result: { kind: 'resource', id: d.id, nodeType: d.nodeType, tool: d.tool, health: node.health, hitsTaken: node.hitsTaken, alive: node.alive, gained } };
   }
 
   _prepareCraft(rec, act) {
@@ -737,6 +877,10 @@ class ActionRuntime {
         if (Math.abs((Number(q.y) || 0) - top) > 2) continue;
         if (polygonDistance(Number(q.x) || 0, Number(q.z) || 0, poly) < 0.28) return { ok: false, reason: 'overlaps_entity' };
       }
+      // Tool Cupboard protection: a covering cupboard requires this bot's
+      // stable id in its authorized list (same check as human build:add).
+      const fgate = typeof this.room._cupboardGate === 'function' ? this.room._cupboardGate(rec.id, x, z) : null;
+      if (fgate) return { ok: false, reason: fgate };
       act.data = { piece, x, z, yaw, poly, foundation: true, top, bottom };
       return { ok: true, windupMs: 650, durationMs: 650 };
     }
@@ -764,6 +908,8 @@ class ActionRuntime {
     }
     const near = this._nearTarget(rec, point, BUILD_REACH);
     if (near) return { ok: false, reason: near };
+    const bgate = typeof this.room._cupboardGate === 'function' ? this.room._cupboardGate(rec.id, point[0], point[2]) : null;
+    if (bgate) return { ok: false, reason: bgate };
     act.data = { piece, foundation: false, hostUid: host.uid, hostNid: host.nid, hostType: host.type, ...geo, point };
     return { ok: true, windupMs: piece === 'wall' || piece === 'wall_window' || piece === 'wall_doorway' ? 600 : 600, durationMs: 600 };
   }
@@ -772,6 +918,10 @@ class ActionRuntime {
     const d = act.data, p = rec.player, w = this.room.world;
     const piece = act.params.piece;
     if (countInventory(rec, 'build_plan') < 1) return { ok: false, reason: 'missing_build_plan' };
+    // Re-check Tool Cupboard authorization at impact (the wind-up is real time).
+    const gateX = d.foundation ? d.x : d.point[0], gateZ = d.foundation ? d.z : d.point[2];
+    const gate = typeof this.room._cupboardGate === 'function' ? this.room._cupboardGate(rec.id, gateX, gateZ) : null;
+    if (gate) return { ok: false, reason: gate };
     const cost = pieces.buildCost(piece, 'wood');
     if (!cost) return { ok: false, reason: 'unsupported_piece' };
     const missing = this._buildMissing(rec, piece);
@@ -828,27 +978,59 @@ class ActionRuntime {
 
   _preparePlace(rec, act) {
     const type = act.params.type || act.params.item;
-    if (!['chest', 'small_chest', 'furnace'].includes(type) && !isDoorType(type)) return { ok: false, reason: 'unsupported_deployable' };
+    if (!['chest', 'small_chest', 'furnace', 'sleeping_bag', 'tool_cupboard'].includes(type) && !isDoorType(type)) return { ok: false, reason: 'unsupported_deployable' };
     if (countInventory(rec, type) < 1) return { ok: false, reason: 'item_not_in_inventory' };
     const w = this.room.world;
-    const host = this._ownedBuild(rec, act.params.hostUid !== undefined ? act.params.hostUid : act.params.hostNid);
-    if (!host) return { ok: false, reason: 'unknown_host' };
-    let x, z, yaw, base;
-    if (isDoorType(type)) {
+    const door = isDoorType(type);
+    const rawHost = act.params.hostUid !== undefined ? act.params.hostUid : act.params.hostNid;
+    const host = rawHost !== undefined && rawHost !== null && rawHost !== '' ? this._ownedBuild(rec, rawHost) : null;
+    let x, z, yaw, base, hostNid = null, hostType = 'ground';
+    if (door) {
+      if (!host) return { ok: false, reason: 'unknown_host' };
       if (host.type !== 'wall_doorway') return { ok: false, reason: 'invalid_support' };
       x = host.d.mid[0]; z = host.d.mid[1]; yaw = host.d.yaw; base = host.d.base;
+      hostNid = host.nid; hostType = host.type;
+    } else if (type === 'sleeping_bag' && !host) {
+      // Sleeping bag accepts bare ground as well as foundations/floors. The
+      // authoritative ground height comes from the shared terrain sampler.
+      x = Number(act.params.x); z = Number(act.params.z); yaw = finite(act.params.yaw) ? Number(act.params.yaw) : 0;
+      if (!finite(x) || !finite(z)) return { ok: false, reason: 'bad_position' };
+      const heightAt = this.runtime.worldView && this.runtime.worldView.heightAt;
+      const ground = typeof heightAt === 'function' ? Number(heightAt(x, z)) : NaN;
+      if (!Number.isFinite(ground) || ground <= 0.2) return { ok: false, reason: 'invalid_ground' };
+      base = finite(act.params.base) ? Number(act.params.base) : ground;
+      if (Math.abs(base - ground) > 0.25) return { ok: false, reason: 'invalid_ground' };
     } else {
+      if (!host) return { ok: false, reason: 'unknown_host' };
       if (!['foundation_sq', 'foundation_tri', 'floor_sq', 'floor_tri'].includes(host.type)) return { ok: false, reason: 'invalid_support' };
       x = Number(act.params.x); z = Number(act.params.z); yaw = finite(act.params.yaw) ? Number(act.params.yaw) : 0; base = host.d.top;
       if (!finite(x) || !finite(z) || !Array.isArray(host.d.poly) || !pointInPoly(x, z, host.d.poly)) return { ok: false, reason: 'outside_support' };
       const r = deployRadius(type);
-      // Keep furniture inside its host slab by its bounding radius and clear
-      // of already placed deployables/bodies on the same level.
       for (const [vx, vz] of host.d.poly) if (Math.hypot(x - vx, z - vz) < r) return { ok: false, reason: 'overhangs_support' };
+      hostNid = host.nid; hostType = host.type;
+    }
+    if (type === 'tool_cupboard') {
+      // Same foundation/floor-only + 100 m spacing rules as the human op.
+      if (!host || !['foundation_sq', 'foundation_tri', 'floor_sq', 'floor_tri'].includes(host.type)) return { ok: false, reason: 'not_on_foundation' };
+      if (typeof this.room._validCupboardPlacement === 'function') {
+        const valid = this.room._validCupboardPlacement({ x, z, yaw, base });
+        if (!valid.ok) return { ok: false, reason: valid.reason || 'not_on_foundation' };
+      }
+      if (typeof this.room._cupboardSpacingConflict === 'function' && this.room._cupboardSpacingConflict(x, z)) return { ok: false, reason: 'cupboard_too_close' };
+    }
+    // Keep furniture/bag/cupboard clear of already placed deployables and
+    // other bodies on the same level by their bounding radius.
+    if (!door) {
+      const r = deployRadius(type);
       for (const other of w.deployables.values()) {
         if (isDoorType(other.type) || other.type === 'ladder') continue;
-        const dx = x - other.data.x, dz = z - other.data.z, min = r + deployRadius(other.type) + 0.03;
-        if (Math.abs((other.data.base || 0) - base) < 2 && dx * dx + dz * dz < min * min) return { ok: false, reason: 'overlaps_deployable' };
+        const od = other.data || {};
+        if (Math.abs((Number(od.base) || 0) - base) >= 2) continue;
+        // Oriented footprints: the Sleeping Bag (0.95 x 1.9) and Tool Cupboard
+        // (1.15 x 0.70) use the shared DEPLOYABLE_DIMS; small chest/furnace/
+        // chest keep their existing reserved boxes. A circle check would
+        // reject valid side-by-side compact-bunk poses (bag beside cupboard).
+        if (blueprints.boxesOverlap(blueprints.deployBox(type, x, z, yaw), blueprints.deployBox(other.type, Number(od.x) || 0, Number(od.z) || 0, Number(od.yaw) || 0), 0.03)) return { ok: false, reason: 'overlaps_deployable' };
       }
       for (const q of w.players.values()) {
         // The placer's own body never blocks its placement preview (the
@@ -859,35 +1041,54 @@ class ActionRuntime {
         if (Math.abs(q.y - base) < 2 && dx * dx + dz * dz < min * min) return { ok: false, reason: 'overlaps_entity' };
       }
     }
+    // Tool Cupboard protection: exactly the same covering-cupboard check as the
+    // human deploy:add/build:add ops (no owner bypass for bots).
+    const gate = typeof this.room._cupboardGate === 'function' ? this.room._cupboardGate(rec.id, x, z) : null;
+    if (gate) return { ok: false, reason: gate };
     const point = [x, base + 0.5, z];
     const near = this._nearTarget(rec, point, FURNACE_REACH);
     if (near) return { ok: false, reason: near };
-    act.data = { type, hostUid: host.uid, hostNid: host.nid, hostType: host.type, x, z, yaw, base };
+    act.data = { type, hostUid: host ? host.uid : null, hostNid, hostType, x, z, yaw, base };
     return { ok: true, windupMs: 450, durationMs: 450 };
   }
   _impactPlace(rec, act) {
     const d = act.data, w = this.room.world;
     if (countInventory(rec, d.type) < 1) return { ok: false, reason: 'item_not_in_inventory' };
-    const host = w.builds.get(d.hostUid);
-    if (!host || host.nid !== d.hostNid || host.owner !== rec.id) return { ok: false, reason: 'unknown_host' };
-    if ((isDoorType(d.type) && host.type !== 'wall_doorway') || (!isDoorType(d.type) && !host.d.poly)) return { ok: false, reason: 'invalid_support' };
+    // Re-check the live Tool Cupboard gate at impact; the wind-up is real time.
+    const gate = typeof this.room._cupboardGate === 'function' ? this.room._cupboardGate(rec.id, d.x, d.z) : null;
+    if (gate) return { ok: false, reason: gate };
+    const host = d.hostUid ? w.builds.get(d.hostUid) : null;
+    if (d.hostUid && (!host || host.nid !== d.hostNid || host.owner !== rec.id)) return { ok: false, reason: 'unknown_host' };
+    if (isDoorType(d.type) && (!host || host.type !== 'wall_doorway')) return { ok: false, reason: 'invalid_support' };
+    if (!isDoorType(d.type) && d.type !== 'sleeping_bag' && !host) return { ok: false, reason: 'invalid_support' };
+    if (d.type === 'tool_cupboard') {
+      if (!host || !['foundation_sq', 'foundation_tri', 'floor_sq', 'floor_tri'].includes(host.type)) return { ok: false, reason: 'not_on_foundation' };
+      if (typeof this.room._validCupboardPlacement === 'function') {
+        const valid = this.room._validCupboardPlacement({ x: d.x, z: d.z, yaw: d.yaw, base: d.base });
+        if (!valid.ok) return { ok: false, reason: valid.reason || 'not_on_foundation' };
+      }
+      if (typeof this.room._cupboardSpacingConflict === 'function' && this.room._cupboardSpacingConflict(d.x, d.z)) return { ok: false, reason: 'cupboard_too_close' };
+    }
     const nid = rec.nextDeployNid++;
     const uid = `${rec.id}:e${nid}`;
     let data, state;
     if (isDoorType(d.type)) {
       data = { hostNid: host.nid, x: d.x, z: d.z, base: d.base, yaw: d.yaw, open: false };
     } else {
-      data = { hostNid: host.nid, x: d.x, z: d.z, base: d.base, yaw: d.yaw, supportType: host.type };
+      data = { hostNid: d.hostNid !== null && d.hostNid !== undefined ? d.hostNid : (host ? host.nid : null), x: d.x, z: d.z, base: d.base, yaw: d.yaw, supportType: d.hostType || (host ? host.type : 'ground') };
       if (d.type === 'furnace') state = furnace.normalizeFurnaceState(null);
+      else if (d.type === 'sleeping_bag') { data.name = SLEEPING_BAG_DEFAULT_NAME; data.cooldownUntil = 0; }
     }
     const deployRec = { uid, owner: rec.id, nid, type: d.type, data };
     if (d.type === 'furnace') { deployRec.state = state; deployRec.lastTick = Date.now(); deployRec.lastSetBy = null; deployRec.lastSetSeq = 0; }
     else if (d.type === 'chest' || d.type === 'small_chest') deployRec.state = { items: new Array(CHEST_GRIDS[d.type].cols * CHEST_GRIDS[d.type].rows).fill(null) };
+    else if (d.type === 'tool_cupboard') deployRec.authorized = [];
     removeInventory(rec, d.type, 1);
     w.deployables.set(uid, deployRec);
     this.room.broadcast({ t: 'deploy:add', uid, owner: rec.id, nid, type: d.type, data: deployRec.data,
       ...(d.type === 'furnace' ? { state: furnace.cloneFurnaceState(deployRec.state) } : {}),
-      ...(deployRec.state && (d.type === 'chest' || d.type === 'small_chest') ? { state: { items: cloneStacks(deployRec.state.items) } } : {}) });
+      ...(deployRec.state && (d.type === 'chest' || d.type === 'small_chest') ? { state: { items: cloneStacks(deployRec.state.items) } } : {}),
+      ...(d.type === 'tool_cupboard' ? { authorized: [] } : {}) });
     // Close-range placement fallback: the placer may have stood within the
     // new piece's clearance area (WorkerRunner could not plan a clear ring
     // stance from a doorway node). Now that the real solid exists, push only
@@ -903,6 +1104,31 @@ class ActionRuntime {
       }
     }
     return { ok: true, result: { uid, nid, type: d.type, hostUid: d.hostUid, data: { ...deployRec.data }, base: d.base } };
+  }
+
+  // Authoritative bot self-authorization at a Tool Cupboard. This is the bot
+  // equivalent of a human pressing E on the cupboard: any player/bot may add
+  // their own stable id; ownership never auto-authorizes. Idempotent.
+  _prepareCupboardAuthorize(rec, act) {
+    const uid = cleanText(act.params.uid || act.params.cupboardUid, 96, '');
+    const target = this.room.world.deployables.get(uid);
+    if (!target || target.type !== 'tool_cupboard') return { ok: false, reason: 'unknown_cupboard' };
+    const d = target.data || {};
+    const point = [Number(d.x) || 0, (Number(d.base) || 0) + 1, Number(d.z) || 0];
+    const near = this._nearTarget(rec, point, CONTAINER_REACH);
+    if (near) return { ok: false, reason: near };
+    act.data = { uid };
+    return { ok: true, windupMs: 250, durationMs: 250 };
+  }
+  _impactCupboardAuthorize(rec, act) {
+    const d = act.data, target = this.room.world.deployables.get(d.uid);
+    if (!target || target.type !== 'tool_cupboard') return { ok: false, reason: 'unknown_cupboard' };
+    const list = Array.isArray(target.authorized) ? target.authorized.slice() : [];
+    const already = list.includes(rec.id);
+    if (!already) list.push(rec.id);
+    target.authorized = list;
+    this.room.broadcast({ t: 'cupboard:set', uid: target.uid, authorized: target.authorized.slice(), by: rec.id });
+    return { ok: true, result: { uid: target.uid, authorized: true, already, authorizedIds: target.authorized.slice() } };
   }
 
   _prepareFurnace(rec, act) {
@@ -1143,12 +1369,15 @@ class ActionRuntime {
       case 'equip': return this._impactEquip(rec, act);
       case 'gather': return this._impactGather(rec, act);
       case 'pick_hemp': return this._impactHemp(rec, act);
+      case 'pick_berry': return this._impactBerryPick(rec, act);
+      case 'eat': return this._impactEat(rec, act);
       case 'craft': return this._impactCraft(rec, act);
       case 'deposit':
       case 'withdraw': return this._impactTransfer(rec, act);
       case 'pickup': return this._impactPickup(rec, act);
       case 'build': return this._impactBuild(rec, act);
       case 'place': return this._impactPlace(rec, act);
+      case 'cupboard_authorize': return this._impactCupboardAuthorize(rec, act);
       case 'load_furnace':
       case 'operate_furnace':
       case 'unload_furnace': return this._impactFurnace(rec, act);
@@ -1223,5 +1452,5 @@ module.exports = {
   ActionRuntime, countInventory, removeInventory, addInventory, inventoryCapacity,
   storageCount, storageCapacity, storageAdd, storageRemove, storageClone,
   foundationPoly, polyEdges, edgeRect, pointInPoly, polysOverlap, polygonDistance,
-  CHOP_REACH, CONTAINER_REACH, FURNACE_REACH, BUILD_REACH, DOOR_REACH,
+  deployRadius, CHOP_REACH, CONTAINER_REACH, FURNACE_REACH, BUILD_REACH, DOOR_REACH,
 };

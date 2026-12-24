@@ -611,7 +611,11 @@ function spawnToolSparks(point, normal, tool, targetKind, count = 14) {
     const rx = (Math.random() - 0.5) * 2.0, rz = (Math.random() - 0.5) * 2.0;
     const vel = new THREE.Vector3(n.x + rx, n.y + Math.random() * 1.1 + 0.25, n.z + rz).normalize()
       .multiplyScalar(1.5 + Math.random() * 4.2);
-    if (tool === 'pickaxe' && targetKind === 'metal') vel.multiplyScalar(1.2);
+    // Every pick-family tool (metal pickaxe, stone pickaxe, the rock) throws
+    // the brighter, faster metal-ore burst; the shared table defines the
+    // family so a future tier inherits it without another branch.
+    const sparkKind = (globalThis.DustRules && globalThis.DustRules.toolDef && globalThis.DustRules.toolDef(tool) || {}).kind;
+    if (targetKind === 'metal' && (sparkKind === 'pickaxe' || sparkKind === 'rock')) vel.multiplyScalar(1.2);
     const maxLife = 0.24 + Math.random() * 0.30;
     sparks.push({ mesh, vel, life: maxLife, maxLife, baseScale });
     SPARK_STATS.totalSpawned++;

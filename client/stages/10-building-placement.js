@@ -948,6 +948,19 @@ function validateSlot(slot) {
   const d = computePlacement(slot);
   if (!d) return { ok: false, reason: 'blocked', d: null };
   if (d.bad) return { ok: false, reason: d.bad, d };
+  // Tool Cupboard protection: a structural piece whose placement centre lies
+  // inside a covering 50 m cupboard circle requires the current stable player
+  // id on that cupboard's authorization list. The room enforces the same check
+  // on build:add / build:upgrade from this same centre point, from the deploy
+  // stage's shared helper (stage 13 is loaded after this function is defined).
+  if (typeof coverCupboardReason === 'function') {
+    const px = Number(d.cx != null ? d.cx : (Number.isFinite(Number(d.x)) ? d.x : (Array.isArray(d.mid) ? d.mid[0] : NaN)));
+    const pz = Number(d.cz != null ? d.cz : (Number.isFinite(Number(d.z)) ? d.z : (Array.isArray(d.mid) ? d.mid[1] : NaN)));
+    if (Number.isFinite(px) && Number.isFinite(pz)) {
+      const gate = coverCupboardReason(px, pz);
+      if (gate) return { ok: false, reason: gate, d };
+    }
+  }
   const why = conflictReason(d);
   if (why) return { ok: false, reason: why, d };
   return { ok: true, reason: '', d };

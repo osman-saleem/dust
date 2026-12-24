@@ -22,6 +22,9 @@ const ARM_BONES = ['clavicle', 'upperarm', 'forearm', 'hand'];
 const FINGER_BONES = ['thumb', 'index', 'middle', 'ring', 'pinky'];
 const DEFAULT_CARRY = {
   rifle: 'rifle', uzi: 'uzi', bow: 'bow', axe: 'tool', pickaxe: 'tool',
+  // Stone tier reuses the tool carry/action clips; the rock is swung like a
+  // tool and the torch is held in the same right-hand tool grip.
+  stone_axe: 'tool', stone_pickaxe: 'tool', rock: 'tool', torch: 'tool',
   wood: 'item', stone: 'item', metal_ore: 'item', high_quality_metal_ore: 'item', sulfur_ore: 'item',
   metal: 'item', high_quality_metal: 'item', sulfur: 'item', charcoal: 'item', gunpowder: 'item',
   arrow: 'item', rifle_bullets: 'item', '9mm_bullets': 'item', build_plan: 'item',

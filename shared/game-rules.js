@@ -21,6 +21,15 @@
   const GIVE_MAX_STACK = Number.MAX_SAFE_INTEGER;
   const ITEMS = {
     axe: { name: 'Axe', stack: 1 },
+    // Starter gathering tool: half the metal-tool yield, slower swings, usable
+    // on trees, logs and every resource node. No durability/fuel.
+    rock: { name: 'Rock', stack: 1 },
+    // Starter light: starts off on every equip, RMB toggles with no fuel.
+    torch: { name: 'Torch', stack: 1 },
+    // Stone tier tools: same silhouettes/animations as the metal originals
+    // with stone heads and wooden handles; 75% yield at 0.8x the interval.
+    stone_axe: { name: 'Stone Axe', stack: 1 },
+    stone_pickaxe: { name: 'Stone Pickaxe', stack: 1 },
     wood: { name: 'Wood', stack: MAX_STACK },
     build_plan: { name: 'Building Plan', stack: 1 },
     bow: { name: 'Bow', stack: 1 },
@@ -38,6 +47,11 @@
     chest: { name: 'Chest', stack: MAX_STACK, category: 'deployable' },
     small_chest: { name: 'Small Chest', stack: MAX_STACK, category: 'deployable' },
     code_lock: { name: 'Code Lock', stack: MAX_STACK, category: 'deployable' },
+    // Deployable respawn bed: owned by its placer, 5 min cooldown, pickable.
+    sleeping_bag: { name: 'Sleeping Bag', stack: MAX_STACK, category: 'deployable' },
+    // Foundation/floor-only protection structure: 50 m build-authorization
+    // radius, never pickable with the Hammer.
+    tool_cupboard: { name: 'Tool Cupboard', stack: MAX_STACK, category: 'deployable' },
     stone: { name: 'Stone', stack: MAX_STACK },
     metal_ore: { name: 'Metal Ore', stack: MAX_STACK },
     high_quality_metal_ore: { name: 'High Quality Metal Ore', stack: MAX_STACK },
@@ -78,8 +92,13 @@
   // the client queue both read these exact costs, yields and durations.
   const CRAFT_RECIPES = [
     { id: 'furnace', category: 'items', label: 'Furnace', outId: 'furnace', outCount: 1, cost: { stone: 200, wood: 100 }, timeMs: CRAFT_DEFAULT_TIME_MS },
+    { id: 'sleeping_bag', category: 'items', label: 'Sleeping Bag', outId: 'sleeping_bag', outCount: 1, cost: { cloth: 30 }, timeMs: CRAFT_DEFAULT_TIME_MS },
     { id: 'axe', category: 'tools', label: 'Axe', outId: 'axe', outCount: 1, cost: { wood: 100, metal: 75 }, timeMs: CRAFT_DEFAULT_TIME_MS },
     { id: 'pickaxe', category: 'tools', label: 'Pickaxe', outId: 'pickaxe', outCount: 1, cost: { wood: 100, metal: 125 }, timeMs: CRAFT_DEFAULT_TIME_MS },
+    { id: 'rock', category: 'tools', label: 'Rock', outId: 'rock', outCount: 1, cost: { stone: 10 }, timeMs: CRAFT_DEFAULT_TIME_MS },
+    { id: 'torch', category: 'tools', label: 'Torch', outId: 'torch', outCount: 1, cost: { wood: 10, cloth: 5 }, timeMs: CRAFT_DEFAULT_TIME_MS },
+    { id: 'stone_axe', category: 'tools', label: 'Stone Axe', outId: 'stone_axe', outCount: 1, cost: { wood: 200, stone: 100 }, timeMs: CRAFT_DEFAULT_TIME_MS },
+    { id: 'stone_pickaxe', category: 'tools', label: 'Stone Pickaxe', outId: 'stone_pickaxe', outCount: 1, cost: { wood: 200, stone: 100 }, timeMs: CRAFT_DEFAULT_TIME_MS },
     { id: 'build_plan', category: 'construction', label: 'Building Plan', outId: 'build_plan', outCount: 1, cost: { wood: 20 }, timeMs: CRAFT_DEFAULT_TIME_MS },
     { id: 'hammer', category: 'construction', label: 'Hammer', outId: 'hammer', outCount: 1, cost: { wood: 100 }, timeMs: CRAFT_DEFAULT_TIME_MS },
     { id: 'ladder', category: 'construction', label: 'Ladder', outId: 'ladder', outCount: 1, cost: { wood: 300 }, timeMs: CRAFT_DEFAULT_TIME_MS },
@@ -92,6 +111,7 @@
     { id: 'armored_door', category: 'construction', label: 'Armored Door', outId: 'armored_door', outCount: 1, cost: { high_quality_metal: 25 }, timeMs: CRAFT_DEFAULT_TIME_MS },
     { id: 'chest', category: 'construction', label: 'Chest', outId: 'chest', outCount: 1, cost: { wood: 250 }, timeMs: CRAFT_DEFAULT_TIME_MS },
     { id: 'small_chest', category: 'construction', label: 'Small Chest', outId: 'small_chest', outCount: 1, cost: { wood: 100 }, timeMs: CRAFT_DEFAULT_TIME_MS },
+    { id: 'tool_cupboard', category: 'construction', label: 'Tool Cupboard', outId: 'tool_cupboard', outCount: 1, cost: { wood: 1000 }, timeMs: CRAFT_DEFAULT_TIME_MS },
     { id: 'gunpowder', category: 'ammo', label: 'Gunpowder', outId: 'gunpowder', outCount: 1, cost: { sulfur: 20, charcoal: 30 }, timeMs: CRAFT_DEFAULT_TIME_MS },
     { id: '9mm', category: 'ammo', label: '9mm', outId: '9mm_bullets', outCount: 4, cost: { gunpowder: 5, metal: 10 }, timeMs: CRAFT_DEFAULT_TIME_MS },
     { id: 'rifle_ammo', category: 'ammo', label: 'Rifle Ammo', outId: 'rifle_bullets', outCount: 3, cost: { gunpowder: 5, metal: 10 }, timeMs: CRAFT_DEFAULT_TIME_MS },
@@ -128,6 +148,12 @@
   const TREE_WOOD_TOTAL = 1000;
   const TREE_WOOD_PER_HIT = 50;
   const LOG_WOOD_PER_HIT = 1;
+  // Hit counts per fully depleted target (shared by client swing accounting and
+  // server bot actions; the metal baseline totals are TREE_WOOD_TOTAL and
+  // LOG_HITS * LOG_WOOD_PER_HIT).
+  const TREE_HITS = TREE_WOOD_TOTAL / TREE_WOOD_PER_HIT; // 20
+  const LOG_HITS = 10;
+  const LOG_WOOD_TOTAL = LOG_HITS * LOG_WOOD_PER_HIT; // 10
   // Wild hemp is foraged with E (no tool): one bush yields this much cloth.
   const HEMP_REWARD = { item: 'cloth', count: 10 };
   const BANDAGE_APPLY_MS = 3000;
@@ -137,13 +163,95 @@
   const BERRY_EAT_MS = 1000;
   const BERRY_HUNGER_RESTORE = 5;
   const BERRY_WATER_RESTORE = 5;
+  // Slice C shared need thresholds (hunger/water 0..100). These are decision
+  // thresholds for bots and the inspectable survival policy, not a second
+  // economy: eating still consumes one real Berry for the same +5/+5 above and
+  // there is still no private starvation/dehydration damage in the shared rules.
+  const SURVIVAL_POLICY = Object.freeze({ lowNeedEnter: 35, lowNeedExit: 60, foodSearchEnter: 55, berryReserve: 2 });
+  const BERRY_SLICES_PER_BUSH = 6;
   const SURVIVAL_RATES = Object.freeze({ normalPerMinute: 1, sprintPerMinute: 10 });
-  const SWING_CFG = {
-    axe: { interval: 1.0, duration: 0.40, impact: 0.50 },
-    pickaxe: { interval: 1.5, duration: 0.56, impact: 0.46 },
+  // ---- One shared tool table (tiers, targets, yield and timing in one place) ----
+  // yield: fraction of the matching metal-tool baseline total (axe/pickaxe =
+  // 100%, stone tier = 75%, rock = 50%). interval: seconds between swing
+  // starts; `intervals` overrides by target kind (the rock is slower on ore
+  // nodes than on trees/logs). duration/impact are the normalized swing
+  // envelope shared by the client animation and the server action timing.
+  // `anim` names the existing swing pose silhouette each tool reuses.
+  const TOOL_TABLE = {
+    axe: { kind: 'axe', tier: 'metal', targets: ['tree', 'log'], yield: 1.0, interval: 1.0, duration: 0.40, impact: 0.50, anim: 'axe' },
+    pickaxe: { kind: 'pickaxe', tier: 'metal', targets: ['node'], yield: 1.0, interval: 1.5, duration: 0.56, impact: 0.46, anim: 'pickaxe' },
+    stone_axe: { kind: 'axe', tier: 'stone', targets: ['tree', 'log'], yield: 0.75, interval: 0.8, duration: 0.34, impact: 0.50, anim: 'axe' },
+    stone_pickaxe: { kind: 'pickaxe', tier: 'stone', targets: ['node'], yield: 0.75, interval: 1.2, duration: 0.46, impact: 0.46, anim: 'pickaxe' },
+    rock: { kind: 'rock', tier: 'primitive', targets: ['tree', 'log', 'node'], yield: 0.5, interval: 1.4,
+      intervals: { tree: 1.4, log: 1.4, node: 2.1 }, duration: 0.46, impact: 0.48, anim: 'axe' },
     // Player-facing upgrade mallet: one simple swing on a successful upgrade.
-    hammer: { interval: 0.6, duration: 0.34, impact: 0.45 },
+    hammer: { kind: 'hammer', tier: 'tool', targets: [], yield: 0, interval: 0.6, duration: 0.34, impact: 0.45, anim: 'hammer' },
   };
+  const SWING_CFG = Object.fromEntries(Object.entries(TOOL_TABLE).map(([id, t]) => [id, {
+    interval: t.interval, duration: t.duration, impact: t.impact, anim: t.anim,
+  }]));
+  function toolDef(tool) { return Object.prototype.hasOwnProperty.call(TOOL_TABLE, tool) ? TOOL_TABLE[tool] : null; }
+  function toolCanHarvest(tool, targetKind) {
+    const t = toolDef(tool);
+    return !!(t && Array.isArray(t.targets) && t.targets.includes(targetKind));
+  }
+  function toolSwingInterval(tool, targetKind) {
+    const t = toolDef(tool);
+    if (!t) return 0;
+    if (t.intervals && targetKind && Number.isFinite(t.intervals[targetKind])) return t.intervals[targetKind];
+    return t.interval;
+  }
+  // Deterministic integer yield accounting: a tool's total for one fully
+  // depleted target is floor(baseTotal * yield); the k-th hit (1-based) awards
+  // the difference of cumulative floor shares, so every unit is paid out
+  // exactly, with no rounding up and no lost remainder.
+  function toolYieldTotal(tool, baseTotal) {
+    const t = toolDef(tool);
+    if (!t || !(baseTotal > 0)) return 0;
+    return Math.floor(baseTotal * t.yield + 1e-9);
+  }
+  function toolYieldForHit(tool, baseTotal, hits, hitNo) {
+    if (!(hits > 0) || !(hitNo >= 1)) return 0;
+    const k = Math.min(hits, Math.floor(hitNo));
+    const total = toolYieldTotal(tool, baseTotal);
+    return Math.floor(total * k / hits) - Math.floor(total * (k - 1) / hits);
+  }
+
+  // ---- Starter kit: exactly one Rock and one Torch, nothing else ------------
+  // The single source of truth for the client default inventory, server
+  // fresh-join profile, death respawn, the one-time legacy reset and tests.
+  // Row 5 of the 6x5 inventory is the hotbar; selection 0 is the Rock slot.
+  const STARTER_KIT_REVISION = 1;
+  const STARTER_KIT = Object.freeze([Object.freeze({ id: 'rock', count: 1 }), Object.freeze({ id: 'torch', count: 1 })]);
+  const STARTER_HOTBAR_START = 24;
+  function starterInventory(slots = 30, hotbarStart = STARTER_HOTBAR_START) {
+    const out = new Array(slots).fill(null);
+    for (let i = 0; i < STARTER_KIT.length; i++) {
+      const at = hotbarStart + i;
+      if (at >= 0 && at < slots) out[at] = { id: STARTER_KIT[i].id, count: STARTER_KIT[i].count };
+    }
+    return out;
+  }
+
+  // ---- Torch / sleeping bag / Tool Cupboard tuning --------------------------
+  // Torch: warm dynamic light radius in metres; no fuel and no burnout.
+  const TORCH_LIGHT_RADIUS = 12;
+  // Sleeping bags: 5 minute respawn cooldown, propagated to the same owner's
+  // other bags within 100 m of the bag that was used.
+  const SLEEPING_BAG_COOLDOWN_MS = 5 * 60 * 1000;
+  const SLEEPING_BAG_RADIUS = 100;
+  const SLEEPING_BAG_NAME_MAX = 24;
+  const SLEEPING_BAG_DEFAULT_NAME = 'Sleeping Bag';
+  // Tool Cupboard: 50 m protection radius; placements must stay at least
+  // 100 m apart centre-to-centre (equal to two 50 m circles touching).
+  const TOOL_CUPBOARD_RADIUS = 50;
+  const TOOL_CUPBOARD_MIN_SEPARATION = 100;
+  // Shared deployable dimensions (metres): client collision/model and server
+  // placement checks read the same footprint/height values.
+  const DEPLOYABLE_DIMS = Object.freeze({
+    sleeping_bag: Object.freeze({ width: 0.95, depth: 1.9, height: 0.26 }),
+    tool_cupboard: Object.freeze({ width: 1.15, depth: 0.70, height: 1.68 }),
+  });
 
   // Core authoritative firearm values. The client adds camera/model/effect
   // fields in stage 17a; the server consumes these gameplay fields directly.
@@ -163,7 +271,11 @@
   return {
     MAX_STACK, GIVE_MAX_STACK, GRAVITY, ITEMS, CRAFT_DEFAULT_TIME_MS, CRAFT_CATEGORIES, CRAFT_RECIPES, FOUNDATION_MAX_RELIEF,
     RESOURCE_NODE_HITS, RESOURCE_TYPES, TREE_WOOD_TOTAL, TREE_WOOD_PER_HIT,
-    LOG_WOOD_PER_HIT, HEMP_REWARD, BANDAGE_APPLY_MS, BANDAGE_HEAL, C4_FUSE_MS,
-    BERRY_REGROW_MS, BERRY_EAT_MS, BERRY_HUNGER_RESTORE, BERRY_WATER_RESTORE, SURVIVAL_RATES, SWING_CFG, GUN_SPECS,
+    LOG_WOOD_PER_HIT, TREE_HITS, LOG_HITS, LOG_WOOD_TOTAL, HEMP_REWARD, BANDAGE_APPLY_MS, BANDAGE_HEAL, C4_FUSE_MS,
+    BERRY_REGROW_MS, BERRY_EAT_MS, BERRY_HUNGER_RESTORE, BERRY_WATER_RESTORE, BERRY_SLICES_PER_BUSH, SURVIVAL_POLICY, SURVIVAL_RATES, SWING_CFG, GUN_SPECS,
+    TOOL_TABLE, toolDef, toolCanHarvest, toolSwingInterval, toolYieldTotal, toolYieldForHit,
+    STARTER_KIT, STARTER_KIT_REVISION, STARTER_HOTBAR_START, starterInventory,
+    TORCH_LIGHT_RADIUS, SLEEPING_BAG_COOLDOWN_MS, SLEEPING_BAG_RADIUS, SLEEPING_BAG_NAME_MAX,
+    SLEEPING_BAG_DEFAULT_NAME, TOOL_CUPBOARD_RADIUS, TOOL_CUPBOARD_MIN_SEPARATION, DEPLOYABLE_DIMS,
   };
 });

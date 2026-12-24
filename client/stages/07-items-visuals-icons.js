@@ -72,9 +72,13 @@ function axePolygonGeo(points) {
   return new THREE.ShapeGeometry(s);
 }
 
-function buildAxeMesh(scale = 1) {
+// `style = 'stone'` keeps the exact same extruded silhouette and wooden haft
+// but swaps only the head palette to warm stone-grey/tan with a pale chipped
+// cutting edge. The default 'metal' path is unchanged.
+function buildAxeMesh(scale = 1, style = 'metal') {
   const g = new THREE.Group();
   const S = scale;
+  const stone = style === 'stone';
   const hg = new THREE.Group();
   g.add(hg);
   hg.scale.set(0.858, 1.037, 1); // match the reference silhouette on screen
@@ -97,22 +101,22 @@ function buildAxeMesh(scale = 1) {
   };
   const bladeGeo = extrude(AXE_PROFILE, TB);
   const bladePainted = axePaintFlat(bladeGeo, (n, m) => {
-    if (n.z > 0.5) return [88, 82, 77];      // camera-facing steel (bands are added in front)
-    if (n.y > 0.3) return [104, 96, 89];     // thin lit top edge of the blade
-    if (n.x < -0.3) return [180, 168, 155];  // cutting-edge thickness face
-    if (n.y < -0.3) return [18, 20, 23];     // underside in shadow
-    return [40, 41, 44];                     // poll side
+    if (n.z > 0.5) return stone ? [142, 128, 108] : [88, 82, 77];      // camera-facing face (bands are added in front)
+    if (n.y > 0.3) return stone ? [184, 166, 138] : [104, 96, 89];     // thin lit top edge of the blade
+    if (n.x < -0.3) return stone ? [226, 212, 184] : [180, 168, 155];  // cutting-edge thickness face
+    if (n.y < -0.3) return stone ? [44, 36, 28] : [18, 20, 23];        // underside in shadow
+    return stone ? [86, 74, 60] : [40, 41, 44];                        // poll side
   });
   add(new THREE.Mesh(bladePainted, basic({ vertexColors: true })), 0, hg);
 
   // ---- chunky poll block, a thick slice of the same outline ---------------
   const pollGeo = extrude(AXE_POLL, TP);
   const pollPainted = axePaintFlat(pollGeo, (n, m) => {
-    if (n.z > 0.5) return [88, 82, 77];      // front steel (dark poll face is an overlay)
-    if (n.y > 0.3) return [182, 163, 149];   // the lit top face of the poll
-    if (n.x < -0.3) return [88, 82, 77];     // the hidden cut at x = 0.20
-    if (n.y < -0.3) return [18, 20, 23];     // underside
-    return [40, 41, 44];                     // right side of the poll
+    if (n.z > 0.5) return stone ? [136, 122, 102] : [88, 82, 77];   // front face (dark poll face is an overlay)
+    if (n.y > 0.3) return stone ? [192, 174, 146] : [182, 163, 149]; // the lit top face of the poll
+    if (n.x < -0.3) return stone ? [136, 122, 102] : [88, 82, 77];   // the hidden cut at x = 0.20
+    if (n.y < -0.3) return stone ? [44, 36, 28] : [18, 20, 23];      // underside
+    return stone ? [86, 74, 60] : [40, 41, 44];                      // right side of the poll
   });
   add(new THREE.Mesh(pollPainted, basic({ vertexColors: true })), 1, hg);
 
@@ -133,10 +137,10 @@ function buildAxeMesh(scale = 1) {
   panel([
     [-0.468, 0.259], [-0.497, 0.135], [-0.500, 0.021], [-0.482, -0.130], [-0.459, -0.264], [-0.421, -0.469],
     [-0.375, -0.400], [-0.374, -0.245], [-0.425, 0.021], [-0.383, 0.249],
-  ].map(([x, y]) => [x * S, y * S]), [183, 171, 158], 2, zBlade);
-  band(-0.140, -0.030, [70, 66, 62], 2, zBlade);       // darker cheek facet
-  band(0.217, 0.270, [150, 136, 123], 2, zPoll);        // bright ridge between cheek and poll
-  band(0.270, 0.491, [40, 41, 44], 2, zPoll);           // dark poll face
+  ].map(([x, y]) => [x * S, y * S]), stone ? [232, 218, 188] : [183, 171, 158], 2, zBlade);
+  band(-0.140, -0.030, stone ? [104, 92, 76] : [70, 66, 62], 2, zBlade);       // darker cheek facet
+  band(0.217, 0.270, stone ? [196, 178, 148] : [150, 136, 123], 2, zPoll);     // bright ridge between cheek and poll
+  band(0.270, 0.491, stone ? [92, 80, 64] : [40, 41, 44], 2, zPoll);           // dark poll face
 
   // ---- handle: an 8-sided faceted haft, thick and warm, knob above the head --
   // The haft uses the same S/head transform as the blade and poll. Keeping it
@@ -180,9 +184,13 @@ function buildAxeMesh(scale = 1) {
 // Warm wooden haft with a faceted dark-steel double-pointed pick head.
 // Authored in the same "head at origin, haft down" frame as the axe so the
 // existing viewmodel rest/raise/sway poses and swing arc apply unchanged.
-function buildPickaxeMesh(scale = 1) {
+// `style = 'stone'` keeps the same wooden haft/geometry and the same pick
+// silhouette but uses a stone-grey/tan head palette and pale chipped edges.
+// The default 'metal' output is unchanged.
+function buildPickaxeMesh(scale = 1, style = 'metal') {
   const g = new THREE.Group();
   const S = scale;
+  const stone = style === 'stone';
   const basic = (rgb) => new THREE.MeshBasicMaterial({ color: axeSrgb(...rgb) });
   const add = (geo, rgb, order, x, y, z) => {
     const m = new THREE.Mesh(geo, basic(rgb));
@@ -198,18 +206,18 @@ function buildPickaxeMesh(scale = 1) {
   add(new THREE.CylinderGeometry(0.145 * S, 0.145 * S, 0.055 * S, 8), [190, 132, 80], 2, 0, -1.42, 0);
   add(new THREE.CylinderGeometry(0.118 * S, 0.118 * S, 0.055 * S, 8), [190, 132, 80], 2, 0, -1.94, 0);
   // Socket/eye block around the top of the haft.
-  add(new THREE.BoxGeometry(0.42 * S, 0.34 * S, 0.235 * S), [58, 68, 78], 4, 0, 0.12, 0);
-  add(new THREE.BoxGeometry(0.24 * S, 0.38 * S, 0.26 * S), [104, 116, 126], 5, 0, 0.12, 0);
+  add(new THREE.BoxGeometry(0.42 * S, 0.34 * S, 0.235 * S), stone ? [92, 80, 64] : [58, 68, 78], 4, 0, 0.12, 0);
+  add(new THREE.BoxGeometry(0.24 * S, 0.38 * S, 0.26 * S), stone ? [150, 134, 110] : [104, 116, 126], 5, 0, 0.12, 0);
   // Two four-sided tapered pick blades sweeping down and out from the eye.
   for (const side of [-1, 1]) {
-    const blade = new THREE.Mesh(new THREE.ConeGeometry(0.215 * S, 1.12 * S, 4), basic([66, 79, 91]));
+    const blade = new THREE.Mesh(new THREE.ConeGeometry(0.215 * S, 1.12 * S, 4), basic(stone ? [132, 118, 98] : [66, 79, 91]));
     blade.userData.vmOrder = 3;
     blade.userData.vmDepthTest = true;
     blade.position.set(side * 0.54 * S, 0.06 * S, 0);
     blade.rotation.z = -side * 1.75;
     g.add(blade);
     // A paler sharpened facet along each point catches the eye at rest.
-    const edge = new THREE.Mesh(new THREE.ConeGeometry(0.125 * S, 0.62 * S, 4), basic([156, 171, 181]));
+    const edge = new THREE.Mesh(new THREE.ConeGeometry(0.125 * S, 0.62 * S, 4), basic(stone ? [224, 210, 182] : [156, 171, 181]));
     edge.userData.vmOrder = 4;
     edge.userData.vmDepthTest = true;
     edge.position.set(side * 0.79 * S, 0.012 * S, 0.012 * S);
@@ -246,6 +254,133 @@ function buildHammerMesh(scale = 1) {
   }
   // Iron collar bands where the haft enters the head.
   add(new THREE.BoxGeometry(0.30 * S, 0.14 * S, 0.28 * S), [66, 74, 82], 2, 0, -0.22, 0);
+  return g;
+}
+
+// ---- Rock tool and torch models -------------------------------------------
+// Rough hand stone: one chunky, bare low-poly cobble held in the palm, its
+// lower third cinched by two turns of leather cord with a knot. There is no
+// wooden haft: the stone is the tool. The cobble is centred on the group
+// origin (the grip/tool origin) so the shared tool equip/swing poses work.
+// It deliberately shares nothing with the resource-node stone chunk that
+// backs the cold-grey `stone` ore inventory icon (warm tan-stone palette,
+// cord wrap, much larger and more angular silhouette).
+function buildRockToolMesh(scale = 1) {
+  const g = new THREE.Group();
+  const S = scale;
+  g.name = 'rock-tool-model';
+  g.userData.isItemModel = true;
+  let order = 0;
+  // Faceted low-poly cobble: a jittered dodecahedron, flat-shaded per face
+  // with the same warm stone-grey/tan palette as the stone axe/pickaxe head.
+  const rockGeo = new THREE.DodecahedronGeometry(0.600 * S, 0);
+  const rp = rockGeo.attributes.position;
+  for (let i = 0; i < rp.count; i++) {
+    const x = rp.getX(i), y = rp.getY(i), z = rp.getZ(i);
+    const h = Math.sin(x * 41.3 + y * 73.7 + z * 29.1 + 1.7) * 43758.5453;
+    const f = 0.86 + 0.28 * (h - Math.floor(h));
+    rp.setXYZ(i, x * f * 1.18, y * f * 0.94, z * f * 0.86);
+  }
+  rockGeo.computeVertexNormals();
+  const rockPainted = axePaintFlat(rockGeo, (n, m) => {
+    if (n.y > 0.52) return [178, 162, 138];                  // lit top facets: pale tan stone
+    if (n.y < -0.40) return [54, 46, 38];                    // shadowed underside
+    if (n.z > 0.42 && m.y > -0.10) return [158, 144, 122];   // pale chipped front facets
+    if (n.x < -0.42) return [104, 92, 76];
+    if (n.x > 0.42) return [118, 104, 86];
+    if (n.z < -0.35) return [84, 74, 62];
+    return [132, 118, 98];
+  });
+  const rockMesh = new THREE.Mesh(rockPainted, new THREE.MeshBasicMaterial({ vertexColors: true }));
+  rockMesh.userData.vmOrder = order++; rockMesh.userData.vmDepthTest = true;
+  rockMesh.position.set(0.02 * S, 0.01 * S, 0);
+  g.add(rockMesh);
+  // Leather cord wrapped twice around the lower third of the cobble, with a
+  // small knot at the right/front; the cord radius follows the rock's
+  // elliptical cross-section there so it hugs the jittered facets.
+  const cord = (rx, rz, tube, y, rgb) => {
+    const geo = new THREE.TorusGeometry(rx * S, tube * S, 6, 16);
+    geo.rotateX(Math.PI / 2); geo.scale(1, 1, rz / rx);
+    const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: axeSrgb(...rgb) }));
+    m.userData.vmOrder = order++; m.userData.vmDepthTest = true;
+    m.position.y = y * S;
+    g.add(m); return m;
+  };
+  cord(0.585, 0.455, 0.030, -0.300, [80, 54, 34]);   // upper dark leather turn
+  cord(0.545, 0.420, 0.020, -0.355, [182, 144, 90]); // pale cord beside it
+  cord(0.455, 0.345, 0.030, -0.440, [70, 48, 32]);   // lower dark leather turn
+  const knotGeo = new THREE.SphereGeometry(0.072 * S, 6, 4);
+  const knot = new THREE.Mesh(knotGeo, new THREE.MeshBasicMaterial({ color: axeSrgb(86, 58, 36) }));
+  knot.userData.vmOrder = order++; knot.userData.vmDepthTest = true;
+  knot.position.set(0.485 * S, -0.345 * S, 0.235 * S);
+  knot.scale.set(1.15, 0.85, 1.0);
+  g.add(knot);
+  return g;
+}
+
+// Hand torch: aged wooden shaft, bulging burlap wraps and a charred crown over
+// a glowing ember bed. `userData.torch = { flame, ember }`; `flame` is the
+// hidden-by-default lit-state child at the burning head (its world position is
+// the light anchor), `ember` is the always-visible coal bed. Both opt out of
+// night tinting so the fire stays warm after dark.
+function buildTorchMesh(scale = 1) {
+  const g = new THREE.Group();
+  const S = scale;
+  g.name = 'torch-held-model';
+  g.userData.isItemModel = true;
+  const mk = (hex, rough = 0.86, extra = {}) => {
+    const m = new THREE.MeshStandardMaterial({ color: hex, roughness: rough, metalness: 0, ...extra });
+    capFog(m); return m;
+  };
+  const add = (geo, mat, y = 0, x = 0, z = 0) => {
+    const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.userData.vmDepthTest = true; g.add(m); return m;
+  };
+  // Octagonal warm timber shaft, slightly thinner toward the wrapped head.
+  add(new THREE.CylinderGeometry(0.074, 0.100, 1.86, 8), mk(0x99633a, 0.90), -0.68);
+  // Dark leather grip with pale binding rings low on the handle.
+  add(new THREE.CylinderGeometry(0.112, 0.118, 0.46, 8), mk(0x47301f, 0.94), -0.88);
+  add(new THREE.CylinderGeometry(0.122, 0.122, 0.046, 8), mk(0xb88450, 0.84), -0.63);
+  add(new THREE.CylinderGeometry(0.110, 0.110, 0.046, 8), mk(0xb88450, 0.84), -1.11);
+  // Padded burlap wrap around the head, built from overlapping cloth bands.
+  add(new THREE.CylinderGeometry(0.120, 0.106, 0.46, 10), mk(0xb59460, 0.95), 0.10);
+  const wraps = [
+    [0xc7a875, -0.085, 0.125], [0x9f7f4e, -0.005, 0.130], [0xd3b782, 0.075, 0.128],
+    [0xa98958, 0.155, 0.124], [0xd0b27a, 0.235, 0.120], [0x8e6e43, 0.305, 0.112],
+  ];
+  for (const [hex, y, r] of wraps) {
+    const ring = new THREE.TorusGeometry(r, 0.022, 6, 14); ring.rotateX(Math.PI / 2);
+    add(ring, mk(hex, 0.96), y);
+  }
+  // Charred crown of the cloth wrap and the glowing ember bed.
+  add(new THREE.CylinderGeometry(0.094, 0.118, 0.17, 10), mk(0x352a22, 0.97), 0.415);
+  const emberMat = mk(0xff7d22, 0.5, { emissive: 0xff5410, emissiveIntensity: 2.6 });
+  emberMat.userData.noNightTint = true;
+  const emberGeo = new THREE.IcosahedronGeometry(0.105, 1);
+  emberGeo.scale(1.14, 0.72, 1.06);
+  const ember = add(emberGeo, emberMat, 0.525);
+  ember.name = 'torch-ember'; ember.userData.noNightTint = true;
+  // A few smaller coals around the bed for a less regular silhouette.
+  for (const [x, y, z, r] of [[-0.085, 0.535, 0.055, 0.055], [0.088, 0.505, 0.05, 0.048], [0.015, 0.56, -0.085, 0.052]]) {
+    const coal = add(new THREE.IcosahedronGeometry(r, 0), emberMat, y, x, z);
+    coal.name = 'torch-coal'; coal.userData.noNightTint = true;
+  }
+  // Flame: a tapered outer tongue with a brighter inner core, hidden until lit.
+  const flameMat = new THREE.MeshBasicMaterial({ color: 0xffa62b, transparent: true, opacity: 0.92, depthWrite: false, side: THREE.DoubleSide });
+  flameMat.userData.noNightTint = true;
+  const flameGeo = new THREE.ConeGeometry(0.108, 0.44, 9, 3); flameGeo.translate(0, 0.22, 0);
+  const flame = new THREE.Mesh(flameGeo, flameMat);
+  flame.name = 'torch-flame'; flame.position.set(0, 0.53, 0); flame.visible = false;
+  flame.userData.noNightTint = true; flame.userData.vmDepthTest = true; flame.renderOrder = 6;
+  const coreMat = new THREE.MeshBasicMaterial({ color: 0xfff0a8, transparent: true, opacity: 0.95, depthWrite: false, side: THREE.DoubleSide });
+  coreMat.userData.noNightTint = true;
+  const coreGeo = new THREE.ConeGeometry(0.052, 0.25, 8, 2); coreGeo.translate(0, 0.125, 0);
+  const core = new THREE.Mesh(coreGeo, coreMat);
+  core.name = 'torch-flame-core'; core.position.set(0, 0.015, 0.012); core.visible = true;
+  core.userData.noNightTint = true; core.userData.vmDepthTest = true; core.renderOrder = 7;
+  flame.add(core);
+  g.add(flame);
+  g.userData.torch = { flame, ember };
+  g.scale.setScalar(S);
   return g;
 }
 
@@ -411,559 +546,25 @@ function buildBowMesh(scale = 1) {
   return g;
 }
 
-// Slot icons are drawn once to a canvas and reused as CSS background images.
-function makeAxeIconUrl() {
-  const cv = document.createElement('canvas');
-  cv.width = cv.height = 64;
-  const c = cv.getContext('2d');
-  c.lineJoin = 'round';
-  c.lineCap = 'round';
-  // Handle: a diagonal stick from the bottom-left to the head at the top-right.
-  c.beginPath();
-  c.moveTo(22, 52);
-  c.lineTo(42, 18);
-  c.strokeStyle = '#5f4628';
-  c.lineWidth = 10;
-  c.stroke();
-  c.strokeStyle = '#a0764c';
-  c.lineWidth = 6;
-  c.stroke();
-  // Head: a wedge around the handle's top end; the cutting edge faces the
-  // top-left, so the wide edge sits away from the grip and tapers into it.
-  c.beginPath();
-  c.moveTo(23.6, 17.7); // lower point of the cutting edge
-  c.lineTo(32.8, 2.1);  // upper point of the cutting edge
-  c.lineTo(45, 12.8);   // back corner, upper
-  c.lineTo(39, 23.2);   // back corner, lower
-  c.closePath();
-  c.fillStyle = '#b8c0c8';
-  c.strokeStyle = '#7c848c';
-  c.lineWidth = 2;
-  c.fill();
-  c.stroke();
-  // Bright bevel along the cutting edge.
-  c.beginPath();
-  c.moveTo(23.6, 17.7);
-  c.lineTo(32.8, 2.1);
-  c.strokeStyle = '#e8edf2';
-  c.lineWidth = 2;
-  c.stroke();
-  return cv.toDataURL();
-}
-ITEMS.axe.iconUrl = makeAxeIconUrl();
-
-// Wood: a cut log seen slightly from the side — bark body with a ringed end
-// face, drawn in the same flat style as the axe icon.
-function makeWoodIconUrl() {
-  const cv = document.createElement('canvas');
-  cv.width = cv.height = 64;
-  const c = cv.getContext('2d');
-  // Bark body.
-  c.beginPath();
-  c.moveTo(18, 18);
-  c.lineTo(50, 18);
-  c.quadraticCurveTo(60, 32, 50, 46);
-  c.lineTo(18, 46);
-  c.quadraticCurveTo(12, 32, 18, 18);
-  c.closePath();
-  c.fillStyle = '#8a6240';
-  c.fill();
-  c.strokeStyle = '#5c3f26';
-  c.lineWidth = 2;
-  c.stroke();
-  // Bark streaks along the body.
-  c.strokeStyle = 'rgba(58,38,20,0.55)';
-  c.lineWidth = 1.5;
-  c.beginPath(); c.moveTo(24, 24); c.lineTo(46, 24); c.stroke();
-  c.beginPath(); c.moveTo(22, 33); c.lineTo(50, 33); c.stroke();
-  c.beginPath(); c.moveTo(26, 40); c.lineTo(44, 40); c.stroke();
-  // Cut end face with growth rings.
-  c.beginPath();
-  c.ellipse(19, 32, 7, 14, 0, 0, Math.PI * 2);
-  c.fillStyle = '#c9a066';
-  c.fill();
-  c.strokeStyle = '#7a5836';
-  c.lineWidth = 2;
-  c.stroke();
-  c.strokeStyle = '#a3804e';
-  c.lineWidth = 1.5;
-  c.beginPath(); c.ellipse(19, 32, 4.5, 9, 0, 0, Math.PI * 2); c.stroke();
-  c.beginPath(); c.ellipse(19, 32, 2, 4, 0, 0, Math.PI * 2); c.stroke();
-  return cv.toDataURL();
-}
-ITEMS.wood.iconUrl = makeWoodIconUrl();
-
-// Bow icon: a curved wooden bow with green string and a nocked arrow.
-function makeBowIconUrl() {
-  const cv = document.createElement('canvas');
-  cv.width = cv.height = 64;
-  const c = cv.getContext('2d');
-  c.lineCap = 'round';
-  c.lineJoin = 'round';
-  // Upper and lower curved limbs.
-  c.strokeStyle = '#7a4528';
-  c.lineWidth = 5;
-  c.beginPath(); c.moveTo(44, 6); c.quadraticCurveTo(16, 10, 24, 32); c.quadraticCurveTo(16, 54, 44, 58); c.stroke();
-  c.strokeStyle = '#b06a3c';
-  c.lineWidth = 2;
-  c.beginPath(); c.moveTo(43, 6); c.quadraticCurveTo(17, 11, 25, 32); c.quadraticCurveTo(17, 53, 43, 58); c.stroke();
-  // Grip.
-  c.strokeStyle = '#3a2419'; c.lineWidth = 6;
-  c.beginPath(); c.moveTo(25, 25); c.lineTo(25, 39); c.stroke();
-  // Green string, drawn back to the arrow nock.
-  c.strokeStyle = '#61b56b'; c.lineWidth = 2;
-  c.beginPath(); c.moveTo(44, 6); c.lineTo(31, 32); c.lineTo(44, 58); c.stroke();
-  // Nocked arrow pointing left across the bow.
-  c.strokeStyle = '#d7b070'; c.lineWidth = 2.5;
-  c.beginPath(); c.moveTo(59, 32); c.lineTo(10, 32); c.stroke();
-  c.beginPath(); c.moveTo(6, 32); c.lineTo(14, 27); c.lineTo(14, 37); c.closePath();
-  c.fillStyle = '#b8c0c8'; c.fill();
-  c.strokeStyle = '#c6533f'; c.lineWidth = 2.5;
-  c.beginPath(); c.moveTo(59, 32); c.lineTo(52, 26); c.moveTo(59, 32); c.lineTo(52, 38); c.stroke();
-  return cv.toDataURL();
-}
-ITEMS.bow.iconUrl = makeBowIconUrl();
-
-// Arrow icon: diagonal fletched shaft with a steel broadhead.
-function makeArrowIconUrl() {
-  const cv = document.createElement('canvas');
-  cv.width = cv.height = 64;
-  const c = cv.getContext('2d');
-  c.lineCap = 'round';
-  c.lineJoin = 'round';
-  c.strokeStyle = '#c99959'; c.lineWidth = 4;
-  c.beginPath(); c.moveTo(12, 52); c.lineTo(48, 16); c.stroke();
-  c.strokeStyle = '#f0d29a'; c.lineWidth = 1.4;
-  c.beginPath(); c.moveTo(13, 50); c.lineTo(48, 16); c.stroke();
-  // Broadhead.
-  c.beginPath(); c.moveTo(54, 10); c.lineTo(38, 16); c.lineTo(48, 26); c.closePath();
-  c.fillStyle = '#b8c0c8'; c.fill();
-  c.strokeStyle = '#737d86'; c.lineWidth = 1.5; c.stroke();
-  // Red and cream fletching feathers.
-  c.fillStyle = '#c6533f';
-  c.beginPath(); c.moveTo(11, 42); c.lineTo(22, 41); c.lineTo(17, 53); c.lineTo(8, 54); c.closePath(); c.fill();
-  c.fillStyle = '#efe6cf';
-  c.beginPath(); c.moveTo(22, 52); c.lineTo(23, 41); c.lineTo(11, 54); c.lineTo(12, 60); c.closePath(); c.fill();
-  c.strokeStyle = '#552e20'; c.lineWidth = 3;
-  c.beginPath(); c.moveTo(11, 53); c.lineTo(13, 50); c.stroke();
-  return cv.toDataURL();
-}
-ITEMS.arrow.iconUrl = makeArrowIconUrl();
-
-// Pickaxe icon: warm wooden haft with a curved dark-steel double head.
-function makePickaxeIconUrl() {
-  const cv = document.createElement('canvas');
-  cv.width = cv.height = 64;
-  const c = cv.getContext('2d');
-  c.lineCap = 'round'; c.lineJoin = 'round';
-  c.strokeStyle = '#8f5e36'; c.lineWidth = 6;
-  c.beginPath(); c.moveTo(22, 55); c.lineTo(39, 19); c.stroke();
-  c.strokeStyle = '#c08b56'; c.lineWidth = 2;
-  c.beginPath(); c.moveTo(20.5, 52); c.lineTo(37.5, 19); c.stroke();
-  c.strokeStyle = '#4d5863'; c.lineWidth = 8;
-  c.beginPath(); c.moveTo(12, 28); c.quadraticCurveTo(29, 4, 52, 19); c.stroke();
-  c.strokeStyle = '#aeb9c1'; c.lineWidth = 3;
-  c.beginPath(); c.moveTo(14, 23); c.quadraticCurveTo(29, 3, 50, 14); c.stroke();
-  c.fillStyle = '#34404a'; c.fillRect(34, 14, 8, 10);
-  return cv.toDataURL();
-}
-ITEMS.pickaxe.iconUrl = makePickaxeIconUrl();
-
-function makeResourceIconUrl(kind) {
-  const cv = document.createElement('canvas');
-  cv.width = cv.height = 64;
-  const c = cv.getContext('2d');
-  c.lineJoin = 'round';
-  const rock = (fill, stroke) => {
-    c.beginPath();
-    c.moveTo(10, 38); c.lineTo(18, 20); c.lineTo(33, 11); c.lineTo(51, 21);
-    c.lineTo(55, 40); c.lineTo(42, 53); c.lineTo(21, 51); c.closePath();
-    c.fillStyle = fill; c.fill(); c.strokeStyle = stroke; c.lineWidth = 2; c.stroke();
-  };
-  if (kind === 'stone') {
-    rock('#9ba1a5', '#626a70');
-    c.strokeStyle = 'rgba(230,235,238,0.55)'; c.lineWidth = 2;
-    c.beginPath(); c.moveTo(18, 20); c.lineTo(33, 11); c.lineTo(51, 21); c.lineTo(40, 28); c.closePath(); c.stroke();
-  } else if (kind === 'metal_ore') {
-    rock('#545d66', '#252c35');
-    c.strokeStyle = '#10161d'; c.lineWidth = 4;
-    c.beginPath(); c.moveTo(15, 30); c.lineTo(28, 25); c.lineTo(38, 32); c.lineTo(53, 29); c.stroke();
-    c.strokeStyle = '#b9c6cf'; c.lineWidth = 1.4;
-    c.beginPath(); c.moveTo(23, 20); c.lineTo(30, 18); c.moveTo(42, 40); c.lineTo(49, 37); c.stroke();
-  } else if (kind === 'hq_metal_ore') {
-    rock('#46515d', '#18212a');
-    c.strokeStyle = '#d9ecf4'; c.lineWidth = 2.5;
-    c.beginPath(); c.moveTo(18, 32); c.lineTo(30, 23); c.lineTo(38, 34); c.lineTo(50, 24); c.stroke();
-    c.fillStyle = '#fff3a8';
-    for (const [x, y] of [[26, 18], [43, 37], [18, 42]]) { c.beginPath(); c.arc(x, y, 2, 0, Math.PI * 2); c.fill(); }
-  } else {
-    rock('#878d91', '#565d63');
-    c.strokeStyle = '#e8c62f'; c.lineWidth = 4;
-    c.beginPath(); c.moveTo(14, 34); c.lineTo(27, 28); c.lineTo(36, 36); c.lineTo(52, 31); c.stroke();
-    c.strokeStyle = '#fff17a'; c.lineWidth = 1.5;
-    c.beginPath(); c.moveTo(15, 36); c.lineTo(27, 31); c.lineTo(36, 39); c.lineTo(50, 34); c.stroke();
-  }
-  return cv.toDataURL();
-}
-ITEMS.stone.iconUrl = makeResourceIconUrl('stone');
-ITEMS.metal_ore.iconUrl = makeResourceIconUrl('metal_ore');
-ITEMS.high_quality_metal_ore.iconUrl = makeResourceIconUrl('hq_metal_ore');
-ITEMS.sulfur_ore.iconUrl = makeResourceIconUrl('sulfur_ore');
-
-// Building-plan icon: a clipboard with a little isometric house on it.
-function makeBuildPlanIconUrl() {
-  const cv = document.createElement('canvas');
-  cv.width = cv.height = 64;
-  const c = cv.getContext('2d');
-  c.lineJoin = 'round';
-  c.lineCap = 'round';
-  // Clipboard board.
-  c.beginPath();
-  c.roundRect(14, 10, 36, 46, 4);
-  c.fillStyle = '#b8945f';
-  c.fill();
-  c.strokeStyle = '#7a5c34';
-  c.lineWidth = 2;
-  c.stroke();
-  // Clip at the top.
-  c.beginPath();
-  c.roundRect(25, 5, 14, 8, 2);
-  c.fillStyle = '#8f8f8f';
-  c.fill();
-  // Isometric house: body + roof + door.
-  c.beginPath();
-  c.moveTo(24, 34); c.lineTo(38, 34); c.lineTo(38, 48); c.lineTo(24, 48); c.closePath();
-  c.fillStyle = '#e8e2d2'; c.fill();
-  c.strokeStyle = '#9a8a6a'; c.lineWidth = 1.5; c.stroke();
-  c.beginPath();
-  c.moveTo(21, 34); c.lineTo(31, 24); c.lineTo(41, 34); c.closePath();
-  c.fillStyle = '#a85a3a'; c.fill();
-  c.beginPath();
-  c.rect(29, 41, 5, 7);
-  c.fillStyle = '#6a4a2a'; c.fill();
-  return cv.toDataURL();
-}
-ITEMS.build_plan.iconUrl = makeBuildPlanIconUrl();
-
-// Door item icon: a warm wooden panelled door with dark braces and a brass knob.
-function makeDoorIconUrl() {
-  const cv = document.createElement('canvas');
-  cv.width = cv.height = 64;
-  const c = cv.getContext('2d');
-  c.lineJoin = 'round'; c.lineCap = 'round';
-  c.fillStyle = '#4a2f1b';
-  c.beginPath(); c.roundRect(12, 5, 40, 55, 3); c.fill();
-  c.fillStyle = '#9a6438';
-  c.beginPath(); c.roundRect(16, 8, 32, 49, 2); c.fill();
-  c.strokeStyle = '#6f4424'; c.lineWidth = 1.5;
-  for (const x of [24, 32, 40]) { c.beginPath(); c.moveTo(x, 8); c.lineTo(x, 57); c.stroke(); }
-  c.fillStyle = '#7d512c';
-  c.fillRect(16, 13, 32, 6); c.fillRect(16, 46, 32, 6);
-  c.strokeStyle = '#5e3b20'; c.lineWidth = 3;
-  c.beginPath(); c.moveTo(19, 46); c.lineTo(45, 17); c.stroke();
-  c.fillStyle = '#343b44';
-  c.fillRect(15, 20, 8, 3); c.fillRect(15, 42, 8, 3);
-  c.beginPath(); c.arc(41, 32, 3.6, 0, Math.PI * 2);
-  c.fillStyle = '#e7bd62'; c.fill();
-  c.strokeStyle = '#7d5c22'; c.lineWidth = 1; c.stroke();
-  return cv.toDataURL();
-}
-ITEMS.door.iconUrl = makeDoorIconUrl();
-
-// Metal Door icon: riveted blue-steel plates with an iron handle.
-function makeMetalDoorIconUrl() {
-  const cv = document.createElement('canvas'); cv.width = cv.height = 64;
-  const c = cv.getContext('2d'); c.lineJoin = 'round'; c.lineCap = 'round';
-  c.fillStyle = '#2f3841'; c.beginPath(); c.roundRect(12, 5, 40, 55, 3); c.fill();
-  const grad = c.createLinearGradient(16, 0, 48, 0);
-  grad.addColorStop(0, '#5d6c78'); grad.addColorStop(.5, '#8c9ba8'); grad.addColorStop(1, '#4d5a64');
-  c.fillStyle = grad; c.beginPath(); c.roundRect(16, 8, 32, 49, 2); c.fill();
-  c.strokeStyle = '#2b343c'; c.lineWidth = 2; c.beginPath(); c.moveTo(32, 8); c.lineTo(32, 57); c.moveTo(16, 32); c.lineTo(48, 32); c.stroke();
-  c.fillStyle = '#26303a';
-  for (const [x, y] of [[20, 12], [44, 12], [20, 28], [44, 28], [20, 44], [44, 44], [20, 53], [44, 53]]) { c.beginPath(); c.arc(x, y, 2.1, 0, Math.PI * 2); c.fill(); }
-  c.fillStyle = '#c9a24c'; c.fillRect(38, 30, 7, 4);
-  return cv.toDataURL();
-}
-ITEMS.metal_door.iconUrl = makeMetalDoorIconUrl();
-
-// Armored Door icon: dark high-quality steel with gold-trimmed panels.
-function makeArmoredDoorIconUrl() {
-  const cv = document.createElement('canvas'); cv.width = cv.height = 64;
-  const c = cv.getContext('2d'); c.lineJoin = 'round'; c.lineCap = 'round';
-  c.fillStyle = '#141b22'; c.beginPath(); c.roundRect(11, 4, 42, 56, 4); c.fill();
-  const grad = c.createLinearGradient(15, 0, 49, 0);
-  grad.addColorStop(0, '#263442'); grad.addColorStop(.45, '#4e6274'); grad.addColorStop(1, '#1e2a36');
-  c.fillStyle = grad; c.beginPath(); c.roundRect(15, 8, 34, 49, 2); c.fill();
-  c.strokeStyle = '#d8b45f'; c.lineWidth = 2;
-  c.beginPath(); c.moveTo(19, 15); c.lineTo(45, 15); c.lineTo(45, 50); c.lineTo(19, 50); c.closePath(); c.stroke();
-  c.fillStyle = '#16202a';
-  c.beginPath(); c.moveTo(32, 18); c.lineTo(42, 32); c.lineTo(32, 46); c.lineTo(22, 32); c.closePath(); c.fill();
-  c.strokeStyle = '#8fa3b5'; c.lineWidth = 1.4; c.stroke();
-  c.fillStyle = '#e2bc64';
-  for (const [x, y] of [[19, 12], [45, 12], [19, 53], [45, 53]]) { c.beginPath(); c.arc(x, y, 2.3, 0, Math.PI * 2); c.fill(); }
-  c.fillStyle = '#d8b45f'; c.fillRect(39, 30, 6, 4);
-  return cv.toDataURL();
-}
-ITEMS.armored_door.iconUrl = makeArmoredDoorIconUrl();
-
-// Hammer icon: a wooden mallet angled across a pale board.
-function makeHammerIconUrl() {
-  const cv = document.createElement('canvas'); cv.width = cv.height = 64;
-  const c = cv.getContext('2d'); c.lineJoin = 'round'; c.lineCap = 'round';
-  c.strokeStyle = '#6a4529'; c.lineWidth = 9;
-  c.beginPath(); c.moveTo(17, 55); c.lineTo(41, 18); c.stroke();
-  c.strokeStyle = '#bd8348'; c.lineWidth = 5.5;
-  c.beginPath(); c.moveTo(17, 55); c.lineTo(41, 18); c.stroke();
-  c.fillStyle = '#5c3a1f'; c.beginPath(); c.roundRect(13, 49, 9, 10, 2); c.fill();
-  c.save(); c.translate(42, 16); c.rotate(-0.98);
-  c.fillStyle = '#4e3119'; c.beginPath(); c.roundRect(-16, -10, 32, 20, 3); c.fill();
-  c.fillStyle = '#b07c46'; c.beginPath(); c.roundRect(-14, -8, 28, 16, 2); c.fill();
-  c.fillStyle = '#8a5a30'; c.fillRect(-12, -8, 5, 16); c.fillRect(7, -8, 5, 16);
-  c.fillStyle = '#3b4350'; c.fillRect(-3.5, -9, 7, 18);
-  c.restore();
-  return cv.toDataURL();
-}
-ITEMS.hammer.iconUrl = makeHammerIconUrl();
-
-// Ladder icon: two warm wooden rails with pale rungs.
-function makeLadderIconUrl() {
-  const cv = document.createElement('canvas');
-  cv.width = cv.height = 64;
-  const c = cv.getContext('2d');
-  c.lineCap = 'round'; c.lineJoin = 'round';
-  c.strokeStyle = '#5b351c'; c.lineWidth = 10;
-  c.beginPath(); c.moveTo(18, 56); c.lineTo(26, 8); c.moveTo(46, 56); c.lineTo(38, 8); c.stroke();
-  c.strokeStyle = '#bd8244'; c.lineWidth = 6;
-  c.beginPath(); c.moveTo(18, 56); c.lineTo(26, 8); c.moveTo(46, 56); c.lineTo(38, 8); c.stroke();
-  c.strokeStyle = '#e0b575'; c.lineWidth = 4;
-  for (const [y, l, r] of [[47, 19, 45], [37, 21, 43], [27, 23, 41], [17, 25, 39]]) {
-    c.beginPath(); c.moveTo(l, y); c.lineTo(r, y - 1); c.stroke();
-  }
-  c.fillStyle = '#3a3632';
-  c.beginPath(); c.arc(18, 56, 3, 0, Math.PI * 2); c.arc(46, 56, 3, 0, Math.PI * 2); c.fill();
-  return cv.toDataURL();
-}
-ITEMS.ladder.iconUrl = makeLadderIconUrl();
-
-// Furnace icon: a little terracotta kiln with a glowing arched mouth.
-function makeFurnaceIconUrl() {
-  const cv = document.createElement('canvas'); cv.width = cv.height = 64;
-  const c = cv.getContext('2d');
-  c.lineJoin = 'round'; c.lineCap = 'round';
-  const body = c.createLinearGradient(8, 0, 56, 0);
-  body.addColorStop(0, '#8f4e35'); body.addColorStop(.42, '#d08a5e'); body.addColorStop(1, '#9a5438');
-  c.fillStyle = body;
-  c.beginPath();
-  c.moveTo(12, 58); c.quadraticCurveTo(4, 36, 17, 23); c.quadraticCurveTo(22, 18, 22, 10);
-  c.lineTo(42, 10); c.quadraticCurveTo(42, 18, 47, 23); c.quadraticCurveTo(60, 36, 52, 58);
-  c.closePath(); c.fill();
-  c.strokeStyle = '#5f2c1d'; c.lineWidth = 2; c.stroke();
-  c.fillStyle = '#7d412c'; c.beginPath(); c.roundRect(19, 7, 26, 6, 2); c.fill();
-  c.fillStyle = '#4a2218'; c.beginPath(); c.roundRect(24, 4, 16, 5, 1.5); c.fill();
-  c.fillStyle = '#23100b'; c.beginPath(); c.moveTo(25, 55); c.lineTo(25, 42); c.arc(32, 42, 7, Math.PI, 0); c.lineTo(39, 55); c.closePath(); c.fill();
-  c.fillStyle = '#ff9b32'; c.beginPath(); c.moveTo(32, 55); c.quadraticCurveTo(25, 49, 30, 43); c.quadraticCurveTo(34, 47, 32, 55); c.fill();
-  c.fillStyle = '#ffe59a'; c.beginPath(); c.moveTo(32, 55); c.quadraticCurveTo(29, 51, 32, 47); c.quadraticCurveTo(35, 51, 32, 55); c.fill();
-  c.strokeStyle = 'rgba(255,207,159,.43)'; c.lineWidth = 1.5;
-  c.beginPath(); c.moveTo(20, 27); c.quadraticCurveTo(14, 38, 19, 52); c.stroke();
-  return cv.toDataURL();
-}
-ITEMS.furnace.iconUrl = makeFurnaceIconUrl();
-
-// Code lock icon: dark wall keypad board with a big green lamp on the left,
-// red lamp on the right and a 3x4 numeric keypad underneath.
-function makeCodeLockIconUrl() {
-  const cv = document.createElement('canvas'); cv.width = cv.height = 64;
-  const c = cv.getContext('2d');
-  c.lineJoin = 'round'; c.lineCap = 'round';
-  const board = c.createLinearGradient(8, 4, 56, 60);
-  board.addColorStop(0, '#354d59'); board.addColorStop(.5, '#1e3039'); board.addColorStop(1, '#0d171d');
-  c.fillStyle = '#071015'; c.beginPath(); c.roundRect(8, 4, 48, 56, 6); c.fill();
-  c.strokeStyle = '#6f96a3'; c.lineWidth = 2; c.stroke();
-  c.fillStyle = board; c.beginPath(); c.roundRect(11, 7, 42, 50, 4); c.fill();
-  // Green (left) and red (right) circular lamps; green is lit initially.
-  const lamp = (x, rgb) => {
-    const g = c.createRadialGradient(x - 1.5, 13, 0.5, x, 14, 7);
-    g.addColorStop(0, 'rgb(' + rgb.map((v) => Math.min(255, v + 80)).join(',') + ')');
-    g.addColorStop(.45, 'rgb(' + rgb.join(',') + ')'); g.addColorStop(1, 'rgba(0,0,0,.45)');
-    c.fillStyle = g; c.beginPath(); c.arc(x, 14, 6.4, 0, Math.PI * 2); c.fill();
-    c.strokeStyle = 'rgba(5,12,16,.9)'; c.lineWidth = 1.3; c.stroke();
-  };
-  lamp(23, [67, 255, 134]);
-  lamp(41, [255, 70, 65]);
-  // Little keypad: 3 columns x 4 rows of raised grey keys with pale legends.
-  c.fillStyle = '#0b1318'; c.beginPath(); c.roundRect(16, 22, 32, 30, 3); c.fill();
-  const digits = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '*', '0', '#'];
-  c.font = '700 7px ui-monospace, Consolas, monospace'; c.textAlign = 'center'; c.textBaseline = 'middle';
-  for (let i = 0; i < 12; i++) {
-    const col = i % 3, row = Math.floor(i / 3), x = 21 + col * 9.2, y = 26 + row * 7;
-    c.fillStyle = '#526875'; c.beginPath(); c.roundRect(x - 3.8, y - 2.6, 7.6, 5.2, 1.4); c.fill();
-    c.fillStyle = '#d9eff2'; c.fillText(digits[i], x, y + 0.4);
-  }
-  return cv.toDataURL();
-}
-ITEMS.code_lock.iconUrl = makeCodeLockIconUrl();
-
-function makeRefinedIconUrl(kind) {
-  const cv = document.createElement('canvas'); cv.width = cv.height = 64;
-  const c = cv.getContext('2d');
-  c.lineJoin = 'round'; c.lineCap = 'round';
-  if (kind === 'metal' || kind === 'high_quality_metal') {
-    const hq = kind === 'high_quality_metal';
-    const g = c.createLinearGradient(6, 18, 56, 50);
-    if (hq) { g.addColorStop(0, '#ffffff'); g.addColorStop(.35, '#c7efff'); g.addColorStop(.66, '#9ec9e6'); g.addColorStop(1, '#e7d9b4'); }
-    else { g.addColorStop(0, '#d6dce1'); g.addColorStop(.42, '#919ba5'); g.addColorStop(1, '#5d6873'); }
-    const ingot = (pts, fill) => { c.beginPath(); pts.forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y)); c.closePath(); c.fillStyle = fill; c.fill(); c.strokeStyle = hq ? '#f8fcff' : '#43505b'; c.lineWidth = 1.8; c.stroke(); };
-    ingot([[17, 20], [41, 20], [49, 30], [25, 30]], hq ? '#eaf9ff' : '#c4ccd3');
-    ingot([[11, 30], [25, 30], [49, 30], [55, 42], [39, 49], [17, 49], [7, 40]], g);
-    ingot([[39, 49], [55, 42], [55, 48], [43, 53]], hq ? '#b1d8ee' : '#687581');
-    ingot([[7, 40], [17, 49], [17, 54], [7, 47]], hq ? '#93c5e1' : '#4e5a65');
-    c.strokeStyle = hq ? '#ffffff' : '#e9eef2'; c.lineWidth = hq ? 2.2 : 1.5;
-    c.beginPath(); c.moveTo(16, 34); c.lineTo(39, 34); c.stroke();
-    if (hq) { c.fillStyle = '#fff8c9'; for (const [x, y] of [[47, 24], [18, 40], [37, 45]]) { c.beginPath(); c.arc(x, y, 1.7, 0, Math.PI * 2); c.fill(); } }
-  } else if (kind === 'sulfur') {
-    const crystal = (pts, fill, stroke) => { c.beginPath(); pts.forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y)); c.closePath(); c.fillStyle = fill; c.fill(); c.strokeStyle = stroke; c.lineWidth = 1.8; c.stroke(); };
-    crystal([[8, 46], [20, 37], [28, 50], [15, 56]], '#d7a618', '#8a6a0c');
-    crystal([[20, 37], [29, 15], [40, 22], [33, 38], [28, 50]], '#ffe146', '#aa820c');
-    crystal([[29, 15], [40, 22], [34, 32], [29, 25]], '#fff68f');
-    crystal([[33, 38], [46, 31], [57, 42], [50, 54], [39, 52]], '#f3c927', '#9a740d');
-    crystal([[46, 31], [54, 35], [57, 42], [49, 38]], '#fff27a');
-    c.fillStyle = '#fffbd0'; c.beginPath(); c.arc(33, 25, 1.6, 0, Math.PI * 2); c.arc(24, 45, 1.4, 0, Math.PI * 2); c.fill();
-  } else if (kind === 'charcoal') {
-    const lump = (pts, fill, edge) => { c.beginPath(); pts.forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y)); c.closePath(); c.fillStyle = fill; c.fill(); c.strokeStyle = edge; c.lineWidth = 1.7; c.stroke(); };
-    lump([[11, 27], [30, 12], [39, 19], [35, 35], [18, 41]], '#2a2a2d', '#606068');
-    lump([[36, 34], [52, 26], [58, 39], [47, 52], [33, 48]], '#222226', '#525259');
-    lump([[13, 40], [34, 35], [42, 46], [37, 56], [18, 56], [8, 48]], '#333338', '#6e6e76');
-    c.strokeStyle = 'rgba(166,166,176,.55)'; c.lineWidth = 1.5;
-    c.beginPath(); c.moveTo(18, 27); c.lineTo(30, 18); c.lineTo(34, 24); c.stroke();
-    c.beginPath(); c.moveTo(40, 41); c.lineTo(52, 32); c.stroke();
-    c.fillStyle = '#ff9b46'; c.beginPath(); c.arc(48, 47, 1.4, 0, Math.PI * 2); c.arc(27, 36, 1.1, 0, Math.PI * 2); c.fill();
-  }
-  return cv.toDataURL();
-}
-ITEMS.metal.iconUrl = makeRefinedIconUrl('metal');
-ITEMS.high_quality_metal.iconUrl = makeRefinedIconUrl('high_quality_metal');
-ITEMS.sulfur.iconUrl = makeRefinedIconUrl('sulfur');
-ITEMS.charcoal.iconUrl = makeRefinedIconUrl('charcoal');
-
-// Gunpowder (a crafted ammunition ingredient, no authored 3D model yet): a
-// small heap of dark charcoal-black powder with sulfur-yellow crystals.
-function makeGunpowderIconUrl() {
-  const cv = document.createElement('canvas'); cv.width = cv.height = 128;
-  const c = cv.getContext('2d');
-  c.lineJoin = 'round'; c.lineCap = 'round';
-  const mound = (pts, fill, stroke) => {
-    c.beginPath(); pts.forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y)); c.closePath();
-    c.fillStyle = fill; c.fill(); c.strokeStyle = stroke; c.lineWidth = 3; c.stroke();
-  };
-  mound([[11, 94], [26, 75], [39, 62], [54, 55], [67, 46], [83, 51], [96, 64], [108, 77], [119, 96], [104, 108], [76, 114], [46, 112], [24, 104]], '#30343a', '#16191d');
-  mound([[27, 82], [44, 64], [60, 55], [73, 47], [86, 55], [76, 71], [61, 87], [41, 98]], '#4b5158', '#262a2f');
-  mound([[65, 89], [83, 73], [99, 76], [112, 91], [103, 104], [81, 108], [61, 103]], '#393e45', '#1d2125');
-  const grains = [];
-  let seed = 0x9e3779b9; const rnd = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
-  for (let i = 0; i < 31; i++) {
-    const t = rnd(), row = Math.floor(rnd() * 4);
-    const x = 22 + t * 86, y = 67 + row * 9 + Math.sin(t * 3.1) * 12;
-    const col = i % 5 === 0 ? '#e1bb45' : (i % 3 === 0 ? '#9ba4aa' : '#20242a');
-    c.fillStyle = col; c.beginPath(); c.arc(x, y + (rnd() - .5) * 8, 1.2 + rnd() * 1.8, 0, Math.PI * 2); c.fill();
-  }
-  // A few loose grains around the heap edge.
-  for (const [x, y, r, col] of [[17, 108, 2.3, '#25292e'], [111, 109, 2.1, '#d2b44c'], [125, 100, 1.7, '#25292e'], [8, 98, 1.5, '#aab2b7'], [67, 112, 1.8, '#c7a43e'], [93, 116, 2.2, '#25292e']]) { c.fillStyle = col; c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2); c.fill(); }
-  return cv.toDataURL();
-}
-ITEMS.gunpowder.iconUrl = makeGunpowderIconUrl();
-
-// Foraged hemp fibre: a folded bolt of coarse ivory cloth with woven threads
-// and a darker selvedge. Cloth is a raw material, so it uses a drawn icon.
-function makeClothIconUrl() {
-  const cv = document.createElement('canvas'); cv.width = cv.height = 128;
-  const c = cv.getContext('2d'); c.lineJoin = 'round'; c.lineCap = 'round';
-  const fold = (pts, fill, edge) => {
-    c.beginPath(); pts.forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y)); c.closePath();
-    c.fillStyle = fill; c.fill(); c.strokeStyle = edge; c.lineWidth = 3; c.stroke();
-  };
-  fold([[15, 38], [91, 23], [116, 37], [39, 54]], '#d7c8a4', '#746347');
-  fold([[39, 54], [116, 37], [113, 76], [42, 94]], '#eadcbd', '#806d4e');
-  fold([[15, 38], [39, 54], [42, 94], [18, 77]], '#bca982', '#746347');
-  fold([[17, 81], [42, 97], [107, 82], [118, 96], [49, 114], [19, 97]], '#d3c29e', '#746347');
-  c.strokeStyle = 'rgba(125,103,68,.34)'; c.lineWidth = 1.3;
-  for (let i = 0; i < 7; i++) {
-    c.beginPath(); c.moveTo(43 + i * 9, 57 - i * 2); c.lineTo(47 + i * 9, 88 - i * 2); c.stroke();
-  }
-  c.strokeStyle = 'rgba(124,96,56,.44)'; c.lineWidth = 2;
-  for (let i = 0; i < 4; i++) { c.beginPath(); c.moveTo(43, 62 + i * 8); c.lineTo(114 - i * 2, 46 + i * 7); c.stroke(); }
-  c.fillStyle = 'rgba(255,250,225,.48)';
-  c.beginPath(); c.moveTo(17, 40); c.lineTo(90, 25); c.lineTo(112, 36); c.lineTo(37, 51); c.closePath(); c.fill();
-  return cv.toDataURL();
-}
-ITEMS.cloth.iconUrl = makeClothIconUrl();
-
 // Firearm icons are genuine renders of the supplied GLBs on transparent
 // backgrounds (generated with gun-studio.html). They are intentionally static
 // assets rather than the procedural canvas sprites used by older items.
 ITEMS.rifle.iconUrl = './icons/rifle.png';
 ITEMS.uzi.iconUrl = './icons/uzi.png';
-// Every item with an authored/in-game 3D model now uses a transparent rendered
-// screenshot of that exact model. dbg/render_item_icons.js writes the PNGs
-// under icons/ and item-icons.js (the PNG data URLs keep the existing
-// data:image/png slot contract and load synchronously before the first frame).
-// Items without a model (ammunition, metal/sulfur/charcoal) keep drawn icons.
-const RENDERED_MODEL_ICON_IDS = ['axe', 'wood', 'build_plan', 'bow', 'arrow', 'pickaxe',
-  'door', 'ladder', 'furnace', 'chest', 'small_chest', 'code_lock', 'stone', 'metal_ore',
-  'high_quality_metal_ore', 'sulfur_ore'];
+
+// Every other inventory item uses a transparent rendered screenshot of its
+// actual 3D model. dbg/render_item_icons.js builds each model through
+// buildItemMesh, writes icons/<id>.png and the root item-icons.js manifest
+// (ITEM_RENDERED_ICON_URLS data URLs, imported by boot before this stage). The
+// manifest is the single source of truth: no inventory item keeps a flat
+// procedural canvas icon, and firearms/clothing (17b) keep their own assets.
+const RENDERED_MODEL_ICON_IDS = Object.keys(ITEM_RENDERED_ICON_URLS);
 for (const id of RENDERED_MODEL_ICON_IDS) {
-  const renderedUrl = ITEM_RENDERED_ICON_URLS[id];
-  if (renderedUrl) ITEMS[id].iconUrl = renderedUrl;
+  if (!ITEMS[id]) continue;
+  ITEMS[id].iconUrl = ITEM_RENDERED_ICON_URLS[id];
   ITEMS[id].iconModel = 'icons/' + id + '.png';
   ITEMS[id].iconKind = 'rendered-model';
 }
-// Ammunition has no world model yet; its inventory icons are drawn brass.
-function makeBulletIconUrl(kind) {
-  const cv = document.createElement('canvas'); cv.width = cv.height = 128;
-  const c = cv.getContext('2d'); c.lineCap = 'round';
-  const long = kind === 'rifle';
-  const paint = (x, rot, full) => {
-    c.save(); c.translate(x, 66); c.rotate(rot);
-    const len = full ? 68 : 48, w = full ? 11 : 10;
-    const brass = c.createLinearGradient(-w, 0, w, 0);
-    brass.addColorStop(0, '#805322'); brass.addColorStop(.42, '#f4cd76'); brass.addColorStop(.62, '#bd8a42'); brass.addColorStop(1, '#694017');
-    c.fillStyle = brass; c.beginPath(); c.roundRect(-w, -len / 2, w * 2, len * .73, 3); c.fill();
-    c.fillStyle = '#c39149'; c.beginPath(); c.roundRect(-w * 1.12, len * .19, w * 2.24, len * .07, 2); c.fill();
-    const copper = c.createLinearGradient(-w, 0, w, 0);
-    copper.addColorStop(0, '#713723'); copper.addColorStop(.45, '#e79759'); copper.addColorStop(1, '#8a4424');
-    c.fillStyle = copper; c.beginPath(); c.moveTo(-w * .94, -len * .2); c.quadraticCurveTo(-w * .88, -len * .36, 0, -len * .54);
-    c.quadraticCurveTo(w * .88, -len * .36, w * .94, -len * .2); c.closePath(); c.fill();
-    c.fillStyle = 'rgba(255,231,172,.32)'; c.fillRect(-w * .7, -len * .18, w * .48, len * .5);
-    c.restore();
-  };
-  paint(46, long ? -.25 : -.22, true);
-  paint(79, long ? .2 : .17, false);
-  return cv.toDataURL();
-}
-ITEMS.rifle_bullets.iconUrl = makeBulletIconUrl('rifle');
-ITEMS['9mm_bullets'].iconUrl = makeBulletIconUrl('9mm');
-
-// Bandage: cream gauze roll with wrapped ridges and a red medical cross.
-function makeBandageIconUrl() {
-  const cv = document.createElement('canvas'); cv.width = cv.height = 128;
-  const c = cv.getContext('2d'); c.lineJoin = 'round'; c.lineCap = 'round';
-  const roll = (x, y, rx, ry, rot, fill, stroke) => {
-    c.save(); c.translate(x, y); c.rotate(rot); c.beginPath(); c.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
-    c.fillStyle = fill; c.fill(); c.strokeStyle = stroke; c.lineWidth = 3; c.stroke(); c.restore();
-  };
-  roll(52, 70, 38, 36, 0, '#d7ccb1', '#756a54');
-  roll(82, 67, 36, 35, 0, '#f3ebd6', '#80735b');
-  c.strokeStyle = '#c2b59a'; c.lineWidth = 3;
-  for (let i = 0; i < 4; i++) { c.beginPath(); c.ellipse(82, 67, 29 - i * 6, 30 - i * 6, 0, -.9, 1.4); c.stroke(); }
-  roll(82, 67, 13, 13, 0, '#a99c81', '#80735b');
-  // Red cross badge sits on the front wrap of the roll.
-  c.fillStyle = '#c83e3b'; c.beginPath(); c.roundRect(73, 23, 18, 51, 5); c.fill();
-  c.beginPath(); c.roundRect(56, 39, 52, 18, 5); c.fill();
-  c.strokeStyle = '#8c2928'; c.lineWidth = 2; c.strokeRoundRect?.(73, 23, 18, 51, 5);
-  c.strokeStyle = 'rgba(255,255,255,.45)'; c.lineWidth = 3;
-  c.beginPath(); c.moveTo(77, 29); c.lineTo(77, 67); c.stroke();
-  return cv.toDataURL();
-}
-ITEMS.bandage.iconUrl = makeBandageIconUrl();
 
 // Held bandage model: a plump wrapped gauze cylinder with raised wrap ridges
 // and a cross badge facing the eye. Authored entirely from Three primitives.
@@ -1002,28 +603,6 @@ function buildBandageMesh(scale = 1) {
 // C4: three olive explosive bricks taped tightly together, a screwed-on black
 // detonator with a red LED screen, studded keypad, a small aerial and looping
 // red/blue/yellow ignition wires. Entirely built from Three primitives.
-function makeC4IconUrl() {
-  const cv = document.createElement('canvas'); cv.width = cv.height = 128;
-  const c = cv.getContext('2d'); c.lineJoin = 'round'; c.lineCap = 'round';
-  c.fillStyle = '#454e33'; c.beginPath(); c.roundRect(14, 38, 100, 62, 7); c.fill();
-  for (let i = 0; i < 3; i++) {
-    const x = 20 + i * 30;
-    c.fillStyle = i % 2 ? '#687447' : '#5e6b40'; c.beginPath(); c.roundRect(x, 41, 27, 54, 4); c.fill();
-    c.strokeStyle = '#333d29'; c.lineWidth = 3; c.stroke();
-    c.fillStyle = 'rgba(220,224,160,.23)'; c.fillRect(x + 4, 46, 19, 5);
-  }
-  c.fillStyle = '#232822'; c.fillRect(43, 37, 12, 64); c.fillRect(79, 37, 12, 64);
-  c.strokeStyle = '#121511'; c.lineWidth = 2; c.strokeRect(43, 37, 12, 64); c.strokeRect(79, 37, 12, 64);
-  c.fillStyle = '#181d20'; c.beginPath(); c.roundRect(36, 53, 55, 40, 6); c.fill();
-  c.fillStyle = '#ed4a3d'; c.beginPath(); c.roundRect(53, 64, 22, 27, 4); c.fill(); c.fillRect(62, 57, 4, 10); c.fill();
-  c.fillStyle = '#ffb09c'; c.beginPath(); c.arc(64, 77, 3.5, 0, Math.PI * 2); c.fill();
-  c.strokeStyle = '#a9322b'; c.lineWidth = 2.5; c.beginPath(); c.arc(64, 77, 8, .2, 4.4); c.stroke();
-  c.strokeStyle = '#d6a54a'; c.lineWidth = 3;
-  for (let i = 0; i < 3; i++) { c.beginPath(); c.moveTo(88, 52 + i * 5); c.quadraticCurveTo(112 + i * 2, 42 + i * 14, 96, 99 + i * 3); c.stroke(); }
-  c.fillStyle = '#e6dfb8'; for (const [x,y] of [[45,51],[56,51],[45,57]]) { c.beginPath(); c.arc(x,y,1.8,0,Math.PI*2); c.fill(); }
-  return cv.toDataURL();
-}
-ITEMS.c4.iconUrl = makeC4IconUrl();
 function buildC4Mesh(scale = 1) {
   const g = new THREE.Group(); const S = scale || 1;
   const mk = (hex, rough = .86, extra = {}) => new THREE.MeshStandardMaterial({ color: hex, roughness: rough, metalness: 0, ...extra });
@@ -1057,25 +636,6 @@ function buildC4Mesh(scale = 1) {
   return g;
 }
 
-function makeBerriesIconUrl() {
-  const cv = document.createElement('canvas'); cv.width = cv.height = 128;
-  const c = cv.getContext('2d'); c.lineJoin = 'round'; c.lineCap = 'round';
-  c.fillStyle = '#417737'; c.beginPath(); c.ellipse(70, 28, 25, 12, -.35, 0, Math.PI * 2); c.fill();
-  c.fillStyle = '#6aaa4f'; c.beginPath(); c.ellipse(54, 34, 19, 9, .5, 0, Math.PI * 2); c.fill();
-  c.strokeStyle = '#5b482b'; c.lineWidth = 5; c.beginPath(); c.moveTo(65, 42); c.quadraticCurveTo(59, 24, 48, 17); c.stroke();
-  const berry = (x, y, r, hi, shade) => {
-    const g = c.createRadialGradient(x - r * .35, y - r * .38, r * .08, x, y, r);
-    g.addColorStop(0, hi); g.addColorStop(.5, '#bd3046'); g.addColorStop(1, shade);
-    c.fillStyle = g; c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2); c.fill();
-    c.strokeStyle = '#641b2a'; c.lineWidth = 2.5; c.stroke();
-    c.fillStyle = 'rgba(255,238,224,.65)'; c.beginPath(); c.ellipse(x - r * .34, y - r * .4, r * .17, r * .1, -.6, 0, Math.PI * 2); c.fill();
-  };
-  berry(44, 61, 23, '#ff8b86', '#8d1e34'); berry(80, 55, 22, '#ff8b86', '#8d1e34');
-  berry(61, 82, 25, '#ff918b', '#861a30'); berry(96, 88, 17, '#ff8b86', '#8d1e34');
-  return cv.toDataURL();
-}
-ITEMS.berries.iconUrl = makeBerriesIconUrl();
-
 // Held berries: a small stemmed cluster of plump red drupes with leaves.
 function buildBerriesMesh(scale = 1) {
   const g = new THREE.Group(); const S = scale || 1;
@@ -1090,6 +650,85 @@ function buildBerriesMesh(scale = 1) {
   add(lf, leaf, .13, .155, .02, -.38); add(lf, leaf, -.11, .135, -.005, .55);
   g.scale.setScalar(S); g.name = 'berries-held-model'; g.userData.isItemModel = true;
   return g;
+}
+
+// Loose refined-material and ammunition piles: the same small primitive
+// assemblies used by the operator's hands are the world drop and icon model,
+// so there is one source of truth for their appearance.
+function looseItemMat(color, roughness = 0.82, metalness = 0.0, emissive = 0x000000) {
+  const m = new THREE.MeshStandardMaterial({ color, roughness, metalness });
+  if (emissive) { m.emissive = new THREE.Color(emissive); m.emissiveIntensity = 0.35; }
+  if (typeof capFog === 'function') capFog(m);
+  return m;
+}
+function looseItemMesh(parent, geo, mat, x, y, z, rx = 0, ry = 0, rz = 0) {
+  const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.rotation.set(rx, ry, rz); parent.add(m); return m;
+}
+function buildLooseItemMesh(id, scale = 1) {
+  const g = new THREE.Group(); g.name = 'loose-held-' + id;
+  const finish = (grp) => {
+    grp.scale.setScalar(scale);
+    grp.userData.isItemModel = true; grp.userData.looseItem = id; grp.userData.modelType = 'loose-item';
+    return grp;
+  };
+  if (id === 'metal' || id === 'high_quality_metal') {
+    const hi = id === 'high_quality_metal';
+    const mat = looseItemMat(hi ? 0xc9b77d : 0x8b96a0, 0.36, 0.72);
+    const dark = looseItemMat(hi ? 0x9d8a56 : 0x66717b, 0.44, 0.65);
+    const geo = new THREE.BoxGeometry(0.145, 0.043, 0.074);
+    looseItemMesh(g, geo, dark, -0.015, 0.026, 0.006, 0.0, 0.17, 0);
+    looseItemMesh(g, geo, mat, 0.018, 0.072, -0.004, 0.0, 0.14, 0);
+    looseItemMesh(g, geo, mat, -0.012, 0.116, 0.008, 0.0, 0.22, 0);
+    if (!hi) { looseItemMesh(g, new THREE.BoxGeometry(0.13, 0.036, 0.068), mat, -0.09, 0.021, 0.04, 0.0, -0.22, 0.03); }
+    return finish(g);
+  }
+  if (id === 'sulfur') {
+    const mat = looseItemMat(0xd6c34a, 0.86, 0.0), mat2 = looseItemMat(0xeadb6a, 0.8, 0.0);
+    const geo = new THREE.IcosahedronGeometry(0.062, 0);
+    looseItemMesh(g, geo, mat, -0.015, 0.052, 0, 0.25, 0.4, 0.1); looseItemMesh(g, geo, mat2, 0.05, 0.04, 0.015, 0.7, 0.1, 0.4);
+    looseItemMesh(g, geo, looseItemMat(0xc1ae39, 0.9), -0.045, 0.032, 0.035, 0.3, 1.0, 0.2);
+    return finish(g);
+  }
+  if (id === 'charcoal') {
+    const mat = looseItemMat(0x2c2a28, 0.96, 0.0), mat2 = looseItemMat(0x403b37, 0.94, 0.0);
+    const geo = new THREE.DodecahedronGeometry(0.052, 0);
+    looseItemMesh(g, geo, mat, -0.02, 0.045, 0, 0.2, 0.5, 0.1); looseItemMesh(g, geo, mat2, 0.045, 0.037, 0.012, 0.7, 0.2, 0.3);
+    looseItemMesh(g, geo, mat, -0.03, 0.086, -0.012, 0.55, 1.2, 0.15);
+    return finish(g);
+  }
+  if (id === 'gunpowder') {
+    const bag = looseItemMat(0x3d3b36, 0.96, 0.0), tie = looseItemMat(0x9b8462, 0.9, 0.0);
+    looseItemMesh(g, new THREE.CylinderGeometry(0.055, 0.068, 0.125, 9), bag, 0, 0.07, 0, 0, 0.2, 0);
+    looseItemMesh(g, new THREE.TorusGeometry(0.043, 0.009, 6, 12), tie, 0, 0.126, 0, Math.PI / 2, 0, 0);
+    looseItemMesh(g, new THREE.SphereGeometry(0.032, 8, 6), bag, 0.012, 0.155, 0, 0.2, 0, 0.25);
+    return finish(g);
+  }
+  if (id === 'cloth') {
+    // A folded bolt of coarse hemp cloth.
+    const light = looseItemMat(0xe9dcc0, 0.96, 0.0), mid = looseItemMat(0xd2c09a, 0.96, 0.0), edge = looseItemMat(0x9b8762, 0.97, 0.0);
+    const fold = new THREE.BoxGeometry(0.17, 0.055, 0.105);
+    looseItemMesh(g, fold, mid, 0.0, 0.032, 0.0, 0.0, 0.12, 0.03);
+    looseItemMesh(g, fold, light, -0.008, 0.084, 0.004, 0.02, 0.08, -0.03);
+    looseItemMesh(g, new THREE.BoxGeometry(0.174, 0.012, 0.109), edge, 0.0, 0.03, 0.0, 0.0, 0.12, 0.03);
+    looseItemMesh(g, new THREE.BoxGeometry(0.082, 0.004, 0.108), mid, 0.028, 0.114, 0.004, 0.02, 0.08, -0.03);
+    return finish(g);
+  }
+  if (id === 'rifle_bullets' || id === '9mm_bullets') {
+    const big = id === 'rifle_bullets';
+    const boxMat = looseItemMat(big ? 0x5b5b3e : 0x414b4e, 0.83, 0.12);
+    const brass = looseItemMat(0xb69a55, 0.35, 0.7), tip = looseItemMat(big ? 0x9b6b49 : 0x9e8d82, 0.5, 0.5);
+    const w = big ? 0.18 : 0.145, h = big ? 0.086 : 0.067, d = big ? 0.105 : 0.085;
+    looseItemMesh(g, new THREE.BoxGeometry(w, h, d), boxMat, 0, h * 0.5, 0, 0, 0.04, 0);
+    looseItemMesh(g, new THREE.BoxGeometry(w * 1.03, 0.013, d * 1.03), looseItemMat(big ? 0x35382d : 0x2c3336, 0.8), 0, h * 0.8, 0, 0, 0.04, 0);
+    const n = big ? 4 : 5, r = big ? 0.014 : 0.010, bh = big ? 0.09 : 0.065;
+    for (let i = 0; i < n; i++) {
+      const x = (i - (n - 1) / 2) * (w / (n + 0.4));
+      looseItemMesh(g, new THREE.CylinderGeometry(r, r, bh, 7), brass, x, h + bh * 0.35, 0.012, 0, 0, 0);
+      looseItemMesh(g, new THREE.ConeGeometry(r * 0.9, bh * 0.35, 7), tip, x, h + bh * 0.72, 0.012, 0, 0, 0);
+    }
+    return finish(g);
+  }
+  return null;
 }
 
 // Authored PBR firearms act like solid multi-part held/world props. The

@@ -5,6 +5,7 @@
 'use strict';
 const path = require('path');
 const puppeteer = require('./virtual_input');
+const { grantLegacyKit, LEGACY_KIT_NO_CLOTHES } = require('./probe_kit');
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const BASE = process.env.BASE_URL || 'http://localhost:8021';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -86,6 +87,11 @@ const rules = require('../shared/game-rules');
     const ev = (fn, ...args) => page.evaluate(fn, ...args);
     await page.goto(`${BASE}/index.html?room=c4_browser_${Date.now()}`, { waitUntil: 'domcontentloaded', timeout: 180000 });
     await page.waitForFunction('window.__island && window.__island.c4 && __island.multiplayer.online === true', { timeout: 90000 }); await sleep(700);
+    // Base-game handoff: restore the historical starter fixture as an explicit
+    // legacy kit WITHOUT the five starter garments (upper slots 9..13 empty), so
+    // addItem('gunpowder',...) / crafted C4 land in upper slot 9 as this probe's
+    // pre-wardrobe slot layout expects.
+    await grantLegacyKit(page, LEGACY_KIT_NO_CLOTHES);
     await page.mouse.click(640, 360); await sleep(350);
     const init = await ev(() => ({ icon: __island.items.c4.iconUrl.startsWith('data:image/png'), iconLen: __island.items.c4.iconUrl.length, cfg: { fuse: __island.c4.durationMs, build: __island.c4.buildHitsByTier, door: __island.c4.doorHitsByType }, started: __island.c4.stats }));
     check('browser C4 exposes its drawn icon, 7000 ms fuse, per-tier 1/2/4/8 building and 1/1/2 door threshold tables and an empty charge list', init.icon && init.iconLen > 1500 && init.cfg.fuse === 7000 && init.cfg.build.wood === 1 && init.cfg.build.stone === 2 && init.cfg.build.metal === 4 && init.cfg.build.high_quality_metal === 8 && init.cfg.door.door === 1 && init.cfg.door.metal_door === 1 && init.cfg.door.armored_door === 2 && init.started.thrown === 0 && init.started.dropped === 0 && init.started.armed === 0, init);
@@ -137,8 +143,18 @@ const rules = require('../shared/game-rules');
     // radial/server op, then return to holding C4 for the throw flow.
     const upgraded = await ev(async (wid) => {
       const I = __island, inv = I.inventory.slots;
+      // The two charged build:add placements above consume 400 Wood and the
+      // room echoes an authoritative inventory:set for each; wait for both to
+      // land (wood 2000 -> 1600) before swapping the hammer in, so a late echo
+      // cannot overwrite slot 29 back to the door and silently un-equip it.
+      for (let k = 0; k < 50; k++) {
+        const wood = inv.reduce((n, s) => n + (s && s.id === 'wood' ? s.count : 0), 0);
+        if (wood === 1600) break;
+        await new Promise((r) => setTimeout(r, 60));
+      }
       inv[29] = { id: 'hammer', count: 1 }; renderSlots(); I.inventory.selectHotbar(5); I.multiplayer.syncLoadoutNow(true);
       await new Promise((r) => setTimeout(r, 260));
+      if (I.vm !== 'hammer') { inv[29] = { id: 'hammer', count: 1 }; renderSlots(); I.inventory.selectHotbar(5); I.multiplayer.syncLoadoutNow(true); await new Promise((r) => setTimeout(r, 160)); }
       I.setYaw(Math.PI); I.setPitch(0.12); I.tick(0.001); await new Promise((r) => setTimeout(r, 180));
       const tgt = I.upgrade.targetAtCrosshair(); const open = I.upgrade.openRadial(); const hov = I.upgrade.hoverTier('stone'); const rel = I.upgrade.release();
       await new Promise((r) => setTimeout(r, 520));

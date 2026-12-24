@@ -87,13 +87,21 @@ function rectNear(a, b) { return !!a && !!b && ['left', 'right', 'top', 'bottom'
     return {
       chest: total(s, 'chest'), small: total(s, 'small_chest'), chestStacks: s.filter((x) => x && x.id === 'chest').length, smallStacks: s.filter((x) => x && x.id === 'small_chest').length,
       defsChest: total(defs, 'chest'), defsSmall: total(defs, 'small_chest'), defsLen: defs.length,
+      selected: I.inventory.selected, vm: I.vm,
+      starterItems: s.map((x) => x ? x.id + 'x' + x.count : null).filter(Boolean), defaultsItems: defs.map((x) => x ? x.id + 'x' + x.count : null).filter(Boolean),
       chestMeta: meta('chest'), smallMeta: meta('small_chest'),
       exactBytes: I.items.chest.iconUrl === 'data:image/png;base64,' + iconB64.chest && I.items.small_chest.iconUrl === 'data:image/png;base64,' + iconB64.small_chest,
       renderedIds: RENDERED_MODEL_ICON_IDS.slice(), pixels, config: c, fc: { freePlacement: fc.freePlacement, rotationStep: fc.rotationStep, shape: fc.shape, width: fc.width, colliderRadius: fc.colliderRadius },
     };
   }, iconB64);
-  check('default (and fresh defaults()) inventory contains exactly 3 Chest and 3 Small Chest stacks', init.chest === 3 && init.small === 3 && init.chestStacks === 1 && init.smallStacks === 1 && init.defsChest === 3 && init.defsSmall === 3 && init.defsLen === 30, { chest: init.chest, small: init.small, chestStacks: init.chestStacks, smallStacks: init.smallStacks, defsChest: init.defsChest, defsSmall: init.defsSmall });
-  check('Chest and Small Chest are deployable items whose catalog icons are the embedded model-render PNGs of icons/<id>.png (rendered-model)', init.chestMeta.name === 'Chest' && init.smallMeta.name === 'Small Chest' && init.chestMeta.category === 'deployable' && init.smallMeta.category === 'deployable' && init.chestMeta.stack === 1000 && init.smallMeta.stack === 1000 && init.chestMeta.iconKind === 'rendered-model' && init.smallMeta.iconKind === 'rendered-model' && init.chestMeta.iconModel === 'icons/chest.png' && init.smallMeta.iconModel === 'icons/small_chest.png' && init.exactBytes && init.renderedIds.includes('chest') && init.renderedIds.includes('small_chest') && init.renderedIds.length === 16, { chest: init.chestMeta && { name: init.chestMeta.name, kind: init.chestMeta.iconKind, model: init.chestMeta.iconModel }, small: init.smallMeta && { name: init.smallMeta.name, kind: init.smallMeta.iconKind, model: init.smallMeta.iconModel }, exactBytes: init.exactBytes, n: init.renderedIds.length });
+  // Base-game handoff: fresh joins (and defaults()) are now EXACTLY Rock+Torch.
+  // The chest/small-chest stacks this probe places are written as an explicit
+  // inventory fixture in the "prepare inventory / hotbar" step below.
+  check('fresh join inventory and defaults() are EXACTLY the Rock+Torch starter kit (Rock selected, nothing else); chest stacks are supplied by the explicit fixture below',
+    JSON.stringify(init.starterItems) === JSON.stringify(['rockx1', 'torchx1']) && JSON.stringify(init.defaultsItems) === JSON.stringify(['rockx1', 'torchx1']) &&
+    init.defsLen === 30 && init.selected === 0 && init.vm === 'rock',
+    { starterItems: init.starterItems, defaultsItems: init.defaultsItems, selected: init.selected, vm: init.vm });
+  check('Chest and Small Chest are deployable items whose catalog icons are the embedded model-render PNGs of icons/<id>.png (rendered-model)', init.chestMeta.name === 'Chest' && init.smallMeta.name === 'Small Chest' && init.chestMeta.category === 'deployable' && init.smallMeta.category === 'deployable' && init.chestMeta.stack === 1000 && init.smallMeta.stack === 1000 && init.chestMeta.iconKind === 'rendered-model' && init.smallMeta.iconKind === 'rendered-model' && init.chestMeta.iconModel === 'icons/chest.png' && init.smallMeta.iconModel === 'icons/small_chest.png' && init.exactBytes && init.renderedIds.includes('chest') && init.renderedIds.includes('small_chest') && init.renderedIds.length === 36 && init.renderedIds.includes('sleeping_bag') && init.renderedIds.includes('tool_cupboard') && init.renderedIds.includes('rock') && init.renderedIds.includes('torch') && init.renderedIds.includes('stone_axe') && init.renderedIds.includes('stone_pickaxe'), { chest: init.chestMeta && { name: init.chestMeta.name, kind: init.chestMeta.iconKind, model: init.chestMeta.iconModel }, small: init.smallMeta && { name: init.smallMeta.name, kind: init.smallMeta.iconKind, model: init.smallMeta.iconModel }, exactBytes: init.exactBytes, n: init.renderedIds.length });
   const pxOk = ['chest', 'small_chest'].every((id) => init.pixels[id].w === 256 && init.pixels[id].h === 256 && init.pixels[id].corners.every((a) => a === 0) && init.pixels[id].visible > 2500 && init.pixels[id].visible < 256 * 256 * 0.92 && init.pixels[id].colors > 24 && init.pixels[id].bbox[0] >= 4 && init.pixels[id].bbox[1] >= 4 && init.pixels[id].bbox[2] <= 251 && init.pixels[id].bbox[3] <= 251);
   check('both chest icons are real transparent 256x256 cutouts with substantial antialiased, colour-rich rendered model coverage', pxOk, init.pixels);
   const cfg = init.config, cc = cfg.chests;
@@ -110,8 +118,16 @@ function rectNear(a, b) { return !!a && !!b && ['left', 'right', 'top', 'bottom'
     { interior: INTERIOR, two: 2 * SL, twoPlusRotated: +(2 * SL + SD).toFixed(3), slack: +(INTERIOR - 2 * SL - SD).toFixed(3), threeUnrotated: 3 * SL });
 
   // ---- build two walled 1x1 rooms (+ one open foundation) via the real build API ----
-  const setup = await ev(A, () => {
+  const setup = await ev(A, async () => {
     const I = __island, B = I.build; B.exitBuild(); B.clearAll();
+    // Base-game prerequisite: every structural placement below is charged Wood
+    // and needs a build_plan in the authoritative profile. Seed a generous
+    // fixture (the two 1x1 rooms + open foundation cost 2600; failed placement
+    // candidates are removed without refund) and sync before placing.
+    I.inventory.slots[22] = { id: 'build_plan', count: 1 };
+    I.inventory.slots[23] = { id: 'wood', count: 20000 };
+    renderSlots(); I.multiplayer.syncLoadoutNow(true);
+    await new Promise((r) => setTimeout(r, 320));
     const p = I.player.pos, tried = [];
     const offsets = [];
     for (let r = 0; r <= 30; r += 5) for (const [ax, az] of [[1, 0], [0, 1], [-1, 0], [0, -1], [1, 1], [-1, 1], [-1, -1], [1, -1]]) offsets.push([Math.round((p.x + ax * (r + 3)) / 3) * 3, Math.round((p.z + az * (r + 3)) / 3) * 3]);
@@ -284,8 +300,21 @@ function rectNear(a, b) { return !!a && !!b && ['left', 'right', 'top', 'bottom'
   check('after R rotates the third Small Chest 90°, it fits between the second chest and the right wall with slack while still touching the back wall', smallFit, { pvS3, ps3, gapSmall: +(gapSmall || 0).toFixed(3) });
 
   // ---- stairs: real l_stairs colliders block a chest footprint; stair surfaces never host placement ----
-  const stairs = await ev(A, ({ O }) => {
+  const stairs = await ev(A, async ({ O }) => {
     const I = __island, B = I.build;
+    // The local inventory fixture cleared the build_plan/wood slots above, and
+    // the periodic loadout sync pushed that to the room: re-seed both for the
+    // extra charged foundation + L stairs placed here (300 Wood). The room
+    // consumes Wood from the LOWEST-index wood stack, so temporarily stash the
+    // three displayed wood stacks (slots 9/14/15 = 500/300/900) while the charge
+    // lands, then restore them for the later drag/deposit UI checks.
+    const s = I.inventory.slots;
+    const stash = { 9: s[9], 14: s[14], 15: s[15] };
+    s[9] = null; s[14] = null; s[15] = null;
+    s[22] = { id: 'build_plan', count: 1 };
+    s[23] = { id: 'wood', count: 3000 };
+    renderSlots(); I.multiplayer.syncLoadoutNow(true);
+    await new Promise((r) => setTimeout(r, 300));
     // Use a fresh foundation far from the open chest/test foundation.
     let f = null;
     for (const [dx, dz] of [[0, -9], [0, 9], [-9, 0], [9, 0], [9, -9], [-9, -9], [9, 9], [-9, 9], [18, 0], [0, 18]]) {
@@ -300,6 +329,16 @@ function rectNear(a, b) { return !!a && !!b && ['left', 'right', 'top', 'bottom'
     const v = I.deploy.validatePlacement('chest', f.x + 0.05, f.z - 0.85, 0, f.id);
     const far = I.deploy.validatePlacement('chest', f.x - 0.70, f.z + 0.90, 0, f.id);
     const vf = I.deploy.validatePlacement('furnace', f.x + 0.05, f.z - 0.85, 0, f.id);
+    // Wait for the charged build's authoritative inventory:set (3000 -> 2700),
+    // then put the displayed wood stacks back and sync that fixture to the room.
+    for (let k = 0; k < 60; k++) {
+      const w = I.inventory.slots.reduce((n, q) => n + (q && q.id === 'wood' ? q.count : 0), 0);
+      if (w === 2700) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    s[9] = stash[9]; s[14] = stash[14]; s[15] = stash[15]; s[22] = null; s[23] = null;
+    renderSlots(); I.multiplayer.syncLoadoutNow(true);
+    await new Promise((r) => setTimeout(r, 180));
     // Aim at the stair mesh from a nearby external vantage: its first build hit is not a support.
     return { f: { id: f.id, x: f.x, z: f.z, top: f.maxY }, stairOk: true, stairId: st.piece.id, added, v, far, vf, treadCount: st.piece.d.treads.length };
   }, { O });

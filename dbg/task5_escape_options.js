@@ -5,7 +5,7 @@ const path = require('path');
 const puppeteer = require('./virtual_input');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
-const URL = 'http://localhost:8021/index.html';
+const URL = (process.env.BASE_URL || 'http://localhost:8021') + '/index.html';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 (async () => {
@@ -31,8 +31,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       started: isl.started, optionsOpen: isl.optionsOpen, fov: isl.camera.fov, locked: document.pointerLockElement === isl.renderer.domElement,
       optionsDisplay: cs('options').display, optionsVisible: vis(document.getElementById('options')), overlayDisplay: cs('overlay').display, overlayVisible: vis(document.getElementById('overlay')),
       overlayText: document.getElementById('overlay').innerText.trim(), optionsText: document.getElementById('options').innerText.replace(/\s+/g, ' ').trim(), bodyText: document.body.innerText.replace(/\s+/g, ' ').trim(),
-      keysEls: document.querySelectorAll('#overlay .keys, .keys, kbd').length, controlEls: document.querySelectorAll('[id*="control" i], [id*="help" i], [id*="pause" i], [class*="control" i], [class*="help" i]').length,
-      dialogs: [...document.querySelectorAll('[role="dialog"]')].map((e) => ({ id: e.id, visible: vis(e) })), modalIds: modalIds.map((e) => e.id),
+      keysEls: document.querySelectorAll('#overlay .keys, .keys, kbd').length,
+      // Count only VISIBLE control/help/pause elements and dialogs: the newer
+      // (hidden) furnace/backpack control rows and crafting/furnace/backpack/
+      // chest/code-pad/death/bag dialogs stay in the DOM but are not a controls screen.
+      controlEls: [...document.querySelectorAll('[id*="control" i], [id*="help" i], [id*="pause" i], [class*="control" i], [class*="help" i]')].filter(vis).length,
+      dialogs: [...document.querySelectorAll('[role="dialog"]')].filter(vis).map((e) => ({ id: e.id, visible: true })), modalIds: modalIds.map((e) => e.id),
       active: document.activeElement ? document.activeElement.id : null, slider: document.getElementById('fov-slider').value, output: document.getElementById('fov-value').textContent,
       visibleTexts: [...document.querySelectorAll('body > div')].filter(vis).map((e) => ({ id: e.id, text: e.innerText.replace(/\s+/g, ' ').trim().slice(0, 180) })),
     };

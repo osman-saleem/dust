@@ -16,11 +16,22 @@ const config = require('./config');
 const { normalizeFurnaceState, cloneFurnaceState } = require('./furnace');
 const terrain = require('../shared/terrain-height');
 const pieces = require('../shared/building-pieces');
+const gameRules = require('../shared/game-rules');
 const { CHEST_GRIDS } = config;
 
 const BLUEPRINT_SCHEMA = 'dust.base-blueprint';
-const BLUEPRINT_VERSION = 1;
-const STYLES = Object.freeze(['auto', 'shed', 'lodge', 'townhouse', 'tower', 'hut']);
+// v2 = the Slice B retrofit bot blueprint: required Sleeping Bag + Tool
+// Cupboard and >= 1x2 ground tiles. v1 blueprints (old hut / pre-retrofit
+// generated bases) are still readable for inspection/restore but are legacy:
+// they are never accepted as a bot target or marked complete again.
+const BLUEPRINT_VERSION = 2;
+const LEGACY_BLUEPRINT_VERSION = 1;
+const STYLES = Object.freeze(['auto', 'compact', 'shed', 'lodge', 'townhouse', 'tower', 'hut']);
+// Styles a bot construction target may use. `hut` is sandbox-only: /basegen may
+// still stamp the old 1x1 single-foundation template, but it is 1x1 and lacks
+// the required Tool Cupboard/Sleeping Bag slots.
+const BOT_STYLES = Object.freeze(['auto', 'compact', 'shed', 'lodge', 'townhouse', 'tower']);
+const SANDBOX_ONLY_STYLES = Object.freeze(['hut']);
 
 // Values mirrored from the building code. Tests also check the descriptors
 // they produce against the geometry the client needs to render and collide.
@@ -40,10 +51,17 @@ const MAX_PARTS = 500;
 const PIECE_TYPES = new Set(pieces.PIECES.map((p) => p.id));
 const WALL_TYPES = new Set(['wall', 'wall_window', 'wall_doorway']);
 const FLOOR_TYPES = new Set(['floor_sq', 'floor_tri']);
-const DEPLOY_TYPES = new Set([...pieces.DOOR_TYPES, 'furnace', 'chest', 'small_chest']);
-const FURNITURE_RADIUS = Object.freeze({ chest: 0.75, small_chest: 0.5, furnace: 0.5, door: 0.3, metal_door: 0.3, armored_door: 0.3 });
+const DEPLOY_TYPES = new Set([...pieces.DOOR_TYPES, 'furnace', 'chest', 'small_chest', 'sleeping_bag', 'tool_cupboard']);
+// Reserved occupancy radius used by the whole-tile generator. The compact 1x2
+// template uses explicit poses and validates the real oriented footprints
+// (see deployBox/boxesOverlap below).
+const FURNITURE_RADIUS = Object.freeze({ chest: 0.75, small_chest: 0.5, furnace: 0.5, door: 0.3, metal_door: 0.3, armored_door: 0.3,
+  sleeping_bag: Math.max(gameRules.DEPLOYABLE_DIMS.sleeping_bag.width, gameRules.DEPLOYABLE_DIMS.sleeping_bag.depth) / 2,
+  tool_cupboard: Math.hypot(gameRules.DEPLOYABLE_DIMS.tool_cupboard.width, gameRules.DEPLOYABLE_DIMS.tool_cupboard.depth) / 2 });
 const STORAGE_KINDS = Object.freeze(['chest', 'small_chest']);
 const UTILITY_KINDS = Object.freeze(['furnace']);
+const REST_KINDS = Object.freeze(['sleeping_bag']);
+const PROTECTION_KINDS = Object.freeze(['tool_cupboard']);
 const TAU = Math.PI * 2;
 const QUARTERS = Object.freeze([0, Math.PI / 2, Math.PI, Math.PI * 1.5]);
 // Edge indexes come from polyEdges() on an unrotated square foundation:
@@ -243,7 +261,9 @@ function makeShell(style, rng) {
     const kind = pick(['rect', 'rect', 'ell', 'tee']);
     let raw, w, d;
     if (kind === 'ell') { w = 4; d = 4; raw = rectCells(0, 3, 0, 3); for (const k of ['2,2', '2,3', '3,2', '3,3']) raw.delete(k); }
-    else if (kind === 'tee') { w = 5; d = ri(3, 4); raw = rectCells(0, w - 1, d - 1, d - 1); for (let r = 0; r < d - 1; r++) { raw.add(cellKey(2, r)); raw.add(cellKey(3, r)); } }
+    // T shape: a 5-cell crossbar over a 2-cell stem. Needs d >= 4 for the four
+    // required whole-tile furniture slots plus their reachable approach tiles.
+    else if (kind === 'tee') { w = 5; d = ri(4, 5); raw = rectCells(0, w - 1, d - 1, d - 1); for (let r = 0; r < d - 1; r++) { raw.add(cellKey(2, r)); raw.add(cellKey(3, r)); } }
     else { w = ri(3, 4); d = ri(3, 4); raw = rectCells(0, w - 1, 0, d - 1); }
     return { style, shape: kind, A: [shiftColumns(raw, kind === 'tee' ? 2 : 0)], airlock: true, entry: [0, 0], extraEntrances: chance(0.65) ? (raw.size >= 12 && chance(0.35) ? 2 : 1) : 0, optionalTarget: ri(3, 5) };
   }
@@ -527,17 +547,33 @@ function buildCandidate(style, rng) {
     if (why.length) { lastFurnitureError = why[0]; slots.pop(); usedFurnitureCells.delete(level + ':' + cellKey(cell[0], cell[1])); return false; }
     return true;
   };
-  // Required furnace: ground floor, ideally away from the airlock corner.
-  let placedFurnace = false;
-  for (const cell of shuffle(freeFurnitureCells(0))) if (tryFurniture(0, cell, 'utility', UTILITY_KINDS.slice(), 'furnace-required-1')) { placedFurnace = true; break; }
-  if (!placedFurnace) throw new Error('no furnace cell: ' + lastFurnitureError);
-  // Required chest: any free normal tile, preferring ground floor living space.
-  let placedChest = false;
-  const chestCandidates = [];
-  for (let l = 0; l < N; l++) for (const cell of shuffle(freeFurnitureCells(l))) chestCandidates.push([l, cell]);
-  chestCandidates.sort((a, b) => a[0] - b[0]);
-  for (const [l, cell] of chestCandidates) if (tryFurniture(l, cell, 'storage', ['chest'], 'chest-required-1')) { placedChest = true; break; }
-  if (!placedChest) throw new Error('no chest cell');
+  // Required furniture: ground-floor furnace (utility), chest (storage, any
+  // storey), Sleeping Bag (rest, any storey) and ground-floor Tool Cupboard
+  // (protection). A backtracking search over the free tiles finds a valid
+  // whole-tile packing even on narrow shapes like the T-shaped lodge, where a
+  // purely greedy order can paint itself into a disconnected corner.
+  const requiredPlan = [
+    { id: 'furnace-required-1', category: 'utility', accepts: UTILITY_KINDS.slice(), levels: [0] },
+    { id: 'chest-required-1', category: 'storage', accepts: ['chest'], levels: Array.from({ length: N }, (_, l) => l) },
+    { id: 'sleeping-bag-required-1', category: 'rest', accepts: REST_KINDS.slice(), levels: Array.from({ length: N }, (_, l) => l) },
+    { id: 'tool-cupboard-required-1', category: 'protection', accepts: PROTECTION_KINDS.slice(), levels: [0] },
+  ];
+  const tryRequired = (idx) => {
+    if (idx >= requiredPlan.length) return true;
+    const spec = requiredPlan[idx];
+    const candidates = [];
+    for (const l of spec.levels) { if (l >= N) continue; for (const cell of shuffle(freeFurnitureCells(l))) candidates.push([l, cell]); }
+    for (const [l, cell] of candidates) {
+      if (!tryFurniture(l, cell, spec.category, spec.accepts.slice(), spec.id)) continue;
+      const ok = tryRequired(idx + 1);
+      if (ok) return true;
+      // Roll back this slot and try the next candidate tile.
+      slots.pop();
+      usedFurnitureCells.delete(l + ':' + cellKey(cell[0], cell[1]));
+    }
+    return false;
+  };
+  if (!tryRequired(0)) throw new Error('no required furniture packing: ' + lastFurnitureError);
   // Optional spots: empty initially, each accepts only sensible kinds. They
   // are validated as though all of them are filled before any are offered.
   let storageCount = 0, utilityCount = 0;
@@ -572,8 +608,8 @@ function buildCandidate(style, rng) {
     if (l === 0 && c === entry[0] && r === entry[1] && (shell.airlock || doorRequests.some((d) => d.entranceId === 'main'))) { addToSpace(0, 'airlock', [c, r]); continue; }
     if (outboundSeat(l, c, r) || openingsAt[l].has(key)) { addToSpace(l, 'stairwell', [c, r]); continue; }
     const slot = slots.find((s) => s.access && s.access.storey === l && s.access.cell[0] === c && s.access.cell[1] === r);
-    if (slot) addToSpace(l, slot.category === 'utility' ? 'workshop' : 'storage', [c, r]);
-    else addToSpace(l, 'living', [c, r]);
+    const roomRole = slot ? ({ utility: 'workshop', storage: 'storage', rest: 'living', protection: 'living' }[slot.category] || 'living') : 'living';
+    addToSpace(l, roomRole, [c, r]);
   }
   const spaces = [...spaceBuckets.entries()].map(([k, v], i) => ({ id: 'space-' + (i + 1) + '-' + v.role + '-l' + v.level, role: v.role, storey: v.level, cells: v.cells.sort((a, b) => a[1] - b[1] || a[0] - b[0]) }));
 
@@ -661,7 +697,9 @@ function generateHutBlueprint(seed) {
     pose: { hostPartId: foundation.id, ...HUT_FURNITURE.chest, base: 0 }, footprint: { radius: FURNITURE_RADIUS.chest }, access: { storey: 0, cell: [0, 0], local: { x: 0, z: 0.3 } }, shape: 'box' });
   slots.push({ id: 'furnace-required-1', category: 'utility', required: true, initial: 'installed', accepts: ['furnace'], role: 'workshop', entranceId: null,
     pose: { hostPartId: foundation.id, ...HUT_FURNITURE.furnace, base: 0 }, footprint: { radius: FURNITURE_RADIUS.furnace }, access: { storey: 0, cell: [0, 0], local: { x: 0, z: 0.3 } }, shape: 'circle' });
-  return { schema: BLUEPRINT_SCHEMA, version: BLUEPRINT_VERSION, seed, style: 'hut', shape: 'single-room', title: 'Compact hut', layout: HUT_LAYOUT,
+  // Sandbox-only legacy template: stays v1 (1x1, no bag/cupboard slots) so it
+  // can never be mistaken for a current bot blueprint.
+  return { schema: BLUEPRINT_SCHEMA, version: LEGACY_BLUEPRINT_VERSION, seed, style: 'hut', shape: 'single-room', title: 'Compact hut', layout: HUT_LAYOUT,
     grid: { unit: CELL, origin: 'centre of the main entrance threshold at ground-floor top level', right: '+X', front: '+Z', up: '+Y' },
     storeys: 1, footprint: { minX: -1.5, maxX: 1.5, minZ: -3, maxZ: 0, width: 3, depth: 3 }, bounds: { minX: -1.5, maxX: 1.5, minY: 0, maxY: WALL_H, minZ: -3, maxZ: 0 },
     parts, slots, entrances: [{ id: 'main', kind: 'door', storey: 0, outerSlotId: 'door-main', innerSlotId: null, chamber: null, outsideNormal: [0, 1] }],
@@ -701,8 +739,213 @@ function validateSingleRoomHut(blueprint) {
     if (!(st.z < 1.5 && st.z > -0.5)) errors.push('hut entry stance is not inside the door');
   }
   const stats = { ok: errors.length === 0, style: 'hut', shape: 'single-room', storeys: 1, parts: expected.parts.length, doors: 1, entrances: 1, airlocks: 0,
-    required: { doors: 1, furnaces: 1, chests: 1, total: 3 }, optional: 0, optionalStorage: 0, optionalUtility: 0,
+    required: { doors: 1, furnaces: 1, chests: 1, sleepingBags: 0, toolCupboards: 0, total: 3 }, optional: 0, optionalStorage: 0, optionalUtility: 0, tiles: 1,
     counts: { foundations: 1, walls: 4, doorways: 1, floors: 0, roofs: 1, stairs: 0, windows: 0 }, minimumStability: stability ? Math.min(...stability.filter((r) => r.type !== 'foundation_sq').map((r) => r.stability)) : null };
+  return { ok: errors.length === 0, errors, stats };
+}
+
+// ---- compact bot minimum: explicit 1x2 bunk ---------------------------------
+// The smallest bot-eligible target: exactly two 3 m x 3 m foundations side by
+// side (6 m x 3 m = 1x2 ground tiles). Whole-tile furniture scheduling cannot
+// fit the required package (door + furnace + chest + Sleeping Bag + Tool
+// Cupboard = 5 required slots) into 2 tiles, so this template uses explicit
+// poses like the hut: the bag lies along tile A's left wall, the small chest
+// sits in tile A's back-right corner, the Tool Cupboard stands against tile
+// B's back wall and the furnace in tile B's front-right corner. A free strip
+// across tile A and tile B's left/front aisle keep the door, every slot and
+// both tiles reachable with the real 0.25 m body + 0.28 m nav clearance
+// (checked below with a body-radius grid BFS). /basegen and /buildrequest use
+// it as the >=1x2 fallback when no larger generated base fits the terrain.
+const COMPACT_LAYOUT = 'compact-bunk-1x2';
+const COMPACT_POSES = Object.freeze({
+  bag: Object.freeze({ x: -0.88, z: -1.9, yaw: 0 }),
+  chest: Object.freeze({ x: 0.82, z: -2.55, yaw: 0 }),
+  furnace: Object.freeze({ x: 3.82, z: -0.75, yaw: 0 }),
+  cupboard: Object.freeze({ x: 3.0, z: -2.5, yaw: 0 }),
+});
+const COMPACT_ENTRY_STANCE = Object.freeze({ x: 0, z: 0.3 });
+const COMPACT_INTERIOR_STANCE = Object.freeze({ x: 0, z: -0.35 });
+
+// ---- deployable oriented footprints (shared with the bot placement action) --
+// Sleeping bag and Tool Cupboard use their shared DEPLOYABLE_DIMS; the other
+// bot-placed deployables keep the collision footprint the placement action has
+// always reserved (small chest 1.0 x 0.58, chest 1.5 x 1.5, furnace 1.0 x 1.0).
+const DEPLOY_BOX = {
+  sleeping_bag: { hx: gameRules.DEPLOYABLE_DIMS.sleeping_bag.width / 2, hz: gameRules.DEPLOYABLE_DIMS.sleeping_bag.depth / 2 },
+  tool_cupboard: { hx: gameRules.DEPLOYABLE_DIMS.tool_cupboard.width / 2, hz: gameRules.DEPLOYABLE_DIMS.tool_cupboard.depth / 2 },
+  small_chest: { hx: 0.50, hz: 0.29 },
+  chest: { hx: 0.75, hz: 0.75 },
+  furnace: { hx: 0.50, hz: 0.50 },
+};
+function deployBox(type, x, z, yaw = 0) {
+  const b = DEPLOY_BOX[type] || DEPLOY_BOX.chest;
+  return { type, x: Number(x), z: Number(z), yaw: Number(yaw) || 0, hx: b.hx, hz: b.hz };
+}
+function boxCorners(b) {
+  const c = Math.cos(b.yaw), s = Math.sin(b.yaw);
+  return [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([sx, sz]) => [b.x + sx * b.hx * c + sz * b.hz * s, b.z - sx * b.hx * s + sz * b.hz * c]);
+}
+// Separating-axis overlap test for two oriented rectangles. Local axes match
+// transformXZ(): world = [x + lx*cs + lz*sn, z - lx*sn + lz*cs].
+function boxesOverlap(a, b, margin = 0.03) {
+  const ca = Math.cos(a.yaw), sa = Math.sin(a.yaw), cb = Math.cos(b.yaw), sb = Math.sin(b.yaw);
+  const axes = [[ca, -sa], [sa, ca], [cb, -sb], [sb, cb]];
+  for (const [ax, az] of axes) {
+    const proj = (box, c, s) => {
+      const r = Math.abs(box.hx * (ax * c - az * s)) + Math.abs(box.hz * (ax * s + az * c));
+      const mid = ax * box.x + az * box.z;
+      return [mid - r, mid + r];
+    };
+    const A = proj(a, ca, sa), B = proj(b, cb, sb);
+    if (A[1] + margin <= B[0] || B[1] + margin <= A[0]) return false;
+  }
+  return true;
+}
+function pointBoxDistance(px, pz, b) {
+  const c = Math.cos(b.yaw), s = Math.sin(b.yaw), dx = px - b.x, dz = pz - b.z;
+  const lx = dx * c - dz * s, lz = dx * s + dz * c;
+  return Math.hypot(Math.max(0, Math.abs(lx) - b.hx), Math.max(0, Math.abs(lz) - b.hz));
+}
+
+function generateCompactBlueprint(seed) {
+  const parts = [], slots = [];
+  const cells = [[0, 0], [1, 0]]; // tile A, tile B side by side along +X
+  const foundations = {};
+  for (const [c, r] of cells) {
+    const x = c * CELL, z = -(r + 0.5) * CELL, poly = foundationPoly('foundation_sq', x, z, 0);
+    const f = { id: 'foundation:' + cellId(c, r), role: 'foundation', type: 'foundation_sq', storey: 0, room: 'structure', grid: { cell: [c, r] }, support: null,
+      d: { type: 'foundation_sq', x, z, cx: x, cz: z, yaw: 0, poly, top: 0, bottom: -FOUNDATION_DEPTH, minY: -FOUNDATION_DEPTH, maxY: 0 } };
+    parts.push(f); foundations[c + ',' + r] = f;
+  }
+  parts.forEach((p) => { p.nid = parts.indexOf(p) + 1; });
+  // Perimeter walls: every exterior edge except the shared interior edge
+  // (A +X / B -X), which stays an open doorwayless passage. The main door is
+  // the only doorway: tile A's +Z (front) edge.
+  const exterior = [[0, 0, 0], [0, 0, 2], [0, 0, 3], [1, 0, 0], [1, 0, 2], [1, 0, 1]];
+  let doorHost = null;
+  for (const [c, r, e] of exterior) {
+    const host = foundations[c + ',' + r], E = polyEdges(host.d.poly)[e];
+    const type = c === 0 && r === 0 && e === 2 ? 'wall_doorway' : 'wall';
+    const p = { id: `wall:0:${cellId(c, r)}:e${e}`, role: 'wall', type, storey: 0, room: 'structure', grid: { cell: [c, r], edge: e },
+      support: { partId: host.id, kind: 'edge', edge: e }, boundary: true,
+      d: { type, fid: host.nid, e, mid: E.mid.slice(), cx: E.mid[0], cz: E.mid[1], yaw: E.wallYaw, base: 0, top: WALL_H,
+        poly: edgeRect(E.mid, E.wallYaw), minY: 0, maxY: WALL_H } };
+    parts.push(p);
+    if (type === 'wall_doorway') doorHost = p;
+  }
+  // Two flat roof slabs at the shared upper level (top = 3 m).
+  for (const [c, r] of cells) {
+    const host = foundations[c + ',' + r], x = c * CELL, z = -(r + 0.5) * CELL;
+    parts.push({ id: 'roof:1:' + cellId(c, r), role: 'slab', slabRole: 'roof', type: 'floor_sq', storey: 1, room: 'roof', grid: { cell: [c, r] },
+      support: { partId: host.id, kind: 'foundation' },
+      d: { type: 'floor_sq', x, z, cx: x, cz: z, yaw: 0, top: WALL_H, minY: WALL_H - FLOOR_T, maxY: WALL_H, poly: foundationPoly('foundation_sq', x, z, 0), fid: host.nid } });
+  }
+  parts.forEach((p, i) => { p.nid = i + 1; });
+  slots.push({ id: 'door-main', category: 'entrance', required: true, initial: 'installed', accepts: ['door'], role: 'main_door', entranceId: 'main',
+    pose: { hostPartId: doorHost.id, x: doorHost.d.cx, z: doorHost.d.cz, base: 0, yaw: doorHost.d.yaw }, footprint: { radius: FURNITURE_RADIUS.door }, access: null });
+  const fa = foundations['0,0'], fb = foundations['1,0'];
+  slots.push({ id: 'sleeping-bag-required-1', category: 'rest', required: true, initial: 'installed', accepts: ['sleeping_bag'], role: 'rest', entranceId: null,
+    pose: { hostPartId: fa.id, ...COMPACT_POSES.bag, base: 0 }, footprint: { radius: FURNITURE_RADIUS.sleeping_bag }, access: { storey: 0, cell: [0, 0], local: { x: 0.2, z: -1.7 } } });
+  slots.push({ id: 'chest-required-1', category: 'storage', required: true, initial: 'installed', accepts: ['small_chest'], role: 'storage', entranceId: null,
+    pose: { hostPartId: fa.id, ...COMPACT_POSES.chest, base: 0 }, footprint: { radius: FURNITURE_RADIUS.chest }, access: { storey: 0, cell: [0, 0], local: { x: 0.8, z: -1.7 } } });
+  slots.push({ id: 'furnace-required-1', category: 'utility', required: true, initial: 'installed', accepts: ['furnace'], role: 'workshop', entranceId: null,
+    pose: { hostPartId: fb.id, ...COMPACT_POSES.furnace, base: 0 }, footprint: { radius: FURNITURE_RADIUS.furnace }, access: { storey: 0, cell: [1, 0], local: { x: 2.6, z: -1.3 } } });
+  slots.push({ id: 'tool-cupboard-required-1', category: 'protection', required: true, initial: 'installed', accepts: ['tool_cupboard'], role: 'protection', entranceId: null,
+    pose: { hostPartId: fb.id, ...COMPACT_POSES.cupboard, base: 0 }, footprint: { radius: FURNITURE_RADIUS.tool_cupboard }, access: { storey: 0, cell: [1, 0], local: { x: 2.8, z: -1.5 } } });
+  const expansionPorts = [];
+  for (const p of parts) {
+    if (p.role !== 'wall' || p.type === 'wall_doorway') continue;
+    const [dc, dr] = NEXT_EDGE[p.grid.edge];
+    expansionPorts.push({ id: 'port-' + (expansionPorts.length + 1), storey: 0, wallPartId: p.id, insideCell: p.grid.cell.slice(), edge: p.grid.edge,
+      outsideCell: [p.grid.cell[0] + dc, p.grid.cell[1] + dr], width: CELL, reserved: true });
+  }
+  return { schema: BLUEPRINT_SCHEMA, version: BLUEPRINT_VERSION, seed, style: 'compact', shape: 'bunk-1x2', title: 'Compact bunk', layout: COMPACT_LAYOUT,
+    grid: { unit: CELL, origin: 'centre of the main entrance threshold at ground-floor top level', right: '+X', front: '+Z', up: '+Y' },
+    storeys: 1, footprint: { minX: -1.5, maxX: 4.5, minZ: -3, maxZ: 0, width: 6, depth: 3 }, bounds: { minX: -1.5, maxX: 4.5, minY: 0, maxY: WALL_H, minZ: -3, maxZ: 0 },
+    parts, slots,
+    entrances: [{ id: 'main', kind: 'door', storey: 0, outerSlotId: 'door-main', innerSlotId: null, chamber: null, outsideNormal: [0, 1] }],
+    spaces: [{ id: 'space-1-living-l0', role: 'living', storey: 0, cells: [[0, 0], [1, 0]] }],
+    expansionPorts,
+    rules: { realPiecesOnly: true, sealedStoreys: true, doorsOpenForRoutes: true, optionalSlotsValidatedWhenFull: true,
+      entryStanceLocal: { ...COMPACT_ENTRY_STANCE }, interiorStanceLocal: { ...COMPACT_INTERIOR_STANCE }, minimumFootprint: '1x2' } };
+}
+
+function validateCompactBlueprint(blueprint) {
+  const errors = [];
+  let expected;
+  try { expected = generateCompactBlueprint(blueprint.seed); } catch (e) { return { ok: false, errors: ['bad compact blueprint'], stats: null }; }
+  if (JSON.stringify(expected) !== JSON.stringify(blueprint)) errors.push('compact 1x2 geometry, supports, descriptors or required slot poses do not match the supported template');
+  let stability = null;
+  if (!errors.length) {
+    stability = stabilityReport(blueprint);
+    for (const row of stability) if (!(row.stability > 0)) errors.push('unstable piece ' + row.id + ' (' + row.stability + '%)');
+    const slot = (id) => expected.slots.find((s) => s.id === id);
+    const boxes = [
+      { id: 'sleeping bag', slotId: 'sleeping-bag-required-1', box: deployBox('sleeping_bag', slot('sleeping-bag-required-1').pose.x, slot('sleeping-bag-required-1').pose.z, slot('sleeping-bag-required-1').pose.yaw) },
+      { id: 'small chest', slotId: 'chest-required-1', box: deployBox('small_chest', slot('chest-required-1').pose.x, slot('chest-required-1').pose.z, slot('chest-required-1').pose.yaw) },
+      { id: 'furnace', slotId: 'furnace-required-1', box: deployBox('furnace', slot('furnace-required-1').pose.x, slot('furnace-required-1').pose.z, slot('furnace-required-1').pose.yaw) },
+      { id: 'tool cupboard', slotId: 'tool-cupboard-required-1', box: deployBox('tool_cupboard', slot('tool-cupboard-required-1').pose.x, slot('tool-cupboard-required-1').pose.z, slot('tool-cupboard-required-1').pose.yaw) },
+    ];
+    for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) if (boxesOverlap(boxes[i].box, boxes[j].box, 0.02)) errors.push(boxes[i].id + ' and ' + boxes[j].id + ' collide');
+    // Every piece must fit inside the shared interior (wall inner faces):
+    // x in [-1.375, 4.375], z in [-2.875, -0.125].
+    for (const it of boxes) for (const [px, pz] of boxCorners(it.box)) {
+      if (px < -1.375 - 1e-6 || px > 4.375 + 1e-6 || pz < -2.875 - 1e-6 || pz > -0.125 + 1e-6) { errors.push(it.id + ' does not fit inside the room walls'); break; }
+    }
+    // Tool Cupboard: whole 1.15 x 0.70 footprint inside foundation B's slab at base 0.
+    const cub = boxes[3].box;
+    if (!boxCorners(cub).every(([px, pz]) => px >= 1.5 - 1e-6 && px <= 4.5 + 1e-6 && pz >= -3 - 1e-6 && pz <= 0 + 1e-6)) errors.push('tool cupboard footprint is not wholly on its foundation');
+    const clearOf = (pt) => Math.min(...boxes.map((it) => pointBoxDistance(pt.x, pt.z, it.box)));
+    const entry = expected.rules.entryStanceLocal, inside = expected.rules.interiorStanceLocal;
+    if (Math.abs(entry.x) > 0.15 || !(entry.z > 0 && entry.z < 0.8)) errors.push('entry stance is not centred at the door threshold');
+    if (clearOf(inside) < 0.6) errors.push('interior entry stance is blocked by furniture (' + clearOf(inside).toFixed(2) + ' m)');
+    // Body-radius grid reachability: 0.25 m body + 0.28 m nav clearance around
+    // every deployable; the interior entry stance must reach every slot's
+    // declared approach point through free floor.
+    const GRID = { x0: -1.2, z0: -0.3, step: 0.2, cols: 28, rows: 13 }, BODY = 0.25 + 0.28;
+    const free = (x, z) => x >= -1.375 && x <= 4.375 && z >= -2.875 && z <= -0.125 && boxes.every((it) => pointBoxDistance(x, z, it.box) >= BODY - 1e-9);
+    const idx = (i, j) => j * GRID.cols + i;
+    const nodeAt = (i, j) => ({ x: GRID.x0 + i * GRID.step, z: GRID.z0 - j * GRID.step });
+    const nearestNode = (pt) => {
+      const i = Math.max(0, Math.min(GRID.cols - 1, Math.round((pt.x - GRID.x0) / GRID.step)));
+      const j = Math.max(0, Math.min(GRID.rows - 1, Math.round((GRID.z0 - pt.z) / GRID.step)));
+      return { i, j, ...nodeAt(i, j) };
+    };
+    const start = nearestNode(inside);
+    if (!free(start.x, start.z)) errors.push('interior entry stance grid node is blocked');
+    else if (!errors.length) {
+      const seen = new Set([idx(start.i, start.j)]), queue = [[start.i, start.j]];
+      while (queue.length) {
+        const [i, j] = queue.pop();
+        for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const ni = i + di, nj = j + dj;
+          if (ni < 0 || nj < 0 || ni >= GRID.cols || nj >= GRID.rows || seen.has(idx(ni, nj))) continue;
+          const p = nodeAt(ni, nj);
+          if (!free(p.x, p.z)) continue;
+          seen.add(idx(ni, nj)); queue.push([ni, nj]);
+        }
+      }
+      for (const it of boxes) {
+        const ap = slot(it.slotId).access.local;
+        const n = nearestNode(ap);
+        if (pointBoxDistance(ap.x, ap.z, it.box) < BODY - 1e-9 || Math.hypot(n.x - ap.x, n.z - ap.z) > 0.151 || !seen.has(idx(n.i, n.j))) {
+          errors.push('slot ' + it.slotId + ' has no reachable approach tile clear of furniture');
+        }
+      }
+    }
+  }
+  const counts = { foundations: 0, walls: 0, doorways: 0, floors: 0, roofs: 0, stairs: 0, windows: 0 };
+  for (const p of expected.parts) {
+    if (p.type === 'foundation_sq') counts.foundations++;
+    if (WALL_TYPES.has(p.type)) { counts.walls++; if (p.type === 'wall_doorway') counts.doorways++; if (p.type === 'wall_window') counts.windows++; }
+    if (FLOOR_TYPES.has(p.type)) { if (p.slabRole === 'floor') counts.floors++; else counts.roofs++; }
+  }
+  const required = expected.slots.filter((s) => s.required), optional = expected.slots.filter((s) => !s.required);
+  const rt = (t) => required.filter((s) => s.accepts.includes(t)).length;
+  const stats = { ok: errors.length === 0, style: 'compact', shape: 'bunk-1x2', storeys: 1, parts: expected.parts.length, doors: rt('door'), entrances: 1, airlocks: 0,
+    required: { doors: rt('door'), furnaces: rt('furnace'), chests: rt('chest') + rt('small_chest'), sleepingBags: rt('sleeping_bag'), toolCupboards: rt('tool_cupboard'), total: required.length },
+    optional: optional.length, optionalStorage: 0, optionalUtility: 0, tiles: counts.foundations, counts,
+    minimumStability: stability ? Math.min(...stability.filter((r) => r.type !== 'foundation_sq').map((r) => r.stability)) : null };
   return { ok: errors.length === 0, errors, stats };
 }
 
@@ -715,6 +958,7 @@ function generateBlueprint(options = {}) {
   const rawSeed = opts.seed === undefined || opts.seed === null || opts.seed === '' ? String(Date.now()) + ':' + Math.random() : String(opts.seed);
   if (rawSeed.length > 80) throw new Error('Seed is too long (maximum 80 characters).');
   if (style === 'hut') return generateHutBlueprint(rawSeed);
+  if (style === 'compact') return generateCompactBlueprint(rawSeed);
   const rng = makeRng(seedHash(rawSeed));
   const chosen = style === 'auto' ? chooseStyle(rng) : style;
   let lastError = null;
@@ -888,8 +1132,16 @@ function validateBlueprint(blueprint) {
   const err = (s) => { if (errors.length < 40) errors.push(s); };
   if (!blueprint || typeof blueprint !== 'object' || Array.isArray(blueprint)) return { ok: false, errors: ['not a blueprint object'], stats: null };
   if (blueprint.schema !== BLUEPRINT_SCHEMA) err('wrong schema');
-  if (blueprint.version !== BLUEPRINT_VERSION) err('unsupported version');
+  // v1 = pre-retrofit legacy (readable for inspection/restore); v2 = current
+  // bot blueprint with the required Sleeping Bag + Tool Cupboard and >=1x2.
+  if (blueprint.version !== BLUEPRINT_VERSION && blueprint.version !== LEGACY_BLUEPRINT_VERSION) err('unsupported version');
+  else if (blueprint.version === LEGACY_BLUEPRINT_VERSION && blueprint.layout !== HUT_LAYOUT) {
+    // Old generated v1 bases are accepted as legacy, but must never be
+    // mistaken for a current bot target (isBotEligibleBlueprint checks this).
+  }
   if (blueprint.layout === HUT_LAYOUT) return validateSingleRoomHut(blueprint);
+  if (blueprint.layout === COMPACT_LAYOUT) return validateCompactBlueprint(blueprint);
+  const legacyV1 = blueprint.version === LEGACY_BLUEPRINT_VERSION;
   const N = blueprint.storeys;
   if (!Number.isInteger(N) || N < 1 || N > 3) return { ok: false, errors: ['storeys must be 1..3'], stats: null };
   if (!Array.isArray(blueprint.parts) || !blueprint.parts.length || !Array.isArray(blueprint.slots)) return { ok: false, errors: ['parts/slots missing'], stats: null };
@@ -1022,7 +1274,7 @@ function validateBlueprint(blueprint) {
   const slotIds = new Set();
   for (const s of slots) {
     if (!s || typeof s.id !== 'string' || slotIds.has(s.id)) { err('duplicate/missing slot id'); continue; } slotIds.add(s.id);
-    if (!['entrance', 'storage', 'utility'].includes(s.category)) err('bad slot category ' + s.id);
+    if (!['entrance', 'storage', 'utility', 'rest', 'protection'].includes(s.category)) err('bad slot category ' + s.id);
     if (typeof s.required !== 'boolean' || s.initial !== (s.required ? 'installed' : 'empty')) err('bad slot initial state ' + s.id);
     if (!Array.isArray(s.accepts) || !s.accepts.length || s.accepts.some((t) => !DEPLOY_TYPES.has(t))) err('bad accepted deployables for ' + s.id);
     if (!s.pose || !byId.has(s.pose.hostPartId)) { err('slot host missing for ' + s.id); continue; }
@@ -1031,10 +1283,12 @@ function validateBlueprint(blueprint) {
       if (s.accepts.length !== 1 || host.type !== 'wall_doorway' || s.category !== 'entrance' || !s.required) err('door slot must fill a doorway and be required: ' + s.id);
       if (!near(s.pose.x, host.d.cx) || !near(s.pose.z, host.d.cz) || !near(s.pose.base, host.d.base) || !near(s.pose.yaw, host.d.yaw)) err('door pose not aligned to doorway for ' + s.id);
     } else {
-      if (!['storage', 'utility'].includes(s.category) || !s.access || !Array.isArray(s.access.cell)) err('bad furniture slot ' + s.id);
+      if (!['storage', 'utility', 'rest', 'protection'].includes(s.category) || !s.access || !Array.isArray(s.access.cell)) err('bad furniture slot ' + s.id);
       if (host.type !== 'foundation_sq' && !(host.type === 'floor_sq' && host.slabRole === 'floor')) err('furniture host not a walking surface for ' + s.id);
       if (s.category === 'utility' && (!s.accepts.every((t) => t === 'furnace') || s.access.storey !== 0)) err('utility slot accepts only furnaces on ground floor: ' + s.id);
       if (s.category === 'storage' && !s.accepts.every((t) => STORAGE_KINDS.includes(t))) err('storage slot accepts wrong kind: ' + s.id);
+      if (s.category === 'rest' && !s.accepts.every((t) => REST_KINDS.includes(t))) err('rest slot accepts only sleeping bags: ' + s.id);
+      if (s.category === 'protection' && (!s.accepts.every((t) => PROTECTION_KINDS.includes(t)) || s.access.storey !== 0)) err('protection slot accepts only a ground-floor tool cupboard: ' + s.id);
       const [c, r] = s.access.cell, level = s.access.storey;
       if (!inSet(floors[level], c, r) || host.storey !== level || !near(s.pose.x, c * CELL) || !near(s.pose.z, -(r + 0.5) * CELL) || !near(s.pose.base, level * WALL_H)) err('furniture pose is not on its floor tile for ' + s.id);
       const radius = Math.max(...s.accepts.map((k) => FURNITURE_RADIUS[k] || 0));
@@ -1049,6 +1303,11 @@ function validateBlueprint(blueprint) {
   if (requiredTypes('door') < 1) err('at least one required door is needed');
   if (requiredTypes('furnace') < 1) err('at least one required furnace is needed');
   if (requiredTypes('chest') + requiredTypes('small_chest') < 1) err('at least one required chest is needed');
+  if (!legacyV1) {
+    if (requiredTypes('sleeping_bag') < 1) err('at least one required sleeping bag is needed');
+    if (requiredTypes('tool_cupboard') < 1) err('at least one required tool cupboard is needed');
+    if (parts.filter((p) => p && (p.type === 'foundation_sq' || p.type === 'foundation_tri')).length < 2) err('a bot blueprint needs at least 2 ground tiles (1x2, 6 m x 3 m)');
+  }
   for (const s of optional) if (s.accepts.includes('door')) err('optional doors are not supported');
   // Every wall_doorway has exactly one installed door. Every door has a doorway.
   let doorwayCount = 0;
@@ -1143,15 +1402,38 @@ function validateBlueprint(blueprint) {
     if (FLOOR_TYPES.has(p.type)) { if (p.slabRole === 'floor') counts.floors++; else counts.roofs++; }
     if (p.type === 'l_stairs' || p.type === 'u_stairs') counts.stairs++;
   }
-  const stats = { ok: errors.length === 0, style: blueprint.style, shape: blueprint.shape, storeys: N, parts: parts.length, doors: requiredTypes('door'), entrances: Array.isArray(blueprint.entrances) ? blueprint.entrances.length : 0,
+  const stats = { ok: errors.length === 0, version: blueprint.version, style: blueprint.style, shape: blueprint.shape, storeys: N, parts: parts.length, doors: requiredTypes('door'), entrances: Array.isArray(blueprint.entrances) ? blueprint.entrances.length : 0,
     airlocks: Array.isArray(blueprint.entrances) ? blueprint.entrances.filter((e) => e.kind === 'airlock').length : 0,
-    required: { doors: requiredTypes('door'), furnaces: requiredTypes('furnace'), chests: requiredTypes('chest') + requiredTypes('small_chest'), total: required.length },
+    required: { doors: requiredTypes('door'), furnaces: requiredTypes('furnace'), chests: requiredTypes('chest') + requiredTypes('small_chest'), sleepingBags: requiredTypes('sleeping_bag'), toolCupboards: requiredTypes('tool_cupboard'), total: required.length },
     optional: optional.length, optionalStorage: optional.filter((s) => s.category === 'storage').length, optionalUtility: optional.filter((s) => s.category === 'utility').length,
-    counts, minimumStability: stability ? Math.min(...stability.filter((r) => r.type !== 'foundation_sq').map((r) => r.stability)) : null };
+    tiles: counts.foundations, counts, minimumStability: stability ? Math.min(...stability.filter((r) => r.type !== 'foundation_sq').map((r) => r.stability)) : null };
   return { ok: errors.length === 0, errors, stats };
 }
 function baseCheck(actual, expected) {
   return Array.isArray(actual) && actual.length === expected.length && actual.every((p, i) => Array.isArray(p) && near(p[0], expected[i][0], 1e-6) && near(p[1], expected[i][1], 1e-6));
+}
+
+// ---- bot eligibility (Slice B retrofit) -------------------------------------
+// A bot construction target must be a current v2 blueprint, at least 1x2 ground
+// tiles (6 m x 3 m), include the required Sleeping Bag and Tool Cupboard slots,
+// and must never be the sandbox-only 1x1 hut. Old v1 sites remain readable by
+// validateBlueprint for inspection/restore but are legacy and not bot-eligible.
+function validateBotBlueprint(blueprint) {
+  const v = validateBlueprint(blueprint);
+  const errors = v.errors.slice();
+  if (v.ok || v.stats) {
+    if (!blueprint || blueprint.version !== BLUEPRINT_VERSION) errors.push('bot blueprints must be version ' + BLUEPRINT_VERSION + ' (v1 is legacy)');
+    if (blueprint && (blueprint.style === 'hut' || blueprint.layout === HUT_LAYOUT)) errors.push('the 1x1 hut is sandbox-only and not a bot target');
+    if (v.stats) {
+      if ((v.stats.tiles || 0) < 2) errors.push('a bot base needs at least a 1x2 footprint (2 ground tiles, 6 m x 3 m)');
+      if (!(v.stats.required && v.stats.required.sleepingBags >= 1)) errors.push('a bot base requires a required Sleeping Bag slot');
+      if (!(v.stats.required && v.stats.required.toolCupboards >= 1)) errors.push('a bot base requires a required Tool Cupboard slot');
+    }
+  }
+  return { ok: errors.length === 0, errors, stats: v.stats, eligible: errors.length === 0 };
+}
+function isBotEligibleBlueprint(blueprint) {
+  return validateBotBlueprint(blueprint).ok === true;
 }
 
 // ---- stamping a blueprint into ordinary world records ----------------------
@@ -1209,11 +1491,13 @@ function materializeBlueprint(blueprint, options = {}) {
     let data, state = null;
     if (type === 'door') data = { hostNid, x: p[0], z: p[1], base, yaw: dataYaw, open: false };
     else data = { hostNid, x: p[0], z: p[1], base, yaw: dataYaw, supportType: host.type };
+    if (type === 'sleeping_bag') { data.name = gameRules.SLEEPING_BAG_DEFAULT_NAME; data.cooldownUntil = 0; }
     if (type === 'furnace') state = normalizeFurnaceState(null);
     else if (type === 'chest' || type === 'small_chest') state = emptyChestState(type);
     const rec = { uid, owner, nid: depNid, type, data, blueprintSlotId: slot.id };
     if (state) rec.state = state;
     if (type === 'furnace') { rec.lastTick = now; rec.lastSetBy = null; rec.lastSetSeq = 0; }
+    if (type === 'tool_cupboard') rec.authorized = [];
     deployables.push(rec); filled[slot.id] = uid;
   }
   const install = { id: String(options.installId || ('install-' + owner)), owner, blueprint: clone(blueprint), origin: { x: placement.x, z: placement.z, yaw: placement.yaw, baseY },
@@ -1312,6 +1596,7 @@ function installedSummary(blueprint) {
   parts.push(s.entrances + (s.entrances === 1 ? ' entrance' : ' entrances') + (s.airlocks ? ' (' + s.airlocks + ' airlock' + (s.airlocks === 1 ? '' : 's') + ')' : ''));
   parts.push(s.parts + ' pieces');
   parts.push(s.required.doors + (s.required.doors === 1 ? ' door, ' : ' doors, ') + s.required.furnaces + ' furnace' + (s.required.furnaces === 1 ? '' : 's') + ', ' + s.required.chests + ' chest' + (s.required.chests === 1 ? '' : 's'));
+  parts.push((s.required.sleepingBags || 0) + ' sleeping bag' + (s.required.sleepingBags === 1 ? '' : 's') + ', ' + (s.required.toolCupboards || 0) + ' tool cupboard' + (s.required.toolCupboards === 1 ? '' : 's'));
   parts.push(s.optional + ' optional deployable spot' + (s.optional === 1 ? '' : 's') + (s.optional ? ' (' + s.optionalStorage + ' storage, ' + s.optionalUtility + ' utility)' : ''));
   return parts.filter(Boolean).join(', ');
 }
@@ -1351,8 +1636,10 @@ function restoreInstall(raw) {
     openSlots: blueprint.slots.filter((s) => !s.required).map((s) => s.id), buildUids: strList(raw.buildUids), deployUids: strList(raw.deployUids) };
 }
 
-module.exports = { BLUEPRINT_SCHEMA, BLUEPRINT_VERSION, STYLES, PIECE_TYPES, FURNITURE_RADIUS, STORAGE_KINDS, UTILITY_KINDS,
-  generateBlueprint, generateHutBlueprint, fitSingleRoomHutToTerrain, validateBlueprint, materializeBlueprint, worldGeometry, installedSummary, availableSlots, restoreInstall,
+module.exports = { BLUEPRINT_SCHEMA, BLUEPRINT_VERSION, LEGACY_BLUEPRINT_VERSION, STYLES, BOT_STYLES, SANDBOX_ONLY_STYLES, PIECE_TYPES, FURNITURE_RADIUS, STORAGE_KINDS, UTILITY_KINDS, REST_KINDS, PROTECTION_KINDS,
+  COMPACT_LAYOUT, COMPACT_POSES, COMPACT_ENTRY_STANCE, COMPACT_INTERIOR_STANCE,
+  generateBlueprint, generateHutBlueprint, generateCompactBlueprint, fitSingleRoomHutToTerrain, validateBlueprint, validateBotBlueprint, isBotEligibleBlueprint, materializeBlueprint, worldGeometry, installedSummary, availableSlots, restoreInstall,
+  deployBox, boxesOverlap, boxCorners, pointBoxDistance,
   foundationPoly, polyEdges, edgeRect, stairsTopLayout, transformXZ, stabilityReport,
   // Descriptor builders shared with the authoritative construction actions and
   // ledger (pure target projection; no room mutation here).

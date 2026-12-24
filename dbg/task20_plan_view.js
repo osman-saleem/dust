@@ -7,6 +7,7 @@
 // Run: SHOT=1 node dbg/task20_plan_view.js   (expects http://localhost:8021)
 const path = require('path');
 const puppeteer = require('./virtual_input');
+const { grantLegacyKit } = require('./probe_kit');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const BASE = process.env.BASE_URL || 'http://localhost:8021';
@@ -31,6 +32,9 @@ const near = (a, b, tol) => typeof a === 'number' && typeof b === 'number' && Ma
   await page.goto(`${BASE}/index.html?room=plan_view_${Date.now()}&name=PlanTester`, { waitUntil: 'domcontentloaded', timeout: 180000 });
   await page.waitForFunction('window.__island && window.__island.itemModels && window.__island.build', { timeout: 60000 });
   await sleep(500);
+  // Base-game handoff: restore the historical 20-stack starter kit (axe in
+  // hand, build plan on hotbar 2) as an explicit fixture.
+  await grantLegacyKit(page);
 
   // Exact rendered-geometry bounds, not only a coarse bounding box. Every
   // blueprint vertex is projected through the live camera after sway/raise.

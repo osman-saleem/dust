@@ -6,9 +6,10 @@
 // upgrades to real pointer lock on the next allowed gesture.
 // Run: node dbg/task15_escape_lock.js   (expects http://localhost:8021)
 const puppeteer = require('./virtual_input');
+const { grantLegacyKit } = require('./probe_kit');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
-const URL = 'http://localhost:8021/index.html';
+const URL = (process.env.BASE_URL || 'http://localhost:8021') + '/index.html';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 (async () => {
@@ -25,6 +26,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await page.goto(URL + '?room=escape_lock_' + Date.now(), { waitUntil: 'domcontentloaded', timeout: 180000 });
   await page.waitForFunction('window.__island && window.__island.renderer && window.__island.inventory', { timeout: 60000 });
   await sleep(1300);
+  // Base-game handoff: restore the historical 20-stack starter kit (axe in
+  // hand) as an explicit fixture.
+  await grantLegacyKit(page);
 
   const checks = [];
   const check = (name, ok, detail) => {

@@ -5,9 +5,10 @@
 // of #radial, textContent = piece name, centres 140 px out, click-through
 // ring/hub).
 const puppeteer = require('./virtual_input');
+const { grantLegacyKit } = require('./probe_kit');
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
-const URL = 'http://localhost:8021/index.html';
+const URL = (process.env.BASE_URL || 'http://localhost:8021') + '/index.html';
 const OUT = 'C:\\Users\\Osman\\Documents\\deepseek-harness\\default-workspace\\qwen4-local\\test_qwen_proj\\dbg';
 
 let failures = 0;
@@ -31,6 +32,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await page.goto(URL, { waitUntil: 'domcontentloaded', timeout: 60000 });
   await page.waitForFunction('window.__island && window.__island.build', { timeout: 30000 });
   await sleep(300);
+  // Base-game handoff: restore the historical 20-stack starter kit (build plan
+  // on hotbar 2) as an explicit fixture for the build radial probe.
+  await grantLegacyKit(page);
 
   // ---- A. load-time DOM contract ----------------------------------------
   let s = await page.evaluate(() => {

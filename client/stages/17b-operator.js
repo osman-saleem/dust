@@ -203,6 +203,18 @@ const OP_PROP_DEFS = {
   axe: { kind: 'axe' }, pickaxe: { kind: 'pickaxe' }, bow: { kind: 'bow' },
 };
 const OP_PROP_CACHE = {};
+// Tool-swing family: every tool in the shared DustRules table (metal axe /
+// pickaxe, stone tier, the rock and the hammer) reuses the same swing_tool
+// clip and stock keyframes. Membership is guarded by the animated table so a
+// missing swing pose can never put a rig into an unresolvable action.
+function opToolSwingId(id) {
+  if (!id) return false;
+  if (typeof SWING_CFG !== 'undefined' && SWING_CFG && SWING_CFG[id]) return true;
+  return id === 'axe' || id === 'pickaxe' || id === 'hammer' || id === 'stone_axe' || id === 'stone_pickaxe' || id === 'rock';
+}
+function opToolAnimatedSwing(id) {
+  return opToolSwingId(id) && typeof SWING_ANIM !== 'undefined' && !!SWING_ANIM[id];
+}
 
 function opBuildHeldPropLegacy(id) {
   if (OP_PROP_CACHE[id]) return OP_PROP_CACHE[id];
@@ -475,65 +487,9 @@ function opLooseMesh(parent, geo, mat, x, y, z, rx = 0, ry = 0, rz = 0) {
   const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.rotation.set(rx, ry, rz); parent.add(m); return m;
 }
 function opBuildLooseHeldModel(id) {
-  const g = new THREE.Group(); g.name = 'loose-held-' + id;
-  if (id === 'metal' || id === 'high_quality_metal') {
-    const hi = id === 'high_quality_metal';
-    const mat = opLooseMat(hi ? 0xc9b77d : 0x8b96a0, 0.36, 0.72);
-    const dark = opLooseMat(hi ? 0x9d8a56 : 0x66717b, 0.44, 0.65);
-    const geo = new THREE.BoxGeometry(0.145, 0.043, 0.074);
-    opLooseMesh(g, geo, dark, -0.015, 0.026, 0.006, 0.0, 0.17, 0);
-    opLooseMesh(g, geo, mat, 0.018, 0.072, -0.004, 0.0, 0.14, 0);
-    opLooseMesh(g, geo, mat, -0.012, 0.116, 0.008, 0.0, 0.22, 0);
-    if (!hi) { opLooseMesh(g, new THREE.BoxGeometry(0.13, 0.036, 0.068), mat, -0.09, 0.021, 0.04, 0.0, -0.22, 0.03); }
-    return g;
-  }
-  if (id === 'sulfur') {
-    const mat = opLooseMat(0xd6c34a, 0.86, 0.0), mat2 = opLooseMat(0xeadb6a, 0.8, 0.0);
-    const geo = new THREE.IcosahedronGeometry(0.062, 0);
-    opLooseMesh(g, geo, mat, -0.015, 0.052, 0, 0.25, 0.4, 0.1); opLooseMesh(g, geo, mat2, 0.05, 0.04, 0.015, 0.7, 0.1, 0.4);
-    opLooseMesh(g, geo, opLooseMat(0xc1ae39, 0.9), -0.045, 0.032, 0.035, 0.3, 1.0, 0.2);
-    return g;
-  }
-  if (id === 'charcoal') {
-    const mat = opLooseMat(0x2c2a28, 0.96, 0.0), mat2 = opLooseMat(0x403b37, 0.94, 0.0);
-    const geo = new THREE.DodecahedronGeometry(0.052, 0);
-    opLooseMesh(g, geo, mat, -0.02, 0.045, 0, 0.2, 0.5, 0.1); opLooseMesh(g, geo, mat2, 0.045, 0.037, 0.012, 0.7, 0.2, 0.3);
-    opLooseMesh(g, geo, mat, -0.03, 0.086, -0.012, 0.55, 1.2, 0.15);
-    return g;
-  }
-  if (id === 'gunpowder') {
-    const bag = opLooseMat(0x3d3b36, 0.96, 0.0), tie = opLooseMat(0x9b8462, 0.9, 0.0);
-    opLooseMesh(g, new THREE.CylinderGeometry(0.055, 0.068, 0.125, 9), bag, 0, 0.07, 0, 0, 0.2, 0);
-    opLooseMesh(g, new THREE.TorusGeometry(0.043, 0.009, 6, 12), tie, 0, 0.126, 0, Math.PI / 2, 0, 0);
-    opLooseMesh(g, new THREE.SphereGeometry(0.032, 8, 6), bag, 0.012, 0.155, 0, 0.2, 0, 0.25);
-    return g;
-  }
-  if (id === 'cloth') {
-    // A folded bolt of coarse hemp cloth, matching the inventory icon palette.
-    const light = opLooseMat(0xe9dcc0, 0.96, 0.0), mid = opLooseMat(0xd2c09a, 0.96, 0.0), edge = opLooseMat(0x9b8762, 0.97, 0.0);
-    const fold = new THREE.BoxGeometry(0.17, 0.055, 0.105);
-    opLooseMesh(g, fold, mid, 0.0, 0.032, 0.0, 0.0, 0.12, 0.03);
-    opLooseMesh(g, fold, light, -0.008, 0.084, 0.004, 0.02, 0.08, -0.03);
-    opLooseMesh(g, new THREE.BoxGeometry(0.174, 0.012, 0.109), edge, 0.0, 0.03, 0.0, 0.0, 0.12, 0.03);
-    opLooseMesh(g, new THREE.BoxGeometry(0.082, 0.004, 0.108), mid, 0.028, 0.114, 0.004, 0.02, 0.08, -0.03);
-    return g;
-  }
-  if (id === 'rifle_bullets' || id === '9mm_bullets') {
-    const big = id === 'rifle_bullets';
-    const boxMat = opLooseMat(big ? 0x5b5b3e : 0x414b4e, 0.83, 0.12);
-    const brass = opLooseMat(0xb69a55, 0.35, 0.7), tip = opLooseMat(big ? 0x9b6b49 : 0x9e8d82, 0.5, 0.5);
-    const w = big ? 0.18 : 0.145, h = big ? 0.086 : 0.067, d = big ? 0.105 : 0.085;
-    opLooseMesh(g, new THREE.BoxGeometry(w, h, d), boxMat, 0, h * 0.5, 0, 0, 0.04, 0);
-    opLooseMesh(g, new THREE.BoxGeometry(w * 1.03, 0.013, d * 1.03), opLooseMat(big ? 0x35382d : 0x2c3336, 0.8), 0, h * 0.8, 0, 0, 0.04, 0);
-    const n = big ? 4 : 5, r = big ? 0.014 : 0.010, bh = big ? 0.09 : 0.065;
-    for (let i = 0; i < n; i++) {
-      const x = (i - (n - 1) / 2) * (w / (n + 0.4));
-      opLooseMesh(g, new THREE.CylinderGeometry(r, r, bh, 7), brass, x, h + bh * 0.35, 0.012, 0, 0, 0);
-      opLooseMesh(g, new THREE.ConeGeometry(r * 0.9, bh * 0.35, 7), tip, x, h + bh * 0.72, 0.012, 0, 0, 0);
-    }
-    return g;
-  }
-  return null;
+  // Single source of truth lives in stage 07 (buildLooseItemMesh) so the
+  // operator hands, world drops and rendered inventory icons share one mesh.
+  return typeof buildLooseItemMesh === 'function' ? buildLooseItemMesh(id, 1) : null;
 }
 
 function opBoundsOf(obj) {
@@ -583,6 +539,27 @@ function opBuildHeldMaster(id) {
       : new THREE.Vector3(0, -1.62 * S, 0);
     holder.add(raw); holder.updateMatrixWorld(true); raw.position.sub(gripParent); holder.userData.mesh = raw; kind = 'tool';
     holder.userData.gripLocal = gripParent.clone();
+  } else if (id === 'stone_axe' || id === 'stone_pickaxe' || id === 'rock' || id === 'torch') {
+    // Starter/stone-tier tools use the same "head at origin, haft down" frame
+    // as the metal tools; grip offsets mirror the matching metal branch so the
+    // operator rig can show them in the third-person preview and pose editor.
+    const S = 0.34;
+    if (id === 'stone_axe') raw = typeof buildAxeMesh === 'function' ? buildAxeMesh(S, 'stone') : null;
+    else if (id === 'stone_pickaxe') raw = typeof buildPickaxeMesh === 'function' ? buildPickaxeMesh(S, 'stone') : null;
+    else if (id === 'rock') raw = typeof buildRockToolMesh === 'function' ? buildRockToolMesh(S) : null;
+    else raw = typeof buildTorchMesh === 'function' ? buildTorchMesh(S) : null;
+    if (raw) {
+      holder.add(raw); holder.updateMatrixWorld(true);
+      const gripParent = id === 'stone_axe'
+        ? new THREE.Vector3(0.330 * S * 0.858, -1.30 * S * 1.037, 0)
+        : id === 'stone_pickaxe' ? new THREE.Vector3(0, -1.62 * S, 0)
+        // The rock is a bare cobble centred on its origin: grip its lower third.
+        : id === 'rock' ? new THREE.Vector3(0, -0.35 * S, 0)
+        : new THREE.Vector3(0, -1.40 * S, 0);
+      raw.position.sub(gripParent);
+      holder.userData.mesh = raw; kind = 'tool';
+      holder.userData.gripLocal = gripParent.clone();
+    }
   } else if (id === 'bow') {
     const S = 0.72; raw = buildBowMesh(S);
     // The builder's belly/grip centre is at x = BOW_BELLY_X * S, not the group origin.
@@ -649,6 +626,10 @@ const OP_WORLD_CFG = {
   uzi: { anchor: 'r', off: [0.0, 0.018, -0.006], orient: [0.025, 0.045, -0.02], pitchK: 0.80, rOrient: 'pistolR', hintR: [0.86, -0.50, 0.16], hintL: [-0.74, -0.56, 0.25], palmOffset: 0.066 },
   axe: { anchor: 'r', off: [0.0, 0.02, -0.02], orient: [-0.10, -0.04, -0.12], rOrient: 'verticalR', hintR: [0.88, -0.45, 0.15], palmOffset: 0.064 },
   pickaxe: { anchor: 'r', off: [0.0, 0.02, -0.02], orient: [-0.10, -0.04, -0.12], rOrient: 'verticalR', hintR: [0.88, -0.45, 0.15], palmOffset: 0.064 },
+  stone_axe: { anchor: 'r', off: [0.0, 0.02, -0.02], orient: [-0.10, -0.04, -0.12], rOrient: 'verticalR', hintR: [0.88, -0.45, 0.15], palmOffset: 0.064 },
+  stone_pickaxe: { anchor: 'r', off: [0.0, 0.02, -0.02], orient: [-0.10, -0.04, -0.12], rOrient: 'verticalR', hintR: [0.88, -0.45, 0.15], palmOffset: 0.064 },
+  rock: { anchor: 'r', off: [0.0, 0.02, -0.02], orient: [-0.10, -0.04, -0.12], rOrient: 'verticalR', hintR: [0.88, -0.45, 0.15], palmOffset: 0.064 },
+  torch: { anchor: 'r', off: [0.0, 0.02, -0.02], orient: [-0.10, -0.04, -0.12], rOrient: 'verticalR', hintR: [0.88, -0.45, 0.15], palmOffset: 0.064 },
   bow: { anchor: 'l', off: [0.025, 0.015, 0.01], orient: [0.02, 0.015, 0.08], rOrient: 'stringR', lOrient: 'bowL', leftMode: 'bow', hintR: [0.82, -0.40, 0.20], hintL: [-0.82, -0.50, 0.18], palmOffset: 0.064 },
   wood: { anchor: 'r', off: [0.015, 0.025, 0.005], orient: [0.02, 0.28, 0.10], rOrient: 'cradleR', hintR: [0.88, -0.42, 0.15], palmOffset: 0.064 },
   build_plan: { anchor: 'r', off: [0.02, 0.015, 0.0], orient: [0.03, 0.16, 0.04], rOrient: 'cradleR', hintR: [0.88, -0.42, 0.15], palmOffset: 0.064 },
@@ -813,7 +794,7 @@ function operatorBuildAvatarState(avatar, dt, state, equipment, extra = {}) {
     if (state.bow && state.bow.drawing) action = { name: 'bow_draw', t: Math.max(0, Math.min(1, (Number(state.bow.drawT) || 0) / BOW.drawTime)), weight: 1 };
     else if (state.bowReturn > 0) action = { name: 'bow_release', t: Math.max(0, Math.min(1, 1 - state.bowReturn)), weight: 1 };
   }
-  if (!action && state.swing && state.swing.t > 0 && (state.swing.tool === 'axe' || state.swing.tool === 'pickaxe')) {
+  if (!action && state.swing && state.swing.t > 0 && opToolSwingId(state.swing.tool)) {
     action = { name: 'swing_tool', t: Math.max(0, Math.min(1, Number(state.swing.t) || 0)), weight: 1 };
   }
   if (!action && state.reload && state.reload.weapon && state.reload.progress >= 0) {
@@ -918,7 +899,7 @@ function opCurrentCarryAction(dt) {
     if (BOW.drawing) return { name: 'bow_draw', t: Math.max(0, Math.min(1, BOW.drawT / BOW.drawTime)), weight: 1 };
     if (BOW.returnT > 0) return { name: 'bow_release', t: Math.max(0, Math.min(1, 1 - BOW.returnT)), weight: 1 };
   }
-  if (swingT >= 0 && swingTool && (swingTool === 'axe' || swingTool === 'pickaxe')) {
+  if (swingT >= 0 && swingTool && opToolSwingId(swingTool)) {
     return { name: 'swing_tool', t: Math.max(0, Math.min(1, swingT)), weight: 1 };
   }
   if (vmId && (vmId === 'rifle' || vmId === 'uzi') && GUN.reloading[vmId]) {
@@ -1220,8 +1201,7 @@ function opStockBowPose(clip, t) {
 function opStockViewPose(id, clip, t) {
   t = Math.max(0, Math.min(1, Number(t) || 0));
   if (/^draw_/.test(clip || '')) return opStockDrawPose(id, t);
-  if (clip === 'swing_tool' && (id === 'axe' || id === 'pickaxe') &&
-      typeof swingPose === 'function' && typeof SWING_ANIM !== 'undefined' && SWING_ANIM[id]) {
+  if (clip === 'swing_tool' && opToolAnimatedSwing(id) && typeof swingPose === 'function') {
     if (t >= 1) return opStockRestPose(id);
     const P = swingPose(id, t);
     if (P) return { p: P.p.slice(), r: P.r.slice(), s: P.s.slice() };
@@ -1248,8 +1228,7 @@ function opStockViewKeyframes(id, clip) {
       { t: 1, label: 'Resting', pose: { ...opStockDrawPose(id, 1), parts: {} } },
     ];
   }
-  if (clip === 'swing_tool' && (id === 'axe' || id === 'pickaxe') &&
-      typeof SWING_CFG !== 'undefined' && typeof SWING_ANIM !== 'undefined' && SWING_ANIM[id]) {
+  if (clip === 'swing_tool' && opToolAnimatedSwing(id) && typeof SWING_CFG !== 'undefined' && SWING_CFG[id]) {
     const A = SWING_ANIM[id], cfg = SWING_CFG[id];
     const impact = cfg.impact, windup = impact * 0.54, follow = Math.min(0.90, impact + 0.19);
     const rest = { p: VM_REST.p.slice(), r: VM_REST.r.slice(), s: [1, 1, 1] };
@@ -1330,7 +1309,7 @@ function opAnimSeedStock(id, clip) {
 // motion is procedural: axe/pickaxe arm swing phases, bow draw pull, and gun
 // recoil springs. These are the actual clips available on world models.
 function opWorldAnimClips(id) {
-  if (id === 'axe' || id === 'pickaxe') return ['swing_tool'];
+  if (opToolAnimatedSwing(id)) return ['swing_tool'];
   if (id === 'bow') return ['bow_draw', 'bow_release'];
   if (id === 'rifle' || id === 'uzi') return [];
   return [];
@@ -1339,7 +1318,7 @@ function opWorldAnimClips(id) {
 // Their base offset is zero: BlockyPlayer's animation already runs underneath;
 // authored worldOffset keys are added afterwards on the actual item group.
 function opStockWorldKeyframes(id, clip) {
-  if (clip === 'swing_tool' && (id === 'axe' || id === 'pickaxe')) {
+  if (clip === 'swing_tool' && opToolAnimatedSwing(id)) {
     return [
       { t: 0, label: 'Rest' },
       { t: 0.28, label: 'Wind-up' },
@@ -1545,7 +1524,7 @@ function opAnimClipsFor(id) {
   const names = ['carry_' + kind, 'draw_' + kind];
   if (id === 'rifle' || id === 'uzi') names.push('reload_' + id, 'fire_' + id);
   if (id === 'bow') names.push('bow_draw', 'bow_release');
-  if (id === 'axe' || id === 'pickaxe') names.push('swing_tool');
+  if (opToolSwingId(id)) names.push('swing_tool');
   const clips = operatorCharacter && operatorCharacter.clips;
   return [...new Set(names)].filter((n) => !clips || clips.has(n));
 }

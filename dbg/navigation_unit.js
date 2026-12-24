@@ -18,7 +18,7 @@ const roomCleanup = [];
 function makeRoom(name) {
   const r = new Room(name); clearInterval(r.timer); roomCleanup.push(r);
   const id = 'pnavview' + roomCleanup.length;
-  const c = { id, name: 'Observer', color: '#4f8fc0', guestId: id, guestName: 'Observer', guestColor: '#4f8fc0', tokenRequested: '', requestedName: '', sent: [], room: null,
+  const c = { id, name: 'Observer', color: '#4f8fc0', guestId: id, remoteAddress: '127.0.0.1', guestName: 'Observer', guestColor: '#4f8fc0', tokenRequested: '', requestedName: '', sent: [], room: null,
     send(m) { this.sent.push(m); } };
   r.join(c); c.sent.length = 0; r._observer = c;
   // Park the observing human away from the synthetic arena so geometric

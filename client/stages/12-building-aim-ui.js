@@ -692,7 +692,10 @@ function buildUpgradeRadialDOM() {
   });
 }
 function upgradeBlockedByUI() {
-  return !!(chatOpen || invOpen || optionsOpen || craftOpen || furnaceOpen || furnaceRadialOpen || backpackOpen || chestOpen || codePadOpen || codeLockRadialOpen);
+  return !!(chatOpen || invOpen || optionsOpen || craftOpen || furnaceOpen || furnaceRadialOpen || backpackOpen || chestOpen || codePadOpen || codeLockRadialOpen ||
+    // Sleeping bag / Tool Cupboard hold-E wheels and the bag dialog own the
+    // same screen and input: the hammer upgrade wheel yields to them.
+    (typeof deployUiBlocking === 'function' && deployUiBlocking()));
 }
 function openUpgradeRadial() {
   if (UPGRADE.open || BUILD.mode === 'build' || !radialEl || !radialFxEl) return false;
@@ -1042,5 +1045,93 @@ const buildAPI = {
     return candidatesFor(BUILD.piece || 'foundation_sq', aim);
   },
 };
+
+// ============================================================================
+// Shared hold-E action radial: sleeping bag actions and Tool Cupboard actions.
+// Deliberately NO second skin and NO second hold state machine: this only
+// renders an action wheel into the exact same #radial / #radialfx /
+// #radial-cursor layers, ring, hub, wedge, plate, glyph and highlight styles as
+// the build-piece and hammer upgrade wheels. Stage 13 owns the hold/tap
+// gesture, the wedge state and what each chosen action sends.
+// ============================================================================
+const ACTION_RADIAL_ICONS = {
+  rename: '<path d="M10 36 L12 27 L31 8 L39 16 L20 35 Z"/><path d="M27 12 L35 20"/><path d="M9 41 H39"/>',
+  give: '<circle cx="15" cy="15" r="6"/><path d="M3 41 c0-8 5-13 12-13 s12 5 12 13"/><path d="M30 21 h13 M37 15 l6 6 -6 6"/><path d="M31 41 c1-5 4-8 8-9"/>',
+  authorize: '<rect x="7" y="21" width="34" height="20" rx="4"/><path d="M15 21 v-6 a9 9 0 0 1 18 0 v6"/><path d="M19 31 l4 4 l8 -9"/>',
+  deauthorize: '<rect x="7" y="21" width="34" height="20" rx="4"/><path d="M15 21 v-6 a9 9 0 0 1 18 0 v6"/><path d="M19 29 l10 10 M29 29 l-10 10"/>',
+  clear: '<path d="M9 14 H39"/><path d="M13 14 v25 a3 3 0 0 0 3 3 h16 a3 3 0 0 0 3 -3 V14"/><path d="M18 14 v-5 h12 v5"/><path d="M20 23 v11 M28 23 v11"/>',
+  bag: '<path d="M6 29 c0-8 6-14 18-14 s18 6 18 14 v7 c0 4 -3 6 -7 6 H13 c-4 0 -7 -2 -7 -6 Z"/><path d="M14 15 c0-4 4-7 10-7 s10 3 10 7"/><path d="M6 31 H42"/>',
+  cupboard: '<path d="M9 42 V8 h30 v34 Z"/><path d="M24 8 v34"/><path d="M19 24 v7 M29 24 v7"/><path d="M9 42 h30"/>',
+};
+function actionRadialSvg(key) {
+  return '<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">' +
+    (ACTION_RADIAL_ICONS[key] || '') + '</svg>';
+}
+// Render the wheel into the shared layers. `entries` = [{ key, icon, label,
+// disabled }] in clockwise-from-top order (2 entries sit top/bottom, 180°
+// apart, exactly the angle radialWedge(count) maps a free cursor onto); `hub` =
+// { icon, name, desc }.
+function buildActionRadial(entries, hub) {
+  if (!radialEl || !radialFxEl) return;
+  radialEl.innerHTML = '';
+  radialFxEl.innerHTML = '<div class="ring"></div><div class="hub"><div class="ic"></div><div class="nm"></div><div class="ds"></div></div>';
+  const n = Math.max(1, entries.length);
+  entries.forEach((e, k) => {
+    const ang = k * (360 / n);
+    const w = document.createElement('div');
+    w.className = 'wedge action';
+    w.dataset.idx = String(k);
+    w.dataset.actionKey = e.key || String(k);
+    w.setAttribute('role', 'menuitem');
+    w.innerHTML = '<div class="plate"></div>' +
+      '<span class="ic" style="transform:rotate(' + (-ang) + 'deg)">' + actionRadialSvg(e.icon || e.key) + '</span>' +
+      '<span class="lbl" style="transform:rotate(' + (-ang) + 'deg)"></span>';
+    w.style.transform = 'rotate(' + ang + 'deg) translateY(-280px)';
+    radialEl.appendChild(w);
+  });
+  paintActionRadial(entries, hub, -1);
+}
+// Live state paint for the already-built wheel: label, glyph, disabled state,
+// hover highlight and the hub picture/name/description. Called every frame
+// while the wheel is up so a broadcast (authorization list, bag name/owner)
+// updates the labels immediately.
+function paintActionRadial(entries, hub, hi = -1) {
+  if (!radialEl || !radialFxEl) return;
+  const els = radialEl.children;
+  for (let k = 0; k < els.length; k++) {
+    const w = els[k], e = entries[k] || {};
+    w.classList.toggle('hi', k === hi);
+    w.classList.toggle('disabled', !!e.disabled);
+    w.setAttribute('aria-disabled', e.disabled ? 'true' : 'false');
+    w.setAttribute('aria-label', e.ariaLabel || e.label || '');
+    w.dataset.enabled = e.disabled ? '0' : '1';
+    if (e.key) w.dataset.actionKey = e.key;
+    const lbl = w.querySelector('.lbl'); if (lbl) lbl.textContent = e.label || '';
+    const ic = w.querySelector('.ic');
+    if (ic && e.icon && ic.dataset.icon !== e.icon) { ic.dataset.icon = e.icon; ic.innerHTML = actionRadialSvg(e.icon); }
+  }
+  const h = radialFxEl.querySelector('.hub'); if (!h) return;
+  const icEl = h.querySelector('.ic'); const iconKey = (hub && hub.icon) || 'bag';
+  if (icEl && icEl.dataset.icon !== iconKey) { icEl.dataset.icon = iconKey; icEl.innerHTML = actionRadialSvg(iconKey); }
+  const nm = h.querySelector('.nm'); if (nm) nm.textContent = (hub && hub.name) || '';
+  const ds = h.querySelector('.ds'); if (ds) ds.textContent = (hub && hub.desc) || '';
+}
+function showActionRadial() {
+  if (!radialEl || !radialFxEl) return;
+  radialEl.style.display = 'flex';
+  radialFxEl.style.display = 'block';
+  if (radialCursorEl) radialCursorEl.style.display = 'block';
+  document.body.classList.add('radial-open');
+  positionRadialCursor();
+}
+function hideActionRadial() {
+  if (radialEl) { radialEl.style.display = 'none'; radialEl.innerHTML = ''; }
+  if (radialFxEl) { radialFxEl.style.display = 'none'; radialFxEl.innerHTML = ''; }
+  if (radialCursorEl) radialCursorEl.style.display = 'none';
+  document.body.classList.remove('radial-open');
+  // Put the ten-wedge build-piece wheel DOM back for build mode, exactly like
+  // the hammer upgrade wheel does when it closes.
+  buildRadial();
+}
 
 // ============================================================

@@ -4,6 +4,7 @@
 // SHOT=1 writes dbg/task33_bow_rest.png, task33_bow_aim.png,
 // task33_axe.png and task33_pickaxe.png.
 const puppeteer = require('./virtual_input');
+const { grantLegacyKit } = require('./probe_kit');
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const BASE = process.env.BASE_URL || 'http://localhost:8021';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -18,6 +19,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await page.goto(`${BASE}/index.html?room=bowdepth_${Date.now()}`, { waitUntil: 'domcontentloaded', timeout: 180000 });
   await page.waitForFunction('window.__island && window.__island.vmGroup', { timeout: 60000 });
   await sleep(450);
+  // Base-game handoff: restore the historical 20-stack starter kit (bow on
+  // hotbar 3, axe/pickaxe for the depth baseline) as an explicit fixture.
+  await grantLegacyKit(page);
   await page.mouse.click(640, 360); // real start click
   await sleep(450);
   const checks = [];

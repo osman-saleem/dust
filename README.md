@@ -8,22 +8,246 @@ multiplayer world over WebSockets.
 > physical blueprint construction, discovery and survival, universal combat,
 > adaptive raids, and long-lived organic variety.
 
-> **Bot Slice B status (2026-12-23):** complete. Spawn an ordinary starter bot
-> with `/spawnbot`, then aim at open ground near trees/ore and use
-> `/buildrequest [style] [seed]`; `/buildstatus` and `/buildstop` are permanent
-> controls. `/builddemo` is retired. Bots build Wood from known nearby sources;
-> tier upgrades remain player-facing, and Slice C+ work is not started.
+> **Base-game prerequisites + Slice A/B retrofit status (2026-12-23, owner-trial
+> branch `feature/base-game-prerequisites`):** implemented and verified on the
+> branch, awaiting owner trial. Player identity/operator gate, Escape-menu
+> rename, the one-time Rock + Torch starter reset, Rock/Torch/Stone Axe/Stone
+> Pickaxe, a full real-model inventory icon audit, Sleeping Bags (death-screen
+> respawn list, 5-minute cooldown + 100 m propagation, server-authoritative
+> random beach respawn, hold-E Rename/Give, Hammer pickup), Tool Cupboard
+> (foundation/floor only, 50 m build-authorization protection, hold-E
+> Authorize/Deauthorize + Clear, 100 m no-overlap, never pickable) and Hammer
+> pickup of every other owned deployable are in place. Slice A/B are retrofitted:
+> ordinary builders start with Rock + Torch, bootstrap Stone Axe + Stone
+> Pickaxe, build a ≥1×2 target (default `compact` 1×2 bunk) and must physically
+> install a Sleeping Bag + Tool Cupboard before completion; the old 1×1 `hut` is
+> sandbox-only. Slice C+ is not started. See “Base-game prerequisites” below.
+> `AGENTS.md` section 0 records the owner's standing expectation to reuse
+> existing code, models, icon pipeline, radial menus and interaction conventions.
 
-> **Base-game work blocks Slice C (2026-12-23):** do not start the next bot slice
-> until [`BASE_GAME_PREREQUISITES_HANDOFF.md`](BASE_GAME_PREREQUISITES_HANDOFF.md)
-> is complete: player identity/operators/name changes, rock + torch starter kit,
-> stone tools and real-model inventory icons, sleeping bags/respawn rules, Tool
-> Cupboard/build authorization, and Hammer pickup of deployables. Then rework
-> Slice A and Slice B before Slice C: builders start rock+torch, craft stone tools
-> first, require a Sleeping Bag + Tool Cupboard for completion, and use a minimum
-> 1×2 footprint (the 1×1 hut is no longer bot-eligible). `AGENTS.md`
-> section 0 records the owner's standing expectation to reuse existing code,
-> models, icon pipeline, radial menus and interaction conventions by default.
+## Base-game prerequisites (2026-12-23 owner trial)
+
+This branch implements [`BASE_GAME_PREREQUISITES_HANDOFF.md`](BASE_GAME_PREREQUISITES_HANDOFF.md)
+and the required Slice A/B retrofit. Summary of the player-facing behaviour and
+the invariants the probes pin down:
+
+### Identity, operators and rename
+
+- **ME is the persistent browser token.** The first tab stores its opaque token
+  in `localStorage['dust.playerToken']` (plus a per-tab `sessionStorage`
+  mirror); reloading or restarting the server resumes the same player id/token.
+  Extra tabs opened while that profile is online are **new players** with
+  distinct ids/tokens — the tab never hijacks ME and `localStorage` keeps ME.
+- **Operators are host-local by default.** A connection whose remote address is
+  the server host's own address (loopback or any local interface address,
+  IPv4-mapped IPv6 normalised) starts as an operator; every other remote
+  address is a regular player. Extra host tabs are operators by address, not by
+  tab order. An explicit `/operator grant <playerId>` / `/operator revoke
+  <playerId>` is authoritative and survives reconnect/default logic.
+- **Every slash command is operator-only** — `/help`, `/give`, `/spawnbot`,
+  `/buildrequest`, `/operator`, unknown commands and bare `/` alike. Regular
+  players get a private “Operators only” system reply with no side effect;
+  ordinary chat is still allowed for everyone. `/operator list` shows every
+  human profile with its stable id, display name, operator/regular flag and
+  online state. Any operator can grant/revoke any player.
+- **Rename lives in the existing Escape/OPTIONS panel** (Character Name field +
+  APPLY, Enter applies, validation in `#character-name-status`). The server op
+  `player:rename` trims/strips control characters and accepts 1–18 characters;
+  duplicate display names are allowed. `player:renamed` broadcasts the new name
+  to every client (roster, remote avatar, chat, future backpacks) while the
+  stable player id, token, operator flag, ownership, authorizations and bag
+  records stay untouched. A returning profile keeps its renamed name even if
+  the URL still carries a stale `?name=`; `?name=` only names a new character.
+
+### Starter inventory and one-time migration
+
+- A fresh character and every death respawn start with **exactly one Rock and
+  one Torch** in hotbar slots 0/1 (inventory indices 24/25), with slot 0 (Rock)
+  selected. No axe, pickaxe, hammer, plan, bow, arrows, doors, clothes or other
+  items are granted. The kit lives once in `shared/game-rules.js`
+  (`STARTER_KIT` / `starterInventory()`), consumed by the client default
+  factory, server fresh profiles, respawn, migration and tests.
+- **One-time legacy reset:** state version 3 (`MIGRATIONS[2]`) resets every saved
+  profile (online and offline) to the starter kit, clears guns and bow state
+  and selects the Rock slot; `starterKitRevision` on the room records the reset
+  so later restarts never wipe inventories again. Equipment (worn clothing) is
+  left alone. Rooms restored from an old save without the marker get the same
+  one-time reset.
+
+### Tools: Rock, Torch, Stone Axe, Stone Pickaxe
+
+- Shared `TOOL_TABLE` in `shared/game-rules.js` is the single source for
+  targets, yields, swing intervals and animation envelopes; client swings and
+  server bot actions both use `toolCanHarvest`, `toolSwingInterval`,
+  `toolYieldTotal` and the deterministic integer `toolYieldForHit` schedule
+  (cumulative floor shares: exact totals, no rounding up, no lost units).
+
+  | tool | targets | yield vs metal | interval | tree total | log total | stone-node total |
+  |---|---|---|---|---|---|---|
+  | `axe` / `pickaxe` (metal) | trees+logs / nodes | 100% | 1.0 s / 1.5 s | 1000 | 10 | 1000 |
+  | `stone_axe` / `stone_pickaxe` | trees+logs / nodes | 75% | 0.8 s / 1.2 s | 750 (37/38 per hit) | 7 | 750 |
+  | `rock` | **trees, logs and every node** | 50% | 1.4 s (2.1 s on nodes) | 500 (25 per hit) | 5 (0/1 alternating) | 500 |
+
+  Node rewards scale the same way (metal 600 ore + 2 HQM → stone 450 + 1, rock
+  300 + 1; sulfur 300 → 225 / 150; HQM node 400 + 20 → 300 + 15 / 200 + 10).
+  Same hit counts per depletion (20 tree, 10 log, 14 node); metal behaviour is
+  unchanged. A rock swing that lands on a node extends its cadence to 2.1 s
+  measured from swing start. Stone tools/rock cannot substitute for the wrong
+  target class (stone axe cannot mine, stone pickaxe cannot chop).
+- **Recipes (Tools):** Rock = 10 Stone; Torch = 10 Wood + 5 Cloth; Stone Axe and
+  Stone Pickaxe = 200 Wood + 100 Stone each. Models reuse the axe/pickaxe
+  silhouettes with stone heads + wooden handles; the rock is a bare rough hand
+  stone. All use the existing equip/swing/release viewmodel pipeline and have
+  held, world-drop and transparent icon models.
+- **Torch:** starts **off** on every equip and when switching away; right-click
+  while it is the held item toggles on/off freely (no fuel/burnout) and cannot
+  conflict with the bow draw, hammer upgrade wheel or build placement. When lit
+  it drives a warm pooled `PointLight` with **12 m** radius (fixed pool of 8,
+  2 on the low-end profile — never adds/removes lights on toggle), with flame
+  and ember exempt from night tinting. `torchLit` replicates to remote
+  observers, whose BlockyPlayer avatars show the held torch/flame and feed the
+  same light pool. Left-click with a torch does nothing.
+
+### Real-model inventory icons
+
+- **Every inventory item now uses a transparent 256×256 render of its real 3D
+  model** (or the existing authored gun renders): 36 manifest ids in
+  `item-icons.js`/`icons/` — the previous 16 plus `hammer`, `metal_door`,
+  `armored_door`, `metal`, `high_quality_metal`, `sulfur`, `charcoal`,
+  `gunpowder`, `cloth`, `bandage`, `c4`, `berries`, `rifle_bullets`,
+  `9mm_bullets`, and the six new items `rock`, `torch`, `stone_axe`,
+  `stone_pickaxe`, `sleeping_bag`, `tool_cupboard`. Rifle/Uzi keep their
+  authored `./icons/rifle.png`/`uzi.png`; the five clothing items keep their
+  equipment renders. No flat canvas/procedural item icon code remains in stage
+  07; `RENDERED_MODEL_ICON_IDS` is derived from the manifest, and
+  `ITEMS[id].iconKind === 'rendered-model'` + `iconModel === 'icons/<id>.png'`.
+- Generate/refresh with `node dbg/render_item_icons.js` (BASE_URL to an isolated
+  server; existing 16 renders are byte-stable). `SHOT=1 node
+  dbg/task55_model_icons_world_models.js` audits the whole catalog, alpha
+  cutouts and real inventory slots. Missing world drops for bandage, berries,
+  refined materials, gunpowder, cloth and both ammo kinds were wired to their
+  real models through stage 15 `buildItemMesh`.
+
+### Sleeping bags and death/respawn
+
+- **Item:** `sleeping_bag` — Sleeping Bag, Items category, **30 cloth**.
+  Deployable on bare ground **or** a foundation/floor through the ordinary
+  placement/ghost/collision/replication/save path; owned by its placer's stable
+  player id. Model is a rolled olive bedroll (0.95 × 1.9 × 0.26 m); low
+  walk-over silhouette (no blocking collider); the Tool Cupboard is the only
+  deployable that blocks a bag's placement via the 50 m rule.
+- **Death screen:** the bottom strip lists **all sleeping bags owned by the
+  dying player and only theirs** (name, `Available`, or `Cooldown m:ss` with a
+  live countdown; on-cooldown buttons disabled). `#respawn-btn` (“RESPAWN AT
+  RANDOM BEACH”) sits to the right and is always enabled, even with bags
+  available or on cooldown.
+- **Random beach respawn:** server-authoritative, injectable/seeded RNG picks a
+  dry (height 0.45–6 m), low-slope shoreline point (open water within 160 m
+  seaward), clear of structures, deployables, trees, nodes, client-reported
+  static nav obstacles and players. It never changes any bag cooldown.
+- **Bag respawn:** choosing an available owned bag teleports the player to a
+  safe standing point on/adjacent to the bag's host surface, restores full
+  vitals + the starter kit, and starts a **5-minute cooldown at respawn time**
+  on that bag plus every other bag of the same owner within **100 m** of it
+  (only owned bags participate; bags outside stay available). Cooldowns are
+  server-owned expiry timestamps (`rec.data.cooldownUntil`) projected against
+  the room clock — no client-side cooldown timer is authoritative, and an
+  expired bag becomes selectable again without any reconnect. The physical bag keeps
+  its identity, name and cooldown when given away; ownership is always by
+  stable player id.
+- **Hold-E radial (owner only):** exactly two options, `Rename` and `Give to
+  Other Player`, rendered in the shared `#radial` ring/hub/wedge system with
+  the same hold/release/cancel rules (0.32 s hold; Esc/blur cancel; click also
+  selects). Non-owners get no wheel and a private “You do not own this sleeping
+  bag.” notice. **Rename** opens a code-pad-styled modal; the server trims,
+  strips control characters, rejects empty / >24 char names and broadcasts
+  `bag:update`. **Give** lists the human players currently online (name +
+  stable id); clicking transfers ownership server-side, the giver's list loses
+  the bag and the recipient's gains it; `not_owner`, `same_player` and
+  `player_gone` refusals are shown honestly.
+- **Hammer pickup:** own a bag, hold the Hammer and swing at it to remove the
+  real record and return a Sleeping Bag item through the authoritative
+  inventory path; redeploying consumes it normally. Survivors: no duplicate
+  records or stranded items across save/restore.
+
+### Tool Cupboard, build authorization and Hammer pickup
+
+- **Item:** `tool_cupboard` — Tool Cupboard, Construction, **1000 wood**.
+  Foundation/floor only (server checks a foundation/floor polygon contains the
+  whole 1.15 × 0.70 m footprint at the reported base height; bare ground is
+  rejected `not_on_foundation`). Height 1.68 m with a matching solid collider.
+  Born owned by the placer, **nobody is authorized at placement** (client
+  `authorized` lists are ignored). Two cupboards must stay ≥ **100 m** apart
+  (50 m protection circles must not intersect) — a second placement is
+  rejected `cupboard_too_close`. The Tool Cupboard can never be picked up.
+- **Authorization:** a persisted, server-owned list of stable player ids
+  (`rec.authorized`). Any player may authorize themselves with **E** on the
+  cupboard (tap = idempotent explicit set) or via the hold-E radial; owner does
+  not auto-authorize. The radial has two fixed wedges in the shared wheel:
+  1. `Authorize` / `Deauthorize` — the same slot dynamically reflects the
+     acting player's membership and sends an explicit desired boolean;
+  2. `Clear authorization list` — disabled for unauthorized players; selecting
+     it anyway is refused privately (`not_authorized`) and the server enforces
+     that only a currently authorized player can clear. `cupboard:set`
+     broadcasts the sanitized list to everyone.
+- **50 m protection gate (server-authoritative):** `build:add`,
+  `build:upgrade`, every `deploy:add` kind (doors, ladders, furniture, bags,
+  cupboards) and `deploy:pickup` are rejected `cupboard_unauthorized` when the
+  placement/pickup target lies inside a covering cupboard's radius and the
+  actor is not authorized — before any charge/consume/world mutation. Client
+  ghosts/buildbar show “requires Tool Cupboard authorization” and rejected
+  deployables are removed locally with their item refunded. Breaking/removing
+  structures or deployables, damaging trees/nodes, harvesting, opening/using
+  doors/chests/furnaces, combat and C4 throwing/arming/detonation remain
+  allowed inside an unauthorized radius.
+- **Hammer pickup of deployables:** the Hammer's left-click swing at an owned
+  placed deployable sends `deploy:pickup`; the room validates alive actor,
+  ownership by stable id, Hammer in the authoritative inventory, 8.5 m reach
+  and facing, covering-cupboard authorization, empty contents (chest items;
+  furnace fuel/ore/output/on), no attached code lock (`remove_code_lock_first`)
+  and inventory room before atomically deleting the record. Success broadcasts
+  `deploy:remove {reason:'pickup'}` and returns the item via `inventory:set`
+  (`reason:'deploy:pickup'`); redeploying consumes it. Refusals:
+  `deploy:pickup:rejected` + chat feedback, nothing removed or lost. Every
+  ordinary deployable kind is pickable **except `tool_cupboard`**
+  (`not_pickable`).
+
+### Slice A/B retrofit
+
+- `/spawnbot` and `/work` create ordinary starter bots with only the shared
+  Rock + Torch kit (no free tools); `/work` mine with the rock. `/base` and
+  `/campaign` remain **explicitly labelled sandbox fixtures** that grant free
+  metal axe+pickaxe for their showcases (never the construction economy path).
+- `/buildrequest [compact|shed|lodge|townhouse|tower|auto] [seed]` defaults to
+  `auto`; **`hut` is refused for bots** (1×1 sandbox-only `/basegen hut`).
+  Bot blueprints are version 2 and must be ≥ **1×2 tiles (6 m × 3 m)**; the new
+  default/minimum **`compact`** style builds an explicit 6 × 3 m 1×2 bunk with
+  door, small chest, furnace, sleeping bag and tool cupboard. `auto` and
+  terrain retries fall back to `compact`, never below 1×2.
+- **Completion package:** every bot blueprint requires the old package plus a
+  physically installed, owned **Sleeping Bag** (30 cloth) and **Tool Cupboard**
+  (1000 wood, on a foundation/floor tile). Missing/uninstalled slots reopen the
+  ledger like any other target. The builder installs the cupboard and then
+  **self-authorizes** through the same authoritative `cupboard:set` path (new
+  ActionRuntime `cupboard_authorize` + WorkerRunner step) so all later
+  build/place orders pass `_cupboardGate`; a human removing a piece or clearing
+  the authorization list reopens work which the builder re-authorizes/rebuilds.
+- **Stone bootstrap & economy:** ordinary builders start Rock + Torch only,
+  gather the tool materials with the rock (50% yield), **craft and equip both
+  Stone Axe and Stone Pickaxe (200 wood + 100 stone each) before bulk
+  gathering**, then use the 75% stone tools for main gathering. For the compact
+  bunk the raw demand is **wood 3620 / stone 400 / cloth 30** (no smelt):
+  rock-only 17 tree hits (425 wood) + 6 stone-node hits (214 stone), then 86
+  stone-axe tree hits (3195 wood), 4 stone-pickaxe node hits (186 stone) and 3
+  hemp plants (30 cloth). `ProductionPlanner`/`blueprintDemand` include the
+  tool bootstrap and a real cloth path (hemp: WorldView hemp catalog, `/buildrequest`
+  + `/buildstatus` client scene `hemp` rows, WorkerRunner `pickHemp`, reused
+  `pick_hemp` action).
+- **Legacy saves:** blueprint v1 sites (including the old 1×1 hut) still load
+  for inspection but are marked **legacy** — paused, not complete, no dispatch
+  and resume refused; new generated sites are always v2 with both new required
+  slots.
+
 
 ## Play
 
@@ -978,10 +1202,14 @@ surface it reaches and becomes a shared stuck arrow there.
   immediately; otherwise the server expires it after 3,600,000 ms.
 - Respawning is a genuinely fresh character loadout, not a continuation of
   whatever survived or was collected before death: all 30 slots are replaced
-  with new copies of the spawn defaults (axe, building plan, bow, 40 arrows,
-  pickaxe, 3 doors, 5 ladders, 6 furnaces), the bow chamber/draw is cleared,
-  the axe is selected again and the hotbar/inventory UI is repainted. The
-  old backpack remains an independent loot container.
+  with new copies of the shared starter kit — exactly one **Rock** (selected)
+  and one **Torch** — the bow chamber/draw and guns are cleared and the
+  hotbar/inventory UI is repainted. The old backpack remains an independent
+  loot container. The death screen also lists the player's owned sleeping bags
+  at the bottom (see “Sleeping bags and death/respawn” above): choosing an
+  available bag respawns there and starts its 5-minute cooldown; the button to
+  the right (`RESPAWN AT RANDOM BEACH`) asks the room for a safe dry shoreline
+  point and never touches bag cooldowns.
 
 ## Breaking building pieces into physical shards
 
@@ -1465,21 +1693,32 @@ return.
 
 ### Model-rendered inventory icons and dropped items
 
-Every item that has a real 3D model uses a transparent screenshot of that
-model as its inventory icon. The sixteen rendered icons are `axe`, `wood`,
-`build_plan`, `bow`, `arrow`, `pickaxe`, `door`, `ladder`, `furnace`,
-`code_lock`, `stone`, `metal_ore`, `high_quality_metal_ore`, `sulfur_ore`,
-`chest` and `small_chest`;
-the authored Rifle/Uzi PNG renders are unchanged. Each is a 256×256 RGBA
-cutout under `icons/`, generated from the game's own `buildItemMesh` result in
-a lit transparent studio by `node dbg/render_item_icons.js` (server running on
-8021). The script also embeds the PNG bytes as data URLs in `item-icons.js`,
-imported before the stages and assigned in stage07 so existing synchronous
-`data:image/png` slot rendering still works. `ITEMS[id].iconModel` points at
-the source render file. Ammunition, gunpowder and refined furnace outputs have
-no authored 3D model and keep their drawn icons. `SHOT=1 node
-dbg/task55_model_icons_world_models.js` checks all sixteen PNGs, alpha/cutout
-coverage, catalog/file byte identity and the real inventory display.
+**Every inventory item uses a transparent screenshot of its real 3D model as
+its inventory icon** — the whole-catalog audit is part of the base-game
+prerequisites. The 36 manifest-rendered ids are `axe`, `wood`, `build_plan`,
+`bow`, `arrow`, `pickaxe`, `door`, `ladder`, `furnace`, `code_lock`, `stone`,
+`metal_ore`, `high_quality_metal_ore`, `sulfur_ore`, `chest`, `small_chest`,
+`hammer`, `metal_door`, `armored_door`, `metal`, `high_quality_metal`,
+`sulfur`, `charcoal`, `gunpowder`, `cloth`, `bandage`, `c4`, `berries`,
+`rifle_bullets`, `9mm_bullets`, `rock`, `torch`, `stone_axe`, `stone_pickaxe`,
+`sleeping_bag` and `tool_cupboard`; the authored Rifle/Uzi PNG renders and the
+five clothing equipment renders are unchanged. Each manifest icon is a
+256×256 RGBA cutout under `icons/`, generated from the game's own
+`buildItemMesh` result in a lit transparent studio by `node
+dbg/render_item_icons.js` (point `BASE_URL` at an isolated server; a standalone
+run never needs port 8021). The script also embeds the PNG bytes as data URLs
+in `item-icons.js`, imported before the stages and assigned in stage07 so
+existing synchronous `data:image/png` slot rendering still works.
+`RENDERED_MODEL_ICON_IDS` is derived from that manifest and
+`ITEMS[id].iconModel` points at the source render file; `ITEMS[id].iconKind ===
+'rendered-model'`. The old flat canvas icon generators were removed from stage
+07, and `buildItemMesh` now also returns real models for bandage, berries, the
+refined materials, gunpowder, cloth and both ammunition kinds (plus the new
+tools/deployables). `SHOT=1 node dbg/task55_model_icons_world_models.js` audits
+all 36 PNGs, alpha/cutout coverage, catalog/file byte identity and the real
+inventory display; `dbg/base_game_identity_browser.js` additionally asserts the
+full catalog has zero flat icons and that real crafting/inventory slots paint
+rendered PNGs.
 - **Dropped Door and Ladder are their real world models.** Dragging either out
   now builds the same multi-part wooden door (boards, braces, hinges, brass
   knobs) or rail/rung ladder used by deployment, at full upright design size;
@@ -3953,6 +4192,79 @@ The Slice B implementation makes a generated, validated blueprint a goal and let
 - **Follow-up — /builddemo terrain parity with /basegen and live-shed recovery (2026-12-22).** A live shed showed `bad_ground_fit`: the custom /builddemo fitter chose one shared top while the authoritative check demanded each foundation's own local high+0.3, so only the highest foundation passed and dispatch tight-looped. `/builddemo` now uses the same `planBlueprintSite` preflight as `/basegen` (shared top = global peak+0.3, up to 4.5 m sampled relief, deep per-foundation `localLow-0.6` skirts, all entrance rows checked, live scene obstacles, yaw/anchor search). `ActionRuntime` accepts that shared top with the same relief rule and builds the deep skirts; builder stances avoid the new foundation, wall and stair footprints and bodies block foundations; wall-edge occupancy is owner-scoped (numeric fid/e collide across owners); failed orders get a short backoff. Close-range door/furniture placement falls back to the current in-reach position when chooseApproach reports unreachable, then `_impactPlace` pushes the placer's body out of the new solid with NavWorld.resolveBody. Sites persist `sourceCatalog`; after a restart `/buildstatus` can also re-register only the site's already-known source rows from the nearby browser scene for older saves. Verification after this follow-up: `construction_b_unit` **ALL PASS 22/22** (new B5d legacy-save refresh, B10 shared-level sloped shed with an unrelated-owner fid/e record, B11 close-range fallback + self-push-out), real-Edge `construction_b_browser.js` **ALL PASS 5/5**, full unit sweep **45/45 unit probes exit 0 (43 count probes 522/522 checks; breach probes assertion-style PASS)**, required **163/163 on the prior Slice B commit — not rerun after this follow-up because the owner's live server held port 8021**. Offline replay of the owner's saved `main`/`build-1` shed after restart + `/buildstatus build-1` refresh reached 30/30 pieces and 3/3 required deployables in 1442 simulated ticks with zero new order failures.
 - **Honest boundaries.** This is one builder/owner per site, not a multi-builder crew or shared ownership model. Sources are known/provisioned (client scene catalog for `/buildrequest`, explicit fixture lists in probes); organic discovery and survival are Slice C. Structural installs enforce live support-chain/ownership/overlap/terrain-fit rules and the target passes the generator's stability validation, but the runtime does not derive a general stability network for arbitrary non-blueprint structures. Costs are authoritative in the bot ActionRuntime and shared `build:add`/`build:upgrade` paths. The finished flow is verified end-to-end for the generated hut and townhouse; shed and a three-storey tower also completed in development smoke runs, not in the permanent probes. No GOAP/HTN, LLM planner, polygon-navmesh rewrite, organic exploration, tool combat or strategic raid choice is added.
 
+### Bot Slice C — perception, discovery, survival and work choice (owner trial, 2026-12-23)
+
+Implemented on branch `feature/bot-slice-c` on top of the owner-trial base-game
+prerequisites, the Slice A/B retrofit and the harvest world-truth fix. It is
+**not merged to `master`**.
+
+- **Limited knowledge.** `server/agents/knowledge.js` stores per-bot and
+  per-team (`teamId`) records for resource/tree/hemp/berry sightings and
+  familiar structures: position, `observedAt`, live health/ripe count,
+  depletion invalidation, claims (`claim`/`release`), failed-trip backoff and a
+  180 s target window (15 min record TTL). Records are fed only by
+  `WorldView.snapshot` perception (LOS + range) or trusted same-team callouts;
+  a bot never reads the world map for candidates. Knowledge and the
+  `/explore` autonomy flag persist in `Room.exportState()`; claims are
+  re-derived and dropped on restore.
+- **Exploration as an activity.** `server/agents/discovery.js` runs
+  `DiscoveryRuntime` (`room.agents.discovery`): periodic perception, a real
+  shared-mover `goto` exploration script toward seeded dry ring points or a
+  stale remembered location, and re-observation on arrival. Failed trips are
+  remembered with a backoff; a construction `search_for_<item>` gap starts an
+  explore run for that item.
+- **Utility work choice.** Candidates are ranked by terrain-navigator route
+  cost, freshness, familiarity and seeded variation
+  (`room.agents.discovery.candidates(rec, item)` /
+  `knowledge.candidates`). A claimed target is excluded from other bots'
+  candidates. Self-directed bots choose among known wood/stone/cloth/berries
+  (berries are weighted when a need is low) and explore when nothing useful is
+  known.
+- **Authoritative food + survival pre-emption.** `WorldView` now admits
+  reported berry bushes into `room.world.berries` and derives
+  `berryState(id)` ripe slices from the six server-owned pick timestamps
+  (`BERRY_REGROW_MS`), with coords persisted. `ActionRuntime` adds
+  `pick_berry` and `eat`; `WorkerRunner` adds `pickBerry` and `eat` steps.
+  Eating consumes one real carried berry for the shared +5 hunger / +5 water.
+  Shared `SURVIVAL_POLICY` is `lowNeedEnter 35`, `lowNeedExit 60`,
+  `foodSearchEnter 55`, `berryReserve 2`. A bot with carried berries safely
+  interrupts its active worker run (`worker.interrupt('low_need')`), eats
+  through the authoritative action until hysteresis, then resumes the same
+  run. No new starvation/dehydration damage or private bot economy is added —
+  without carried food the bot keeps working instead of inventing a meal.
+- **Discovery-driven construction.** `/buildrequest` still registers the
+  client-reported nearby rendered scenery as WORLD truth, but now creates the
+  site with an empty `sources` list. Bootstrap and main gathering in
+  `ConstructionRuntime` use perceived, claimed knowledge targets when no
+  provisioned source is live; run completion/failure releases or invalidates
+  the claim (`targetKey` metadata) so a depleted/taken target is reacquired.
+- **Commands (operator-gated, private replies).**
+
+  | Command | What it does |
+  |---|---|
+  | `/explore [on\|off] [botId\|all]` | Registers the nearby scene as world truth, then starts/stops self-directed discovery for the selected living bot(s). Inspect the chosen job/search with `/knowledge`. |
+  | `/knowledge [botId]` | Prints the bot's hunger/water, carried berries, autonomy, sighting counts, active claims, failed trips, freshest beliefs, current search/utility job and eating state — the belief vs physical world observation surface. |
+
+  `/explore` is the ordinary in-game way to start the slice; `/knowledge` is
+  its observer view. The client adds nearby `berryBushes` rows to the existing
+  scene payload for `/buildrequest`, `/buildstatus`, `/work` and `/explore`.
+
+- **Verification.** `node dbg/slice_c_unit.js` — **19/19** deterministic checks:
+  LOS/range-limited knowledge, team callout, claims, failure backoff,
+  depletion, target-window expiry, knowledge/autonomy export-restore,
+  authoritative pick_berry/eat, exploration to a tree never in a source list,
+  utility + claim exclusion, low-need pre-emption/eat/resume-hysteresis,
+  no-food no-pre-empt, `/explore` + `/knowledge` commands, and a full
+  Rock+Torch → Stone Axe/Pickaxe → 1x2 compact bunk build with an EMPTY source
+  list (10 pieces + 5 deployables) plus restore. Full unit sweep **51/51**.
+- **Boundaries kept.** Exploration is seeded local ring search + stale recall,
+  not a global planner; `teamId` is the only trusted callout group; `build`
+  still uses the existing shared mover/action/worker/ledger path; combat and
+  raids remain Slice D/E; `/work` remains an explicit provisioned sandbox;
+  the server still depends on client-reported nearby deterministic scenery
+  rows for world truth (the world-view catalog is derived, never a bot-side
+  free map read).
+
 ## Persistent world state
 
 `node server.js` persists every room's dynamic world to
@@ -3962,12 +4274,15 @@ map (terrain/scenery generation) is not stored in the state document; it is
 re-created deterministically by the client. Saved dynamic data includes:
 placed building pieces (full descriptors and stable ids), tree/log/resource
 damage and felled/broken state, deployables (doors with lock/open state,
-ladders, furnaces with full smelting state, and chest/small-chest contents),
+ladders, furnaces with full smelting state, chest/small-chest contents,
+sleeping bags with server-owned name/cooldown, tool cupboards with their
+server-owned `authorized` id list),
 shared grounded drops, stuck/in-flight arrows, death backpacks and their
 absolute expiry, chat history, the day/night clock, durable server-owned bot
 actors (under `agents`) and each player's
-identity/name/position/yaw/pitch/vitals/death state, inventory, selected
-hotbar slot, gun magazines and bow chambered arrow. Transient cosmetic effects
+  identity/name/position/yaw/pitch/vitals/death state, operator flag +
+  explicit flag, inventory, selected hotbar slot, gun magazines and bow
+  chambered arrow. Transient cosmetic effects
 (shards, detached limbs, casings, muzzle effects) and an active reload
 countdown are not persisted; partial reloads cancel with their reserve
 intact. Mid-air thrown drops have no saved velocity and restore at the saved
@@ -3983,9 +4298,11 @@ transform (owner reconnect lets them settle).
   (optional `?player=<token>` override is never stored). A second live tab
   presenting an already-online token gets its own fresh identity; a returning
   token restores the same player id/name/loadout/position. Restored dead
-  players see the death screen; RESPAWN gives a fresh default loadout while
-  their old backpack remains lootable. `?name=` still overrides a saved name.
-  Clock/furnaces resume from saved values (downtime is not simulated).
+  players see the death screen (with their owned sleeping bags); RESPAWN gives
+  the fresh Rock + Torch starter loadout while their old backpack remains
+  lootable. `?name=` only names a new character — a returning profile keeps
+  its latest (possibly renamed) display name. Clock/furnaces resume from saved
+  values (downtime is not simulated).
 - **When it saves.** Mutations schedule a debounced atomic snapshot
   (`DUST_SAVE_DEBOUNCE_MS`, default 500 ms); live room/player ticking is
   covered by a periodic autosave (`DUST_SAVE_INTERVAL_MS`, default 15000 ms);
@@ -4004,12 +4321,18 @@ transform (owner reconnect lets them settle).
   `format:'dust-state'` identify the document; the state contains bearer
   player tokens and plaintext door-lock codes, so keep `.dust/` private.
 - **Schema designed for future features.** `server/persistence.js` owns
-  `STATE_VERSION` (currently 2), `MIGRATIONS` (forward-only `0→1→2`), tolerant
+  `STATE_VERSION` (currently 3), `MIGRATIONS` (forward-only `0→1→2→3`), tolerant
   `migrateState`, and `StatePersistence`. The JSON envelope is
   `{format:'dust-state', version, savedAt, rooms:{name:{clock,trees,logs,
   resources,builds,deployables,drops,arrows,backpacks,chat,profiles,agents,...}}}`.
   Version 2's `1→2` step gives older rooms an empty `agents` roster while
-  preserving all prior records and unknown fields.
+  preserving all prior records and unknown fields. Version 3's `2→3` step is
+  the one-time legacy starter reset: every saved profile (online or offline) is
+  cleared to one Rock + one Torch with the Rock slot selected (guns/bow
+  cleared; equipment kept) and the room gets `starterKitRevision`; later
+  restarts at version 3 never wipe inventories again. Profiles also persist
+  `operator`/`operatorExplicit`; tool cupboards persist `authorized`; sleeping
+  bags persist `data.name`/`data.cooldownUntil`.
   `Room.exportState()` snapshots all dynamic collections; `Room.restoreState()`
   fills field defaults, skips invalid entries and preserves unknown fields at
   top-level, room, record, nested descriptor, profile, gun and bow levels.
@@ -4060,6 +4383,81 @@ fired arrows, late-join snapshots and disconnect cleanup.
 The earlier single-player regression probes remain under `dbg/`:
 `node dbg/task1_hq_metal.js`, `node dbg/task2_item_models.js`,
 `node dbg/task3_furnace.js`.
+
+### Base-game prerequisites probes (2026-12-23 owner-trial branch)
+
+All browser probes take `BASE_URL` (point it at your own isolated server on a
+non-8021 port with a private `DUST_STATE_FILE`; `SHOT=1` writes the named PNGs).
+The two unit probes need no server.
+
+- `node dbg/base_game_prereqs_unit.js` — **106 deterministic checks**: operator
+  address normalisation/host-local defaults, explicit grant/revoke persistence
+  and the operator-only slash gate, rename validation + id/token/operator/
+  ownership invariance, fresh starter kit, v2→v3 migration / once-only legacy
+  reset, shared tool table integer schedules and timings, Tool Cupboard
+  foundation/footprint/100 m checks, authorization add/remove/clear/idempotence,
+  the 50 m gate on `build:add` / `build:upgrade` / all `deploy:add` kinds /
+  `deploy:pickup`, allowed destruction/C4/harvest, Hammer pickup refusals and
+  return path/persistence, sleeping-bag placement/death `bags:state`/5-minute
+  cooldown + 100 m same-owner propagation, random-beach validity/seeded
+  RNG/obstacle avoidance/untouched cooldowns, expired availability,
+  rename/give validation + transfer + reconnect/persistence. **ALL PASS 106/106.**
+- `node dbg/sliceb_retrofit_unit.js` — **13 checks**: shared-tier rock/stone/
+  metal tree/log/node yields + timings + `wrong_tool`, bot Tool Cupboard gate,
+  `cupboard_authorize` idempotence/broadcast, bag ground/foundation placement,
+  Tool Cupboard foundation-only + `authorized: []`, OBB overlap. **13/13.**
+- `node dbg/gather_world_truth_unit.js` — **14 checks**: harvest targets come
+  only from authoritative room.world records (never a WorldView catalog row or
+  a lazy default); re-reporting a live scenery row never resets health/state;
+  legacy live records get their missing position backfilled; a client-respawn
+  relocation of a tree/node/hemp slot is followed at its NEW position while the
+  stale spot is refused `out_of_range` with no payout; a missing record is
+  null/non-target and is refused `target_gone` at prepare and impact with no
+  fabricated record. **14/14.**
+- `BASE_URL=... SHOT=1 node dbg/base_game_identity_browser.js` — **19 checks**:
+  fresh Rock+Torch starter, ME/operator token + reload + extra-tab distinct
+  player, full 36-icon catalog audit (zero flat icons, 256² RGBA PNGs), real
+  Escape-menu rename validation/broadcast/reload, empty-bag death screen +
+  random-beach respawn (dry shoreline, starter kit), crafting/inventory
+  rendered-icon UI. PNGs: `dbg/base_game_inventory_icons.png`,
+  `dbg/base_game_crafting_tools.png`, `dbg/base_game_death_random.png`.
+  **19/19.**
+- `BASE_URL=... SHOT=1 node dbg/base_game_tools_torch_browser.js` — **32 checks**:
+  shared tool table/yield schedules/cooldowns/eligibility for rock/stone/metal
+  on real trees/logs/nodes with real held-LMB swings, viewmodels + animations,
+  torch always-off onboarding / RMB toggle / pooled 12 m local light / night
+  tint exemption / no bow or upgrade conflicts, and remote `torchLit` + flame +
+  light on a second real page. PNGs: `dbg/base_game_tools_viewmodels.png`,
+  `dbg/base_game_torch_lit_night.png`,
+  `dbg/base_game_torch_remote_observer.png`. **32/32.**
+- `BASE_URL=... SHOT=1 node dbg/base_game_bags_cupboard_browser.js` — **72
+  checks**: ground/foundation sleeping-bag placement + real 38-mesh model,
+  death-list owned bags/countdown/disabled/enabled, bag respawn cooldown +
+  100 m propagation + untouched far bag, random-beach button, hold-E
+  Rename/Give radials + dialogs (real typed Space-containing rename, live give
+  list), non-owner refusal, Tool Cupboard placement/bare-ground refusal/100 m
+  spacing/E tap + radial Authorize/Deauthorize/Clear, 50 m
+  build/deploy/pickup gate + client rejection rollback/refund, allowed use of
+  chests inside a radius, Hammer pickup (bag, empty chest, chest-with-contents,
+  Tool Cupboard, non-owner, unauthorized), reload persistence. PNGs:
+  `dbg/base_game_bag_death_list.png`, `dbg/base_game_bag_radial.png`,
+  `dbg/base_game_bag_rename_dialog.png`, `dbg/base_game_bag_give_list.png`,
+  `dbg/base_game_cupboard_radial.png`, `dbg/base_game_cupboard_world.png`.
+  **72/72.**
+- `dbg/probe_kit.js` — shared legacy-kit browser fixture (explicit old
+  20-stack kit for probes that are not about the starter; `LEGACY_KIT` /
+  `LEGACY_KIT_NO_CLOTHES` + `grantLegacyKit(page, rows?)`). Older probes were
+  updated to grant it explicitly or to assert the new starter: `task28`
+  rewritten (17/17), `persistence_unit` 27/27, `persistence_browser` 13/13
+  (STATE_VERSION 3/migration), `task55_model_icons_world_models` 10/10,
+  `task57_chests_free_deployables` 47/47, `task1..task13` required suite
+  163/163. Slice B: `node dbg/construction_b_unit.js` **25/25** (compact 1×2
+  BOM/bootstrap ordering/completion/re-auth/legacy), real-Edge
+  `node dbg/construction_b_browser.js` **7/7**, `base_blueprints_unit` 43/43,
+  `building_tiers_unit` 38/38, `activity_slice_unit` 7/7, `production_unit`
+  11/11, `actions_unit` 61/61, `worker_unit` 31/31, `chat_commands_unit` 17/17,
+  `work_command_unit` 11/11, `campaign_unit` 13/13, `showcase_commands_unit`
+  11/11.
 
 Additional gameplay regressions:
 

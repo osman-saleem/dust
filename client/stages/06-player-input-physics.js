@@ -80,7 +80,7 @@ document.addEventListener('keydown', (e) => {
   // WASD/Shift/Space keep updating gameplay keys while they are open. Only
   // text/dialogs/death/radials own and suppress movement input. The chest
   // storage sidebar is likewise non-modal.
-  if (playerDead || optionsOpen || furnaceRadialOpen || backpackOpen || chatOpen || codePadOpen || codeLockRadialOpen) return;
+  if (playerDead || optionsOpen || furnaceRadialOpen || backpackOpen || chatOpen || codePadOpen || codeLockRadialOpen || deployOverlayOpen()) return;
   keys[e.code] = true;
   if (e.code === 'Space') e.preventDefault();
   if (isAlt(e.code)) { e.preventDefault(); if (!altHeld) { altHeld = true; altSnapT = 0; } }
@@ -128,6 +128,11 @@ function setSoftLock(on) {
 
 function hasPointerControl() { return locked || softLocked; }
 
+// New hold-E deployable overlays (sleeping bag radial/dialogs, Tool Cupboard
+// radial) expose one blocking predicate from stage 13; forward-declared here
+// because these listeners only run after every stage has loaded.
+function deployOverlayOpen() { return typeof deployUiBlocking === 'function' && !!deployUiBlocking(); }
+
 overlay.addEventListener('click', () => renderer.domElement.requestPointerLock());
 document.addEventListener('pointerlockchange', () => {
   const wasLocked = locked;
@@ -143,7 +148,7 @@ document.addEventListener('pointerlockchange', () => {
   // their own dialog flag set before exitPointerLock(), so they are ignored
   // here. A blur (Alt-Tab) also releases the lock but is not an Escape press.
   if (!playerDead && !locked && wasLocked && started && document.hasFocus() &&
-      !optionsOpen && !invOpen && !craftOpen && !furnaceOpen && !furnaceRadialOpen && !backpackOpen && !chestOpen && !BUILD.radialOpen && !window.__dustUpgradeOpen && !chatOpen && !codePadOpen && !codeLockRadialOpen) {
+      !optionsOpen && !invOpen && !craftOpen && !furnaceOpen && !furnaceRadialOpen && !backpackOpen && !chestOpen && !BUILD.radialOpen && !window.__dustUpgradeOpen && !chatOpen && !codePadOpen && !codeLockRadialOpen && !deployOverlayOpen()) {
     if (BUILD.mode === 'build') exitBuildMode(); // a browser-consumed Esc leaves build mode too
     openOptions();
   }

@@ -43,14 +43,23 @@ function finishCooldown(room, botId) {
   try {
     // -------------------- shared rules and server parity --------------------
     check('shared/game-rules.js is the single Node/browser catalog for items, recipes, resource yields, tool swings and core firearm specs',
-      rules.MAX_STACK === 1000 && Object.keys(rules.ITEMS).length === 32 && rules.ITEMS.cloth.stack === 1000 && rules.ITEMS.bandage.stack === 1000 && rules.ITEMS.c4.stack === 1000 && rules.ITEMS.berries.food === true && rules.BERRY_REGROW_MS === 300000 && rules.BERRY_EAT_MS === 1000 && rules.ITEMS.rifle_bullets.stack === 128 && rules.ITEMS['9mm_bullets'].stack === 128 &&
-      rules.CRAFT_RECIPES.length === 19 && rules.CRAFT_RECIPES.find((r) => r.id === 'c4').cost.gunpowder === 2000 && rules.C4_FUSE_MS === 7000 && P.buildC4Hits('wood') === 1 && P.buildC4Hits('high_quality_metal') === 8 && P.doorC4Hits('armored_door') === 2 && rules.CRAFT_RECIPES.find((r) => r.id === 'bandage').cost.cloth === 5 && rules.BANDAGE_APPLY_MS === 3000 && rules.BANDAGE_HEAL === 5 && rules.CRAFT_RECIPES.find((r) => r.id === 'furnace').cost.stone === 200 && rules.CRAFT_RECIPES.find((r) => r.id === 'furnace').cost.wood === 100 &&
+      rules.MAX_STACK === 1000 && Object.keys(rules.ITEMS).length === 38 && rules.ITEMS.cloth.stack === 1000 && rules.ITEMS.bandage.stack === 1000 && rules.ITEMS.c4.stack === 1000 && rules.ITEMS.berries.food === true && rules.BERRY_REGROW_MS === 300000 && rules.BERRY_EAT_MS === 1000 && rules.ITEMS.rifle_bullets.stack === 128 && rules.ITEMS['9mm_bullets'].stack === 128 &&
+      rules.CRAFT_RECIPES.length === 25 && rules.CRAFT_RECIPES.find((r) => r.id === 'c4').cost.gunpowder === 2000 && rules.C4_FUSE_MS === 7000 && P.buildC4Hits('wood') === 1 && P.buildC4Hits('high_quality_metal') === 8 && P.doorC4Hits('armored_door') === 2 && rules.CRAFT_RECIPES.find((r) => r.id === 'bandage').cost.cloth === 5 && rules.BANDAGE_APPLY_MS === 3000 && rules.BANDAGE_HEAL === 5 && rules.CRAFT_RECIPES.find((r) => r.id === 'furnace').cost.stone === 200 && rules.CRAFT_RECIPES.find((r) => r.id === 'furnace').cost.wood === 100 &&
       // Building-piece/tier manifest: doors/chests are ordinary producible items, structural costs/tier rules live in shared/building-pieces.js.
       rules.CRAFT_RECIPES.find((r) => r.id === 'door').cost.wood === 300 && rules.CRAFT_RECIPES.find((r) => r.id === 'metal_door').cost.metal === 250 && rules.CRAFT_RECIPES.find((r) => r.id === 'armored_door').cost.high_quality_metal === 25 && rules.CRAFT_RECIPES.find((r) => r.id === 'hammer').cost.wood === 100 && rules.CRAFT_RECIPES.find((r) => r.id === 'chest').cost.wood === 250 && rules.CRAFT_RECIPES.find((r) => r.id === 'small_chest').cost.wood === 100 &&
       P.buildCost('foundation_sq', 'wood').wood === 200 && P.buildCost('wall', 'wood').wood === 200 && P.buildCost('floor_sq', 'wood').wood === 100 && P.buildCost('floor_tri', 'wood').wood === 50 && P.buildCost('u_stairs', 'wood').wood === 100 && rules.BUILD_COSTS === undefined && rules.C4_BUILD_DAMAGE === undefined &&
       rules.CRAFT_RECIPES.every((r) => r.timeMs === 5000) && rules.CRAFT_RECIPES.find((r) => r.id === 'rifle_ammo').outCount === 3 &&
       rules.RESOURCE_NODE_HITS === 14 && rules.RESOURCE_TYPES.stone.rewards.stone === 1000 && rules.RESOURCE_TYPES.metal.rewards.metal_ore === 600 &&
       rules.RESOURCE_TYPES.high_quality_metal.rewards.high_quality_metal_ore === 20 && rules.TREE_WOOD_PER_HIT === 50 && rules.SWING_CFG.axe.interval === 1 && rules.SWING_CFG.pickaxe.impact === 0.46 &&
+      // New starter/stone tools + new deployables live in the same shared tables.
+      ['rock', 'torch', 'stone_axe', 'stone_pickaxe', 'sleeping_bag', 'tool_cupboard'].every((id) => !!rules.ITEMS[id] && rules.ITEMS[id].name) &&
+      rules.CRAFT_RECIPES.find((r) => r.id === 'rock').cost.stone === 10 && rules.CRAFT_RECIPES.find((r) => r.id === 'torch').cost.cloth === 5 &&
+      rules.CRAFT_RECIPES.find((r) => r.id === 'stone_axe').cost.wood === 200 && rules.CRAFT_RECIPES.find((r) => r.id === 'stone_axe').cost.stone === 100 &&
+      rules.CRAFT_RECIPES.find((r) => r.id === 'stone_pickaxe').cost.wood === 200 && rules.CRAFT_RECIPES.find((r) => r.id === 'stone_pickaxe').cost.stone === 100 &&
+      rules.CRAFT_RECIPES.find((r) => r.id === 'sleeping_bag').cost.cloth === 30 && rules.CRAFT_RECIPES.find((r) => r.id === 'tool_cupboard').cost.wood === 1000 &&
+      rules.TOOL_TABLE.rock.yield === 0.5 && rules.TOOL_TABLE.stone_axe.yield === 0.75 && rules.TOOL_TABLE.stone_pickaxe.yield === 0.75 &&
+      rules.toolSwingInterval('rock', 'node') === 2.1 && rules.toolSwingInterval('stone_axe', 'tree') === 0.8 && rules.toolSwingInterval('stone_pickaxe', 'node') === 1.2 &&
+      rules.toolCanHarvest('rock', 'tree') && rules.toolCanHarvest('rock', 'node') && !rules.toolCanHarvest('stone_axe', 'node') &&
       config.GUN_SPECS === rules.GUN_SPECS && config.GUN_SPECS.rifle.magazine === 16 && config.GUN_SPECS.rifle.damage.headshot === 50 && config.GUN_SPECS.uzi.range === 180 &&
       config.ITEM_STACK_LIMITS.rifle_bullets === rules.ITEMS.rifle_bullets.stack && config.ITEM_STACK_LIMITS.gunpowder === 1000,
       { items: Object.keys(rules.ITEMS).length, recipes: rules.CRAFT_RECIPES.length, gun: config.GUN_SPECS });
@@ -61,7 +70,7 @@ function finishCooldown(room, botId) {
     function viewer(room, name) {
       viewerCounter++;
       const id = 'pactview' + String(viewerCounter).padStart(4, '0');
-      const c = { id, name, color: '#4f8fc0', guestId: id, guestName: name, guestColor: '#4f8fc0', tokenRequested: '', requestedName: '', sent: [], room: null,
+      const c = { id, name, color: '#4f8fc0', guestId: id, remoteAddress: '127.0.0.1', guestName: name, guestColor: '#4f8fc0', tokenRequested: '', requestedName: '', sent: [], room: null,
         send(m) { this.sent.push(m); } };
       room.join(c); c.sent.length = 0;
       return c;
@@ -83,6 +92,9 @@ function finishCooldown(room, botId) {
     const withAxe = act('gather', { kind: 'resource', id: 'stone-42', nodeType: 'stone', point: [0, 11.2, -2] });
     check('gather rejects the wrong held tool before starting any swing or cooldown', withAxe.ok === false && withAxe.reason === 'wrong_tool' && withAxe.detail.expected === 'pickaxe' && withAxe.detail.held === 'axe' && !actions.isBusy(bot.id) && !actions.cooldowns.has(bot.id), withAxe);
     p.yaw = 0; p.headYaw = 0; p.pitch = 0;
+    // The room owns the target's existence/position before any swing: tree 7
+    // is a real world record (the action no longer invents one on impact).
+    r.world.trees.set(7, { health: config.CHOP_HITS, state: 'alive', x: 0, y: 10.8, z: -2 });
     const behind = act('gather', { kind: 'tree', index: 7, point: [0, 11.3, 2] });
     r.botAimAt(bot.id, [0, 11.3, -5]);
     const far = act('gather', { kind: 'tree', index: 7, point: [0, 11.3, -5] });
@@ -92,12 +104,12 @@ function finishCooldown(room, botId) {
     const chop1 = act('gather', { kind: 'tree', index: 7, point: treePoint });
     check('a valid axe chop starts as an in-progress state machine with swing pose and no immediate world/inventory mutation',
       chop1.ok && chop1.status === 'in_progress' && last().elapsedMs === 0 && last().windupMs === 200 && last().durationMs === 400 && p.swing && p.swing.tool === 'axe' && p.swing.t === 0 &&
-      !r.world.trees.has(7) && count(rec, 'wood') === 0 && botStates().some((m) => m.state.swing && m.state.swing.tool === 'axe'), { chop1, act: last(), swing: p.swing });
+      r.world.trees.get(7).health === config.CHOP_HITS && count(rec, 'wood') === 0 && botStates().some((m) => m.state.swing && m.state.swing.tool === 'axe'), { chop1, act: last(), swing: p.swing });
     const busy = act('equip', { tool: 'pickaxe' });
     advance(r, 100);
     const midTree = r.world.trees.get(7);
     check('mid-windup blocks another action, streams an interpolated swing, and has not applied damage or reward yet',
-      busy.ok === false && busy.reason === 'busy' && busy.activeId === chop1.id && last().status === 'in_progress' && near(p.swing.t, 0.25, 0.001) && midTree === undefined && count(rec, 'wood') === 0 &&
+      busy.ok === false && busy.reason === 'busy' && busy.activeId === chop1.id && last().status === 'in_progress' && near(p.swing.t, 0.25, 0.001) && midTree.health === config.CHOP_HITS && count(rec, 'wood') === 0 &&
       botStates().some((m) => m.state.swing && near(m.state.swing.t, 0.25, 0.001)),
       { busy, swing: p.swing, midTree, wood: count(rec, 'wood') });
     advance(r, 100);
@@ -141,6 +153,10 @@ function finishCooldown(room, botId) {
     // -------------------- pickaxe mining rewards are server-yielded --------------------
     const nodePoint = [0, 11.2, -2];
     r.botAimAt(bot.id, nodePoint);
+    // Real authoritative world records for the two nodes this sequence mines
+    // (the action runtime never invents a target on impact).
+    r.world.resources.set('stone-42', { type: 'stone', health: rules.RESOURCE_NODE_HITS, hitsTaken: 0, alive: true, x: 0, y: 10.7, z: -2 });
+    r.world.resources.set('metal-7', { type: 'metal', health: rules.RESOURCE_NODE_HITS, hitsTaken: 0, alive: true, x: 0, y: 10.7, z: -2 });
     const wrongNodeType = act('gather', { kind: 'resource', id: 'tree-99', nodeType: 'stone', point: nodePoint });
     const wrongNodeId = act('gather', { kind: 'resource', id: 'stone-99', nodeType: 'metal', point: nodePoint });
     check('resource gathering validates the known node kind and its typed id before starting', wrongNodeType.ok === false && wrongNodeType.reason === 'bad_resource_id' && wrongNodeId.ok === false && wrongNodeId.reason === 'bad_resource_id', { wrongNodeType, wrongNodeId });
@@ -151,7 +167,7 @@ function finishCooldown(room, botId) {
       const start = act('gather', { kind: 'resource', id: 'stone-42', nodeType: 'stone', point: nodePoint });
       if (i === 0) {
         advance(r, 250);
-        const beforeHit = { has: r.world.resources.has('stone-42'), stone: count(rec, 'stone') };
+        const beforeHit = { has: r.world.resources.has('stone-42'), health: r.world.resources.get('stone-42').health, stone: count(rec, 'stone') };
         advance(r, 10);
         stoneHits.push({ start, beforeHit, atHit: { node: { ...r.world.resources.get('stone-42') }, stone: count(rec, 'stone') }, state: last().status });
         advance(r, 300);
@@ -161,7 +177,7 @@ function finishCooldown(room, botId) {
     const stoneEvents = watch.sent.filter((m) => m.t === 'resource:hit');
     const stoneNode = r.world.resources.get('stone-42');
     check('pickaxe windup is 257.6 ms: no ore/stone is granted at 250 ms, then the first hit awards its exact cumulative floor share of 71 stone',
-      stoneHits[0].start.ok && stoneHits[0].beforeHit.has === false && stoneHits[0].beforeHit.stone === 0 && stoneHits[0].atHit.node.health === 13 && stoneHits[0].atHit.node.hitsTaken === 1 && stoneHits[0].atHit.node.alive === true &&
+      stoneHits[0].start.ok && stoneHits[0].beforeHit.has === true && stoneHits[0].beforeHit.health === rules.RESOURCE_NODE_HITS && stoneHits[0].beforeHit.stone === 0 && stoneHits[0].atHit.node.health === 13 && stoneHits[0].atHit.node.hitsTaken === 1 && stoneHits[0].atHit.node.alive === true &&
       stoneHits[0].atHit.stone === 71 && stoneHits[0].state === 'in_progress' && stoneHits[0].done === 'done',
       stoneHits[0]);
     check('three physical pickaxe swings yield exactly 214 stone (71+71+72), update real node health/hits, and replicate normal sparks events',
@@ -429,6 +445,7 @@ function finishCooldown(room, botId) {
     // -------------------- death during wind-up interrupts without effects --------------------
     const doomed = r.spawnBot({ id: 'bot-doomed', name: 'Doomed', teamId: 'red', position: [3, 10, 0], yaw: 0, loadout: { tool: 'axe', items: [{ id: 'axe', count: 1 }] } });
     const drec = r.agents.get(doomed.id);
+    r.world.trees.set(8, { health: config.CHOP_HITS, state: 'alive', x: 3, y: 10.8, z: -2 });
     r.botAimAt(doomed.id, [3, 11.3, -2]);
     const doomedStart = r.botAct(doomed.id, 'gather', { kind: 'tree', index: 8, point: [3, 11.3, -2] });
     advance(r, 100);
@@ -436,7 +453,7 @@ function finishCooldown(room, botId) {
     advance(r, 50);
     check('death during wind-up cleanly interrupts the action before impact: no tree damage, no wood, no stuck swing or active runner entry',
       doomedStart.ok && r.botAction(doomed.id).status === 'cancelled' && r.botAction(doomed.id).reason === 'dead' && !actions.isBusy(doomed.id) && drec.player.swing === null &&
-      !r.world.trees.has(8) && count(drec, 'wood') === 0, { action: r.botAction(doomed.id), swing: drec.player.swing, tree: r.world.trees.get(8) });
+      r.world.trees.get(8).health === config.CHOP_HITS && r.world.trees.get(8).state === 'alive' && count(drec, 'wood') === 0, { action: r.botAction(doomed.id), swing: drec.player.swing, tree: r.world.trees.get(8) });
 
     // -------------------- replicated animation/event evidence and persistence --------------------
     const states = botStates();

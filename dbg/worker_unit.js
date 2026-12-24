@@ -127,7 +127,8 @@ const stepTypes = (task) => task.steps.map((s) => s.type + ':' + s.status);
     f.botRunScript('bot-wrongtool', [{ type: 'gather', resourceId: 'stone-102', hits: 1 }]); tick(f);
     const wt = f.botTask('bot-wrongtool'), wtRec = f.agents.get('bot-wrongtool');
     check('gather without a held pickaxe fails immediately and terminally with wrong_tool, leaves the node untouched and never tries to move the body',
-      wt.status === 'failed' && wt.reason === 'wrong_tool' && wt.steps[0].status === 'failed' && wt.steps[0].result && wt.steps[0].result.expected === 'pickaxe' && wt.steps[0].result.held === 'axe' && !f.world.resources.has('stone-102') && wtRec.player.x === -9 && f.agents.worker.isActive('bot-wrongtool') === false, { wt, node: f.world.resources.get('stone-102') });
+      wt.status === 'failed' && wt.reason === 'wrong_tool' && wt.steps[0].status === 'failed' && wt.steps[0].result && wt.steps[0].result.expected === 'pickaxe' && wt.steps[0].result.held === 'axe' &&
+      f.world.resources.get('stone-102').health === rules.RESOURCE_NODE_HITS && f.world.resources.get('stone-102').hitsTaken === 0 && wtRec.player.x === -9 && f.agents.worker.isActive('bot-wrongtool') === false, { wt, node: f.world.resources.get('stone-102') });
     f.spawnBot({ id: 'bot-nonav', name: 'No Nav', teamId: 'blue', position: [-9, 0, 0], loadout: { ...workerKit, tool: 'pickaxe' } });
     f.botRunScript('bot-nonav', [{ type: 'gather', resourceId: 'stone-102', hits: 1 }]);
     let nonavTicks = 0; while (nonavTicks++ < 5 && f.botTask('bot-nonav').status === 'running') tick(f);
@@ -168,7 +169,7 @@ const stepTypes = (task) => task.steps.map((s) => s.type + ':' + s.status);
       { afterFirst, afterGoneTicks, midGone, inv: midRec.inventory.filter(Boolean), hits: m.messages.filter((x) => x.t === 'resource:hit').length });
     // Natural depletion by our own second hit is successful completion, not target_gone.
     const d = boot('worker_unit_deplete', { resources: [{ id: 'stone-104', type: 'stone', x: 2, z: -2 }], chest: 8 });
-    d.world.resources.set('stone-104', { health: 2, hitsTaken: rules.RESOURCE_NODE_HITS - 2, alive: true, type: 'stone' });
+    d.world.resources.set('stone-104', { ...d.world.resources.get('stone-104'), health: 2, hitsTaken: rules.RESOURCE_NODE_HITS - 2, alive: true, type: 'stone' });
     d.spawnBot({ id: 'bot-deplete', name: 'Depleter', teamId: 'blue', position: [2, 0, 0], loadout: { ...workerKit, tool: 'pickaxe' } });
     d.botRunScript('bot-deplete', [{ type: 'gather', resourceId: 'stone-104', hits: 5 }]);
     let depleteTicks = 0; while (depleteTicks++ < 300 && d.botTask('bot-deplete').status === 'running') tick(d);
@@ -217,8 +218,8 @@ const stepTypes = (task) => task.steps.map((s) => s.type + ':' + s.status);
     const canceledAct = ia.agents.actions.get('bot-ia'), iaPaused = ia.botTask('bot-ia'), iaP = ia.agents.get('bot-ia').player, iaPos = { x: iaP.x, z: iaP.z };
     for (let i = 0; i < 8; i++) tick(ia);
     check('interrupt during a gather wind-up cancels the real Phase 2 action before impact: no swing lands, no resource health is consumed, and the interrupted step stays current',
-      active && active.impactDone === false && beforeImpact.node === undefined && beforeImpact.inv === 0 && iaInt.ok && iaInt.stepIndex === 1 && canceledAct.status === 'cancelled' && canceledAct.reason === 'worker_interrupted:dodge' && canceledAct.impactDone === false &&
-      iaPaused.status === 'interrupted' && iaPaused.steps[1].status === 'in_progress' && iaPaused.steps[1].result === null && iaPaused.steps[1].reason === null && ia.agents.actions.isBusy('bot-ia') === false && ia.world.resources.get('stone-202') === undefined && countInventory(ia.agents.get('bot-ia'), 'stone') === 0 && ia.messages.filter((m) => m.t === 'resource:hit').length === 0 &&
+      active && active.impactDone === false && beforeImpact.node.health === rules.RESOURCE_NODE_HITS && beforeImpact.node.hitsTaken === 0 && beforeImpact.inv === 0 && iaInt.ok && iaInt.stepIndex === 1 && canceledAct.status === 'cancelled' && canceledAct.reason === 'worker_interrupted:dodge' && canceledAct.impactDone === false &&
+      iaPaused.status === 'interrupted' && iaPaused.steps[1].status === 'in_progress' && iaPaused.steps[1].result === null && iaPaused.steps[1].reason === null && ia.agents.actions.isBusy('bot-ia') === false && ia.world.resources.get('stone-202').health === rules.RESOURCE_NODE_HITS && ia.world.resources.get('stone-202').hitsTaken === 0 && countInventory(ia.agents.get('bot-ia'), 'stone') === 0 && ia.messages.filter((m) => m.t === 'resource:hit').length === 0 &&
       near(iaP.x, iaPos.x, 1e-9) && near(iaP.z, iaPos.z, 1e-9),
       { active, beforeImpact, iaInt, canceledAct, iaPaused, node: ia.world.resources.get('stone-202') });
     const iaResume = ia.botResumeTask('bot-ia'), iaEnd = finish(ia, 'bot-ia', 1000).task, iaNode = ia.world.resources.get('stone-202');

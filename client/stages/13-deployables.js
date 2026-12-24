@@ -40,6 +40,25 @@ const DEPLOY = {
   rotationQuarter: 0, // R-cycled 90-degree placement offset for furniture (chests + furnace)
 };
 
+// ---- Sleeping bag / Tool Cupboard shared constants -------------------------
+// Dimensions, names and the protection radius live in shared/game-rules.js so
+// the client model/collision/placement and the authoritative server agree.
+const DEPLOYABLE_DIMS = globalThis.DustRules.DEPLOYABLE_DIMS;
+const SLEEPING_BAG_DEFAULT_NAME = globalThis.DustRules.SLEEPING_BAG_DEFAULT_NAME;
+const SLEEPING_BAG_NAME_MAX = globalThis.DustRules.SLEEPING_BAG_NAME_MAX;
+const TOOL_CUPBOARD_RADIUS = globalThis.DustRules.TOOL_CUPBOARD_RADIUS;
+const TOOL_CUPBOARD_MIN_SEPARATION = globalThis.DustRules.TOOL_CUPBOARD_MIN_SEPARATION;
+const SLEEPING_BAG_SPEC = { shape: 'box', width: DEPLOYABLE_DIMS.sleeping_bag.width,
+  depth: DEPLOYABLE_DIMS.sleeping_bag.depth, height: DEPLOYABLE_DIMS.sleeping_bag.height };
+const TOOL_CUPBOARD_SPEC = { shape: 'box', width: DEPLOYABLE_DIMS.tool_cupboard.width,
+  depth: DEPLOYABLE_DIMS.tool_cupboard.depth, height: DEPLOYABLE_DIMS.tool_cupboard.height };
+// Hold-E gesture threshold shared by the sleeping bag and Tool Cupboard action
+// wheels; the same "hold ~1/3 s to open, release to choose" cadence as the
+// furnace (FURNACE_HOLD_TIME) and code lock (CODE_LOCK_HOLD_TIME).
+const DEPLOY_HOLD_TIME = 0.32;
+// Crosshair reach for the two hold-E interactions (raycast against the model).
+const DEPLOY_E_REACH = 5.5;
+
 // ---- Chests: dimensions, storage grids and world-model proportions ---------
 // Free-placed storage furniture. Width runs along local X, depth along local Z
 // and height up from the base. The reference sizes are deliberately a little
@@ -598,6 +617,210 @@ function buildChestModel(kind, opts = {}) {
   return { root, lidPivot, meshes };
 }
 
+// ---- Sleeping bag: rolled olive camp bedroll (0.95 x 1.90 x 0.26 m) -------
+// Same full-size procedural model that is placed in the world, dropped as an
+// item and rendered for the inventory icon: a quilted folded canvas pad, a
+// rolled pillow/blanket across the head (+Z), a rolled foot edge (-Z), two
+// leather cinch straps with buckles and a stitched canvas patch. Origin is
+// ground centre; +Z is the head end, +Y up.
+const sleepingBagMats = {
+  canvas: new THREE.MeshStandardMaterial({ color: 0x74774f, roughness: 0.97, metalness: 0.0 }),
+  canvasLight: new THREE.MeshStandardMaterial({ color: 0x91916a, roughness: 0.96, metalness: 0.0 }),
+  canvasDark: new THREE.MeshStandardMaterial({ color: 0x555839, roughness: 0.98, metalness: 0.0 }),
+  canvasKhaki: new THREE.MeshStandardMaterial({ color: 0xa49a70, roughness: 0.95, metalness: 0.0 }),
+  khakiDark: new THREE.MeshStandardMaterial({ color: 0x7c7350, roughness: 0.97, metalness: 0.0 }),
+  strap: new THREE.MeshStandardMaterial({ color: 0x5a4631, roughness: 0.88, metalness: 0.02 }),
+  strapDark: new THREE.MeshStandardMaterial({ color: 0x3c2f21, roughness: 0.9, metalness: 0.02 }),
+  buckle: new THREE.MeshStandardMaterial({ color: 0x9b8f73, roughness: 0.42, metalness: 0.65 }),
+  thread: new THREE.MeshStandardMaterial({ color: 0x3e412c, roughness: 1.0, metalness: 0.0 }),
+  patch: new THREE.MeshStandardMaterial({ color: 0x7d6a48, roughness: 0.94, metalness: 0.0 }),
+};
+for (const m of Object.values(sleepingBagMats)) capFog(m);
+
+function buildSleepingBagModel(opts = {}) {
+  const ghost = !!opts.ghost;
+  const spec = SLEEPING_BAG_SPEC;
+  const W = spec.width, D = spec.depth, H = spec.height;
+  const root = new THREE.Group();
+  root.name = ghost ? 'sleeping-bag-ghost' : 'sleeping-bag-model';
+  const meshes = [];
+  const mat = (m) => ghost ? buildGhostMat : m;
+  const addBox = (w, h, d, x, y, z, material, rz = 0) => {
+    const mesh = new THREE.Mesh(unitBox, mat(material));
+    mesh.scale.set(w, h, d); mesh.position.set(x, y, z);
+    if (rz) mesh.rotation.z = rz;
+    mesh.userData.vmDepthTest = !ghost;
+    root.add(mesh); meshes.push(mesh); return mesh;
+  };
+  // Rolled bolts run along X (a cylinder's native axis is Y).
+  const addRoll = (r, len, x, y, z, material, seg = 20) => {
+    const mesh = new THREE.Mesh(new THREE.CylinderGeometry(r, r, len, seg, 1, false), mat(material));
+    mesh.rotation.z = Math.PI / 2;
+    mesh.position.set(x, y, z);
+    mesh.userData.vmDepthTest = !ghost;
+    root.add(mesh); meshes.push(mesh); return mesh;
+  };
+  // Folded end cap rings, face-on to X: the visible spiral of the head roll.
+  const addRollRing = (r, tube, x, y, z, material) => {
+    const mesh = new THREE.Mesh(new THREE.TorusGeometry(r, tube, 8, 20), mat(material));
+    mesh.rotation.y = Math.PI / 2;
+    mesh.position.set(x, y, z);
+    mesh.userData.vmDepthTest = !ghost;
+    root.add(mesh); meshes.push(mesh); return mesh;
+  };
+
+  // Three folded canvas layers make up the quilted pad, widest at the base so
+  // the bedroll tapers toward the sleeper. z runs from the foot (-D/2) to the
+  // head roll (+0.62), where the roll takes over.
+  addBox(0.90, 0.07, 1.60, 0, 0.036, -0.10, sleepingBagMats.canvasDark);
+  addBox(0.88, 0.075, 1.58, 0, 0.105, -0.11, sleepingBagMats.canvas);
+  addBox(0.86, 0.065, 1.52, 0, 0.171, -0.14, sleepingBagMats.canvasLight);
+  // Rolled side hems along the top layer.
+  for (const sx of [-1, 1]) addBox(0.032, 0.078, 1.51, sx * 0.43, 0.17, -0.14, sleepingBagMats.canvasKhaki);
+  // Quilt seams: three cross-stitches and one long centre seam on the top face.
+  for (const z of [-0.66, -0.24, 0.18, 0.52]) addBox(0.80, 0.008, 0.02, 0, 0.2065, z, sleepingBagMats.thread);
+  addBox(0.016, 0.008, 1.46, 0, 0.2065, -0.15, sleepingBagMats.thread);
+  // A stitched chest patch with two rivets near the head end.
+  addBox(0.16, 0.012, 0.20, 0, 0.209, 0.38, sleepingBagMats.patch);
+  for (const sz of [-1, 1]) addBox(0.022, 0.008, 0.022, 0, 0.218, 0.38 + sz * 0.07, sleepingBagMats.buckle);
+  // Rolled foot edge closing the pad at -Z.
+  addRoll(0.083, 0.84, 0, 0.083, -0.855, sleepingBagMats.canvasDark, 18);
+  // Head roll/pillow across the +Z end, sitting on a low canvas base flap.
+  addBox(0.90, 0.04, 0.24, 0, 0.02, 0.80, sleepingBagMats.canvasDark);
+  addRoll(0.10, 0.90, 0, 0.135, 0.79, sleepingBagMats.canvasKhaki, 22);
+  // Visible rolled core poking slightly out of both ends plus end spiral rings.
+  addRoll(0.032, 0.92, 0, 0.135, 0.79, sleepingBagMats.khakiDark, 14);
+  for (const sx of [-1, 1]) addRollRing(0.064, 0.017, sx * 0.452, 0.135, 0.79, sleepingBagMats.khakiDark);
+  // A strap over the head roll (top band, both side drops and buckles).
+  addBox(0.90, 0.02, 0.07, 0, 0.243, 0.80, sleepingBagMats.strap);
+  for (const sx of [-1, 1]) {
+    addBox(0.02, 0.20, 0.07, sx * 0.458, 0.145, 0.80, sleepingBagMats.strap);
+    addBox(0.026, 0.075, 0.085, sx * 0.461, 0.12, 0.80, sleepingBagMats.buckle);
+  }
+  addBox(0.10, 0.018, 0.088, 0.18, 0.247, 0.80, sleepingBagMats.buckle);
+  // Two leather cinch straps around the folded pad: top band, side drops, a
+  // buckle and a keeper loop with a short strap tongue.
+  for (const z of [-0.55, 0.12]) {
+    addBox(0.89, 0.022, 0.075, 0, 0.212, z, sleepingBagMats.strap);
+    for (const sx of [-1, 1]) addBox(0.024, 0.19, 0.075, sx * 0.446, 0.09, z, sleepingBagMats.strap);
+    addBox(0.10, 0.028, 0.095, 0.17, 0.233, z, sleepingBagMats.buckle);
+    addBox(0.03, 0.03, 0.085, -0.12, 0.228, z, sleepingBagMats.strapDark);
+    addBox(0.10, 0.012, 0.05, 0.15, 0.228, z + 0.075, sleepingBagMats.strapDark);
+  }
+  // Drawstring knot at the foot end.
+  addBox(0.07, 0.05, 0.03, 0, 0.06, -0.908, sleepingBagMats.strapDark);
+  root.userData.sleepingBagModel = true;
+  root.userData.modelType = 'sleeping-bag';
+  root.userData.chestWidth = W; root.userData.chestDepth = D; root.userData.chestHeight = H;
+  root.userData.restUpright = true; root.userData.restLift = 0;
+  root.userData.pickupCenter = { x: 0, y: H * 0.5, z: 0 };
+  return { root, meshes };
+}
+
+// ---- Tool Cupboard: tall double-door wooden cabinet (1.15 x 0.70 x 1.68 m) -
+// Reuses the chest wood palette/canvas-grain materials: a plank carcass with a
+// cornice and crown, two framed plank doors with ledges and diagonal braces,
+// black iron strap hinges/knuckles, ring pulls, a centre hasp and an iron
+// maker's plaque. Origin is ground centre; the doors face +Z.
+function buildToolCupboardModel(opts = {}) {
+  const ghost = !!opts.ghost;
+  const spec = TOOL_CUPBOARD_SPEC;
+  const W = spec.width, D = spec.depth, H = spec.height;
+  const hw = W / 2;
+  const root = new THREE.Group();
+  root.name = ghost ? 'tool-cupboard-ghost' : 'tool-cupboard-model';
+  const meshes = [];
+  const mat = (m) => ghost ? buildGhostMat : m;
+  const addBox = (w, h, d, x, y, z, material, rz = 0) => {
+    const mesh = new THREE.Mesh(unitBox, mat(material));
+    mesh.scale.set(w, h, d); mesh.position.set(x, y, z);
+    if (rz) mesh.rotation.z = rz;
+    mesh.userData.vmDepthTest = !ghost;
+    root.add(mesh); meshes.push(mesh); return mesh;
+  };
+  const addCylY = (r, h, x, y, z, material, seg = 12) => {
+    const mesh = new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, seg, 1, false), mat(material));
+    mesh.position.set(x, y, z);
+    mesh.userData.vmDepthTest = !ghost;
+    root.add(mesh); meshes.push(mesh); return mesh;
+  };
+  const addRing = (r, tube, x, y, z, material) => {
+    const mesh = new THREE.Mesh(new THREE.TorusGeometry(r, tube, 8, 18), mat(material));
+    mesh.position.set(x, y, z);
+    mesh.userData.vmDepthTest = !ghost;
+    root.add(mesh); meshes.push(mesh); return mesh;
+  };
+
+  // Feet, plinth and the plank carcass shell.
+  for (const sx of [-1, 1]) for (const sz of [-1, 1])
+    addBox(0.15, 0.11, 0.15, sx * 0.45, 0.055, sz * 0.235, chestMats.dark);
+  addBox(1.02, 0.10, 0.56, 0, 0.15, -0.015, chestMats.dark);
+  addBox(1.03, 1.36, 0.03, 0, 0.88, -0.335, chestMats.dark);
+  for (const sx of [-1, 1]) {
+    addBox(0.06, 1.37, 0.62, sx * 0.54, 0.885, -0.02, chestMats.mid);
+    // Three horizontal batten strips + iron corner brackets on each flank.
+    for (const y of [0.36, 0.88, 1.40]) addBox(0.012, 0.075, 0.58, sx * 0.568, y, -0.02, chestMats.dark);
+    for (const y of [0.225, 1.545]) addBox(0.014, 0.09, 0.09, sx * 0.569, y, 0.255, chestMats.iron);
+  }
+  // Front corner stiles frame the double-door opening; dark interior recess
+  // peeks through the centre seam and the reveal around the leaves.
+  for (const sx of [-1, 1]) addBox(0.06, 1.40, 0.06, sx * 0.545, 0.88, 0.283, chestMats.dark);
+  addBox(0.95, 1.31, 0.02, 0, 0.87, 0.25, chestMats.ironDark);
+  addBox(1.03, 0.07, 0.06, 0, 0.185, 0.283, chestMats.dark);
+  addBox(1.03, 0.07, 0.06, 0, 1.545, 0.283, chestMats.dark);
+  // Top board, front lip, crown ridge and the iron plaque on the top rail.
+  addBox(W, 0.085, 0.67, 0, 1.6125, -0.01, chestMats.mid);
+  addBox(W, 0.03, 0.03, 0, 1.588, 0.333, chestMats.warmLight);
+  addBox(1.00, 0.025, 0.56, 0, 1.6675, -0.01, chestMats.dark);
+  addBox(0.30, 0.07, 0.012, 0, 1.62, 0.331, chestMats.iron);
+  for (const sx of [-1, 1]) addBox(0.022, 0.022, 0.014, sx * 0.12, 1.62, 0.339, chestMats.steel);
+  for (const sx of [-1, 1]) addBox(0.05, 0.05, 0.014, sx * 0.545, 1.612, 0.331, chestMats.iron);
+
+  // Two framed plank doors. Leaf geometry is mirrored about the centre seam.
+  const leafW = 0.492, leafY0 = 0.225, leafY1 = 1.51, leafH = leafY1 - leafY0;
+  const leafYc = (leafY0 + leafY1) / 2;
+  for (const side of [-1, 1]) {
+    const cx = side * (0.008 + leafW / 2);
+    // Backing/ledger leaf slab.
+    addBox(leafW, leafH, 0.05, cx, leafYc, 0.27, chestMats.dark);
+    // Four vertical boards per leaf, alternately weathered, proud of the slab.
+    for (let i = 0; i < 4; i++) {
+      const px = cx + (i - 1.5) * 0.126;
+      const shade = (i + (side > 0 ? 0 : 1)) % 3;
+      addBox(0.12, leafH - 0.02, 0.026, px, leafYc, 0.303,
+        shade === 0 ? chestMats.warm : shade === 1 ? chestMats.mid : chestMats.warmLight);
+    }
+    // Top and bottom ledge rails plus a diagonal brace (a Z-brace per leaf).
+    addBox(leafW, 0.11, 0.016, cx, 1.44, 0.322, chestMats.warmLight);
+    addBox(leafW, 0.11, 0.016, cx, 0.30, 0.322, chestMats.warmLight);
+    const braceLen = Math.hypot(0.40, 1.02);
+    addBox(braceLen, 0.09, 0.014, cx, 0.87, 0.322, chestMats.mid, side * Math.atan2(1.02, 0.40));
+    // Three black iron strap hinges on the outer edge, each with a knuckle and
+    // two rivets; the hinge line sits just outside the leaf.
+    for (const y of [0.34, 0.87, 1.40]) {
+      addBox(0.17, 0.06, 0.014, side * 0.43, y, 0.329, chestMats.iron);
+      addCylY(0.023, 0.115, side * 0.512, y, 0.305, chestMats.ironDark, 12);
+      for (const dx of [-0.055, 0.045]) addBox(0.022, 0.022, 0.012, side * 0.43 + dx, y, 0.338, chestMats.steel);
+    }
+    // Centre pull: a riveted iron backplate and a hanging ring handle.
+    addBox(0.072, 0.20, 0.012, side * 0.059, 0.90, 0.326, chestMats.iron);
+    addRing(0.044, 0.012, side * 0.059, 0.872, 0.335, chestMats.ironDark);
+    for (const dy of [-0.075, 0.075]) addBox(0.022, 0.022, 0.012, side * 0.059, 0.90 + dy, 0.337, chestMats.steel);
+  }
+  // Central hasp/latch straddling the seam above the handles.
+  addBox(0.17, 0.075, 0.016, 0, 1.07, 0.327, chestMats.iron);
+  addBox(0.035, 0.095, 0.024, 0, 1.07, 0.337, chestMats.steel);
+  addRing(0.03, 0.010, 0, 1.035, 0.336, chestMats.ironDark);
+  for (const sx of [-1, 1]) addBox(0.024, 0.024, 0.012, sx * 0.062, 1.07, 0.338, chestMats.steel);
+
+  root.userData.toolCupboardModel = true;
+  root.userData.modelType = 'tool-cupboard';
+  root.userData.cupboardWidth = W; root.userData.cupboardDepth = D; root.userData.cupboardHeight = H;
+  root.userData.restUpright = true; root.userData.restLift = 0;
+  root.userData.pickupCenter = { x: 0, y: H * 0.5, z: 0 };
+  return { root, meshes };
+}
+
 function ensureDeployGhost(kind) {
   if (!DEPLOY.ghost || DEPLOY.ghostKind !== kind) {
     if (DEPLOY.ghost) scene.remove(DEPLOY.ghost);
@@ -609,6 +832,10 @@ function ensureDeployGhost(kind) {
       DEPLOY.ghost = buildFurnaceModel({ ghost: true, ghostMat: buildGhostMat }).root;
     } else if (kind === 'chest' || kind === 'small_chest') {
       DEPLOY.ghost = buildChestModel(kind, { ghost: true }).root;
+    } else if (kind === 'sleeping_bag') {
+      DEPLOY.ghost = buildSleepingBagModel({ ghost: true }).root;
+    } else if (kind === 'tool_cupboard') {
+      DEPLOY.ghost = buildToolCupboardModel({ ghost: true }).root;
     } else if (kind === 'code_lock') {
       DEPLOY.ghost = buildCodeLockModel({ ghost: true }).root;
     } else {
@@ -817,11 +1044,16 @@ function furnitureSpecFor(kind) {
     return { shape: 'circle', radius: FURNACE_COLLIDER_RADIUS, width: FURNACE_WIDTH,
       depth: FURNACE_COLLIDER_RADIUS * 2, height: FURNACE_HEIGHT };
   }
+  if (kind === 'sleeping_bag') return SLEEPING_BAG_SPEC;
+  if (kind === 'tool_cupboard') return TOOL_CUPBOARD_SPEC;
   const c = chestSpecFor(kind);
   if (c) return { shape: 'box', width: c.width, depth: c.depth, height: c.height };
   return null;
 }
-function isRotatableDeployable(kind) { return kind === 'furnace' || kind === 'chest' || kind === 'small_chest'; }
+function isRotatableDeployable(kind) {
+  return kind === 'furnace' || kind === 'chest' || kind === 'small_chest' ||
+    kind === 'sleeping_bag' || kind === 'tool_cupboard';
+}
 function orientedFootprint(x, z, yaw, width, depth) {
   const cs = Math.cos(yaw), sn = Math.sin(yaw), hx = width / 2, hz = depth / 2;
   return [[-hx, -hz], [hx, -hz], [hx, hz], [-hx, hz]].map(([lx, lz]) =>
@@ -917,6 +1149,186 @@ function furnitureSupportReason(spec, x, z, footprint, poly) {
   for (const p of footprint) if (!pointInPoly(p, poly)) return 'not fully supported';
   return null;
 }
+
+// ---- Tool Cupboard protection helpers (client-side pre-check) --------------
+// The server is authoritative for every one of these rules; the client mirrors
+// the exact same 50 m / 100 m / stable-player-id model so the placement ghost
+// turns red before an action is sent and the rejection copy matches the room.
+function sleepingBagOwnerId(rec) { return rec ? (rec.netOwner || rec.owner || 'local') : 'local'; }
+function isAuthorizedAtCupboard(rec, playerId = currentPlayerIdentity()) {
+  return !!(rec && Array.isArray(rec.authorized) && rec.authorized.includes(playerId));
+}
+function coveringCupboardsAt(x, z) {
+  const out = [];
+  if (!Number.isFinite(x) || !Number.isFinite(z)) return out;
+  for (const rec of DEPLOY.placed) {
+    if (!rec || rec.type !== 'tool_cupboard') continue;
+    const cx = Number(rec.x), cz = Number(rec.z);
+    if (!Number.isFinite(cx) || !Number.isFinite(cz)) continue;
+    const d = Math.hypot(cx - x, cz - z);
+    if (d <= TOOL_CUPBOARD_RADIUS + 1e-9) out.push({ rec, d });
+  }
+  out.sort((a, b) => a.d - b.d);
+  return out;
+}
+// Nearest Tool Cupboard whose protection circle covers (x,z), or null.
+function cupboardAt(x, z) {
+  const list = coveringCupboardsAt(x, z);
+  return list.length ? list[0].rec : null;
+}
+// True when (x,z) is unprotected or the player is authorized to a covering
+// cupboard (overlapping cupboards are impossible by the 100 m spacing rule).
+function cupboardAllowsAt(x, z, playerId = currentPlayerIdentity()) {
+  const list = coveringCupboardsAt(x, z);
+  if (!list.length) return true;
+  return list.some(({ rec }) => isAuthorizedAtCupboard(rec, playerId));
+}
+// A new cupboard cannot have its 50 m circle intersect an existing one: centre
+// distance must be at least 100 m. Returns the conflicting cupboard or null.
+function cupboardSpacingConflict(x, z) {
+  for (const rec of DEPLOY.placed) {
+    if (!rec || rec.type !== 'tool_cupboard') continue;
+    const cx = Number(rec.x), cz = Number(rec.z);
+    if (!Number.isFinite(cx) || !Number.isFinite(cz)) continue;
+    if (Math.hypot(cx - x, cz - z) < TOOL_CUPBOARD_MIN_SEPARATION) return rec;
+  }
+  return null;
+}
+// Rejection reason for any placement/pickup/upgrade point protected by a Tool
+// Cupboard the current player is not authorized to, else null.
+function coverCupboardReason(x, z, playerId = currentPlayerIdentity()) {
+  const list = coveringCupboardsAt(x, z);
+  if (!list.length) return null;
+  if (list.some(({ rec }) => isAuthorizedAtCupboard(rec, playerId))) return null;
+  return 'requires Tool Cupboard authorization';
+}
+// Sleeping bags are low walk-over props with no blocking collider, so their
+// footprints are tested explicitly: nothing solid may be placed through a bag
+// and a new bag may not overlap an existing one (or another bag). Vertical
+// bands that only touch are allowed, like every other furniture collider.
+function bagFootprintClipReason(spec, x, z, base, yaw, footprint, ignore = null) {
+  const top = base + spec.height;
+  for (const rec of DEPLOY.placed) {
+    if (!rec || rec.type !== 'sleeping_bag' || rec === ignore) continue;
+    const rb = Number(rec.base) || 0, rh = Number(rec.height) || SLEEPING_BAG_SPEC.height;
+    if (rb >= top - 0.002 || rb + rh <= base + 0.002) continue;
+    const rp = orientedFootprint(Number(rec.x) || 0, Number(rec.z) || 0, Number(rec.yaw) || 0,
+      Number(rec.width) || SLEEPING_BAG_SPEC.width, Number(rec.depth) || SLEEPING_BAG_SPEC.depth);
+    if (spec.shape === 'circle') {
+      if (circleOverlapsPoly(x, z, spec.radius, rp)) return 'blocked';
+    } else if (polysOverlap(footprint, rp)) return 'blocked';
+  }
+  return null;
+}
+
+// Ground placement for the sleeping bag (the slab path is tried first). March
+// the aim ray through the terrain height field within SLEEPING_BAG reach, then
+// require dry, gently sloped, evenly supported ground with clear colliders,
+// players and other bags. hostId/supportId stay null; supportType is 'ground'.
+const SLEEPING_BAG_GROUND_MAX_SLOPE = 0.75;
+// A soft bedroll conforms to the island's gentle ~0.15 gradient slopes: over
+// its 1.9 m length that is ~0.3 m of relief, so the tolerance is deliberately
+// looser than a rigid slab. The bag is seated on the high side and pressed a
+// little into the slope (below) so the low side does not float.
+const SLEEPING_BAG_GROUND_MAX_RELIEF = 0.55;
+function sleepingBagGroundCandidateForRay(ray) {
+  const o = ray.origin, dir = ray.direction;
+  const lim = WORLD_SIZE / 2 - 2;
+  let tHit = -1;
+  const step = 0.08;
+  for (let t = 0.24; t <= DEPLOY_E_REACH; t += step) {
+    const x = o.x + dir.x * t, z = o.z + dir.z * t;
+    if (Math.abs(x) > lim || Math.abs(z) > lim) break;
+    if (o.y + dir.y * t <= sampleTerrain(x, z)) {
+      let a = Math.max(0.05, t - step), b = t;
+      for (let k = 0; k < 14; k++) {
+        const m = (a + b) / 2;
+        if (o.y + dir.y * m <= sampleTerrain(o.x + dir.x * m, o.z + dir.z * m)) b = m; else a = m;
+      }
+      tHit = (a + b) / 2;
+      break;
+    }
+  }
+  if (!(tHit > 0)) return null;
+  const x = o.x + dir.x * tHit, z = o.z + dir.z * tHit;
+  // Never place "through" a wall/structure: the first visible build surface
+  // must not lie in front of the terrain hit.
+  camera.updateMatrixWorld(true);
+  _deployRay.set(ray.origin, ray.direction);
+  const structuralHits = BUILD.pieces.length ? _deployRay.intersectObjects(BUILD.pieces.map((p) => p.group), true) : [];
+  for (const h of structuralHits) {
+    if (!h.object || !h.object.isMesh) continue;
+    if (h.distance < tHit - 0.05) return null;
+    break;
+  }
+  const rotQ = ((DEPLOY.rotationQuarter || 0) % 4 + 4) % 4;
+  // Same facing convention as furniture on a slab: local +Z points at the
+  // placer, R adds quarter turns.
+  const baseYaw = Math.atan2(pos.x - x, pos.z - z);
+  return sleepingBagGroundCandidateAt(x, z, baseYaw, rotQ, tHit);
+}
+// Pure ground validation for a selected world point (also used by the
+// validatePlacement diagnostic API for ground bags). baseYaw is the unrotated
+// facing yaw; rotQ adds the R quarter turns.
+function sleepingBagGroundCandidateAt(x, z, baseYaw, rotQ = 0, aimDistance = null) {
+  const spec = SLEEPING_BAG_SPEC;
+  const groundHere = sampleTerrain(x, z);
+  const yaw = baseYaw + rotQ * Math.PI / 2;
+  const footprint = orientedFootprint(x, z, yaw, spec.width, spec.depth);
+  // Every footprint corner is sampled: the bag rests on the highest point so
+  // no corner is buried, and the spread must stay small enough that it does
+  // not visibly float or bridge a dip.
+  let cornerMin = Infinity, cornerMax = -Infinity;
+  for (const [px, pz] of footprint) {
+    const h = sampleTerrain(px, pz);
+    if (h < cornerMin) cornerMin = h;
+    if (h > cornerMax) cornerMax = h;
+  }
+  const under = terrainUnder(footprint);
+  const relief = Math.max(under.max - under.min, cornerMax - cornerMin);
+  // Sit on the highest corner, pressed up to 12 cm into the uphill side to
+  // follow the slope; flat ground keeps base exactly at the terrain height.
+  const base = Math.max(groundHere, cornerMax) - Math.min(0.12, Math.max(0, relief) * 0.35);
+  let reason = null;
+  if (groundHere <= 0.2 || cornerMin <= 0.2 || under.min <= 0.2) reason = 'must be on dry ground';
+  if (!reason && under.slope > SLEEPING_BAG_GROUND_MAX_SLOPE) reason = 'ground is too steep';
+  if (!reason && relief > SLEEPING_BAG_GROUND_MAX_RELIEF) reason = 'ground is too uneven';
+  if (!reason) reason = furnitureColliderClipReason(spec, x, z, base, yaw, footprint);
+  if (!reason) reason = bagFootprintClipReason(spec, x, z, base, yaw, footprint, null);
+  if (!reason) reason = furniturePlayerClipReason(spec, x, z, base, yaw, footprint);
+  return {
+    type: 'sleeping_bag', valid: !reason, reason: reason || null, x, z, base, top: base, yaw,
+    width: spec.width, depth: spec.depth, height: spec.height, shape: spec.shape,
+    hostId: null, supportId: null, supportType: 'ground', ground: true,
+    free: true, snapped: false, rotationQuarter: rotQ, footprint,
+    aim: { x, y: base, z, distance: aimDistance == null ? Math.hypot(x - camera.position.x, z - camera.position.z) : aimDistance },
+  };
+}
+
+// Apply the Tool Cupboard rules to any deployable candidate (doors, ladders,
+// furniture, code locks, bags and cupboards alike): a new cupboard needs 100 m
+// clearance from every other cupboard, and every other placement inside a
+// covering cupboard needs the current stable player id on its authorization
+// list. Returns the same candidate object with valid/reason updated.
+function applyDeployCandidateGate(cand, kind) {
+  if (!cand || typeof cand !== 'object') return cand;
+  let x = Number(cand.x), z = Number(cand.z);
+  if (!Number.isFinite(x) || !Number.isFinite(z)) {
+    if (cand.doorId != null) {
+      const door = DEPLOY.placed.find((q) => isDoorType(q.type) && q.id === cand.doorId);
+      if (door) { x = Number(door.x); z = Number(door.z); }
+    }
+  }
+  if (!Number.isFinite(x) || !Number.isFinite(z)) return cand;
+  if ((kind || cand.type) === 'tool_cupboard' && cupboardSpacingConflict(x, z)) {
+    cand.valid = false; cand.reason = 'too close to another Tool Cupboard';
+    return cand;
+  }
+  const gate = coverCupboardReason(x, z);
+  if (gate) { cand.valid = false; cand.reason = gate; }
+  return cand;
+}
+
 function freeFurnitureCandidateForRay(ray, kind) {
   const spec = furnitureSpecFor(kind);
   if (!spec) return null;
@@ -951,6 +1363,7 @@ function freeFurnitureCandidateForRay(ray, kind) {
     const footprint = spec.shape === 'box' ? orientedFootprint(x, z, yaw, spec.width, spec.depth) : null;
     let reason = furnitureSupportReason(spec, x, z, footprint, d.poly);
     if (!reason) reason = furnitureColliderClipReason(spec, x, z, base, yaw, footprint);
+    if (!reason) reason = bagFootprintClipReason(spec, x, z, base, yaw, footprint, null);
     if (!reason) reason = furniturePlayerClipReason(spec, x, z, base, yaw, footprint);
     const cand = {
       type: kind, valid: !reason, reason: reason || null, x, z, base, top: base, yaw,
@@ -966,13 +1379,21 @@ function freeFurnitureCandidateForRay(ray, kind) {
 function furnaceCandidateForRay(ray) { return freeFurnitureCandidateForRay(ray, 'furnace'); }
 
 function deployCandidateFor(kind, ray) {
-  if (isDoorType(kind)) return doorCandidateForRay(ray, kind);
-  if (kind === 'ladder') return ladderCandidateForRay(ray);
-  if (kind === 'furnace' || kind === 'chest' || kind === 'small_chest') return freeFurnitureCandidateForRay(ray, kind);
+  let cand = null;
+  if (isDoorType(kind)) cand = doorCandidateForRay(ray, kind);
+  else if (kind === 'ladder') cand = ladderCandidateForRay(ray);
+  else if (kind === 'furnace' || kind === 'chest' || kind === 'small_chest' || kind === 'tool_cupboard') {
+    cand = freeFurnitureCandidateForRay(ray, kind);
+  } else if (kind === 'sleeping_bag') {
+    // Ground or slab: the aimed slab top wins when there is one; otherwise the
+    // terrain march below places the bag on dry ground.
+    cand = freeFurnitureCandidateForRay(ray, 'sleeping_bag') || sleepingBagGroundCandidateForRay(ray);
+  }
   // The lock query sweeps a Raycaster against door meshes (the other
   // candidate solvers only need the underlying Ray).
-  if (kind === 'code_lock') return codeLockCandidateForRay(_deployRay);
-  return null;
+  else if (kind === 'code_lock') cand = codeLockCandidateForRay(_deployRay);
+  // Tool Cupboard authorization + 100 m cupboard spacing apply to every kind.
+  return applyDeployCandidateGate(cand, kind);
 }
 
 function addDoorCollider(door) {
@@ -1188,6 +1609,124 @@ function placeChest(cand) {
   return rec;
 }
 
+// ---- Sleeping bag + Tool Cupboard placement --------------------------------
+// Both mirror placeChest: build the real world model at the candidate's
+// transform, register the record in DEPLOY.placed and publish one deploy:add.
+// The bag is low walk-over furniture (no blocking collider, height 0.26 <
+// STEP_OVER); the cupboard is a real oriented-box collider (t:4) like a wall.
+function makeCupboardCollider(rec) {
+  return {
+    t: 4, x: rec.x, z: rec.z, cs: Math.cos(rec.yaw), sn: Math.sin(rec.yaw),
+    hx: rec.width / 2, hz: rec.depth / 2, y0: rec.base, y1: rec.base + rec.height,
+    cupboard: rec,
+  };
+}
+function placeSleepingBag(cand) {
+  if (!cand || cand.type !== 'sleeping_bag') return null;
+  const spec = SLEEPING_BAG_SPEC;
+  const x = Number(cand.x), z = Number(cand.z), base = Number(cand.base) || 0, yaw = Number(cand.yaw) || 0;
+  if (!Number.isFinite(x) || !Number.isFinite(z)) return null;
+  const supportId = cand.supportId !== undefined ? cand.supportId : cand.hostId;
+  const host = supportId != null ? BUILD.pieces.find((p) => p.id === supportId) : null;
+  const model = buildSleepingBagModel({});
+  const root = model.root;
+  root.position.set(x, base, z);
+  root.rotation.set(0, yaw, 0);
+  deployGroup.add(root);
+  const rec = {
+    id: DEPLOY.nextId++, type: 'sleeping_bag',
+    hostId: cand.hostId !== undefined ? cand.hostId : (host ? host.id : null),
+    supportId: host ? host.id : (cand.supportId !== undefined ? cand.supportId : null),
+    group: root, meshes: model.meshes,
+    x, z, base, top: base, yaw,
+    width: spec.width, depth: spec.depth, height: spec.height,
+    supportType: cand.supportType || (host ? host.type : 'ground'),
+    name: SLEEPING_BAG_DEFAULT_NAME, cooldownUntil: 0,
+    owner: currentPlayerIdentity(),
+  };
+  root.userData.deploy = rec; root.userData.sleepingBag = rec;
+  DEPLOY.placed.push(rec);
+  if (MP && !applyingRemote) MP.publishDeployAdd(rec);
+  return rec;
+}
+function placeToolCupboard(cand) {
+  if (!cand || cand.type !== 'tool_cupboard') return null;
+  const spec = TOOL_CUPBOARD_SPEC;
+  const x = Number(cand.x), z = Number(cand.z), base = Number(cand.base) || 0, yaw = Number(cand.yaw) || 0;
+  if (!Number.isFinite(x) || !Number.isFinite(z)) return null;
+  const supportId = cand.supportId !== undefined ? cand.supportId : cand.hostId;
+  const host = supportId != null
+    ? BUILD.pieces.find((p) => p.id === supportId && p.d && (IS_FOUND(p.type) || IS_FLOOR(p.type))) : null;
+  const model = buildToolCupboardModel({});
+  const root = model.root;
+  root.position.set(x, base, z);
+  root.rotation.set(0, yaw, 0);
+  deployGroup.add(root);
+  const rec = {
+    id: DEPLOY.nextId++, type: 'tool_cupboard',
+    hostId: cand.hostId !== undefined ? cand.hostId : (host ? host.id : null),
+    supportId: host ? host.id : (cand.supportId !== undefined ? cand.supportId : null),
+    group: root, meshes: model.meshes,
+    x, z, base, top: base, yaw,
+    width: spec.width, depth: spec.depth, height: spec.height,
+    supportType: cand.supportType || (host ? host.type : ''),
+    owner: currentPlayerIdentity(), authorized: [],
+    colliderActive: true,
+  };
+  rec.collider = makeCupboardCollider(rec);
+  root.userData.deploy = rec; root.userData.toolCupboard = rec;
+  addCollider(rec.collider);
+  DEPLOY.placed.push(rec);
+  if (MP && !applyingRemote) MP.publishDeployAdd(rec);
+  return rec;
+}
+
+// Replicas: called by stage 17's applyRemoteDeployAdd for every deploy:add
+// broadcast / snapshot entry (wrapped in withRemoteApply there). Each returns
+// the new local record and stamps the room identity fields on it.
+const _deployNum = (v, fallback = 0) => (Number.isFinite(Number(v)) ? Number(v) : fallback);
+function placeSleepingBagReplica(msg, hostId) {
+  if (!msg || msg.type !== 'sleeping_bag') return null;
+  const data = msg.data || {};
+  let rec = null;
+  withRemoteApply(() => {
+    rec = placeSleepingBag({
+      type: 'sleeping_bag',
+      hostId: hostId != null ? hostId : null, supportId: hostId != null ? hostId : null,
+      x: _deployNum(data.x), z: _deployNum(data.z), base: _deployNum(data.base), yaw: _deployNum(data.yaw),
+      supportType: data.supportType || (hostId != null ? '' : 'ground'),
+    });
+  });
+  if (!rec) return null;
+  rec.owner = msg.owner || rec.owner; rec.netOwner = msg.owner || rec.owner;
+  rec.netUid = msg.uid; rec.netNid = msg.nid;
+  if (typeof data.name === 'string' && data.name) rec.name = data.name;
+  if (Number.isFinite(Number(data.cooldownUntil))) rec.cooldownUntil = Math.max(0, Number(data.cooldownUntil));
+  return rec;
+}
+function placeToolCupboardReplica(msg, hostId) {
+  if (!msg || msg.type !== 'tool_cupboard') return null;
+  const data = msg.data || {};
+  let rec = null;
+  withRemoteApply(() => {
+    rec = placeToolCupboard({
+      type: 'tool_cupboard',
+      hostId: hostId != null ? hostId : null, supportId: hostId != null ? hostId : null,
+      x: _deployNum(data.x), z: _deployNum(data.z), base: _deployNum(data.base), yaw: _deployNum(data.yaw),
+      supportType: data.supportType || '',
+    });
+  });
+  if (!rec) return null;
+  rec.owner = msg.owner || rec.owner; rec.netOwner = msg.owner || rec.owner;
+  rec.netUid = msg.uid; rec.netNid = msg.nid;
+  rec.authorized = Array.isArray(msg.authorized) ? msg.authorized.slice() : [];
+  return rec;
+}
+// Prompt-level aliases: stage 17 calls place*Replica; these names describe the
+// same replica path for other callers.
+function applyRemoteSleepingBagAdd(msg, hostId) { return placeSleepingBagReplica(msg, hostId); }
+function applyRemoteToolCupboardAdd(msg, hostId) { return placeToolCupboardReplica(msg, hostId); }
+
 function removeDeployable(rec) {
   if (isDoorType(rec.type)) {
     removeDoorCollider(rec);
@@ -1204,6 +1743,21 @@ function removeDeployable(rec) {
   if (isChestKind(rec.type)) {
     if (rec.colliderActive) { removeCollider(rec.collider); rec.colliderActive = false; }
     if (chestOpenRec === rec) closeChest(false);
+  }
+  if (rec.type === 'tool_cupboard') {
+    if (rec.colliderActive) { removeCollider(rec.collider); rec.colliderActive = false; }
+    // A vanished cupboard must not leave its hold/radial targeting a dead rec.
+    if (cupboardHold && cupboardHold.rec === rec) cupboardHold = null;
+    if (cupboardRadialRec === rec) { if (cupboardRadialOpen) closeCupboardRadial(false); }
+    // Any authorization it used to grant disappears with it: re-evaluate a
+    // pending placement/dialog-less UI through the normal candidate refresh.
+  }
+  if (rec.type === 'sleeping_bag') {
+    // Removed (Hammer pickup, C4, host teardown): close any UI or gesture that
+    // was still pointing at this bag without applying a choice.
+    if (bagHold && bagHold.rec === rec) bagHold = null;
+    if (bagRadialRec === rec) { if (bagRadialOpen) closeBagRadial(false); }
+    if (bagDialogRec === rec) { if (bagDialogOpen) closeBagDialog(false); }
   }
   deployGroup.remove(rec.group);
   const i = DEPLOY.placed.indexOf(rec);
@@ -2398,4 +2952,964 @@ const codeLockAPI = {
   interact: interactDoor, isAuthorized: isDoorLockAuthorized, setState: applyCodeLockState,
   removeToInventory: removeCodeLockToInventory, knock: knockDoor, zap: triggerCodeLockZap,
   underCrosshair: () => { const h = codeLockUnderCrosshair(); return h ? { doorId: h.door.id, distance: h.distance } : null; },
+};
+
+// ============================================================================
+// Sleeping bag hold-E radial / rename + give dialog, Tool Cupboard hold-E
+// radial / tap self-authorization, and Hammer pickup.
+//
+// Both radial wheels render into the shared #radial/#radialfx/#radial-cursor
+// layers via the stage-12 action-radial helpers (same ring, hub, plates,
+// glyphs and selection as the build/upgrade wheels). Input conventions copy the
+// furnace hold state machine exactly: E-down starts the hold, ~0.32 s opens the
+// wheel and releases pointer lock (native cursor -> absolute mouse.x/y), E-up
+// selects the highlighted wedge and applies it, Esc/blur/record removal
+// cancels, and a quick tap on a Tool Cupboard toggles self-authorization while
+// tapping a bag does nothing. Only one of tap/hold can ever fire.
+// ============================================================================
+let bagHold = null;          // { rec, t, active, down }
+let cupboardHold = null;     // { rec, t, active, down }
+let bagRadialOpen = false, bagRadialRec = null, bagRadialHi = -1;
+let cupboardRadialOpen = false, cupboardRadialRec = null, cupboardRadialHi = -1;
+let bagDialogOpen = false, bagDialogMode = '', bagDialogRec = null;
+let bagDialogNotice = '', bagDialogPending = false, bagGiveSig = '';
+let deployLastReject = null;
+
+function deployNotice(text) {
+  if (typeof addChatMessage === 'function') {
+    addChatMessage({ from: 'system', name: 'Build', color: '#e9b765', text: String(text), system: true });
+  }
+}
+function deployUidOf(rec) {
+  return (rec && rec.netUid) || (currentPlayerIdentity() + ':e' + (rec ? rec.id : 0));
+}
+// True while one of the new hold-E overlays owns the screen/input. Stage 06's
+// deployOverlayOpen() forwards here; stage 08's keydown/Escape branch and its
+// pointer-lock listeners consult it too.
+function deployUiBlocking() { return !!(bagRadialOpen || cupboardRadialOpen || bagDialogOpen); }
+// Esc / death / another dialog: close every new overlay without applying a
+// choice. relock=false is used from enterDeath (never request pointer lock for
+// a dead player).
+function cancelDeployOverlay(relock = true) {
+  let any = false;
+  if (bagDialogOpen) { closeBagDialog(false); any = true; }
+  if (bagRadialOpen) { closeBagRadial(false); any = true; }
+  if (cupboardRadialOpen) { closeCupboardRadial(false); any = true; }
+  bagHold = null; cupboardHold = null;
+  if (any) {
+    if (relock && !playerDead) requestLock();
+    syncOverlay();
+  }
+  return any;
+}
+
+// ---- Crosshair target queries ----------------------------------------------
+function deployUnderCrosshair(type, maxDist = DEPLOY_E_REACH) {
+  camera.updateMatrixWorld(true);
+  _deployRay.setFromCamera(_deployCenter, camera);
+  let best = null, bestDist = maxDist;
+  for (const rec of DEPLOY.placed) {
+    if (rec.type !== type || !rec.group) continue;
+    rec.group.updateMatrixWorld(true);
+    const hits = _deployRay.intersectObject(rec.group, true);
+    for (const h of hits) {
+      if (!h.object || !h.object.isMesh) continue;
+      if (h.distance < bestDist) { bestDist = h.distance; best = rec; }
+    }
+  }
+  return best ? { rec: best, distance: bestDist } : null;
+}
+function bagUnderCrosshair(maxDist = DEPLOY_E_REACH) {
+  const h = deployUnderCrosshair('sleeping_bag', maxDist);
+  return h ? h.rec : null;
+}
+function cupboardUnderCrosshair(maxDist = DEPLOY_E_REACH) {
+  const h = deployUnderCrosshair('tool_cupboard', maxDist);
+  return h ? h.rec : null;
+}
+
+// ---- Action-radial mouse helper -------------------------------------------
+// Put the virtual cursor on the middle of wedge k of an n-wedge action wheel
+// (0 = top centre, clockwise). Used by the probe APIs and shared by both wheels.
+function actionRadialHoverWedge(k, count = 2) {
+  const n = Math.max(1, Number(count) || 2);
+  const a = (Number(k) * (360 / n) - 90) * Math.PI / 180, r = 300;
+  mouse.x = Math.round(window.innerWidth / 2 + Math.cos(a) * r);
+  mouse.y = Math.round(window.innerHeight / 2 + Math.sin(a) * r);
+  positionRadialCursor();
+}
+
+// ---- Sleeping bag radial: exactly two options (Rename / Give) --------------
+function bagRadialEntries() {
+  return [
+    { key: 'rename', icon: 'rename', label: 'Rename', ariaLabel: 'Rename sleeping bag' },
+    { key: 'give', icon: 'give', label: 'Give to Other Player', ariaLabel: 'Give sleeping bag to another player' },
+  ];
+}
+function bagRadialHub(hi = -1) {
+  const rec = bagRadialRec;
+  const name = rec ? (rec.name || SLEEPING_BAG_DEFAULT_NAME) : SLEEPING_BAG_DEFAULT_NAME;
+  const desc = hi === 0 ? 'Choose a new name for this bag'
+    : hi === 1 ? 'Transfer ownership to another player'
+    : 'Owned by you';
+  return { icon: 'bag', name, desc };
+}
+function bagRadialCanAct(rec) {
+  return !!(rec && rec.type === 'sleeping_bag' && DEPLOY.placed.includes(rec) &&
+    sleepingBagOwnerId(rec) === currentPlayerIdentity());
+}
+function openBagRadial(rec) {
+  if (!bagRadialCanAct(rec) || bagRadialOpen || bagDialogOpen || playerDead) return false;
+  if (chatOpen || invOpen || optionsOpen || craftOpen || furnaceOpen || furnaceRadialOpen || backpackOpen || chestOpen ||
+      BUILD.mode === 'build' || BUILD.radialOpen || codePadOpen || codeLockRadialOpen || window.__dustUpgradeOpen) return false;
+  setSoftLock(false);
+  bagRadialRec = rec; bagRadialOpen = true; bagRadialHi = -1;
+  mouse.x = window.innerWidth / 2; mouse.y = window.innerHeight / 2;
+  buildActionRadial(bagRadialEntries(), bagRadialHub(-1));
+  showActionRadial();
+  for (const k of ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ShiftLeft', 'ShiftRight', 'Space']) keys[k] = false;
+  if (document.pointerLockElement && document.exitPointerLock) document.exitPointerLock();
+  locked = false; syncOverlay();
+  return true;
+}
+function closeBagRadial(relock = true) {
+  if (!bagRadialOpen) return;
+  bagRadialOpen = false; bagRadialRec = null; bagRadialHi = -1;
+  hideActionRadial();
+  if (relock && !playerDead) { requestLock(); syncOverlay(); }
+}
+function updateBagRadialHighlight() {
+  if (!bagRadialOpen || !bagRadialRec) return;
+  positionRadialCursor();
+  bagRadialHi = radialWedge(2);
+  paintActionRadial(bagRadialEntries(), bagRadialHub(bagRadialHi), bagRadialHi);
+}
+function applyBagRadialAction(rec, index) {
+  if (!rec || rec.type !== 'sleeping_bag' || !DEPLOY.placed.includes(rec)) return false;
+  if (!bagRadialCanAct(rec)) { deployNotice('You do not own this sleeping bag.'); return false; }
+  if (index === 0) return openBagDialog(rec, 'rename');
+  if (index === 1) return openBagDialog(rec, 'give');
+  return false;
+}
+// Close the wheel, apply the highlighted (or explicit) wedge and return the
+// pointer to gameplay. Shared by E-up, wedge click and the probe API.
+function chooseBagRadialIndex(index) {
+  if (!bagRadialOpen || !bagRadialRec) return false;
+  updateBagRadialHighlight();
+  const hi = index == null ? bagRadialHi : Number(index);
+  const rec = bagRadialRec;
+  closeBagRadial(false);
+  let out = false;
+  if (hi === 0 || hi === 1) out = applyBagRadialAction(rec, hi);
+  if (!bagDialogOpen && !playerDead) { requestLock(); syncOverlay(); }
+  return out;
+}
+
+// ---- Tool Cupboard radial: Authorize/Deauthorize + Clear -------------------
+function cupboardRadialMine(rec) { return isAuthorizedAtCupboard(rec, currentPlayerIdentity()); }
+function cupboardRadialEntries(rec) {
+  const mine = cupboardRadialMine(rec);
+  return [
+    { key: mine ? 'deauthorize' : 'authorize', icon: mine ? 'deauthorize' : 'authorize',
+      label: mine ? 'Deauthorize' : 'Authorize',
+      ariaLabel: mine ? 'Deauthorize yourself on this Tool Cupboard' : 'Authorize yourself on this Tool Cupboard' },
+    { key: 'clear', icon: 'clear', label: 'Clear authorization list', disabled: !mine,
+      ariaLabel: mine ? 'Clear the Tool Cupboard authorization list' : 'Clear authorization list (authorized players only)' },
+  ];
+}
+function cupboardRadialHub(rec, hi = -1) {
+  const mine = cupboardRadialMine(rec);
+  const count = rec && Array.isArray(rec.authorized) ? rec.authorized.length : 0;
+  const desc = hi === 0 ? (mine ? 'Remove yourself from this cupboard' : 'Add yourself to this cupboard')
+    : hi === 1 ? (mine ? 'Remove every authorized player' : 'Authorized players only — you cannot clear it')
+    : (mine ? 'You are authorized' : 'You are not authorized') + ' · ' + count + ' authorized';
+  return { icon: 'cupboard', name: 'Tool Cupboard', desc };
+}
+function openCupboardRadial(rec) {
+  if (!rec || rec.type !== 'tool_cupboard' || !DEPLOY.placed.includes(rec) || cupboardRadialOpen || playerDead) return false;
+  if (bagRadialOpen || bagDialogOpen || chatOpen || invOpen || optionsOpen || craftOpen || furnaceOpen || furnaceRadialOpen ||
+      backpackOpen || chestOpen || BUILD.mode === 'build' || BUILD.radialOpen || codePadOpen || codeLockRadialOpen ||
+      window.__dustUpgradeOpen) return false;
+  setSoftLock(false);
+  cupboardRadialRec = rec; cupboardRadialOpen = true; cupboardRadialHi = -1;
+  mouse.x = window.innerWidth / 2; mouse.y = window.innerHeight / 2;
+  buildActionRadial(cupboardRadialEntries(rec), cupboardRadialHub(rec, -1));
+  showActionRadial();
+  for (const k of ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ShiftLeft', 'ShiftRight', 'Space']) keys[k] = false;
+  if (document.pointerLockElement && document.exitPointerLock) document.exitPointerLock();
+  locked = false; syncOverlay();
+  return true;
+}
+function closeCupboardRadial(relock = true) {
+  if (!cupboardRadialOpen) return;
+  cupboardRadialOpen = false; cupboardRadialRec = null; cupboardRadialHi = -1;
+  hideActionRadial();
+  if (relock && !playerDead) { requestLock(); syncOverlay(); }
+}
+function updateCupboardRadialUI() {
+  if (!cupboardRadialOpen || !cupboardRadialRec) return;
+  if (!DEPLOY.placed.includes(cupboardRadialRec)) { closeCupboardRadial(false); return; }
+  positionRadialCursor();
+  cupboardRadialHi = radialWedge(2);
+  // Live labels: always derive Authorize/Deauthorize + disabled Clear state
+  // from the current rec.authorized list (a cupboard:set broadcast may arrive
+  // while this wheel is open).
+  paintActionRadial(cupboardRadialEntries(cupboardRadialRec), cupboardRadialHub(cupboardRadialRec, cupboardRadialHi), cupboardRadialHi);
+}
+// Send the idempotent explicit desired self-authorization state. Online this
+// goes through the room (whose cupboard:set broadcast updates every client);
+// offline solo it applies locally with the same rules.
+function sendCupboardSetSelf(rec, authorized) {
+  if (!rec || rec.type !== 'tool_cupboard' || !DEPLOY.placed.includes(rec)) return false;
+  const want = authorized === true;
+  const uid = deployUidOf(rec);
+  if (MP && MP.online) {
+    if (typeof MP.publishCupboardSetSelf === 'function') return !!MP.publishCupboardSetSelf(uid, want);
+    if (MP.client && typeof MP.client.op === 'function') return !!MP.client.op('cupboard:set-self', { uid, authorized: want });
+    return false;
+  }
+  const me = currentPlayerIdentity();
+  const list = Array.isArray(rec.authorized) ? rec.authorized.slice() : [];
+  const has = list.includes(me);
+  if (want && !has) list.push(me);
+  if (!want && has) list.splice(list.indexOf(me), 1);
+  rec.authorized = list;
+  if (cupboardRadialOpen && cupboardRadialRec === rec) updateCupboardRadialUI();
+  return true;
+}
+function sendCupboardClear(rec) {
+  if (!rec || rec.type !== 'tool_cupboard' || !DEPLOY.placed.includes(rec)) return false;
+  const mine = isAuthorizedAtCupboard(rec, currentPlayerIdentity());
+  if (!mine) { deployNotice('Only an authorized player can clear this Tool Cupboard list.'); return false; }
+  const uid = deployUidOf(rec);
+  if (MP && MP.online) {
+    if (typeof MP.publishCupboardClear === 'function') return !!MP.publishCupboardClear(uid);
+    if (MP.client && typeof MP.client.op === 'function') return !!MP.client.op('cupboard:clear', { uid });
+    return false;
+  }
+  rec.authorized = [];
+  if (cupboardRadialOpen && cupboardRadialRec === rec) updateCupboardRadialUI();
+  return true;
+}
+function applyCupboardRadialAction(rec, index) {
+  if (!rec || rec.type !== 'tool_cupboard' || !DEPLOY.placed.includes(rec)) return false;
+  const mine = cupboardRadialMine(rec);
+  if (index === 0) return sendCupboardSetSelf(rec, !mine);
+  if (index === 1) {
+    // Disabled for unauthorized players: refuse privately here (the room
+    // refuses the same op too) rather than sending a hopeless request.
+    if (!mine) { deployNotice('Only an authorized player can clear this Tool Cupboard list.'); return false; }
+    return sendCupboardClear(rec);
+  }
+  return false;
+}
+function chooseCupboardRadialIndex(index) {
+  if (!cupboardRadialOpen || !cupboardRadialRec) return false;
+  updateCupboardRadialUI();
+  const hi = index == null ? cupboardRadialHi : Number(index);
+  const rec = cupboardRadialRec;
+  closeCupboardRadial(false);
+  let out = false;
+  if (hi === 0 || hi === 1) out = applyCupboardRadialAction(rec, hi);
+  if (!playerDead) { requestLock(); syncOverlay(); }
+  return out;
+}
+// Quick E tap on a cupboard: explicit desired self-authorization (never a
+// blind toggle on the server; we compute the desired boolean from the live
+// list and the room applies that exact state idempotently).
+function tapCupboardSelfAuth(rec) {
+  if (!rec || rec.type !== 'tool_cupboard' || !DEPLOY.placed.includes(rec) || playerDead) return false;
+  return sendCupboardSetSelf(rec, !cupboardRadialMine(rec));
+}
+
+// ---- Hold state machines (same shape as furnaceHold/updateFurnaceHold) -----
+function tryCupboardHold() {
+  if (playerDead || bagHold || cupboardHold || bagRadialOpen || cupboardRadialOpen || bagDialogOpen) return false;
+  if (typeof hasPointerControl === 'function' && !hasPointerControl()) return false;
+  const hit = deployUnderCrosshair('tool_cupboard');
+  if (!hit) return false;
+  cupboardHold = { rec: hit.rec, t: 0, active: false, down: true };
+  return true;
+}
+function tryBagHold() {
+  if (playerDead || bagHold || cupboardHold || bagRadialOpen || cupboardRadialOpen || bagDialogOpen) return false;
+  if (typeof hasPointerControl === 'function' && !hasPointerControl()) return false;
+  const rec = bagUnderCrosshair();
+  if (!rec) return false;
+  if (!bagRadialCanAct(rec)) {
+    // Non-owners never get a wheel: one private system notice instead.
+    deployNotice('You do not own this sleeping bag.');
+    return true;
+  }
+  bagHold = { rec, t: 0, active: false, down: true };
+  return true;
+}
+function updateBagHold(dt) {
+  if (!bagHold) return;
+  if (!bagHold.down) { bagHold = null; return; }
+  const rec = bagHold.rec;
+  if (!rec || !DEPLOY.placed.includes(rec)) { if (bagRadialOpen) closeBagRadial(false); bagHold = null; return; }
+  if (!bagHold.active && !bagRadialOpen) {
+    bagHold.t += dt;
+    if (bagHold.t >= DEPLOY_HOLD_TIME) {
+      bagHold.active = true;
+      if (!openBagRadial(rec)) bagHold = null;
+    }
+  }
+  if (bagRadialOpen) updateBagRadialHighlight();
+}
+function updateCupboardHold(dt) {
+  if (!cupboardHold) return;
+  if (!cupboardHold.down) { cupboardHold = null; return; }
+  const rec = cupboardHold.rec;
+  if (!rec || !DEPLOY.placed.includes(rec)) { if (cupboardRadialOpen) closeCupboardRadial(false); cupboardHold = null; return; }
+  if (!cupboardHold.active && !cupboardRadialOpen) {
+    cupboardHold.t += dt;
+    if (cupboardHold.t >= DEPLOY_HOLD_TIME) {
+      cupboardHold.active = true;
+      if (!openCupboardRadial(rec)) cupboardHold = null;
+    }
+  }
+  if (cupboardRadialOpen) updateCupboardRadialUI();
+}
+// Called every animation frame by stage 17 (after updateDeploy).
+function updateDeployHold(dt) {
+  // Death or any other UI taking over cancels every new overlay/gesture with
+  // no choice applied (Esc/blur/record-removed follow the same cancel rule).
+  if (playerDead || invOpen || craftOpen || optionsOpen || chatOpen || codePadOpen || codeLockRadialOpen ||
+      furnaceRadialOpen || chestOpen || backpackOpen || BUILD.radialOpen || window.__dustUpgradeOpen) {
+    if (bagDialogOpen) closeBagDialog(false);
+    if (bagRadialOpen) closeBagRadial(false);
+    if (cupboardRadialOpen) closeCupboardRadial(false);
+    bagHold = null; cupboardHold = null;
+    return;
+  }
+  updateBagHold(dt);
+  updateCupboardHold(dt);
+  if (bagDialogOpen) updateBagDialogLive();
+}
+
+// ---- Bag rename / give-to-player dialog ------------------------------------
+const bagDialogEl = document.getElementById('bag-dialog');
+const bagDialogTitleEl = document.getElementById('bag-dialog-title');
+const bagDialogPromptEl = document.getElementById('bag-dialog-prompt');
+const bagNameInputEl = document.getElementById('bag-name-input');
+const bagGiveListEl = document.getElementById('bag-give-list');
+const bagDialogNoticeEl = document.getElementById('bag-dialog-notice');
+const bagDialogConfirmEl = document.getElementById('bag-dialog-confirm');
+const bagDialogCancelEl = document.getElementById('bag-dialog-cancel');
+
+// Currently-online human players other than me, from the multiplayer roster
+// (bots and myself are excluded; ids are the stable player ids the room keys
+// ownership/authorization by, names are display-only).
+function bagGivePlayers() {
+  const me = currentPlayerIdentity();
+  const out = [], seen = new Set();
+  const rows = (MP && MP.remotePlayers) || [];
+  for (const p of rows) {
+    if (!p || !p.id || p.id === me || p.isBot) continue;
+    if (seen.has(p.id)) continue;
+    seen.add(p.id);
+    out.push({ id: String(p.id), name: String(p.name || 'Wanderer') });
+  }
+  out.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+  return out;
+}
+function renderBagGiveList(force = false) {
+  if (!bagGiveListEl) return;
+  const players = bagGivePlayers();
+  const sig = players.map((p) => p.id + '\u0001' + p.name).join('\u0002');
+  if (!force && sig === bagGiveSig) return;
+  bagGiveSig = sig;
+  bagGiveListEl.replaceChildren();
+  if (!players.length) {
+    const empty = document.createElement('div');
+    empty.className = 'bag-give-empty';
+    empty.style.cssText = 'padding:14px 4px;color:#9fb9bd;font:600 13px/1.4 "Segoe UI",system-ui,sans-serif;';
+    empty.textContent = 'No other players are online right now.';
+    bagGiveListEl.appendChild(empty);
+    return;
+  }
+  for (const p of players) {
+    const btn = document.createElement('button');
+    btn.type = 'button'; btn.className = 'bag-give-player'; btn.dataset.playerId = p.id;
+    btn.setAttribute('role', 'listitem');
+    btn.disabled = bagDialogPending;
+    const nm = document.createElement('span'); nm.className = 'give-name'; nm.textContent = p.name;
+    const id = document.createElement('span'); id.className = 'give-id'; id.textContent = p.id;
+    btn.appendChild(nm); btn.appendChild(id);
+    btn.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); chooseBagGiveTarget(p.id); });
+    bagGiveListEl.appendChild(btn);
+  }
+}
+function setBagDialogNotice(text) {
+  bagDialogNotice = String(text || '');
+  if (bagDialogNoticeEl) bagDialogNoticeEl.textContent = bagDialogNotice;
+}
+function updateBagDialogUI() {
+  if (bagDialogNoticeEl) bagDialogNoticeEl.textContent = bagDialogNotice;
+  if (bagDialogConfirmEl) bagDialogConfirmEl.disabled = bagDialogPending;
+  if (bagGiveListEl) for (const b of bagGiveListEl.querySelectorAll('.bag-give-player')) b.disabled = bagDialogPending;
+}
+function openBagDialog(rec, mode) {
+  if (!rec || rec.type !== 'sleeping_bag' || !DEPLOY.placed.includes(rec)) return false;
+  if (playerDead || bagDialogOpen) return false;
+  if (chatOpen || invOpen || optionsOpen || craftOpen || furnaceOpen || furnaceRadialOpen || backpackOpen || chestOpen ||
+      BUILD.mode === 'build' || BUILD.radialOpen || codePadOpen || codeLockRadialOpen || window.__dustUpgradeOpen) return false;
+  if (sleepingBagOwnerId(rec) !== currentPlayerIdentity()) {
+    deployNotice('You do not own this sleeping bag.'); return false;
+  }
+  const give = mode === 'give';
+  bagDialogOpen = true; bagDialogMode = give ? 'give' : 'rename'; bagDialogRec = rec;
+  bagDialogNotice = ''; bagDialogPending = false; bagGiveSig = '';
+  setSoftLock(false);
+  for (const k of ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ShiftLeft', 'ShiftRight', 'Space']) keys[k] = false;
+  document.body.classList.add('bag-dialog-open');
+  if (bagDialogEl) { bagDialogEl.classList.add('open'); bagDialogEl.setAttribute('aria-hidden', 'false'); }
+  const bagName = rec.name || SLEEPING_BAG_DEFAULT_NAME;
+  if (bagDialogTitleEl) bagDialogTitleEl.textContent = give ? 'GIVE SLEEPING BAG' : 'RENAME SLEEPING BAG';
+  if (bagDialogPromptEl) bagDialogPromptEl.textContent = give
+    ? 'Choose a player to give "' + bagName + '" to. They become its owner immediately.'
+    : 'Enter a new name for this sleeping bag (' + SLEEPING_BAG_NAME_MAX + ' characters max).';
+  if (bagNameInputEl) {
+    bagNameInputEl.hidden = give; bagNameInputEl.disabled = give;
+    bagNameInputEl.maxLength = SLEEPING_BAG_NAME_MAX;
+    if (!give) bagNameInputEl.value = bagName;
+  }
+  if (bagGiveListEl) { bagGiveListEl.hidden = !give; if (!give) bagGiveListEl.replaceChildren(); }
+  if (bagDialogConfirmEl) { bagDialogConfirmEl.hidden = give; bagDialogConfirmEl.disabled = false; bagDialogConfirmEl.textContent = 'APPLY'; }
+  if (bagDialogCancelEl) { bagDialogCancelEl.hidden = false; bagDialogCancelEl.disabled = false; }
+  if (bagDialogNoticeEl) bagDialogNoticeEl.textContent = '';
+  if (document.pointerLockElement && document.exitPointerLock) document.exitPointerLock();
+  locked = false;
+  syncOverlay();
+  if (give) {
+    renderBagGiveList(true);
+    updateBagDialogUI();
+  } else {
+    updateBagDialogUI();
+    try { bagNameInputEl.focus({ preventScroll: true }); bagNameInputEl.select(); } catch (e) { try { bagNameInputEl.focus(); } catch (e2) { /* ignore */ } }
+  }
+  return true;
+}
+function openBagRenameDialog(rec) { return openBagDialog(rec, 'rename'); }
+function openBagGiveDialog(rec) { return openBagDialog(rec, 'give'); }
+function closeBagDialog(relock = true) {
+  if (!bagDialogOpen) return;
+  const wasMode = bagDialogMode;
+  bagDialogOpen = false; bagDialogMode = ''; bagDialogRec = null;
+  bagDialogNotice = ''; bagDialogPending = false; bagGiveSig = '';
+  document.body.classList.remove('bag-dialog-open');
+  if (bagDialogEl) { bagDialogEl.classList.remove('open'); bagDialogEl.setAttribute('aria-hidden', 'true'); }
+  if (bagDialogNoticeEl) bagDialogNoticeEl.textContent = '';
+  if (bagGiveListEl) { bagGiveListEl.replaceChildren(); bagGiveListEl.hidden = true; }
+  if (bagNameInputEl) {
+    bagNameInputEl.value = ''; bagNameInputEl.hidden = false; bagNameInputEl.disabled = false;
+    try { bagNameInputEl.blur(); } catch (e) { /* ignore */ }
+  }
+  if (bagDialogConfirmEl) { bagDialogConfirmEl.hidden = false; bagDialogConfirmEl.disabled = false; }
+  if (bagDialogCancelEl) bagDialogCancelEl.disabled = false;
+  if (relock && !playerDead) requestLock();
+  syncOverlay();
+  // wasMode kept for readability of the close path; no lingering per-mode DOM.
+  void wasMode;
+}
+function updateBagDialogLive() {
+  if (!bagDialogOpen) return;
+  const rec = bagDialogRec;
+  if (!rec || !DEPLOY.placed.includes(rec)) { setBagDialogNotice('That sleeping bag no longer exists.'); updateBagDialogUI(); return; }
+  if (bagDialogMode === 'give') {
+    if (sleepingBagOwnerId(rec) !== currentPlayerIdentity()) {
+      setBagDialogNotice('You no longer own that sleeping bag.'); updateBagDialogUI(); return;
+    }
+    // Keep the list a live view of the server roster: someone joining appears,
+    // someone leaving disappears before the click (the room still rejects a
+    // stale give with player_gone, shown in the dialog notice).
+    renderBagGiveList(false);
+  }
+  updateBagDialogUI();
+}
+function submitBagRename() {
+  if (!bagDialogOpen || bagDialogMode !== 'rename') return false;
+  const rec = bagDialogRec;
+  if (!rec || !DEPLOY.placed.includes(rec)) { setBagDialogNotice('That sleeping bag no longer exists.'); updateBagDialogUI(); return false; }
+  if (bagDialogPending) return false;
+  if (sleepingBagOwnerId(rec) !== currentPlayerIdentity()) { setBagDialogNotice('You no longer own that sleeping bag.'); updateBagDialogUI(); return false; }
+  const raw = bagNameInputEl ? bagNameInputEl.value : '';
+  const cleaned = String(raw || '').replace(/[\u0000-\u001f\u007f<>]/g, '').trim();
+  if (!cleaned) { setBagDialogNotice('Sleeping bag name cannot be empty.'); updateBagDialogUI(); return false; }
+  if (cleaned.length > SLEEPING_BAG_NAME_MAX) {
+    setBagDialogNotice('Sleeping bag name must be ' + SLEEPING_BAG_NAME_MAX + ' characters or fewer.'); updateBagDialogUI(); return false;
+  }
+  if (!(MP && MP.online)) {
+    // Offline solo: no room to validate; apply locally through the same state.
+    rec.name = cleaned;
+    closeBagDialog(true);
+    return true;
+  }
+  bagDialogPending = true;
+  setBagDialogNotice('');
+  updateBagDialogUI();
+  let ok = false;
+  if (typeof MP.publishBagRename === 'function') ok = !!MP.publishBagRename(deployUidOf(rec), cleaned);
+  else if (MP.client && typeof MP.client.op === 'function') ok = !!MP.client.op('bag:rename', { uid: deployUidOf(rec), name: cleaned });
+  if (!ok) { bagDialogPending = false; setBagDialogNotice('Could not send the rename request. Try again.'); updateBagDialogUI(); return false; }
+  // Do not close yet: the authoritative bag:update echo closes the dialog, and
+  // a bag:rejected (not_owner / too_long / empty / unknown_bag) keeps it open
+  // with the honest error in #bag-dialog-notice.
+  return true;
+}
+function chooseBagGiveTarget(targetId) {
+  if (!bagDialogOpen || bagDialogMode !== 'give' || bagDialogPending) return false;
+  const rec = bagDialogRec;
+  if (!rec || !DEPLOY.placed.includes(rec)) { setBagDialogNotice('That sleeping bag no longer exists.'); updateBagDialogUI(); return false; }
+  if (sleepingBagOwnerId(rec) !== currentPlayerIdentity()) { setBagDialogNotice('You no longer own that sleeping bag.'); updateBagDialogUI(); return false; }
+  const to = String(targetId || '');
+  if (!to || to === currentPlayerIdentity()) { setBagDialogNotice('Choose another player to give the sleeping bag to.'); updateBagDialogUI(); return false; }
+  if (!(MP && MP.online)) { setBagDialogNotice('Connect to the server to give a sleeping bag.'); updateBagDialogUI(); return false; }
+  if (!bagGivePlayers().some((p) => p.id === to)) { setBagDialogNotice('That player has left the server.'); updateBagDialogUI(); return false; }
+  bagDialogPending = true;
+  setBagDialogNotice('');
+  updateBagDialogUI();
+  let ok = false;
+  if (typeof MP.publishBagGive === 'function') ok = !!MP.publishBagGive(deployUidOf(rec), to);
+  else if (MP.client && typeof MP.client.op === 'function') ok = !!MP.client.op('bag:give', { uid: deployUidOf(rec), to });
+  if (!ok) { bagDialogPending = false; setBagDialogNotice('Could not send the give request. Try again.'); updateBagDialogUI(); return false; }
+  // The room's bag:update (owner = recipient) closes the dialog; a
+  // bag:rejected player_gone / not_owner shows in the notice.
+  return true;
+}
+function bagRejectText(msg) {
+  if (msg && typeof msg.message === 'string' && msg.message) return msg.message;
+  const r = msg && msg.reason;
+  const map = {
+    not_owner: 'You can only change your own sleeping bag.',
+    unknown_bag: 'That sleeping bag no longer exists.',
+    player_gone: 'That player has left the server.',
+    same_player: 'Choose another player to give the sleeping bag to.',
+    too_long: 'Sleeping bag name must be ' + SLEEPING_BAG_NAME_MAX + ' characters or fewer.',
+    empty: 'Sleeping bag name cannot be empty.',
+    unknown_player: 'Choose a player on the server.',
+  };
+  return map[r] || ('Sleeping bag request rejected' + (r ? ': ' + String(r).replace(/_/g, ' ') : '') + '.');
+}
+// bag:rejected handler (stage 17 calls this): the dialog stays open and shows
+// the server's exact error in #bag-dialog-notice. The room also sends a
+// private system chat line; no duplicate chat from here.
+function handleBagRejected(msg) {
+  deployLastReject = { kind: 'bag', op: (msg && msg.op) || null, uid: (msg && msg.uid) || null,
+    reason: (msg && msg.reason) || 'rejected', at: performance.now() };
+  if (bagDialogOpen) {
+    bagDialogPending = false;
+    setBagDialogNotice(bagRejectText(msg));
+    updateBagDialogUI();
+  }
+  return true;
+}
+function handleCupboardRejected(msg) {
+  deployLastReject = { kind: 'cupboard', op: (msg && msg.op) || null, uid: (msg && msg.uid) || null,
+    reason: (msg && msg.reason) || 'rejected', at: performance.now() };
+  if (cupboardRadialOpen && cupboardRadialRec) updateCupboardRadialUI();
+  const r = msg && msg.reason;
+  // not_authorized / dead already arrive with a private room chat line; other
+  // refusal reasons (e.g. the cupboard vanished) only carry the op rejection.
+  if (r !== 'not_authorized' && r !== 'dead') {
+    const map = { unknown_cupboard: 'That Tool Cupboard no longer exists.', dead: 'You must be alive to use a Tool Cupboard.' };
+    deployNotice(map[r] || ('Tool Cupboard request rejected' + (r ? ': ' + String(r).replace(/_/g, ' ') : '') + '.'));
+  }
+  return true;
+}
+
+// ---- Network state handlers (stage 17 calls these) -------------------------
+// cupboard:set { uid, authorized, by }: replace the live authorization list,
+// then repaint an open radial immediately so Authorize/Deauthorize and the
+// Clear disabled state match the room's list (never a local optimistic copy).
+function applyRemoteCupboardSet(msg) {
+  if (!msg || !msg.uid) return false;
+  const rec = DEPLOY.placed.find((q) => q.type === 'tool_cupboard' && q.netUid === msg.uid);
+  if (!rec) return false;
+  rec.authorized = Array.isArray(msg.authorized) ? msg.authorized.slice() : [];
+  if (cupboardRadialOpen && cupboardRadialRec === rec) updateCupboardRadialUI();
+  return true;
+}
+function onCupboardAuthChanged(rec, msg) {
+  if (cupboardRadialOpen && cupboardRadialRec === rec) updateCupboardRadialUI();
+  return true;
+}
+// bag:update { uid, owner, previousOwner?, name, cooldownUntil, remainingMs,
+// now, by, givenTo? }: tolerant of partial messages, keeps previous values
+// for absent fields (x/z/base never change). Updates the rec, then drives the
+// dialog: a confirmed own rename or a successful give transfer closes it.
+function handleBagUpdateUi(msg) {
+  if (!msg || !msg.uid) return false;
+  const me = currentPlayerIdentity();
+  if (!bagDialogOpen || !bagDialogRec) return false;
+  if (deployUidOf(bagDialogRec) !== msg.uid && bagDialogRec.netUid !== msg.uid) return false;
+  if (bagDialogMode === 'rename') {
+    // Our own accepted rename echo is the confirmation (by === me).
+    if (msg.by === me || (msg.name && msg.owner === me && msg.by == null)) {
+      bagDialogPending = false;
+      closeBagDialog(true);
+      return true;
+    }
+    // Someone else's rename landed while the dialog is open: mirror the name.
+    if (typeof msg.name === 'string' && msg.name && bagNameInputEl) bagNameInputEl.value = msg.name;
+    return false;
+  }
+  if (bagDialogMode === 'give') {
+    // Ownership left us: the transfer succeeded.
+    if (msg.owner && msg.owner !== me) {
+      bagDialogPending = false;
+      closeBagDialog(true);
+      return true;
+    }
+    return false;
+  }
+  return false;
+}
+function applyRemoteBagUpdate(msg) {
+  if (!msg || !msg.uid) return false;
+  const me = currentPlayerIdentity();
+  const rec = DEPLOY.placed.find((q) => q.type === 'sleeping_bag' && q.netUid === msg.uid);
+  if (!rec) return false;
+  // Only overwrite fields the message really carries: a rename update has no
+  // position/cooldown change, a cooldown update has no name change, etc.
+  if (typeof msg.name === 'string' && msg.name) rec.name = msg.name;
+  if (msg.owner) { rec.owner = msg.owner; rec.netOwner = msg.owner; }
+  if (msg.cooldownUntil !== undefined && Number.isFinite(Number(msg.cooldownUntil))) rec.cooldownUntil = Math.max(0, Number(msg.cooldownUntil));
+  // Open wheels/dialogs: name/owner changes must be reflected live. If we no
+  // longer own the bag, close its wheel without applying anything.
+  if (bagRadialOpen && bagRadialRec === rec) {
+    if (sleepingBagOwnerId(rec) !== me) { bagHold = null; closeBagRadial(false); }
+    else updateBagRadialHighlight();
+  }
+  if (bagDialogOpen && bagDialogRec === rec) {
+    if (sleepingBagOwnerId(rec) !== me && bagDialogMode === 'give') { bagHold = null; }
+    else if (bagDialogMode === 'rename' && typeof msg.name === 'string' && msg.name && bagNameInputEl && bagDialogPending) {
+      bagNameInputEl.value = msg.name;
+    }
+  }
+  handleBagUpdateUi(msg);
+  return true;
+}
+
+// ---- Hammer pickup (LMB swing impact; stage 16 calls hammerHit()) ----------
+// Server-authoritative: this only raycasts + pre-checks locally and sends
+// deploy:pickup. Nothing is removed or added optimistically: the room's
+// deploy:remove + inventory:set and deploy:pickup:rejected are the truth.
+function hammerDeployTarget(maxDist = BUILD_REACH + 0.05) {
+  camera.updateMatrixWorld(true);
+  _deployRay.setFromCamera(_deployCenter, camera);
+  const hits = _deployRay.intersectObjects(deployGroup.children, true);
+  for (const h of hits) {
+    if (!h.object || !h.object.isMesh) continue;
+    if (h.distance > maxDist) break;
+    let o = h.object, rec = null;
+    while (o && o !== deployGroup) {
+      if (o.userData && o.userData.deploy) { rec = o.userData.deploy; break; }
+      o = o.parent;
+    }
+    if (rec && DEPLOY.placed.includes(rec)) return { rec, distance: h.distance, point: h.point };
+  }
+  return null;
+}
+// Mirrors the room's deploy:pickup preconditions so a swing on a hopeless
+// target gives the same honest private message without a round trip. The room
+// re-checks all of them authoritatively.
+function hammerPickupPrecheck(rec) {
+  if (!rec || !DEPLOY.placed.includes(rec)) return { ok: false, reason: 'unknown_deployable', message: 'That deployable no longer exists.' };
+  if (rec.type === 'tool_cupboard') return { ok: false, reason: 'not_pickable', message: 'The Tool Cupboard cannot be picked up.' };
+  if (sleepingBagOwnerId(rec) !== currentPlayerIdentity()) return { ok: false, reason: 'not_owner', message: 'You can only pick up your own deployables.' };
+  const gate = coverCupboardReason(Number(rec.x) || 0, Number(rec.z) || 0);
+  if (gate) return { ok: false, reason: 'cupboard_unauthorized', message: 'You are not authorized to build in this Tool Cupboard area.' };
+  if (isChestKind(rec.type) && Array.isArray(rec.items) && rec.items.some(Boolean)) {
+    return { ok: false, reason: 'container_has_contents', message: 'Empty the container before picking it up.' };
+  }
+  if (rec.type === 'furnace') {
+    const fuel = Number(rec.fuel && rec.fuel.count) || 0;
+    const hasOre = Array.isArray(rec.ore) && rec.ore.some(Boolean);
+    const hasOut = Array.isArray(rec.output) && rec.output.some(Boolean);
+    if (rec.on || fuel > 0 || hasOre || hasOut) {
+      return { ok: false, reason: 'container_has_contents', message: 'Empty the furnace fuel, ore and output before picking it up.' };
+    }
+  }
+  if (isDoorType(rec.type) && rec.lock) return { ok: false, reason: 'remove_code_lock_first', message: 'Remove the Code Lock before picking up this door.' };
+  if (inventoryFreeFor(rec.type) < 1) return { ok: false, reason: 'inventory_full', message: 'Your inventory is full.' };
+  // Same reach sphere as the room: eye -> (x, base + 0.5, z) <= 8 + 0.5 m.
+  const dist = Math.hypot((Number(rec.x) || 0) - camera.position.x, ((Number(rec.base) || 0) + 0.5) - camera.position.y, (Number(rec.z) || 0) - camera.position.z);
+  if (dist > BUILD_REACH + 0.5) return { ok: false, reason: 'too_far', message: 'That deployable is too far away to pick up.' };
+  return { ok: true, reason: null, message: '' };
+}
+function hammerHit() {
+  const hit = hammerDeployTarget();
+  if (!hit) return { ok: false, reason: 'no_target' };
+  const rec = hit.rec;
+  const pre = hammerPickupPrecheck(rec);
+  if (!pre.ok) {
+    deployNotice(pre.message);
+    deployLastReject = { kind: 'pickup', uid: deployUidOf(rec), type: rec.type, reason: pre.reason, at: performance.now() };
+    return { ok: false, reason: pre.reason, rec };
+  }
+  if (MP && MP.online) {
+    const uid = deployUidOf(rec);
+    let sent = false;
+    if (typeof MP.publishDeployPickup === 'function') sent = !!MP.publishDeployPickup(rec);
+    else if (MP.client && typeof MP.client.op === 'function') sent = !!MP.client.op('deploy:pickup', { uid });
+    if (!sent) { deployNotice('Could not send the pickup request.'); return { ok: false, reason: 'send_failed', rec }; }
+    deployLastReject = null;
+    return { ok: true, pending: true, rec, uid };
+  }
+  // Offline solo: no room to validate; the same pre-checks just passed, so
+  // return the item through the ordinary inventory path and remove the record.
+  const added = addItem(rec.type, 1);
+  if (added < 0) { deployNotice('Your inventory is full.'); return { ok: false, reason: 'inventory_full', rec }; }
+  removeDeployable(rec);
+  deployLastReject = null;
+  return { ok: true, pickedUp: true, rec };
+}
+// deploy:pickup:rejected bookkeeping (stage 17's own chat feedback stays the
+// user-facing message; this only records the last refusal for probes).
+function applyDeployPickupRejected(msg) {
+  deployLastReject = { kind: 'pickup', uid: (msg && msg.uid) || null, reason: (msg && msg.reason) || 'rejected', at: performance.now() };
+  return true;
+}
+
+// ---- Input wiring: E-up, wedge clicks, blur, dialog keys -------------------
+document.addEventListener('keyup', (e) => {
+  if (e.code !== 'KeyE') return;
+  if (bagHold) {
+    const h = bagHold; bagHold = null;
+    if (h.active && bagRadialOpen) { chooseBagRadialIndex(null); }
+    // A tap on your own bag has no action: E is only the hold-to-open gesture.
+    return;
+  }
+  if (cupboardHold) {
+    const h = cupboardHold; cupboardHold = null;
+    if (h.active && cupboardRadialOpen) { chooseCupboardRadialIndex(null); }
+    else if (h.rec && DEPLOY.placed.includes(h.rec)) tapCupboardSelfAuth(h.rec);
+    return;
+  }
+});
+if (radialEl) {
+  radialEl.addEventListener('click', (e) => {
+    const t = e.target;
+    const w = t && t.closest ? t.closest('.wedge') : null;
+    if (!w || !radialEl.contains(w)) return;
+    if (bagRadialOpen) {
+      e.preventDefault(); e.stopPropagation();
+      bagHold = null;
+      chooseBagRadialIndex(Number(w.dataset.idx));
+    } else if (cupboardRadialOpen) {
+      e.preventDefault(); e.stopPropagation();
+      cupboardHold = null;
+      chooseCupboardRadialIndex(Number(w.dataset.idx));
+    }
+  });
+}
+window.addEventListener('blur', () => {
+  if (bagRadialOpen) closeBagRadial(false);
+  if (cupboardRadialOpen) closeCupboardRadial(false);
+  bagHold = null; cupboardHold = null;
+});
+if (bagNameInputEl) {
+  bagNameInputEl.addEventListener('input', () => {
+    if (bagDialogOpen && bagDialogNotice) { bagDialogNotice = ''; if (bagDialogNoticeEl) bagDialogNoticeEl.textContent = ''; }
+  });
+}
+if (bagDialogConfirmEl) {
+  bagDialogConfirmEl.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); submitBagRename(); });
+}
+if (bagDialogCancelEl) {
+  bagDialogCancelEl.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); closeBagDialog(true); });
+}
+// Capture-phase dialog keyboard: Enter confirms rename, Esc cancels, Tab stays
+// in the dialog, and no gameplay hotkey (E/Tab/Q/Escape) leaks through to
+// stage 08's document keydown while the modal is up.
+document.addEventListener('keydown', (e) => {
+  if (!bagDialogOpen) return;
+  if (e.code === 'Escape') {
+    e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+    if (!e.repeat) closeBagDialog(true);
+    return;
+  }
+  if (e.code === 'Tab') { e.preventDefault(); e.stopPropagation(); return; }
+  if (e.code === 'Enter' || e.code === 'NumpadEnter') {
+    e.preventDefault(); e.stopPropagation();
+    if (!e.repeat && bagDialogMode === 'rename') submitBagRename();
+  }
+}, true);
+
+// ---- Probe / automation API (lead exposes under window.__island) -----------
+function bagInfo(rec) {
+  if (!rec) return null;
+  return {
+    id: rec.id, uid: deployUidOf(rec), netUid: rec.netUid || null,
+    name: rec.name || SLEEPING_BAG_DEFAULT_NAME, owner: sleepingBagOwnerId(rec),
+    x: rec.x, z: rec.z, base: rec.base, yaw: rec.yaw,
+    hostId: rec.hostId != null ? rec.hostId : null, supportType: rec.supportType || 'ground',
+    cooldownUntil: Number(rec.cooldownUntil) || 0,
+    width: rec.width, depth: rec.depth, height: rec.height,
+  };
+}
+function cupboardInfo(rec) {
+  if (!rec) return null;
+  return {
+    id: rec.id, uid: deployUidOf(rec), netUid: rec.netUid || null,
+    owner: rec.owner || rec.netOwner || null,
+    authorized: Array.isArray(rec.authorized) ? rec.authorized.slice() : [],
+    x: rec.x, z: rec.z, base: rec.base, yaw: rec.yaw,
+    hostId: rec.hostId != null ? rec.hostId : null, supportType: rec.supportType || '',
+    width: rec.width, depth: rec.depth, height: rec.height,
+    colliderActive: !!rec.colliderActive,
+  };
+}
+function resolveDeployArg(v, type) {
+  if (v && typeof v === 'object' && DEPLOY.placed.includes(v)) return v;
+  if (typeof v === 'string' && v) {
+    const byUid = DEPLOY.placed.find((q) => (type ? q.type === type : true) && (q.netUid === v || deployUidOf(q) === v));
+    if (byUid) return byUid;
+  }
+  const n = Number(v);
+  if (Number.isFinite(n)) {
+    const byId = DEPLOY.placed.find((q) => (type ? q.type === type : true) && q.id === n);
+    if (byId) return byId;
+  }
+  return type === 'sleeping_bag' ? bagUnderCrosshair() : type === 'tool_cupboard' ? cupboardUnderCrosshair() : null;
+}
+const bagAPI = {
+  get all() { return DEPLOY.placed.filter((q) => q.type === 'sleeping_bag'); },
+  get owned() { const me = currentPlayerIdentity(); return DEPLOY.placed.filter((q) => q.type === 'sleeping_bag' && sleepingBagOwnerId(q) === me); },
+  get radialOpen() { return bagRadialOpen; },
+  get radialHi() { return bagRadialHi; },
+  get radialRec() { return bagRadialRec ? bagInfo(bagRadialRec) : null; },
+  get dialogOpen() { return bagDialogOpen; },
+  get dialogMode() { return bagDialogMode; },
+  get dialogNotice() { return bagDialogNotice; },
+  get dialogPending() { return bagDialogPending; },
+  get dialogRec() { return bagDialogRec ? bagInfo(bagDialogRec) : null; },
+  get heldGesture() { return bagHold ? { uid: deployUidOf(bagHold.rec), t: bagHold.t, active: bagHold.active } : null; },
+  get lastReject() { return deployLastReject && deployLastReject.kind === 'bag' ? { ...deployLastReject } : null; },
+  get config() {
+    return { width: SLEEPING_BAG_SPEC.width, depth: SLEEPING_BAG_SPEC.depth, height: SLEEPING_BAG_SPEC.height,
+      reach: DEPLOY_E_REACH, holdTime: DEPLOY_HOLD_TIME, nameMax: SLEEPING_BAG_NAME_MAX,
+      defaultName: SLEEPING_BAG_DEFAULT_NAME, rotationStep: Math.PI / 2 };
+  },
+  underCrosshair: () => bagInfo(bagUnderCrosshair()),
+  openRadial: (recOrUid) => { const rec = resolveDeployArg(recOrUid, 'sleeping_bag'); return rec ? openBagRadial(rec) : false; },
+  closeRadial: closeBagRadial,
+  hoverWedge: (k) => { if (!bagRadialOpen) return false; actionRadialHoverWedge(k, 2); updateBagRadialHighlight(); return bagRadialHi === Number(k); },
+  hoverHub: () => { if (!bagRadialOpen) return false; mouse.x = Math.round(window.innerWidth / 2); mouse.y = Math.round(window.innerHeight / 2); positionRadialCursor(); updateBagRadialHighlight(); return bagRadialHi === -1; },
+  choose: (index) => chooseBagRadialIndex(index),
+  act: (index, recOrUid) => { const rec = resolveDeployArg(recOrUid, 'sleeping_bag') || bagRadialRec; return rec ? applyBagRadialAction(rec, Number(index)) : false; },
+  openRenameDialog: (recOrUid) => { const rec = resolveDeployArg(recOrUid, 'sleeping_bag'); return rec ? openBagRenameDialog(rec) : false; },
+  openGiveDialog: (recOrUid) => { const rec = resolveDeployArg(recOrUid, 'sleeping_bag'); return rec ? openBagGiveDialog(rec) : false; },
+  closeDialog: closeBagDialog,
+  cancel: () => cancelDeployOverlay(true),
+  setDialogInput: (text) => {
+    if (!bagDialogOpen || bagDialogMode !== 'rename' || !bagNameInputEl) return false;
+    bagNameInputEl.value = String(text == null ? '' : text);
+    bagDialogNotice = ''; updateBagDialogUI(); return true;
+  },
+  rename: (name, recOrUid) => {
+    if (!bagDialogOpen || bagDialogMode !== 'rename') {
+      const rec = resolveDeployArg(recOrUid, 'sleeping_bag');
+      if (!rec || !openBagRenameDialog(rec)) return false;
+    }
+    if (name !== undefined && bagNameInputEl) bagNameInputEl.value = String(name);
+    return submitBagRename();
+  },
+  give: (to, recOrUid) => {
+    if (!bagDialogOpen || bagDialogMode !== 'give') {
+      const rec = resolveDeployArg(recOrUid, 'sleeping_bag');
+      if (!rec || !openBagGiveDialog(rec)) return false;
+    }
+    if (to === undefined || to === null) return true;
+    return chooseBagGiveTarget(to);
+  },
+  givePlayers: bagGivePlayers,
+  chooseGiveTarget: chooseBagGiveTarget,
+  submitRename: submitBagRename,
+  stopHold: () => { bagHold = null; return true; },
+  state: () => ({
+    radialOpen: bagRadialOpen, radialHi: bagRadialHi, radialUid: bagRadialRec ? deployUidOf(bagRadialRec) : null,
+    dialogOpen: bagDialogOpen, dialogMode: bagDialogMode, dialogNotice: bagDialogNotice,
+    dialogUid: bagDialogRec ? deployUidOf(bagDialogRec) : null,
+    hold: bagHold ? { t: bagHold.t, active: bagHold.active, uid: deployUidOf(bagHold.rec) } : null,
+    overlayOpen: deployUiBlocking(),
+    bags: DEPLOY.placed.filter((q) => q.type === 'sleeping_bag').map(bagInfo),
+  }),
+};
+const cupboardAPI = {
+  get all() { return DEPLOY.placed.filter((q) => q.type === 'tool_cupboard'); },
+  get radialOpen() { return cupboardRadialOpen; },
+  get radialHi() { return cupboardRadialHi; },
+  get radialRec() { return cupboardRadialRec ? cupboardInfo(cupboardRadialRec) : null; },
+  get radialLabels() { return cupboardRadialOpen && cupboardRadialRec ? cupboardRadialEntries(cupboardRadialRec).map((e) => e.label) : []; },
+  get radialDisabled() { return cupboardRadialOpen && cupboardRadialRec ? cupboardRadialEntries(cupboardRadialRec).map((e) => !!e.disabled) : []; },
+  get radialKeys() { return cupboardRadialOpen && cupboardRadialRec ? cupboardRadialEntries(cupboardRadialRec).map((e) => e.key) : []; },
+  get heldGesture() { return cupboardHold ? { uid: deployUidOf(cupboardHold.rec), t: cupboardHold.t, active: cupboardHold.active } : null; },
+  get lastReject() { return deployLastReject && deployLastReject.kind === 'cupboard' ? { ...deployLastReject } : null; },
+  get config() {
+    return { width: TOOL_CUPBOARD_SPEC.width, depth: TOOL_CUPBOARD_SPEC.depth, height: TOOL_CUPBOARD_SPEC.height,
+      reach: DEPLOY_E_REACH, holdTime: DEPLOY_HOLD_TIME, protectionRadius: TOOL_CUPBOARD_RADIUS,
+      minSeparation: TOOL_CUPBOARD_MIN_SEPARATION, rotationStep: Math.PI / 2 };
+  },
+  underCrosshair: () => cupboardInfo(cupboardUnderCrosshair()),
+  openRadial: (recOrUid) => { const rec = resolveDeployArg(recOrUid, 'tool_cupboard'); return rec ? openCupboardRadial(rec) : false; },
+  closeRadial: closeCupboardRadial,
+  hoverWedge: (k) => { if (!cupboardRadialOpen) return false; actionRadialHoverWedge(k, 2); updateCupboardRadialUI(); return cupboardRadialHi === Number(k); },
+  hoverHub: () => { if (!cupboardRadialOpen) return false; mouse.x = Math.round(window.innerWidth / 2); mouse.y = Math.round(window.innerHeight / 2); positionRadialCursor(); updateCupboardRadialUI(); return cupboardRadialHi === -1; },
+  choose: (index) => chooseCupboardRadialIndex(index),
+  act: (index, recOrUid) => { const rec = resolveDeployArg(recOrUid, 'tool_cupboard') || cupboardRadialRec; return rec ? applyCupboardRadialAction(rec, Number(index)) : false; },
+  tap: (recOrUid) => { const rec = resolveDeployArg(recOrUid, 'tool_cupboard'); return rec ? tapCupboardSelfAuth(rec) : false; },
+  setSelf: (authorized, recOrUid) => { const rec = resolveDeployArg(recOrUid, 'tool_cupboard'); return rec ? sendCupboardSetSelf(rec, authorized) : false; },
+  clear: (recOrUid) => { const rec = resolveDeployArg(recOrUid, 'tool_cupboard'); return rec ? sendCupboardClear(rec) : false; },
+  isAuthorized: (recOrUid) => { const rec = resolveDeployArg(recOrUid, 'tool_cupboard'); return rec ? cupboardRadialMine(rec) : false; },
+  authorized: (recOrUid) => { const rec = resolveDeployArg(recOrUid, 'tool_cupboard'); return rec && Array.isArray(rec.authorized) ? rec.authorized.slice() : []; },
+  at: (x, z) => cupboardInfo(cupboardAt(x, z)),
+  allowsAt: (x, z) => cupboardAllowsAt(x, z),
+  coveredBy: (x, z) => cupboardInfo(cupboardAt(x, z)),
+  spacingConflictAt: (x, z) => cupboardInfo(cupboardSpacingConflict(x, z)),
+  coverReasonAt: (x, z) => coverCupboardReason(x, z),
+  stopHold: () => { cupboardHold = null; return true; },
+  state: () => ({
+    radialOpen: cupboardRadialOpen, radialHi: cupboardRadialHi, radialUid: cupboardRadialRec ? deployUidOf(cupboardRadialRec) : null,
+    radialLabels: cupboardRadialOpen && cupboardRadialRec ? cupboardRadialEntries(cupboardRadialRec).map((e) => e.label) : [],
+    radialDisabled: cupboardRadialOpen && cupboardRadialRec ? cupboardRadialEntries(cupboardRadialRec).map((e) => !!e.disabled) : [],
+    hold: cupboardHold ? { t: cupboardHold.t, active: cupboardHold.active, uid: deployUidOf(cupboardHold.rec) } : null,
+    overlayOpen: deployUiBlocking(),
+    cupboards: DEPLOY.placed.filter((q) => q.type === 'tool_cupboard').map(cupboardInfo),
+  }),
+};
+const hammerPickupAPI = {
+  get lastReject() { return deployLastReject && deployLastReject.kind === 'pickup' ? { ...deployLastReject } : null; },
+  target: () => {
+    const h = hammerDeployTarget();
+    if (!h) return null;
+    const rec = h.rec, pre = hammerPickupPrecheck(rec);
+    return { id: rec.id, uid: deployUidOf(rec), type: rec.type, distance: h.distance, owner: sleepingBagOwnerId(rec),
+      own: sleepingBagOwnerId(rec) === currentPlayerIdentity(), pickable: pre.ok, reason: pre.reason || null, message: pre.message || '' };
+  },
+  precheck: (recOrUid) => {
+    const rec = recOrUid == null ? (hammerDeployTarget() || {}).rec : resolveDeployArg(recOrUid);
+    return rec ? hammerPickupPrecheck(rec) : { ok: false, reason: 'no_target', message: '' };
+  },
+  hit: hammerHit,
+  pickUp: hammerHit,
+};
+const deployExtrasAPI = {
+  get specs() { return { sleeping_bag: { ...SLEEPING_BAG_SPEC }, tool_cupboard: { ...TOOL_CUPBOARD_SPEC } }; },
+  furnitureSpecFor, isRotatableDeployable,
+  get overlayOpen() { return deployUiBlocking(); },
+  get lastReject() { return deployLastReject ? { ...deployLastReject } : null; },
+  get bagHold() { return bagHold ? { t: bagHold.t, active: bagHold.active, uid: deployUidOf(bagHold.rec) } : null; },
+  get cupboardHold() { return cupboardHold ? { t: cupboardHold.t, active: cupboardHold.active, uid: deployUidOf(cupboardHold.rec) } : null; },
+  underCrosshair: () => ({ bag: bagInfo(bagUnderCrosshair()), cupboard: cupboardInfo(cupboardUnderCrosshair()) }),
+  cupboardAt: (x, z) => cupboardInfo(cupboardAt(x, z)),
+  cupboardAllowsAt: (x, z, id) => cupboardAllowsAt(x, z, id),
+  cupboardSpacingConflict: (x, z) => cupboardInfo(cupboardSpacingConflict(x, z)),
+  coverCupboardReason: (x, z, id) => coverCupboardReason(x, z, id),
+  groundCandidateAt: (x, z, baseYaw = 0, rotQ = 0) => sleepingBagGroundCandidateAt(Number(x) || 0, Number(z) || 0, Number(baseYaw) || 0, Number(rotQ) || 0),
+  cancelDeployOverlay, updateDeployHold, deployUiBlocking,
+  applyRemoteBagUpdate, applyRemoteCupboardSet, handleBagRejected, handleCupboardRejected, handleBagUpdateUi,
 };
