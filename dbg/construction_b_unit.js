@@ -458,7 +458,13 @@ function addTownhouseTrees(r, site, count) {
         // site's already-known source rows (never discovers new sites).
         if (saved) {
           const rC = mk('construction_b_legacy_restore'); rC.worldView.treeCatalog.clear(); rC.worldView.resourceCatalog.clear(); rC.worldView.hempCatalog.clear();
+          // A fresh post-restart room has no world records until restore.
+          rC.world.trees.clear(); rC.world.resources.clear(); rC.world.hemp.clear();
           const oldSaved = clone(saved); for (const sc of oldSaved.agents.constructions || []) delete sc.sourceCatalog;
+          // A pre-fix save only held tree/node records that were actually hit;
+          // every other scenery slot was still unknown to the server. Model
+          // that legacy shape so the scene-refresh recovery path is exercised.
+          oldSaved.trees = []; oldSaved.resources = [];
           const okC = rC.restoreState(oldSaved);
           const knownBefore = [rC.worldView.treeCatalog.size, rC.worldView.resourceCatalog.size, rC.worldView.hempCatalog.size];
           const cat = catalog();

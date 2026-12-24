@@ -390,6 +390,17 @@ class ActionRuntime {
     return { ok: true, result: { tool: item } };
   }
 
+  // The ONLY point a harvest action may aim at is derived from the live
+  // authoritative world record's CURRENT position. A caller-supplied point is
+  // merely a request: it can be stale after a client-respawn relocated the
+  // same slot, and it can never create or stand in for a world entity.
+  _harvestAnchor(entry) {
+    if (!entry) return null;
+    const x = Number(entry.x), y = Number(entry.y), z = Number(entry.z);
+    if (![x, y, z].every(Number.isFinite)) return null;
+    return [x, y + 0.5, z];
+  }
+
   _prepareGather(rec, act) {
     const params = act.params, p = rec.player;
     const kind = params.kind;
@@ -407,44 +418,63 @@ class ActionRuntime {
       } };
     }
     if (countInventory(rec, tool) < 1) return { ok: false, reason: 'missing_tool', detail: { tool } };
-    const point = pointOf(params.point || params.hit);
-    if (!point) return { ok: false, reason: 'missing_hit_point' };
-    const near = this._nearTarget(rec, point, CHOP_REACH);
-    if (near) return { ok: false, reason: near };
+    // The requested aim point still has to be a plausible in-reach facing
+    // point (keeps the ordinary protocol validation), but it is not the
+    // target: the anchor below is what actually gets hit and paid out.
+    const requested = pointOf(params.point || params.hit);
+    if (!requested) return { ok: false, reason: 'missing_hit_point' };
+    const nearRequested = this._nearTarget(rec, requested, CHOP_REACH);
+    if (nearRequested) return { ok: false, reason: nearRequested };
     const cfg = SWING_CFG[tool];
     const interval = toolSwingInterval(tool, targetKind);
     const cd = this.cooldowns.get(rec.id) || 0;
     if (this.nowMs + 1e-9 < cd) return { ok: false, reason: 'cooldown', detail: { remainingMs: Math.ceil(cd - this.nowMs) } };
-    const data = { kind, point, tool };
+    const data = { kind, tool };
+    let anchor;
     if (kind === 'tree' || kind === 'log') {
       const index = Number(params.index !== undefined ? params.index : params.i);
       if (!Number.isSafeInteger(index) || index < 0 || index > 200000) return { ok: false, reason: 'bad_target_index' };
       const map = kind === 'tree' ? this.room.world.trees : this.room.world.logs;
       const entry = map.get(index);
-      if (kind === 'tree' && entry && (entry.state !== 'alive' || entry.health <= 0)) return { ok: false, reason: 'target_gone' };
-      if (kind === 'log' && entry && (!entry.alive || entry.gone || entry.health <= 0)) return { ok: false, reason: 'target_gone' };
+      // A missing world record is NOT a fresh full-health target. Existence is
+      // a fact owned by room.world, never invented by an action.
+      if (!entry) return { ok: false, reason: 'target_gone' };
+      if (kind === 'tree' && (entry.state !== 'alive' || !(entry.health > 0))) return { ok: false, reason: 'target_gone' };
+      if (kind === 'log' && (!entry.alive || entry.gone || !(entry.health > 0))) return { ok: false, reason: 'target_gone' };
+      anchor = this._harvestAnchor(entry);
+      if (!anchor) return { ok: false, reason: 'target_unpositioned' };
       // Exact next-hit share from the shared cumulative integer schedule.
       const hits = kind === 'tree' ? TREE_HITS : LOG_HITS;
       const base = kind === 'tree' ? TREE_WOOD_TOTAL : LOG_WOOD_TOTAL;
-      const remaining = entry && Number.isFinite(Number(entry.health)) ? Number(entry.health) : hits;
-      const hitNo = Math.max(1, Math.min(hits, hits - Math.max(0, remaining) + 1));
+      const remaining = Math.max(0, Number(entry.health));
+      const hitNo = Math.max(1, Math.min(hits, hits - remaining + 1));
       const gain = toolYieldForHit(tool, base, hits, hitNo);
       if (gain > 0 && inventoryCapacity(rec, 'wood') < gain) return { ok: false, reason: 'no_space' };
       data.index = index;
     } else {
       const id = cleanText(params.id, 64, '');
-      const type = params.nodeType || params.resourceType;
-      if (!Object.prototype.hasOwnProperty.call(RESOURCE_TYPES, type || '')) return { ok: false, reason: 'unknown_resource_type' };
-      if (!/^[a-z_]+-\d+$/.test(id) || !id.startsWith(type + '-')) return { ok: false, reason: 'bad_resource_id' };
+      const paramType = params.nodeType || params.resourceType;
+      if (!Object.prototype.hasOwnProperty.call(RESOURCE_TYPES, paramType || '')) return { ok: false, reason: 'unknown_resource_type' };
+      if (!/^[a-z_]+-\d+$/.test(id) || !id.startsWith(paramType + '-')) return { ok: false, reason: 'bad_resource_id' };
       const entry = this.room.world.resources.get(id);
-      if (entry && (!entry.alive || entry.health <= 0)) return { ok: false, reason: 'target_gone' };
-      const hitNo = Math.max(1, (Number(entry && entry.hitsTaken) || 0) + 1);
+      if (!entry) return { ok: false, reason: 'target_gone' };
+      const type = RESOURCE_TYPES[entry.type] ? entry.type : paramType;
+      if (!RESOURCE_TYPES[type] || !id.startsWith(type + '-')) return { ok: false, reason: 'bad_resource_id' };
+      if (entry.alive === false || !(entry.health > 0)) return { ok: false, reason: 'target_gone' };
+      anchor = this._harvestAnchor(entry);
+      if (!anchor) return { ok: false, reason: 'target_unpositioned' };
+      const hitNo = Math.max(1, (Number(entry.hitsTaken) || 0) + 1);
       for (const [item, total] of Object.entries(RESOURCE_TYPES[type].rewards)) {
         const amount = toolYieldForHit(tool, total, RESOURCE_NODE_HITS, hitNo);
         if (amount > 0 && inventoryCapacity(rec, item) < amount) return { ok: false, reason: 'no_space' };
       }
       data.id = id; data.nodeType = type;
     }
+    // The actor must really be at the live entity's current position. A stale
+    // requested point near an emptied spot cannot satisfy this.
+    const nearAnchor = this._nearTarget(rec, anchor, CHOP_REACH);
+    if (nearAnchor) return { ok: false, reason: nearAnchor };
+    data.point = anchor;
     act.data = data;
     p.swing = { tool, t: 0 };
     this.cooldowns.set(rec.id, this.nowMs + interval * 1000);
@@ -455,24 +485,30 @@ class ActionRuntime {
     const id = cleanText(act.params.id || act.params.hempId, 64, '');
     if (!/^hemp-\d+$/.test(id)) return { ok: false, reason: 'bad_hemp_id' };
     const entry = this.room.world.hemp.get(id);
-    if (entry && !entry.alive) return { ok: false, reason: 'target_gone' };
-    const point = pointOf(act.params.point);
-    if (!point) return { ok: false, reason: 'missing_hit_point' };
-    const near = this._nearTarget(rec, point, CHOP_REACH);
+    if (!entry || entry.alive === false) return { ok: false, reason: 'target_gone' };
+    const requested = pointOf(act.params.point);
+    if (!requested) return { ok: false, reason: 'missing_hit_point' };
+    const nearRequested = this._nearTarget(rec, requested, CHOP_REACH);
+    if (nearRequested) return { ok: false, reason: nearRequested };
+    const anchor = this._harvestAnchor(entry);
+    if (!anchor) return { ok: false, reason: 'target_unpositioned' };
+    const near = this._nearTarget(rec, anchor, CHOP_REACH);
     if (near) return { ok: false, reason: near };
     if (inventoryCapacity(rec, HEMP_REWARD.item) < HEMP_REWARD.count) return { ok: false, reason: 'no_space' };
-    act.data = { id, point };
+    act.data = { id, point: anchor };
     return { ok: true, windupMs: 220, durationMs: 450 };
   }
 
   _impactHemp(rec, act) {
     const d = act.data, entry = this.room.world.hemp.get(d.id);
-    if (entry && !entry.alive) return { ok: false, reason: 'target_gone' };
+    if (!entry || entry.alive === false) return { ok: false, reason: 'target_gone' };
+    const anchor = this._harvestAnchor(entry);
+    if (!anchor || this._nearTarget(rec, anchor, CHOP_REACH)) return { ok: false, reason: 'target_gone' };
     if (inventoryCapacity(rec, HEMP_REWARD.item) < HEMP_REWARD.count) return { ok: false, reason: 'no_space' };
     addInventory(rec, HEMP_REWARD.item, HEMP_REWARD.count);
     // Keep the physical plant's location/scale fields so snapshot/restore and
     // a later /buildstatus scene refresh still know where this bush was.
-    this.room.world.hemp.set(d.id, { ...(entry || {}), alive: false, pickedBy: rec.id, pickedAt: Date.now() });
+    this.room.world.hemp.set(d.id, { ...entry, alive: false, pickedBy: rec.id, pickedAt: Date.now() });
     const gained = { [HEMP_REWARD.item]: HEMP_REWARD.count };
     this.room.broadcast({ t: 'hemp:pick', id: d.id, alive: false, by: rec.id, gained });
     return { ok: true, result: { kind: 'hemp', id: d.id, gained } };
@@ -493,8 +529,10 @@ class ActionRuntime {
     const hit = this._hitPayload(rec, act);
     if (d.kind === 'tree' || d.kind === 'log') {
       if (d.kind === 'tree') {
-        const t = w.trees.get(d.index) || { health: TREE_HITS, state: 'alive' };
-        if (t.state !== 'alive' || t.health <= 0) return { ok: false, reason: 'target_gone' };
+        const t = w.trees.get(d.index);
+        if (!t || t.state !== 'alive' || !(t.health > 0)) return { ok: false, reason: 'target_gone' };
+        const anchor = this._harvestAnchor(t);
+        if (!anchor || this._nearTarget(rec, anchor, CHOP_REACH)) return { ok: false, reason: 'target_gone' };
         const hitNo = Math.max(1, Math.min(TREE_HITS, TREE_HITS - Math.max(0, Number(t.health)) + 1));
         const wood = toolYieldForHit(d.tool, TREE_WOOD_TOTAL, TREE_HITS, hitNo);
         if (wood > 0 && inventoryCapacity(rec, 'wood') < wood) return { ok: false, reason: 'no_space' };
@@ -510,8 +548,10 @@ class ActionRuntime {
         this.room.broadcast({ t: 'tree:hit', i: d.index, health: t.health, state: t.state, by: rec.id, fell, hit, fallDir: t.fallDir || [1, 0], tool: d.tool, gained: { wood } });
         return { ok: true, result: { kind: 'tree', index: d.index, tool: d.tool, health: t.health, state: t.state, fell, gained: { wood } } };
       }
-      const log = w.logs.get(d.index) || { health: LOG_HITS, alive: true, gone: false };
-      if (!log.alive || log.gone || log.health <= 0) return { ok: false, reason: 'target_gone' };
+      const log = w.logs.get(d.index);
+      if (!log || !log.alive || log.gone || !(log.health > 0)) return { ok: false, reason: 'target_gone' };
+      const anchor = this._harvestAnchor(log);
+      if (!anchor || this._nearTarget(rec, anchor, CHOP_REACH)) return { ok: false, reason: 'target_gone' };
       const hitNo = Math.max(1, Math.min(LOG_HITS, LOG_HITS - Math.max(0, Number(log.health)) + 1));
       const wood = toolYieldForHit(d.tool, LOG_WOOD_TOTAL, LOG_HITS, hitNo);
       if (wood > 0 && inventoryCapacity(rec, 'wood') < wood) return { ok: false, reason: 'no_space' };
@@ -522,8 +562,10 @@ class ActionRuntime {
       this.room.broadcast({ t: 'log:hit', i: d.index, health: log.health, alive: log.alive, by: rec.id, hit, tool: d.tool, gained: { wood } });
       return { ok: true, result: { kind: 'log', index: d.index, tool: d.tool, health: log.health, alive: log.alive, gained: { wood } } };
     }
-    const node = w.resources.get(d.id) || { health: RESOURCE_NODE_HITS, hitsTaken: 0, alive: true };
-    if (node.alive === false || node.health <= 0) return { ok: false, reason: 'target_gone' };
+    const node = w.resources.get(d.id);
+    if (!node || node.alive === false || !(node.health > 0)) return { ok: false, reason: 'target_gone' };
+    const anchor = this._harvestAnchor(node);
+    if (!anchor || this._nearTarget(rec, anchor, CHOP_REACH)) return { ok: false, reason: 'target_gone' };
     const hitNo = Math.max(0, Number(node.hitsTaken) || 0) + 1;
     const rewards = RESOURCE_TYPES[d.nodeType].rewards, gained = {};
     for (const [item, total] of Object.entries(rewards)) {

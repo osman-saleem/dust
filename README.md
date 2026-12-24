@@ -4333,6 +4333,14 @@ The two unit probes need no server.
   metal tree/log/node yields + timings + `wrong_tool`, bot Tool Cupboard gate,
   `cupboard_authorize` idempotence/broadcast, bag ground/foundation placement,
   Tool Cupboard foundation-only + `authorized: []`, OBB overlap. **13/13.**
+- `node dbg/gather_world_truth_unit.js` — **14 checks**: harvest targets come
+  only from authoritative room.world records (never a WorldView catalog row or
+  a lazy default); re-reporting a live scenery row never resets health/state;
+  legacy live records get their missing position backfilled; a client-respawn
+  relocation of a tree/node/hemp slot is followed at its NEW position while the
+  stale spot is refused `out_of_range` with no payout; a missing record is
+  null/non-target and is refused `target_gone` at prepare and impact with no
+  fabricated record. **14/14.**
 - `BASE_URL=... SHOT=1 node dbg/base_game_identity_browser.js` — **19 checks**:
   fresh Rock+Torch starter, ME/operator token + reload + extra-tab distinct
   player, full 36-icon catalog audit (zero flat icons, 256² RGBA PNGs), real

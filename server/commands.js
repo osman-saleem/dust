@@ -1520,7 +1520,6 @@ function prepareBlueprintCommand(room, client, args, payload) {
     const info = view.addHemp(raw);
     if (!info) continue;
     regHemp.push(info);
-    if (!room.world.hemp.has(info.id)) room.world.hemp.set(info.id, { alive: true, x: info.x, y: info.y, z: info.z, scale: info.scale, yaw: info.yaw });
   }
   // Same radii /basegen uses for live obstacles; these are the nearby rendered
   // resource/tree rows the client reported (world maps may not hold them yet).
@@ -1670,7 +1669,6 @@ function buildStatusCommand(room, client, args, payload = {}) {
       }
       const info = view.addHemp(raw);
       if (info) {
-        if (!room.world.hemp.has(info.id)) room.world.hemp.set(info.id, { alive: true, x: info.x, y: info.y, z: info.z, scale: info.scale, yaw: info.yaw });
         cat.hemp = (cat.hemp || []).filter((h) => h.id !== info.id).concat([info]); refreshed++;
       }
     }
