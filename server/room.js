@@ -150,7 +150,7 @@ class Room {
       logs: [...w.logs.entries()].map(([i, t]) => ({ i, ...t })),
       resources: [...w.resources.entries()].map(([id, t]) => ({ id, ...t })),
       hemp: [...w.hemp.entries()].map(([id, t]) => ({ id, ...t })),
-      berries: [...w.berries.entries()].map(([id, t]) => ({ id, picked: { ...t.picked } })),
+      berries: [...w.berries.entries()].map(([id, t]) => ({ ...t, id, picked: { ...t.picked } })),
       builds: [...w.builds.values()],
       deployables: [...w.deployables.values()].map((rec) => ({
         uid: rec.uid, owner: rec.owner, nid: rec.nid, type: rec.type, data: rec.data,
@@ -2177,7 +2177,9 @@ class Room {
       const ripe = [];
       for (const [index, at] of Object.entries(rec.picked)) if (now - Number(at) >= BERRY_REGROW_MS) { delete rec.picked[index]; ripe.push(Number(index)); }
       if (ripe.length) this.broadcast({ t: 'berry:ripe', id, berries: ripe, by: 'server' });
-      if (!Object.keys(rec.picked).length) this.world.berries.delete(id);
+      // A registered bush (with a real position) stays in the world as an
+      // empty, regrowing bush; only a legacy picked-only stub is dropped.
+      if (!Object.keys(rec.picked).length && !Number.isFinite(Number(rec.x))) this.world.berries.delete(id);
     }
     // Scripted bot controllers share the room clock but replicate through the
     // normal player:state message; they never run their own timers or sockets.
@@ -2296,7 +2298,7 @@ class Room {
       logs: [...w.logs.entries()].map(([i, t]) => ({ ...t, i })),
       resources: [...w.resources.entries()].map(([id, t]) => ({ ...t, id })),
       hemp: [...w.hemp.entries()].map(([id, t]) => ({ ...t, id })),
-      berries: [...w.berries.entries()].map(([id, t]) => ({ id, picked: { ...t.picked } })),
+    berries: [...w.berries.entries()].map(([id, t]) => ({ ...t, id, picked: { ...t.picked } })),
       builds: [...w.builds.values()].map((b) => ({ ...b, tier: building.normalizeTier(b.tier) })),
       deployables,
       drops,
@@ -2392,7 +2394,14 @@ class Room {
         const i = Number(index), stamp = Number(at);
         if (Number.isInteger(i) && i >= 0 && i < 64 && Number.isFinite(stamp)) picked[String(i)] = stamp;
       }
-      if (Object.keys(picked).length) w.berries.set(raw.id, { picked });
+      const kept = { picked };
+      if (Number.isFinite(Number(raw.x)) && Number.isFinite(Number(raw.z))) {
+        kept.x = Number(raw.x); kept.y = Number.isFinite(Number(raw.y)) ? Number(raw.y) : 0; kept.z = Number(raw.z);
+        if (Number.isFinite(Number(raw.radius))) kept.radius = Number(raw.radius);
+        if (Number.isFinite(Number(raw.scale))) kept.scale = Number(raw.scale);
+        if (Number.isFinite(Number(raw.yaw))) kept.yaw = Number(raw.yaw);
+      }
+      if (Object.keys(picked).length || Number.isFinite(Number(raw.x))) w.berries.set(raw.id, kept);
     }
 
     for (const raw of Array.isArray(saved.builds) ? saved.builds : []) {

@@ -392,7 +392,9 @@ const placeInv = () => { const inv = new Array(30).fill(null); slot(inv, 'build_
     req.ok && req.command === 'buildrequest' && req.botId === bot.id && site && site.owner === bot.id && site.temporary === false && site.origin === 'buildrequest' &&
     r.agents.bots.size === before.bots && r.world.builds.size === before.builds && r.world.deployables.size === before.deploys && r.baseBlueprints.length === before.bases &&
     site.ledger && Object.values(site.ledger.parts).every((p) => p.state === 'planned' && p.uid === null) && Object.keys(site.ledger.delivered).length === 0 &&
-    site.sources.trees.length > 0 && site.sources.resources.length > 0 && site.sources.hemp.length === 6 && site.ledger.required.rawNeeds.cloth === 30 &&
+    site.sources.trees.length === 0 && site.sources.resources.length === 0 && site.sources.hemp.length === 0 &&
+    r.worldView.treeCatalog.size >= 12 && r.worldView.resourceCatalog.size >= 8 && r.worldView.hempCatalog.size >= 6 &&
+    site.ledger.required.rawNeeds.cloth === 30 &&
     site.ledger.required.bootstrap.wood.hits === 17 && site.ledger.required.bootstrap.stone.hits === 6 && site.ledger.required.harvest.wood.tool === 'stone_axe' && site.blueprint.version === 2 && site.blueprint.style === 'compact',
     { hutReq: hutReq.message, site: site && { id: site.id, owner: site.owner, temporary: site.temporary, origin: site.origin, hemp: site.sources.hemp, src: site.sources, req: site.ledger.required && { raw: site.ledger.required.rawNeeds, boot: site.ledger.required.bootstrap, harv: site.ledger.required.harvest }, ver: site.blueprint.version, style: site.blueprint.style, bots: [before.bots, r.agents.bots.size], world: [before.builds, r.world.builds.size, before.deploys, r.world.deployables.size, before.bases, r.baseBlueprints.length], planned: Object.values(site.ledger.parts).every((p) => p.state === 'planned' && p.uid === null), deliv: Object.keys(site.ledger.delivered).length } });
   // A second request while the only bot already owns the active site is refused cleanly.
@@ -437,7 +439,7 @@ const placeInv = () => { const inv = new Array(30).fill(null); slot(inv, 'build_
   const explicitSite = explicitReq.ok && r4.agents.constructions.get(explicitReq.siteId);
   check('/buildrequest auto and explicit generated styles retry other families and fall back to the compact 1x2 bunk (never the 1x1 hut) when generated bases cannot fit; fallback sites are valid v2 bot blueprints with the full required package',
     autoReq.ok && autoReq.style === 'compact' && autoReq.requestedStyle === 'auto' && autoSite && autoSite.blueprint.style === 'compact' && autoSite.blueprint.layout === blueprints.COMPACT_LAYOUT &&
-    blueprints.isBotEligibleBlueprint(autoSite.blueprint) && autoSite.blueprint.slots.filter((s) => s.required).length === 5 && autoSite.sources.trees.length > 0 && autoSite.sources.hemp.length === 6 &&
+    blueprints.isBotEligibleBlueprint(autoSite.blueprint) && autoSite.blueprint.slots.filter((s) => s.required).length === 5 && autoSite.sources.trees.length === 0 && autoSite.sources.hemp.length === 0 &&
     explicitReq.ok && explicitReq.style === 'compact' && explicitReq.requestedStyle === 'tower' && explicitSite && explicitSite.blueprint.style === 'compact' && r4.agents.constructions.list().length === 2 && r4.agents.bots.size === 2,
     { auto: { ok: autoReq.ok, style: autoReq.style, requested: autoReq.requestedStyle, msg: autoReq.message && autoReq.message.slice(0, 240) }, explicit: { ok: explicitReq.ok, style: explicitReq.style, requested: explicitReq.requestedStyle, msg: explicitReq.message && explicitReq.message.slice(0, 240) }, sites: r4.agents.constructions.list().length });
   } finally { terrain.sampleTerrain = origSampleTerrain; }

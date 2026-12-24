@@ -1918,7 +1918,7 @@ function createGameMultiplayer() {
     // /spawnbot needs a real world-space look-ray hit. screenToGround's normal
     // build-aim fallback would invent a point when looking at the sky, so use
     // strict mode: no hit simply sends no target and the server explains why.
-    if (/^\/(?:spawnbot|spawnnode|spawntree|spawnhemp|tactics|basegen|base|mission|campaign|walkto|buildrequest|buildstatus)(?:\s|$)/i.test(raw.trim())) {
+    if (/^\/(?:spawnbot|spawnnode|spawntree|spawnhemp|tactics|basegen|base|mission|campaign|walkto|buildrequest|buildstatus|explore)(?:\s|$)/i.test(raw.trim())) {
       // /walkto aims at the surface really under the crosshair (real building
       // meshes first: a ground-floor slab inside a roofed hut, a stair tread,
       // or open ground); the other commands keep the strict height-field hit.
@@ -1927,11 +1927,11 @@ function createGameMultiplayer() {
         : screenToGround(window.innerWidth / 2, window.innerHeight / 2, { strict: true });
       if (hit) payload.target = [+hit.x.toFixed(4), +hit.y.toFixed(4), +hit.z.toFixed(4)];
     }
-    if (/^\/(?:work|buildrequest|buildstatus)(?:\s|$)/i.test(raw.trim())) {
+    if (/^\/(?:work|buildrequest|buildstatus|explore)(?:\s|$)/i.test(raw.trim())) {
       const hit = screenToGround(window.innerWidth / 2, window.innerHeight / 2, { strict: true });
       if (hit) {
         payload.target = [+hit.x.toFixed(4), +hit.y.toFixed(4), +hit.z.toFixed(4)];
-        const buildRequestScene = /^\/(?:buildrequest|buildstatus)(?:\s|$)/i.test(raw.trim());
+        const buildRequestScene = /^\/(?:buildrequest|buildstatus|explore)(?:\s|$)/i.test(raw.trim());
         const resourceRadius = buildRequestScene ? 56 : 22, treeRadius = buildRequestScene ? 64 : 42;
         // The rendered deterministic scenery is the catalog source for a
         // construction request/status refresh. Only nearby physical identities/
@@ -1949,7 +1949,14 @@ function createGameMultiplayer() {
           .filter((b) => b && b.alive !== false && Math.hypot(b.x - hit.x, b.z - hit.z) <= treeRadius)
           .sort((a, b) => Math.hypot(a.x - hit.x, a.z - hit.z) - Math.hypot(b.x - hit.x, b.z - hit.z)).slice(0, buildRequestScene ? 48 : 16)
           .map((b) => ({ id: b.id, x: b.x, y: b.y, z: b.z, radius: b.radius, scale: b.scale, yaw: b.yaw, variant: b.variant }));
-        payload.scene = { resources, trees: nearbyTrees, hemp: nearbyHemp };
+        // Slice C: berry bushes are nearby rendered deterministic scenery too.
+        // Only identity/position is registered as WORLD truth (not a bot
+        // source list); bots must perceive a bush and remember it themselves.
+        const nearbyBerries = (typeof berryBushes !== 'undefined' ? berryBushes : [])
+          .filter((b) => b && b.entry && Math.hypot(b.entry.x - hit.x, b.entry.z - hit.z) <= treeRadius)
+          .sort((a, b) => Math.hypot(a.entry.x - hit.x, a.entry.z - hit.z) - Math.hypot(b.entry.x - hit.x, b.entry.z - hit.z)).slice(0, buildRequestScene ? 48 : 16)
+          .map((b) => ({ id: b.id, x: b.entry.x, y: b.entry.y, z: b.entry.z, radius: 0.55 * (b.entry.scale || 1), scale: b.entry.scale || 1, yaw: b.entry.yaw || 0 }));
+        payload.scene = { resources, trees: nearbyTrees, hemp: nearbyHemp, berries: nearbyBerries };
       }
     }
     // /walkto ships the current compact static collision catalog first (same

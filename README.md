@@ -4192,6 +4192,79 @@ The Slice B implementation makes a generated, validated blueprint a goal and let
 - **Follow-up — /builddemo terrain parity with /basegen and live-shed recovery (2026-12-22).** A live shed showed `bad_ground_fit`: the custom /builddemo fitter chose one shared top while the authoritative check demanded each foundation's own local high+0.3, so only the highest foundation passed and dispatch tight-looped. `/builddemo` now uses the same `planBlueprintSite` preflight as `/basegen` (shared top = global peak+0.3, up to 4.5 m sampled relief, deep per-foundation `localLow-0.6` skirts, all entrance rows checked, live scene obstacles, yaw/anchor search). `ActionRuntime` accepts that shared top with the same relief rule and builds the deep skirts; builder stances avoid the new foundation, wall and stair footprints and bodies block foundations; wall-edge occupancy is owner-scoped (numeric fid/e collide across owners); failed orders get a short backoff. Close-range door/furniture placement falls back to the current in-reach position when chooseApproach reports unreachable, then `_impactPlace` pushes the placer's body out of the new solid with NavWorld.resolveBody. Sites persist `sourceCatalog`; after a restart `/buildstatus` can also re-register only the site's already-known source rows from the nearby browser scene for older saves. Verification after this follow-up: `construction_b_unit` **ALL PASS 22/22** (new B5d legacy-save refresh, B10 shared-level sloped shed with an unrelated-owner fid/e record, B11 close-range fallback + self-push-out), real-Edge `construction_b_browser.js` **ALL PASS 5/5**, full unit sweep **45/45 unit probes exit 0 (43 count probes 522/522 checks; breach probes assertion-style PASS)**, required **163/163 on the prior Slice B commit — not rerun after this follow-up because the owner's live server held port 8021**. Offline replay of the owner's saved `main`/`build-1` shed after restart + `/buildstatus build-1` refresh reached 30/30 pieces and 3/3 required deployables in 1442 simulated ticks with zero new order failures.
 - **Honest boundaries.** This is one builder/owner per site, not a multi-builder crew or shared ownership model. Sources are known/provisioned (client scene catalog for `/buildrequest`, explicit fixture lists in probes); organic discovery and survival are Slice C. Structural installs enforce live support-chain/ownership/overlap/terrain-fit rules and the target passes the generator's stability validation, but the runtime does not derive a general stability network for arbitrary non-blueprint structures. Costs are authoritative in the bot ActionRuntime and shared `build:add`/`build:upgrade` paths. The finished flow is verified end-to-end for the generated hut and townhouse; shed and a three-storey tower also completed in development smoke runs, not in the permanent probes. No GOAP/HTN, LLM planner, polygon-navmesh rewrite, organic exploration, tool combat or strategic raid choice is added.
 
+### Bot Slice C — perception, discovery, survival and work choice (owner trial, 2026-12-23)
+
+Implemented on branch `feature/bot-slice-c` on top of the owner-trial base-game
+prerequisites, the Slice A/B retrofit and the harvest world-truth fix. It is
+**not merged to `master`**.
+
+- **Limited knowledge.** `server/agents/knowledge.js` stores per-bot and
+  per-team (`teamId`) records for resource/tree/hemp/berry sightings and
+  familiar structures: position, `observedAt`, live health/ripe count,
+  depletion invalidation, claims (`claim`/`release`), failed-trip backoff and a
+  180 s target window (15 min record TTL). Records are fed only by
+  `WorldView.snapshot` perception (LOS + range) or trusted same-team callouts;
+  a bot never reads the world map for candidates. Knowledge and the
+  `/explore` autonomy flag persist in `Room.exportState()`; claims are
+  re-derived and dropped on restore.
+- **Exploration as an activity.** `server/agents/discovery.js` runs
+  `DiscoveryRuntime` (`room.agents.discovery`): periodic perception, a real
+  shared-mover `goto` exploration script toward seeded dry ring points or a
+  stale remembered location, and re-observation on arrival. Failed trips are
+  remembered with a backoff; a construction `search_for_<item>` gap starts an
+  explore run for that item.
+- **Utility work choice.** Candidates are ranked by terrain-navigator route
+  cost, freshness, familiarity and seeded variation
+  (`room.agents.discovery.candidates(rec, item)` /
+  `knowledge.candidates`). A claimed target is excluded from other bots'
+  candidates. Self-directed bots choose among known wood/stone/cloth/berries
+  (berries are weighted when a need is low) and explore when nothing useful is
+  known.
+- **Authoritative food + survival pre-emption.** `WorldView` now admits
+  reported berry bushes into `room.world.berries` and derives
+  `berryState(id)` ripe slices from the six server-owned pick timestamps
+  (`BERRY_REGROW_MS`), with coords persisted. `ActionRuntime` adds
+  `pick_berry` and `eat`; `WorkerRunner` adds `pickBerry` and `eat` steps.
+  Eating consumes one real carried berry for the shared +5 hunger / +5 water.
+  Shared `SURVIVAL_POLICY` is `lowNeedEnter 35`, `lowNeedExit 60`,
+  `foodSearchEnter 55`, `berryReserve 2`. A bot with carried berries safely
+  interrupts its active worker run (`worker.interrupt('low_need')`), eats
+  through the authoritative action until hysteresis, then resumes the same
+  run. No new starvation/dehydration damage or private bot economy is added —
+  without carried food the bot keeps working instead of inventing a meal.
+- **Discovery-driven construction.** `/buildrequest` still registers the
+  client-reported nearby rendered scenery as WORLD truth, but now creates the
+  site with an empty `sources` list. Bootstrap and main gathering in
+  `ConstructionRuntime` use perceived, claimed knowledge targets when no
+  provisioned source is live; run completion/failure releases or invalidates
+  the claim (`targetKey` metadata) so a depleted/taken target is reacquired.
+- **Commands (operator-gated, private replies).**
+
+  | Command | What it does |
+  |---|---|
+  | `/explore [on\|off] [botId\|all]` | Registers the nearby scene as world truth, then starts/stops self-directed discovery for the selected living bot(s). Inspect the chosen job/search with `/knowledge`. |
+  | `/knowledge [botId]` | Prints the bot's hunger/water, carried berries, autonomy, sighting counts, active claims, failed trips, freshest beliefs, current search/utility job and eating state — the belief vs physical world observation surface. |
+
+  `/explore` is the ordinary in-game way to start the slice; `/knowledge` is
+  its observer view. The client adds nearby `berryBushes` rows to the existing
+  scene payload for `/buildrequest`, `/buildstatus`, `/work` and `/explore`.
+
+- **Verification.** `node dbg/slice_c_unit.js` — **19/19** deterministic checks:
+  LOS/range-limited knowledge, team callout, claims, failure backoff,
+  depletion, target-window expiry, knowledge/autonomy export-restore,
+  authoritative pick_berry/eat, exploration to a tree never in a source list,
+  utility + claim exclusion, low-need pre-emption/eat/resume-hysteresis,
+  no-food no-pre-empt, `/explore` + `/knowledge` commands, and a full
+  Rock+Torch → Stone Axe/Pickaxe → 1x2 compact bunk build with an EMPTY source
+  list (10 pieces + 5 deployables) plus restore. Full unit sweep **51/51**.
+- **Boundaries kept.** Exploration is seeded local ring search + stale recall,
+  not a global planner; `teamId` is the only trusted callout group; `build`
+  still uses the existing shared mover/action/worker/ledger path; combat and
+  raids remain Slice D/E; `/work` remains an explicit provisioned sandbox;
+  the server still depends on client-reported nearby deterministic scenery
+  rows for world truth (the world-view catalog is derived, never a bot-side
+  free map read).
+
 ## Persistent world state
 
 `node server.js` persists every room's dynamic world to

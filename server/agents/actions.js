@@ -19,6 +19,7 @@ const blueprints = require('../base-blueprints');
 
 const { ITEMS, SWING_CFG, RESOURCE_TYPES, RESOURCE_NODE_HITS, TREE_WOOD_TOTAL, TREE_HITS, LOG_HITS, LOG_WOOD_TOTAL,
   HEMP_REWARD, DEPLOYABLE_DIMS, SLEEPING_BAG_DEFAULT_NAME,
+  BERRY_EAT_MS, BERRY_HUNGER_RESTORE, BERRY_WATER_RESTORE, BERRY_REGROW_MS, BERRY_SLICES_PER_BUSH,
   toolCanHarvest, toolSwingInterval, toolYieldForHit } = rules;
 const isDoorType = pieces.isDoorType;
 const { ARROW_EYE_HEIGHT, BACKPACK_SLOTS, MAX_STACK, FURNACE_WOOD_CAPACITY,
@@ -356,6 +357,8 @@ class ActionRuntime {
       case 'equip': return this._prepareEquip(rec, act);
       case 'gather': return this._prepareGather(rec, act);
       case 'pick_hemp': return this._prepareHemp(rec, act);
+      case 'pick_berry': return this._prepareBerryPick(rec, act);
+      case 'eat': return this._prepareEat(rec, act);
       case 'craft': return this._prepareCraft(rec, act);
       case 'deposit':
       case 'withdraw': return this._prepareTransfer(rec, act);
@@ -512,6 +515,70 @@ class ActionRuntime {
     const gained = { [HEMP_REWARD.item]: HEMP_REWARD.count };
     this.room.broadcast({ t: 'hemp:pick', id: d.id, alive: false, by: rec.id, gained });
     return { ok: true, result: { kind: 'hemp', id: d.id, gained } };
+  }
+
+  // ---- Slice C: real food from real bushes + shared consumption ------------
+  _berryRipeIndex(rec, id, now, preferred) {
+    const picked = rec && rec.picked && typeof rec.picked === 'object' ? rec.picked : {};
+    const ripe = (i) => { const at = Number(picked[String(i)]); return !(Number.isFinite(at) && now - at < BERRY_REGROW_MS); };
+    if (preferred !== undefined && preferred !== null) {
+      const i = Number(preferred);
+      return Number.isSafeInteger(i) && i >= 0 && i < BERRY_SLICES_PER_BUSH && ripe(i) ? i : -1;
+    }
+    for (let i = 0; i < BERRY_SLICES_PER_BUSH; i++) if (ripe(i)) return i;
+    return -1;
+  }
+  _prepareBerryPick(rec, act) {
+    const id = cleanText(act.params.id || act.params.berryId, 64, '');
+    if (!/^berry-\d+$/.test(id)) return { ok: false, reason: 'bad_berry_id' };
+    const entry = this.room.world.berries.get(id);
+    if (!entry) return { ok: false, reason: 'target_gone' };
+    const anchor = this._harvestAnchor(entry);
+    if (!anchor) return { ok: false, reason: 'target_unpositioned' };
+    const requested = pointOf(act.params.point);
+    if (requested) { const nearReq = this._nearTarget(rec, requested, CHOP_REACH); if (nearReq) return { ok: false, reason: nearReq }; }
+    const near = this._nearTarget(rec, anchor, CHOP_REACH);
+    if (near) return { ok: false, reason: near };
+    const index = this._berryRipeIndex(entry, id, Date.now(), act.params.index);
+    if (index < 0) return { ok: false, reason: 'no_ripe_berries' };
+    if (inventoryCapacity(rec, 'berries') < 1) return { ok: false, reason: 'no_space' };
+    act.data = { id, index, point: anchor };
+    return { ok: true, windupMs: 240, durationMs: 480 };
+  }
+  _impactBerryPick(rec, act) {
+    const d = act.data, entry = this.room.world.berries.get(d.id);
+    if (!entry) return { ok: false, reason: 'target_gone' };
+    const anchor = this._harvestAnchor(entry);
+    if (!anchor || this._nearTarget(rec, anchor, CHOP_REACH)) return { ok: false, reason: 'target_gone' };
+    const now = Date.now();
+    if (this._berryRipeIndex(entry, d.id, now, d.index) < 0) return { ok: false, reason: 'no_ripe_berries' };
+    if (inventoryCapacity(rec, 'berries') < 1) return { ok: false, reason: 'no_space' };
+    if (!entry.picked || typeof entry.picked !== 'object') entry.picked = {};
+    entry.picked[String(d.index)] = now;
+    this.room.world.berries.set(d.id, entry);
+    addInventory(rec, 'berries', 1);
+    const gained = { berries: 1 };
+    this.room.broadcast({ t: 'berry:pick', id: d.id, index: d.index, by: rec.id, at: now, gained });
+    return { ok: true, result: { kind: 'berry', id: d.id, index: d.index, gained } };
+  }
+  _prepareEat(rec, act) {
+    const itemId = typeof act.params.itemId === 'string' ? act.params.itemId : (act.params.food || 'berries');
+    if (itemId !== 'berries') return { ok: false, reason: 'unknown_food' };
+    if (countInventory(rec, itemId) < 1) return { ok: false, reason: 'item_not_in_inventory' };
+    act.data = { itemId };
+    return { ok: true, windupMs: BERRY_EAT_MS, durationMs: BERRY_EAT_MS };
+  }
+  _impactEat(rec, act) {
+    const itemId = act.data.itemId, p = rec.player;
+    if (countInventory(rec, itemId) < 1) return { ok: false, reason: 'item_not_in_inventory' };
+    removeInventory(rec, itemId, 1);
+    const applied = Math.min(BERRY_HUNGER_RESTORE, 100 - p.hunger);
+    const appliedWater = Math.min(BERRY_WATER_RESTORE, 100 - p.water);
+    p.hunger = Math.min(100, p.hunger + BERRY_HUNGER_RESTORE);
+    p.water = Math.min(100, p.water + BERRY_WATER_RESTORE);
+    this._broadcastState(rec);
+    this.room.broadcast({ t: 'player:fed', target: rec.id, food: itemId, amount: applied, appliedWater, hunger: p.hunger, water: p.water, by: rec.id });
+    return { ok: true, result: { kind: 'eat', itemId, consumed: 1, hunger: p.hunger, water: p.water, applied, appliedWater } };
   }
 
   _hitPayload(rec, act) {
@@ -1302,6 +1369,8 @@ class ActionRuntime {
       case 'equip': return this._impactEquip(rec, act);
       case 'gather': return this._impactGather(rec, act);
       case 'pick_hemp': return this._impactHemp(rec, act);
+      case 'pick_berry': return this._impactBerryPick(rec, act);
+      case 'eat': return this._impactEat(rec, act);
       case 'craft': return this._impactCraft(rec, act);
       case 'deposit':
       case 'withdraw': return this._impactTransfer(rec, act);

@@ -20,11 +20,11 @@ const { cleanText, clampNum } = require('../util');
 const furnace = require('../furnace');
 
 const { ARROW_EYE_HEIGHT, CHOP_HITS } = config;
-const { RESOURCE_TYPES, RESOURCE_NODE_HITS } = rules;
+const { RESOURCE_TYPES, RESOURCE_NODE_HITS, BERRY_REGROW_MS, BERRY_SLICES_PER_BUSH } = rules;
 const isDoorType = pieces.isDoorType;
 const MAX_RANGE = 256;
 const MAX_CATALOG = 10000;
-const CATEGORIES = ['resources', 'trees', 'containers', 'stations', 'doors', 'players'];
+const CATEGORIES = ['resources', 'trees', 'hemp', 'berries', 'containers', 'stations', 'doors', 'players'];
 
 function finite(n) { return Number.isFinite(Number(n)); }
 function clone(v) { return v === undefined ? undefined : JSON.parse(JSON.stringify(v)); }
@@ -53,6 +53,9 @@ class WorldView {
     // Wild hemp bushes are a provisioned raw-cloth source (farmed with E, no
     // tool). Only identity/location live here; alive state is world truth.
     this.hempCatalog = new Map();
+    // Wild berry bushes: identity/location only; each bush has six individual
+    // berry slices regrowing on the shared BERRY_REGROW_MS clock in world.berries.
+    this.berryCatalog = new Map();
     this.occluders = [];
     this.memory = new Map();
     this.revision = 0;
@@ -75,6 +78,7 @@ class WorldView {
     if (Array.isArray(options.resources || options.resourceNodes)) this.addResources(options.resources || options.resourceNodes);
     if (Array.isArray(options.trees)) this.addTrees(options.trees);
     if (Array.isArray(options.hemp)) for (const raw of options.hemp) this.addHemp(raw);
+    if (Array.isArray(options.berries)) for (const raw of options.berries) this.addBerry(raw);
     if (Array.isArray(options.occluders)) {
       for (const o of options.occluders) this.addOccluder(o);
     }
@@ -192,6 +196,52 @@ class WorldView {
       x: finite(rec.x) ? Number(rec.x) : info.x, y: finite(rec.y) ? Number(rec.y) : info.y, z: finite(rec.z) ? Number(rec.z) : info.z,
       radius: finite(rec.radius) ? Number(rec.radius) : info.radius, scale: finite(rec.scale) ? Number(rec.scale) : info.scale,
       yaw: finite(rec.yaw) ? Number(rec.yaw) : info.yaw, alive: rec.alive !== false };
+  }
+
+  addBerry(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw) || this.berryCatalog.size >= MAX_CATALOG) return null;
+    const id = cleanText(raw.id, 64, '');
+    if (!/^berry-\d+$/.test(id)) return null;
+    const x = Number(raw.x), z = Number(raw.z);
+    if (!Number.isFinite(x) || !Number.isFinite(z) || Math.abs(x) > 10000 || Math.abs(z) > 10000) return null;
+    const y = finite(raw.y) ? Number(raw.y) : Number(this.heightAt(x, z));
+    if (!Number.isFinite(y)) return null;
+    const info = { id, x, y, z, radius: finite(raw.radius) ? clampNum(raw.radius, 0.05, 20, 0.6) : 0.6,
+      scale: finite(raw.scale) ? Number(raw.scale) : 1, yaw: finite(raw.yaw) ? Number(raw.yaw) : 0 };
+    this.berryCatalog.set(id, info);
+    this._admitBerry(info);
+    return clone(info);
+  }
+  _admitBerry(info) {
+    const w = this.room.world, rec = w.berries.get(info.id);
+    if (!rec) {
+      w.berries.set(info.id, { x: info.x, y: info.y, z: info.z, radius: info.radius, scale: info.scale, yaw: info.yaw, picked: {} });
+      return;
+    }
+    if (!rec.picked || typeof rec.picked !== 'object') rec.picked = {};
+    if (!finite(rec.x)) rec.x = info.x;
+    if (!finite(rec.y)) rec.y = info.y;
+    if (!finite(rec.z)) rec.z = info.z;
+    if (!finite(rec.radius)) rec.radius = info.radius;
+    if (!finite(rec.scale)) rec.scale = info.scale;
+    if (!finite(rec.yaw)) rec.yaw = info.yaw;
+  }
+  // Ripe slices are derived from the authoritative picked timestamps, never
+  // from a client-side "alive" flag.
+  berryState(id) {
+    const info = this.berryCatalog.get(String(id));
+    if (!info) return null;
+    const rec = this.room.world.berries.get(info.id);
+    if (!rec) return null;
+    const now = Number(this.clock());
+    const picked = rec.picked && typeof rec.picked === 'object' ? rec.picked : {};
+    let taken = 0;
+    for (let i = 0; i < BERRY_SLICES_PER_BUSH; i++) { const at = Number(picked[String(i)]); if (Number.isFinite(at) && now - at < BERRY_REGROW_MS) taken++; }
+    const ripe = Math.max(0, BERRY_SLICES_PER_BUSH - taken);
+    return { key: 'berry:' + info.id, kind: 'berry', id: info.id,
+      x: finite(rec.x) ? Number(rec.x) : info.x, y: finite(rec.y) ? Number(rec.y) : info.y, z: finite(rec.z) ? Number(rec.z) : info.z,
+      radius: finite(rec.radius) ? Number(rec.radius) : info.radius, scale: finite(rec.scale) ? Number(rec.scale) : info.scale,
+      ripe, total: BERRY_SLICES_PER_BUSH, alive: true, state: ripe > 0 ? 'ripe' : 'empty' };
   }
 
   addOccluder(raw) {
@@ -362,7 +412,7 @@ class WorldView {
     const now = Number(this.clock());
     const radius = options.radius === undefined ? this.perceptionRange : clampNum(options.radius, 0, MAX_RANGE, this.perceptionRange);
     const includeStale = options.includeStale === true;
-    const fresh = { resources: [], trees: [], containers: [], stations: [], doors: [], players: [] };
+    const fresh = { resources: [], trees: [], hemp: [], berries: [], containers: [], stations: [], doors: [], players: [] };
     let mem = this.memory.get(key);
     if (!mem) { mem = new Map(); this.memory.set(key, mem); }
     const tryFresh = (category, data, targetPoint, ignoreOccluder = null) => {
@@ -387,6 +437,20 @@ class WorldView {
       if (!data) continue;
       if (!options.includeFelled && !data.alive) continue;
       tryFresh('trees', data, { x: data.x, y: data.y + 1, z: data.z });
+    }
+    for (const info of this.hempCatalog.values()) {
+      if (options.includeHemp === false) continue;
+      const data = this.hempState(info.id);
+      if (!data) continue;
+      if (!options.includePickedHemp && !data.alive) continue;
+      tryFresh('hemp', data, { x: data.x, y: data.y + 0.6, z: data.z });
+    }
+    for (const info of this.berryCatalog.values()) {
+      if (options.includeBerries === false) continue;
+      const data = this.berryState(info.id);
+      if (!data) continue;
+      if (!options.includeEmptyBerries && !(data.ripe > 0)) continue;
+      tryFresh('berries', data, { x: data.x, y: data.y + 0.5, z: data.z });
     }
     for (const rec of this.room.world.deployables.values()) {
       const d = rec && rec.data;
@@ -428,7 +492,7 @@ class WorldView {
     this.lastSnapshotAt = now;
     const players = fresh.players;
     return { ok: true, actorId: key, at: now, timestamp: new Date(now).toISOString(), radius, memoryMs: this.memoryMs, revision: this.revision,
-      resources: fresh.resources, trees: fresh.trees, containers: fresh.containers, stations: fresh.stations, doors: fresh.doors, players,
+      resources: fresh.resources, trees: fresh.trees, hemp: fresh.hemp, berries: fresh.berries, containers: fresh.containers, stations: fresh.stations, doors: fresh.doors, players,
       enemies: players.filter((p) => p.visible && p.alive && p.relation === 'enemy'), allies: players.filter((p) => p.visible && p.alive && p.relation === 'ally'),
       counts: Object.fromEntries(CATEGORIES.map((c) => [c, fresh[c].filter((e) => e.visible).length])), staleCount: CATEGORIES.reduce((n, c) => n + fresh[c].filter((e) => e.stale).length, 0) };
   }

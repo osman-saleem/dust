@@ -163,6 +163,12 @@
   const BERRY_EAT_MS = 1000;
   const BERRY_HUNGER_RESTORE = 5;
   const BERRY_WATER_RESTORE = 5;
+  // Slice C shared need thresholds (hunger/water 0..100). These are decision
+  // thresholds for bots and the inspectable survival policy, not a second
+  // economy: eating still consumes one real Berry for the same +5/+5 above and
+  // there is still no private starvation/dehydration damage in the shared rules.
+  const SURVIVAL_POLICY = Object.freeze({ lowNeedEnter: 35, lowNeedExit: 60, foodSearchEnter: 55, berryReserve: 2 });
+  const BERRY_SLICES_PER_BUSH = 6;
   const SURVIVAL_RATES = Object.freeze({ normalPerMinute: 1, sprintPerMinute: 10 });
   // ---- One shared tool table (tiers, targets, yield and timing in one place) ----
   // yield: fraction of the matching metal-tool baseline total (axe/pickaxe =
@@ -266,7 +272,7 @@
     MAX_STACK, GIVE_MAX_STACK, GRAVITY, ITEMS, CRAFT_DEFAULT_TIME_MS, CRAFT_CATEGORIES, CRAFT_RECIPES, FOUNDATION_MAX_RELIEF,
     RESOURCE_NODE_HITS, RESOURCE_TYPES, TREE_WOOD_TOTAL, TREE_WOOD_PER_HIT,
     LOG_WOOD_PER_HIT, TREE_HITS, LOG_HITS, LOG_WOOD_TOTAL, HEMP_REWARD, BANDAGE_APPLY_MS, BANDAGE_HEAL, C4_FUSE_MS,
-    BERRY_REGROW_MS, BERRY_EAT_MS, BERRY_HUNGER_RESTORE, BERRY_WATER_RESTORE, SURVIVAL_RATES, SWING_CFG, GUN_SPECS,
+    BERRY_REGROW_MS, BERRY_EAT_MS, BERRY_HUNGER_RESTORE, BERRY_WATER_RESTORE, BERRY_SLICES_PER_BUSH, SURVIVAL_POLICY, SURVIVAL_RATES, SWING_CFG, GUN_SPECS,
     TOOL_TABLE, toolDef, toolCanHarvest, toolSwingInterval, toolYieldTotal, toolYieldForHit,
     STARTER_KIT, STARTER_KIT_REVISION, STARTER_HOTBAR_START, starterInventory,
     TORCH_LIGHT_RADIUS, SLEEPING_BAG_COOLDOWN_MS, SLEEPING_BAG_RADIUS, SLEEPING_BAG_NAME_MAX,

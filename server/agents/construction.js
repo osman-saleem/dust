@@ -538,6 +538,12 @@ class ConstructionRuntime {
   }
   _claimDone(site, claim, job) {
     delete site.ledger.claims[claim.id];
+    if (this.runtime.knowledge && claim.meta && claim.meta.targetKey) {
+      const k = this.runtime.knowledge, owner = claim.botId || site.owner, targetKey = claim.meta.targetKey;
+      const task = this.room.botTask(owner), last = task && task.result && task.result.lastResult || null;
+      if (last && (last.fell || last.depleted || last.kind === 'hemp')) k.markDepleted(owner, targetKey);
+      else { k.release(owner, targetKey); k.observe(owner); }
+    }
     site.stats.ordersDone++; this.stats.ordersDone++;
     if (claim.kind === 'gather') site.stats.gathers++;
     else if (claim.kind === 'craft') site.stats.crafts++;
@@ -564,6 +570,12 @@ class ConstructionRuntime {
   }
   _claimFailed(site, claim, job, reason, task) {
     delete site.ledger.claims[claim.id];
+    if (this.runtime.knowledge && claim.meta && claim.meta.targetKey) {
+      const k = this.runtime.knowledge, owner = claim.botId || site.owner, targetKey = claim.meta.targetKey;
+      const goneReasons = new Set(['target_gone', 'unknown_tree', 'unknown_resource', 'unknown_hemp', 'target_unpositioned', 'out_of_range', 'not_facing', 'no_ripe_berries']);
+      if (goneReasons.has(reason)) k.markGone(owner, targetKey, reason);
+      else { k.fail(owner, targetKey, reason, 15000); k.release(owner, targetKey); }
+    }
     site.stats.ordersFailed++; this.stats.ordersFailed++;
     const detail = task && task.reasonDetail ? task.reasonDetail : null;
     const at = Date.now();
@@ -704,6 +716,27 @@ class ConstructionRuntime {
       woodShort: Math.max(0, woodNeed - (inv.wood || 0)), stoneShort: Math.max(0, stoneNeed - (inv.stone || 0)),
       done: missingTools.length === 0 };
   }
+  // Slice C: when no provisioned source is left, the builder may only use a
+  // target it has actually perceived (knowledge) and must claim it before
+  // walking over. The live world record is still re-checked here; a remembered
+  // sighting never overrides current world truth.
+  _knowledgeGatherCandidate(rec, item) {
+    const k = this.runtime.knowledge, d = this.runtime.discovery, view = this.runtime.worldView;
+    if (!k || !d || !view) return null;
+    for (let tries = 0; tries < 8; tries++) {
+      const cand = d.pickAndClaim(rec, item);
+      if (!cand) return null;
+      let info = null;
+      if (cand.kind === 'tree') info = view.treeState(Number(cand.index));
+      else if (cand.kind === 'resource') info = view.resourceState(cand.id);
+      else if (cand.kind === 'hemp') info = view.hempState(cand.id);
+      const live = info && info.alive !== false && !(Number.isFinite(Number(info.health)) && !(info.health > 0));
+      if (!live) { k.markGone(rec.id, cand.key, 'target_gone'); continue; }
+      return { cand, info };
+    }
+    return null;
+  }
+
   _tryBootstrapGather(site, rec, kind, need, chestUid) {
     const view = this.runtime.worldView, tool = TOOL_TIER.bootstrap;
     if (kind === 'wood') {
@@ -718,9 +751,25 @@ class ConstructionRuntime {
         const steps = [{ type: 'equip', tool, label: 'Take rock' },
           { type: 'chopTree', treeIndex: idx, hits, label: 'Chop tree ' + idx + ' ×' + hits + ' with rock (bootstrap wood)' }];
         if (chestUid) steps.push({ type: 'deposit', containerUid: chestUid, itemId: 'wood', label: 'Deliver gathered wood' });
-        return this._startOrder(site, rec, { kind: 'bootstrap_wood', key: 'bootstrap:wood:' + idx, label: 'Bootstrap wood (' + need + ' needed, rock)', steps, meta: { hits } });
+        const out = this._startOrder(site, rec, { kind: 'bootstrap_wood', key: 'bootstrap:wood:' + idx, label: 'Bootstrap wood (' + need + ' needed, rock)', steps, meta: { hits } });
+        if (out && out.ok) return out;
       }
-      return { ok: false, gap: 'no_known_live_tree_source_for_bootstrap_wood' };
+      const kc = this._knowledgeGatherCandidate(rec, 'wood');
+      if (kc) {
+        const info = kc.info, idx = Number(info.index), total = rules.toolYieldTotal(tool, rules.TREE_WOOD_TOTAL);
+        const done = rules.TREE_HITS - info.health, base = Math.floor(total * done / rules.TREE_HITS + 1e-9);
+        let hits = 0, got = 0;
+        for (let k = 1; k <= info.health && got < need; k++) { hits = k; got = Math.floor(total * (done + k) / rules.TREE_HITS + 1e-9) - base; }
+        if (hits > 0) {
+          const steps = [{ type: 'equip', tool, label: 'Take rock' },
+            { type: 'chopTree', treeIndex: idx, hits, label: 'Chop discovered tree ' + idx + ' ×' + hits + ' with rock (bootstrap wood)' }];
+          if (chestUid) steps.push({ type: 'deposit', containerUid: chestUid, itemId: 'wood', label: 'Deliver gathered wood' });
+          const out = this._startOrder(site, rec, { kind: 'bootstrap_wood', key: 'bootstrap:wood:' + idx, label: 'Bootstrap wood (' + need + ' needed, rock)', steps, meta: { hits, targetKey: kc.cand.key, discovered: true } });
+          if (out && out.ok) return out;
+        }
+        this.runtime.knowledge.release(rec.id, kc.cand.key);
+      }
+      return { ok: false, gap: 'search_for_wood' };
     }
     for (const id of site.sources.resources) {
       const info = view.resourceState(id);
@@ -734,9 +783,28 @@ class ConstructionRuntime {
       const steps = [{ type: 'equip', tool, label: 'Take rock' },
         { type: 'gather', resourceId: id, hits, label: 'Mine ' + id + ' ×' + hits + ' with rock (bootstrap stone)' }];
       if (chestUid) steps.push({ type: 'deposit', containerUid: chestUid, itemId: 'stone', label: 'Deliver gathered stone' });
-      return this._startOrder(site, rec, { kind: 'bootstrap_stone', key: 'bootstrap:stone:' + id, label: 'Bootstrap stone (' + need + ' needed, rock)', steps, meta: { hits } });
+      const out = this._startOrder(site, rec, { kind: 'bootstrap_stone', key: 'bootstrap:stone:' + id, label: 'Bootstrap stone (' + need + ' needed, rock)', steps, meta: { hits } });
+      if (out && out.ok) return out;
     }
-    return { ok: false, gap: 'no_known_live_stone_source_for_bootstrap' };
+    const kc = this._knowledgeGatherCandidate(rec, 'stone');
+    if (kc) {
+      const info = kc.info, id = info.id, def = rules.RESOURCE_TYPES[info.type];
+      const rawTotal = def && def.rewards && def.rewards.stone;
+      if (rawTotal > 0) {
+        const total = rules.toolYieldTotal(tool, rawTotal), done = info.hitsTaken || 0, base = Math.floor(total * done / NODE_HITS + 1e-9);
+        let hits = 0, got = 0;
+        for (let k = 1; k <= info.health && got < need; k++) { hits = k; got = Math.floor(total * (done + k) / NODE_HITS + 1e-9) - base; }
+        if (hits > 0) {
+          const steps = [{ type: 'equip', tool, label: 'Take rock' },
+            { type: 'gather', resourceId: id, hits, label: 'Mine discovered ' + id + ' ×' + hits + ' with rock (bootstrap stone)' }];
+          if (chestUid) steps.push({ type: 'deposit', containerUid: chestUid, itemId: 'stone', label: 'Deliver gathered stone' });
+          const out = this._startOrder(site, rec, { kind: 'bootstrap_stone', key: 'bootstrap:stone:' + id, label: 'Bootstrap stone (' + need + ' needed, rock)', steps, meta: { hits, targetKey: kc.cand.key, discovered: true } });
+          if (out && out.ok) return out;
+        }
+      }
+      this.runtime.knowledge.release(rec.id, kc.cand.key);
+    }
+    return { ok: false, gap: 'search_for_stone' };
   }
   _bootstrapDispatch(site, rec, now, chestUid) {
     const boot = this._bootstrapInfo(rec);
@@ -805,9 +873,27 @@ class ConstructionRuntime {
           const steps = [{ type: 'equip', tool, label: 'Take ' + tool },
             { type: 'chopTree', treeIndex: idx, hits, label: 'Chop tree ' + idx + ' ×' + hits + ' for wood (' + tool + ')' }];
           if (chestUid) steps.push({ type: 'deposit', containerUid: chestUid, itemId: 'wood', label: 'Deliver gathered wood' });
-          return this._startOrder(site, rec, { kind: 'gather', key: 'wood:tree:' + idx, label: 'Gather ' + need + ' wood', steps });
+          const out = this._startOrder(site, rec, { kind: 'gather', key: 'wood:tree:' + idx, label: 'Gather ' + need + ' wood', steps });
+          if (out && out.ok) return out;
         }
-        return { ok: false, gap: 'no_known_live_tree_source_for_wood' };
+        // No supplied live tree: the target must come from what this bot (or
+        // its team) actually perceived and claimed - never a world-map index.
+        const kc = this._knowledgeGatherCandidate(rec, 'wood');
+        if (kc) {
+          const info = kc.info, idx = Number(info.index), total = rules.toolYieldTotal(tool, rules.TREE_WOOD_TOTAL);
+          const done = rules.TREE_HITS - info.health, base = Math.floor(total * done / rules.TREE_HITS + 1e-9);
+          let hits = 0, got = 0;
+          for (let k = 1; k <= info.health && got < need; k++) { hits = k; got = Math.floor(total * (done + k) / rules.TREE_HITS + 1e-9) - base; }
+          if (hits > 0) {
+            const steps = [{ type: 'equip', tool, label: 'Take ' + tool },
+              { type: 'chopTree', treeIndex: idx, hits, label: 'Chop discovered tree ' + idx + ' ×' + hits + ' for wood (' + tool + ')' }];
+            if (chestUid) steps.push({ type: 'deposit', containerUid: chestUid, itemId: 'wood', label: 'Deliver gathered wood' });
+            const out = this._startOrder(site, rec, { kind: 'gather', key: 'wood:tree:' + idx, label: 'Gather ' + need + ' wood', steps, meta: { targetKey: kc.cand.key, discovered: true } });
+            if (out && out.ok) return out;
+          }
+          this.runtime.knowledge.release(rec.id, kc.cand.key);
+        }
+        return { ok: false, gap: 'search_for_wood' };
       }
       if (item === 'cloth') {
         // Real cloth supply: forage wild hemp bushes (E-forage, no tool) for
@@ -817,9 +903,19 @@ class ConstructionRuntime {
           if (!info || !info.alive) continue;
           const steps = [{ type: 'pickHemp', hempId: hid, label: 'Forage hemp ' + hid + ' (+' + rules.HEMP_REWARD.count + ' cloth)' }];
           if (chestUid) steps.push({ type: 'deposit', containerUid: chestUid, itemId: 'cloth', label: 'Deliver gathered cloth' });
-          return this._startOrder(site, rec, { kind: 'gather', key: 'cloth:hemp:' + hid, label: 'Gather ' + need + ' cloth', steps });
+          const out = this._startOrder(site, rec, { kind: 'gather', key: 'cloth:hemp:' + hid, label: 'Gather ' + need + ' cloth', steps });
+          if (out && out.ok) return out;
         }
-        return { ok: false, gap: 'no_known_live_hemp_source_for_cloth' };
+        const kc = this._knowledgeGatherCandidate(rec, 'cloth');
+        if (kc) {
+          const hid = kc.info.id;
+          const steps = [{ type: 'pickHemp', hempId: hid, label: 'Forage discovered hemp ' + hid + ' (+' + rules.HEMP_REWARD.count + ' cloth)' }];
+          if (chestUid) steps.push({ type: 'deposit', containerUid: chestUid, itemId: 'cloth', label: 'Deliver gathered cloth' });
+          const out = this._startOrder(site, rec, { kind: 'gather', key: 'cloth:hemp:' + hid, label: 'Gather ' + need + ' cloth', steps, meta: { targetKey: kc.cand.key, discovered: true } });
+          if (out && out.ok) return out;
+          this.runtime.knowledge.release(rec.id, kc.cand.key);
+        }
+        return { ok: false, gap: 'search_for_cloth' };
       }
       const tool = pickNodeTool(rec);
       for (const id of site.sources.resources) {
@@ -834,9 +930,28 @@ class ConstructionRuntime {
         const steps = [{ type: 'equip', tool, label: 'Take ' + tool },
           { type: 'gather', resourceId: id, hits, label: 'Mine ' + id + ' ×' + hits + ' for ' + item + ' (' + tool + ')' }];
         if (chestUid) steps.push({ type: 'deposit', containerUid: chestUid, itemId: item, label: 'Deliver gathered ' + item });
-        return this._startOrder(site, rec, { kind: 'gather', key: item + ':' + id, label: 'Gather ' + need + ' ' + item, steps });
+        const out = this._startOrder(site, rec, { kind: 'gather', key: item + ':' + id, label: 'Gather ' + need + ' ' + item, steps });
+        if (out && out.ok) return out;
       }
-      return { ok: false, gap: 'no_known_live_source_for_' + item };
+      const kc = this._knowledgeGatherCandidate(rec, item);
+      if (kc) {
+        const info = kc.info, id = info.id, def = rules.RESOURCE_TYPES[info.type];
+        const rawTotal = def && def.rewards && def.rewards[item];
+        if (rawTotal > 0) {
+          const total = rules.toolYieldTotal(tool, rawTotal), done = info.hitsTaken || 0, base = Math.floor(total * done / NODE_HITS + 1e-9);
+          let hits = 0, got = 0;
+          for (let k = 1; k <= info.health && got < need; k++) { hits = k; got = Math.floor(total * (done + k) / NODE_HITS + 1e-9) - base; }
+          if (hits > 0 && got >= Math.min(need, 1)) {
+            const steps = [{ type: 'equip', tool, label: 'Take ' + tool },
+              { type: 'gather', resourceId: id, hits, label: 'Mine discovered ' + id + ' ×' + hits + ' for ' + item + ' (' + tool + ')' }];
+            if (chestUid) steps.push({ type: 'deposit', containerUid: chestUid, itemId: item, label: 'Deliver gathered ' + item });
+            const out = this._startOrder(site, rec, { kind: 'gather', key: item + ':' + id, label: 'Gather ' + need + ' ' + item, steps, meta: { targetKey: kc.cand.key, discovered: true } });
+            if (out && out.ok) return out;
+          }
+        }
+        this.runtime.knowledge.release(rec.id, kc.cand.key);
+      }
+      return { ok: false, gap: 'search_for_' + item };
     }
     return { ok: false, gap: 'no_raw_need' };
   }

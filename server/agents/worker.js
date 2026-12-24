@@ -20,7 +20,7 @@ const MAX_STEPS = 64;
 const MAX_REPEATS = 1000;
 const DEFAULT_SPEED = 2.4;
 const ACTION_STEP_TYPES = new Set(['equip', 'gather', 'craft', 'deposit', 'withdraw', 'pickup', 'build', 'place', 'load_furnace', 'operate_furnace', 'unload_furnace', 'lock_door', 'authorize_door', 'unlock_door', 'open_door']);
-const STEP_TYPES = new Set(['goto', 'equip', 'gather', 'chopTree', 'pickHemp', 'authorizeCupboard', 'withdraw', 'deposit', 'openDoor', 'plantC4', 'loadFurnace', 'operateFurnace', 'unloadFurnace', 'waitFurnace', 'build', 'place', 'action']);
+const STEP_TYPES = new Set(['goto', 'equip', 'gather', 'chopTree', 'pickHemp', 'pickBerry', 'eat', 'authorizeCupboard', 'withdraw', 'deposit', 'openDoor', 'plantC4', 'loadFurnace', 'operateFurnace', 'unloadFurnace', 'waitFurnace', 'build', 'place', 'action']);
 const xzOf = (raw) => {
   if (Array.isArray(raw) && raw.length >= 3 && Number.isFinite(Number(raw[0])) && Number.isFinite(Number(raw[2]))) return { x: Number(raw[0]), z: Number(raw[2]) };
   if (raw && typeof raw === 'object' && Number.isFinite(Number(raw.x)) && Number.isFinite(Number(raw.z))) return { x: Number(raw.x), z: Number(raw.z) };
@@ -62,6 +62,16 @@ function normalizeSteps(raw) {
       const hempId = src.hempId || src.id;
       if (typeof hempId !== 'string' || !/^hemp-\d+$/.test(hempId)) return { ok: false, reason: 'bad_hemp_step', index: i };
       step = { type: 'pickHemp', hempId };
+    } else if (src.type === 'pickBerry') {
+      const berryId = src.berryId || src.id;
+      const count = src.count === undefined ? 1 : Math.floor(Number(src.count));
+      if (typeof berryId !== 'string' || !/^berry-\d+$/.test(berryId) || !Number.isSafeInteger(count) || count <= 0 || count > 64) return { ok: false, reason: 'bad_berry_step', index: i };
+      step = { type: 'pickBerry', berryId, count };
+    } else if (src.type === 'eat') {
+      const itemId = src.itemId || src.item || 'berries';
+      const count = src.count === undefined ? 1 : Math.floor(Number(src.count));
+      if (itemId !== 'berries' || !Number.isSafeInteger(count) || count <= 0 || count > 100) return { ok: false, reason: 'bad_eat_step', index: i };
+      step = { type: 'eat', itemId, count };
     } else if (src.type === 'authorizeCupboard') {
       const cupboardUid = src.cupboardUid || src.uid;
       if (typeof cupboardUid !== 'string' || !cupboardUid) return { ok: false, reason: 'bad_cupboard_step', index: i };
@@ -389,6 +399,26 @@ class WorkerRunner {
       this._publish(ctx, true);
       return true;
     }
+    if (step.type === 'pickBerry') {
+      if (!result || result.kind !== 'berry') return this._failStep(ctx, rec, step, 'pick_no_result');
+      ctx.berryDone = (ctx.berryDone || 0) + 1;
+      if (ctx.berryDone >= step.count) {
+        return this._completeStep(ctx, rec, step, { kind: 'berry', id: step.berryId, picked: ctx.berryDone, gained: { berries: ctx.berryDone } });
+      }
+      ctx.actionId = null; ctx.aimed = true;
+      this._publish(ctx, true);
+      return true;
+    }
+    if (step.type === 'eat') {
+      if (!result || result.kind !== 'eat') return this._failStep(ctx, rec, step, 'eat_no_result');
+      ctx.eatDone = (ctx.eatDone || 0) + 1;
+      if (ctx.eatDone >= step.count) {
+        return this._completeStep(ctx, rec, step, { kind: 'eat', itemId: step.itemId, eaten: ctx.eatDone, hunger: result.hunger, water: result.water });
+      }
+      ctx.actionId = null;
+      this._publish(ctx, true);
+      return true;
+    }
     if (step.type === 'openDoor') syncDoorGates(this.room);
     return this._completeStep(ctx, rec, step, result === undefined ? null : result);
   }
@@ -400,7 +430,7 @@ class WorkerRunner {
     this.stats.stepsDone++;
     this.runtime.record('worker:step_done', { botId: rec.id, runId: run.id, step: run.stepIndex, stepType: step.type });
     ctx.actionId = null; ctx.navStarted = false; ctx.navGoal = null; ctx.navStartDistance = undefined; ctx.atTarget = false; ctx.aimed = false; ctx.approachGoal = null; ctx.committed = null; ctx.depositCount = undefined;
-    ctx.gatherDone = 0; ctx.gatherGained = {}; ctx.gatherDepleted = false; ctx.treeFelled = false;
+    ctx.gatherDone = 0; ctx.gatherGained = {}; ctx.gatherDepleted = false; ctx.treeFelled = false; ctx.berryDone = 0; ctx.eatDone = 0;
     run.stepIndex++;
     this._publish(ctx, true);
     if (run.stepIndex >= run.steps.length) {
@@ -651,6 +681,35 @@ class WorkerRunner {
     const res = this._startAction(ctx, rec, 'pick_hemp', { id: step.hempId, point });
     if (res.ok) return true;
     return this._failStep(ctx, rec, step, res.reason || 'pick_hemp_failed', res.detail);
+  }
+
+  // Slice C: pick real berries through the authoritative action (the bush's
+  // regrow state lives in room.world.berries; no client-side "alive" flag).
+  _tickPickBerry(ctx, rec, step, dt) {
+    const view = this.runtime.worldView;
+    if (!view) return this._failStep(ctx, rec, step, 'no_world_view');
+    const info = typeof view.berryState === 'function' ? view.berryState(step.berryId) : null;
+    if (!info || !(info.ripe > 0)) {
+      if ((ctx.berryDone || 0) > 0) return this._completeStep(ctx, rec, step, { kind: 'berry', id: step.berryId, picked: ctx.berryDone, gained: { berries: ctx.berryDone } });
+      return this._failStep(ctx, rec, step, 'target_gone');
+    }
+    const point = [info.x, info.y + 0.5, info.z];
+    const ap = this._approach(ctx, rec, step, info.x, info.z, point, CHOP_REACH, info.radius + 1.0, ctx.run.speed, dt, info.y);
+    if (ap.failed || ap.wait) return true;
+    if (!ctx.aimed) { this.room.botAimAt(rec.id, point); ctx.aimed = true; }
+    const res = this._startAction(ctx, rec, 'pick_berry', { id: step.berryId, point });
+    if (res.ok) return true;
+    if (res.reason === 'cooldown') return true;
+    if ((ctx.berryDone || 0) > 0) return this._completeStep(ctx, rec, step, { kind: 'berry', id: step.berryId, picked: ctx.berryDone, gained: { berries: ctx.berryDone } });
+    return this._failStep(ctx, rec, step, res.reason || 'pick_berry_failed', res.detail);
+  }
+
+  _tickEat(ctx, rec, step) {
+    if (countInventory(rec, step.itemId) < 1) return this._failStep(ctx, rec, step, 'item_not_in_inventory');
+    const res = this._startAction(ctx, rec, 'eat', { itemId: step.itemId });
+    if (res.ok) return true;
+    if (res.reason === 'cooldown') return true;
+    return this._failStep(ctx, rec, step, res.reason || 'eat_failed', res.detail);
   }
 
   _tickDeposit(ctx, rec, step, dt) {
@@ -936,6 +995,8 @@ class WorkerRunner {
     if (step.type === 'gather') return this._tickGather(ctx, rec, step, dt);
     if (step.type === 'chopTree') return this._tickChopTree(ctx, rec, step, dt);
     if (step.type === 'pickHemp') return this._tickPickHemp(ctx, rec, step, dt);
+    if (step.type === 'pickBerry') return this._tickPickBerry(ctx, rec, step, dt);
+    if (step.type === 'eat') return this._tickEat(ctx, rec, step);
     if (step.type === 'authorizeCupboard') return this._tickAuthorizeCupboard(ctx, rec, step, dt);
     if (step.type === 'withdraw') return this._tickWithdraw(ctx, rec, step, dt);
     if (step.type === 'deposit') return this._tickDeposit(ctx, rec, step, dt);

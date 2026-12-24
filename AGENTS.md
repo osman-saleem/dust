@@ -102,7 +102,7 @@ git push origin master
 ## 5. Where the current work briefs live
 
 - Root `*_HANDOFF.md`: owner-assigned task briefs (read the one named by the owner completely; it is your scope). Completed/outdated handoffs were removed on 2026-12-23; their durable outcomes live in `README.md`, `docs/living-bot-plan.md`, and `todo-progress.md`.
-- `BASE_GAME_PREREQUISITES_HANDOFF.md`: blocking base-game work (identity/operators, starter tools and real-model icons, sleeping bags, Tool Cupboard/build authorization, Hammer pickup) plus the required Slice A/B retrofit. **Finish this, then update Slice A/B for the new rock+torch starter, stone-tool bootstrap, Sleeping Bag + Tool Cupboard base requirement and 1×2 bot minimum before starting Slice C or later bot slices.**
-- `docs/living-bot-plan.md`: long-term slices (Slice A landed, Slice B pre-prerequisite baseline complete; Slice A compatibility pass + Slice B retrofit and then Slice C+ are blocked pending the handoff above).
+- `BASE_GAME_PREREQUISITES_HANDOFF.md`: the base-game prerequisites (identity/operators, starter tools and real-model icons, sleeping bags, Tool Cupboard/build authorization, Hammer pickup) plus the Slice A/B retrofit are implemented on the owner-trial branch line (`feature/base-game-prerequisites`, `fix/bot-gather-world-truth`, `feature/bot-slice-c`); not yet merged to `master`.
+- `docs/living-bot-plan.md`: long-term slices (Slice A landed; Slice B + retrofit and Slice C are implemented for owner trial on the branches above; Slices D–F remain proposed).
 - `instructions.txt`: general contributor/agent hygiene, test commands, definition of done (except where an owner-trial handoff explicitly overrides the automatic-merge/todo.txt defaults as above).
 - `todo-progress.md`: append-only verification ledger; never overwrite another person's record.

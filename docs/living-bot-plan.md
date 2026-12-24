@@ -1,6 +1,6 @@
 # Dust living bots: post-navigation integration plan
 
-**Status:** Slice A landed on `master` (`e55804c`, 2026-12-22); its temporary commands were removed after review. Slice B is complete for the pre-prerequisite baseline (finalized 2026-12-23). **Slice C is on hold**: first finish [`BASE_GAME_PREREQUISITES_HANDOFF.md`](../BASE_GAME_PREREQUISITES_HANDOFF.md) (identity/operators, starter items and real-model icons, sleeping bags, Tool Cupboard/build authorization, Hammer pickup), then complete the Slice A compatibility pass and Slice B retrofit (only rock+torch starter and stone-tool bootstrap, required Sleeping Bag + Tool Cupboard, minimum 1×2 bot footprint). Slices C–F remain proposed after that rework.
+**Status:** Slice A landed on `master` (`e55804c`, 2026-12-22); its temporary commands were removed after review. Slice B is complete for the pre-prerequisite baseline (finalized 2026-12-23) and its retrofit + [`BASE_GAME_PREREQUISITES_HANDOFF.md`](../BASE_GAME_PREREQUISITES_HANDOFF.md) are implemented on the owner-trial branch line (`feature/base-game-prerequisites` + `fix/bot-gather-world-truth`, not merged to `master`). **Slice C is implemented for owner trial** on `feature/bot-slice-c` on top of that line (perception-fed limited knowledge, exploration, utility work choice, authoritative berry eating / low-need pre-emption). Slices D–F remain proposed.
 **Baseline:** `f242914` (2026-12-22), after terrain/building navigation, physical bot
 collision, door traversal and bot gravity landed  
 **Read with:** [`README.md`](../README.md), [`server/README.md`](../server/README.md), and
@@ -492,6 +492,38 @@ leaves its base, discovers and harvests an actual useful target, remembers it,
 reacquires when another bot takes it, and feeds itself from real inventory when
 its need drops. The observer can see what the bot believes versus what is
 physically present.
+
+**Implementation state (owner trial, 2026-12-23, branch `feature/bot-slice-c`):**
+`server/agents/knowledge.js` adds per-bot and per-team knowledge records
+(resource/tree/hemp/berry/structure sightings, `observedAt`, depletion
+invalidation, claims, failed-trip backoff, target-window expiry and durable
+save/restore); nothing is read from the world catalog except through
+`WorldView.snapshot` LOS/perception. `server/agents/discovery.js` drives
+periodic perception, a real exploration activity (shared `goto` worker step to
+seeded dry ring points or stale remembered locations), utility ranking by
+terrain-route cost / freshness / familiarity / seeded variation, and low-need
+pre-emption. `ActionRuntime` adds authoritative `pick_berry` and `eat`:
+berries come from real bushes (`WorldView.berryState` derived from the saved
+pick timestamps), and eating consumes one carried berry for the same shared
++5/+5 as a human. Shared `SURVIVAL_POLICY` is `lowNeedEnter 35`,
+`lowNeedExit 60`, `foodSearchEnter 55`; there is deliberately no new private
+starvation damage or water economy (berries remain the only food). A bot with
+carried berries pre-empts its active worker run safely, eats until hysteresis,
+then resumes the same run; without carried food it keeps working rather than
+abandoning work for a guess.
+
+`/buildrequest` now registers the client-reported nearby scenery as WORLD
+truth only and creates the site with an **empty source list**; the builder
+bootstraps and gathers from knowledge-chosen claimed targets, and a
+`search_for_<item>` gap starts exploration. `/explore [on|off] [botId|all]`
+starts/stops self-directed work (registering the nearby scene as world truth
+first) and `/knowledge [botId]` prints the bot's needs, beliefs, claims,
+failures, current search/utility job and autonomy state. Boundaries kept:
+local rings/stale recall rather than a global planner; `teamId` is the trusted
+callout group; no combat changes (Slice D); `/work` remains an explicit
+sandbox provisioned command; the client still supplies nearby deterministic
+scenery rows to be admitted to `room.world` — the server does not synthesize an
+island-wide resource map.
 
 ### Slice D — Combat for ordinary bots
 

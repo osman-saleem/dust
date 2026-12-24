@@ -1,0 +1,319 @@
+'use strict';
+// Slice C: limited-knowledge work choice, exploration and survival.
+//
+// DiscoveryRuntime sits above the shared mover/activity layer. It never moves a
+// body or mutates resources directly: it chooses a job by utility, claims a
+// target from the bot's own knowledge, and hands a WorkerRunner script or a real
+// ActionRuntime action to the existing single-activity path. Low needs
+// pre-empt an active worker run at a safe point, the bot eats real carried
+// berries through the authoritative eat action (hysteresis), then resumes the
+// interrupted run.
+const rules = require('../../shared/game-rules');
+const terrain = require('../../shared/terrain-height');
+const { TARGET_MAX_AGE_MS, RECORD_TTL_MS } = require('./knowledge');
+
+const POLICY = rules.SURVIVAL_POLICY || { lowNeedEnter: 35, lowNeedExit: 60, foodSearchEnter: 55, berryReserve: 2 };
+function finite(n) { return Number.isFinite(Number(n)); }
+function hashText(s) { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0) / 4294967296; }
+function count(rec, id) { return rec.inventory.filter((s) => s && s.id === id).reduce((n, s) => n + s.count, 0); }
+function clone(v) { return v === undefined ? undefined : JSON.parse(JSON.stringify(v)); }
+
+class DiscoveryRuntime {
+  constructor(runtime) {
+    this.runtime = runtime;
+    this.room = runtime.room;
+    this.clock = () => Date.now();
+    this.autonomous = new Set();   // explicit self-directed bots (/explore)
+    this.searches = new Map();     // botId -> { runId, goal, reason, item, startedAt, seq }
+    this.jobs = new Map();         // botId -> { runId, key, item } self-directed gather
+    this.survival = new Map();     // botId -> { phase:'eat', actionId, resumeRunId, startedAt, eaten }
+    this.lastObserve = new Map();
+    this.nextSeq = 1;
+    this.stats = { observes: 0, explores: 0, exploreFailures: 0, gatherJobs: 0, gatherJobsDone: 0, gatherJobsFailed: 0, preempts: 0, berriesEaten: 0, resumed: 0, decisions: 0 };
+  }
+  reset() {
+    this.autonomous.clear(); this.searches.clear(); this.jobs.clear(); this.survival.clear(); this.lastObserve.clear();
+    this.nextSeq = 1;
+    this.stats = { observes: 0, explores: 0, exploreFailures: 0, gatherJobs: 0, gatherJobsDone: 0, gatherJobsFailed: 0, preempts: 0, berriesEaten: 0, resumed: 0, decisions: 0 };
+  }
+  setAutonomous(botId, on) {
+    const id = String(botId);
+    if (on) this.autonomous.add(id); else this.autonomous.delete(id);
+    return this.autonomous.has(id);
+  }
+  isAutonomous(botId) { return this.autonomous.has(String(botId)); }
+
+  // Distance used by utility = the terrain navigator's route cost when it can
+  // answer; otherwise a conservative straight-line estimate. It is only a
+  // score - the shared mover still derives and follows the real route.
+  navCost(rec, x, z) {
+    const p = rec.player, straight = Math.hypot(x - p.x, z - p.z);
+    try {
+      const nav = this.runtime.terrainWalker && this.runtime.terrainWalker.navigatorFor && this.runtime.terrainWalker.navigatorFor();
+      if (nav && typeof nav.findPath === 'function') {
+        const res = nav.findPath([p.x, p.y, p.z], [x, p.y, z], { maxExpanded: 6000 });
+        if (res && res.ok) return Number(res.cost) || straight;
+        if (res && (res.reason === 'unreachable' || res.reason === 'goal_not_walkable' || res.reason === 'out_of_bounds')) return Infinity;
+      }
+    } catch (e) { /* terrain navigator is optional in legacy arena fixtures */ }
+    return straight * 1.25;
+  }
+
+  candidates(rec, item, options = {}) {
+    const k = this.runtime.knowledge;
+    if (!k) return [];
+    return k.candidates(rec.id, item, {
+      maxAgeMs: options.maxAgeMs === undefined ? TARGET_MAX_AGE_MS : options.maxAgeMs,
+      includeGroup: options.includeGroup,
+      value: options.value,
+      limit: options.limit || 12,
+      seed: options.seed,
+      cost: (r) => this.navCost(rec, r.x, r.z),
+    });
+  }
+
+  pickAndClaim(rec, item, options = {}) {
+    const k = this.runtime.knowledge;
+    for (const c of this.candidates(rec, item, options).slice(0, 5)) {
+      const claim = k.claim(rec.id, c.key, options.ttlMs || 90000);
+      if (claim.ok) return c;
+    }
+    return null;
+  }
+
+  // ---- perception -----------------------------------------------------------
+  _observeDue(rec, now) {
+    const last = this.lastObserve.get(rec.id) || 0;
+    if (now - last < 1000) return false;
+    this.lastObserve.set(rec.id, now);
+    const res = this.runtime.knowledge.observe(rec.id);
+    if (res) { this.stats.observes++; return true; }
+    return false;
+  }
+
+  // ---- low-need pre-emption / eating with hysteresis ------------------------
+  _pauseWorker(rec) {
+    const task = this.room.botTask(rec.id);
+    if (!task || task.status !== 'running') return null;
+    const res = this.runtime.worker.interrupt(rec.id, 'low_need');
+    if (res && res.ok) { this.stats.preempts++; return task.id; }
+    return null;
+  }
+  _resume(rec, runId) {
+    if (!runId) return false;
+    const task = this.room.botTask(rec.id);
+    if (!task || task.id !== runId || task.status !== 'interrupted') return false;
+    const res = this.runtime.worker.resume(rec.id);
+    if (res && res.ok) { this.stats.resumed++; return true; }
+    return false;
+  }
+  _startEat(rec, state) {
+    const res = this.room.botAct(rec.id, 'eat', { itemId: 'berries' });
+    if (res && res.ok) { state.actionId = res.id || null; state.startedAt = Number(this.clock()); return true; }
+    state.actionId = null; state.failReason = res && res.reason || 'eat_failed';
+    return false;
+  }
+  _finishSurvival(rec, state) {
+    this.survival.delete(rec.id);
+    this._resume(rec, state.resumeRunId);
+  }
+  _survivalTick(rec, now) {
+    const p = rec.player, id = rec.id, state = this.survival.get(id);
+    if (!p.alive || !(p.health > 0)) { if (state) this.survival.delete(id); return; }
+    if (state) {
+      const act = this.room.botAction(id);
+      if (state.actionId && act && act.id === state.actionId && act.status === 'in_progress') return;
+      if (state.actionId && act && act.id === state.actionId && act.status === 'done') { state.eaten++; this.stats.berriesEaten++; state.actionId = null; }
+      else if (state.actionId) { state.actionId = null; state.lastFailed = true; }
+      const need = Math.min(p.hunger, p.water);
+      if (need < POLICY.lowNeedExit && count(rec, 'berries') > 0 && state.eaten < 20) {
+        if (this._startEat(rec, state)) return;
+      }
+      this._finishSurvival(rec, state);
+      return;
+    }
+    if (Math.min(p.hunger, p.water) > POLICY.lowNeedEnter) return;
+    if (count(rec, 'berries') < 1) return; // no carried food: never abandon work for an unknown meal
+    // Only start when no other action is active; interrupting an active timed
+    // action is exactly what WorkerRunner.interrupt does cleanly at the next
+    // safe point (before impact, refund/reissue semantics preserved).
+    if (this.runtime.actions.isBusy(id) && !this.runtime.worker.isActive(id)) return;
+    const resumeRunId = this._pauseWorker(rec);
+    const next = { phase: 'eat', actionId: null, resumeRunId, startedAt: now, eaten: 0 };
+    this.survival.set(id, next);
+    if (!this._startEat(rec, next)) this._finishSurvival(rec, next);
+  }
+
+  // ---- exploration ----------------------------------------------------------
+  _exploreGoal(rec, item) {
+    const k = this.runtime.knowledge, id = rec.id;
+    // Prefer a stale remembered location for the needed item: route there and
+    // look again (an old sighting is a destination, never a live target).
+    if (item) {
+      const old = k.recall(id, { item, maxAgeMs: RECORD_TTL_MS }).filter((r) => r.ageMs > TARGET_MAX_AGE_MS)
+        .sort((a, b) => Math.hypot(a.x - rec.player.x, a.z - rec.player.z) - Math.hypot(b.x - rec.player.x, b.z - rec.player.z))[0];
+      if (old) return { x: old.x, z: old.z, cell: 'recall:' + old.key, remembered: true };
+    }
+    const seq = this.nextSeq++;
+    const p = rec.player;
+    const radii = [14, 22, 32, 40];
+    for (let attempt = 0; attempt < 24; attempt++) {
+      const h = hashText(id + '|explore|' + seq + '|' + attempt);
+      const a = h * Math.PI * 2;
+      const r = radii[(seq + attempt) % radii.length];
+      const x = p.x + Math.cos(a) * r, z = p.z + Math.sin(a) * r;
+      if (!finite(x) || !finite(z)) continue;
+      if (Math.abs(x) > 9000 || Math.abs(z) > 9000) continue;
+      let hgt = NaN; try { hgt = Number(terrain.sampleTerrain(x, z)); } catch (e) { hgt = NaN; }
+      if (!finite(hgt) || hgt <= 0.25) continue; // dry land only; never route into the sea
+      return { x, z, cell: 'ring:' + Math.round(x) + ',' + Math.round(z) };
+    }
+    return null;
+  }
+  _startExplore(rec, now, reason, item) {
+    if (this.searches.has(rec.id)) return false;
+    if (this.runtime.actions.isBusy(rec.id) || this.runtime.worker.isActive(rec.id)) return false;
+    const goal = this._exploreGoal(rec, item);
+    if (!goal) return false;
+    const res = this.room.botRunScript(rec.id, { name: 'explore ' + (item || 'area'), speed: 2.4, steps: [{ type: 'goto', x: goal.x, z: goal.z }] });
+    if (!res || !res.ok) { this.stats.exploreFailures++; this.runtime.knowledge.fail(rec.id, 'explore:' + goal.cell, res && res.reason || 'explore_failed', 15000); return false; }
+    this.searches.set(rec.id, { runId: res.runId, goal, reason, item: item || null, startedAt: now, seq: this.nextSeq });
+    this.stats.explores++;
+    this.runtime.record('discovery:explore_started', { botId: rec.id, reason, item: item || null, goal: [goal.x, goal.z] });
+    return true;
+  }
+  _searchTick(rec, now) {
+    const s = this.searches.get(rec.id);
+    if (!s) return false;
+    const task = this.room.botTask(rec.id);
+    if (task && task.id === s.runId && task.status === 'running') {
+      if (now - s.startedAt > 60000) { this.room.botCancelTask(rec.id, 'explore_timeout'); this.runtime.knowledge.fail(rec.id, 'explore:' + s.goal.cell, 'explore_timeout', 10000); this.searches.delete(rec.id); }
+      return true;
+    }
+    this.searches.delete(rec.id);
+    this.runtime.knowledge.observe(rec.id);
+    if (!task || task.id !== s.runId || task.status !== 'done') this.runtime.knowledge.fail(rec.id, 'explore:' + s.goal.cell, task && task.reason || 'explore_failed', 5000);
+    return false;
+  }
+
+  // ---- self-directed harvest jobs ------------------------------------------
+  _toolFor(rec, kind) {
+    const inv = (id) => count(rec, id) > 0;
+    if (kind === 'tree') return inv('stone_axe') ? 'stone_axe' : inv('axe') ? 'axe' : inv('rock') ? 'rock' : null;
+    return inv('stone_pickaxe') ? 'stone_pickaxe' : inv('pickaxe') ? 'pickaxe' : inv('rock') ? 'rock' : null;
+  }
+  _jobTick(rec, now) {
+    const j = this.jobs.get(rec.id);
+    if (!j) return false;
+    const task = this.room.botTask(rec.id);
+    if (task && task.id === j.runId && task.status === 'running') return true;
+    this.jobs.delete(rec.id);
+    const k = this.runtime.knowledge;
+    k.release(rec.id, j.key);
+    if (task && task.id === j.runId && task.status === 'done') {
+      this.stats.gatherJobsDone++;
+      const r = task.result && task.result.lastResult || null;
+      k.observe(rec.id);
+      if (r && (r.fell || r.depleted)) k.markDepleted(rec.id, j.key);
+      else if (r && r.picked !== undefined) {
+        const st = this.runtime.worldView.berryState(j.id || String(j.key || '').replace(/^berry:/, ''));
+        if (st) k.markObserved(rec.id, j.key, { ripe: st.ripe, alive: true }); else k.markDepleted(rec.id, j.key);
+      }
+    } else {
+      this.stats.gatherJobsFailed++;
+      k.markGone(rec.id, j.key, task && task.reason || 'job_failed');
+    }
+    return false;
+  }
+  _startSelfJob(rec, now) {
+    const k = this.runtime.knowledge, id = rec.id, p = rec.player;
+    const need = Math.min(p.hunger, p.water);
+    const items = need < 70 ? ['berries', 'wood', 'stone', 'cloth'] : ['wood', 'stone', 'cloth', 'berries'];
+    const weights = { berries: need < 70 ? 1.8 : 0.7, wood: 1, stone: 1, cloth: 1 };
+    let best = null;
+    for (const item of items) {
+      for (const c of this.candidates(rec, item, { value: () => weights[item], limit: 8 }).slice(0, 3)) if (!best || c.utility > best.utility) { best = { ...c, item }; }
+    }
+    if (!best) return false;
+    const claim = k.claim(id, best.key, 90000);
+    if (!claim.ok) return false;
+    let steps = null, tool = null;
+    if (best.kind === 'tree') {
+      tool = this._toolFor(rec, 'tree'); if (!tool) { k.release(id, best.key); return false; }
+      steps = [{ type: 'equip', tool }, { type: 'chopTree', treeIndex: best.index, hits: Math.max(1, Math.min(4, Number(best.health) || 1)) }];
+    } else if (best.kind === 'resource') {
+      tool = this._toolFor(rec, 'node'); if (!tool) { k.release(id, best.key); return false; }
+      steps = [{ type: 'equip', tool }, { type: 'gather', resourceId: best.id, hits: Math.max(1, Math.min(3, Number(best.health) || 1)) }];
+    } else if (best.kind === 'hemp') {
+      steps = [{ type: 'pickHemp', hempId: best.id }];
+    } else if (best.kind === 'berry') {
+      const want = Math.max(1, Math.min(Number(best.ripe) || 1, Math.ceil((POLICY.lowNeedExit - need) / rules.BERRY_HUNGER_RESTORE) || 1));
+      steps = [{ type: 'pickBerry', berryId: best.id, count: want }];
+    }
+    if (!steps) { k.release(id, best.key); return false; }
+    const res = this.room.botRunScript(id, { name: 'discover ' + best.item, speed: 2.4, steps });
+    if (!res || !res.ok) { k.release(id, best.key); k.fail(id, best.key, res && res.reason || 'job_start_failed', 10000); return false; }
+    this.jobs.set(id, { runId: res.runId, key: best.key, id: best.id, item: best.item, kind: best.kind, utility: best.utility, at: now });
+    this.stats.gatherJobs++; this.stats.decisions++;
+    this.runtime.record('discovery:job_started', { botId: id, item: best.item, key: best.key, utility: best.utility });
+    return true;
+  }
+
+  _siteSearchGap(rec) {
+    const list = this.runtime.constructions ? this.runtime.constructions.list() : [];
+    for (const s of list) {
+      if (s.owner !== rec.id || s.status !== 'active' || s.legacy || s.paused) continue;
+      if (Object.keys(s.ledger.claims).length) continue;
+      const gap = s.ledger.lastError && s.ledger.lastError.gap;
+      if (typeof gap === 'string' && gap.startsWith('search_for_')) return gap.slice('search_for_'.length) || null;
+    }
+    return null;
+  }
+
+  tick() {
+    const now = Number(this.clock()), k = this.runtime.knowledge;
+    if (!k) return;
+    for (const rec of this.runtime.bots.values()) {
+      const p = rec.player;
+      if (this.room.world.players.get(rec.id) !== p) continue;
+      if (!p.alive || !(p.health > 0)) { this.survival.delete(rec.id); continue; }
+      this._observeDue(rec, now);
+      this._survivalTick(rec, now);
+      if (this.survival.has(rec.id)) continue;
+      if (this._searchTick(rec, now)) continue;
+      if (this._jobTick(rec, now)) continue;
+      if (p.onGround === false) continue;
+      const idle = !this.runtime.actions.isBusy(rec.id) && !this.runtime.worker.isActive(rec.id);
+      if (!idle) continue;
+      // Construction asked for a raw item it has no known live source for:
+      // the next move is a real search activity, not a made-up target.
+      const gapItem = this._siteSearchGap(rec);
+      if (gapItem) { this._startExplore(rec, now, 'construction', gapItem); continue; }
+      if (this.autonomous.has(rec.id)) {
+        if (this._startSelfJob(rec, now)) continue;
+        this._startExplore(rec, now, 'autonomy', null);
+      }
+    }
+  }
+
+  snapshot() {
+    const now = Number(this.clock());
+    const list = [];
+    for (const rec of this.runtime.bots.values()) {
+      const s = this.searches.get(rec.id), j = this.jobs.get(rec.id), sv = this.survival.get(rec.id);
+      list.push({ botId: rec.id, autonomous: this.autonomous.has(rec.id), hunger: Math.round(rec.player.hunger * 10) / 10, water: Math.round(rec.player.water * 10) / 10,
+        search: s ? { reason: s.reason, item: s.item, goal: s.goal, startedAt: s.startedAt } : null,
+        job: j ? { item: j.item, key: j.key, utility: j.utility, at: j.at } : null,
+        survival: sv ? { phase: sv.phase, eaten: sv.eaten, resumeRunId: sv.resumeRunId || null } : null });
+    }
+    return clone({ at: now, stats: this.stats, autonomous: [...this.autonomous], bots: list });
+  }
+  exportState() { return { version: 1, autonomous: [...this.autonomous] }; }
+  restoreState(raw) {
+    this.reset();
+    if (!raw || typeof raw !== 'object') return;
+    for (const id of Array.isArray(raw.autonomous) ? raw.autonomous.slice(0, 64) : []) if (typeof id === 'string' && this.runtime.get(id)) this.autonomous.add(id);
+  }
+}
+
+module.exports = { DiscoveryRuntime, POLICY };
