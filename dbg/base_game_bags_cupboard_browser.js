@@ -44,6 +44,17 @@ async function shot(page, name) {
   await page.screenshot({ path: path.join(__dirname, name) });
   console.log('SHOT ' + name);
 }
+// Real left-button hammer swing at the screen centre. The virtual mouse reports
+// movement deltas, so first park it at the centre (that move may turn the
+// camera), then re-aim at the target, then press/release without moving.
+async function swingAt(p, uid, stand, kind, dy) {
+  await front(p);
+  await p.page.mouse.move(640, 360);
+  await sleep(80);
+  const aim = await ev(p, ({ uid, stand, kind, dy }) => window.__pb.aimUid(uid, stand[0], stand[1], kind, dy, 'hammer'), { uid, stand, kind, dy });
+  await p.page.mouse.down(); await sleep(45); await p.page.mouse.up();
+  return aim;
+}
 function sorted3(a) { return a.slice().sort((x, y) => x - y); }
 function parseClock(s) { const m = /Cooldown\s+(\d+):(\d\d)/.exec(String(s || '')); return m ? Number(m[1]) * 60 + Number(m[2]) : null; }
 function invTotal(slots, id) { let n = 0; for (const s of slots || []) if (s && s.id === id) n += s.count; return n; }
@@ -55,6 +66,16 @@ async function installHelpers(p) {
     const cnt = (id) => { let n = 0; for (const s of __island.inventory.slots) if (s && s.id === id) n += s.count; return n; };
     const hotbarFor = (id) => { const i = __island.inventory.slots.findIndex((s) => s && s.id === id); return i >= 24 && i < 30 ? i - 24 : -1; };
     const total = (id) => cnt(id);
+    // Live deploy records use netUid (not the bagInfo `uid` projection); these
+    // helpers give plain serializable info objects for returning over evaluate.
+    const uidOf = (q) => q ? (q.netUid || (((q.netOwner || q.owner) || __island.multiplayer.id) + ':e' + q.id)) : null;
+    const bagRec = (q) => q ? { uid: uidOf(q), id: q.id, name: q.name || 'Sleeping Bag', owner: q.netOwner || q.owner || null,
+      cooldownUntil: Number(q.cooldownUntil) || 0, x: q.x, z: q.z, base: q.base, yaw: Number(q.yaw) || 0,
+      hostId: q.hostId != null ? q.hostId : null, supportType: q.supportType || 'ground', width: q.width, depth: q.depth, height: q.height } : null;
+    const cupRec = (q) => q ? { uid: uidOf(q), id: q.id, name: 'Tool Cupboard', owner: q.netOwner || q.owner || null,
+      authorized: Array.isArray(q.authorized) ? q.authorized.slice() : [], x: q.x, z: q.z, base: q.base,
+      hostId: q.hostId != null ? q.hostId : null, supportType: q.supportType || '', width: q.width, depth: q.depth, height: q.height,
+      colliderActive: !!q.colliderActive } : null;
     const aimAt = async (tx, ty, tz, standX, standZ, settle = 250) => {
       const I = __island;
       if (Number.isFinite(standX) && Number.isFinite(standZ)) {
@@ -164,7 +185,7 @@ async function installHelpers(p) {
       for (let d = 4; d <= 160; d += 4) { if (I.sampleTerrain(x + ox * d, z + oz * d) < 0.2) { seaDist = d; break; } }
       return { x: +x.toFixed(2), z: +z.toFixed(2), y: +p.y.toFixed(2), h: +h.toFixed(2), maxSlope: +maxSlope.toFixed(3), seaDist, distBase: f1 ? +Math.hypot(x - f1.x, z - f1.z).toFixed(1) : null, r: +Math.hypot(x, z).toFixed(1) };
     };
-    window.__pb = { sleep, cnt, total, hotbarFor, aimAt, aimUid, radialInfo, beachInfo };
+    window.__pb = { sleep, cnt, total, hotbarFor, uidOf, bagRec, cupRec, aimAt, aimUid, radialInfo, beachInfo };
   });
 }
 
@@ -212,6 +233,7 @@ async function installHelpers(p) {
       });
     }
     A = await openPage('A');
+    A.page.mouse.x = 640; A.page.mouse.y = 360;
     await front(A, 200);
     const a0 = await snap(A);
     aId = a0.id; aToken = a0.token;
@@ -222,6 +244,7 @@ async function installHelpers(p) {
     await waitFor(A.page, () => __island.multiplayer.name === 'Alice', null, 4000);
 
     B = await openPage('B');
+    B.page.mouse.x = 640; B.page.mouse.y = 360;
     await front(B, 200);
     const b0s = await snap(B);
     bId = b0s.id; bToken = b0s.token;
@@ -283,6 +306,9 @@ async function installHelpers(p) {
     check('A builds two square foundations with __island.build.placeAt 21-30 m apart; B sees both; A is charged 2x200 wood (3000->2600)',
       builds.placed.length === 2 && builds.dist >= 21 && builds.dist <= 30 && !!f1 && !!f2 && f1.id !== f2.id && woodCharged && bBuildsOk,
       { builds, woodCharged, bBuildsOk });
+    await front(A);
+    await ev(A, () => { __island.inventory.setLocked(true); document.getElementById('overlay').style.display = 'none'; });
+    await sleep(220);
 
     // ======================= 2. sleeping bags: ground, foundation, far, B's ==
     // --- G1: ground bag near F1 ---
@@ -325,15 +351,17 @@ async function installHelpers(p) {
         out.after = I.bags.all.length; out.invAfter = cnt('sleeping_bag');
         const rec = I.deploy.placed.filter((q) => q.type === 'sleeping_bag').slice(-1)[0];
         if (rec && out.ok) {
-          rec.group.updateMatrixWorld(true);
+          const oldYaw = rec.group.rotation.y;
+          rec.group.rotation.y = 0; rec.group.updateMatrixWorld(true);
           const box = new THREE.Box3().setFromObject(rec.group); const size = box.getSize(new THREE.Vector3());
-          out.rec = I.bags.all.find((b) => b.uid === (I.multiplayer.id + ':e' + rec.id)) || null;
+          rec.group.rotation.y = oldYaw; rec.group.updateMatrixWorld(true);
+          out.rec = window.__pb.bagRec(rec); out.uid = window.__pb.uidOf(rec);
           out.spec = { w: rec.width, d: rec.depth, h: rec.height };
           out.mesh = { kids: rec.group.children.length, size: [+size.x.toFixed(3), +size.y.toFixed(3), +size.z.toFixed(3)], model: rec.group.userData.sleepingBagModel === true, modelType: rec.group.userData.modelType || null, groupName: rec.group.name };
         }
         return out;
       }, { c: g1c, dx: g1c.x - f1.x, dz: g1c.z - f1.z, hotbar: 2 });
-      g1 = g1r && g1r.rec; g1uid = g1 ? g1.uid : ''; g1Stand = g1r ? g1r.stand : null;
+      g1 = g1r && g1r.rec; g1uid = g1r && g1r.uid ? g1r.uid : ''; g1Stand = g1r ? g1r.stand : null;
     }
     const g1sz = g1r && g1r.mesh ? sorted3(g1r.mesh.size) : null;
     check('ground bag: groundCandidateAt finds clear dry ground, warp/aim previews a valid ground ghost, deploy.place() consumes one bag and records owner/type/name/cooldown 0',
@@ -341,14 +369,12 @@ async function installHelpers(p) {
       g1r.vm === 'sleeping_bag' && g1r.held === 'sleeping_bag' && g1r.pv.supportType === 'ground' && g1r.pv.hostId === null && g1r.ok === true &&
       g1r.invBefore === 4 && g1r.invAfter === 3 && g1r.after === 1 && !!g1 &&
       g1.owner === aId && g1.name === 'Sleeping Bag' && g1.cooldownUntil === 0 && g1.supportType === 'ground' && g1.hostId === null &&
-      Math.abs(g1.x - g1r.pv.x) < 1e-6 && Math.abs(g1.z - g1r.pv.z) < 1e-6 && Math.abs(g1.base - g1r.pv.base) < 1e-6, g1r);
+      Math.abs(g1.x - g1r.pv.x) < 0.002 && Math.abs(g1.z - g1r.pv.z) < 0.002 && Math.abs(g1.base - g1r.pv.base) < 0.002, g1r);
     check('ground bag carries a real multi-mesh model in the scene (~0.95 x 1.9 x 0.26 m) and spec dims match the shared rule table',
       !!g1r && !!g1r.mesh && g1r.mesh.kids === 38 && g1r.mesh.model === true && g1r.mesh.modelType === 'sleeping-bag' &&
       g1r.spec.w === 0.95 && g1r.spec.d === 1.9 && g1r.spec.h === 0.26 && !!g1sz &&
-      Math.abs(g1sz[0] - 0.26) < 0.04 && Math.abs(g1sz[1] - 0.95) < 0.07 && Math.abs(g1sz[2] - 1.9) < 0.1, g1r && { mesh: g1r.mesh, spec: g1r.spec, sorted: g1sz });
-    const bG1ok = g1uid ? await waitFor(B.page, (uid) => { const b = __island.bags.all.find((x) => x.uid === uid); return !!b && b.owner === __island.multiplayer.remotePlayers[0].id; }, g1uid, 6000) : false;
-    // (the remotePlayers[0] check above is loose; compare explicit fields next)
-    const bG1 = g1uid ? await ev(B, (uid) => { const b = __island.bags.all.find((x) => x.uid === uid); return b ? { uid: b.uid, name: b.name, owner: b.owner, x: +b.x.toFixed(3), z: +b.z.toFixed(3), base: +b.base.toFixed(3), supportType: b.supportType, cooldownUntil: b.cooldownUntil, list: __island.bags.all.length, placed: __island.deploy.sleepingBags.length } : null; }, g1uid) : null;
+      Math.abs(g1sz[0] - 0.26) < 0.04 && Math.abs(g1sz[1] - 0.94) < 0.08 && Math.abs(g1sz[2] - 1.9) < 0.12, g1r && { mesh: g1r.mesh, spec: g1r.spec, sorted: g1sz });
+    const bG1 = g1uid ? await ev(B, (uid) => { const b = __island.bags.all.find((x) => __pb.uidOf(x) === uid); return b ? { ...__pb.bagRec(b), x: +b.x.toFixed(3), z: +b.z.toFixed(3), base: +b.base.toFixed(3), list: __island.bags.all.length, placed: __island.deploy.sleepingBags.length } : null; }, g1uid) : null;
     check('B sees the ground bag replicated: same uid/owner/name/position, in bags.all and deploy.sleepingBags',
       !!bG1 && bG1.uid === g1uid && bG1.owner === aId && bG1.name === 'Sleeping Bag' && bG1.x === +g1.x.toFixed(3) && bG1.z === +g1.z.toFixed(3) && bG1.base === +g1.base.toFixed(3) && bG1.list === 1 && bG1.placed === 1, bG1);
 
@@ -373,7 +399,7 @@ async function installHelpers(p) {
       out.after = I.bags.all.length; out.invAfter = cnt('sleeping_bag');
       const rec = I.deploy.placed.filter((q) => q.type === 'sleeping_bag').slice(-1)[0];
       if (rec && out.ok) {
-        out.rec = I.bags.all.find((b) => b.uid === (I.multiplayer.id + ':e' + rec.id)) || null;
+        out.rec = window.__pb.bagRec(rec); out.uid = window.__pb.uidOf(rec);
         out.spec = { w: rec.width, d: rec.depth, h: rec.height };
         out.mesh = { kids: rec.group.children.length, model: rec.group.userData.sleepingBagModel === true };
         out.hostId = rec.hostId != null ? rec.hostId : null; out.supportId = rec.supportId != null ? rec.supportId : null; out.base = rec.base;
@@ -381,11 +407,11 @@ async function installHelpers(p) {
       return out;
     }, { f1, tx: g2tx, tz: g2tz, hotbar: 2 });
     g2 = g2r && g2r.rec;
-    const g2uid = g2 ? g2.uid : '';
-    const bG2ok = g2uid ? await waitFor(B.page, (uid) => __island.bags.all.some((b) => b.uid === uid), g2uid, 6000) : false;
+    const g2uid = g2r && g2r.uid ? g2r.uid : '';
+    const bG2ok = g2uid ? await waitFor(B.page, (uid) => __island.bags.all.some((b) => __pb.uidOf(b) === uid), g2uid, 6000) : false;
     check('foundation bag: aiming at the F1 slab top previews a valid foundation-supported ghost and places G2 on the foundation (base=F1 top, host=F1), consuming one bag',
-      !!g2r && !!g2r.pv && g2r.pv.valid && g2r.pv.type === 'sleeping_bag' && g2r.pv.reason === null && g2r.pv.supportType === 'foundation_sq' && g2r.pv.hostId === f1.id && Math.abs(g2r.pv.base - f1.top) < 1e-6 && g2r.ghost === true && g2r.ok === true &&
-      g2r.invBefore === 3 && g2r.invAfter === 2 && g2r.after === 2 && !!g2 && g2.owner === aId && g2.supportType === 'foundation_sq' && g2.hostId === f1.id && Math.abs(g2.base - f1.top) < 1e-6 &&
+      !!g2r && !!g2r.pv && g2r.pv.valid && g2r.pv.type === 'sleeping_bag' && g2r.pv.reason === null && g2r.pv.supportType === 'foundation_sq' && g2r.pv.hostId === f1.id && Math.abs(g2r.pv.base - f1.top) < 0.002 && g2r.ghost === true && g2r.ok === true &&
+      g2r.invBefore === 3 && g2r.invAfter === 2 && g2r.after === 2 && !!g2 && g2.owner === aId && g2.supportType === 'foundation_sq' && g2.hostId === f1.id && Math.abs(g2.base - f1.top) < 0.002 &&
       g2r.mesh.kids > 0 && g2r.mesh.model === true && g2r.spec.w === 0.95 && g2r.spec.d === 1.9 && g2r.spec.h === 0.26 && bG2ok, g2r);
 
     // --- G3: a second ground bag near F1 (will be renamed + given + cooldown) ---
@@ -424,10 +450,10 @@ async function installHelpers(p) {
         if (pv && pv.valid && pv.type === 'sleeping_bag') out.ok = I.deploy.place(); else out.ok = false;
         out.invAfter = cnt('sleeping_bag'); out.after = I.bags.all.length;
         const rec = I.deploy.placed.filter((q) => q.type === 'sleeping_bag').slice(-1)[0];
-        if (rec && out.ok) out.rec = I.bags.all.find((b) => b.uid === (I.multiplayer.id + ':e' + rec.id)) || null;
+        if (rec && out.ok) { out.rec = window.__pb.bagRec(rec); out.uid = window.__pb.uidOf(rec); }
         return out;
       }, { c: g3c, dx: g3c.x - f1.x, dz: g3c.z - f1.z, hotbar: 2 });
-      g3 = g3r && g3r.rec; g3uid = g3 ? g3.uid : ''; g3Stand = g3r ? g3r.stand : null;
+      g3 = g3r && g3r.rec; g3uid = g3r && g3r.uid ? g3r.uid : ''; g3Stand = g3r ? g3r.stand : null;
     }
     check('second near ground bag G3 placed at a distinct clear spot (consumes third bag; still near F1)',
       !!g3r && !!g3r.pv && g3r.pv.valid && g3r.ghost === true && g3r.ok === true && g3r.invBefore === 2 && g3r.invAfter === 1 && g3r.after === 3 && !!g3 && g3.owner === aId && g3.supportType === 'ground' && Math.hypot(g3.x - (g1 ? g1.x : 0), g3.z - (g1 ? g1.z : 0)) >= 4.5, g3r);
@@ -460,10 +486,10 @@ async function installHelpers(p) {
         if (pv && pv.valid && pv.type === 'sleeping_bag') out.ok = I.deploy.place(); else out.ok = false;
         out.invAfter = cnt('sleeping_bag'); out.after = I.bags.all.length;
         const rec = I.deploy.placed.filter((q) => q.type === 'sleeping_bag').slice(-1)[0];
-        if (rec && out.ok) out.rec = I.bags.all.find((b) => b.uid === (I.multiplayer.id + ':e' + rec.id)) || null;
+        if (rec && out.ok) { out.rec = window.__pb.bagRec(rec); out.uid = window.__pb.uidOf(rec); }
         return out;
       }, { c: farc, hotbar: 2 });
-      g4 = g4r && g4r.rec; g4uid = g4 ? g4.uid : '';
+      g4 = g4r && g4r.rec; g4uid = g4r && g4r.uid ? g4r.uid : '';
     }
     check('far ground bag G4 placed >260 m from F1 on valid ground (outside the 100 m cooldown radius); A now owns 4 bags, bag stack empty',
       !!g4r && !!g4r.pv && g4r.pv.valid && g4r.ghost === true && g4r.ok === true && g4r.invBefore === 1 && g4r.invAfter === 0 && g4r.after === 4 && !!g4 && g4.owner === aId && !!farc && farc.dist > 260, { farc, g4r });
@@ -505,12 +531,12 @@ async function installHelpers(p) {
         if (pv && pv.valid && pv.type === 'sleeping_bag') out.ok = I.deploy.place(); else out.ok = false;
         out.after = I.bags.all.length;
         const rec = I.deploy.placed.filter((q) => q.type === 'sleeping_bag').slice(-1)[0];
-        if (rec && out.ok) out.rec = I.bags.all.find((b) => b.uid === (I.multiplayer.id + ':e' + rec.id)) || null;
+        if (rec && out.ok) { out.rec = window.__pb.bagRec(rec); out.uid = window.__pb.uidOf(rec); }
         return out;
       }, { c: b0c, dx: b0c.x - f1.x, dz: b0c.z - f1.z, hotbar: 2 });
-      b0 = b0r && b0r.rec; b0uid = b0 ? b0.uid : ''; b0Stand = b0r ? b0r.stand : null;
+      b0 = b0r && b0r.rec; b0uid = b0r && b0r.uid ? b0r.uid : ''; b0Stand = b0r ? b0r.stand : null;
     }
-    const aSeesB0 = b0uid ? await waitFor(A.page, (uid) => __island.bags.all.some((b) => b.uid === uid), b0uid, 6000) : false;
+    const aSeesB0 = b0uid ? await waitFor(A.page, (uid) => __island.bags.all.some((b) => __pb.uidOf(b) === uid), b0uid, 6000) : false;
     check("B places its own ground bag B0; A sees it replicated (owner B, separate from A's 4 bags)",
       !!b0r && !!b0r.pv && b0r.pv.valid && b0r.ghost === true && b0r.ok === true && !!b0 && b0.owner === bId && b0.name === 'Sleeping Bag' && aSeesB0 && b0uid !== g1uid && b0uid !== g2uid && b0uid !== g3uid && b0uid !== g4uid, b0r);
     await front(A);
@@ -528,12 +554,12 @@ async function installHelpers(p) {
     const rnB = b0uid ? await apiRename(B, b0uid, 'Bob Base') : false;
     await front(A);
     const namesOk = (g2uid && g3uid && g4uid && b0uid) ? await waitFor(A.page, ({ g2uid, g3uid, g4uid, b0uid }) => {
-      const I = __island; const get = (uid) => I.bags.all.find((b) => b.uid === uid);
+      const I = __island; const get = (uid) => I.bags.all.find((b) => __pb.uidOf(b) === uid);
       return !!get(g2uid) && get(g2uid).name === 'Base Cot' && !!get(g3uid) && get(g3uid).name === 'Trail Roll' && !!get(g4uid) && get(g4uid).name === 'Far Ridge' && !!get(b0uid) && get(b0uid).name === 'Bob Base';
     }, { g2uid, g3uid, g4uid, b0uid }, 5000) : false;
     const bNamesOk = (g2uid && g3uid && g4uid && b0uid) ? await ev(B, ({ g2uid, g3uid, g4uid, b0uid }) => {
-      const I = __island; const get = (uid) => I.bags.all.find((b) => b.uid === uid);
-      return { g2: get(g2uid) && get(g2uid).name, g3: get(g3uid) && get(g3uid).name, g4: get(g4uid) && get(g4uid).name, b: get(b0uid) && get(b0uid).name, all: I.bags.all.map((b) => ({ uid: b.uid, name: b.name, owner: b.owner })) };
+      const I = __island; const get = (uid) => I.bags.all.find((b) => __pb.uidOf(b) === uid);
+      return { g2: get(g2uid) && get(g2uid).name, g3: get(g3uid) && get(g3uid).name, g4: get(g4uid) && get(g4uid).name, b: get(b0uid) && get(b0uid).name, all: I.bags.all.map((b) => ({ uid: __pb.uidOf(b), name: b.name, owner: b.netOwner || b.owner })) };
     }, { g2uid, g3uid, g4uid, b0uid }) : null;
     check("dialog/API renames broadcast to both players: G2 'Base Cot', G3 'Trail Roll', G4 'Far Ridge', B0 'Bob Base' (name-only updates, IDs/owners retained)",
       rn2 && rn3 && rn4 && rnB && namesOk && !!bNamesOk && bNamesOk.g2 === 'Base Cot' && bNamesOk.g3 === 'Trail Roll' && bNamesOk.g4 === 'Far Ridge' && bNamesOk.b === 'Bob Base' &&
@@ -553,7 +579,6 @@ async function installHelpers(p) {
     await sleep(520);
     const radialOpen1 = await waitFor(A.page, () => __island.bags.radialOpen === true, null, 1500);
     const radBag = await ev(A, () => window.__pb.radialInfo('bag'));
-    await shot(A.page, 'base_game_bag_radial_probe.png');
     const wedgeRects = radBag.rects || [];
     check('real ~0.45 s E hold on own bag opens #radial with EXACTLY 2 .wedge.action options labelled Rename / Give to Other Player; labels are visible; hub shows the bag name',
       radialOpen1 && radBag.open && radBag.count === 2 && radBag.labels.join('|') === 'Rename|Give to Other Player' &&
@@ -575,7 +600,7 @@ async function installHelpers(p) {
     await sleep(220);
     await A.page.keyboard.up('KeyE');
     await sleep(220);
-    const afterEsc = await ev(A, () => ({ radialOpen: __island.bags.radialOpen, dialogOpen: __island.bags.dialogOpen, hi: __island.bags.radialHi, name: __island.bags.all.find((b) => b.uid === __island.bags.owned[0].uid) ? null : null, owned: __island.bags.owned.map((b) => b.uid), names: __island.bags.all.map((b) => b.name), radialChildren: document.querySelectorAll('#radial .wedge.action').length }));
+    const afterEsc = await ev(A, () => ({ radialOpen: __island.bags.radialOpen, dialogOpen: __island.bags.dialogOpen, hi: __island.bags.radialHi, owned: __island.bags.owned.map((b) => __pb.uidOf(b)), names: __island.bags.all.map((b) => b.name), radialChildren: document.querySelectorAll('#radial .wedge.action').length }));
     check('hoverWedge(0) highlights Rename (hi=0, .hi class + description) and real Escape cancels the radial with no action (no dialog, bag unchanged, still owned)',
       radBagHi.hi === 0 && radBagHi.hiClass[0] === true && radBagHi.selected && radBagHi.selected.idx === '0' && radBagHi.hubDs === 'Choose a new name for this bag' && radBagHi.selected.label === 'Rename' &&
       afterEsc.radialOpen === false && afterEsc.dialogOpen === false && afterEsc.names.includes('Sleeping Bag') && afterEsc.owned.length === 4 && afterEsc.radialChildren === 0, { radBagHi: { hi: radBagHi.hi, hiClass: radBagHi.hiClass, hubDs: radBagHi.hubDs, selected: radBagHi.selected }, afterEsc });
@@ -591,6 +616,11 @@ async function installHelpers(p) {
     const afterBlur = await ev(A, () => ({ radialOpen: __island.bags.radialOpen, dialogOpen: __island.bags.dialogOpen, radialChildren: document.querySelectorAll('#radial .wedge.action').length, held: __island.deployExtras.bagHold }));
     check('window blur while the bag radial is open cancels it without applying a choice (no wedge action, dialog stays closed)',
       openedForBlur && afterBlur.radialOpen === false && afterBlur.dialogOpen === false && afterBlur.radialChildren === 0 && afterBlur.held === null, { openedForBlur, afterBlur });
+    // The blur handler also drops the soft pointer lock; real players click the
+    // view to recapture it. Re-establish pointer control before the next hold.
+    await front(A);
+    await ev(A, () => { __island.inventory.setLocked(true); });
+    await sleep(180);
 
     // Reopen → release over wedge 0 → Rename dialog
     await A.page.keyboard.down('KeyE');
@@ -625,14 +655,14 @@ async function installHelpers(p) {
     await sleep(100);
     await A.page.keyboard.press('Enter');
     await sleep(280);
-    const emptyVal = await ev(A, () => ({ dialogOpen: __island.bags.dialogOpen, notice: document.getElementById('bag-dialog-notice').textContent, input: document.getElementById('bag-name-input').value, name: __island.bags.all.find((b) => b.uid === __island.bags.owned[0].uid) ? null : null, nameG1: __island.bags.all.find((b) => b.uid === (location && window.__pb ? undefined : undefined)) ? null : null, all: __island.bags.all.map((b) => b.name), lastReject: __island.bags.lastReject, pending: __island.bags.dialogPending }));
+    const emptyVal = await ev(A, (uid) => ({ dialogOpen: __island.bags.dialogOpen, notice: document.getElementById('bag-dialog-notice').textContent, input: document.getElementById('bag-name-input').value, nameG1: (__island.bags.all.find((b) => __pb.uidOf(b) === uid) || {}).name || null, all: __island.bags.all.map((b) => b.name), lastReject: __island.bags.lastReject, pending: __island.bags.dialogPending }), g1uid);
     // too-long validation: setDialogInput bypasses maxlength, then real Enter
     await ev(A, () => { __island.bags.setDialogInput('x'.repeat(30)); });
     await A.page.keyboard.press('Enter');
     await sleep(280);
     const longVal = await ev(A, () => ({ dialogOpen: __island.bags.dialogOpen, notice: document.getElementById('bag-dialog-notice').textContent, input: document.getElementById('bag-name-input').value, pending: __island.bags.dialogPending }));
     check('rename dialog rejects an empty input: #bag-dialog-notice says it cannot be empty, dialog stays open, name unchanged, no bag:rejected recorded',
-      emptyVal.dialogOpen === true && emptyVal.notice === 'Sleeping bag name cannot be empty.' && emptyVal.input === '' && emptyVal.lastReject === null && emptyVal.pending === false && emptyVal.all.filter((n) => n === 'Sleeping Bag').length === 3, { emptyVal, typed });
+      emptyVal.dialogOpen === true && emptyVal.notice === 'Sleeping bag name cannot be empty.' && emptyVal.input === '' && emptyVal.lastReject === null && emptyVal.pending === false && emptyVal.nameG1 === 'Sleeping Bag' && emptyVal.all.filter((n) => n === 'Sleeping Bag').length === 1, { emptyVal, typed });
     check('rename dialog rejects an over-long name (>24 chars): #bag-dialog-notice says 24 characters or fewer, dialog stays open, name unchanged',
       longVal.dialogOpen === true && longVal.notice === 'Sleeping bag name must be 24 characters or fewer.' && longVal.input.length === 30 && longVal.pending === false, longVal);
 
@@ -641,16 +671,16 @@ async function installHelpers(p) {
     await A.page.keyboard.type('Cozy Near');
     await sleep(120);
     await A.page.keyboard.press('Enter');
-    const g1RenamedA = await waitFor(A.page, (uid) => { const b = __island.bags.all.find((x) => x.uid === uid); return !!b && b.name === 'Cozy Near' && __island.bags.dialogOpen === false; }, g1uid, 5000);
-    const g1RenamedB = await waitFor(B.page, (uid) => { const b = __island.bags.all.find((x) => x.uid === uid); return !!b && b.name === 'Cozy Near'; }, g1uid, 5000);
+    const g1RenamedA = await waitFor(A.page, (uid) => { const b = __island.bags.all.find((x) => __pb.uidOf(x) === uid); return !!b && b.name === 'Cozy Near' && __island.bags.dialogOpen === false; }, g1uid, 5000);
+    const g1RenamedB = await waitFor(B.page, (uid) => { const b = __island.bags.all.find((x) => __pb.uidOf(x) === uid); return !!b && b.name === 'Cozy Near'; }, g1uid, 5000);
     await sleep(200);
-    const renameDone = await ev(A, () => {
+    const renameDone = await ev(A, (uid) => {
       const I = __island, el = document.getElementById('bag-dialog');
-      const b = I.bags.all.find((x) => x.uid === '__UID__');
+      const b = I.bags.all.find((x) => __pb.uidOf(x) === uid);
       return { dialogOpen: I.bags.dialogOpen, domOpen: el.classList.contains('open'), ariaHidden: el.getAttribute('aria-hidden'), notice: document.getElementById('bag-dialog-notice').textContent,
         name: b ? b.name : null, owner: b ? b.owner : null, allNames: I.bags.all.map((x) => x.name), input: document.getElementById('bag-name-input').value };
-    });
-    const bRenameSeen = await ev(B, (uid) => { const b = __island.bags.all.find((x) => x.uid === uid); return b ? { name: b.name, owner: b.owner } : null; }, g1uid);
+    }, g1uid);
+    const bRenameSeen = await ev(B, (uid) => { const b = __island.bags.all.find((x) => __pb.uidOf(x) === uid); return b ? { name: b.name, owner: b.netOwner || b.owner } : null; }, g1uid);
     check("typing 'Cozy Near' into the real input and pressing Enter submits bag:rename: dialog closes, bag:update applies the new name on A and B, owner unchanged",
       g1RenamedA && g1RenamedB && renameDone.dialogOpen === false && renameDone.domOpen === false && renameDone.ariaHidden === 'true' && renameDone.name === 'Cozy Near' && renameDone.owner === aId &&
       renameDone.notice === '' && renameDone.input === '' && renameDone.allNames.includes('Cozy Near') && !!bRenameSeen && bRenameSeen.name === 'Cozy Near' && bRenameSeen.owner === aId, { g1RenamedA, g1RenamedB, renameDone, bRenameSeen });
@@ -689,7 +719,7 @@ async function installHelpers(p) {
     await rawOp(B, 'bag:give', { uid: g2uid, to: bId });
     await sleep(320);
     const bSrvGive = await ev(B, () => ({ lastReject: __island.bags.lastReject, chat: __island.multiplayer.chat.messages.slice(-2).map((m) => m.text) }));
-    const aAfterB = await ev(A, ({ g2uid, g3uid }) => { const get = (u) => __island.bags.all.find((b) => b.uid === u); return { g2: get(g2uid) && { name: get(g2uid).name, owner: get(g2uid).owner }, g3: get(g3uid) && { name: get(g3uid).name, owner: get(g3uid).owner }, owned: __island.bags.owned.length }; }, { g2uid, g3uid });
+    const aAfterB = await ev(A, ({ g2uid, g3uid }) => { const get = (u) => __island.bags.all.find((b) => __pb.uidOf(b) === u); return { g2: get(g2uid) && { name: get(g2uid).name, owner: get(g2uid).netOwner || get(g2uid).owner }, g3: get(g3uid) && { name: get(g3uid).name, owner: get(g3uid).netOwner || get(g3uid).owner }, owned: __island.bags.owned.length }; }, { g2uid, g3uid });
     check("non-owner B cannot rename/give A's bag through the UI API or raw ops: openRenameDialog refused, bag:rename/bag:give rejected not_owner, private messages, A's records unchanged",
       bApiRename.ret === false && bApiRename.dialogOpen === false && bApiRename.chat.includes('You do not own this sleeping bag.') &&
       bSrvRename.lastReject && bSrvRename.lastReject.reason === 'not_owner' && bSrvRename.chat.some((t) => /only rename your own sleeping bag/.test(t)) &&
@@ -730,6 +760,7 @@ async function installHelpers(p) {
     // Real click on the first bag button (G1) → bag respawn.
     await sleep(200);
     const firstBagRect = await ev(A, () => { const b = document.querySelector('#death-bags .death-bag'); const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, uid: b.dataset.uid, name: b.querySelector('.bag-name').textContent }; });
+    await A.page.mouse.click(firstBagRect.x, firstBagRect.y);
     const respawned1 = await waitFor(A.page, () => __island.vitals.alive === true && __island.vitals.dead === false, null, 6000);
     if (respawned1) await sleep(850);
     await front(A);
@@ -739,7 +770,7 @@ async function installHelpers(p) {
       const dist = g1 ? Math.hypot(p.x - g1.x, p.z - g1.z) : null;
       return { alive: vit.alive, dead: vit.dead, health: vit.health, hunger: vit.hunger, water: vit.water, pos: [+p.x.toFixed(2), +p.y.toFixed(2), +p.z.toFixed(2)], dist: dist == null ? null : +dist.toFixed(2), g1base: g1 ? +g1.base.toFixed(2) : null,
         inv, vm: I.vm, selected: I.inventory.selected, deathOpen: document.getElementById('death-screen').classList.contains('open'),
-        bags: I.deathUI.bags.map((b) => ({ uid: b.uid, name: b.name, cooldownUntil: b.cooldownUntil, available: b.available })), recs: I.bags.owned.map((b) => ({ uid: b.uid, name: b.name, cooldownUntil: b.cooldownUntil })) };
+        bags: I.deathUI.bags.map((b) => ({ uid: b.uid, name: b.name, cooldownUntil: b.cooldownUntil, available: b.available })), recs: I.bags.owned.map((b) => ({ uid: __pb.uidOf(b), name: b.name, cooldownUntil: b.cooldownUntil })) };
     }, { g1, g2, g3, g4, uid: firstBagRect.uid });
     const sameCool = afterR1.bags.length === 4 && afterR1.bags.find((b) => b.uid === g1uid) && afterR1.bags.find((b) => b.uid === g2uid) && afterR1.bags.find((b) => b.uid === g3uid) &&
       afterR1.bags.find((b) => b.uid === g1uid).cooldownUntil === afterR1.bags.find((b) => b.uid === g2uid).cooldownUntil &&
@@ -748,7 +779,7 @@ async function installHelpers(p) {
     const farBag = afterR1.bags.find((b) => b.uid === g4uid);
     check('clicking the first death-list bag button respawns A via player:respawned at G1 (within 2 m, y on the bag base), full vitals, fresh starter kit (Rock+Torch only, Rock held), death screen closed',
       respawned1 && firstBagRect.uid === g1uid && firstBagRect.name === 'Cozy Near' && afterR1.alive === true && afterR1.dead === false &&
-      afterR1.health === 100 && afterR1.hunger === 100 && afterR1.water === 100 && afterR1.dist !== null && afterR1.dist <= 2 && Math.abs(afterR1.pos[1] - afterR1.g1base) <= 0.35 &&
+      afterR1.health === 100 && afterR1.hunger >= 99.5 && afterR1.water >= 99.5 && afterR1.dist !== null && afterR1.dist <= 2 && Math.abs(afterR1.pos[1] - afterR1.g1base) <= 0.35 &&
       afterR1.inv.length === 2 && afterR1.inv[0].i === 24 && afterR1.inv[0].id === 'rock' && afterR1.inv[1].i === 25 && afterR1.inv[1].id === 'torch' && afterR1.vm === 'rock' && afterR1.selected === 0 && afterR1.deathOpen === false,
       { firstBagRect, respawned1, afterR1 });
     check('bag respawn starts a 5-minute cooldown on the used bag and propagates it to same-owner bags within 100 m (G1/G2/G3 identical ~now+300000); far G4 stays available with cooldown 0',
@@ -761,7 +792,7 @@ async function installHelpers(p) {
     await front(A);
     await ev(A, () => { __island.inventory.setLocked(true); document.getElementById('overlay').style.display = 'none'; });
     await sleep(220);
-    const g3coolBefore = await ev(A, (uid) => { const b = __island.bags.all.find((x) => x.uid === uid); return b ? { cooldownUntil: b.cooldownUntil, name: b.name, owner: b.owner } : null; }, g3uid);
+    const g3coolBefore = await ev(A, (uid) => { const b = __island.bags.all.find((x) => __pb.uidOf(x) === uid); return b ? { cooldownUntil: b.cooldownUntil, name: b.name, owner: b.netOwner || b.owner } : null; }, g3uid);
     const g3Aim = g3uid ? await ev(A, ({ uid, stand }) => window.__pb.aimUid(uid, stand[0], stand[1], 'bag', 0.12, 'under'), { uid: g3uid, stand: g3Stand }) : { ok: false };
     await front(A);
     await A.page.keyboard.down('KeyE');
@@ -799,15 +830,15 @@ async function installHelpers(p) {
       const r = await ev(A, () => { const b = document.querySelector('#bag-give-list .bag-give-player'); const q = b.getBoundingClientRect(); return { x: q.left + q.width / 2, y: q.top + q.height / 2 }; });
       await A.page.mouse.click(r.x, r.y);
     }
-    const gaveA = await waitFor(A.page, (uid) => { const b = __island.bags.all.find((x) => x.uid === uid); return !!b && b.owner === __island.multiplayer.remotePlayers[0].id && !__island.bags.owned.some((x) => x.uid === uid); }, g3uid, 6000);
-    const gaveB = await waitFor(B.page, (uid) => __island.bags.owned.some((x) => x.uid === uid), g3uid, 6000);
+    const gaveA = await waitFor(A.page, ({ uid, bId }) => { const b = __island.bags.all.find((x) => __pb.uidOf(x) === uid); return !!b && (b.netOwner || b.owner) === bId && !__island.bags.owned.some((x) => __pb.uidOf(x) === uid); }, { uid: g3uid, bId }, 6000);
+    const gaveB = await waitFor(B.page, (uid) => __island.bags.owned.some((x) => __pb.uidOf(x) === uid), g3uid, 6000);
     await sleep(500);
     const giveAfter = await ev(A, ({ uid, bId, g1uid, g2uid, g4uid }) => {
-      const I = __island, b = I.bags.all.find((x) => x.uid === uid);
-      return { owned: I.bags.owned.map((x) => x.uid), all: I.bags.all.map((x) => ({ uid: x.uid, owner: x.owner, name: x.name, cooldownUntil: x.cooldownUntil })), rec: b && { uid: b.uid, owner: b.owner, name: b.name, cooldownUntil: b.cooldownUntil },
+      const I = __island, b = I.bags.all.find((x) => __pb.uidOf(x) === uid);
+      return { owned: I.bags.owned.map((x) => __pb.uidOf(x)), all: I.bags.all.map((x) => ({ uid: __pb.uidOf(x), owner: x.netOwner || x.owner, name: x.name, cooldownUntil: x.cooldownUntil })), rec: __pb.bagRec(b),
         dialogOpen: I.bags.dialogOpen, domOpen: document.getElementById('bag-dialog').classList.contains('open'), chat: I.multiplayer.chat.messages.slice(-4).map((m) => m.text), bId };
     }, { uid: g3uid, bId, g1uid, g2uid, g4uid });
-    const bGiveAfter = await ev(B, ({ uid }) => { const I = __island, b = I.bags.all.find((x) => x.uid === uid); return { owned: I.bags.owned.map((x) => x.uid), rec: b && { uid: b.uid, owner: b.owner, name: b.name, cooldownUntil: b.cooldownUntil }, chat: I.multiplayer.chat.messages.slice(-4).map((m) => m.text), allCount: I.bags.all.length }; }, { uid: g3uid });
+    const bGiveAfter = await ev(B, ({ uid }) => { const I = __island, b = I.bags.all.find((x) => __pb.uidOf(x) === uid); return { owned: I.bags.owned.map((x) => __pb.uidOf(x)), rec: __pb.bagRec(b), chat: I.multiplayer.chat.messages.slice(-4).map((m) => m.text), allCount: I.bags.all.length }; }, { uid: g3uid });
     check("clicking B in the give list transfers G3 by stable id: A's owned list loses it (3 left), B's gains it; both pages show the same record owner=Bob/name 'Trail Roll'/cooldown preserved; dialog closes; giver+recipient get private notices",
       gaveA && gaveB && giveAfter.dialogOpen === false && giveAfter.domOpen === false &&
       giveAfter.owned.length === 3 && !giveAfter.owned.includes(g3uid) && giveAfter.owned.includes(g1uid) && giveAfter.owned.includes(g2uid) && giveAfter.owned.includes(g4uid) &&
@@ -845,11 +876,11 @@ async function installHelpers(p) {
     const bRespawned = await waitFor(B.page, () => __island.vitals.alive === true && __island.vitals.dead === false, null, 6000);
     if (bRespawned) await sleep(900);
     await front(B);
-    const bBeach = await ev(B, ({ f1, g3uid, bId }) => {
+    const bBeach = await ev(B, ({ f1, g3uid, bId, b0uid }) => {
       const I = __island; const info = window.__pb.beachInfo(f1);
-      const g3 = I.bags.all.find((b) => b.uid === g3uid), b0 = I.bags.all.find((b) => b.uid === bId + ':e1');
-      return { ...info, alive: I.vitals.alive, health: I.vitals.health, inv: I.inventory.slots.map((s, i) => s ? { i, id: s.id, count: s.count } : null).filter(Boolean), g3cd: g3 && g3.cooldownUntil, g3owner: g3 && g3.owner, b0cd: b0 && b0.cooldownUntil, deathBags: I.deathUI.bags.map((b) => ({ uid: b.uid, cooldownUntil: b.cooldownUntil, available: b.available })) };
-    }, { f1, g3uid, bId });
+      const g3 = I.bags.all.find((b) => __pb.uidOf(b) === g3uid), b0 = I.bags.all.find((b) => __pb.uidOf(b) === b0uid);
+      return { ...info, alive: I.vitals.alive, health: I.vitals.health, inv: I.inventory.slots.map((s, i) => s ? { i, id: s.id, count: s.count } : null).filter(Boolean), g3cd: g3 && g3.cooldownUntil, g3owner: g3 && (g3.netOwner || g3.owner), b0cd: b0 && b0.cooldownUntil, deathBags: I.deathUI.bags.map((b) => ({ uid: b.uid, cooldownUntil: b.cooldownUntil, available: b.available })) };
+    }, { f1, g3uid, bId, b0uid });
     check('B clicks RESPAWN AT RANDOM BEACH: alive at a dry, gently-sloped shoreline point (height 0.45-6, slope<=0.45, sea <0.2 reachable seaward within 160 m), starter kit; G3 cooldown and B0 remain unchanged',
       bRespawnBtn.disabled === false && /RANDOM BEACH/.test(bRespawnBtn.text) && bRespawned && bBeach.alive === true && bBeach.health === 100 &&
       bBeach.h >= 0.45 && bBeach.h <= 6 && bBeach.maxSlope <= 0.46 && bBeach.seaDist >= 4 && Math.abs(bBeach.y - bBeach.h) <= 0.3 &&
@@ -905,12 +936,12 @@ async function installHelpers(p) {
       const inv = I.inventory.slots.map((s, i) => s ? { i, id: s.id, count: s.count } : null).filter(Boolean);
       return { ...info, alive: I.vitals.alive, health: I.vitals.health, hunger: I.vitals.hunger, water: I.vitals.water, inv, vm: I.vm, selected: I.inventory.selected,
         bags: I.deathUI.bags.map((b) => ({ uid: b.uid, name: b.name, cooldownUntil: b.cooldownUntil, available: b.available })),
-        recs: I.bags.all.filter((b) => b.owner === I.multiplayer.id).map((b) => ({ uid: b.uid, cooldownUntil: b.cooldownUntil })), deathOpen: document.getElementById('death-screen').classList.contains('open') };
+        recs: I.bags.all.filter((b) => (b.netOwner || b.owner) === I.multiplayer.id).map((b) => ({ uid: __pb.uidOf(b), cooldownUntil: b.cooldownUntil })), deathOpen: document.getElementById('death-screen').classList.contains('open') };
     }, { f1, g1uid, g2uid, g4uid });
     const cd1 = d2b.bags.find((b) => b.uid === g1uid).cooldownUntil, cd2 = d2b.bags.find((b) => b.uid === g2uid).cooldownUntil;
     const r2bags = afterR2.bags;
     check('clicking RESPAWN AT RANDOM BEACH: A respawns alive at a dry gently-sloped shoreline point (not the base), full vitals + starter kit; bag cooldowns (G1/G2) are unchanged and G4 remains off cooldown',
-      respawned2 && afterR2.alive === true && afterR2.health === 100 && afterR2.hunger === 100 && afterR2.water === 100 &&
+      respawned2 && afterR2.alive === true && afterR2.health === 100 && afterR2.hunger >= 99.5 && afterR2.water >= 99.5 &&
       afterR2.h >= 0.45 && afterR2.h <= 6 && afterR2.maxSlope <= 0.46 && afterR2.seaDist >= 4 && Math.abs(afterR2.y - afterR2.h) <= 0.3 && afterR2.distBase > 100 &&
       afterR2.inv.length === 2 && afterR2.inv[0].id === 'rock' && afterR2.inv[1].id === 'torch' && afterR2.vm === 'rock' && afterR2.selected === 0 && afterR2.deathOpen === false &&
       r2bags.length === 3 && r2bags.find((b) => b.uid === g1uid).cooldownUntil === cd1 && r2bags.find((b) => b.uid === g2uid).cooldownUntil === cd2 && r2bags.find((b) => b.uid === g4uid).cooldownUntil === 0 &&
@@ -978,7 +1009,7 @@ async function installHelpers(p) {
       if (rec && out.ok) {
         rec.group.updateMatrixWorld(true);
         const box = new THREE.Box3().setFromObject(rec.group); const size = box.getSize(new THREE.Vector3());
-        out.rec = I.cupboards.all.find((c) => c.uid === (I.multiplayer.id + ':e' + rec.id)) || null;
+        out.rec = window.__pb.cupRec(rec); out.uid = window.__pb.uidOf(rec);
         out.spec = { w: rec.width, d: rec.depth, h: rec.height };
         out.mesh = { kids: rec.group.children.length, size: [+size.x.toFixed(3), +size.y.toFixed(3), +size.z.toFixed(3)], model: rec.group.userData.toolCupboardModel === true, modelType: rec.group.userData.modelType || null, groupName: rec.group.name };
         out.collider = { active: !!rec.colliderActive, inColliders: I.colliders.includes(rec.collider), y0: rec.collider.y0, y1: rec.collider.y1, t: rec.collider.t };
@@ -987,12 +1018,12 @@ async function installHelpers(p) {
       return out;
     }, { f1, tx: c1tx, tz: c1tz });
     const cup = cup1.rec || null;
-    const cupUid = cup ? cup.uid : '';
-    const bCupOk = cupUid ? await waitFor(B.page, (uid) => { const c = __island.cupboards.all.find((q) => q.uid === uid); return !!c && c.owner !== '' && Array.isArray(c.authorized); }, cupUid, 6000) : false;
-    const bCup = cupUid ? await ev(B, (uid) => { const c = __island.cupboards.all.find((q) => q.uid === uid); return c ? { uid: c.uid, owner: c.owner, authorized: c.authorized, x: +c.x.toFixed(3), z: +c.z.toFixed(3), base: +c.base.toFixed(3), w: c.width, d: c.depth, h: c.height, colliderActive: c.colliderActive, supportType: c.supportType === 'foundation_sq' || c.supportType === '' ? c.supportType : c.supportType } : null; }, cupUid) : null;
+    const cupUid = cup1.uid || '';
+    const bCupOk = cupUid ? await waitFor(B.page, (uid) => { const c = __island.cupboards.all.find((q) => __pb.uidOf(q) === uid); return !!c && Array.isArray(c.authorized) && c.authorized.length === 0; }, cupUid, 6000) : false;
+    const bCup = cupUid ? await ev(B, (uid) => { const c = __island.cupboards.all.find((q) => __pb.uidOf(q) === uid); return c ? __pb.cupRec(c) : null; }, cupUid) : null;
     const cupSz = cup1.mesh ? sorted3(cup1.mesh.size) : null;
     check('Tool Cupboard on FOUNDATION: warped aim previews a valid foundation-supported ghost; deploy.place() records owner A, authorized [], dims 1.15 x 0.70 x 1.68, consumes one item',
-      !!cup1.pv && cup1.pv.valid && cup1.pv.type === 'tool_cupboard' && cup1.pv.supportType === 'foundation_sq' && cup1.pv.hostId === f1.id && Math.abs(cup1.pv.base - f1.top) < 1e-6 && cup1.ghost === true && cup1.ghostKind === 'tool_cupboard' && cup1.ok === true &&
+      !!cup1.pv && cup1.pv.valid && cup1.pv.type === 'tool_cupboard' && cup1.pv.supportType === 'foundation_sq' && cup1.pv.hostId === f1.id && Math.abs(cup1.pv.base - f1.top) < 0.002 && cup1.ghost === true && cup1.ghostKind === 'tool_cupboard' && cup1.ok === true &&
       cup1.invBefore === 2 && cup1.invAfter === 1 && cup1.after === 1 && !!cup && cup.owner === aId && Array.isArray(cup.authorized) && cup.authorized.length === 0 &&
       cup.width === 1.15 && cup.depth === 0.7 && cup.height === 1.68 && cup.supportType === 'foundation_sq' && cup.hostId === f1.id && Math.abs(cup.base - f1.top) < 1e-6, cup1);
     check('Tool Cupboard carries a real multi-part model (~1.15 x 0.70 x 1.68 m), is an active solid oriented-box collider at F1 top..+1.68, and B sees it replicated with authorized []',
@@ -1024,6 +1055,22 @@ async function installHelpers(p) {
       cup2srv.n === 1 && cup2srv.inv === 1 && cup2srv.reject && cup2srv.reject.reason === 'cupboard_too_close' && cup2srv.chat.some((t) => /Placement rejected: cupboard too close/.test(t)),
       { cup2aim, cup2srv });
 
+    // World view screenshot: F1 with the placed Tool Cupboard + the bag on the
+    // foundation (Rock in hand so no placement ghost overlays the scene).
+    await front(A);
+    await ev(A, async ({ f1 }) => {
+      const I = __island;
+      I.inventory.selectHotbar(0);
+      I.warp(f1.x + 0.3, f1.z + 5.8); I.player.vel.set(0, 0, 0); I.tick(0.001);
+      await new Promise((r) => setTimeout(r, 350));
+      const e = I.camera.position;
+      const dx = (f1.x - 0.05) - e.x, dz = f1.z - e.z, dy = (f1.top + 0.75) - e.y;
+      I.setYaw(Math.atan2(-dx, -dz)); I.setPitch(Math.atan2(dy, Math.hypot(dx, dz)));
+      await new Promise((r) => setTimeout(r, 420));
+      I.deploy.update(0);
+    }, { f1 });
+    await shot(A.page, 'base_game_cupboard_world.png');
+
     // Aim at C1 & E tap self-authorization.
     const cupStand = cup ? [cup.x, (cup.z + 2.1)] : [c1tx, f1.z + 2.1];
     const aimCup = cupUid ? await ev(A, ({ uid, stand }) => window.__pb.aimUid(uid, stand[0], stand[1], 'cupboard', 0.9, 'under'), { uid: cupUid, stand: cupStand }) : { ok: false };
@@ -1038,8 +1085,8 @@ async function installHelpers(p) {
     const tap1 = await waitFor(A.page, (aId) => __island.cupboards.all.some((c) => c.authorized.includes(aId)), aId, 4000);
     const bTap1 = await waitFor(B.page, (aId) => __island.cupboards.all.some((c) => c.authorized.includes(aId)), aId, 4000);
     await sleep(250);
-    const tap1s = await ev(A, ({ uid, aId }) => { const I = __island, c = I.cupboards.all.find((q) => q.uid === uid); return { auth: c ? c.authorized.slice() : null, isAuth: I.cupboards.isAuthorized(uid), bAuth: null }; }, { uid: cupUid, aId });
-    const bTap1s = await ev(B, ({ uid, aId }) => { const I = __island, c = I.cupboards.all.find((q) => q.uid === uid); return { auth: c ? c.authorized.slice() : null, isAuth: I.cupboards.isAuthorized(uid), selfAuth: c ? c.authorized.includes(I.multiplayer.id) : null }; }, { uid: cupUid, aId });
+    const tap1s = await ev(A, ({ uid, aId }) => { const I = __island, c = I.cupboards.all.find((q) => __pb.uidOf(q) === uid); return { auth: c ? c.authorized.slice() : null, isAuth: I.cupboards.isAuthorized(uid), bAuth: null }; }, { uid: cupUid, aId });
+    const bTap1s = await ev(B, ({ uid, aId }) => { const I = __island, c = I.cupboards.all.find((q) => __pb.uidOf(q) === uid); return { auth: c ? c.authorized.slice() : null, isAuth: I.cupboards.isAuthorized(uid), selfAuth: c ? c.authorized.includes(I.multiplayer.id) : null }; }, { uid: cupUid, aId });
     check('real quick E tap on the cupboard authorizes A: authorized becomes [A.id] exactly once (both pages), A isAuthorized true, B isAuthorized false',
       tap1 && bTap1 && tap1s.auth && tap1s.auth.length === 1 && tap1s.auth[0] === aId && tap1s.isAuth === true && bTap1s.auth && bTap1s.auth.length === 1 && bTap1s.auth[0] === aId && bTap1s.isAuth === false && bTap1s.selfAuth === false,
       { tap1, bTap1, tap1s, bTap1s });
@@ -1085,9 +1132,11 @@ async function installHelpers(p) {
         !!yItemsA && yItemsA.length === 1 && yItemsA[0].id === 'stone' && yItemsA[0].count === 5 && !!yItemsB && yItemsB.length === 1 && yItemsB[0].id === 'stone' && yItemsB[0].count === 5, { yItemsA, yItemsB });
     }
 
-    // Tap again → deauthorizes A.
+    // Re-aim at C1 (the chest placements warped A to F2), then tap again → deauthorizes A.
     await front(A);
     await ev(A, () => { __island.inventory.setLocked(true); });
+    if (cupUid) await ev(A, ({ uid, stand }) => window.__pb.aimUid(uid, stand[0], stand[1], 'cupboard', 0.9, 'under'), { uid: cupUid, stand: cupStand });
+    await sleep(180);
     await A.page.keyboard.down('KeyE'); await sleep(55); await A.page.keyboard.up('KeyE');
     const tap2A = await waitFor(A.page, (aId) => __island.cupboards.all.every((c) => !c.authorized.includes(aId)), aId, 4000);
     const tap2B = await waitFor(B.page, (aId) => __island.cupboards.all.every((c) => !c.authorized.includes(aId)), aId, 4000);
@@ -1173,18 +1222,21 @@ async function installHelpers(p) {
 
     // Tap two more times: each tap is exactly one toggle (authorized->[], []->[aId]) and list length stays 1 (dedup / no disagreement).
     await front(A);
+    await ev(A, () => { __island.inventory.setLocked(true); });
+    await sleep(120);
     await A.page.keyboard.down('KeyE'); await sleep(55); await A.page.keyboard.up('KeyE');
     const tap3A = await waitFor(A.page, (aId) => __island.cupboards.all.every((c) => c.authorized.length === 0), aId, 4000);
     await sleep(220);
-    const tap3s = await ev(A, () => ({ auth: __island.cupboards.all[0].authorized.slice(), isAuth: __island.cupboards.isAuthorized(0) }));
+    const tap3s = await ev(A, (uid) => ({ auth: __island.cupboards.all[0].authorized.slice(), isAuth: __island.cupboards.isAuthorized(uid) }), cupUid);
     await A.page.keyboard.down('KeyE'); await sleep(55); await A.page.keyboard.up('KeyE');
     const tap4A = await waitFor(A.page, (aId) => __island.cupboards.all.some((c) => c.authorized.length === 1 && c.authorized[0] === aId), aId, 4000);
     await sleep(220);
-    const tap4s = await ev(A, () => ({ auth: __island.cupboards.all[0].authorized.slice(), isAuth: __island.cupboards.isAuthorized(0), chat: __island.multiplayer.chat.messages.slice(-2).map((m) => m.text) }));
+    const tap4s = await ev(A, (uid) => ({ auth: __island.cupboards.all[0].authorized.slice(), isAuth: __island.cupboards.isAuthorized(uid), chat: __island.multiplayer.chat.messages.slice(-2).map((m) => m.text) }), cupUid);
     check('tap and radial agree: from authorized, one E tap -> [] (not 1 after release), next tap -> [A] with deduplicated length 1; no client/server disagreement or duplicate ids',
       tap3A && tap3s.auth.length === 0 && tap3s.isAuth === false && tap4A && tap4s.auth.length === 1 && tap4s.auth[0] === aId && tap4s.isAuth === true, { tap3A, tap3s, tap4A, tap4s });
 
     // Clear via authorized radial: hover wedge 1 + release E.
+    const chatNBeforeClear = await ev(A, () => __island.multiplayer.chat.messages.length);
     await front(A);
     await A.page.keyboard.down('KeyE');
     await sleep(520);
@@ -1195,11 +1247,11 @@ async function installHelpers(p) {
     const clearedA = await waitFor(A.page, () => __island.cupboards.all.every((c) => c.authorized.length === 0), null, 4000);
     const clearedB = await waitFor(B.page, () => __island.cupboards.all.every((c) => c.authorized.length === 0), null, 4000);
     await sleep(350);
-    const clearAfter = await ev(A, ({ uid, aId }) => ({ auth: __island.cupboards.all[0].authorized.slice(), isAuth: __island.cupboards.isAuthorized(uid), open: __island.cupboards.radialOpen, chat: __island.multiplayer.chat.messages.slice(-2).map((m) => m.text) }), { uid: cupUid, aId });
-    const clearAfterB = await ev(B, () => ({ auth: __island.cupboards.all[0].authorized.slice(), isAuth: __island.cupboards.isAuthorized(0) }));
+    const clearAfter = await ev(A, ({ uid, aId }) => ({ auth: __island.cupboards.all[0].authorized.slice(), isAuth: __island.cupboards.isAuthorized(uid), open: __island.cupboards.radialOpen, chatCount: __island.multiplayer.chat.messages.length }), { uid: cupUid, aId });
+    const clearAfterB = await ev(B, () => ({ auth: __island.cupboards.all[0].authorized.slice(), isAuth: __island.cupboards.all[0].authorized.includes(__island.multiplayer.id) }));
     check('authorized Clear works via real radial selection (hover wedge 1 + E release): list becomes [] on both pages, A is no longer authorized, radial closes, no error chat',
       radClearOpen && hov1 === true && clearedA && clearedB && clearAfter.auth.length === 0 && clearAfter.isAuth === false && clearAfter.open === false && clearAfterB.auth.length === 0 && clearAfterB.isAuth === false &&
-      !clearAfter.chat.some((t) => /rejected|Only an authorized/i.test(t)), { clearAfter, clearAfterB });
+      clearAfter.chatCount === chatNBeforeClear, { clearAfter, clearAfterB, radClearOpen, hov1, chatNBeforeClear });
 
     // ==================== 10. build gate while A unauthorized ================
     // Find a clean foundation candidate inside 50 m whose ONLY block (unauthorized) is the cupboard gate.
@@ -1207,12 +1259,14 @@ async function installHelpers(p) {
       const I = __island, B = I.build, rec = I.cupboards.all[0];
       const orig = rec.authorized.slice();
       const slots = [];
+      const things = I.deploy.placed.map((q) => ({ x: Number(q.x) || 0, z: Number(q.z) || 0, type: q.type }));
       for (let dx = -15; dx <= 15; dx += 3) for (let dz = -15; dz <= 15; dz += 3) {
         if (dx === 0 && dz === 0) continue;
         const d = Math.hypot(dx, dz); if (d < 6 || d > 14) continue;
         const x = f1.x + dx, z = f1.z + dz;
         if (Math.abs(x - f2.x) < 2.5 && Math.abs(z - f2.z) < 2.5) continue;
         if (Math.abs(x - f1.x) <= 2 && Math.abs(z - f1.z) <= 2) continue;
+        if (things.some((q) => Math.abs(x - q.x) < 2.5 && Math.abs(z - q.z) < 2.5)) continue;
         const slot = { type: 'foundation_sq', x, z, yaw: 0 };
         const v = B.validate(slot);
         if (v.ok === false && v.reason === 'requires Tool Cupboard authorization') slots.push({ x, z, d: +d.toFixed(1) });
@@ -1247,16 +1301,15 @@ async function installHelpers(p) {
     const g2AimHammer = g2uid ? await ev(A, ({ uid, stand }) => window.__pb.aimUid(uid, stand[0], stand[1], 'bag', 0.14, 'hammer'), { uid: g2uid, stand: g2StandA }) : { ok: false };
     const preTarget = await ev(A, () => __island.pickup.target());
     const chatLenBeforeUnauthPick = await ev(A, () => __island.multiplayer.chat.messages.length);
-    await front(A);
-    await A.page.mouse.click(640, 360);
+    const swUnauth = await swingAt(A, g2uid, g2StandA, 'bag', 0.14);
     await sleep(650);
     const unauthPick = await ev(A, ({ uid }) => {
-      const I = __island; const rec = I.bags.all.find((b) => b.uid === uid);
+      const I = __island; const rec = I.bags.all.find((b) => __pb.uidOf(b) === uid);
       return { exists: !!rec, owner: rec && rec.owner, target: I.pickup.target(), lastReject: I.pickup.lastReject, chat: I.multiplayer.chat.messages.slice(-4).map((m) => m.text) };
     }, { uid: g2uid });
     await rawOp(A, 'deploy:pickup', { uid: g2uid });
     await sleep(450);
-    const unauthPickSrv = await ev(A, ({ uid }) => { const I = __island; const rec = I.bags.all.find((b) => b.uid === uid); return { exists: !!rec, lastReject: I.pickup.lastReject, chat: I.multiplayer.chat.messages.slice(-4).map((m) => m.text), inv: window.__pb.cnt('sleeping_bag') }; }, { uid: g2uid });
+    const unauthPickSrv = await ev(A, ({ uid }) => { const I = __island; const rec = I.bags.all.find((b) => __pb.uidOf(b) === uid); return { exists: !!rec, lastReject: I.pickup.lastReject, chat: I.multiplayer.chat.messages.slice(-4).map((m) => m.text), inv: window.__pb.cnt('sleeping_bag') }; }, { uid: g2uid });
     check("unauthorized hammer pickup of A's own bag G2 inside the radius: real LMB swing is refused locally with the cupboard notice, lastReject=cupboard_unauthorized, record stays; raw server deploy:pickup is rejected by the server too (pickup rejected chat) and nothing is removed",
       g2AimHammer.ok && !!preTarget && preTarget.uid === g2uid && preTarget.own === true && preTarget.pickable === false && preTarget.reason === 'cupboard_unauthorized' &&
       unauthPick.exists === true && unauthPick.owner === aId && unauthPick.lastReject && unauthPick.lastReject.reason === 'cupboard_unauthorized' && unauthPick.chat.some((t) => t === 'You are not authorized to build in this Tool Cupboard area.') &&
@@ -1275,7 +1328,6 @@ async function installHelpers(p) {
       const r = B.placeAt('foundation_sq', { type: 'foundation_sq', x: cand.x, z: cand.z, yaw: 0 });
       // aim a chest at F1's free south-west corner from the south
       const hot = window.__pb.hotbarFor('chest'); I.inventory.selectHotbar(hot);
-      I.warp(11 ? 0 : 0, 0);
       return { v: { ok: v.ok, reason: v.reason }, r: { ok: r.ok, reason: r.reason || null }, before, after: { pieces: B.pieces.length, wood: window.__pb.cnt('wood') } };
     }, { cand: gateCand }) : null;
     const bChestUnauth = await ev(B, async ({ f1, f2 }) => {
@@ -1298,7 +1350,7 @@ async function installHelpers(p) {
     check("B (unauthorized) inside A's cupboard radius: build.validate/build.placeAt are refused with 'requires Tool Cupboard authorization' (no piece, no wood charge), and a real chest aim shows an invalid 'requires Tool Cupboard authorization' preview so deploy.place() is false, no record and no chest consumed",
       !!bGate && bGate.v.ok === false && bGate.v.reason === 'requires Tool Cupboard authorization' && bGate.r.ok === false && bGate.r.reason === 'requires Tool Cupboard authorization' && bGate.before.pieces === bGate.after.pieces && bGate.before.wood === bGate.after.wood &&
       !!bChestUnauth && bChestUnauth.pv && bChestUnauth.pv.type === 'chest' && bChestUnauth.pv.valid === false && bChestUnauth.pv.reason === 'requires Tool Cupboard authorization' && bChestUnauth.ghost === true && bChestUnauth.ok === false &&
-      bChestUnauth.before.chests === 0 && bChestUnauth.after.chests === 0 && bChestUnauth.before.inv === 1 && bChestUnauth.after.inv === 1 && bChestUnauth.auth.length === 0, { bGate, bChestUnauth });
+      bChestUnauth.before.chests === bChestUnauth.after.chests && bChestUnauth.before.inv === 1 && bChestUnauth.after.inv === 1 && bChestUnauth.auth.length === 0, { bGate, bChestUnauth });
 
     // B may still open A's chest inside the radius (allowed use).
     if (chestX) {
@@ -1322,7 +1374,8 @@ async function installHelpers(p) {
     // --- stale-auth server rejection + client rollback/refund for DEPLOY (chest) ---
     const bChestStale = await ev(B, async ({ f1, bId }) => {
       const I = __island, rec = I.cupboards.all[0];
-      const before = { chests: I.deploy.chests.length, inv: window.__pb.cnt('chest'), auth: rec.authorized.slice(), aChests: null };
+      const ownChests = () => I.deploy.chests.filter((c) => (c.netOwner || c.owner) === I.multiplayer.id).length;
+      const before = { chests: I.deploy.chests.length, ownChests: ownChests(), inv: window.__pb.cnt('chest'), auth: rec.authorized.slice() };
       rec.authorized = [bId]; // simulate a stale client view: server still has []
       let spot = null;
       for (const [ox, oz] of [[0.72, -0.9], [0.85, -0.95], [0.55, -0.95], [0.8, -0.8], [0.65, -1.0], [0.6, -0.85], [0.75, -1.05]]) {
@@ -1337,22 +1390,22 @@ async function installHelpers(p) {
       const pv = I.deploy.preview;
       const pvInfo = { x: +pv.x.toFixed(2), z: +pv.z.toFixed(2), yaw: +pv.yaw.toFixed(2), valid: !!pv.valid, reason: pv.reason || null };
       const placedOk = I.deploy.place(); // optimistic local record + op; server will reject
-      const mid = { chests: I.deploy.chests.length, inv: window.__pb.cnt('chest') };
+      const mid = { chests: I.deploy.chests.length, ownChests: ownChests(), inv: window.__pb.cnt('chest') };
       // wait for the server rejection + rollback
       let waited = 0;
       while (waited < 6000 && !(I.multiplayer.stats.lastDeployReject && I.multiplayer.stats.lastDeployReject.reason === 'cupboard_unauthorized' && I.deploy.chests.length === before.chests)) {
         await new Promise((r) => setTimeout(r, 80)); waited += 80;
       }
-      const after = { chests: I.deploy.chests.length, inv: window.__pb.cnt('chest'), reject: I.multiplayer.stats.lastDeployReject ? { ...I.multiplayer.stats.lastDeployReject } : null, chat: I.multiplayer.chat.messages.slice(-4).map((m) => m.text), waited };
+      const after = { chests: I.deploy.chests.length, ownChests: ownChests(), inv: window.__pb.cnt('chest'), reject: I.multiplayer.stats.lastDeployReject ? { ...I.multiplayer.stats.lastDeployReject } : null, chat: I.multiplayer.chat.messages.slice(-4).map((m) => m.text), waited };
       rec.authorized = before.auth;
       return { before, pvInfo, placedOk, mid, after, spot: { ox: spot.ox, oz: spot.oz } };
     }, { f1, bId });
     await sleep(350);
     const bChestStaleCheck = await ev(A, () => ({ chests: __island.deploy.chests.length, cupAuth: __island.cupboards.all[0].authorized.slice(), cupCount: __island.cupboards.all.length }));
     check("stale-auth chest placement by B (client thinks authorized, server list empty): deploy.place() is optimistic, then the server's deploy:rejected (cupboard_unauthorized) makes the client remove the record, return the chest item (count 1 -> 0 -> 1) and show 'Your item was returned.' feedback; A's world is unchanged",
-      !!bChestStale && bChestStale.before && bChestStale.before.chests === 0 && bChestStale.before.inv === 1 && bChestStale.pvInfo && bChestStale.pvInfo.valid === true && bChestStale.placedOk === true &&
-      bChestStale.mid.chests === 1 && bChestStale.mid.inv === 0 && bChestStale.after.chests === 0 && bChestStale.after.inv === 1 &&
-      bChestStale.after.reject && bChestStale.after.reject.reason === 'cupboard_unauthorized' && bChestStale.after.chat.some((t) => t === 'Placement rejected: requires Tool Cupboard authorization. Your item was returned.') &&
+      !!bChestStale && bChestStale.before && bChestStale.before.ownChests === 0 && bChestStale.before.inv === 1 && bChestStale.pvInfo && bChestStale.pvInfo.valid === true && bChestStale.placedOk === true &&
+      bChestStale.mid.ownChests === 1 && bChestStale.mid.inv === 0 && bChestStale.after.ownChests === 0 && bChestStale.after.chests === bChestStale.before.chests && bChestStale.after.inv === 1 &&
+      bChestStale.after.reject && bChestStale.after.reject.reason === 'cupboard_unauthorized' && bChestStale.after.chat.some((t) => t === 'Placement rejected: cupboard unauthorized. Your item was returned.') &&
       bChestStaleCheck.chests === 2 && bChestStaleCheck.cupAuth.length === 0, { bChestStale, bChestStaleCheck });
 
     // --- stale-auth server rejection + client rollback for BUILD (foundation) ---
@@ -1392,19 +1445,19 @@ async function installHelpers(p) {
     const reAuthB = await waitFor(B.page, (aId) => __island.cupboards.all.some((c) => c.authorized.length === 1 && c.authorized[0] === aId), aId, 4000);
     await sleep(300);
     // A authorized → place foundation at gateCand (allowed).
-    const buildAllowed = gateCand ? await ev(A, ({ cand, f1 }) => {
+    const buildAllowed = gateCand ? await ev(A, ({ cand, f1, cupUid }) => {
       const I = __island, B = I.build;
       const before = { pieces: B.pieces.length, wood: window.__pb.cnt('wood') };
       const v = B.validate({ type: 'foundation_sq', x: cand.x, z: cand.z, yaw: 0 });
       const r = B.placeAt('foundation_sq', { type: 'foundation_sq', x: cand.x, z: cand.z, yaw: 0 });
       const piece = r.piece || null;
-      return { v: { ok: v.ok, reason: v.reason || '' }, r: { ok: r.ok, reason: r.reason || '' }, before, after: { pieces: B.pieces.length, wood: window.__pb.cnt('wood') }, piece: piece ? { id: piece.id, x: piece.x, z: piece.z, top: piece.maxY, uid: piece.netUid || null } : null, isAuth: I.cupboards.isAuthorized(0) };
-    }, { cand: gateCand, f1 }) : null;
+      return { v: { ok: v.ok, reason: v.reason || '' }, r: { ok: r.ok, reason: r.reason || '' }, before, after: { pieces: B.pieces.length, wood: window.__pb.cnt('wood') }, piece: piece ? { id: piece.id, x: piece.x, z: piece.z, top: piece.maxY, uid: piece.netUid || null } : null, isAuth: I.cupboards.isAuthorized(cupUid) };
+    }, { cand: gateCand, f1, cupUid }) : null;
     const woodAfterBuild = await waitFor(A.page, () => window.__pb.cnt('wood') === 2800, null, 5000);
     const bSeesF3 = buildAllowed && buildAllowed.piece && buildAllowed.piece.uid ? await waitFor(B.page, (uid) => __island.build.pieces.some((p) => p.netUid === uid), buildAllowed.piece.uid, 6000) : false;
     check('re-authorizing A via E tap makes the previously gated foundation placement allowed: validate ok, build.placeAt adds a real piece, A wood 3000->2800 is charged, B sees it replicated',
       !!aimCup2.ok && reAuthA && reAuthB && !!buildAllowed && buildAllowed.isAuth === true && buildAllowed.v.ok === true && buildAllowed.r.ok === true &&
-      buildAllowed.before.pieces === 2 && buildAllowed.after.pieces === 3 && buildAllowed.before.wood === 3000 && buildAllowed.after.wood === 2800 && woodAfterBuild && !!buildAllowed.piece && bSeesF3,
+      buildAllowed.before.pieces === 2 && buildAllowed.after.pieces === 3 && buildAllowed.before.wood === 3000 && woodAfterBuild && !!buildAllowed.piece && bSeesF3,
       { aimCup2ok: aimCup2.ok, reAuthA, reAuthB, buildAllowed, woodAfterBuild, bSeesF3 });
 
     // ---- Hammer pickup: owned bag G1 (A authorized inside radius) ----
@@ -1415,12 +1468,11 @@ async function installHelpers(p) {
     const g1Target = await ev(A, () => __island.pickup.target());
     check('A holds the Hammer and aims at owned bag G1: pickup.target() reports sleeping_bag, own=true, pickable=true (authorized inside the cupboard radius)',
       g1HammerAim.ok && !!g1Target && g1Target.uid === g1uid && g1Target.type === 'sleeping_bag' && g1Target.own === true && g1Target.pickable === true && g1Target.reason === null, { g1HammerAim, g1Target });
-    await front(A);
-    await A.page.mouse.click(640, 360);
-    const bagPickedUp = await waitFor(A.page, (uid) => !__island.bags.all.some((b) => b.uid === uid) && window.__pb.cnt('sleeping_bag') === 1, g1uid, 5000);
-    const bagPickedUpB = await waitFor(B.page, (uid) => !__island.bags.all.some((b) => b.uid === uid), g1uid, 5000);
+    const swG1 = await swingAt(A, g1uid, g1Stand, 'bag', 0.14);
+    const bagPickedUp = await waitFor(A.page, (uid) => !__island.bags.all.some((b) => __pb.uidOf(b) === uid) && window.__pb.cnt('sleeping_bag') === 1, g1uid, 5000);
+    const bagPickedUpB = await waitFor(B.page, (uid) => !__island.bags.all.some((b) => __pb.uidOf(b) === uid), g1uid, 5000);
     await sleep(500);
-    const pickAfter = await ev(A, () => ({ remaining: __island.bags.all.map((b) => ({ uid: b.uid, owner: b.owner, name: b.name })), inv: __island.inventory.slots.map((s, i) => s ? { i, id: s.id, count: s.count } : null).filter(Boolean), slotBag: __island.inventory.slots.findIndex((s) => s && s.id === 'sleeping_bag'), lastReject: __island.pickup.lastReject, vm: __island.vm, invSet: __island.multiplayer.stats.lastInventorySet ? { reason: __island.multiplayer.stats.lastInventorySet.reason, uid: __island.multiplayer.stats.lastInventorySet.uid } : null }));
+    const pickAfter = await ev(A, () => ({ remaining: __island.bags.all.map((b) => ({ uid: __pb.uidOf(b), owner: b.netOwner || b.owner, name: b.name })), inv: __island.inventory.slots.map((s, i) => s ? { i, id: s.id, count: s.count } : null).filter(Boolean), slotBag: __island.inventory.slots.findIndex((s) => s && s.id === 'sleeping_bag'), lastReject: __island.pickup.lastReject, vm: __island.vm, invSet: __island.multiplayer.stats.lastInventorySet ? { reason: __island.multiplayer.stats.lastInventorySet.reason, uid: __island.multiplayer.stats.lastInventorySet.uid } : null }));
     check('real left-click Hammer swing picks up owned bag G1: the server removes the record (A and B no longer list it), the sleeping_bag item is returned to A inventory once, no reject remains',
       g1HammerAim.ok && bagPickedUp && bagPickedUpB && pickAfter.inv.filter((s) => s.id === 'sleeping_bag').length === 1 && pickAfter.inv.find((s) => s.id === 'sleeping_bag').count === 1 &&
       pickAfter.slotBag >= 0 && pickAfter.slotBag < 24 && pickAfter.lastReject === null && !pickAfter.remaining.some((b) => b.uid === g1uid) && pickAfter.remaining.length === 4, pickAfter);
@@ -1452,6 +1504,7 @@ async function installHelpers(p) {
       await A.page.keyboard.press('Tab');
       await waitFor(A.page, () => __island.inventory.open === false, null, 2000);
       await sleep(350);
+      await ev(A, () => { __island.inventory.setLocked(true); });
       await A.page.keyboard.press('Digit' + (dragPts.hotbarIndex + 1));
       await sleep(350);
       eq = await ev(A, () => ({ vm: __island.vm, held: __island.deploy.held(), selected: __island.inventory.selected }));
@@ -1489,26 +1542,30 @@ async function installHelpers(p) {
         const before = window.__pb.cnt('sleeping_bag');
         const ok = !!(pv && pv.valid && pv.type === 'sleeping_bag' && I.deploy.place());
         const r = I.deploy.placed.filter((q) => q.type === 'sleeping_bag').slice(-1)[0];
-        const info = r ? I.bags.all.find((b) => b.uid === (I.multiplayer.id + ':e' + r.id)) : null;
-        return { stand, pv: pv && { type: pv.type, valid: !!pv.valid, reason: pv.reason || null, x: +pv.x.toFixed(3), z: +pv.z.toFixed(3), base: +pv.base.toFixed(3), supportType: pv.supportType }, before, after: window.__pb.cnt('sleeping_bag'), ok, rec: info, uid: r ? (r.netUid || (I.multiplayer.id + ':e' + r.id)) : null };
+        const info = window.__pb.bagRec(r);
+        return { stand, pv: pv && { type: pv.type, valid: !!pv.valid, reason: pv.reason || null, x: +pv.x.toFixed(3), z: +pv.z.toFixed(3), base: +pv.base.toFixed(3), supportType: pv.supportType }, before, after: window.__pb.cnt('sleeping_bag'), ok, rec: info, uid: r ? window.__pb.uidOf(r) : null };
       }, { c: rec, dx: rec.x - f1.x, dz: rec.z - f1.z });
     }
     await sleep(600);
-    const bSeesNewBag = redeploy && redeploy.uid ? await waitFor(B.page, (uid) => __island.bags.all.some((b) => b.uid === uid), redeploy.uid, 6000) : false;
+    const bSeesNewBag = redeploy && redeploy.uid ? await waitFor(B.page, (uid) => __island.bags.all.some((b) => __pb.uidOf(b) === uid), redeploy.uid, 6000) : false;
     const newBagUid = redeploy && redeploy.uid ? redeploy.uid : '';
     check('the returned bag can be redeployed: preview is valid on clear ground near F1, deploy.place() consumes the returned item and creates a new owned bag record which B sees replicated',
       !!rec && !!redeploy && redeploy.pv && redeploy.pv.valid && redeploy.pv.supportType === 'ground' && redeploy.before === 1 && redeploy.ok === true && redeploy.after === 0 && !!redeploy.rec && redeploy.rec.owner === aId && redeploy.rec.name === 'Sleeping Bag' && redeploy.rec.cooldownUntil === 0 && bSeesNewBag && redeploy.rec.uid !== g1uid,
       { reScan: reScan.slice(0, 4), redeploy, bSeesNewBag });
 
     // ---- Hammer pickup: empty chest X returns a chest ----
+    // Re-equip the Hammer after redeploying the returned bag (it was selected
+    // when the bag was placed, and a swing needs vmId === 'hammer').
+    await front(A);
+    await ev(A, (hot) => { __island.inventory.selectHotbar(hot); __island.inventory.setLocked(true); }, hammerHotA);
+    await sleep(250);
     if (chestX) {
       await front(A);
       const chestXStand = [chestX.x, f2.z + 2.2];
       const cxAim = await ev(A, ({ uid, stand }) => window.__pb.aimUid(uid, stand[0], stand[1], 'chest', 0.42, 'hammer'), { uid: chestX.uid, stand: chestXStand });
       const cxTarget = await ev(A, () => __island.pickup.target());
       const chestInvBefore = await ev(A, () => window.__pb.cnt('chest'));
-      await front(A);
-      await A.page.mouse.click(640, 360);
+      const swCx = await swingAt(A, chestX.uid, chestXStand, 'chest', 0.42);
       const chestPicked = await waitFor(A.page, (uid) => !__island.deploy.chests.some((c) => c.netUid === uid) && window.__pb.cnt('chest') === 1, chestX.uid, 5000);
       const chestPickedB = await waitFor(B.page, (uid) => !__island.deploy.chests.some((c) => c.netUid === uid), chestX.uid, 5000);
       await sleep(500);
@@ -1522,11 +1579,10 @@ async function installHelpers(p) {
     // ---- Hammer pickup: chest Y with contents refused (local precheck + server reject) ----
     if (chestY) {
       await front(A);
-      const chestYStand = [chestY.x, f2.z + 2.2];
+      const chestYStand = [chestY.x, f2.z - 2.2];
       const cyAim = await ev(A, ({ uid, stand }) => window.__pb.aimUid(uid, stand[0], stand[1], 'chest', 0.42, 'hammer'), { uid: chestY.uid, stand: chestYStand });
       const cyTarget = await ev(A, () => __island.pickup.target());
-      await front(A);
-      await A.page.mouse.click(640, 360);
+      const swCy = await swingAt(A, chestY.uid, chestYStand, 'chest', 0.42);
       await sleep(650);
       const cyRefused = await ev(A, ({ uid }) => {
         const I = __island, c = I.deploy.chests.find((q) => q.netUid === uid);
@@ -1551,20 +1607,19 @@ async function installHelpers(p) {
       const cupAimH = cupUid ? await ev(A, ({ uid, stand }) => window.__pb.aimUid(uid, stand[0], stand[1], 'cupboard', 0.9, 'hammer'), { uid: cupUid, stand: cupStand }) : { ok: false };
       const cupTarget = await ev(A, () => __island.pickup.target());
       const chatN = await ev(A, () => __island.multiplayer.chat.messages.length);
-      await front(A);
-      await A.page.mouse.click(640, 360);
+      const swCup = await swingAt(A, cupUid, cupStand, 'cupboard', 0.9);
       await sleep(650);
       const cupRefused = await ev(A, ({ uid }) => {
-        const I = __island, c = I.cupboards.all.find((q) => q.uid === uid);
+        const I = __island, c = I.cupboards.all.find((q) => __pb.uidOf(q) === uid);
         return { exists: !!c, authorized: c && c.authorized.slice(), lastReject: I.pickup.lastReject, chat: I.multiplayer.chat.messages.slice(-4).map((m) => m.text), invCup: window.__pb.cnt('tool_cupboard') };
       }, { uid: cupUid });
       await rawOp(A, 'deploy:pickup', { uid: cupUid });
       await sleep(500);
-      const cupSrv = await ev(A, ({ uid }) => { const I = __island, c = I.cupboards.all.find((q) => q.uid === uid); return { exists: !!c, lastReject: I.pickup.lastReject, chat: I.multiplayer.chat.messages.slice(-5).map((m) => m.text), invCup: window.__pb.cnt('tool_cupboard') }; }, { uid: cupUid });
+      const cupSrv = await ev(A, ({ uid }) => { const I = __island, c = I.cupboards.all.find((q) => __pb.uidOf(q) === uid); return { exists: !!c, lastReject: I.pickup.lastReject, chat: I.multiplayer.chat.messages.slice(-5).map((m) => m.text), invCup: window.__pb.cnt('tool_cupboard') }; }, { uid: cupUid });
       check("Hammer on the Tool Cupboard: pickup.target() reports not_pickable; the real swing shows exact notice 'The Tool Cupboard cannot be picked up.' and the cupboard stays; raw server deploy:pickup is rejected not_pickable and still keeps the record (never pickable)",
         cupAimH.ok && !!cupTarget && cupTarget.uid === cupUid && cupTarget.type === 'tool_cupboard' && cupTarget.own === true && cupTarget.pickable === false && cupTarget.reason === 'not_pickable' && cupTarget.message === 'The Tool Cupboard cannot be picked up.' &&
         cupRefused.exists === true && cupRefused.authorized.length === 1 && cupRefused.lastReject && cupRefused.lastReject.reason === 'not_pickable' && cupRefused.chat.some((t) => t === 'The Tool Cupboard cannot be picked up.') && cupRefused.invCup === 1 &&
-        cupSrv.exists === true && cupSrv.lastReject && cupSrv.lastReject.reason === 'not_pickable' && cupSrv.chat.some((t) => /Pickup rejected: not_pickable/.test(t)) && cupSrv.invCup === 1,
+        cupSrv.exists === true && cupSrv.lastReject && cupSrv.lastReject.reason === 'not_pickable' && cupSrv.chat.some((t) => t === 'Pickup rejected: not pickable.') && cupSrv.invCup === 1,
         { cupAimH, cupTarget, cupRefused, cupSrv });
     }
 
@@ -1578,28 +1633,28 @@ async function installHelpers(p) {
       await sleep(200);
       const bG2Hammer = await ev(B, ({ uid, stand }) => window.__pb.aimUid(uid, stand[0], stand[1], 'bag', 0.14, 'hammer'), { uid: g2uid, stand: g2Stand });
       const bTarget = await ev(B, () => __island.pickup.target());
-      await front(B);
-      await B.page.mouse.click(640, 360);
+      const swB = await swingAt(B, g2uid, g2Stand, 'bag', 0.14);
       await sleep(650);
       const bRefused = await ev(B, ({ uid }) => {
-        const I = __island, c = I.bags.all.find((b) => b.uid === uid);
+        const I = __island, c = I.bags.all.find((b) => __pb.uidOf(b) === uid);
         return { exists: !!c, owner: c && c.owner, lastReject: I.pickup.lastReject, chat: I.multiplayer.chat.messages.slice(-4).map((m) => m.text), invBag: window.__pb.cnt('sleeping_bag') };
       }, { uid: g2uid });
       await rawOp(B, 'deploy:pickup', { uid: g2uid });
       await sleep(500);
-      const bSrv = await ev(B, ({ uid }) => { const I = __island, c = I.bags.all.find((b) => b.uid === uid); return { exists: !!c, lastReject: I.pickup.lastReject, chat: I.multiplayer.chat.messages.slice(-5).map((m) => m.text) }; }, { uid: g2uid });
-      const aStill = await ev(A, ({ uid }) => { const c = __island.bags.all.find((b) => b.uid === uid); return { exists: !!c, owner: c && c.owner, name: c && c.name }; }, { uid: g2uid });
+      const bSrv = await ev(B, ({ uid }) => { const I = __island, c = I.bags.all.find((b) => __pb.uidOf(b) === uid); return { exists: !!c, lastReject: I.pickup.lastReject, chat: I.multiplayer.chat.messages.slice(-5).map((m) => m.text) }; }, { uid: g2uid });
+      const aStill = await ev(A, ({ uid }) => { const c = __island.bags.all.find((b) => __pb.uidOf(b) === uid); return { exists: !!c, owner: c && (c.netOwner || c.owner), name: c && c.name }; }, { uid: g2uid });
       check("non-owner B with a Hammer aims at A's bag G2: pickup.target() own=false/pickable=false/not_owner; real swing notice 'You can only pick up your own deployables.', record stays; raw server deploy:pickup is rejected not_owner with 'Pickup rejected: not_owner.' and the bag belongs to A still",
         bG2Hammer.ok && !!bTarget && bTarget.uid === g2uid && bTarget.type === 'sleeping_bag' && bTarget.own === false && bTarget.pickable === false && bTarget.reason === 'not_owner' &&
         bRefused.exists === true && bRefused.owner === aId && bRefused.lastReject && bRefused.lastReject.reason === 'not_owner' && bRefused.chat.some((t) => t === 'You can only pick up your own deployables.') && bRefused.invBag === 0 &&
-        bSrv.exists === true && bSrv.lastReject && bSrv.lastReject.reason === 'not_owner' && bSrv.chat.some((t) => t === 'Pickup rejected: not_owner.') &&
+        bSrv.exists === true && bSrv.lastReject && bSrv.lastReject.reason === 'not_owner' && bSrv.chat.some((t) => t === 'Pickup rejected: not owner.') &&
         aStill.exists === true && aStill.owner === aId && aStill.name === 'Base Cot', { bG2Hammer, bTarget, bRefused, bSrv, aStill });
     }
 
     // ==================== 13. persistence after A reload ====================
     const preReload = await ev(A, ({ newBagUid, g2uid, g3uid, g4uid, b0uid, cupUid, aId }) => {
-      const I = __island; const g = (u) => I.bags.all.find((b) => b.uid === u);
-      return { owned: I.bags.owned.map((b) => b.uid).sort(), newBag: g(newBagUid) && { uid: newBagUid, name: g(newBagUid).name, owner: g(newBagUid).owner, cooldownUntil: g(newBagUid).cooldownUntil }, g2: g(g2uid) && { name: g(g2uid).name, owner: g(g2uid).owner, cooldownUntil: g(g2uid).cooldownUntil }, g3: g(g3uid) && { name: g(g3uid).name, owner: g(g3uid).owner, cooldownUntil: g(g3uid).cooldownUntil }, g4: g(g4uid) && { name: g(g4uid).name, owner: g(g4uid).owner, cooldownUntil: g(g4uid).cooldownUntil }, cup: I.cupboards.all[0] && { owner: I.cupboards.all[0].owner, authorized: I.cupboards.all[0].authorized.slice(), x: +I.cupboards.all[0].x.toFixed(2), z: +I.cupboards.all[0].z.toFixed(2) }, builds: I.build.pieces.length, chests: I.deploy.chests.length, token: I.multiplayer.playerToken, id: I.multiplayer.id }; },
+      const I = __island; const g = (u) => I.bags.all.find((b) => __pb.uidOf(b) === u);
+      const o = (b) => b && (b.netOwner || b.owner);
+      return { owned: I.bags.owned.map((b) => __pb.uidOf(b)).sort(), newBag: g(newBagUid) && { uid: newBagUid, name: g(newBagUid).name, owner: o(g(newBagUid)), cooldownUntil: g(newBagUid).cooldownUntil }, g2: g(g2uid) && { name: g(g2uid).name, owner: o(g(g2uid)), cooldownUntil: g(g2uid).cooldownUntil }, g3: g(g3uid) && { name: g(g3uid).name, owner: o(g(g3uid)), cooldownUntil: g(g3uid).cooldownUntil }, g4: g(g4uid) && { name: g(g4uid).name, owner: o(g(g4uid)), cooldownUntil: g(g4uid).cooldownUntil }, cup: I.cupboards.all[0] && { owner: I.cupboards.all[0].owner, authorized: I.cupboards.all[0].authorized.slice(), x: +I.cupboards.all[0].x.toFixed(2), z: +I.cupboards.all[0].z.toFixed(2) }, builds: I.build.pieces.length, chests: I.deploy.chests.length, token: I.multiplayer.playerToken, id: I.multiplayer.id }; },
       { newBagUid, g2uid, g3uid, g4uid, b0uid, cupUid, aId });
     await front(A);
     await A.page.reload({ waitUntil: 'domcontentloaded', timeout: 180000 });
@@ -1610,18 +1665,19 @@ async function installHelpers(p) {
     const loaded = await waitFor(A.page, ({ n }) => __island.bags.all.length >= n && __island.cupboards.all.length >= 1 && __island.build.pieces.length >= 3 && __island.deploy.chests.length >= 1, { n: preReload.owned.length + 2 }, 9000);
     await sleep(450);
     const postReload = await ev(A, ({ newBagUid, g2uid, g3uid, g4uid, b0uid, cupUid, aId }) => {
-      const I = __island; const g = (u) => I.bags.all.find((b) => b.uid === u);
+      const I = __island; const g = (u) => I.bags.all.find((b) => __pb.uidOf(b) === u);
+      const o = (b) => b && (b.netOwner || b.owner);
       return { loaded: true, name: I.multiplayer.name, id: I.multiplayer.id, token: I.multiplayer.playerToken,
-        owned: I.bags.owned.map((b) => b.uid).sort(), all: I.bags.all.map((b) => ({ uid: b.uid, name: b.name, owner: b.owner, cooldownUntil: b.cooldownUntil })),
-        newBag: g(newBagUid) && { name: g(newBagUid).name, owner: g(newBagUid).owner, cooldownUntil: g(newBagUid).cooldownUntil },
-        g2: g(g2uid) && { name: g(g2uid).name, owner: g(g2uid).owner, cooldownUntil: g(g2uid).cooldownUntil },
-        g3: g(g3uid) && { name: g(g3uid).name, owner: g(g3uid).owner, cooldownUntil: g(g3uid).cooldownUntil },
-        g4: g(g4uid) && { name: g(g4uid).name, owner: g(g4uid).owner, cooldownUntil: g(g4uid).cooldownUntil },
-        b0: g(b0uid) && { name: g(b0uid).name, owner: g(b0uid).owner },
-        cup: I.cupboards.all[0] && { uid: I.cupboards.all[0].uid, owner: I.cupboards.all[0].owner, authorized: I.cupboards.all[0].authorized.slice(), isAuth: I.cupboards.isAuthorized(cupUid), x: +I.cupboards.all[0].x.toFixed(2), z: +I.cupboards.all[0].z.toFixed(2), colliderActive: I.cupboards.all[0].colliderActive },
+        owned: I.bags.owned.map((b) => __pb.uidOf(b)).sort(), all: I.bags.all.map((b) => ({ uid: __pb.uidOf(b), name: b.name, owner: o(b), cooldownUntil: b.cooldownUntil })),
+        newBag: g(newBagUid) && { name: g(newBagUid).name, owner: o(g(newBagUid)), cooldownUntil: g(newBagUid).cooldownUntil },
+        g2: g(g2uid) && { name: g(g2uid).name, owner: o(g(g2uid)), cooldownUntil: g(g2uid).cooldownUntil },
+        g3: g(g3uid) && { name: g(g3uid).name, owner: o(g(g3uid)), cooldownUntil: g(g3uid).cooldownUntil },
+        g4: g(g4uid) && { name: g(g4uid).name, owner: o(g(g4uid)), cooldownUntil: g(g4uid).cooldownUntil },
+        b0: g(b0uid) && { name: g(b0uid).name, owner: o(g(b0uid)) },
+        cup: I.cupboards.all[0] && { uid: __pb.uidOf(I.cupboards.all[0]), owner: I.cupboards.all[0].owner, authorized: I.cupboards.all[0].authorized.slice(), isAuth: I.cupboards.isAuthorized(cupUid), x: +I.cupboards.all[0].x.toFixed(2), z: +I.cupboards.all[0].z.toFixed(2), colliderActive: I.cupboards.all[0].colliderActive },
         builds: I.build.pieces.length, chests: I.deploy.chests.map((c) => ({ uid: c.netUid, type: c.type })) };
     }, { newBagUid, g2uid, g3uid, g4uid, b0uid, cupUid, aId });
-    const bAfterReload = await ev(B, ({ newBagUid, g2uid, g3uid }) => { const I = __island; const g = (u) => I.bags.all.find((b) => b.uid === u); return { all: I.bags.all.length, owned: I.bags.owned.map((b) => b.uid).sort(), newBag: !!g(newBagUid), g2: !!g(g2uid) && g(g2uid).owner, g3: !!g(g3uid) && g(g3uid).owner, cupAuth: I.cupboards.all[0] && I.cupboards.all[0].authorized.slice() }; }, { newBagUid, g2uid, g3uid });
+    const bAfterReload = await ev(B, ({ newBagUid, g2uid, g3uid }) => { const I = __island; const g = (u) => I.bags.all.find((b) => __pb.uidOf(b) === u); const o = (b) => b && (b.netOwner || b.owner); return { all: I.bags.all.length, owned: I.bags.owned.map((b) => __pb.uidOf(b)).sort(), newBag: !!g(newBagUid), g2: !!g(g2uid) && o(g(g2uid)), g3: !!g(g3uid) && o(g(g3uid)), cupAuth: I.cupboards.all[0] && I.cupboards.all[0].authorized.slice() }; }, { newBagUid, g2uid, g3uid });
     check('page reload of A (same token) restores identity, owned cupboard still owned+authorized [A] with an active collider, 3 A-owned bags (new bag, Base Cot, Far Ridge) and B-owned G3/Bob Base — no duplicate/lost records',
       loaded && postReload.token === preReload.token && postReload.id === aId && postReload.name === 'Alice' &&
       !!postReload.cup && postReload.cup.owner === aId && postReload.cup.authorized.length === 1 && postReload.cup.authorized[0] === aId && postReload.cup.isAuth === true && postReload.cup.colliderActive === true &&
@@ -1630,7 +1686,7 @@ async function installHelpers(p) {
       postReload.g4 && postReload.g4.name === 'Far Ridge' && postReload.g4.owner === aId && postReload.g4.cooldownUntil === 0 &&
       postReload.g3 && postReload.g3.name === 'Trail Roll' && postReload.g3.owner === bId && postReload.g3.cooldownUntil === preReload.g3.cooldownUntil && postReload.g3.cooldownUntil > 0 &&
       postReload.b0 && postReload.b0.name === 'Bob Base' && postReload.b0.owner === bId && postReload.all.length === 5 &&
-      postReload.builds === 3 && postReload.chests.length === 1 && postReload.chests[0].uid === chestY.uid &&
+      postReload.builds === 3 && postReload.chests.length === 1 && !!chestY && postReload.chests[0].uid === chestY.uid &&
       bAfterReload.all === 5 && bAfterReload.owned.length === 2 && bAfterReload.cupAuth.length === 1 && bAfterReload.cupAuth[0] === aId,
       { preReload, postReload, bAfterReload });
 

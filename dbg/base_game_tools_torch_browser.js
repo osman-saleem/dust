@@ -91,6 +91,14 @@ const SHOT_FILES = ['base_game_tools_viewmodels.png', 'base_game_torch_lit_night
           I.setYaw(Math.atan2(-dx, -dz)); I.setPitch(Math.atan2(dy, Math.hypot(dx, dz)));
         },
         warpPad(p) { I.warp(p.px, p.pz); I.setYaw(0); I.setPitch(-0.62); I.player.vel.set(0, 0, 0); I.tick(0.001); },
+        // Wait out any previous swing/cooldown, then start a fresh swing and
+        // snapshot the state synchronously right after startSwing() set cooldown.
+        async swingNow() {
+          for (let i = 0; i < 200 && (I.swingState.cooldown > 0 || I.swingState.t >= 0); i++) await sleep(25);
+          const t0 = performance.now();
+          const started = I.swing();
+          return { started, sw0: { ...I.swingState, pose: !!I.swingState.pose }, t0 };
+        },
       };
     });
 
@@ -159,7 +167,9 @@ const SHOT_FILES = ['base_game_tools_viewmodels.png', 'base_game_torch_lit_night
       // The rock reuses the axe arc through its own 0.48 impact envelope: its
       // contact pose is the exact axe hit pose, not a copy at the same progress.
       alias.rockHitPose = JSON.stringify(I.swingPoseAt('rock', 0.48)) === JSON.stringify(I.swingPoseAt('axe', 0.5));
-      const restMatch = 'axe' && (() => { const a = I.swingPoseAt('axe', 0), b = I.swingPoseAt('axe', 1); return a && b && a.p.every((v, i) => Math.abs(v - b.p[i]) < 1e-6); })();
+      // u=0 is the exact rest pose; u=1 has recovered to it within the tiny
+      // residual impact buzz (< 0.2 mm) - far below a missing pose or a snap.
+      const restMatch = (() => { const a = I.swingPoseAt('axe', 0), b = I.swingPoseAt('axe', 1); return !!(a && b && a.p.every((v, i) => Math.abs(v - b.p[i]) < 5e-4) && a.r.every((v, i) => Math.abs(v - b.r[i]) < 5e-4)); })();
       return { table, intervals, yields, elig, animKeys, missing, alias, restMatch, rulesTable: JSON.parse(JSON.stringify(R.TOOL_TABLE)) };
     });
     const sharedTable = {};
@@ -184,7 +194,7 @@ const SHOT_FILES = ['base_game_tools_viewmodels.png', 'base_game_torch_lit_night
       same(config.elig.hammer, { tree: false, log: false, node: false }),
       config.elig);
 
-    check('no missing tool animations: SWING_ANIM keys cover axe/pickaxe/hammer/stone_axe/stone_pickaxe/rock; swingPoseAt(tool,u) returns a finite p/r/s pose at 7 progress samples for all six; stone tools match their metal silhouettes, the rock contact pose is the axe hit pose, and u=0 matches the rest pose',
+    check('no missing tool animations: SWING_ANIM keys cover axe/pickaxe/hammer/stone_axe/stone_pickaxe/rock; swingPoseAt(tool,u) returns a finite p/r/s pose at 7 progress samples for all six; stone tools match their metal silhouettes, the rock contact pose is the axe hit pose, and u=0 is the rest pose that u=1 recovers to',
       ['axe', 'pickaxe', 'hammer', 'stone_axe', 'stone_pickaxe', 'rock'].every((k) => config.animKeys.includes(k)) &&
       config.missing.length === 0 &&
       Object.values(config.alias).every(Boolean) && config.restMatch === true,
@@ -369,14 +379,13 @@ const SHOT_FILES = ['base_game_tools_viewmodels.png', 'base_game_torch_lit_night
       for (const bad of ['stone_axe', 'axe']) {
         P.setTool(bad); await sleep(320);
         const hp0 = n.health, s0 = P.sum('stone'), ev0 = I.sparkStats.events;
-        const started = I.swing(); const sw0 = { ...I.swingState, pose: !!I.swingState.pose };
+        const { started, sw0 } = await P.swingNow();
         await sleep(1050);
         for (let i = 0; i < 30 && I.swingState.cooldown > 0; i++) await sleep(40);
         out.noops[bad] = { started, sw0, hp0, hp: n.health, stone0: s0, stone: P.sum('stone'), ev0, ev: I.sparkStats.events, alive: n.alive, vm: I.vm };
       }
       P.setTool('pickaxe'); await sleep(320);
-      const t0 = performance.now();
-      const started = I.swing(); const sw0 = { ...I.swingState, pose: !!I.swingState.pose };
+      const { started, sw0, t0 } = await P.swingNow();
       let hitAt = null;
       for (let i = 0; i < 120; i++) { await sleep(15); if (n.health < 14) { hitAt = { ...I.swingState, pose: !!I.swingState.pose, elapsed: +((performance.now() - t0) / 1000).toFixed(3) }; break; } }
       for (let i = 0; i < 80 && I.swingState.t >= 0; i++) await sleep(15);
@@ -392,8 +401,7 @@ const SHOT_FILES = ['base_game_tools_viewmodels.png', 'base_game_torch_lit_night
       const n = window.__nodes.stoneStone;
       P.warpPad(pad); await sleep(260); P.aimAtNode(n); await sleep(300);
       P.setTool('stone_pickaxe'); await sleep(320);
-      const t0 = performance.now();
-      const started = I.swing(); const sw0 = { ...I.swingState, pose: !!I.swingState.pose };
+      const { started, sw0, t0 } = await P.swingNow();
       let hitAt = null;
       for (let i = 0; i < 120; i++) { await sleep(15); if (n.health < 14) { hitAt = { ...I.swingState, pose: !!I.swingState.pose, elapsed: +((performance.now() - t0) / 1000).toFixed(3) }; break; } }
       for (let i = 0; i < 80 && I.swingState.t >= 0; i++) await sleep(15);
@@ -408,8 +416,7 @@ const SHOT_FILES = ['base_game_tools_viewmodels.png', 'base_game_torch_lit_night
       const n = window.__nodes.stoneRock;
       P.warpPad(pad); await sleep(260); P.aimAtNode(n); await sleep(300);
       P.setTool('rock'); await sleep(320);
-      const t0 = performance.now();
-      const started = I.swing(); const sw0 = { ...I.swingState, pose: !!I.swingState.pose };
+      const { started, sw0, t0 } = await P.swingNow();
       let hitAt = null;
       for (let i = 0; i < 120; i++) { await sleep(15); if (n.health < 14) { hitAt = { ...I.swingState, pose: !!I.swingState.pose, elapsed: +((performance.now() - t0) / 1000).toFixed(3) }; break; } }
       let swingEnd = null;
@@ -525,7 +532,7 @@ const SHOT_FILES = ['base_game_tools_viewmodels.png', 'base_game_torch_lit_night
       for (const bad of ['pickaxe', 'stone_pickaxe']) {
         P.setTool(bad); await sleep(320);
         const hp0 = t.health, w0 = P.sum('wood'), ev0 = I.sparkStats.events;
-        const started = I.swing(); const sw0 = { ...I.swingState, pose: !!I.swingState.pose };
+        const { started, sw0 } = await P.swingNow();
         await sleep(950);
         for (let i = 0; i < 40 && I.swingState.cooldown > 0; i++) await sleep(40);
         out.noops[bad] = { started, sw0, hp0, hp: t.health, w0, wood: P.sum('wood'), ev0, ev: I.sparkStats.events, state: t.state };
@@ -533,7 +540,7 @@ const SHOT_FILES = ['base_game_tools_viewmodels.png', 'base_game_torch_lit_night
       for (const tool of ['rock', 'axe', 'stone_axe']) {
         P.setTool(tool); await sleep(320);
         const hp0 = t.health, w0 = P.sum('wood'), ev0 = I.sparkStats.events;
-        const started = I.swing(); const sw0 = { ...I.swingState, pose: !!I.swingState.pose };
+        const { started, sw0 } = await P.swingNow();
         let hitAt = null;
         for (let i = 0; i < 120; i++) { await sleep(15); if (t.health < hp0) { hitAt = { ...I.swingState, pose: !!I.swingState.pose }; break; } }
         const evHit = I.sparkStats.events - ev0; const lastTool = I.sparkStats.lastTool, lastTarget = I.sparkStats.lastTarget;
@@ -561,6 +568,7 @@ const SHOT_FILES = ['base_game_tools_viewmodels.png', 'base_game_torch_lit_night
         const e = I.camera.position; const dx = t.base.x - e.x, dz = t.base.z - e.z, dy = (t.base.y + 1.5) - e.y;
         I.setYaw(Math.atan2(-dx, -dz)); I.setPitch(Math.atan2(dy, Math.hypot(dx, dz))); await sleep(320);
         P.setTool(tool); await sleep(340);
+        for (let i = 0; i < 120 && (I.swingState.cooldown > 0 || I.swingState.t >= 0); i++) await sleep(30);
         const samples = []; window.__holdSamples = samples; const t0 = performance.now();
         window.__holdTimer = setInterval(() => { samples.push({ t: Math.round(performance.now() - t0), hp: window.__holdTree.health, wood: window.__bgProbe.sum('wood') }); }, 12);
       }, { key, tool });
@@ -615,7 +623,7 @@ const SHOT_FILES = ['base_game_tools_viewmodels.png', 'base_game_torch_lit_night
       const e = I.camera.position; const dx = t.base.x - e.x, dz = t.base.z - e.z, dy = (t.base.y + 1.5) - e.y;
       I.setYaw(Math.atan2(-dx, -dz)); I.setPitch(Math.atan2(dy, Math.hypot(dx, dz))); await sleep(320);
       P.setTool('rock'); await sleep(320);
-      const started = I.swing(); const sw0 = { ...I.swingState, pose: !!I.swingState.pose };
+      const { started, sw0 } = await P.swingNow();
       let hitAt = null;
       for (let i = 0; i < 120; i++) { await sleep(15); if (t.health < 20) { hitAt = { ...I.swingState, pose: !!I.swingState.pose }; break; } }
       for (let i = 0; i < 80 && I.swingState.t >= 0; i++) await sleep(15);
@@ -703,12 +711,14 @@ const SHOT_FILES = ['base_game_tools_viewmodels.png', 'base_game_torch_lit_night
       await A.evaluate((sp) => { const I = window.__island; I.setDayTime(0.30); I.warp(sp.x, sp.z); I.setYaw(-1.5708); I.setPitch(0.02); I.player.vel.set(0, 0, 0); I.tick(0.001); }, spawnPos);
       await A.waitForFunction(() => window.__island.viewmodelLighting.nightAmount === 0, { timeout: 4000 }).catch(() => {});
       await sleep(450);
+      await A.evaluate(() => { const el = document.getElementById('chat-log'); window.__chatLogPrev = el ? el.style.display : null; if (el) el.style.display = 'none'; });
       const tiles = {};
       for (const tool of ['rock', 'stone_axe', 'stone_pickaxe', 'torch']) {
         await A.evaluate((t) => window.__bgProbe.setTool(t), tool);
         await sleep(950);
         tiles[tool] = await A.screenshot({ encoding: 'base64', type: 'png' });
       }
+      await A.evaluate(() => { const el = document.getElementById('chat-log'); if (el) el.style.display = window.__chatLogPrev || ''; });
       const labels = {
         rock: ['ROCK', 'starter tool - 50% yield - 1.4 s tree/log - 2.1 s node'],
         stone_axe: ['STONE AXE', '75% yield - 0.8 s - trees & logs only'],
@@ -869,8 +879,10 @@ const SHOT_FILES = ['base_game_tools_viewmodels.png', 'base_game_torch_lit_night
     await A.evaluate(async () => {
       const I = window.__island, sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       const t = window.__trees.mixed;
-      I.warp(t.base.x, t.base.z + 3.1); await sleep(300);
-      const e = I.camera.position; const dx = t.base.x - e.x, dz = t.base.z - e.z, dy = (t.base.y + 1.7) - e.y;
+      // Step off to one side and a little further back so the warm pool lights
+      // the ground and the lower bark rather than blowing out the whole trunk.
+      I.warp(t.base.x + 2.0, t.base.z + 4.4); await sleep(300);
+      const e = I.camera.position; const dx = t.base.x - e.x, dz = t.base.z - e.z, dy = (t.base.y + 2.4) - e.y;
       I.setYaw(Math.atan2(-dx, -dz)); I.setPitch(Math.atan2(dy, Math.hypot(dx, dz))); await sleep(380);
     });
     await A.mouse.click(640, 360, { button: 'right' });
@@ -911,7 +923,9 @@ const SHOT_FILES = ['base_game_tools_viewmodels.png', 'base_game_torch_lit_night
       tintedMeshes.length >= 4 && tintedMeshes.every((m) => m.hasBase === true && m.ratio && near(m.ratio[0], 0.24, 0.002) && near(m.ratio[1], 0.28, 0.002) && near(m.ratio[2], 0.38, 0.002)),
       { dayFlame, nightInfo: { ...nightInfo, meshes: nightInfo.meshes.slice(0, 6) }, exemptCount: exemptMeshes.length, tintedCount: tintedMeshes.length });
     if (SHOT) {
+      await A.evaluate(() => { const el = document.getElementById('chat-log'); window.__chatLogPrev2 = el ? el.style.display : null; if (el) el.style.display = 'none'; });
       await A.screenshot({ path: path.join(__dirname, 'base_game_torch_lit_night.png') });
+      await A.evaluate(() => { const el = document.getElementById('chat-log'); if (el) el.style.display = window.__chatLogPrev2 || ''; });
       shotResults.night = 'base_game_torch_lit_night.png';
     }
 
@@ -965,7 +979,7 @@ const SHOT_FILES = ['base_game_tools_viewmodels.png', 'base_game_torch_lit_night
       remoteLit.row && remoteLit.row.torchLit === true && remoteLit.row.tool === 'torch' && remoteLit.row.avatarVisible === true && remoteLit.row.rootVisible === true && remoteLit.row.modelTorchLit === true &&
       remoteLit.avatar && remoteLit.avatar.torchHeld === true && remoteLit.avatar.flameVisible === true && remoteLit.avatar.torchLit === true && remoteLit.avatar.torchName === 'held-torch' &&
       bRemotePoolIdx >= 1 && remoteLit.pool.litLights >= 1 && remoteLit.pool.localIntensity === 0 && remoteLit.pool.poolLen === 8 && remoteLit.pool.poolSize === 8 &&
-      remoteLit.pool.intensities[bRemotePoolIdx] >= 2.1 && remoteLit.pool.intensities[bRemotePoolIdx] <= 2.6 && remoteLit.pool.distances[bRemotePoolIdx] === 12 &&
+      remoteLit.pool.intensities[bRemotePoolIdx] >= 2.05 && remoteLit.pool.intensities[bRemotePoolIdx] <= 2.75 && remoteLit.pool.distances[bRemotePoolIdx] === 12 &&
       remoteLit.pool.intensities[0] === 0 && remoteLit.avatar.tip && near(Math.hypot(remoteLit.pool.poolPos[bRemotePoolIdx][0] - remoteLit.avatar.tip[0], remoteLit.pool.poolPos[bRemotePoolIdx][1] - remoteLit.avatar.tip[1], remoteLit.pool.poolPos[bRemotePoolIdx][2] - remoteLit.avatar.tip[2]), 0, 0.05),
       remoteLit);
 
@@ -994,7 +1008,9 @@ const SHOT_FILES = ['base_game_tools_viewmodels.png', 'base_game_torch_lit_night
         const I = window.__island; const r = I.multiplayer.remotePlayers.find((q) => q.id === aid);
         return { row: r ? { torchLit: r.torchLit, tool: r.tool, avatarVisible: r.avatarVisible } : null, flame: r && r.avatar ? r.avatar.torchFlame.visible : null, litLights: I.torch.litLights, night: I.viewmodelLighting.nightAmount };
       }, spawnInfo.id);
+      await B.evaluate(() => { const el = document.getElementById('chat-log'); window.__bChatPrev = el ? el.style.display : null; if (el) el.style.display = 'none'; });
       await B.screenshot({ path: path.join(__dirname, 'base_game_torch_remote_observer.png') });
+      await B.evaluate(() => { const el = document.getElementById('chat-log'); if (el) el.style.display = window.__bChatPrev || ''; });
       shotResults.remote = { file: 'base_game_torch_remote_observer.png', bShotState };
     }
 

@@ -3,6 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const puppeteer = require('./virtual_input');
+const { grantLegacyKit } = require('./probe_kit');
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const BASE = process.env.BASE_URL || 'http://localhost:8021';
 const OUT = path.join(__dirname, 'operator_wardrobe_shots');
@@ -56,6 +57,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     await sleep(500);
   }
   await load();
+  // Base-game handoff: a fresh join is Rock+Torch only. Restore the historical
+  // starter kit (which carried the five unequipped wardrobe garments in upper
+  // slots 9..13) as an EXPLICIT fixture for the drag-to-equip flow below.
+  await grantLegacyKit(page);
   const center = async (sel) => page.evaluate((sel) => { const el = document.querySelector(sel); if (!el) return null; const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height, visible: r.width > 0 && r.height > 0 }; }, sel);
   async function drag(selA, selB) {
     const a = await center(selA), b = await center(selB); if (!a || !b || !a.visible || !b.visible) return false;
@@ -138,9 +143,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const respawned = await page.evaluate(() => {
     const I = window.__island; I.damagePlayer(999, 'probe'); I.respawnPlayer();
     const A = I.operator.avatar;
-    return { eq: I.operator.equipment, worn: document.querySelectorAll('.equip-slot.worn').length, torsoShown: (A.parts.Body_Torso || []).some(m => m.visible), legsShown: (A.parts.Body_Legs || []).some(m => m.visible), starterGarments: I.inventory.slots.slice(9, 14).map(s => s && s.id) };
+    return { eq: I.operator.equipment, worn: document.querySelectorAll('.equip-slot.worn').length, torsoShown: (A.parts.Body_Torso || []).some(m => m.visible), legsShown: (A.parts.Body_Legs || []).some(m => m.visible),
+      resSlots: I.inventory.slots.map((s) => s ? s.id + 'x' + s.count : null).filter(Boolean), selected: I.inventory.selected, vm: I.vm };
   });
-  check('respawn strips all equipped clothes, shows the bare body again and restores unequipped starter garments', Object.keys(respawned.eq).length === 0 && respawned.worn === 0 && respawned.torsoShown && respawned.legsShown && ['field_shirt','field_jacket','cargo_trousers','field_boots','chest_rig'].every(id => respawned.starterGarments.includes(id)), respawned);
+  // Base-game handoff: a respawn is a fresh character = EXACTLY Rock+Torch
+  // (no wardrobe garments in the pack any more); equipment is stripped.
+  check('respawn strips all equipped clothes, shows the bare body again and restores the new Rock+Torch starter kit (no starter garments in the pack)', Object.keys(respawned.eq).length === 0 && respawned.worn === 0 && respawned.torsoShown && respawned.legsShown && respawned.resSlots.join(',') === 'rockx1,torchx1' && respawned.selected === 0 && respawned.vm === 'rock', respawned);
 
   const failed = checks.filter((c) => !c.ok);
   console.log(`RESULT ${checks.length - failed.length}/${checks.length} passed`);

@@ -1389,6 +1389,12 @@ function createGameMultiplayer() {
   }
   function applyDeployPickupRejected(msg) {
     S.lastPickupReject = { uid: msg.uid || null, reason: msg.reason || 'rejected', at: performance.now() };
+    // Stage 13 owns the deployable-side diagnostics (`__island.pickup.lastReject`,
+    // deployLastReject); this closure-local handler shadows its global name, so
+    // forward the rejection explicitly for the debug facade.
+    if (typeof window !== 'undefined' && typeof window.applyDeployPickupRejected === 'function') {
+      try { window.applyDeployPickupRejected(msg); } catch (e) { /* ignore */ }
+    }
     buildFeedback('Pickup rejected: ' + String(msg.reason || 'server said no').replace(/_/g, ' ') + '.');
     return true;
   }

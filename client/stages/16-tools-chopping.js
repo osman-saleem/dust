@@ -110,7 +110,9 @@ function swingPose(tool, u) {
   }
   // Juicy impact buzz: a very short, quickly decaying camera-local shudder
   // starts at contact so the tool feels like it just slammed into something.
-  if (u >= i) {
+  // It is skipped at u=1 so the recovery ends on the exactly authored rest
+  // pose (the sine term still has a ~1e-6 residue at the very end otherwise).
+  if (u >= i && u < 1) {
     const d = u - i;
     const vib = Math.sin(d * 430) * Math.exp(-d / 0.060);
     P.p[0] += vib * 0.0055; P.p[1] += vib * 0.0048;

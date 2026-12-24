@@ -4,7 +4,7 @@
 // SHOT=1 writes inspected PNG evidence under dbg/task35_*.png.
 const path = require('path');
 const puppeteer = require('./virtual_input');
-const { grantLegacyKit } = require('./probe_kit');
+const { grantLegacyKit, LEGACY_KIT_NO_CLOTHES } = require('./probe_kit');
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const BASE = process.env.BASE_URL || 'http://localhost:8021';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -27,9 +27,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     await page.goto(`${BASE}/index.html?room=${room}&name=${name}`, { waitUntil: 'domcontentloaded', timeout: 180000 });
     await page.waitForFunction('window.__island && window.__island.multiplayer', { timeout: 60000 });
     await page.waitForFunction('window.__island.multiplayer.online === true', { timeout: 15000 });
-    // Base-game handoff: restore the historical 20-stack starter kit (axe, plan,
-    // bow, arrows, pickaxe, door x3; code lock x3 above) as an explicit fixture.
-    await grantLegacyKit(page);
+    // Base-game handoff: restore the historical starter kit (axe, plan, bow,
+    // arrows, pickaxe, door x3; code lock x3 above) as an explicit fixture. This
+    // probe was written before the five wardrobe garments were added and counts
+    // the pre-wardrobe 15 filled slots, so use the no-clothes variant.
+    await grantLegacyKit(page, LEGACY_KIT_NO_CLOTHES);
     return { name, page, errs, id: null };
   }
   const ev = (p, fn, arg) => p.page.evaluate(fn, arg);
@@ -94,6 +96,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await A.page.mouse.click(640, 360); await sleep(420);
   const setup = await ev(A, async () => {
     const isl = window.__island, B = isl.build, sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    // Base-game prerequisite: the foundation+doorway placements below are
+    // charged 200+100 Wood and need the build_plan from the fixture. Stage wood
+    // in a free upper slot and sync the authoritative profile before building.
+    isl.inventory.slots[23] = { id: 'wood', count: 1000 }; renderSlots(); isl.multiplayer.syncLoadoutNow(true); await sleep(280);
     isl.setYaw(0); isl.setPitch(0); B.clearAll();
     const f = B.placeAt('foundation_sq', { type: 'foundation_sq', x: 0, z: 0, yaw: 0 });
     const frame = B.placeAt('wall_doorway', { type: 'wall_doorway', fid: f.piece.id, e: 2 });

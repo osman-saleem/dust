@@ -1522,10 +1522,6 @@ function prepareBlueprintCommand(room, client, args, payload) {
     regHemp.push(info);
     if (!room.world.hemp.has(info.id)) room.world.hemp.set(info.id, { alive: true, x: info.x, y: info.y, z: info.z, scale: info.scale, yaw: info.yaw });
   }
-  let blueprint;
-  try { blueprint = baseBlueprints.generateBlueprint({ style, seed }); } catch (e) { return { ok: false, reason: 'Blueprint generation failed: ' + (e && e.message || e) }; }
-  const demand = construction.blueprintDemand(blueprint);
-  if (!demand.ok) return { ok: false, reason: 'This blueprint needs items with no production route: ' + demand.gaps.map((g) => g.item + ' (' + g.reason + ')').join(', ') };
   // Same radii /basegen uses for live obstacles; these are the nearby rendered
   // resource/tree rows the client reported (world maps may not hold them yet).
   const blockers = regRes.map((r) => ({ x: r.x, z: r.z, radius: 1.0 })).concat(regTrees.map((t) => ({ x: t.x, z: t.z, radius: 1.15 })), regHemp.map((h) => ({ x: h.x, z: h.z, radius: 0.55 })));
@@ -1533,8 +1529,39 @@ function prepareBlueprintCommand(room, client, args, payload) {
   // floor level over up to BASEGEN_MAX_RELIEF of sampled ground relief, deep
   // per-foundation skirts, every entrance's first two rows checked for the
   // 0.55 m step-over, live obstacle checks and anchor slides along the aim.
-  const fit = planBlueprintSite(room, blueprint, target, client.player, undefined, blockers);
-  if (!fit.ok) return { ok: false, reason: 'No valid build site for a ' + style + ' there: ' + fit.reason + '. Aim at a larger open dry patch near trees and ore.' };
+  // Bot-only fallback chains: a requested normal style is a preference; seed
+  // variants are tried, then the chain downgrades toward the compact 1x2
+  // (6 m x 3 m) bunk. It never falls back below 1x2 and never considers the
+  // sandbox-only 1x1 hut: `auto` ends at compact.
+  const botChains = {
+    compact: ['compact'],
+    shed: ['shed', 'compact'],
+    lodge: ['lodge', 'compact'],
+    townhouse: ['townhouse', 'lodge', 'compact'],
+    tower: ['tower', 'townhouse', 'lodge', 'compact'],
+    auto: ['auto', 'auto', 'auto', 'shed', 'compact'],
+  };
+  const attemptsByStyle = { auto: 6, shed: 3, lodge: 3, townhouse: 3, tower: 3, compact: 1 };
+  let chosen = null, lastFitReason = '';
+  const tryFit = (tryStyle, variant) => {
+    const variantSeed = variant === 0 ? seed : (seed.slice(0, 72) + '#' + variant);
+    let candidate;
+    try { candidate = baseBlueprints.generateBlueprint({ style: tryStyle, seed: variantSeed }); } catch (e) { lastFitReason = (e && e.message) || 'generation failed'; return null; }
+    const fitTry = planBlueprintSite(room, candidate, target, client.player, undefined, blockers);
+    if (!fitTry.ok) { lastFitReason = fitTry.reason; return null; }
+    return { blueprint: candidate, fit: fitTry, requestedStyle: style, terrainFit: tryStyle === 'compact' ? 'compact-1x2' : 'shared-level' };
+  };
+  for (const tryStyle of (botChains[style] || ['compact'])) {
+    const tries = attemptsByStyle[tryStyle] || 1;
+    for (let v = 0; v < tries && !chosen; v++) chosen = tryFit(tryStyle, v);
+    if (chosen) break;
+  }
+  if (!chosen) return { ok: false, reason: 'No valid bot build site for a ' + style + ' base there: ' + (lastFitReason || 'the terrain does not fit') + '. Aim at a larger open dry patch near trees, ore and wild hemp (bot bases are >=1x2; the compact 1x2 bunk is the smallest).' };
+  const blueprint = chosen.blueprint, fit = chosen.fit;
+  const actualStyle = blueprint.style;
+  const actualSeed = blueprint.seed;
+  const demand = construction.blueprintDemand(blueprint);
+  if (!demand.ok) return { ok: false, reason: 'This blueprint needs items with no production route: ' + demand.gaps.map((g) => g.item + ' (' + g.reason + ')').join(', ') };
   fit.placement.baseY = fit.baseY;
   const dist = (q) => Math.hypot(q.x - target.x, q.z - target.z);
   const rawItems = Object.keys(demand.rawNeeds || {});
@@ -1547,15 +1574,15 @@ function prepareBlueprintCommand(room, client, args, payload) {
       sources.trees = live.map((t) => t.index);
     } else if (item === 'cloth') {
       const liveHemp = regHemp.filter((h) => { const s = typeof view.hempState === 'function' ? view.hempState(h.id) : null; return s && s.alive; }).sort((a, b) => dist(a) - dist(b));
-      if (!liveHemp.length) return { ok: false, reason: 'No known live hemp within 56 m of that spot. A ' + style + ' needs raw cloth for the required Sleeping Bag (30 cloth = 3 wild hemp plants x 10). Aim beside hemp bushes; the client reports its nearby hemp scene (provisioned knowledge, not Slice C discovery).' };
+      if (!liveHemp.length) return { ok: false, reason: 'No known live hemp within 56 m of that spot. A ' + actualStyle + ' needs raw cloth for the required Sleeping Bag (30 cloth = 3 wild hemp plants x 10). Aim beside hemp bushes; the client reports its nearby hemp scene (provisioned knowledge, not Slice C discovery).' };
       sources.hemp = liveHemp.map((h) => h.id);
     } else {
       const matches = regRes.filter((r) => { const def = rules.RESOURCE_TYPES[r.type]; const s = view.resourceState(r.id); return def && def.rewards[item] > 0 && s && s.alive && s.health > 0; }).sort((a, b) => dist(a) - dist(b));
-      if (!matches.length) return { ok: false, reason: 'No known live resource node yielding ' + item + ' within 56 m. A ' + style + ' needs raw: ' + rawItems.join(', ') + '. Stand near the matching ore boulders and retry.' };
+      if (!matches.length) return { ok: false, reason: 'No known live resource node yielding ' + item + ' within 56 m. A ' + actualStyle + ' needs raw: ' + rawItems.join(', ') + '. Stand near the matching ore boulders and retry.' };
       for (const m of matches) if (!sources.resources.includes(m.id)) sources.resources.push(m.id);
     }
   }
-  return { ok: true, style, seed, target, blueprint, demand, fit, sources, blockers, regRes, regTrees, regHemp };
+  return { ok: true, style: actualStyle, requestedStyle: style, seed: actualSeed, target, blueprint, demand, fit, sources, blockers, regRes, regTrees, regHemp };
 }
 
 // Generate a blueprint project with aim/scene provision and terrain preflight,
@@ -1604,7 +1631,7 @@ function buildRequestCommand(room, client, args, payload) {
   const message = 'Build request [' + seq + '] started: ' + snap.title + ' (' + snap.style + ', seed ' + seed + ', ' + snap.progress.partsTotal + ' pieces + ' + snap.progress.slotsTotal + ' required deployables including a Sleeping Bag + Tool Cupboard; >=1x2 footprint). Assigned existing ordinary bot ' + builder.player.name + ' (' + builder.id + ') through the normal work-order ledger; no bot was spawned and nothing is built or stocked yet. It starts with only the Rock + Torch starter kit: first a rock-only bootstrap (17 tree hits -> 425 wood, 6 stone-node hits -> 214 stone), then it crafts and equips Stone Axe + Stone Pickaxe and gathers the rest with those stone tools. It knows ' + sources.trees.length + ' tree(s), ' + sources.resources.length + ' resource node(s) and ' + sources.hemp.length + ' hemp plant(s). Raw demand: ' + Object.entries(demand.rawNeeds).map(([k, v]) => k + ' ' + v).join(', ') + ' (total harvest incl. bootstrap: wood ' + demand.bootstrap.wood.hits + ' rock tree hits + ' + demand.harvest.wood.hits + ' stone-axe tree hits, stone ' + demand.bootstrap.stone.hits + ' rock node hits + ' + demand.harvest.stone.hits + ' stone-pickaxe hits, cloth ' + demand.harvest.cloth.hempPlants + ' hemp plants). Watch it choose work: /buildstatus ' + started.siteId + '. /buildstop ' + started.siteId + ' pauses the site.';
   systemMessage(room, null, message, true);
   room.agents.record('command:buildrequest', { by: client.id, siteId: started.siteId, botId: builder.id, style, seed, rawNeeds: demand.rawNeeds, sources, bootstrap: demand.bootstrap, harvest: demand.harvest });
-  return { handled: true, command: 'buildrequest', ok: true, seq, siteId: started.siteId, botId: builder.id, style, seed, blueprint, placement: fit.placement, snapshot: snap, message };
+  return { handled: true, command: 'buildrequest', ok: true, seq, siteId: started.siteId, botId: builder.id, style, requestedStyle: plan.requestedStyle || style, seed, blueprint, placement: fit.placement, snapshot: snap, message };
 }
 
 function buildStatusCommand(room, client, args, payload = {}) {

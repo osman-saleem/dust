@@ -63,36 +63,49 @@ const storageCounts = (rec) => { const out = {}; const items = rec && rec.state 
       const ts = (I.trees || []).filter((t) => t && t.state === 'alive');
       const hs = (I.hemp && I.hemp.bushes ? I.hemp.bushes : []).filter((b) => b && b.alive !== false);
       const stones = rs.filter((n) => n.type === 'stone');
-      const pointRectDist = (px, pz, x0, x1, z0, z1) => Math.hypot(Math.max(0, x0 - px, px - x1), Math.max(0, z0 - pz, pz - z1));
+      const CELL = 12, hash = new Map();
+      const pk = (i, j) => i + ',' + j;
+      const add = (o, x, z) => { const i = Math.floor(x / CELL), j = Math.floor(z / CELL), k = pk(i, j); let a = hash.get(k); if (!a) hash.set(k, a = []); a.push(o); };
+      for (const t of ts) add({ k: 't', x: t.base.x, z: t.base.z }, t.base.x, t.base.z);
+      for (const h of hs) add({ k: 'h', x: h.x, z: h.z }, h.x, h.z);
+      for (const n of rs) add({ k: 'r', x: n.x, z: n.z }, n.x, n.z);
+      const pdist = (px, pz, x0, x1, z0, z1) => Math.hypot(Math.max(0, x0 - px, px - x1), Math.max(0, z0 - pz, pz - z1));
       const out = [];
-      for (const s of stones) for (const d of [7, 9, 11, 13, 16, 20, 24, 28]) for (let k = 0; k < 16; k++) {
-        const a = k * Math.PI / 8;
-        const x = s.x + Math.cos(a) * d, z = s.z + Math.sin(a) * d;
-        if (Math.abs(x) > 190 || Math.abs(z) > 190) continue;
-        const fx0 = x - 1.5, fx1 = x + 4.5, fz0 = z - 3, fz1 = z;
-        const approachRect = [x - 0.85, x + 0.85, z + 0.15, z + 2.4];
-        // Scenery obstacles (server: resources r=1.0, trees r=1.15, hemp r=0.55;
-        // footprint pad 0.08, approach pad 0.32).
+      outer: for (const s of stones) for (const d of [8, 10, 12, 15, 18, 22, 26, 30]) for (let k = 0; k < 12; k++) {
+        const a = k * Math.PI / 6; const x = s.x + Math.cos(a) * d, z = s.z + Math.sin(a) * d;
+        if (Math.abs(x) > 4100 || Math.abs(z) > 4100) continue;
+        const fx0 = x - 1.5, fx1 = x + 4.5, fz0 = z - 3, fz1 = z; const ar = [x - 0.85, x + 0.85, z + 0.15, z + 2.4];
+        // Scenery obstacles via a 12 m spatial hash (server: resources r=1.0,
+        // trees r=1.15, hemp r=0.55; footprint pad 0.15, approach pad 0.34).
         let blocked = false;
-        for (const n of rs) { if (pointRectDist(n.x, n.z, fx0, fx1, fz0, fz1) < 1.0 + 0.15 || pointRectDist(n.x, n.z, approachRect[0], approachRect[1], approachRect[2], approachRect[3]) < 1.0 + 0.34) { blocked = true; break; } }
+        bx: for (let i = Math.floor((x - 4) / CELL); i <= Math.floor((x + 8) / CELL); i++) for (let j = Math.floor((z - 6) / CELL); j <= Math.floor((z + 5) / CELL); j++) {
+          const arr = hash.get(pk(i, j)); if (!arr) continue;
+          for (const o of arr) {
+            if (o.k === 'r') { if (pdist(o.x, o.z, fx0, fx1, fz0, fz1) < 1.15 || pdist(o.x, o.z, ar[0], ar[1], ar[2], ar[3]) < 1.34) { blocked = true; break bx; } }
+            else if (o.k === 't') { if (pdist(o.x, o.z, fx0, fx1, fz0, fz1) < 1.3 || pdist(o.x, o.z, ar[0], ar[1], ar[2], ar[3]) < 1.49) { blocked = true; break bx; } }
+            else { if (pdist(o.x, o.z, fx0, fx1, fz0, fz1) < 0.7 || pdist(o.x, o.z, ar[0], ar[1], ar[2], ar[3]) < 0.89) { blocked = true; break bx; } }
+          }
+        }
         if (blocked) continue;
-        for (const t of ts) { if (pointRectDist(t.base.x, t.base.z, fx0, fx1, fz0, fz1) < 1.15 + 0.15 || pointRectDist(t.base.x, t.base.z, approachRect[0], approachRect[1], approachRect[2], approachRect[3]) < 1.15 + 0.34) { blocked = true; break; } }
-        if (blocked) continue;
-        for (const h of hs) { if (pointRectDist(h.x, h.z, fx0, fx1, fz0, fz1) < 0.55 + 0.15 || pointRectDist(h.x, h.z, approachRect[0], approachRect[1], approachRect[2], approachRect[3]) < 0.55 + 0.34) { blocked = true; break; } }
-        if (blocked) continue;
-        // Player warp point (x, z+6.5) and the nearby spawn aim (x, z+5) must be dry & clear.
+        // Player warp point (x, z+6.5) and the nearby /spawnbot aim (x, z+5)
+        // must be dry and clear of scenery.
         let spawnOk = true;
         for (const [sx, sz] of [[x, z + 6.5], [x, z + 5]]) {
           if (!(I.sampleTerrain(sx, sz) > 0.45)) { spawnOk = false; break; }
-          if (ts.some((t) => Math.hypot(t.base.x - sx, t.base.z - sz) < 1.3)) { spawnOk = false; break; }
-          if (rs.some((n) => Math.hypot(n.x - sx, n.z - sz) < 1.2)) { spawnOk = false; break; }
-          if (hs.some((h) => Math.hypot(h.x - sx, h.z - sz) < 0.8)) { spawnOk = false; break; }
+          const i = Math.floor(sx / CELL), j = Math.floor(sz / CELL);
+          for (let ii = i - 1; ii <= i + 1 && spawnOk; ii++) for (let jj = j - 1; jj <= j + 1 && spawnOk; jj++) {
+            const arr = hash.get(pk(ii, jj)); if (!arr) continue;
+            for (const o of arr) { const rr = o.k === 't' ? 1.3 : o.k === 'r' ? 1.2 : 0.8; if (Math.hypot(o.x - sx, o.z - sz) < rr) { spawnOk = false; break; } }
+          }
+          if (!spawnOk) break;
         }
         if (!spawnOk) continue;
-        // Terrain: dry footprint samples, shared-level relief <= 3.8 m, and a
+        // Coarse dry pass (center + corners + approach) before dense terrain.
+        if (!(I.sampleTerrain(x, z) > 0.45) || !(I.sampleTerrain(x - 1.5, z - 3) > 0.45) || !(I.sampleTerrain(x + 4.5, z - 3) > 0.45) || !(I.sampleTerrain(x - 1.5, z) > 0.45) || !(I.sampleTerrain(x + 4.5, z) > 0.45) || !(I.sampleTerrain(x, z + 2.4) > 0.45)) continue;
+        // Dense terrain: dry footprint samples, shared-level relief <= 3.8 m,
         // doorway approach whose first two rows fit the 0.55 m step-over.
         let high = -Infinity, low = Infinity, dry = true;
-        for (let gx = -1.75; gx <= 4.75 + 1e-6; gx += 0.4) for (let gz = -3.25; gz <= 0.25 + 1e-6; gz += 0.4) {
+        for (let gx = -1.75; gx <= 4.75 + 1e-6; gx += 0.45) for (let gz = -3.25; gz <= 0.25 + 1e-6; gz += 0.45) {
           const h = I.sampleTerrain(x + gx, z + gz);
           if (!(h > 0.45)) { dry = false; break; }
           if (h > high) high = h; if (h < low) low = h;
@@ -107,12 +120,16 @@ const storageCounts = (rec) => { const out = {}; const items = rec && rec.state 
           if (az <= 0.45 && (baseY - h > 0.5 || baseY - h < -0.1)) { stepOk = false; break; }
         }
         if (!stepOk) continue;
-        const treeList = ts.filter((t) => Math.hypot(t.base.x - x, t.base.z - z) <= 58);
-        const hempList = hs.filter((b) => Math.hypot(b.x - x, b.z - z) <= 48);
-        const stoneList = stones.filter((n) => Math.hypot(n.x - x, n.z - z) <= 48);
-        if (treeList.length < 8 || hempList.length < 4 || stoneList.length < 1) continue;
-        out.push({ x, y: baseY, z, range: high - low, trees: treeList.length, hemp: hempList.length, stone: stoneList.length,
-          score: d + treeList.length * 0.15 - hempList.length * 0.35 + (high - low) * 10 });
+        // Counts within the server's reporting radii: trees <=64 (here 60),
+        // hemp <=64 (here 48), and the source stone node is already <=30 m.
+        let treeCnt = 0, hempCnt = 0;
+        for (let i = Math.floor((x - 60) / CELL); i <= Math.floor((x + 60) / CELL); i++) for (let j = Math.floor((z - 60) / CELL); j <= Math.floor((z + 60) / CELL); j++) {
+          const arr = hash.get(pk(i, j)); if (!arr) continue;
+          for (const o of arr) { const dd = Math.hypot(o.x - x, o.z - z); if (o.k === 't' && dd <= 60) treeCnt++; else if (o.k === 'h' && dd <= 48) hempCnt++; }
+        }
+        if (treeCnt < 8 || hempCnt < 4) continue;
+        out.push({ x, y: baseY, z, range: high - low, trees: treeCnt, hemp: hempCnt, score: d + treeCnt * 0.15 - hempCnt * 0.35 + (high - low) * 10 });
+        if (out.length >= 500) break outer;
       }
       out.sort((a, b) => a.score - b.score);
       const picked = [];

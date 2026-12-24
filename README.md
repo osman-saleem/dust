@@ -151,8 +151,8 @@ the invariants the probes pin down:
   on that bag plus every other bag of the same owner within **100 m** of it
   (only owned bags participate; bags outside stay available). Cooldowns are
   server-owned expiry timestamps (`rec.data.cooldownUntil`) projected against
-  the room clock — `/buildstatus`-style timers are not involved and an expired
-  bag becomes selectable again without any reconnect. The physical bag keeps
+  the room clock — no client-side cooldown timer is authoritative, and an
+  expired bag becomes selectable again without any reconnect. The physical bag keeps
   its identity, name and cooldown when given away; ownership is always by
   stable player id.
 - **Hold-E radial (owner only):** exactly two options, `Rename` and `Give to

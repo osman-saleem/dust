@@ -118,7 +118,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await page.keyboard.press('Escape');
   await sleep(350);
   r.afterInvEsc = await ui();
-  if (!r.afterInvEsc.pointerLocked) { await page.mouse.click(640, 360); await sleep(300); }
+  // Base-game handoff: Escape with the inventory open closes the inventory AND
+  // opens the OPTIONS dialog (same as furnace/chest/crafting Escape). A second
+  // Escape closes options back to locked play before the build-mode check.
+  await page.keyboard.press('Escape');
+  await sleep(420);
+  r.afterInvEscClosed = await ui();
+  if (!r.afterInvEscClosed.pointerLocked) { await page.mouse.click(640, 360); await sleep(300); }
   await page.keyboard.press('Digit2');
   await sleep(250);
   r.buildBeforeEsc = await ui();
@@ -147,7 +153,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     ['real mouse drag toward the right end reaches the 90 maximum and updates FOV', DM.optionsOpen && DM.fov === 90 && DM.slider.value === '90' && DM.slider.output === '90°' && projOK(DM)],
     ['real mouse drag to the left end reaches the 70 minimum and updates FOV', DN.optionsOpen && DN.fov === 70 && DN.slider.value === '70' && DN.slider.output === '70°' && projOK(DN)],
     ['final play state keeps chosen 80° FOV with pointer locked, options hidden', F.optionsOpen === false && F.pointerLocked === true && F.display === 'none' && F.fov === 80 && projOK(F) && F.overlayDisplay === 'none' && F.crosshair === 'block'],
-    ['inventory Esc still closes inventory only (does not open options underneath)', r.invOpenBeforeEsc.open === true && r.invOpenBeforeEsc.options === false && r.afterInvEsc.optionsOpen === false && r.afterInvEsc.display === 'none' && r.afterInvEsc.fov === 80],
+    ['inventory Esc closes the inventory and opens OPTIONS (same as furnace/chest Escape); a second Esc returns to play keeping FOV 80', r.invOpenBeforeEsc.open === true && r.invOpenBeforeEsc.options === false && r.afterInvEsc.optionsOpen === true && r.afterInvEsc.display === 'flex' && r.afterInvEsc.fov === 80 && r.afterInvEscClosed.optionsOpen === false && r.afterInvEscClosed.display === 'none' && r.afterInvEscClosed.fov === 80],
     ['build-mode Esc still exits build first; another Esc then opens options', r.buildBeforeEsc.buildMode === 'build' && r.buildBeforeEsc.optionsOpen === false && r.afterBuildEsc.buildMode === null && r.afterBuildEsc.optionsOpen === false && r.optionsAfterBuildEsc.optionsOpen === true && r.optionsAfterBuildEsc.display === 'flex' && r.optionsAfterBuildEsc.fov === 80],
     ['no page errors', errs.length === 0],
   ];

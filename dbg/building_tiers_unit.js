@@ -419,6 +419,27 @@ const placeInv = () => { const inv = new Array(30).fill(null); slot(inv, 'build_
     /Sleeping Bag/.test(requestHelp.message || '') && /Tool Cupboard/.test(requestHelp.message || '') && /sandbox-only/.test(requestHelp.message || '') &&
     /\/buildstatus/.test(requestHelp.message || '') && /\/buildstop/.test(requestHelp.message || '') && !/TEMPORARY|builddemo/i.test(requestHelp.message || ''),
     { retired, requestHelp });
+  // Terrain/family retries never fall below 1x2: when every generated family
+  // cannot fit, /buildrequest auto and explicit generated styles fall back to
+  // the compact 1x2 bunk (never the 1x1 hut).
+  const r4 = mk('tiers_request_fallback'); const c4 = addClient(r4, placeInv());
+  Object.assign(c4.player, { x: cc.player.x, y: cc.player.y, z: cc.player.z, yaw: cc.player.yaw, headYaw: cc.player.headYaw, pitch: cc.player.pitch });
+  r4.spawnBot({ id: 'fallbackbot', name: 'Fallback Bot', position: [6, 5, 8], loadout: { tool: 'rock', items: rules.starterInventory() } });
+  r4.spawnBot({ id: 'fallbackbot2', name: 'Fallback Bot 2', position: [7, 5, 8], loadout: { tool: 'rock', items: rules.starterInventory() } });
+  const origGen = blueprints.generateBlueprint;
+  blueprints.generateBlueprint = (opts) => { if (opts && opts.style !== 'compact') throw new Error('simulated terrain refusal for ' + opts.style); return origGen(opts); };
+  let autoReq, explicitReq;
+  try {
+    autoReq = commands.handleChatCommand(r4, c4, '/buildrequest auto fb-auto', payload);
+    explicitReq = commands.handleChatCommand(r4, c4, '/buildrequest tower fb-tower', payload);
+  } finally { blueprints.generateBlueprint = origGen; }
+  const autoSite = autoReq.ok && r4.agents.constructions.get(autoReq.siteId);
+  const explicitSite = explicitReq.ok && r4.agents.constructions.get(explicitReq.siteId);
+  check('/buildrequest auto and explicit generated styles retry other families and fall back to the compact 1x2 bunk (never the 1x1 hut) when generated bases cannot fit; fallback sites are valid v2 bot blueprints with the full required package',
+    autoReq.ok && autoReq.style === 'compact' && autoReq.requestedStyle === 'auto' && autoSite && autoSite.blueprint.style === 'compact' && autoSite.blueprint.layout === blueprints.COMPACT_LAYOUT &&
+    blueprints.isBotEligibleBlueprint(autoSite.blueprint) && autoSite.blueprint.slots.filter((s) => s.required).length === 5 && autoSite.sources.trees.length > 0 && autoSite.sources.hemp.length === 6 &&
+    explicitReq.ok && explicitReq.style === 'compact' && explicitReq.requestedStyle === 'tower' && explicitSite && explicitSite.blueprint.style === 'compact' && r4.agents.constructions.list().length === 2 && r4.agents.bots.size === 2,
+    { auto: { ok: autoReq.ok, style: autoReq.style, requested: autoReq.requestedStyle, msg: autoReq.message && autoReq.message.slice(0, 240) }, explicit: { ok: explicitReq.ok, style: explicitReq.style, requested: explicitReq.requestedStyle, msg: explicitReq.message && explicitReq.message.slice(0, 240) }, sites: r4.agents.constructions.list().length });
   } finally { terrain.sampleTerrain = origSampleTerrain; }
 }
 

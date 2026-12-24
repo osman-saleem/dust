@@ -856,11 +856,15 @@ document.addEventListener('keydown', (e) => {
   }
   if (deployOverlayOpen()) {
     // Sleeping bag / Tool Cupboard hold-E radial or bag dialog: Esc cancels,
-    // all other keys are inert while the overlay owns input.
+    // all other keys are inert while the overlay owns input. While the bag
+    // name dialog's text field is focused, Space and printable keys belong to
+    // the input (names may contain spaces) — only Tab stays trapped.
+    const tgt = e.target;
+    const typing = !!(tgt && (tgt.tagName === 'INPUT' || tgt.tagName === 'TEXTAREA'));
     if (e.code === 'Escape') {
       e.preventDefault();
       if (typeof cancelDeployOverlay === 'function') cancelDeployOverlay();
-    } else if (e.code === 'Tab' || e.code === 'Space') e.preventDefault();
+    } else if (e.code === 'Tab' || (e.code === 'Space' && !typing)) e.preventDefault();
     return;
   }
   if (e.code === 'Tab') {

@@ -1,5 +1,5 @@
-'use strict';
-// Slice B retrofit focused probe (BASE_GAME_PREREQUISITES_HANDOFF.md §7):
+﻿'use strict';
+// Slice B retrofit focused probe (BASE_GAME_PREREQUISITES_HANDOFF.md Â§7):
 //  - bot ActionRuntime tool tiers: rock 50% / stone 75% / metal 100% totals,
 //    per-hit integer schedules, swing intervals, tree/log/node eligibility;
 //  - Tool Cupboard gate for bot build/place actions, self-authorization action
@@ -30,7 +30,7 @@ function mk(name) {
   r.enableWorldView({ heightAt: flat, resources: [], trees: [], hemp: [] });
   return r;
 }
-function advance(r, ms) { const sec = Math.max(0, ms) / 1000; while (sec > 0) { r.agents.actions.tick(Math.min(0.05, sec)); } }
+function advance(r, ms) { let left = Math.max(0, ms) / 1000; while (left > 1e-9) { const sec = Math.min(left, 0.05); r.agents.actions.tick(sec); left -= sec; } }
 function finishCooldown(r, botId) { const wait = r.agents.actions.cooldowns.get(botId) - r.agents.actions.nowMs; if (wait > 0) advance(r, Math.ceil(wait)); }
 const inv = (rec) => rec.inventory.filter(Boolean).map((s) => s.id + ':' + s.count).sort().join(',');
 const cnt = (rec, id) => rec.inventory.filter((s) => s && s.id === id).reduce((n, s) => n + s.count, 0);
@@ -48,12 +48,13 @@ try {
     const point = [0, 10.5, -2];
     r.botAimAt('toolbot', point);
     const equip = (tool) => { act('equip', { tool }); advance(r, 250); };
-    const hitTree = (idx, holdMs = 600) => { const res = act('gather', { kind: 'tree', index: idx, point }); if (!res.ok) return res; advance(r, holdMs); return res; };
+    const g = (params) => { finishCooldown(r, 'toolbot'); return act('gather', params); };
+    const hitTree = (idx, holdMs = 600) => { const res = g({ kind: 'tree', index: idx, point }); if (!res.ok) return res; advance(r, holdMs); return res; };
 
     // rock: slower (1.4 s), 25 per hit, 500 total over 20 hits (50% of axe 1000)
     equip('rock');
     setTree(1);
-    let res = act('gather', { kind: 'tree', index: 1, point });
+    let res = g({ kind: 'tree', index: 1, point });
     const rockCd = acts.cooldowns.get('toolbot') - acts.nowMs;
     advance(r, 250);
     const rockFirst = cnt(rec, 'wood');
@@ -66,7 +67,7 @@ try {
     // stone_axe on a fresh tree: 0.8 s, first hit 37, 750 total (75%)
     equip('stone_axe'); setTree(2);
     const w0 = cnt(rec, 'wood');
-    res = act('gather', { kind: 'tree', index: 2, point });
+    res = g({ kind: 'tree', index: 2, point });
     const stoneCd = acts.cooldowns.get('toolbot') - acts.nowMs;
     advance(r, 200);
     const stoneFirst = cnt(rec, 'wood') - w0;
@@ -79,7 +80,7 @@ try {
     // axe baseline unchanged: 1.0 s, first hit 50
     equip('axe'); setTree(3);
     const w1 = cnt(rec, 'wood');
-    res = act('gather', { kind: 'tree', index: 3, point });
+    res = g({ kind: 'tree', index: 3, point });
     const axeCd = acts.cooldowns.get('toolbot') - acts.nowMs;
     advance(r, 300);
     check('metal axe baseline unchanged: 1.0 s swing, first hit 50 wood', res.ok && axeCd === 1000 && cnt(rec, 'wood') - w1 === 50, { axeCd, gained: cnt(rec, 'wood') - w1 });
@@ -88,11 +89,11 @@ try {
     // nodes: pickaxe 1000 / stone_pickaxe 750 / rock 500 over 14 hits; intervals 1.5 / 1.2 / 2.1
     const nodeId = 'stone-91001';
     const setNode = () => r.world.resources.set(nodeId, { type: 'stone', health: rules.RESOURCE_NODE_HITS, hitsTaken: 0, alive: true, x: 0, y: 10, z: -2 });
-    const hitNode = (holdMs = 600) => { const out = act('gather', { kind: 'resource', id: nodeId, nodeType: 'stone', point }); if (out.ok) advance(r, holdMs); return out; };
+    const hitNode = (holdMs = 600) => { const out = g({ kind: 'resource', id: nodeId, nodeType: 'stone', point }); if (out.ok) advance(r, holdMs); return out; };
     const runNode = (tool) => {
       equip(tool); setNode();
       const s0 = cnt(rec, 'stone');
-      let out = act('gather', { kind: 'resource', id: nodeId, nodeType: 'stone', point });
+      let out = g({ kind: 'resource', id: nodeId, nodeType: 'stone', point });
       const cd = acts.cooldowns.get('toolbot') - acts.nowMs;
       advance(r, 600); // rock windup 0.2208 s; stone 0.2576 s; metal 0.345 s
       const first = cnt(rec, 'stone') - s0;
@@ -108,11 +109,11 @@ try {
 
     // wrong tool for a target class is refused before any swing/cooldown
     equip('stone_axe'); setNode();
-    const wrong = act('gather', { kind: 'resource', id: nodeId, nodeType: 'stone', point });
+    const wrong = g({ kind: 'resource', id: nodeId, nodeType: 'stone', point });
     setTree(4); equip('stone_pickaxe');
-    const wrong2 = act('gather', { kind: 'tree', index: 4, point });
+    const wrong2 = g({ kind: 'tree', index: 4, point });
     setTree(4); equip('pickaxe');
-    const wrong3 = act('gather', { kind: 'tree', index: 4, point });
+    const wrong3 = g({ kind: 'tree', index: 4, point });
     check('tool eligibility is enforced: stone_axe cannot mine a node, stone_pickaxe and pickaxe cannot chop a tree (wrong_tool before any swing/cooldown)',
       wrong.ok === false && wrong.reason === 'wrong_tool' && wrong.detail.eligible.includes('rock') &&
       wrong2.ok === false && wrong2.reason === 'wrong_tool' && wrong2.detail.eligible.includes('rock') &&
@@ -126,7 +127,7 @@ try {
       const s0 = cnt(rec, 'wood'); const gains = [];
       for (let k = 0; k < rules.LOG_HITS; k++) {
         if (k) finishCooldown(r, 'toolbot');
-        const out = act('gather', { kind: 'log', index: i, point });
+        const out = g({ kind: 'log', index: i, point });
         if (!out.ok) return { ok: false, why: out.reason, gains };
         advance(r, 600);
         gains.push(cnt(rec, 'wood') - s0 - gains.reduce((a, b) => a + b, 0));

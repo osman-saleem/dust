@@ -143,8 +143,18 @@ const rules = require('../shared/game-rules');
     // radial/server op, then return to holding C4 for the throw flow.
     const upgraded = await ev(async (wid) => {
       const I = __island, inv = I.inventory.slots;
+      // The two charged build:add placements above consume 400 Wood and the
+      // room echoes an authoritative inventory:set for each; wait for both to
+      // land (wood 2000 -> 1600) before swapping the hammer in, so a late echo
+      // cannot overwrite slot 29 back to the door and silently un-equip it.
+      for (let k = 0; k < 50; k++) {
+        const wood = inv.reduce((n, s) => n + (s && s.id === 'wood' ? s.count : 0), 0);
+        if (wood === 1600) break;
+        await new Promise((r) => setTimeout(r, 60));
+      }
       inv[29] = { id: 'hammer', count: 1 }; renderSlots(); I.inventory.selectHotbar(5); I.multiplayer.syncLoadoutNow(true);
       await new Promise((r) => setTimeout(r, 260));
+      if (I.vm !== 'hammer') { inv[29] = { id: 'hammer', count: 1 }; renderSlots(); I.inventory.selectHotbar(5); I.multiplayer.syncLoadoutNow(true); await new Promise((r) => setTimeout(r, 160)); }
       I.setYaw(Math.PI); I.setPitch(0.12); I.tick(0.001); await new Promise((r) => setTimeout(r, 180));
       const tgt = I.upgrade.targetAtCrosshair(); const open = I.upgrade.openRadial(); const hov = I.upgrade.hoverTier('stone'); const rel = I.upgrade.release();
       await new Promise((r) => setTimeout(r, 520));

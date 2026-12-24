@@ -115,8 +115,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   check('holstering the furnace back to the axe is also smooth', holster.vm === 'axe' && Math.max(...holster.frames) < 80 && holster.after.programs === holster.before.programs && holster.after.visiblePointLights === holster.before.visiblePointLights, { maxFrameMs: +Math.max(...holster.frames).toFixed(1), before: holster.before, after: holster.after });
 
   // ---------- actual world placement on a foundation ----------
-  const setup = await page.evaluate(() => {
+  const setup = await page.evaluate(async () => {
     const isl = window.__island, p = isl.player.pos;
+    // Base-game prerequisite: the foundation below costs 200 Wood and needs the
+    // build_plan fixture; stage wood in a free upper slot and sync first.
+    isl.inventory.slots[23] = { id: 'wood', count: 400 };
+    renderSlots(); isl.multiplayer.syncLoadoutNow(true);
+    await new Promise((r) => setTimeout(r, 280));
     let main = null;
     for (const [dx, dz] of [[2, -3], [3, -3], [-2, -3], [2, 3], [-2, -4], [4, -2], [0, -4], [0, 4], [4, 0], [-4, 0], [6, 2], [-6, 2]]) {
       const r = isl.build.placeAt('foundation_sq', { type: 'foundation_sq', x: p.x + dx, z: p.z + dz, yaw: 0 });

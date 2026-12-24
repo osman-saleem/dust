@@ -306,6 +306,28 @@ function addTownhouseTrees(r, site, count) {
           woodStack !== undefined && woodBeforeTake > 5 && shortSnap.ledger.delivered.wood <= 5 && woodNeedNow >= 25 && shortSnap.status === 'active' && re2 >= 0 && finalHut.status === 'complete' && finalHut.progress.partsInstalled === 10 && newW2.state === 'installed' && newW2.uid !== w2.uid && r.world.builds.size === 10 && gatherEventsAfter > gatherEventsBefore,
           { woodBeforeTake, deliveredWood: shortSnap.ledger.delivered.wood, woodNeedNow, re2, final: { status: finalHut.status, progress: finalHut.progress, newW2, stats: finalHut.stats }, gatherEventsBefore, gatherEventsAfter, inv: invString(bot), carried: shortSnap.ledger.carried });
 
+        // B6c: a human clears the Tool Cupboard authorized list; the builder
+        // must notice, self-authorize at the cupboard again, then rebuild a
+        // removed wall inside the 50 m protection radius.
+        {
+          const cupRec0 = r.world.deployables.get(snap.ledger.slots.find((q) => q.type === 'tool_cupboard').uid);
+          const w3 = finalHut.ledger.parts.filter((q) => q.type === 'wall')[2];
+          cupRec0.authorized.length = 0;
+          r.world.builds.delete(w3.uid); r.broadcast({ t: 'build:remove', uid: w3.uid, by: 'probe-human' });
+          step(r, env);
+          let re3 = -1, sawAuthOrder = false;
+          for (let i = 0; i < 4000; i++) {
+            const stNow = r.agents.constructions.get(siteId);
+            for (const c of Object.values(stNow.ledger.claims)) if (c.kind === 'authorize_cupboard') sawAuthOrder = true;
+            if (stNow.status === 'complete') { re3 = i; break; }
+            step(r, env);
+          }
+          const afterReauth = r.getConstructionSite(siteId), newW3 = afterReauth.ledger.parts.find((q) => q.id === w3.id);
+          check('B6c if a human clears the Tool Cupboard authorized list, the builder re-runs its self-authorization (authorize_cupboard order) before rebuilding a removed wall inside the 50 m radius; the wall is rebuilt with a new UID and the builder is authorized again',
+            sawAuthOrder && re3 >= 0 && afterReauth.status === 'complete' && newW3.state === 'installed' && newW3.uid && newW3.uid !== w3.uid && cupRec0.authorized.includes(bot.id) && r.world.builds.size === 10 && afterReauth.stats.ordersFailed === 0,
+            { sawAuthOrder, re3, newW3, authorized: cupRec0.authorized, stats: afterReauth.stats, failures: afterReauth.ledger.failures.slice(-3) });
+        }
+
         // ---------------- B9: permanent /buildstatus and /buildstop ----------------
         const c2 = viewer(r);
         const status = commands.handleChatCommand(r, c2, '/buildstatus ' + siteId);

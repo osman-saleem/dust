@@ -915,8 +915,13 @@ class ActionRuntime {
       const r = deployRadius(type);
       for (const other of w.deployables.values()) {
         if (isDoorType(other.type) || other.type === 'ladder') continue;
-        const dx = x - other.data.x, dz = z - other.data.z, min = r + deployRadius(other.type) + 0.03;
-        if (Math.abs((other.data.base || 0) - base) < 2 && dx * dx + dz * dz < min * min) return { ok: false, reason: 'overlaps_deployable' };
+        const od = other.data || {};
+        if (Math.abs((Number(od.base) || 0) - base) >= 2) continue;
+        // Oriented footprints: the Sleeping Bag (0.95 x 1.9) and Tool Cupboard
+        // (1.15 x 0.70) use the shared DEPLOYABLE_DIMS; small chest/furnace/
+        // chest keep their existing reserved boxes. A circle check would
+        // reject valid side-by-side compact-bunk poses (bag beside cupboard).
+        if (blueprints.boxesOverlap(blueprints.deployBox(type, x, z, yaw), blueprints.deployBox(other.type, Number(od.x) || 0, Number(od.z) || 0, Number(od.yaw) || 0), 0.03)) return { ok: false, reason: 'overlaps_deployable' };
       }
       for (const q of w.players.values()) {
         // The placer's own body never blocks its placement preview (the
