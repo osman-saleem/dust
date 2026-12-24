@@ -1,6 +1,6 @@
 # Dust living bots: post-navigation integration plan
 
-**Status:** Slice A landed on `master` (`e55804c`, 2026-12-22); its temporary commands were removed after review. Slice B is complete for the pre-prerequisite baseline (finalized 2026-12-23) and its retrofit + [`BASE_GAME_PREREQUISITES_HANDOFF.md`](../BASE_GAME_PREREQUISITES_HANDOFF.md) are implemented on the owner-trial branch line (`feature/base-game-prerequisites` + `fix/bot-gather-world-truth`, not merged to `master`). **Slice C is implemented for owner trial** on `feature/bot-slice-c` on top of that line (perception-fed limited knowledge, exploration, utility work choice, authoritative berry eating / low-need pre-emption). Slices D–F remain proposed.
+**Status:** Slice A landed on `master` (`e55804c`, 2026-12-22); its temporary commands were removed after review. Slice B, its retrofit + [`BASE_GAME_PREREQUISITES_HANDOFF.md`](../BASE_GAME_PREREQUISITES_HANDOFF.md), the harvest world-truth fix and **Slice C** are merged to `master` (through `2bc4e28`). **Slice D is implemented for owner trial** on `feature/bot-slice-d`: universal threat perception, authoritative tool melee, tool-only early defence and armed auto-defence through the existing TacticalRuntime, plus self-directed chest hauling and the owner's 1-in-10 berry bushes. Slices E–F remain proposed.
 **Baseline:** `f242914` (2026-12-22), after terrain/building navigation, physical bot
 collision, door traversal and bot gravity landed  
 **Read with:** [`README.md`](../README.md), [`server/README.md`](../server/README.md), and
@@ -552,6 +552,41 @@ real player or enemy. It interrupts plausibly, uses the available means to
 survive/counter, calls nearby allies, and resumes useful work or reacquires a
 job after the threat clears. Works across a generated doorway/stairs, not only
 in an open arena.
+
+**Implementation state (owner trial, 2026-12-24, branch `feature/bot-slice-d`):**
+`server/agents/defense.js` adds `DefenseRuntime` (`room.agents.defense`),
+observed before the action-busy gate for every living bot. Every bot stores
+last-seen visible hostiles but is not auto-aggressive: a new threat comes from
+real damage taken (`lastHitBy/lastHitAt`) or a trusted same-team callout
+(`alertTtlMs 8s`, `assistRange 20m`). Tool-only defenders pre-empt a running
+WorkerRunner run (`worker.interrupt('combat:<id>')`) or a direct action, record
+the threat/callout, then: evade/seek cover via the shared `findCoverCandidates`
+when health <= 45 or outranged, or close within tool reach and start the new
+authoritative `tool_attack` ActionRuntime action. That action uses
+`shared/game-rules.js` `TOOL_ATTACKS` (rock 8, torch 4, hammer 15, axe/pickaxe
+22, stone axe/pickaxe 18) and calls `Room.applyToolHit`, which owns HP,
+`lastHitBy`, the `player:hit` broadcast, bot death loot and real range/facing /
+held-tool / cooldown validation. After the threat is gone and contact memory
+expires (`forgetMs 3s`) the same interrupted run is resumed; the worker
+revalidates its target normally. `findCoverCandidates` is now a shared function
+used by both TacticalRuntime and defense.
+
+Bots that actually carry a usable ranged weapon + reserve ammo are
+auto-registered through the existing `TacticalRuntime.register(...,
+{autoDefense:true})` on first real threat: they use its real `botFireGun` /
+`botFireArrow`, reaction/flinch/suppression/cover/callout behaviour. Their
+previous real tool is stored and restored before the interrupted work run
+re-enters `_tickChopTree` (so it does not fail `wrong_tool`); the weapon is
+re-equipped on a later threat. Registering a bot as an ordinary `/tactics`
+fighter remains unchanged.
+
+Owner decisions folded in here: self-directed (`/explore`) bots now haul
+harvested wood/stone/cloth and surplus berries (keeping the shared 2-berry
+reserve) to a chest they have actually perceived, using the ordinary
+WorkerRunner `deposit` path; and `berryBushBearsFruit(index)` makes only every
+10th deterministic bush bear berries (client renders normal foliage only for
+the other nine, `WorldView.addBerry` rejects non-fruit indices). `/knowledge`
+now also prints `defending (...)` / `auto-armed defender (...)` state.
 
 ### Slice E — Scouting, raid decisions and adaptive raids
 

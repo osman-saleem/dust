@@ -29,12 +29,12 @@ class DiscoveryRuntime {
     this.survival = new Map();     // botId -> { phase:'eat', actionId, resumeRunId, startedAt, eaten }
     this.lastObserve = new Map();
     this.nextSeq = 1;
-    this.stats = { observes: 0, explores: 0, exploreFailures: 0, gatherJobs: 0, gatherJobsDone: 0, gatherJobsFailed: 0, preempts: 0, berriesEaten: 0, resumed: 0, decisions: 0 };
+    this.stats = { observes: 0, explores: 0, exploreFailures: 0, gatherJobs: 0, gatherJobsDone: 0, gatherJobsFailed: 0, haulJobs: 0, haulJobsDone: 0, haulJobsFailed: 0, preempts: 0, berriesEaten: 0, resumed: 0, decisions: 0 };
   }
   reset() {
     this.autonomous.clear(); this.searches.clear(); this.jobs.clear(); this.survival.clear(); this.lastObserve.clear();
     this.nextSeq = 1;
-    this.stats = { observes: 0, explores: 0, exploreFailures: 0, gatherJobs: 0, gatherJobsDone: 0, gatherJobsFailed: 0, preempts: 0, berriesEaten: 0, resumed: 0, decisions: 0 };
+    this.stats = { observes: 0, explores: 0, exploreFailures: 0, gatherJobs: 0, gatherJobsDone: 0, gatherJobsFailed: 0, haulJobs: 0, haulJobsDone: 0, haulJobsFailed: 0, preempts: 0, berriesEaten: 0, resumed: 0, decisions: 0 };
   }
   setAutonomous(botId, on) {
     const id = String(botId);
@@ -209,6 +209,14 @@ class DiscoveryRuntime {
     if (task && task.id === j.runId && task.status === 'running') return true;
     this.jobs.delete(rec.id);
     const k = this.runtime.knowledge;
+    if (j.kind === 'haul') {
+      if (task && task.id === j.runId && task.status === 'done') this.stats.haulJobsDone++;
+      else {
+        this.stats.haulJobsFailed++;
+        if (j.key && task && task.status !== 'cancelled') k.markGone(rec.id, j.key, task.reason || 'haul_failed');
+      }
+      return false;
+    }
     k.release(rec.id, j.key);
     if (task && task.id === j.runId && task.status === 'done') {
       this.stats.gatherJobsDone++;
@@ -259,6 +267,34 @@ class DiscoveryRuntime {
     return true;
   }
 
+  // ---- Slice D owner decision: haul harvested goods to a known chest -------
+  // Only autonomous self-directed bots haul; ordinary builders already deposit
+  // through their construction ledger. A bot uses only a chest it has actually
+  // perceived (knowledge structure record) and keeps its berry reserve.
+  _startHaul(rec, now) {
+    const k = this.runtime.knowledge, id = rec.id;
+    const want = [];
+    for (const item of ['wood', 'stone', 'cloth', 'berries']) {
+      let n = count(rec, item);
+      if (item === 'berries') n -= Math.min(n, rules.SURVIVAL_POLICY.berryReserve);
+      if (n > 0) want.push({ itemId: item, count: n });
+    }
+    if (!want.length) return false;
+    const chests = k.recall(id, { kind: 'structure', maxAgeMs: 5 * 60 * 1000 })
+      .filter((r) => r.uid && r.structureType === 'container' && (r.type === 'chest' || r.type === 'small_chest'))
+      .filter((r) => { const c = this.room.world.deployables.get(r.uid); return c && (c.type === 'chest' || c.type === 'small_chest'); })
+      .sort((a, b) => this.navCost(rec, a.x, a.z) - this.navCost(rec, b.x, b.z));
+    if (!chests.length) return false;
+    const chest = chests[0];
+    const steps = want.map((w) => ({ type: 'deposit', containerUid: String(chest.uid), itemId: w.itemId, count: w.count }));
+    const res = this.room.botRunScript(id, { name: 'haul to chest', speed: 2.4, steps });
+    if (!res || !res.ok) { if (res && res.reason !== 'busy') k.fail(id, chest.key, res && res.reason || 'haul_start_failed', 10000); return false; }
+    this.jobs.set(id, { runId: res.runId, kind: 'haul', chestUid: String(chest.uid), key: chest.key, at: now });
+    this.stats.haulJobs++;
+    this.runtime.record('discovery:haul_started', { botId: id, chestUid: chest.uid, items: want });
+    return true;
+  }
+
   _siteSearchGap(rec) {
     const list = this.runtime.constructions ? this.runtime.constructions.list() : [];
     for (const s of list) {
@@ -278,6 +314,9 @@ class DiscoveryRuntime {
       if (this.room.world.players.get(rec.id) !== p) continue;
       if (!p.alive || !(p.health > 0)) { this.survival.delete(rec.id); continue; }
       this._observeDue(rec, now);
+      // Slice D: combat owns the bot until the threat clears. Both tool-only
+      // defence and TacticalRuntime fighters resume interrupted work themselves.
+      if (this.runtime.defense && this.runtime.defense.isEngaged(rec.id)) continue;
       this._survivalTick(rec, now);
       if (this.survival.has(rec.id)) continue;
       if (this._searchTick(rec, now)) continue;
@@ -290,6 +329,7 @@ class DiscoveryRuntime {
       const gapItem = this._siteSearchGap(rec);
       if (gapItem) { this._startExplore(rec, now, 'construction', gapItem); continue; }
       if (this.autonomous.has(rec.id)) {
+        if (this._startHaul(rec, now)) continue;
         if (this._startSelfJob(rec, now)) continue;
         this._startExplore(rec, now, 'autonomy', null);
       }

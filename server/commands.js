@@ -1815,6 +1815,9 @@ function knowledgeCommand(room, client, args) {
   }
   const k = room.agents.knowledge.snapshot(rec.id), d = room.agents.discovery.snapshot();
   const db = d.bots.find((b) => b.botId === rec.id) || null;
+  const defenseSnap = room.agents.defense ? room.agents.defense.snapshot() : null;
+  const ds = defenseSnap ? defenseSnap.states.find((s) => s.botId === rec.id) || null : null;
+  const tactical = room.agents.tactics ? room.agents.tactics.get(rec.id) : null;
   const c = k.counts.self || {};
   const countsText = ['resource', 'tree', 'hemp', 'berry', 'structure'].map((kind) => kind + ' ' + (c[kind] || 0)).join(', ');
   const fresh = k.fresh.slice(0, 5).map((r) => r.key + '@' + Math.round(r.ageMs / 1000) + 's').join('; ') || 'none';
@@ -1823,9 +1826,11 @@ function knowledgeCommand(room, client, args) {
     + (db && db.search ? '; searching (' + db.search.reason + (db.search.item ? ':' + db.search.item : '') + ') toward ' + Math.round(db.search.goal.x) + ',' + Math.round(db.search.goal.z) : '')
     + (db && db.job ? '; utility job ' + db.job.item + ' (' + db.job.key + ', utility ' + db.job.utility + ')' : '')
     + (db && db.survival ? '; eating (' + db.survival.eaten + ' berries)' : '')
+    + (ds ? '; defending (' + ds.mode + ', threat ' + ds.threatId + (ds.pausedWorker ? ', work paused' : '') + ')' : '')
+    + (tactical && tactical.autoDefense ? '; auto-armed defender (' + tactical.weapon + ', ' + tactical.status + ')' : '')
     + '; active claims ' + k.claims.length + '; failed trips ' + k.failures.length + '; freshest beliefs: ' + fresh + '.';
   systemMessage(room, client, text);
-  return { handled: true, command: 'knowledge', ok: true, message: text, snapshot: k, discovery: db };
+  return { handled: true, command: 'knowledge', ok: true, message: text, snapshot: k, discovery: db, defense: ds };
 }
 
 // Returns {handled:true, command, ok, ...}; non-slash text is not handled here.

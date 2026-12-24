@@ -169,6 +169,14 @@
   // there is still no private starvation/dehydration damage in the shared rules.
   const SURVIVAL_POLICY = Object.freeze({ lowNeedEnter: 35, lowNeedExit: 60, foodSearchEnter: 55, berryReserve: 2 });
   const BERRY_SLICES_PER_BUSH = 6;
+  // Slice D owner decision: only 1 in 10 wild bushes bear berries; the rest
+  // remain ordinary foliage bushes. Index is the stable bush index on the
+  // deterministic island; the client filters its berry bushes with this same
+  // function so server and renderer agree on which bushes exist.
+  function berryBushBearsFruit(index) {
+    const i = Math.floor(Number(index));
+    return Number.isFinite(i) && i >= 0 && i % 10 === 0;
+  }
   const SURVIVAL_RATES = Object.freeze({ normalPerMinute: 1, sprintPerMinute: 10 });
   // ---- One shared tool table (tiers, targets, yield and timing in one place) ----
   // yield: fraction of the matching metal-tool baseline total (axe/pickaxe =
@@ -190,6 +198,17 @@
   const SWING_CFG = Object.fromEntries(Object.entries(TOOL_TABLE).map(([id, t]) => [id, {
     interval: t.interval, duration: t.duration, impact: t.impact, anim: t.anim,
   }]));
+  // Slice D: real melee tool attacks use the same held tools/poses. Damage is
+  // deliberately modest: a stone/metal tool needs ~5-6 clean hits to kill an
+  // unarmoured 100 hp target, the rock about 13, the torch ~25. All real damage
+  // goes through ActionRuntime.tool_attack -> Room.applyToolHit, never an AI
+  // guess.
+  const TOOL_ATTACKS = Object.freeze({
+    rock: { damage: 8 }, torch: { damage: 4 }, hammer: { damage: 15 },
+    axe: { damage: 22 }, stone_axe: { damage: 18 }, pickaxe: { damage: 22 }, stone_pickaxe: { damage: 18 },
+  });
+  const TOOL_ATTACK_REACH = 3.0;
+  const TOOL_ATTACK_INTERVAL_MS = 900;
   function toolDef(tool) { return Object.prototype.hasOwnProperty.call(TOOL_TABLE, tool) ? TOOL_TABLE[tool] : null; }
   function toolCanHarvest(tool, targetKind) {
     const t = toolDef(tool);
@@ -272,7 +291,7 @@
     MAX_STACK, GIVE_MAX_STACK, GRAVITY, ITEMS, CRAFT_DEFAULT_TIME_MS, CRAFT_CATEGORIES, CRAFT_RECIPES, FOUNDATION_MAX_RELIEF,
     RESOURCE_NODE_HITS, RESOURCE_TYPES, TREE_WOOD_TOTAL, TREE_WOOD_PER_HIT,
     LOG_WOOD_PER_HIT, TREE_HITS, LOG_HITS, LOG_WOOD_TOTAL, HEMP_REWARD, BANDAGE_APPLY_MS, BANDAGE_HEAL, C4_FUSE_MS,
-    BERRY_REGROW_MS, BERRY_EAT_MS, BERRY_HUNGER_RESTORE, BERRY_WATER_RESTORE, BERRY_SLICES_PER_BUSH, SURVIVAL_POLICY, SURVIVAL_RATES, SWING_CFG, GUN_SPECS,
+    BERRY_REGROW_MS, BERRY_EAT_MS, BERRY_HUNGER_RESTORE, BERRY_WATER_RESTORE, BERRY_SLICES_PER_BUSH, berryBushBearsFruit, SURVIVAL_POLICY, SURVIVAL_RATES, SWING_CFG, TOOL_ATTACKS, TOOL_ATTACK_REACH, TOOL_ATTACK_INTERVAL_MS, GUN_SPECS,
     TOOL_TABLE, toolDef, toolCanHarvest, toolSwingInterval, toolYieldTotal, toolYieldForHit,
     STARTER_KIT, STARTER_KIT_REVISION, STARTER_HOTBAR_START, starterInventory,
     TORCH_LIGHT_RADIUS, SLEEPING_BAG_COOLDOWN_MS, SLEEPING_BAG_RADIUS, SLEEPING_BAG_NAME_MAX,

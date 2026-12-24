@@ -4192,11 +4192,11 @@ The Slice B implementation makes a generated, validated blueprint a goal and let
 - **Follow-up — /builddemo terrain parity with /basegen and live-shed recovery (2026-12-22).** A live shed showed `bad_ground_fit`: the custom /builddemo fitter chose one shared top while the authoritative check demanded each foundation's own local high+0.3, so only the highest foundation passed and dispatch tight-looped. `/builddemo` now uses the same `planBlueprintSite` preflight as `/basegen` (shared top = global peak+0.3, up to 4.5 m sampled relief, deep per-foundation `localLow-0.6` skirts, all entrance rows checked, live scene obstacles, yaw/anchor search). `ActionRuntime` accepts that shared top with the same relief rule and builds the deep skirts; builder stances avoid the new foundation, wall and stair footprints and bodies block foundations; wall-edge occupancy is owner-scoped (numeric fid/e collide across owners); failed orders get a short backoff. Close-range door/furniture placement falls back to the current in-reach position when chooseApproach reports unreachable, then `_impactPlace` pushes the placer's body out of the new solid with NavWorld.resolveBody. Sites persist `sourceCatalog`; after a restart `/buildstatus` can also re-register only the site's already-known source rows from the nearby browser scene for older saves. Verification after this follow-up: `construction_b_unit` **ALL PASS 22/22** (new B5d legacy-save refresh, B10 shared-level sloped shed with an unrelated-owner fid/e record, B11 close-range fallback + self-push-out), real-Edge `construction_b_browser.js` **ALL PASS 5/5**, full unit sweep **45/45 unit probes exit 0 (43 count probes 522/522 checks; breach probes assertion-style PASS)**, required **163/163 on the prior Slice B commit — not rerun after this follow-up because the owner's live server held port 8021**. Offline replay of the owner's saved `main`/`build-1` shed after restart + `/buildstatus build-1` refresh reached 30/30 pieces and 3/3 required deployables in 1442 simulated ticks with zero new order failures.
 - **Honest boundaries.** This is one builder/owner per site, not a multi-builder crew or shared ownership model. Sources are known/provisioned (client scene catalog for `/buildrequest`, explicit fixture lists in probes); organic discovery and survival are Slice C. Structural installs enforce live support-chain/ownership/overlap/terrain-fit rules and the target passes the generator's stability validation, but the runtime does not derive a general stability network for arbitrary non-blueprint structures. Costs are authoritative in the bot ActionRuntime and shared `build:add`/`build:upgrade` paths. The finished flow is verified end-to-end for the generated hut and townhouse; shed and a three-storey tower also completed in development smoke runs, not in the permanent probes. No GOAP/HTN, LLM planner, polygon-navmesh rewrite, organic exploration, tool combat or strategic raid choice is added.
 
-### Bot Slice C — perception, discovery, survival and work choice (owner trial, 2026-12-23)
+### Bot Slice C — perception, discovery, survival and work choice (merged to `master`, 2026-12-24)
 
 Implemented on branch `feature/bot-slice-c` on top of the owner-trial base-game
-prerequisites, the Slice A/B retrofit and the harvest world-truth fix. It is
-**not merged to `master`**.
+prerequisites, the Slice A/B retrofit and the harvest world-truth fix; merged
+to `master` as `4fe6e81` (with the follow-up ledger commit `2bc4e28`).
 
 - **Limited knowledge.** `server/agents/knowledge.js` stores per-bot and
   per-team (`teamId`) records for resource/tree/hemp/berry sightings and
@@ -4264,6 +4264,67 @@ prerequisites, the Slice A/B retrofit and the harvest world-truth fix. It is
   the server still depends on client-reported nearby deterministic scenery
   rows for world truth (the world-view catalog is derived, never a bot-side
   free map read).
+
+### Bot Slice D — combat for ordinary bots (owner trial, 2026-12-24)
+
+Implemented on branch `feature/bot-slice-d` from `master` `2bc4e28`; **not
+merged to `master` yet**.
+
+- **Universal threat perception.** `server/agents/defense.js`
+  (`DefenseRuntime`, `room.agents.defense`) observes every living bot before
+  the action-busy gate: it stores last-seen visible hostiles as awareness
+  (sightings are not aggression — merely seeing a red-team bot does not abandon
+  work), real damage evidence (`lastHitBy`/`lastHitAt`), and trusted same-team
+  callouts (`alertTtlMs 8s`, `assistRange 20m`). A new threat starts only from
+  real damage or a trusted team callout.
+- **Real tool melee.** `ActionRuntime.tool_attack` is a timed action with
+  wind-up/impact/swing pose, range/facing/held-tool/cooldown validation, and
+  calls `Room.applyToolHit` (HP, `lastHitBy`, `player:hit` broadcast with
+  `weapon`, death/drop path for bots). Damage comes from the shared
+  `TOOL_ATTACKS` table: rock 8, torch 4, hammer 15, axe/pickaxe 22, stone
+  axe/pickaxe 18. Guns/bows are refused (`not_a_tool_weapon`).
+- **Tool-only early-game defence.** On a real threat an ordinary worker's
+  running WorkerRunner script is interrupted (`combat:<threatId>`), it alerts
+  nearby same-team bots, and after the reaction window either: fights when
+  healthy and in reach (closes on the threat with the shared mover, aims and
+  starts real `tool_attack` swings), or at health <= 45 / outranged
+  evades/breaks contact/seek cover via the shared
+  `findCoverCandidates` (real NavWorld/LOS + live path cost, also used by
+  TacticalRuntime). When the threat is gone and contact memory expires
+  (`forgetMs 3s`) the same interrupted run is resumed; the worker revalidates
+  its target. Door policy for defensive moves is `leave-open`.
+- **Armed ordinary bots reuse TacticalRuntime.** Bots carrying a real
+  ranged weapon with reserve ammo are auto-registered on first real threat
+  (`TacticalRuntime.register(..., { autoDefense: true })`) and use its real
+  `botFireGun` / `botFireArrow`, reaction, flinch, suppression, cover and
+  squad callout behaviour. The previous real tool is restored before the
+  interrupted worker run resumes (so `chopTree` does not fail `wrong_tool`) and
+  the weapon is re-equipped on a later threat. Existing `/tactics` fighters
+  are untouched.
+- **Owner extras.** Self-directed (`/explore`) bots now haul harvested
+  wood/stone/cloth and surplus berries (keeping the shared 2-berry reserve) to
+  a chest they actually perceived, through ordinary WorkerRunner `deposit`
+  steps. Only every 10th deterministic bush bears berries
+  (`shared/game-rules.js` `berryBushBearsFruit(index)`); the other nine remain
+  normal client foliage bushes, and `WorldView.addBerry` rejects non-fruit
+  indices so stale/old-save rows are not berry sources. `/knowledge [botId]`
+  now also shows `defending (...)` / `auto-armed defender (...)`.
+- **Verification.** `node dbg/slice_d_unit.js` **15/15** deterministic checks:
+  tool_attack damage/range/weapon refusal/death drop, real damage interrupts a
+  tool worker and alerts an ally, tool-only close/fight/dead raider, same-run
+  resume after clear, low-health evade+resume, armed auto-defence with real
+  rifle shots + tool restore + resume, haul to known chest (keeps berry
+  reserve), no chest => no haul, and 1-in-10 berry bush admission. Full unit
+  sweep **52/52** exit 0 with zero FAIL lines; required suite **163/163** on
+  own isolated port-8169 server (task1 14/14, task2 37/37, task3 72/72,
+  task13 40/40); real-Edge `task62_berries` **14/14** (1-in-10 berry bushes,
+  real E pick + eat + regrow).
+- **Boundaries kept.** Threat response starts on actual violence (damage or
+  callout), not on passive enemy sight; the server still does not simulate a
+  hearing/vision cone finer than WorldView LOS; ranged fighters keep the
+  existing TacticalRuntime ammo/magazine conventions (first magazine comes
+  from the carried weapon; reloads consume real reserve ammo); no raids,
+  scouting strategy or group variety yet (E/F).
 
 ## Persistent world state
 
