@@ -595,12 +595,14 @@ function floorSq(nid, cx, cz, top, fid) {
   check('overlong bag name rejected', far.data.name === 'Cozy  Spot' && last(a, 'bag:rejected').reason === 'too_long');
 
   // Give to another online player: ownership transfer by stable id; cooldown/name stay with the bag.
-  far.data.cooldownUntil = Date.now() + 120000;
+  const giveCooldownUntil = Date.now() + 120000;
+  far.data.cooldownUntil = giveCooldownUntil;
   a.sent.length = 0; b.sent.length = 0;
   r.handleOp(a, { t: 'op', op: 'bag:give', uid: far.uid, to: b.id });
   check('give transfers owner by stable id to the recipient; name + cooldown stay with the physical bag; both notified',
     far.owner === b.id && last(b, 'bag:update') && last(b, 'bag:update').owner === b.id && last(b, 'bag:update').name === 'Cozy  Spot' &&
-    far.data.cooldownUntil === Date.now() + 120000 - 0 && far.data.cooldownUntil > Date.now() + 100000, { owner: far.owner, update: last(b, 'bag:update') });
+    far.data.cooldownUntil === giveCooldownUntil && last(b, 'bag:update').cooldownUntil === giveCooldownUntil &&
+    far.data.cooldownUntil > Date.now() + 100000, { owner: far.owner, update: last(b, 'bag:update'), giveCooldownUntil });
   check('after give: giver list excludes it, recipient list includes it', r.bagListFor(a.id).every((x) => x.uid !== far.uid) && r.bagListFor(b.id).some((x) => x.uid === far.uid && x.name === 'Cozy  Spot'));
   a.sent.length = 0; r.handleOp(a, { t: 'op', op: 'bag:give', uid: far.uid, to: b.id });
   check('giver no longer owns the bag at confirmation -> refused', last(a, 'bag:rejected') && last(a, 'bag:rejected').reason === 'not_owner');

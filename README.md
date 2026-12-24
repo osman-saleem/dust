@@ -4311,6 +4311,73 @@ The earlier single-player regression probes remain under `dbg/`:
 `node dbg/task1_hq_metal.js`, `node dbg/task2_item_models.js`,
 `node dbg/task3_furnace.js`.
 
+### Base-game prerequisites probes (2026-12-23 owner-trial branch)
+
+All browser probes take `BASE_URL` (point it at your own isolated server on a
+non-8021 port with a private `DUST_STATE_FILE`; `SHOT=1` writes the named PNGs).
+The two unit probes need no server.
+
+- `node dbg/base_game_prereqs_unit.js` — **106 deterministic checks**: operator
+  address normalisation/host-local defaults, explicit grant/revoke persistence
+  and the operator-only slash gate, rename validation + id/token/operator/
+  ownership invariance, fresh starter kit, v2→v3 migration / once-only legacy
+  reset, shared tool table integer schedules and timings, Tool Cupboard
+  foundation/footprint/100 m checks, authorization add/remove/clear/idempotence,
+  the 50 m gate on `build:add` / `build:upgrade` / all `deploy:add` kinds /
+  `deploy:pickup`, allowed destruction/C4/harvest, Hammer pickup refusals and
+  return path/persistence, sleeping-bag placement/death `bags:state`/5-minute
+  cooldown + 100 m same-owner propagation, random-beach validity/seeded
+  RNG/obstacle avoidance/untouched cooldowns, expired availability,
+  rename/give validation + transfer + reconnect/persistence. **ALL PASS 106/106.**
+- `node dbg/sliceb_retrofit_unit.js` — **13 checks**: shared-tier rock/stone/
+  metal tree/log/node yields + timings + `wrong_tool`, bot Tool Cupboard gate,
+  `cupboard_authorize` idempotence/broadcast, bag ground/foundation placement,
+  Tool Cupboard foundation-only + `authorized: []`, OBB overlap. **13/13.**
+- `BASE_URL=... SHOT=1 node dbg/base_game_identity_browser.js` — **19 checks**:
+  fresh Rock+Torch starter, ME/operator token + reload + extra-tab distinct
+  player, full 36-icon catalog audit (zero flat icons, 256² RGBA PNGs), real
+  Escape-menu rename validation/broadcast/reload, empty-bag death screen +
+  random-beach respawn (dry shoreline, starter kit), crafting/inventory
+  rendered-icon UI. PNGs: `dbg/base_game_inventory_icons.png`,
+  `dbg/base_game_crafting_tools.png`, `dbg/base_game_death_random.png`.
+  **19/19.**
+- `BASE_URL=... SHOT=1 node dbg/base_game_tools_torch_browser.js` — **32 checks**:
+  shared tool table/yield schedules/cooldowns/eligibility for rock/stone/metal
+  on real trees/logs/nodes with real held-LMB swings, viewmodels + animations,
+  torch always-off onboarding / RMB toggle / pooled 12 m local light / night
+  tint exemption / no bow or upgrade conflicts, and remote `torchLit` + flame +
+  light on a second real page. PNGs: `dbg/base_game_tools_viewmodels.png`,
+  `dbg/base_game_torch_lit_night.png`,
+  `dbg/base_game_torch_remote_observer.png`. **32/32.**
+- `BASE_URL=... SHOT=1 node dbg/base_game_bags_cupboard_browser.js` — **72
+  checks**: ground/foundation sleeping-bag placement + real 38-mesh model,
+  death-list owned bags/countdown/disabled/enabled, bag respawn cooldown +
+  100 m propagation + untouched far bag, random-beach button, hold-E
+  Rename/Give radials + dialogs (real typed Space-containing rename, live give
+  list), non-owner refusal, Tool Cupboard placement/bare-ground refusal/100 m
+  spacing/E tap + radial Authorize/Deauthorize/Clear, 50 m
+  build/deploy/pickup gate + client rejection rollback/refund, allowed use of
+  chests inside a radius, Hammer pickup (bag, empty chest, chest-with-contents,
+  Tool Cupboard, non-owner, unauthorized), reload persistence. PNGs:
+  `dbg/base_game_bag_death_list.png`, `dbg/base_game_bag_radial.png`,
+  `dbg/base_game_bag_rename_dialog.png`, `dbg/base_game_bag_give_list.png`,
+  `dbg/base_game_cupboard_radial.png`, `dbg/base_game_cupboard_world.png`.
+  **72/72.**
+- `dbg/probe_kit.js` — shared legacy-kit browser fixture (explicit old
+  20-stack kit for probes that are not about the starter; `LEGACY_KIT` /
+  `LEGACY_KIT_NO_CLOTHES` + `grantLegacyKit(page, rows?)`). Older probes were
+  updated to grant it explicitly or to assert the new starter: `task28`
+  rewritten (17/17), `persistence_unit` 27/27, `persistence_browser` 13/13
+  (STATE_VERSION 3/migration), `task55_model_icons_world_models` 10/10,
+  `task57_chests_free_deployables` 47/47, `task1..task13` required suite
+  163/163. Slice B: `node dbg/construction_b_unit.js` **25/25** (compact 1×2
+  BOM/bootstrap ordering/completion/re-auth/legacy), real-Edge
+  `node dbg/construction_b_browser.js` **7/7**, `base_blueprints_unit` 43/43,
+  `building_tiers_unit` 38/38, `activity_slice_unit` 7/7, `production_unit`
+  11/11, `actions_unit` 61/61, `worker_unit` 31/31, `chat_commands_unit` 17/17,
+  `work_command_unit` 11/11, `campaign_unit` 13/13, `showcase_commands_unit`
+  11/11.
+
 Additional gameplay regressions:
 
 - `node dbg/agents_unit.js` — 28 server/protocol checks for Phase 1 actors:
