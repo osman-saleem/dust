@@ -86,6 +86,7 @@ class DefenseRuntime {
       // Give the freshly auto-armed defender the same real last-seen/callout
       // context so it turns toward the attacker without an omniscient target.
       st.targetId = String(threat.id); st.lastSeen = { x: threat.x, y: threat.y, z: threat.z }; st.lastSeenAt = now; st.lastThreatAt = now;
+      st.forcedThreatId = String(threat.id); // a player who attacked us is a target even if their team is neutral
       st.alertedAt = now; st.reactAt = now + (st.reactionMs || 0); if (st.status === 'idle') st.status = 'alerted';
       this.runtime.tactics.squad(String(st.squadId)).reportContact('defense:' + rec.id, String(threat.id), { x: threat.x, y: threat.y, z: threat.z }, now, this.config.alertTtlMs);
     }
@@ -207,7 +208,15 @@ class DefenseRuntime {
       s.actionId = null;
     }
     const enemies = this.runtime.worldView.enemies(rec.id, { radius: this.config.sightRange }).filter((e) => e.visible && e.alive).sort((a, b) => a.distance - b.distance);
-    const target = enemies[0] || null;
+    let target = enemies[0] || null;
+    if (!target && s.threatId) {
+      // A real human attacker is usually neutral in the team relation model;
+      // once they have actually hit this bot they are still a visible threat.
+      const attacker = this.room.world.players.get(String(s.threatId));
+      if (attacker && attacker.alive !== false && attacker.health > 0 && this.runtime.worldView.canSee(rec.id, { x: attacker.x, y: attacker.y + 1.1, z: attacker.z }, this.config.sightRange)) {
+        target = { id: attacker.id, x: attacker.x, y: attacker.y, z: attacker.z, distance: Math.hypot(attacker.x - p.x, attacker.z - p.z) };
+      }
+    }
     if (!target) {
       const t = s.threatId ? this.room.world.players.get(s.threatId) : null;
       if (!t || t.alive === false || !(t.health > 0)) { this._end(rec, s, 'threat_gone'); return false; }

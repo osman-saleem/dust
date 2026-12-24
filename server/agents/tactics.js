@@ -102,7 +102,17 @@ class TacticalRuntime {
   }
   _sees(st, rec) {
     const enemies = this.runtime.worldView ? this.runtime.worldView.enemies(rec.id, { radius: st.sightRange }) : [];
-    return enemies.filter((e) => e.visible && e.alive && Math.abs(e.y - rec.player.y) < 8).sort((a, b) => a.distance - b.distance);
+    const out = enemies.filter((e) => e.visible && e.alive && Math.abs(e.y - rec.player.y) < 8).sort((a, b) => a.distance - b.distance);
+    // Slice D auto-defence: a player who actually attacked this bot is a valid
+    // visible target even when their team relation is neutral (ordinary human).
+    if (st.forcedThreatId && !out.some((e) => e.id === st.forcedThreatId)) {
+      const p = this.room.world.players.get(String(st.forcedThreatId));
+      if (p && p.alive !== false && p.health > 0 && Math.abs(p.y - rec.player.y) < 8 && this.runtime.worldView.canSee(rec.id, { x: p.x, y: p.y + 1.1, z: p.z }, st.sightRange)) {
+        out.push({ id: p.id, x: p.x, y: p.y, z: p.z, health: p.health, alive: true, visible: true, distance: Math.hypot(p.x - rec.player.x, p.y - rec.player.y, p.z - rec.player.z) });
+        out.sort((a, b) => a.distance - b.distance);
+      }
+    }
+    return out;
   }
   _contact(board, st, targetId, now) {
     const target = this.room.world.players.get(String(targetId)); if (!target) return;
@@ -406,7 +416,7 @@ class TacticalRuntime {
     // revalidates preconditions naturally; a vanished node produces target_gone.
     const threatFresh = st.lastThreatAt !== null && now - st.lastThreatAt <= this.defaults.forgetMs;
     if (!threatFresh && !enemies.length && !st.heardCallout && ['engaged', 'reacting', 'in_cover', 'holding', 'alerted', 'taking_cover', 'retreating', 'out_of_ammo'].includes(st.status)) {
-      st.status = 'idle'; st.targetId = null; st.cover = null; st.lastSeen = null; st.flankTargetId = null; st.flankSettled = false; st.flankGoal = null;
+      st.status = 'idle'; st.targetId = null; st.cover = null; st.lastSeen = null; st.flankTargetId = null; st.flankSettled = false; st.flankGoal = null; st.forcedThreatId = null;
       if (st.autoDefense) this._restoreAutoTool(rec, st);
       if (st.pausedWorker) {
         const resumed = this.runtime.worker.resume(rec.id);
