@@ -131,6 +131,9 @@ class DiscoveryRuntime {
   pickAndClaim(rec, item, options = {}) {
     const k = this.runtime.knowledge;
     for (const c of this.candidates(rec, item, options).slice(0, 5)) {
+      // Caller-side exclusivity: e.g. construction skips a remembered target
+      // another crew order already owns under a different order key.
+      if (typeof options.skip === 'function' && options.skip(c)) continue;
       const claim = k.claim(rec.id, c.key, options.ttlMs || 90000);
       if (claim.ok) return c;
     }

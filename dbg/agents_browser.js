@@ -77,6 +77,13 @@ async function waitUntil(fn, ms = 5000, label = 'condition') {
     const bot = room.spawnBot({ id: 'bot-blue-scout', name: 'Blue Scout', teamId: 'blue', position: botSpawn,
       loadout: { tool: 'rifle', items: [{ id: 'rifle', count: 1 }] },
       route: { points: [[botEnd.x, botEnd.y, botEnd.z]], loop: false, speed: 1 } });
+    // Task-4 sprint baseline: bots now sprint at hunger >20%. This patrol case
+    // asserts the original walking-speed contract (speed===1, <=1 m/s server
+    // steps, walk animation); pin this fixed-route bot to exactly 20% hunger
+    // (at the threshold => walks at base 1 m/s, normal 1/min drain). Sprinting
+    // is covered by dbg/bot_sprint_unit.js.
+    const patrolRec = room.agents.get(bot.id);
+    if (patrolRec) patrolRec.player.hunger = 20;
     check('room.spawnBot creates an armed blue walker without adding it to clients or sockets', !!bot && bot.isBot && bot.teamId === 'blue' && bot.tool === 'rifle' && room.clients.size === 2 && !room.clients.has(bot.id) && room.world.players.has(bot.id), { bot, clients: [...room.clients.keys()] });
     const firstSeen = await Promise.all([A, B].map((p) => p.page.waitForFunction((id) => { const r = __island.multiplayer.remotePlayers.find((q) => q.id === id); return !!(r && r.ready && r.isBot && r.avatarVisible); }, { timeout: 6000 }, bot.id).then(() => true).catch(() => false)));
     const firstA = await getBot(A, bot.id), firstB = await getBot(B, bot.id);
@@ -150,6 +157,17 @@ async function waitUntil(fn, ms = 5000, label = 'condition') {
       near(late.health, endB.health, 0) && near(late.health, endA.health, 0) && near(late.target.yaw, endA.target.yaw, 1e-9) && new Set([ids.a, ids.b, await ev(C, () => __island.multiplayer.id)]).size === 3 && room.world.players.get(bot.id) === room.world.players.get(bot.id),
       { late: late.target, a: endA.target, b: endB.target });
 
+    // Fixture repair (pre-existing, unrelated to sprint): fresh characters now
+    // start with only Rock + Torch (STARTER_KIT), so Alice has no Rifle for the
+    // gunplay checks below. Grant the real Rifle and reserve ammo through the
+    // ordinary operator /give command (loopback host-local client) instead of
+    // injecting slots directly.
+    await ev(A, async () => {
+      const I = __island;
+      for (const cmd of ['/give rifle 1', '/give rifle_bullets 48']) { I.multiplayer.sendChat(cmd); await new Promise((r) => setTimeout(r, 160)); }
+    });
+    for (let i = 0; i < 40; i++) { if (await ev(A, () => __island.inventory.slots.some((s) => s && s.id === 'rifle' && s.count > 0))) break; await sleep(100); }
+
     // Real firearm input from Alice at the armed bot. Use the same synthetic
     // mouse wrapper as all probes, a real canvas click for control and real LMB.
     await front(A);
@@ -221,18 +239,27 @@ async function waitUntil(fn, ms = 5000, label = 'condition') {
       await sleep(190);
       finishing.push(await aimedClick('torso'));
     }
-    let deadSynced = false;
+    // Current lethal rule (README "/kickbots and lethal cleanup"): a bot hit
+    // lethally by a human gunshot is auto-removed immediately after its hit
+    // event and broadcasts player:leave instead of lingering as a dead actor,
+    // so clients drop its avatar/roster row rather than showing a corpse.
+    // (The old corpse assertions predate that rule; the kill itself, damage,
+    // ammo and zero-health server state are still checked exactly.)
+    let killedSynced = false;
     try {
-      await A.page.waitForFunction((id) => { const r = __island.multiplayer.remotePlayers.find((q) => q.id === id); return !!(r && r.alive === false && r.health === 0 && r.corpseSpawned && !r.avatarVisible); }, { timeout: 2500 }, bot.id);
-      await B.page.waitForFunction((id) => { const r = __island.multiplayer.remotePlayers.find((q) => q.id === id); return !!(r && r.alive === false && r.health === 0); }, { timeout: 2500 }, bot.id);
-      await C.page.waitForFunction((id) => { const r = __island.multiplayer.remotePlayers.find((q) => q.id === id); return !!(r && r.alive === false && r.health === 0); }, { timeout: 2500 }, bot.id);
-      deadSynced = true;
-    } catch (e) { deadSynced = false; }
-    const deadA = await getBot(A, bot.id), deadB = await getBot(B, bot.id), deadC = await getBot(C, bot.id);
-    check('continued real rifle fire kills the bot at zero health; all three clients show dead state and replace its avatar with the normal corpse',
-      finishing.every((r) => r.confirmed) && finishing.map((r) => r.after.lastDamage).join(',') === '20,20,20,20' && deadSynced && deadA.health === 0 && deadB.health === 0 && deadC.health === 0 &&
-      deadA.alive === false && deadB.alive === false && deadC.alive === false && deadA.corpseSpawned && deadB.corpseSpawned && deadC.corpseSpawned && !deadA.visible && !deadB.visible && !deadC.visible && srvHit.health === 0 && srvHit.alive === false,
-      { finishing: finishing.map((r) => ({ confirmed: r.confirmed, lastDamage: r.after.lastDamage, shots: r.after.shots })), deadSynced, deadA, deadB, deadC, server: { health: srvHit.health, alive: srvHit.alive } });
+      await Promise.all([A, B, C].map((p) => p.page.waitForFunction((id) => !__island.multiplayer.remotePlayers.some((q) => q.id === id), { timeout: 2500 }, bot.id)));
+      killedSynced = true;
+    } catch (e) { killedSynced = false; }
+    await sleep(150);
+    const goneA = await getBot(A, bot.id), goneB = await getBot(B, bot.id), goneC = await getBot(C, bot.id);
+    const postKill = await Promise.all([A, B, C].map((p) => ev(p, () => ({ bots: __island.multiplayer.remotePlayers.filter((q) => q.isBot).length,
+      rows: [...document.querySelectorAll('#mp-players .mp-player')].map((e) => e.textContent.replace(/\s+/g, ' ').trim()), count: document.getElementById('mp-count').textContent }))));
+    check('continued real rifle fire kills the bot at zero health; the room auto-removes the lethally hit bot and all three clients drop its avatar/roster row (current lethal-cleanup rule)',
+      finishing.every((r) => r.confirmed) && finishing.map((r) => r.after.lastDamage).join(',') === '20,20,20,20' && finishing.map((r) => r.after.shots).join(',') === '2,3,4,5' &&
+      killedSynced && goneA === null && goneB === null && goneC === null &&
+      postKill.every((q) => q.bots === 0 && q.rows.length === 3 && q.rows.every((r) => !r.includes('Blue Scout')) && /3 explorers/.test(q.count)) &&
+      srvHit.health === 0 && srvHit.alive === false && !room.world.players.has(bot.id) && room.agents.get(bot.id) === null,
+      { finishing: finishing.map((r) => ({ confirmed: r.confirmed, lastDamage: r.after.lastDamage, shots: r.after.shots })), killedSynced, gone: [goneA, goneB, goneC], postKill, server: { health: srvHit.health, alive: srvHit.alive, present: room.world.players.has(bot.id) } });
 
     // Bot-as-attacker through its server API, observed in real clients.
     await front(A);
@@ -256,15 +283,17 @@ async function waitUntil(fn, ms = 5000, label = 'condition') {
       { shot, aliceAfter, bobRed: bobRed.animation, caraRed: caraRed.animation, serverHealth: room.world.players.get(ids.a).health });
 
     // Removal is a normal player:leave; models/rows vanish on every client.
+    // The lethally hit blue bot was already auto-removed above, so its second
+    // removeBot is an idempotent false; the live red gunner is removed now.
     const removed1 = room.removeBot(red.id), removed2 = room.removeBot(bot.id);
     await Promise.all([A, B, C].map((p) => p.page.waitForFunction(({ r, b }) => !__island.multiplayer.remotePlayers.some((q) => q.id === r || q.id === b), { timeout: 2500 }, { r: red.id, b: bot.id })));
     await sleep(150);
     const cleanup = await Promise.all([A, B, C].map((p) => ev(p, ({ r, b }) => ({ bots: __island.multiplayer.remotePlayers.filter((q) => q.isBot).length,
       rows: [...document.querySelectorAll('#mp-players .mp-player')].map((e) => e.textContent.replace(/\s+/g, ' ').trim()), count: document.getElementById('mp-count').textContent }), { r: red.id, b: bot.id })));
-    check('removeBot broadcasts player:leave and cleans both bot avatars/roster rows on every human, leaving only the three people',
-      removed1 && removed2 && cleanup.every((q) => q.bots === 0 && q.rows.length === 3 && q.rows.every((r) => !r.includes('Blue Scout') && !r.includes('Red Gunner')) && /3 explorers/.test(q.count)) &&
+    check('removeBot broadcasts player:leave and cleans both bot avatars/roster rows on every human, leaving only the three people (the auto-removed blue bot returns idempotent false)',
+      removed1 === true && removed2 === false && cleanup.every((q) => q.bots === 0 && q.rows.length === 3 && q.rows.every((r) => !r.includes('Blue Scout') && !r.includes('Red Gunner')) && /3 explorers/.test(q.count)) &&
       !room.world.players.has(bot.id) && !room.world.players.has(red.id) && room.world.players.size === 3,
-      cleanup);
+      { removed1, removed2, cleanup });
     check('all real pages stayed connected with zero console/page errors throughout the bot probe', pages.every((p) => p.errs.length === 0) && pages.every((p) => p.page.url().includes(roomName)), pages.map((p) => ({ name: p.name, errs: p.errs.slice(0, 5) })));
   } catch (e) {
     check('probe completed without an unexpected exception', false, e && e.stack || String(e));

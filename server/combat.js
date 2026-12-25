@@ -48,8 +48,13 @@ function arrowPlayerZone(player, x, y, z) {
 
 function sweepArrowAgainstPlayers(world, arrow, x, y, z) {
   let best = null;
+  // Bots never friendly-fire their own team: a bot-owned arrow passes through
+  // same-team bodies (human arrows keep the original every-player rule).
+  const owner = arrow && arrow.owner ? world.players.get(arrow.owner) : null;
+  const ownerTeam = owner && owner.isBot && owner.teamId && owner.teamId !== 'neutral' ? String(owner.teamId) : null;
   for (const p of world.players.values()) {
     if (!p || p.id === arrow.owner || !p.ready || !p.alive || !(p.health > 0)) continue;
+    if (ownerTeam && p.teamId && String(p.teamId) === ownerTeam) continue;
     const zone = arrowPlayerZone(p, x, y, z);
     if (!zone) continue;
     const d2 = (x - p.x) ** 2 + (y - p.y) ** 2 + (z - p.z) ** 2;
@@ -126,10 +131,14 @@ function rayGunHitPlayer(player, origin, dir) {
   return best;
 }
 
-function sweepGunRayAgainstPlayers(world, attackerId, origin, dir, range) {
+// `ignore` is an optional predicate for caller-specific exclusions (room.js
+// passes a same-team filter for bot shooters so a squadmate in the line of
+// fire is not hit; player shots call without it and keep normal friendly fire).
+function sweepGunRayAgainstPlayers(world, attackerId, origin, dir, range, ignore) {
   let best = null;
   for (const p of world.players.values()) {
     if (!p || p.id === attackerId || !p.ready || !p.alive || !(p.health > 0)) continue;
+    if (typeof ignore === 'function' && ignore(p)) continue;
     const hit = rayGunHitPlayer(p, origin, dir);
     if (!hit || hit.t > range) continue;
     if (!best || hit.t < best.t) best = { target: p, zone: hit.zone, t: hit.t };

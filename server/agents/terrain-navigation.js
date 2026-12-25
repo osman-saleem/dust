@@ -27,6 +27,7 @@
 const terrain = require('../../shared/terrain-height');
 const pieces = require('../../shared/building-pieces');
 const { clampNum } = require('../util');
+const { moveSpeed } = require('../hunger');
 const isDoorType = pieces.isDoorType;
 
 const SQRT2 = Math.SQRT2;
@@ -596,7 +597,7 @@ class TerrainWalker {
     this.paths.delete(id);
     state.status = 'cancelled'; state.reason = reason; this.lastResults.set(id, state); this.stats.cancelled++;
     const rec = this.runtime.get(id);
-    if (rec) { rec.player.moving = false; rec.player.speed = 0; this.runtime._broadcastState(rec.player); }
+    if (rec) { rec.player.moving = false; rec.player.speed = 0; rec.player.sprinting = false; this.runtime._broadcastState(rec.player); }
     this.runtime.record('nav:terrain_cancelled', { botId: id, reason });
     return true;
   }
@@ -617,7 +618,7 @@ class TerrainWalker {
     this.paths.delete(id);
     state.status = 'failed'; state.reason = reason; state.endedAt = Date.now(); this.lastResults.set(id, state); this.stats.failed++;
     state.phase = 'failed'; state.doorWait = null;
-    p.moving = false; p.speed = 0; p.onGround = true; this.runtime._broadcastState(p);
+    p.moving = false; p.speed = 0; p.sprinting = false; p.onGround = true; this.runtime._broadcastState(p);
     this.runtime.record('nav:terrain_failed', { botId: id, reason, ...extra });
   }
   _replan(rec, state, cause, extra = {}) {
@@ -765,8 +766,8 @@ class TerrainWalker {
       state.gateWaitUid = gate.uid;
       this.runtime.record('nav:door_wait', { botId: rec.id, uid: gate.uid, holder: (this._doorLeaseLive(gate.uid) || {}).botId || null });
     }
-    if (p.moving || p.speed) {
-      p.moving = false; p.speed = 0;
+    if (p.moving || p.speed || p.sprinting) {
+      p.moving = false; p.speed = 0; p.sprinting = false;
       this.runtime._broadcastState(p);
     }
     return false;
@@ -914,7 +915,13 @@ class TerrainWalker {
       }
     }
 
-    let remaining = Math.max(0, dt) * state.speed;
+    // Hunger-gated sprinting: `state.speed` is the controller's base walking
+    // pace. A living bot whose hunger is strictly above 20% moves at the
+    // player's 1.6x sprint multiplier and replicates `sprinting`, so the same
+    // SURVIVAL_RATES sprint drain and the avatar sprint pose apply. Evaluated
+    // every tick: a long trip slows back to a walk the moment hunger reaches 20%.
+    const move = moveSpeed(state.speed, p);
+    let remaining = Math.max(0, dt) * move.speed;
     if (!(remaining > 0)) return true;
     const startX = p.x, startZ = p.z;
     let moved = false, lastHeading = null, gateStop = false, collidedThisTick = false;
@@ -987,7 +994,7 @@ class TerrainWalker {
           state.checkedWaypointIndex = -1;
           this.runtime.record('nav:collision_blocked', { botId: id, ...blockedInfo });
           if (!this._replan(rec, state, 'collision_blocked', blockedInfo)) return true;
-          p.moving = false; p.speed = 0; this.runtime._broadcastState(p);
+          p.moving = false; p.speed = 0; p.sprinting = false; this.runtime._broadcastState(p);
           return true;
         }
         this._failWalk(rec, state, 'collision_blocked', blockedInfo);
@@ -997,20 +1004,20 @@ class TerrainWalker {
     if (gateStop) {
       // Reached a door trigger waypoint: stand there and let the state machine
       // either start the authoritative open/close action or resume next tick.
-      p.moving = false; p.speed = 0;
+      p.moving = false; p.speed = 0; p.sprinting = false;
       if (moved && lastHeading !== null) { p.yaw = lastHeading; p.headYaw = lastHeading; p.pitch = 0; p.onGround = true; }
       if (moved) this.runtime._broadcastState(p);
       this._processGates(rec, state);
       return true;
     }
     if (moved && lastHeading !== null) {
-      p.yaw = lastHeading; p.headYaw = lastHeading; p.pitch = 0; p.moving = true; p.speed = state.speed; p.onGround = true; p.sprinting = false;
-    } else if (moved) { p.moving = true; p.speed = state.speed; p.onGround = true; p.sprinting = false; }
+      p.yaw = lastHeading; p.headYaw = lastHeading; p.pitch = 0; p.moving = true; p.speed = move.speed; p.onGround = true; p.sprinting = move.sprinting;
+    } else if (moved) { p.moving = true; p.speed = move.speed; p.onGround = true; p.sprinting = move.sprinting; }
     if (state.index >= state.waypoints.length) {
       p.x = state.goal.x; p.z = state.goal.z;
       if (state.structureAware) { const lastWp = state.waypoints[state.waypoints.length - 1]; p.y = lastWp ? lastWp.y : nav.heightAt(p.x, p.z); }
       else p.y = nav.heightAt(p.x, p.z);
-      p.moving = false; p.speed = 0;
+      p.moving = false; p.speed = 0; p.sprinting = false;
       this._releaseBotLeases(id, 'arrived');
       this.paths.delete(id); state.status = 'arrived'; state.endedAt = Date.now(); this.lastResults.set(id, state); this.stats.arrived++;
       this.runtime._broadcastState(p);
@@ -1018,7 +1025,7 @@ class TerrainWalker {
       return true;
     }
     if (moved) this.runtime._broadcastState(p);
-    else if (!p.moving) { p.moving = false; p.speed = 0; }
+    else if (!p.moving) { p.moving = false; p.speed = 0; p.sprinting = false; }
     return true;
   }
 }

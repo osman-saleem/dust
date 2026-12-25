@@ -709,18 +709,30 @@ values weight risk/value decisions. `StrategyRuntime` samples only living
 members' own `WorldView` line-of-sight (rotating a bounded observer subset)
 to merge timestamps/confidence for enemy base positions, visible structure
 types/tiers, door lock/open state, visible container contents, defender tools
-and positions. There is no world-map read for beliefs; knowledge comes from
-perception, shared only with the same team. Beliefs, character, own base,
+and positions. Exact base locations, parts, lock states and container contents
+still come only from a living member's own line of sight; that knowledge is
+shared only with the same team. **Owner-authorized exception (2026-12-24):**
+every group also knows the general direction to the closest enemy base — a
+coarse 45-degree compass sector derived from enemy-owned world structures,
+never coordinates, distance or contents. Auto scouting uses that sector to
+sweep outward until a real member sees the base. Beliefs, character, own base,
 intents and history persist through `Room.exportState()`; active trips,
 workers and mission controllers are derived and reset on restore.
 
 Scouting is a real shared-mover `WorkerRunner goto` trip to a rotating side of
-a believed base / remembered target / seeded dry ring, observing en route and
-on arrival. Trips can complete, fail, time out or be detected when an enemy
-with real LOS sees the scout; partial facts stay recorded and failures back
-off. A fresh adequate belief ends an automatic scout intent; stale/low
-confidence beliefs trigger targeted scouting. Every decision records kind,
-target, risk, threshold, expected value, confidence and refusal reasons.
+a believed base / remembered target / the hinted compass sector / a seeded
+dry ring, observing en route and on arrival. When no belief exists, auto scouts
+try rings outward along five rays inside the hinted sector; partial contact
+ends the outbound sweep and switches to a close observation orbit around the
+seen parts. Automatic scouts **press on when detected** (the detection is
+still recorded and visible in history/status) instead of cancelling the trip
+and retrying the same exposed pair forever; operator-ordered scouts keep the
+abort-on-detection rule. Trips still complete, fail or time out with real
+partial facts and backoff. A fresh adequate belief (confidence at least 0.5)
+ends an automatic scout intent immediately; stale/low-confidence beliefs
+trigger targeted scouting. Every decision records kind, target, risk,
+threshold, expected value, confidence and refusal reasons; scouting decisions
+also record the coarse compass direction and target team.
 
 Readiness uses the existing `BaseManager`/`ProductionPlanner` ledger against
 the group's own real chest/furnace and perceived sources: `uzi` + `9mm_bullets`
@@ -740,11 +752,16 @@ refreshed from the actual container at looting time. Home defence raises a
 timed `security` alert from real damage evidence or owned-part removal, marks
 the attacker team hostile, arms idle members from carried weapons or by real
 withdrawal from the group's own chest, registers them in `TacticalRuntime`,
-and stands down when the threat is gone. `/strategy status` reports beliefs,
+and stands down when the threat is gone. Bot projectiles never friendly-fire
+their own team (bot gunshots and bot-owned arrows skip same-team bodies at hit
+resolution; human friendly fire is unchanged), and same-team damage is ignored
+as an enemy home-invasion signal (it never raises the alert or marks our own
+team hostile). `/strategy status` reports beliefs, the coarse enemy direction,
 intents, decisions, armory gaps and raid phase; `/strategy scout|raid|decide|
 standdown` are operator-only controls. Boundaries: no global planner/LLM,
-group home site still operator-aimed, C4 is deliberately expensive, and
-persistent factions/traits/richer history remain Slice F.
+group home site still operator-aimed, C4 is deliberately expensive, exact
+enemy base coordinates still require real LOS (only the coarse direction is
+granted), and persistent factions/traits/richer history remain Slice F.
 
 ### Slice F — Organic variety and living-world hardening
 

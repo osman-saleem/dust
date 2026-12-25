@@ -23,6 +23,7 @@ const { KnowledgeRuntime } = require('./knowledge');
 const { DiscoveryRuntime } = require('./discovery');
 const { DefenseRuntime } = require('./defense');
 const { StrategyRuntime } = require('./strategy');
+const { moveSpeed } = require('../hunger');
 const rules = require('../../shared/game-rules');
 const { PLAYER_COLORS, BACKPACK_SLOTS, ARROW_SPEED, ARROW_GRAVITY, ARROW_EYE_HEIGHT } = config;
 
@@ -363,7 +364,7 @@ class AgentRuntime {
       }
       if (!p.alive || !(p.health > 0)) {
         if (this.worker) this.worker.tickBot(rec, elapsed);
-        if (p.moving || p.speed) { p.moving = false; p.speed = 0; this._broadcastState(p); }
+        if (p.moving || p.speed || p.sprinting) { p.moving = false; p.speed = 0; p.sprinting = false; this._broadcastState(p); }
         continue;
       }
       // Physical gravity owns the vertical body for every controller. While
@@ -375,7 +376,7 @@ class AgentRuntime {
       if (this.defense) this.defense.observe(rec, now);
       if (this.tactics) this.tactics.observe(rec, now);
       if (!p.onGround) {
-        if (p.moving || p.speed) { p.moving = false; p.speed = 0; this._broadcastState(p); }
+        if (p.moving || p.speed || p.sprinting) { p.moving = false; p.speed = 0; p.sprinting = false; this._broadcastState(p); }
         continue;
       }
       if (this.actions.isBusy(rec.id)) continue;
@@ -398,7 +399,12 @@ class AgentRuntime {
       }
       const route = rec.route;
       if (!route || !route.points.length || !(route.speed > 0)) continue;
-      let remaining = Math.max(0, elapsed) * route.speed;
+      // Hunger-gated sprinting on authored fixed routes too: route.speed is the
+      // base walking pace, multiplied by the player's 1.6x sprint factor while
+      // a living bot's hunger is strictly above 20%. The replicated flag drives
+      // the same sprint survival drain and avatar sprint pose as other movers.
+      const move = moveSpeed(route.speed, p);
+      let remaining = Math.max(0, elapsed) * move.speed;
       if (!(remaining > 0)) continue;
       const wasMoving = !!p.moving;
       let moved = false;
@@ -430,8 +436,8 @@ class AgentRuntime {
       const stillWalking = route.loop ? moved : !(last && atEnd);
       if (heading !== null) { p.yaw = heading; p.headYaw = heading; p.pitch = 0; }
       p.moving = !!stillWalking && moved;
-      p.speed = p.moving ? route.speed : 0;
-      p.sprinting = false; p.onGround = true;
+      p.speed = p.moving ? move.speed : 0;
+      p.sprinting = !!p.moving && move.sprinting; p.onGround = true;
       if (moved || wasMoving !== p.moving) this._broadcastState(p);
     }
   }

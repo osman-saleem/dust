@@ -37,6 +37,21 @@ function isToolSwingId(tool) {
   if (rules && typeof rules.toolDef === 'function') return !!rules.toolDef(tool);
   return BLOCKY_TOOL_IDS.indexOf(tool) !== -1 || tool === 'hammer';
 }
+// Items this avatar has its own box-built hand prop for. Every other item in
+// the canonical ITEMS table is still holdable: it is built lazily from the
+// shared Stage-17b held-item models (materials, consumables, deployables,
+// hammer, ...) and mounted on the same right-hand anchor. The holdable set is
+// read from the shared ITEMS table at runtime so a newly added item needs no
+// change here (mirrors shared/game-rules.js holdableItemIds).
+const BLOCKY_NATIVE_HOLD_IDS = BLOCKY_TOOL_IDS.concat(['bow', 'rifle', 'uzi']);
+export function isWorldHoldableId(id) {
+  if (!id || typeof id !== 'string') return false;
+  const rules = globalThis.DustRules;
+  if (rules && rules.ITEMS && typeof rules.holdableItemIds === 'function') return rules.holdableItemIds(rules.ITEMS).includes(id);
+  const items = rules && rules.ITEMS;
+  if (items) return Object.prototype.hasOwnProperty.call(items, id) && !items[id].wearSlot;
+  return BLOCKY_NATIVE_HOLD_IDS.indexOf(id) !== -1;
+}
 
 export class BlockyPlayer {
   constructor({ id = '', name = 'Player', color = '#4f8fc0', seed = 0 } = {}) {
@@ -417,10 +432,32 @@ export class BlockyPlayer {
     return marker.getWorldPosition(target);
   }
 
+  // Build and mount a held prop for a canonical item that has no native
+  // BlockyPlayer box model. The Stage-17b hook (DustWorldItemTuning.build)
+  // returns a cloned, grip-centred group from the shared held-item builders.
+  // It joins this.tools so visibility, the right-hand anchor transform and the
+  // existing DustWorldItemTuning offset path apply exactly as for native tools.
+  _makeHeldItemModel(id) {
+    if (this.tools[id]) return this.tools[id];
+    const hook = globalThis.DustWorldItemTuning;
+    let model = null;
+    try { model = hook && typeof hook.build === 'function' ? hook.build(id) : null; } catch (e) { model = null; }
+    if (!model) return null;
+    model.name = 'world-held-' + id;
+    model.visible = false;
+    this.toolAnchorR.add(model);
+    this.tools[id] = model;
+    return model;
+  }
+
   setTool(tool) {
-    let id = BLOCKY_TOOL_IDS.indexOf(tool) !== -1 || tool === 'bow' || tool === 'rifle' || tool === 'uzi' ? tool : '';
+    // Accept every canonical holdable item, not just the native prop list.
+    let id = isWorldHoldableId(tool) ? tool : '';
     if ((id === 'rifle' || id === 'uzi') && !this.guns[id]) this._makeGunModel(id);
     if ((id === 'rifle' || id === 'uzi') && !this.guns[id]) id = '';
+    // Non-native canonical items borrow the real shared held-item model; an
+    // item with no model is treated as not held (never shown as a placeholder).
+    if (id && id !== 'bow' && id !== 'rifle' && id !== 'uzi' && !this.tools[id] && !this._makeHeldItemModel(id)) id = '';
     this._tool = id;
     this.root.userData.tool = id || null;
     for (const [name, model] of Object.entries(this.tools)) model.visible = id === name;
@@ -651,6 +688,18 @@ export class BlockyPlayer {
       armRx = sx; armRz = 0.06 + 0.11 * Math.sin(Math.PI * u);
       upperY += twist; upperX += lean; leanExtra = lean;
       bob += 0.05 * Math.sin(Math.PI * clamp((u - 0.28) / 0.5, 0, 1));
+    }
+    // Non-tool items without an authored hold animation (materials, food,
+    // medical, ammo, deployables, ...) are cradled in front of the right hip:
+    // raising the right arm forward keeps their real world model readable
+    // instead of hidden behind the hanging hand. Native tools keep their own
+    // rest/swing pose and hammer still uses the shared tool swing.
+    const carryItem = !!this._tool && BLOCKY_NATIVE_HOLD_IDS.indexOf(this._tool) === -1 && !isToolSwingId(this._tool);
+    if (carryItem) {
+      armRx = 0.86 + stride * 0.18;
+      armRz = -0.20;
+      armRrotY = -0.12;
+      upperX -= 0.035;
     }
 
     this.legL.rotation.x = legLx;

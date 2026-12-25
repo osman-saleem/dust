@@ -1240,7 +1240,14 @@ class Room {
     // shorten this shot's range, never name a player or add damage.
     const obstruction = Number(msg.blockedAt);
     const maxRange = Number.isFinite(obstruction) ? Math.min(spec.range, Math.max(0, obstruction)) : spec.range;
-    const hit = sweepGunRayAgainstPlayers(this.world, actor.id, origin, dir, maxRange);
+    // Bots do not friendly-fire their own team. Human shots keep the original
+    // every-body collision rule; a bot's round passes through same-team bodies
+    // so a squadmate crossing the line during a raid cannot be killed by a
+    // teammate. This is a hit-resolution exclusion only — aim, spread, ammo,
+    // cadence and enemy damage are unchanged.
+    const botTeam = p.isBot && p.teamId && p.teamId !== 'neutral' ? String(p.teamId) : null;
+    const ignoreFriendly = botTeam ? (target) => target.teamId && String(target.teamId) === botTeam : null;
+    const hit = sweepGunRayAgainstPlayers(this.world, actor.id, origin, dir, maxRange, ignoreFriendly);
     // Every accepted shot is replicated, including clean misses: observers
     // need the live shooter, muzzle flash, sound and white tracer. The end is
     // the authoritative player contact or the obstruction/range point.

@@ -174,7 +174,7 @@ function aim(c, tx, tz) {
     // ---------------- W2: far streaming discovery + multi-builder build ----------
     const stream = makeStreamer(r, clientWorld);
     let exported = null, exportedAt = -1, restored = false;
-    let maxClaims = 0, maxBuilds = 0, maxDeploys = 0, botsWithOrders = new Set(), bootBeforeInstall = false, firstInstall = -1;
+    let maxClaims = 0, maxBuilds = 0, maxDeploys = 0, botsWithOrders = new Set(), bootBeforeInstall = false, firstInstall = -1, firstInstallInfo = null;
     let rr = r, siteId2 = siteId, stream2 = stream;
     let completedTick = -1, exportedParts = 0;
     const result = { at: 0 };
@@ -188,6 +188,12 @@ function aim(c, tx, tz) {
       if (firstInstall < 0 && st.ledger.parts && Object.values(st.ledger.parts).some((p) => p.state === 'installed')) {
         firstInstall = i;
         const bm = st.stats.bootstrap.byBot || {};
+        const firstPart = Object.values(st.ledger.parts).find((p) => p.state === 'installed');
+        const firstBuildRec = firstPart && firstPart.uid ? rr.world.builds.get(firstPart.uid) : null;
+        const ownerId = firstBuildRec && firstBuildRec.owner;
+        firstInstallInfo = { tick: i, owner: ownerId, ownerBootstrapped: !!(ownerId && bm[ownerId] && bm[ownerId].completedAt), ownerInventory: ownerId ? inv(rr.agents.get(ownerId)) : '',
+          bootstrappedAtInstall: st.crew.filter((id) => bm[id] && bm[id].completedAt).length,
+          totalAtInstall: { rockTreeHits: st.stats.bootstrap.rockTreeHits, rockStoneHits: st.stats.bootstrap.rockStoneHits } };
         bootBeforeInstall = st.crew.every((id) => bm[id] && bm[id].completedAt) && st.stats.bootstrap.rockTreeHits === 68 && st.stats.bootstrap.rockStoneHits === 24;
       }
       const installedNow = installedParts(st);
@@ -234,10 +240,12 @@ function aim(c, tx, tz) {
     check('W2a the crew finds every resource from client-streamed world truth (empty room catalogs at start), explores outward, and builds the compact bunk to completion after a mid-build export/restore; no source list was ever pre-filled',
       !!exported && !!stF && stF.status === 'complete' && snapF.progress.partsInstalled === 10 && snapF.progress.slotsInstalled === 8 && snapF.progress.slotsTotal === 8 && snapF.ledger.claims.length === 0 && rr.world.builds.size === 10 && rr.world.deployables.size === 8 && rr.worldView.treeCatalog.size > 0 && rr.worldView.resourceCatalog.size > 0 && rr.worldView.hempCatalog.size > 0 && r._scenerySync && r._scenerySync.syncs > 0 && r._scenerySync.added > 0 && rr._scenerySync && rr._scenerySync.syncs > 0 && stF.sources.trees.length === 0 && stF.sources.resources.length === 0 && stF.sources.hemp.length === 0 && stF.origin === 'groupbuild' && stF.ledger.required.crewSize === 4,
       { completedTick, restored: restored && rr !== r, export: result.export, progress: snapF && snapF.progress, stats: snapF && snapF.stats, owners: { buildOwners, deployOwners }, catalog: { t: rr.worldView.treeCatalog.size, r: rr.worldView.resourceCatalog.size, h: rr.worldView.hempCatalog.size }, streamBefore: r._scenerySync, streamAfter: rr._scenerySync, lastError: stF && stF.ledger.lastError, failures: snapF && snapF.ledger.failures, nav: snapF && snapF.ledger.navigationBlocks, slots: snapF && snapF.ledger.slots, claims: snapF && snapF.ledger.claims, gaps: stF && stF.ledger.gapsByBot });
-    check('W2b all four crew members complete their own rock-only bootstrap (17 rock tree hits + 6 rock stone-node hits -> 425 wood + 214 stone) and craft/equip their own Stone Axe + Stone Pickaxe + build plan BEFORE any structural part is installed',
-      firstInstall >= 0 && bootBeforeInstall && stF && stF.crew.length === 4 && crewRecs.every((b) => b && /build_plan:1/.test(inv(b)) && /stone_axe:1/.test(inv(b)) && /stone_pickaxe:1/.test(inv(b)) && /rock:1/.test(inv(b)) && /torch:1/.test(inv(b))) &&
+    check('W2b all four crew members complete their own rock-only bootstrap (17 rock tree hits + 6 rock stone-node hits -> 425 wood + 214 stone) and craft/equip their own Stone Axe + Stone Pickaxe + build plan; the first structural piece is only ever installed by a member who ALREADY carries their OWN plan + both stone tools (per-member gating: equipped members may work while the rest catch up; dedicated mixed-phase proof lives in bootstrap_parallel_unit.js)',
+      firstInstall >= 0 && firstInstallInfo && firstInstallInfo.ownerBootstrapped && /build_plan:1/.test(firstInstallInfo.ownerInventory) && /stone_axe:1/.test(firstInstallInfo.ownerInventory) && /stone_pickaxe:1/.test(firstInstallInfo.ownerInventory) &&
+      firstInstallInfo.bootstrappedAtInstall >= 1 &&
+      stF && stF.crew.length === 4 && crewRecs.every((b) => b && /build_plan:1/.test(inv(b)) && /stone_axe:1/.test(inv(b)) && /stone_pickaxe:1/.test(inv(b)) && /rock:1/.test(inv(b)) && /torch:1/.test(inv(b))) &&
       stF.stats.bootstrap.rockTreeHits === 68 && stF.stats.bootstrap.rockStoneHits === 24 && stF.crew.every((id) => bm[id] && bm[id].rockTreeHits === 17 && bm[id].rockStoneHits === 6 && bm[id].completedAt && bm[id].toolsCrafted.slice().sort().join(',') === 'stone_axe,stone_pickaxe'),
-      { firstInstall, bootBeforeInstall, total: stF && stF.stats.bootstrap, bm, finalInv });
+      { firstInstall, firstInstallInfo, bootBeforeInstall, total: stF && stF.stats.bootstrap, bm, finalInv });
     check('W2c the crew really works concurrently and the whole crew contributes: multiple live claims at once, every crew member claimed orders after the restore, and at least three crew members own final pieces/deployables (all owner ids and Tool Cupboard authorizations are crew-scoped); EVERY one of the four crew members owns exactly one real sleeping bag placed by themselves, and the door carries a real code lock using the site crew code with all four members really authorized',
       maxClaims >= 2 && botsWithOrders.size === 4 && buildOwners.length >= 2 && [...allOwners].every((id) => crewIds.includes(id)) && allOwners.size >= 3 && crewRecs.every((b) => b && b.inventory.some((s) => s && s.id === 'build_plan')) &&
       cup && Array.isArray(cup.authorized) && cup.authorized.length >= 1 && cup.authorized.every((id) => crewIds.includes(id)) && cup.authorized.includes(cup.owner),

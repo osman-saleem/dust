@@ -65,6 +65,12 @@ function sendObstacleSnapshot(room, client, circles, seq) {
     const r = mk('nav_obstacles_walk'), c = humanAt(r, 'Obstacle Tester', 160, -153.5, 160, -160);
     const spawn = commands.handleChatCommand(r, c, '/spawnbot Walker', { target: [160, terrain.sampleTerrain(160, -160), -160] });
     const rec = r.agents.get(spawn.bot.id), p = rec.player, id = rec.id;
+    // Task-4 sprint baseline: bots sprint at hunger >20% (draining 10/min);
+    // this fixture asserts the original walking speed/timing (0.32 m/tick,
+    // 10-tick positions, normal 1/min walking drain). Pin hunger and water to
+    // exactly 20% (at the threshold => walk at base pace, normal drain).
+    // Sprinting + its sprint-rate drain are covered by dbg/bot_sprint_unit.js.
+    p.hunger = 20; p.water = 20;
     const badMsg = r.handleOp(c, { op: 'nav:obstacles', v: 1, seq: 99, total: 2, parts: 1, part: 1, circles: [1700, -1600, 26] });
     sendObstacleSnapshot(r, c, [tree], 1);
     const cat = r.navObstacles, o2 = r.getTerrainObstacleOverlay();
@@ -85,10 +91,10 @@ function sendObstacleSnapshot(room, client, circles, seq) {
       stArr && stArr.status === 'arrived' && ticks1 < 300 && Math.hypot(p.x - 180, p.z + 160) < 1e-6 && Math.abs(p.y - terrain.sampleTerrain(180, -160)) < 1e-4 && blockedTicks === 0 && minClear >= 0.66 - 1e-6 && stArr.replans === 0 && stArr.obstacleAware === true && r.getTerrainObstacleOverlay() === clearAfter,
       { ticks1, pos: [p.x, p.y, p.z], blockedTicks, minClear, stArr: stArr && { status: stArr.status, replans: stArr.replans, nodes: stArr.nodes, cost: stArr.cost } });
     // V1 - vitals on the same real walking bot.
-    const walkedSeconds1 = ticks1 * 0.1, expH = 100 - walkedSeconds1 * rules.SURVIVAL_RATES.normalPerMinute / 60;
+    const walkedSeconds1 = ticks1 * 0.1, expH = 20 - walkedSeconds1 * rules.SURVIVAL_RATES.normalPerMinute / 60;
     const statusAfterWalk = commands.handleChatCommand(r, c, '/navstatus ' + id);
-    check('V1 walking bot vitals drain on real game time at the same normal rate as a human owner: after ~'+walkedSeconds1.toFixed(1)+' s walking, hunger and water are both 100 - seconds/60 = '+expH.toFixed(4)+' (dropped '+ (100 - expH).toFixed(4) +'), health stays100; the authoritative player:state broadcast includes those hunger/water values; /navstatus shows the arrived obstacle-aware walk and its Needs line reports hunger '+p.hunger.toFixed(2)+'/100, water '+p.water.toFixed(2)+'/100 so the player can watch depletion in-game',
-      Math.abs(p.hunger - expH) < 1e-6 && Math.abs(p.water - expH) < 1e-6 && p.hunger < 100 && p.health === 100 && p.hunger === p.water &&
+    check('V1 walking bot at exactly 20% hunger (not sprinting) drains vitals on real game time at the same normal rate as a human owner: after ~'+walkedSeconds1.toFixed(1)+' s walking, hunger and water are both 20 - seconds/60 = '+expH.toFixed(4)+' (dropped '+ (20 - expH).toFixed(4) +'), never the sprint 10/min rate; health stays100; the authoritative player:state broadcast includes those hunger/water values; /navstatus shows the arrived obstacle-aware walk and its Needs line reports hunger '+p.hunger.toFixed(2)+'/100, water '+p.water.toFixed(2)+'/100 so the player can watch depletion in-game',
+      Math.abs(p.hunger - expH) < 1e-6 && Math.abs(p.water - expH) < 1e-6 && p.hunger < 20 && p.health === 100 && p.hunger === p.water &&
       (() => { const ev = c.sent.filter((m) => m.t === 'player:state' && m.state && m.state.id === id); const last = ev[ev.length - 1]; return !!last && Math.abs(last.state.hunger - p.hunger) < 1e-9 && Math.abs(last.state.water - p.water) < 1e-9 && last.state.moving === false; })() &&
       statusAfterWalk.ok === true && statusAfterWalk.message.includes('arrived at 180.0, -160.0') && statusAfterWalk.message.includes('Needs: hunger ' + p.hunger.toFixed(2) + '/100, water ' + p.water.toFixed(2) + '/100'),
       { ticks1, walkedSeconds1, hunger: p.hunger, water: p.water, expected: expH, health: p.health, lastBroadcast: (c.sent.filter((m) => m.t === 'player:state' && m.state && m.state.id === id).slice(-1)[0] || {}).state, statusMessage: statusAfterWalk.message });

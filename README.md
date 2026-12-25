@@ -1844,11 +1844,12 @@ and HUD behaviour are unchanged.
   loop. **Pose Editor → WORLD AVATAR** renders a dedicated real `BlockyPlayer`
   and tunes its actual held-item groups.
 - **Internal item masters and first-person cloning.** The branch provides
-  calibrated item masters for all 29 non-clothing holdables:
-  Rifle, Uzi, Axe, Pickaxe, Bow, Wood, raw ores, Building Plan, Door, Ladder,
-  Furnace, Chest, Small Chest, Code Lock, Arrow, the two bullet boxes, Metal,
-  High Quality Metal, Sulfur, Charcoal, Gunpowder, Cloth, Bandage, C4 and
-  Berries. Clothing is
+  calibrated item masters for all 38 non-clothing holdables — every entry in
+  the canonical `shared/game-rules.js` `ITEMS` table: Rifle, Uzi, Axe, Pickaxe,
+  Bow, Rock, Torch, Stone Axe, Stone Pickaxe, Hammer, Wood, raw ores, Building
+  Plan, Wood/Metal/Armored Door, Ladder, Furnace, Chest, Small Chest, Code Lock,
+  Sleeping Bag, Tool Cupboard, Arrow, the two bullet boxes, Metal, High Quality
+  Metal, Sulfur, Charcoal, Gunpowder, Cloth, Bandage, C4 and Berries. Clothing is
   equipment-only and is kept out of the hotbar rather than being treated as an
   invisible held tool.
   - `opBuildHeldMaster` in stage 17b builds one shared item model per id with
@@ -1860,6 +1861,8 @@ and HUD behaviour are unchanged.
     bullet boxes, two refined metals, sulfur, charcoal, gunpowder and cloth got
     small authored 3D held models (no more box placeholder); bandage, C4 and
     berries reuse the item-specific models added with those gameplay systems.
+    Hammer, Metal/Armored Door, Sleeping Bag and Tool Cupboard use the same
+    shared builders so every canonical `ITEMS` entry has a real world held model.
   - Operator-rig hand tables (dormant legacy path, not live remote players):
     `OP_HAND_ORIENT` specifies each grip's knuckle direction and back-of-hand
     direction in the root frame (`pistolR`, `supportL`, `verticalR`, `bowL`,
@@ -1867,8 +1870,8 @@ and HUD behaviour are unchanged.
     quaternions; `solveArmIK` takes the hand's palm direction into account and
     stage 17b writes the hand quaternion explicitly after the elbow solve.
     Finger curls come from the carry/action clip. The live **WORLD AVATAR**
-    editor tunes `BlockyPlayer` held groups instead (axe, pickaxe, bow, rifle,
-    uzi); finger-curvature coefficients and outfit controls are not exposed.
+    editor tunes `BlockyPlayer` held groups instead — every canonical `ITEMS`
+    holdable; finger-curvature coefficients and outfit controls are not exposed.
   - The world anchors the prop to the animated right palm before IK; for the
     Bow it anchors to the left grip. The Rifle's left hand is re-solved onto
     the fore-end and follows the authored magazine gesture during reload; the
@@ -1919,8 +1922,9 @@ remote player uses — and edits the real held-item groups on that model.
 
 The editor only touches held-item data. It has three jobs:
 
-1. **Default item pose** — pick any of the **29 holdables** (including the
-   newer Cloth, Bandage, C4 and Berries) and drag the **POSITION**
+1. **Default item pose** — pick any of the **38 holdables** (every canonical
+   `ITEMS` entry, including Rock/Torch/Stone tools/Hammer and the newer Cloth,
+   Bandage, C4 and Berries) and drag the **POSITION**
    (camera-local metres, +X right · +Y up · −Z forward) and **ROTATION**
    (Euler XYZ degrees) sliders. These edit the resting pose the item returns
    to with no key selected: `GUN_VIEW_POSES[id].rest` for Rifle/Uzi,
@@ -1993,26 +1997,44 @@ The editor only touches held-item data. It has three jobs:
      avatar keyframes are the separate `OP_ANIM.world` track below.
 3. **WORLD AVATAR — real BlockyPlayer held-prop grip + animation**. This mode
    renders `player-models.js` **BlockyPlayer**, the same remote-player class the
-   live loop creates. The item selector is restricted to the five props that
-   class actually displays: **axe, pickaxe, bow, rifle, uzi**.
+   live loop creates. The item selector lists **every holdable in the canonical
+   `ITEMS` table** (currently 38: the original tools/guns plus Rock, Torch,
+   Stone Axe, Stone Pickaxe, Hammer, Sleeping Bag, Tool Cupboard, Metal/Armored
+   Door, refined materials, ammo, Cloth, Bandage, C4, Berries, …). The list is
+   derived live from `ITEMS` through `DustRules.holdableItemIds()` (Stage 17b
+   `OP_BLOCKY_WORLD_IDS`) and refreshed by the editor, so adding an item to the
+   canonical table with a shared held model makes it appear here automatically —
+   there is no hard-coded world-item list in the pose tuner.
+   - **Held models on every item:** `BlockyPlayer` keeps its native box props
+     for Axe/Pickaxe/Stone Axe/Stone Pickaxe/Rock/Torch, Bow and the authored
+     Rifle/Uzi GLBs. Every other canonical item is built lazily from the real
+     shared Stage-17b held-item masters (`opBuildHeldMaster` via
+     `globalThis.DustWorldItemTuning.build`), joined to the same right-hand
+     `toolAnchorR` and the same `tools[id]` visibility/tuning path; an item with
+     no shared model is treated as not held rather than shown as a flat
+     placeholder. Non-tool items are cradled in front of the right hip so their
+     model stays readable in the preview and on remote players.
    - **World Held Item** edits each item's real held group through
      `OP_BLOCKY_CFG[id]`: **Item Position Offset** (`off`, metres local to the
      existing mount), **Item Rotation Offset** (`rot`, Euler XYZ degrees
      relative to the built-in hold), and uniform/per-axis **Item Scale**
-     (`scale`, default `[1,1,1]`). Built-in mounts are right-hand tool anchor
-     for Axe/Pickaxe, left-hand bow anchor for Bow, and upper-torso gun anchor
-     for Rifle/Uzi. The visible BlockyPlayer updates live; **Reset world grip
-     to code default** restores the item.
+     (`scale`, default `[1,1,1]`). Built-in mounts are the right-hand tool
+     anchor for tools (Axe/Pickaxe/Hammer/Stone tools/Rock/Torch), the
+     right-hand carry anchor for the remaining items, the left-hand bow anchor
+     for Bow, and the upper-torso gun anchor for Rifle/Uzi. The visible
+     BlockyPlayer updates live; **Reset world grip to code default** restores
+     the item.
    - **World Item Keyframes** reflects the real BlockyPlayer procedural clips:
-     `swing_tool` for Axe/Pickaxe with phase anchors **Rest 0% · Wind-up 28% ·
-     Hit 52% · Follow-through 72% · Rest 100%**, and `bow_draw`/`bow_release`
-     for Bow with Rest/Quarter/Half/Three-quarter/Full-draw steps. Clicking a
-     phase key seeds zero-offset anchors; the panel's **WORLD POSITION /
-     ROTATION / SCALE OFFSET** sliders layer after BlockyPlayer's built-in
-     procedural arm/tool/bow animation. Keys are stored under
+     `swing_tool` for Axe/Pickaxe/Hammer/Stone tools/Rock with phase anchors
+     **Rest 0% · Wind-up 28% · Hit 52% · Follow-through 72% · Rest 100%**, and
+     `bow_draw`/`bow_release` for Bow with
+     Rest/Quarter/Half/Three-quarter/Full-draw steps. Clicking a phase key seeds
+     zero-offset anchors; the panel's **WORLD POSITION / ROTATION / SCALE
+     OFFSET** sliders layer after BlockyPlayer's built-in procedural
+     arm/tool/bow animation. Keys are stored under
      `OP_ANIM.world[id][clip].pose.worldOffset`; **Delete selected key / Reset
-     clip to stock** work here too. Rifle/Uzi can be grip-tuned; they have no
-     world keyframe clip in this pass.
+     clip to stock** work here too. Rifle/Uzi and the carry-only items have no
+     world keyframe clip; they are grip-tuned.
    - **Live application:** `BlockyPlayer._applyHeldTuning(state)` asks
      `globalThis.DustWorldItemTuning.resolve(id, state)` for the combined base
      grip + active-clip offsets and writes them to the actual item group. It
@@ -2024,7 +2046,8 @@ The editor only touches held-item data. It has three jobs:
      plus **FRONT / BACK / LEFT / RIGHT / TOP / RESET** buttons. The orbit target
      is the BlockyPlayer; the camera is collision-free and only affects the
      Pose Editor preview.
-   - **Save + reload / export** include `worldCfg` (five Blocky entries),
+   - **Save + reload / export** include `worldCfg` (one entry per canonical
+     holdable — currently all 38 ids, identity defaults for untouched items),
      `anim.world`, and `anim.deletedStock.world`. Saved browser tuning applies
      in the normal game to remote BlockyPlayers rendered by that browser;
      shipping the exported file applies it to everyone using the build.
@@ -2042,8 +2065,9 @@ How edits are saved:
 2. **Download overrides JSON** produces `operator_grip_overrides.json`
    (version 2): `{ version, savedAt, viewPose, worldCfg, anim: { view, world,
    deletedStock: { view, world } }, parts: { view } }`. `worldCfg` contains the
-   five BlockyPlayer held-prop configs (`axe`, `pickaxe`, `bow`, `rifle`,
-   `uzi`); `anim.world...worldOffset` contains their additive world keyframes.
+   BlockyPlayer held-prop config for every canonical holdable (one per `ITEMS`
+   entry, currently all 38 ids); `anim.world...worldOffset` contains their
+   additive world keyframes.
    Replace `assets/operator/operator_grip_overrides.json` with it; `boot.js`
    fetches that file before stages and stage 17b applies it for everyone using
    this build. Clear the browser save afterwards so it does not mask the file.
@@ -2067,14 +2091,29 @@ the end of stage 17b, `opUpdateViewmodelAnimation`,
 `dbg/pose_tuner_delete_world_probe.js` (**37/37**) covers real deletion of a
 built-in key (timeline removal, Windup→Follow-through interpolation, persistence,
 reset) and world tuning on the real BlockyPlayer: source check that live remote
-creation uses BlockyPlayer, five world-held item selector, base held-prop
+creation uses BlockyPlayer, all-38 world-item selector derived from `ITEMS`, base held-prop
 position/rotation/scale sliders on the actual item group, free-camera drag/
 wheel/right-drag/WASD/E/presets/reset, Blocky phase anchors at
 0/28/52/72/100%, world Hit offsets and interpolation while its procedural arm
 swing keeps running, Bow full-draw nock/tuning, browser save/reload, export,
 world-key deletion/reset, and a real two-client test proving a remote
 BlockyPlayer uses both the saved Axe grip and replicated Hit keyframe offsets.
-`dbg/pose_tuner_keyframes_probe.js` (**33/33**) is
+`dbg/pose_tuner_all_items_probe.js` (**13/13**) covers the all-item world list
+on the live BlockyPlayer: all 38 `ITEMS` holdables in the WORLD AVATAR
+selector, every item selection rendering its own real prop and populating the
+world grip editor, Wood position/rotation/scale sliders, per-item independence
+and reset, a future item auto-included in the dropdown, and save/export/reload
+of all 38 `worldCfg` entries. Its screenshots
+`01_world_mode_all_items.png` … `10_world_berries.png` are under
+`dbg/pose_tuner_all_items_shots/`. `dbg/pose_tuner_world_list_unit.js`
+(**23/23**, no browser) verifies the canonical + synthetic item derivation,
+the absence of any stale five-item list, a real shared held-model builder for
+every canonical item, and BlockyPlayer hold/tuning behaviour for all 38 plus a
+synthetic new item. The existing pose probes serve an empty
+`operator_grip_overrides.json` so the owner's shipped tuning cannot mask their
+code-default expectations; browser save/reload still uses the real
+localStorage path.
+`dbg/pose_tuner_keyframes_probe.js` (**32/33 on the current tree**) is
 the end-to-end keyframe check: every current holdable builds a visible item
 model; Axe and Pickaxe show their distinct built-in Rest/Windup/Hit/
 Follow-through keys; Bow draw/release show built-in aim, scale and bowstring
@@ -2082,7 +2121,12 @@ pull; draw clips show the existing raise; edited Pickaxe Hit keeps other stock
 poses untouched and blends correctly mid-strike; Bow edits persist without
 touching Pickaxe; custom Rifle reload keys animate position, rotation and
 scale and interpolate back to rest; save + reload restores every item
-separately and reset restores stock. `dbg/operator_pose_tuner_probe.js`
+separately and reset restores stock. Its single failing check is a pre-existing
+first-person-only gap unrelated to WORLD AVATAR: `metal_door`, `armored_door`,
+`sleeping_bag` and `tool_cupboard` have no first-person held-viewmodel builders
+in stages 07/09 (they do have real world models and are editable in WORLD
+AVATAR); the probe's assertion was left un-narrowed.
+`dbg/operator_pose_tuner_probe.js`
 (editor UI is item-focused with no character hand/outfit controls, default
 pose moves the real viewmodel, slider audit, persistence, reset, first-person
 and world APIs/exports; 19/19 checks),
@@ -4500,26 +4544,36 @@ fixtures; Slice E is the ordinary-economy strategy path.
   team. Each group has deterministic, inspectable character values
   (`aggression`, `caution`, `patience`) derived from its team id and used as
   weights in decisions, never as hard-coded scripts.
-- **Beliefs from real perception only.** `server/agents/strategy.js`
-  (`StrategyRuntime`, `room.agents.strategy`) samples only living members' own
-  WorldView line-of-sight (rotating a few observers at a time; terrain, walls
-  and closed doors still occlude). It records enemy base positions, visible
-  structure parts/types/tiers, door lock/open state, visible containers with
-  their actual contents, visible defenders/tools, first/last seen timestamps
-  and a confidence value. Team members share beliefs; there is no map read and
-  no unseen enemy state. Past attacks update the target team's relationship
-  (`hostile`) and `attackedUs` count. Beliefs, character, base registration,
-  intents and history persist in `Room.exportState()`; trips, claims and
-  active mission controllers are derived and reset on restore.
+- **Beliefs from real perception, plus an owner-authorized coarse direction.**
+  `server/agents/strategy.js` (`StrategyRuntime`, `room.agents.strategy`)
+  samples only living members' own WorldView line-of-sight (rotating a few
+  observers at a time; terrain, walls and closed doors still occlude). It
+  records enemy base positions, visible structure parts/types/tiers, door
+  lock/open state, visible containers with their actual contents, visible
+  defenders/tools, first/last seen timestamps and a confidence value. Team
+  members share beliefs; no exact coordinates or unseen enemy state come from
+  the map. **Owner exception (2026-12-24):** every group also knows the
+  general direction to the closest enemy base — one coarse 45° compass sector
+  derived from enemy-owned world structures, with no coordinates, distance or
+  contents. Past attacks update the target team's relationship (`hostile`) and
+  `attackedUs` count; friendly fire from the same team is ignored as an
+  invasion signal. Beliefs, character, base registration, intents and history
+  persist in `Room.exportState()`; trips, claims and active mission controllers
+  are derived and reset on restore.
 - **Scouting is a real activity.** `DiscoveryRuntime`/`WorkerRunner` are not
   bypassed: a selected member gets an ordinary `WorkerRunner` `goto` script
   through the shared layered mover to a reachable observation point (a
-  rotating side of a believed base, remembered target, or seeded dry ring
-  point). It observes along the way; a trip can complete, time out, fail or be
-  detected when an enemy with real LOS sees the scout. Partial facts recorded
-  before failure/detection remain. Failed/detected trips back off instead of
-  tight-looping; a fresh target belief with enough confidence ends an
-  automatic scout intent early.
+  rotating side of a believed base, remembered target, the hinted compass
+  sector, or a seeded dry ring point). With no belief, auto scouts try rings
+  outward along five rays within the 45° hinted sector. It observes along the
+  way; partial contact ends the outbound sweep and switches to a close
+  observation orbit around the seen parts. **Automatic scouts press on when
+  detected** — the detection is still recorded and visible in history/status —
+  instead of cancelling the trip and retrying the same exposed pair forever;
+  operator-ordered scouts keep abort-on-detection. Trips still complete, time
+  out or fail with real partial facts and backoff. A fresh adequate belief
+  (confidence ≥ 0.5) ends an automatic scout intent immediately; stale/low
+  confidence beliefs trigger targeted scouting.
 - **Strategy decisions are explainable.** Every decision records
   `kind`, target, risk, threshold, expected value, confidence and the reasons
   it was refused (`risk_above_threshold`, `expected_value_too_low`,
@@ -4571,7 +4625,7 @@ fixtures; Slice E is the ordinary-economy strategy path.
   is missing it returns `preparing` and the missing real items. `/teambuild`
   and `/groupbuild ... team:<id>` were added so two ordinary groups can be
   formed in one room without touching other teams. `/help` lists them.
-- **Verification.** `node dbg/slice_e_unit.js` — 21/21 deterministic checks:
+- **Verification.** `node dbg/slice_e_unit.js` — 24/24 deterministic checks:
   opt-in groups; `/team` + `/strategy auto`; LOS-only beliefs; real WorkerRunner
   scout trip + detection/partial facts; full automatic raid from beliefs to
   loot deposit; locked-base refusal/prepare with real chunked C4 armory bills;
@@ -4579,7 +4633,10 @@ fixtures; Slice E is the ordinary-economy strategy path.
   home-defence alert + real arm-from-own-chest + clear; export → fresh-room
   restore; operator status/help text; `/teambuild`/team-filter crew selection;
   a full replanned C4 breach that destroys the second wall and deposits the
-  actual loot. `node dbg/slice_e_browser.js` is the
+  actual loot; coarse closest-base direction (no coordinates), a live-like
+  221 m two-team deadlock regression (scattered bots, mutual detection, both
+  teams reach prepare via press-on + orbit), and friendly-fire alert
+  suppression. `node dbg/slice_e_browser.js` is the
   real-Edge probe (two materialized real bases, typed `/strategy auto blue on`,
   real-time raid, typed `/strategy status blue` rendered in the chat DOM, zero
   page errors) — **3/3 ALL PASS**. The required real-Edge suite and full unit
@@ -4587,8 +4644,9 @@ fixtures; Slice E is the ordinary-economy strategy path.
   exact commands/results.
 - **Boundaries kept.** Raids still use authored mission phase machinery under
   the new supervisor; there is no LLM/GOAP planner. A group's home site is
-  still chosen by the operator's aim for `/groupbuild`; scouting is local LOS
-  trips, not a global omniscient map. C4 production is deliberately expensive
+  still chosen by the operator's aim for `/groupbuild`; exact base knowledge
+  still requires local LOS trips — only the coarse direction to the closest
+  enemy base is given. C4 production is deliberately expensive
   (real 2000 gunpowder) and will make many groups choose to wait/scout rather
   than raid early. The ordinary economy produces weapons/ammo/C4 through the
   existing BaseManager bills; it is not free. Persistent factions/traits/
@@ -4678,6 +4736,128 @@ report:
   locks; `bot_perf_unit.js` passes all scenarios; `slice_e_unit` **21/21**;
   `slice_e_browser` **3/3**; full unit sweep, required real-Edge suite and
   updated `work_crews_browser` results are recorded in `todo-progress.md`.
+
+### Bot owner-trial follow-up: coarse enemy direction, parallel bootstrap, hunger sprint and all-item world models (2026-12-24)
+
+Implemented on `feature/bot-slice-e` after the owner's live two-team trial
+(team ids `1` and `2`, four bots each, two completed compact bases 221 m apart)
+and their follow-up list.
+
+- **Coarse direction to the closest enemy base, and an end to the scout
+  deadlock.** `StrategyRuntime._closestEnemyBaseHint` clusters enemy-owned world
+  structures and reports only the nearest cluster's 45° compass sector
+  (`N/NE/E/SE/S/SW/W/NW`, north = −Z, east = +X), target team and timestamp —
+  never coordinates, distance, contents or lock state. It is owner-authorized
+  cheating, recorded in `group.lastDecision` and `/strategy status` (`Enemy
+  direction: closest base (team …) is roughly NW …`). With no belief, auto
+  scouts sweep outward along five rays inside that sector (rings 200, 280, 380,
+  500, 660, 860 m; 45° sector split into 0, ±11.25°, ±22.5°). On first partial
+  contact they stop the outbound sweep and target a close observation orbit
+  around the seen parts; a fresh belief at confidence ≥ 0.5 ends the scout
+  intent at once. **Automatic scouts now press on when detected** — each first
+  detection is still recorded (`scout_detected`, `pressOn: true`, detector id)
+  but no longer cancels the trip; operator-ordered `/strategy scout` keeps its
+  abort-on-detection rule. This removes the live loop where the nearest blue
+  and red scouts (`bot-4` and `bot-7`, 29 m apart) saw each other every ~5 s,
+  cancelled, and retried forever. The live snapshot replayed offline through
+  the real room restore + real terrain now has both teams discover the other
+  base and enter `prepare` (~30 s for team 2, ~80 s for team 1 because team 1's
+  first contact was a single wall and needed the orbit). Also fixed a related
+  bug: same-team friendly fire no longer raises a home-invasion alert or marks
+  the team hostile against itself. More importantly, **bots no longer
+  friendly-fire their own squad**: bot-fired gunshots and bot-owned arrows skip
+  same-team bodies at hit resolution (`room.fireGunFor` passes a team predicate
+  for bot actors; `combat.sweepGunRayAgainstPlayers`/`sweepArrowAgainstPlayers`
+  keep their original every-body rule for humans). This fixes a trailing
+  raider killing the squadmate in front of the enemy; human friendly fire is
+  unchanged. `dbg/bot_friendly_fire_unit.js` (**4/4**) pins the bot gun, arrow,
+  raw-sweep and human-friendly-fire cases.
+- **Equipped crew members keep working while teammates finish bootstrap.** The
+  old `ConstructionRuntime._dispatch` gate (`if (!_allBootstrapped(site)) return
+  crew_bootstrapping`) blocked every member until all four owned Stone Axe +
+  Stone Pickaxe. It is now strictly per-member: a member may take shared site
+  work as soon as they personally carry their own build plan + both stone
+  tools. Coupled correctness work: mixed crews plan only for ready members and
+  exclude bootstrappers' reserved carried materials from planner stock; a
+  member with tools but no plan first crafts their own plan; bootstrap wood/
+  stone is no longer deposited into a chest (it stays in their inventory for
+  their own kit, and only surplus is shared afterwards); cross-phase target
+  claims stop a ready member's main gather and a bootstrapper's rock gather
+  from chopping/mining the same tree/node (including via remembered
+  knowledge); no kit is ever crafted or handed to another member. `/buildstatus`
+  reports the mixed phase. New `dbg/bootstrap_parallel_unit.js` (**10/10**)
+  proves a ready member installs a real foundation before a raw teammate
+  finishes and that both still complete own bootstraps, bags and door lock.
+  `work_crews_unit` W2b now asserts the real invariant (the first installer
+  already owns their own kit; all four still finish exact own bootstrap stats).
+- **Bots sprint while hunger is strictly above 20%.** Shared
+  `shared/game-rules.js` now owns `SPRINT_SPEED_MULTIPLIER = 1.6` (the player's
+  `RUN_SPEED = WALK_SPEED * 1.6`) and `SPRINT_HUNGER_PERCENT = 20`, plus
+  `canSprint`/`sprintSpeed`; new `server/hunger.js` derives effective speed and
+  the replicated `player.sprinting` flag per tick from real hunger. All server
+  locomotion paths use it — shared `TerrainWalker` (workers, scouts, raiders,
+  construction, discovery, tactics, home defence, `/walkto`), legacy
+  `NavigationRuntime` and fixed authored routes. Hunger/water already drain via
+  `SURVIVAL_RATES` (1/min normal, 10/min sprinting while the flag is on), so
+  sprinting uses the exact player cost model with no stamina pool, no invented
+  starvation damage, and the flag clears on arrival/cancel/fail/death/idle.
+  Crossing 20% mid-trip slows the bot to its base pace immediately. New
+  `dbg/bot_sprint_unit.js` (**29/29**) covers threshold exactness, x1.6 pace on
+  every mover, sprint drain and no-starvation, mid-trip slowdown, arrival
+  clearing, worker/tactics/fixed routes, restore and death. Seven old probes
+  that assert walking-speed baselines pin their fixture bot to hunger 20; no
+  assertion was weakened. `/navstatus` now says `is sprinting` and documents
+  the 10/min sprint drain beside the walking rate.
+- **Pose Editor WORLD AVATAR lists and renders every canonical item.** The old
+  hard-coded five (`axe, pickaxe, bow, rifle, uzi`) lived in
+  `client/stages/17b-operator.js` and as a `pose-tuner.js` fallback; live
+  `BlockyPlayer` also rejected other items. Now `DustRules.holdableItemIds(ITEMS)`
+  (non-clothing canonical items) derives a 38-item world list at runtime, so a
+  future `ITEMS` addition appears automatically. Stage 17b drives world
+  defaults/set/reset/import/export/preview/tuning from that list and exposes
+  real shared held-model builders (adding Hammer, Metal/Armored Door, Sleeping
+  Bag and Tool Cupboard branches; no placeholders). `BlockyPlayer.setTool`
+  accepts every canonical holdable and lazily mounts the real shared model on
+  the right-hand anchor through the existing `tools[id]` visibility/tuning
+  path; native tools/Bow/Rifle/Uzi keep their own props. New
+  `dbg/pose_tuner_world_list_unit.js` (**23/23**) proves canonical + synthetic
+  new-item auto-inclusion, all 38 real builders and BlockyPlayer hold/tuning;
+  `dbg/pose_tuner_all_items_probe.js` (**13/13**, isolated server) proves all 38
+  selectable/rendered/edited in the real browser, synthetic future item, and
+  38-id save/export/reload, with screenshots under
+  `dbg/pose_tuner_all_items_shots/`. The owner override file is intercepted
+  with an empty object in default-pose probes so shipped tuning cannot mask
+  code defaults. Full Pose Editor behavior is documented in the Pose Editor
+  section above. `pose_tuner_delete_world_probe` **37/37**,
+  `operator_pose_tuner_probe` **19/19**. `pose_tuner_keyframes_probe` is
+  **32/33**; its single failure is a pre-existing first-person-only gap
+  (metal/armored door, sleeping bag and tool cupboard have no first-person
+  viewmodel builders in stages 07/09), left un-narrowed and out of scope here.
+- **Verification.** Full `dbg/*_unit.js` sweep after all changes: **61/61 probes
+  exit 0, zero `FAIL` lines** (includes `slice_e_unit` **24/24**,
+  `bootstrap_parallel_unit` 10/10, `bot_sprint_unit` 29/29,
+  `bot_friendly_fire_unit` 4/4, `pose_tuner_world_list_unit` 23/23, `work_crews_unit` 11/11,
+  `construction_b_unit` 25/25, `bot_build_parity_unit` 46/46,
+  `bot_perf_unit` all checks PASS). Log:
+  `.qwen/agent-integration/runs/owner-followup-final-sweep.log`. Required
+  real-Edge suite on an isolated server/state (separate from owner `.dust`):
+  `task1_hq_metal` **14/14**, `task2_item_models` **37/37**,
+  `task3_furnace` **72/72**, `task13_multiplayer` **40/40** = **163/163**, plus
+  `slice_e_browser.js` **3/3** (both raiders alive, 2 living members, real
+  raid, loot deposited, chat DOM report, zero page errors). Sprint-affected
+  browser probes were pinned to walking baselines where they assert fixed
+  walking step bounds: `agents_browser` **17/17** (also repaired two
+  pre-existing fixture drifts: fresh starter kit has no Rifle, so it grants one
+  through `/give`; lethal gun hits now auto-remove a bot, so it asserts the
+  documented player-leave/roster cleanup instead of a corpse),
+  `nav_obstacles_browser` **LIVE_BROWSER_OK true**, `navigation_browser`
+  **8/8**, `nav_interior_browser` **LIVE_BROWSER_OK true** (canonical townhouse
+  required-deployable count derived instead of a stale 4). The older
+  `worker_browser` and `work_chat_browser` still fail on pre-existing hardcoded
+  resource positions (sulfur no longer at those coordinates); they were not
+  affected by these changes and were not rewritten. `task4_sprint.js` is a
+  stale player-speed probe (expects old 4.55/11 constants); untouched. Exact
+  logs and the ledger entry are recorded in `todo-progress.md`.
 
 ## Persistent world state
 

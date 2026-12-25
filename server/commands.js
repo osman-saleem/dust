@@ -1311,7 +1311,7 @@ const latestOwnedBot = (room, client) => {
 };
 function walkStatusText(room, rec, st) {
   const p = rec.player, id = rec.id, name = p.name || id;
-  const needs = ' Needs: hunger ' + Number(p.hunger).toFixed(2) + '/100, water ' + Number(p.water).toFixed(2) + '/100 (same 1/min walking-or-idle drain as players; no starvation damage yet).';
+  const needs = ' Needs: hunger ' + Number(p.hunger).toFixed(2) + '/100, water ' + Number(p.water).toFixed(2) + '/100 (same 1/min walking-or-idle, 10/min sprinting while hunger >20%, as players; no starvation damage yet).';
   if (!st) return name + ' (' + id + ') has no terrain walk recorded.' + needs;
   const goalExtra = st.goal && st.goal.y !== undefined
     ? ' (storey ' + (st.goal.level | 0) + ', surface ' + Number(st.goal.y).toFixed(2) + (st.goal.snapped ? ', snapped ' + Number(st.goal.snapped).toFixed(2) + ' m' : '') + (st.goal.adjusted ? ', adjusted from unreachable aimed surface' : '') + ')'
@@ -1326,7 +1326,7 @@ function walkStatusText(room, rec, st) {
     : (st.structureAware ? 'layered building nav ON (structure rev ' + st.structureRevision + '); scenery collision catalog not synced' : 'terrain-only: walls/doors/trees not modeled yet');
   if (st.status === 'following') {
     const remain = Math.hypot(st.goal.x - p.x, st.goal.z - p.z);
-    return name + ' (' + id + ') is walking: goal ' + st.goal.x.toFixed(1) + ', ' + st.goal.z.toFixed(1) + goalExtra + '; ' + remain.toFixed(1) + ' m to go, waypoint ' + Math.min(st.index + 1, st.waypoints.length) + '/' + st.waypoints.length + '; planned cost ' + st.cost.toFixed(1) + ' m, ' + st.nodes + ' smoothed nodes from ' + st.rawNodes + ' grid nodes, A* expanded ' + st.expanded + ' in ' + st.planMs + ' ms (' + collisionNote + ').' + (st.replans ? ' Live replans: ' + st.replans + (st.escapes ? ', depenetration escapes: ' + st.escapes : '') + '.' : '') + structureNote + needs;
+    return name + ' (' + id + ') is ' + (p.sprinting ? 'sprinting' : 'walking') + ': goal ' + st.goal.x.toFixed(1) + ', ' + st.goal.z.toFixed(1) + goalExtra + '; ' + remain.toFixed(1) + ' m to go, waypoint ' + Math.min(st.index + 1, st.waypoints.length) + '/' + st.waypoints.length + '; planned cost ' + st.cost.toFixed(1) + ' m, ' + st.nodes + ' smoothed nodes from ' + st.rawNodes + ' grid nodes, A* expanded ' + st.expanded + ' in ' + st.planMs + ' ms (' + collisionNote + ').' + (st.replans ? ' Live replans: ' + st.replans + (st.escapes ? ', depenetration escapes: ' + st.escapes : '') + '.' : '') + structureNote + needs;
   }
   if (st.status === 'arrived') return name + ' (' + id + ') arrived at ' + st.goal.x.toFixed(1) + ', ' + st.goal.z.toFixed(1) + goalExtra + ' (last ' + (st.structureAware ? 'building-aware' : 'terrain') + ' path: ' + st.cost.toFixed(1) + ' m, ' + st.nodes + ' smoothed nodes, expanded ' + st.expanded + (st.replans ? ', live replans ' + st.replans : '') + ').' + structureNote + needs;
   if (st.status === 'cancelled') return name + ' (' + id + ') terrain walk cancelled (' + (st.reason || 'cancelled') + ').' + needs;

@@ -361,7 +361,7 @@ class WorkerRunner {
     this.active.delete(rec.id);
     if (rec) {
       const p = rec.player;
-      if (p.moving || p.speed) { p.moving = false; p.speed = 0; this.runtime._broadcastState(p); }
+      if (p.moving || p.speed || p.sprinting) { p.moving = false; p.speed = 0; p.sprinting = false; this.runtime._broadcastState(p); }
     }
     if (status === 'done') this.stats.completed++; else if (status === 'failed') this.stats.failed++; else if (status === 'cancelled') this.stats.cancelled++;
     const event = status === 'done' ? 'worker:completed' : (status === 'failed' ? 'worker:failed' : 'worker:cancelled');

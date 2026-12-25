@@ -15,13 +15,20 @@ const terrain = require('../../shared/terrain-height');
 const POLICY = Object.freeze({
   observationMs: 750,
   decisionMs: 1500,
-  scoutTimeoutMs: 75000,
+  scoutTimeoutMs: 100000,
   scoutTrips: 3,
   sightRange: 32,
   clusterRadius: 11,
+  // Owner-authorized "general direction" cheat: bots get a coarse 45-degree
+  // compass sector toward the nearest enemy base, never its coordinates. When
+  // no belief exists, auto scouts sweep outward in that sector on five rays
+  // per ring. The first ring reaches the common ~220 m base separation.
+  hintSectorDeg: 45,
+  hintRings: [200, 280, 380, 500, 660, 860],
+  hintRayOffsets: [0, -11.25, 11.25, -22.5, 22.5],
   beliefTtlMs: 15 * 60 * 1000,
   staleMs: 90 * 1000,
-  minConfidence: 0.45,
+  minConfidence: 0.5,
   defenderFreshMs: 45000,
   alertMs: 15000,
   maxHistory: 100,
@@ -32,6 +39,7 @@ const POLICY = Object.freeze({
 });
 
 const TEAM_RE = /^[A-Za-z0-9_-]{1,24}$/;
+const COMPASS8 = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
 const RANGED = ['rifle', 'uzi', 'bow'];
 const AMMO_OF = { rifle: 'rifle_bullets', uzi: '9mm_bullets', bow: 'arrow' };
 const RAIDER_AMMO = 4; // one produced magazine / quiver per raider
@@ -76,7 +84,7 @@ function newGroup(teamId, now) {
     base: null, home: null,
     beliefs: {}, intents: [], history: [], alert: null, lastDecision: null,
     nextBaseSeq: 1, stats: { scouts: 0, scoutFails: 0, detections: 0, decisions: 0, raidsLaunched: 0, raidsWon: 0, raidsFailed: 0, alerts: 0, defenderArms: 0 },
-    nextDecisionAt: 0, nextScoutAt: 0, lastDecisionAt: 0,
+    nextDecisionAt: 0, nextScoutAt: 0, lastDecisionAt: 0, hintTrips: 0,
     lastHitSeen: {}, lastOwnRemovals: null, lastRaid: null,
   };
 }
@@ -123,6 +131,73 @@ class StrategyRuntime {
     const p = this.room.world.players.get(ownerId);
     if (p && p.teamId) return String(p.teamId);
     return null;
+  }
+  // Owner-authorized coarse intel: every strategy group knows roughly which
+  // way the nearest enemy base lies, but never its coordinates, distance or
+  // contents. We cluster enemy-owned world structures by team, pick the
+  // closest cluster to this group's home, and quantise the bearing to an
+  // eight-point 45-degree compass sector. The result deliberately carries no
+  // x/z/distance fields; scouting still has to walk there and see it with
+  // real line of sight before any belief or raid can use it.
+  _closestEnemyBaseHint(group, now = Number(this.clock())) {
+    if (!group) return null;
+    const w = this.room && this.room.world;
+    if (!w || !w.builds) return null;
+    const members = this.members(group.teamId);
+    let ax, az;
+    if (group.home && finite(group.home.x) && finite(group.home.z)) { ax = Number(group.home.x); az = Number(group.home.z); }
+    else if (members.length) {
+      ax = members.reduce((s, r) => s + Number(r.player.x), 0) / members.length;
+      az = members.reduce((s, r) => s + Number(r.player.z), 0) / members.length;
+    } else return null;
+    const byTeam = new Map();
+    const addPoint = (owner, x, z) => {
+      const team = this._teamOfOwner(owner);
+      if (!team || team === 'neutral' || team === String(group.teamId)) return;
+      if (!finite(x) || !finite(z)) return;
+      let arr = byTeam.get(team);
+      if (!arr) { arr = []; byTeam.set(team, arr); }
+      arr.push({ x: Number(x), z: Number(z) });
+    };
+    for (const b of w.builds.values()) {
+      const d = b && b.d; if (!d) continue;
+      const bx = finite(d.cx) ? Number(d.cx) : (finite(d.x) ? Number(d.x) : (Array.isArray(d.mid) && finite(d.mid[0]) ? Number(d.mid[0]) : NaN));
+      const bz = finite(d.cz) ? Number(d.cz) : (finite(d.z) ? Number(d.z) : (Array.isArray(d.mid) && finite(d.mid[1]) ? Number(d.mid[1]) : NaN));
+      addPoint(b.owner, bx, bz);
+    }
+    // A team whose base has deployables but no structural part yet is still a
+    // valid direction target; only use deployables for teams with no builds.
+    if (w.deployables) for (const dpl of w.deployables.values()) {
+      const dd = dpl && dpl.data; if (!dd) continue;
+      const team = this._teamOfOwner(dpl.owner);
+      if (!team || team === 'neutral' || team === String(group.teamId) || byTeam.has(team)) continue;
+      addPoint(dpl.owner, Number(dd.x), Number(dd.z));
+    }
+    if (!byTeam.size) return null;
+    const r2 = POLICY.clusterRadius * POLICY.clusterRadius;
+    let best = null;
+    for (const [team, pts] of byTeam) {
+      const n = pts.length, parent = pts.map((_, i) => i);
+      const find = (i) => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+      const unite = (i, j) => { const ri = find(i), rj = find(j); if (ri !== rj) parent[rj] = ri; };
+      for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) if (dist2(pts[i].x, pts[i].z, pts[j].x, pts[j].z) <= r2) unite(i, j);
+      const clusters = new Map();
+      for (let i = 0; i < n; i++) { const r = find(i); if (!clusters.has(r)) clusters.set(r, []); clusters.get(r).push(pts[i]); }
+      for (const list of clusters.values()) {
+        let sx = 0, sz = 0;
+        for (const p of list) { sx += p.x; sz += p.z; }
+        const cx = sx / list.length, cz = sz / list.length;
+        const d = Math.hypot(cx - ax, cz - az);
+        if (!best || d < best.distance - 1e-9 || (Math.abs(d - best.distance) <= 1e-9 && team < best.team)) best = { team, distance: d, x: cx, z: cz };
+      }
+    }
+    if (!best || best.distance < 1) return null;
+    const dx = best.x - ax, dz = best.z - az;
+    // Map convention: north is -Z, east is +X. Bearings are clockwise degrees.
+    const raw = (Math.atan2(dx, -dz) * 180 / Math.PI + 360) % 360;
+    const sector = ((Math.round(raw / POLICY.hintSectorDeg) % COMPASS8.length) + COMPASS8.length) % COMPASS8.length;
+    return { targetTeamId: best.team, compass: COMPASS8[sector], sector, bearing: sector * POLICY.hintSectorDeg,
+      sectorDeg: POLICY.hintSectorDeg, approx: true, at: Number(now) };
   }
   ensureGroup(teamId, options = {}) {
     const id = cleanTeam(teamId);
@@ -600,6 +675,9 @@ class StrategyRuntime {
         group.lastHitSeen[rec.id] = hitAt;
         const attacker = this.room.world.players.get(hitBy);
         const attackerTeam = attacker && attacker.teamId && attacker.teamId !== 'neutral' ? String(attacker.teamId) : null;
+        // A stray friendly round is not an enemy home invasion; never raise
+        // an alert or mark our own team hostile against ourselves.
+        if (attackerTeam && attackerTeam === group.teamId) continue;
         if (attackerTeam && attackerTeam !== group.teamId) {
           let belief = group.beliefs[attackerTeam];
           if (!belief) belief = group.beliefs[attackerTeam] = { teamId: attackerTeam, bases: [], defenders: {}, relation: 'unknown', firstSeenAt: now, lastSeenAt: 0, lastEncounterAt: 0, attackedUs: 0, attackedByUs: 0, raidCooldownUntil: 0, nextBaseSeq: 1, updatedAt: now };
@@ -952,6 +1030,10 @@ class StrategyRuntime {
     if (active) { group.nextDecisionAt = now + 500; return; }
     group.nextDecisionAt = now + POLICY.decisionMs;
     const members = this.members(group.teamId); if (!members.length) return;
+    // Coarse, owner-authorized direction to the closest enemy base. It is
+    // refreshed on every decision and only names a compass sector; exact
+    // coordinates still have to come from a real member's LOS belief.
+    const direction = this._closestEnemyBaseHint(group, now);
     // Growth comes before adventure: a newly formed group with no known own
     // base chest is not ready to spend its people on distant raiding. It
     // records this preference (security/growth/construction/raid are all
@@ -978,8 +1060,10 @@ class StrategyRuntime {
         this._recordDecision(group, { kind: 'scout', targetTeamId: staleTeam, reason: 'refresh_stale_belief' }, now);
         this._setIntent(group, { kind: 'scout', targetTeamId: staleTeam, tripsRemaining: 2, auto: true, reason: 'refresh_stale_belief' });
       } else {
-        this._recordDecision(group, { kind: 'scout', targetTeamId: null, reason: 'no_enemy_intelligence' }, now);
-        this._setIntent(group, { kind: 'scout', targetTeamId: null, tripsRemaining: POLICY.scoutTrips, auto: true, reason: 'no_enemy_intelligence' });
+        this._recordDecision(group, { kind: 'scout', targetTeamId: null, reason: 'no_enemy_intelligence',
+          ...(direction ? { directionTarget: direction.targetTeamId, direction: direction.compass, directionBearing: direction.bearing } : {}) }, now);
+        this._setIntent(group, { kind: 'scout', targetTeamId: null, tripsRemaining: POLICY.scoutTrips, auto: true, reason: 'no_enemy_intelligence',
+          ...(direction ? { hintTeamId: direction.targetTeamId, hintCompass: direction.compass } : {}) });
       }
       return;
     }
@@ -1030,6 +1114,42 @@ class StrategyRuntime {
     this.trips.delete(group.teamId);
     return true;
   }
+  // Turn the coarse direction hint into a real walking goal. We sweep rings
+  // outward; within each 45-degree sector we try five rays (centre, +/-11.25,
+  // +/-22.5 degrees), so any true bearing in the sector is covered exactly by
+  // a ray. Ring 200 is first because it reaches a base ~220 m away, and the
+  // sweep moves outward for bases farther than that. Only the sector and ring
+  // schedule are used here; the enemy base coordinates never leave
+  // _closestEnemyBaseHint.
+  _hintScoutGoal(group, rec, intent, now) {
+    const hint = this._closestEnemyBaseHint(group, now);
+    if (!hint) return null;
+    const home = group.home && finite(group.home.x) && finite(group.home.z) ? { x: Number(group.home.x), z: Number(group.home.z) } : { x: rec.player.x, z: rec.player.z };
+    const rings = POLICY.hintRings, offsets = POLICY.hintRayOffsets;
+    const total = rings.length * offsets.length;
+    const start = Math.max(0, Math.floor(Number(group.hintTrips) || 0));
+    let found = null;
+    for (let step = 0; step < total; step++) {
+      const idx = start + step;
+      const ring = rings[Math.floor(idx / offsets.length) % rings.length];
+      const offset = offsets[idx % offsets.length];
+      const angle = (hint.bearing + offset) * Math.PI / 180;
+      const gx = home.x + Math.sin(angle) * ring, gz = home.z - Math.cos(angle) * ring;
+      if (Math.abs(gx) > 4150 || Math.abs(gz) > 4150) continue;
+      let hgt = NaN; try { hgt = Number(terrain.sampleTerrain(gx, gz)); } catch (e) { hgt = NaN; }
+      if (!finite(hgt) || hgt <= 0.25) continue;
+      let pick = null;
+      try { pick = this.runtime.activities.chooseApproach(rec, gx, gz, [gx, hgt, gz], 10, 0.6, undefined, {}); } catch (e) { pick = null; }
+      if (!pick || !pick.ok) continue;
+      group.hintTrips = idx + 1;
+      found = { x: pick.goal.x, z: pick.goal.z, targetTeamId: hint.targetTeamId, kind: 'hint',
+        hint: { targetTeamId: hint.targetTeamId, compass: hint.compass, bearing: hint.bearing, rayOffset: offset, ring },
+        cell: 'hint:' + Math.round(gx) + ',' + Math.round(gz) };
+      break;
+    }
+    if (!found) group.hintTrips = start + total;
+    return found;
+  }
   _scoutGoal(group, rec, intent, now) {
     const targetTeamId = intent && intent.targetTeamId;
     const seq = this.nextScoutSeq++;
@@ -1053,6 +1173,10 @@ class StrategyRuntime {
           if (pick && pick.ok) return { x: pick.goal.x, z: pick.goal.z, targetTeamId, baseId: base.id, kind: 'base' };
         }
       }
+    }
+    if (!targetTeamId) {
+      const hinted = this._hintScoutGoal(group, rec, intent, now);
+      if (hinted) return hinted;
     }
     const centre = group.home || { x: rec.player.x, z: rec.player.z };
     const radii = [55, 90, 140, 200];
@@ -1079,11 +1203,16 @@ class StrategyRuntime {
     const rec = candidates[0];
     const goal = this._scoutGoal(group, rec, intent, now);
     if (!goal) { group.nextScoutAt = now + 2000; return false; }
-    const res = this.room.botRunScript(rec.id, { name: 'scout ' + (intent.targetTeamId || 'area'), speed: 2.8, steps: [{ type: 'goto', x: goal.x, z: goal.z, label: 'Scout ' + (goal.kind === 'base' ? goal.targetTeamId + ' base' : 'unknown ground') }] });
+    const auto = !!(intent && intent.auto);
+    const goalLabel = goal.kind === 'base' ? goal.targetTeamId + ' base' : (goal.kind === 'hint' ? 'toward ' + goal.hint.compass + ' (enemy base direction)' : 'unknown ground');
+    const res = this.room.botRunScript(rec.id, { name: 'scout ' + (intent.targetTeamId || (goal.hint ? 'toward ' + goal.hint.compass : 'area')), speed: 2.8, steps: [{ type: 'goto', x: goal.x, z: goal.z, label: 'Scout ' + goalLabel }] });
     if (!res || !res.ok) { group.nextScoutAt = now + 2000; this._note(group, 'scout_start_failed', { botId: rec.id, reason: res && res.reason || 'run_failed' }); return false; }
-    this.trips.set(group.teamId, { botId: rec.id, runId: res.runId, goal, targetTeamId: intent.targetTeamId || null, startedAt: now, detected: false, detectedBy: null });
+    // Automatic scouts press on when spotted: being seen does not cancel the
+    // trip (detection is still recorded). Operator-ordered scouts keep the
+    // older abort-on-detection behaviour.
+    this.trips.set(group.teamId, { botId: rec.id, runId: res.runId, goal, hint: goal.hint || null, targetTeamId: intent.targetTeamId || goal.targetTeamId || null, startedAt: now, detected: false, detectedBy: null, detectedNoted: false, pressOn: auto });
     group.stats.scouts++; this.stats.scoutTrips++;
-    this._note(group, 'scout_started', { botId: rec.id, targetTeamId: intent.targetTeamId || null, goal: { x: round(goal.x), z: round(goal.z), kind: goal.kind } });
+    this._note(group, 'scout_started', { botId: rec.id, targetTeamId: intent.targetTeamId || null, auto, pressOn: auto, goal: { x: round(goal.x), z: round(goal.z), kind: goal.kind, ...(goal.hint ? { hint: goal.hint } : {}) } });
     return true;
   }
   _tickTrip(group, intent, now) {
@@ -1091,13 +1220,16 @@ class StrategyRuntime {
     const task = this.room.botTask(trip.botId);
     const active = task && task.id === trip.runId && (task.status === 'running' || task.status === 'interrupted');
     if (active && now - trip.startedAt <= POLICY.scoutTimeoutMs) {
-      if (trip.detected) {
-        this.room.botCancelTask(trip.botId, 'scout_detected');
-        this.trips.delete(group.teamId);
+      if (trip.detected && !trip.detectedNoted) {
+        trip.detectedNoted = true;
         group.stats.detections++; this.stats.detections++;
-        this._note(group, 'scout_detected', { botId: trip.botId, targetTeamId: trip.targetTeamId || null, detectedBy: trip.detectedBy || null });
-        if (intent && intent.status === 'active') this._endIntent(group, intent, 'failed', { reason: 'scout_detected', detectedBy: trip.detectedBy || null });
-        group.nextScoutAt = now + 5000;
+        this._note(group, 'scout_detected', { botId: trip.botId, targetTeamId: trip.targetTeamId || null, detectedBy: trip.detectedBy || null, pressOn: !!trip.pressOn, hint: trip.hint || null });
+        if (!trip.pressOn) {
+          this.room.botCancelTask(trip.botId, 'scout_detected');
+          this.trips.delete(group.teamId);
+          if (intent && intent.status === 'active') this._endIntent(group, intent, 'failed', { reason: 'scout_detected', detectedBy: trip.detectedBy || null });
+          group.nextScoutAt = now + 5000;
+        }
       }
       return true;
     }
@@ -1128,11 +1260,24 @@ class StrategyRuntime {
     if (!intent) return;
     if (intent.kind === 'scout') {
       if (intent.auto) {
-        const known = Object.values(group.beliefs).filter((b) => (b.bases || []).some((x) => now - Number(x.observedAt || 0) <= POLICY.staleMs && Number(x.confidence) >= POLICY.minConfidence));
-        if (!intent.targetTeamId && known.length) {
+        const fresh = Object.values(group.beliefs).filter((b) => (b.bases || []).some((x) => now - Number(x.observedAt || 0) <= POLICY.staleMs));
+        const known = fresh.filter((b) => (b.bases || []).some((x) => now - Number(x.observedAt || 0) <= POLICY.staleMs && Number(x.confidence) >= POLICY.minConfidence));
+        if (known.length) {
           this._cancelTrip(group, 'intel_found');
           this._endIntent(group, intent, 'done', { reason: 'intel_found', teams: known.map((b) => b.teamId) });
+          group.nextDecisionAt = 0;
           return;
+        }
+        if (!intent.targetTeamId) {
+          if (fresh.length) {
+            // Partial contact: the outbound sweep has seen a base but not
+            // enough of it to plan with. Stop walking past/through it and let
+            // the next decision queue a close observation orbit instead.
+            this._cancelTrip(group, 'intel_partial');
+            this._endIntent(group, intent, 'done', { reason: 'intel_partial', teams: fresh.map((b) => b.teamId) });
+            group.nextDecisionAt = 0;
+            return;
+          }
         }
       }
       if (this._tickTrip(group, intent, now)) return;
@@ -1476,12 +1621,13 @@ class StrategyRuntime {
     const trip = this.trips.get(group.teamId);
     return clone({
       teamId: group.teamId, enabled: group.enabled, auto: group.auto, character: group.character, home: group.home, base: group.base,
+      directionHint: this._closestEnemyBaseHint(group, now), hintTrips: Number(group.hintTrips) || 0,
       members: this.members(group.teamId).map((r) => ({ id: r.id, name: r.player.name, health: r.player.health, tool: r.player.tool, x: round(r.player.x), z: round(r.player.z) })),
       beliefs, activeIntent: active ? clone(active) : null, alert: clone(group.alert || null), lastDecision: clone(group.lastDecision || null),
       armory: armory ? { id: armory.id, ready: active && active.kind === 'raid' ? null : undefined, bills: [...armory.bills.values()].map((b) => ({ id: b.id, itemId: b.itemId, count: b.count, status: b.status, gap: b.gap || null })), sources: (armory.plan.sources || []).length + (armory.plan.treeSources || []).length, workers: armory.plan.workers.length } : null,
       army: null,
       raid: mission ? { missionId: mission.id, phase: mission.phase, status: mission.status, targetTeamId: active.targetTeamId, acceptedRisk: active.acceptedRisk, risk: raidCtx ? raidCtx.lastRisk : null, squad: mission.squad.map((s) => ({ botId: s.botId, alive: !!this.runtime.get(s.botId) && this.runtime.get(s.botId).player.alive !== false, weapon: s.weapon, charges: s.charges })) } : null,
-      trip: trip ? { botId: trip.botId, targetTeamId: trip.targetTeamId || null, goal: trip.goal, detected: !!trip.detected } : null,
+      trip: trip ? { botId: trip.botId, targetTeamId: trip.targetTeamId || null, goal: trip.goal, hint: trip.hint || null, pressOn: !!trip.pressOn, detected: !!trip.detected } : null,
       lastRaid: group.lastRaid || null, stats: clone(group.stats), history: clone(group.history.slice(-12)),
     });
   }
@@ -1494,6 +1640,7 @@ class StrategyRuntime {
     const parts = [];
     parts.push('Strategy [' + s.teamId + ']: auto ' + (s.auto ? 'ON' : 'off') + ', ' + s.members.length + ' living member' + (s.members.length === 1 ? '' : 's') + ', character aggression ' + s.character.aggression + ' / caution ' + s.character.caution + ' / patience ' + s.character.patience + '.');
     parts.push('Home/base: ' + (s.base ? ('chest ' + (s.base.chestUid || 'none') + ', furnace ' + (s.base.furnaceUid || 'none') + ' at ' + round(s.base.x, 1) + ',' + round(s.base.z, 1) + ' (' + s.base.source + ')') : 'no known own chest yet') + '.');
+    if (s.directionHint) parts.push('Enemy direction: closest base (team ' + s.directionHint.targetTeamId + ') is roughly ' + s.directionHint.compass + ' (coarse ' + s.directionHint.sectorDeg + ' degree sector; direction only, not coordinates).');
     if (s.activeIntent) parts.push('Intent: ' + s.activeIntent.kind + (s.activeIntent.targetTeamId ? ' -> ' + s.activeIntent.targetTeamId : '') + (s.activeIntent.tripsRemaining !== undefined ? ' (' + s.activeIntent.tripsRemaining + ' trip(s) left)' : '') + (s.activeIntent.reason ? ' [' + s.activeIntent.reason + ']' : '') + '.');
     else parts.push('Intent: none.');
     if (s.alert) parts.push('ALERT: ' + s.alert.reason + ' threat ' + (s.alert.threatId || 'unknown') + (s.alert.threatTeamId ? ' team ' + s.alert.threatTeamId : '') + ' for ' + Math.max(0, Math.round((s.alert.until - now) / 1000)) + 's more.');

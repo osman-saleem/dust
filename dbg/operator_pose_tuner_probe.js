@@ -19,6 +19,15 @@ const D2R = Math.PI / 180;
   const errors = [];
   page.on('pageerror', (e) => { errors.push(e.message); console.log('PAGEERROR', e.message); });
   page.on('console', (m) => { if (m.type() === 'error' && !/favicon|404/.test(m.text())) { errors.push(m.text()); console.log('CONSOLE', m.text()); } });
+  // Hermetic code-default checks: the owner's tuned shipped overrides file is
+  // normal-play data; serve an empty file here so those saved values do not
+  // leak into the defaults/export assertions. Browser save/reload still runs
+  // through the real localStorage path.
+  await page.setRequestInterception(true);
+  page.on('request', (req) => {
+    if (/operator_grip_overrides\.json(\?|$)/.test(req.url())) req.respond({ status: 200, contentType: 'application/json', body: '{}' }).catch(() => {});
+    else req.continue().catch(() => {});
+  });
   async function load() {
     await page.goto(BASE + '/pose-tuner.html', { waitUntil: 'domcontentloaded', timeout: 180000 });
     await page.waitForFunction('window.__poseTunerReady === true', { timeout: 180000 });
@@ -169,14 +178,16 @@ const D2R = Math.PI / 180;
       holdableCount: window.poseTuner.tuner.state('rifle').holdables.length,
       axePose: j.viewPose.axe.p, animTopKeys: Object.keys(j.anim || {}).sort(), partsTopKeys: Object.keys(j.parts || {}).sort(),
       worldCfgKeys: Object.keys(j.worldCfg || {}).sort(),
+      canonicalWorldKeys: window.poseTuner.win.DustRules.holdableItemIds(window.poseTuner.win.__island.items).slice().sort(),
       viewKey: j.anim.view.axe.swing_tool[0], jsonLen: JSON.stringify(j).length,
       legacyTop: ['hand', 'fp', 'world'].filter((k) => k in j),
       legacyKey: ['fp', 'viewPose', 'world'].filter((k) => k in j.anim.view.axe.swing_tool[0].pose),
     };
   });
-  check('exportConfig is item-only: version 2 with view poses/keyframes plus BlockyPlayer world grip/offsets for its five held props (no legacy hand/fp/world data)',
+  check('exportConfig is item-only: version 2 with view poses/keyframes plus BlockyPlayer world grip/offsets for every canonical item (no legacy hand/fp/world data)',
     exp.version === 2 && exp.keys.includes('viewPose') && exp.keys.includes('anim') && exp.keys.includes('parts') && exp.keys.includes('worldCfg') && exp.legacyTop.length === 0 && exp.viewPoseCount === exp.holdableCount && exp.holdableCount >= 29 && exp.axePose[0] === 0.41 &&
-    JSON.stringify(exp.animTopKeys) === JSON.stringify(['deletedStock', 'view', 'world']) && JSON.stringify(exp.partsTopKeys) === JSON.stringify(['view']) && JSON.stringify(exp.worldCfgKeys) === JSON.stringify(['axe', 'bow', 'pickaxe', 'rifle', 'uzi']) &&
+    JSON.stringify(exp.animTopKeys) === JSON.stringify(['deletedStock', 'view', 'world']) && JSON.stringify(exp.partsTopKeys) === JSON.stringify(['view']) && JSON.stringify(exp.worldCfgKeys) === JSON.stringify(exp.canonicalWorldKeys) && exp.canonicalWorldKeys.length === exp.holdableCount &&
+    ['axe', 'bow', 'pickaxe', 'rifle', 'uzi', 'rock', 'torch', 'stone_axe', 'stone_pickaxe', 'hammer', 'sleeping_bag', 'tool_cupboard', 'cloth', 'bandage', 'c4', 'berries'].every((id) => exp.worldCfgKeys.includes(id)) &&
     exp.viewKey.t === 0.5 && JSON.stringify(exp.viewKey.pose.viewOffset) === JSON.stringify({ p: [0.01, 0.02, 0.03], r: [0, 0.1, 0] }) && exp.legacyKey.length === 0 && exp.jsonLen > 500,
     exp);
 

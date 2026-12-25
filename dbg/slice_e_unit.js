@@ -326,6 +326,92 @@ function count(rec, id) { return rec.inventory.filter((s) => s && s.id === id).r
           { red: red && { ok: red.ok, message: red.message && red.message.slice(0, 300), crew: red.crew }, blue: blue && { ok: blue.ok, message: blue.message && blue.message.slice(0, 300), crew: blue.crew } });
       } finally { terrain.sampleTerrain = savedSample; }
     }
+
+    // E9: owner-authorized coarse direction to the closest enemy base, and a
+    // live-like 220 m two-team deadlock regression. Both teams start with four
+    // scattered bots and no beliefs; the two nearest bots are parked inside
+    // each other's LOS exactly like the owner's 2026-12-24 live state. Scouts
+    // must keep walking after detection, reach the other base, turn partial
+    // contact into a close observation orbit, and both reach prepare.
+    {
+      const savedSample = terrain.sampleTerrain;
+      terrain.sampleTerrain = flat;
+      try {
+        const r = mk('slice_e_direction_closest');
+        spawn(r, 'blue-1', 'blue', 0, 3, FLAT);
+        spawn(r, 'red-1', 'red', 100, 3, FLAT);
+        spawn(r, 'green-1', 'green', 0, -47, FLAT);
+        const home = placeBase(r, 'blue-1', 0, 0, 'se-e9-blue');
+        placeBase(r, 'red-1', 100, 0, 'se-e9-red');
+        placeBase(r, 'green-1', 0, -50, 'se-e9-green');
+        fillChest(home.chest, []);
+        const s = r.agents.strategy;
+        s.registerBase('blue', { x: 0, y: 5.3, z: 0, chestUid: home.chest.uid, furnaceUid: home.furnace.uid });
+        s.ensureGroup('blue');
+        const g = s.groups.get('blue');
+        const hint = s.snapshotTeam(g, fake).directionHint;
+        const desc = s.describe('blue').text;
+        const noExact = ['x', 'y', 'z', 'distance', 'targetX', 'targetZ', 'baseX', 'baseZ'].every((k) => !(k in hint));
+        check('E9a strategy knows only a coarse 45-degree compass direction to the CLOSEST enemy base: green is north at 50 m while red is east at 100 m, so hint is green/N with no coordinates, distance or contents; status explains it',
+          !!hint && hint.targetTeamId === 'green' && hint.compass === 'N' && hint.bearing === 0 && hint.sector === 0 && hint.sectorDeg === 45 && hint.approx === true && noExact &&
+          /Enemy direction: closest base \(team green\) is roughly N \(coarse 45 degree sector; direction only, not coordinates\)\./.test(desc),
+          { hint, desc, keys: hint && Object.keys(hint) });
+
+        const r2 = mk('slice_e_direction_live_like');
+        const T1 = { x: 58.322, z: 278.0645 }, T2 = { x: -109.8492, z: 134.462 };
+        const h1 = placeBase(r2, 'bot-1', T1.x, T1.z, 'se-e9-t1');
+        const h2 = placeBase(r2, 'bot-5', T2.x, T2.z, 'se-e9-t2');
+        const livePositions = { 'bot-1': [87, 476], 'bot-2': [164, 186], 'bot-3': [141, 165], 'bot-4': [16, 192], 'bot-5': [-166, 327], 'bot-6': [-210, -39], 'bot-7': [-8, 176], 'bot-8': [79, 69] };
+        for (const [id, [x, z]] of Object.entries(livePositions)) spawn(r2, id, id >= 'bot-5' ? '2' : '1', x, z, FLAT);
+        const s2 = r2.agents.strategy;
+        s2.registerBase('1', { x: T1.x, y: 5.3, z: T1.z, chestUid: h1.chest.uid, furnaceUid: h1.furnace.uid });
+        s2.registerBase('2', { x: T2.x, y: 5.3, z: T2.z, chestUid: h2.chest.uid, furnaceUid: h2.furnace.uid });
+        s2.enableGroup('1', true); s2.enableGroup('2', true);
+        const g1 = s2.groups.get('1'), g2 = s2.groups.get('2');
+        const initialBeliefs = Object.values(g1.beliefs).reduce((n, b) => n + (b.bases || []).length, 0) + Object.values(g2.beliefs).reduce((n, b) => n + (b.bases || []).length, 0);
+        const h1Before = s2.snapshotTeam(g1, fake).directionHint, h2Before = s2.snapshotTeam(g2, fake).directionHint;
+        let prepared1 = false, prepared2 = false, steps = 0;
+        for (let i = 1; i <= 1400; i++) {
+          step(r2); steps = i;
+          prepared1 = prepared1 || !!(g1.lastDecision && ['prepare', 'raid'].includes(g1.lastDecision.kind));
+          prepared2 = prepared2 || !!(g2.lastDecision && ['prepare', 'raid'].includes(g2.lastDecision.kind));
+          if (prepared1 && prepared2) break;
+        }
+        const hist1 = g1.history || [], hist2 = g2.history || [];
+        const hintTrips = (hist) => hist.filter((h) => h.type === 'scout_started' && h.goal && h.goal.kind === 'hint');
+        const detected = (hist) => hist.filter((h) => h.type === 'scout_detected');
+        const autoAborted = (hist) => hist.some((h) => h.type === 'intent_failed' && h.detail && h.detail.reason === 'scout_detected');
+        const beliefsOk = (g) => Object.values(g.beliefs).some((b) => (b.bases || []).some((x) => x.confidence >= 0.5 && x.parts.length >= 3));
+        const moved = (id, start) => { const rec = r2.agents.get(id); return rec ? Math.hypot(rec.player.x - start[0], rec.player.z - start[1]) : 0; };
+        const moved4 = moved('bot-4', livePositions['bot-4']), moved7 = moved('bot-7', livePositions['bot-7']);
+        check('E9b live-like deadlock regression: two 4-bot teams 221 m apart with the nearest scouts (bot-4 / bot-7) parked 29 m apart no longer loop on detection — auto scouts get NW/SE hints, press on when spotted, walk 60+ m, observe real bases, orbit to adequate confidence and both reach prepare',
+          initialBeliefs === 0 && h1Before && h1Before.targetTeamId === '2' && h1Before.compass === 'NW' && h2Before && h2Before.targetTeamId === '1' && h2Before.compass === 'SE' &&
+          prepared1 && prepared2 && steps <= 1400 && beliefsOk(g1) && beliefsOk(g2) &&
+          hintTrips(hist1).length >= 1 && hintTrips(hist2).length >= 1 &&
+          hintTrips(hist1).some((h) => h.goal.hint && h.goal.hint.compass === 'NW') && hintTrips(hist2).some((h) => h.goal.hint && h.goal.hint.compass === 'SE') &&
+          detected(hist1).length >= 1 && detected(hist2).length >= 1 && detected(hist1).every((h) => h.pressOn === true) && detected(hist2).every((h) => h.pressOn === true) &&
+          !autoAborted(hist1) && !autoAborted(hist2) && moved4 > 60 && moved7 > 60,
+          { steps, prepared1, prepared2, initialBeliefs, h1Before, h2Before, moved4, moved7, stats1: g1.stats, stats2: g2.stats,
+            detections1: detected(hist1).slice(-4), detections2: detected(hist2).slice(-4), hintTrips1: hintTrips(hist1).slice(0, 3), hintTrips2: hintTrips(hist2).slice(0, 3),
+            last1: g1.lastDecision, last2: g2.lastDecision, b1: g1.beliefs['2'] && g1.beliefs['2'].bases.map((b) => ({ c: b.confidence, p: b.parts.length })), b2: g2.beliefs['1'] && g2.beliefs['1'].bases.map((b) => ({ c: b.confidence, p: b.parts.length })) });
+
+        const r3 = mk('slice_e_friendly_fire');
+        spawn(r3, 'blue-1', 'blue', -18.4, -1.5, FLAT); spawn(r3, 'blue-2', 'blue', -17.6, -1.1, FLAT);
+        const h3 = placeBase(r3, 'blue-1', -20, 0, 'se-e9-friendly');
+        fillChest(h3.chest, [['uzi', 1], ['9mm_bullets', 8]]);
+        const s3 = r3.agents.strategy;
+        s3.registerBase('blue', { x: -20, y: 5.3, z: 0, chestUid: h3.chest.uid, furnaceUid: h3.furnace.uid });
+        s3.enableGroup('blue', true);
+        for (let i = 0; i < 3; i++) step(r3);
+        const victim = r3.agents.get('blue-2');
+        victim.player.health = 70; victim.player.lastHitBy = 'blue-1'; victim.player.lastHitAt = fake;
+        for (let i = 0; i < 8; i++) step(r3);
+        const g3 = s3.groups.get('blue');
+        check('E9c a stray friendly round from a teammate never raises a home-defence alert, never marks the team hostile against itself, and never replaces the strategy decision with a bogus security alert',
+          !g3.alert && !(g3.history || []).some((h) => h.type === 'attacked') && !(g3.lastDecision && g3.lastDecision.kind === 'security'),
+          { alert: g3.alert, lastDecision: g3.lastDecision, history: (g3.history || []).slice(-6) });
+      } finally { terrain.sampleTerrain = savedSample; }
+    }
   } catch (e) {
     console.error(e && e.stack || e);
     check('UNCAUGHT ' + (e && e.message || e), false);

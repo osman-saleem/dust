@@ -89,6 +89,12 @@ const pointSegDist = (p, a, b) => { const q = closestOnSegment(p, a, b); return 
 
     room.spawnBot({ id: 'bot-pathfinder', name: 'Pathfinder', teamId: 'blue', position: [start.x, start.y, start.z], loadout: { tool: 'axe', items: [{ id: 'axe', count: 1 }] } });
     const rec = room.agents.get('bot-pathfinder'), p = rec.player;
+    // Task-4 sprint baseline: bots sprint at hunger >20%. This probe asserts
+    // the original walking-speed step bound (<= 2.6 m/s * observation dt) and
+    // a >=20-sample route, so pin this fixture's bot to exactly 20% hunger
+    // (at the threshold => walks its requested 2.6 m/s base pace). Sprinting
+    // is covered by dbg/bot_sprint_unit.js.
+    p.hunger = 20;
     await page.waitForFunction(() => { const r = __island.multiplayer.remotePlayers.find((q) => q.id === 'bot-pathfinder'); return !!(r && r.ready && r.isBot && r.avatarVisible); }, { timeout: 6000 });
     const look = async () => ev((id) => {
       const I = __island, r = I.multiplayer.remotePlayers.find((q) => q.id === id); if (!r) return;

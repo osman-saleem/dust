@@ -278,6 +278,13 @@ function actQueueFixture(r, c, target) {
       let dry = pts.every((q) => terrain.sampleTerrain(q.x, q.z) > 0.5);
       if (!dry) { pts[1].x = 162; pts[2].x = 162; pts[2].z = -158; }
       const a = r.spawnBot({ id: 'bot-shared-a', name: 'Shared Scout', teamId: 'blue', position: [pts[0].x, terrain.sampleTerrain(pts[0].x, pts[0].z), pts[0].z], loadout: { tool: 'uzi', items: [{ id: 'uzi', count: 1 }, { id: '9mm_bullets', count: 10 }] } });
+      // Task-4 sprint baseline: this case samples the original walking timing
+      // (patrol still active after 30 ticks; 5 m legs at 3.2 m/s). Pin this
+      // patrol bot to exactly 20% hunger (threshold => walks at base pace).
+      // Sprinting is covered by dbg/bot_sprint_unit.js; the earlier cases in
+      // this probe keep the default 100% hunger and exercise doors/gunplay
+      // while sprinting.
+      r.agents.get(a.id).player.hunger = 20;
       r.registerFighter(a.id, { weapon: 'uzi', squadId: 'blue', reactionMs: 0, aimErrorDeg: 0, retreatHealth: 0 });
       t.setPatrol('blue', pts.slice(1), { loop: false });
       tickRoom(r, 30, 100);

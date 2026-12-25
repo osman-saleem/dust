@@ -64,7 +64,22 @@ const { pointInPoly, blockerDist, buildPieceGeometry, _constants: NWC } = navWor
 const checks = [];
 function check(name, ok, detail) { checks.push(!!ok); console.log((ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' | ' + (() => { try { return JSON.stringify(detail).slice(0, 6000); } catch (e) { return String(detail); } })())); }
 const rooms = [];
-function mk(name) { const r = new Room(name); clearInterval(r.timer); rooms.push(r); return r; }
+function mk(name) {
+  const r = new Room(name); clearInterval(r.timer); rooms.push(r);
+  // Task-4 sprint baseline: bots sprint at hunger >20%. These layered-hut /
+  // staircase cases assert the original walking-speed bounds (max 0.32-0.33 m
+  // per 100 ms tick, max stair dy 0.55, walking tick counts), so pin this
+  // probe's test bots to exactly 20% hunger (at the threshold => walk at base
+  // pace). Sprinting bots through doors/stairs are covered by the dedicated
+  // dbg/bot_sprint_unit.js probe and the unpinned work-crew/strategy probes.
+  const spawnBot = r.spawnBot.bind(r);
+  r.spawnBot = (options = {}) => {
+    const bot = spawnBot(options);
+    if (bot) { const rec = r.agents.get(bot.id); if (rec) rec.player.hunger = 20; }
+    return bot;
+  };
+  return r;
+}
 let hn = 0;
 function human(room, name, px, pz, aimx, aimz) {
   const id = 'pint' + String(++hn).padStart(4, '0');
