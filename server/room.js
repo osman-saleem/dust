@@ -828,6 +828,21 @@ class Room {
     return true;
   }
 
+  // Operator-only team reassignment used to form a second ordinary bot group
+  // in the same room. It changes the bot's replicated team relation; all
+  // beliefs/intents are group state keyed by that team id.
+  setBotTeam(id, teamId) {
+    const rec = this.agents.get(String(id));
+    const team = typeof teamId === 'string' && /^[A-Za-z0-9_-]{1,24}$/.test(teamId) ? teamId : '';
+    if (!rec) return { ok: false, reason: 'unknown_bot' };
+    if (!team) return { ok: false, reason: 'bad_team' };
+    rec.player.teamId = team;
+    this.agents._broadcastState(rec.player);
+    this.agents.record('command:team', { botId: rec.id, teamId: team });
+    this.changed(true);
+    return { ok: true, botId: rec.id, name: rec.player.name, teamId: team };
+  }
+
   // Death loot: every real inventory stack a bot carries becomes an ordinary
   // physical world drop at its body position. Called only for lethal combat
   // removal (not /kickbots or other administrative removal).

@@ -331,6 +331,13 @@ back to gameplay as with ordinary chat):
 /spawntree [pine|birch|maple|spruce]                 spawn a real tree where you look
 /spawnhemp                                           spawn a hemp bush where you look
 /groupbuild [compact|shed|lodge|townhouse|tower|auto] [seed]   make ALL free ordinary starter bots one work crew and build a base where you look (no nearby resources required; they explore, find and bootstrap)
+/team <botId> <teamId>                               reassign an existing bot to a 1-24 character team id (two ordinary groups in one room)
+/teambuild <teamId> [compact|shed|lodge|townhouse|tower|auto] [seed]   same as /groupbuild, limited to ordinary starter bots on that team
+/strategy [status [teamId]]                        show Slice E group beliefs, base evidence, intents, decision reasons, armory bills and raid phase
+/strategy auto <teamId> on|off                     enable/disable automatic scouting, strategy and adaptive raids for that team
+/strategy scout <teamId> [targetTeamId] [trips]    order real LOS scouting trips (default 3)
+/strategy raid <teamId> <targetTeamId> [acceptedRisk]   request a raid; refuses or prepares a real package first when unready
+/strategy decide <teamId> | standdown <teamId>     force one strategy decision, or cancel trips/intents/raid and disable auto
 /noclip                                               toggle collision-free 3D flying
 /kickbots                                             remove every bot from the server
 /squad [squadId] <attack|hold|retreat>               set real tactical squad orders (tactics-enabled rooms)
@@ -4474,8 +4481,203 @@ all the work.
   perception at 22 s, claimed stone/cloth at 34.5 s, installed the first new
   piece at 90.4 s and completed 48/48 pieces + 6/6 deployables in a simulated
   158 s with 0 explore failures (3,004 `worker:task` messages total, versus
-  960 in 4 s in the loop). The owner's running 8021 process/state was not
-  modified or restarted.
+960 in 4 s in the loop). The owner's running 8021 process/state was not
+modified or restarted.
+
+### Bot Slice E — scouting, strategy, adaptive raids and home defence (2026-12-24)
+
+Implemented on branch `feature/bot-slice-e` on top of the merged Slice D.5
+master. The full design targets are in
+[`docs/living-bot-plan.md`](docs/living-bot-plan.md#slice-e--scouting-raid-decisions-and-adaptive-raids).
+The previous `/mission` and `/campaign` demos remain unchanged regression
+fixtures; Slice E is the ordinary-economy strategy path.
+
+- **Explicit groups, opt-in strategy.** A group is a bot `teamId` (non-neutral).
+  `/team <botId> <teamId>` moves an existing bot; `/teambuild <teamId> ...`
+  and `/groupbuild ... team:<id>` reuse the whole Slice D.5 work-crew builder
+  for one team only. Strategy is off by default (existing bot tests and
+  players are untouched); `/strategy auto <teamId> on` enables it for that
+  team. Each group has deterministic, inspectable character values
+  (`aggression`, `caution`, `patience`) derived from its team id and used as
+  weights in decisions, never as hard-coded scripts.
+- **Beliefs from real perception only.** `server/agents/strategy.js`
+  (`StrategyRuntime`, `room.agents.strategy`) samples only living members' own
+  WorldView line-of-sight (rotating a few observers at a time; terrain, walls
+  and closed doors still occlude). It records enemy base positions, visible
+  structure parts/types/tiers, door lock/open state, visible containers with
+  their actual contents, visible defenders/tools, first/last seen timestamps
+  and a confidence value. Team members share beliefs; there is no map read and
+  no unseen enemy state. Past attacks update the target team's relationship
+  (`hostile`) and `attackedUs` count. Beliefs, character, base registration,
+  intents and history persist in `Room.exportState()`; trips, claims and
+  active mission controllers are derived and reset on restore.
+- **Scouting is a real activity.** `DiscoveryRuntime`/`WorkerRunner` are not
+  bypassed: a selected member gets an ordinary `WorkerRunner` `goto` script
+  through the shared layered mover to a reachable observation point (a
+  rotating side of a believed base, remembered target, or seeded dry ring
+  point). It observes along the way; a trip can complete, time out, fail or be
+  detected when an enemy with real LOS sees the scout. Partial facts recorded
+  before failure/detection remain. Failed/detected trips back off instead of
+  tight-looping; a fresh target belief with enough confidence ends an
+  automatic scout intent early.
+- **Strategy decisions are explainable.** Every decision records
+  `kind`, target, risk, threshold, expected value, confidence and the reasons
+  it was refused (`risk_above_threshold`, `expected_value_too_low`,
+  `belief_stale`, `raid_package_not_ready`, ...). A group with no intelligence
+  scouts; stale/low-confidence beliefs trigger targeted scouting; a viable
+  target with real readiness launches a raid; otherwise the group records a
+  `prepare` intent or `wait` with the blocking reason. No target/source IDs
+  are scripted into the planner.
+- **Real armory readiness.** When a raid needs a package, the group reuses the
+  existing `BaseManager`/`ProductionPlanner` job ledger against its own real
+  base chest, furnace and known resource/tree sources (from the group's
+  Knowledge records; new sightings are merged as they arrive). The package is
+  `uzi` + `9mm_bullets` per raider, plus `c4` when no unlocked door is known:
+  one C4 is queued as 2000 real gunpowder through chunked BaseManager bills
+  (each under the WorkerRunner step cap). A raid is never launched until
+  `manager.readiness(package)` confirms the actual chest slots; otherwise it
+  stays in `prepare` and reports exactly what is missing. Ordinary bots use
+  the best tool they actually carry (Rock or crafted Stone tools), not a
+  sandbox-granted metal tool.
+- **Adaptive raid executor.** The raid is driven through the existing
+  `MissionController` phases (`preparing -> equipping -> staging -> travel ->
+  breach -> assault -> loot -> returning -> depositing -> complete`) with real
+  withdrawals, navigation, C4, gunfire, death and deposits; the strategy layer
+  supervises it and records every phase. It re-evaluates the entrance from
+  fresh belief: an unlocked door is preferred; a destroyed planned breach
+  target is replaced with another observed wall; if no breach route remains
+  the raid aborts. New defenders / strength can push risk above the accepted
+  threshold, in which case the supervisor aborts and orders survivors to
+  retreat rather than feeding them in. After the breach/squad enters the
+  opened base through the shared mover, and the loot list is refreshed from
+  the actual container when the squad reaches it. A failed/aborted raid is
+  recorded with its reason and puts the target on a cooldown.
+- **Home defence and retaliation.** Real damage evidence (`lastHitBy` /
+  `lastHitAt`) or loss of an owned construction part raises a timed group
+  alert (`security` intent) and marks the attacker's team hostile. Idle team
+  members with a carried ranged weapon register in `TacticalRuntime`; unarmed
+  members may withdraw a real weapon and ammo from the group's own chest
+  through the ordinary WorkerRunner steps (`uzi`/`rifle` plus ammo) and then
+  register. Tool-only members fall back to `DefenseRuntime`. The alert
+  stands down when no member is engaged and its TTL expires, returning to
+  automatic decisions; attacked groups prioritise retaliation because the
+  attacker's belief is now hostile.
+- **Commands.** `/strategy [status [teamId]]` prints group auto/members/
+  character, home chest/furnace, intents, alert, per-team belief bases with
+  confidence/age/parts/locked doors/defenders/loot, last decision with
+  risk/expected value, armory gaps and raid phase. `/strategy auto|scout|raid|
+  decide|standdown` are operator-only and reply privately. `/strategy raid`
+  refuses unknown/stale beliefs and never bypasses readiness; when the package
+  is missing it returns `preparing` and the missing real items. `/teambuild`
+  and `/groupbuild ... team:<id>` were added so two ordinary groups can be
+  formed in one room without touching other teams. `/help` lists them.
+- **Verification.** `node dbg/slice_e_unit.js` — 21/21 deterministic checks:
+  opt-in groups; `/team` + `/strategy auto`; LOS-only beliefs; real WorkerRunner
+  scout trip + detection/partial facts; full automatic raid from beliefs to
+  loot deposit; locked-base refusal/prepare with real chunked C4 armory bills;
+  readiness launch after real stock; breach-wall replan; risk abort/retreat;
+  home-defence alert + real arm-from-own-chest + clear; export → fresh-room
+  restore; operator status/help text; `/teambuild`/team-filter crew selection;
+  a full replanned C4 breach that destroys the second wall and deposits the
+  actual loot. `node dbg/slice_e_browser.js` is the
+  real-Edge probe (two materialized real bases, typed `/strategy auto blue on`,
+  real-time raid, typed `/strategy status blue` rendered in the chat DOM, zero
+  page errors) — **3/3 ALL PASS**. The required real-Edge suite and full unit
+  sweep must be green on the synced branch; see `todo-progress.md` for the
+  exact commands/results.
+- **Boundaries kept.** Raids still use authored mission phase machinery under
+  the new supervisor; there is no LLM/GOAP planner. A group's home site is
+  still chosen by the operator's aim for `/groupbuild`; scouting is local LOS
+  trips, not a global omniscient map. C4 production is deliberately expensive
+  (real 2000 gunpowder) and will make many groups choose to wait/scout rather
+  than raid early. The ordinary economy produces weapons/ammo/C4 through the
+  existing BaseManager bills; it is not free. Persistent factions/traits/
+  history affecting future decisions beyond these fields remain Slice F.
+
+### Bot owner hardening: per-bot bags, door locks, player parity and 10-bot performance (2026-12-24)
+
+Implemented on the same `feature/bot-slice-e` branch after the owner's trial
+report:
+
+- **One real Sleeping Bag per living crew member.** `blueprintDemand` now asks
+  for `max(crewSize, reservedRestSlots)` bags (30 cloth each from real hemp).
+  `ConstructionRuntime` assigns a required bag slot to each crew member and
+  `_matchSlot`/placement require the matching bot's ownership; extra bags are
+  placed in legal free floor/bag poses chosen by `planCrewBagPoses`
+  (ground-floor foundations/floors first, then roof slabs when the crew is
+  bigger than the interior). The bot physically crafts/withdraws and places its
+  own bag. A single builder still needs one. Mid-build restore preserves the
+  extra slots/assignment.
+- **Every built door gets a real Code Lock.** `blueprintDemand` adds one
+  `code_lock` item per required door (100 metal = 100 metal_ore + real furnace
+  fuel wood, smelted in the site furnace). After placing a door, the worker
+  withdraws the real code_lock, runs the existing `lock_door` action (which
+  consumes the item), locks it with the site's deterministic 4-digit
+  `crewLockCode(site)`, and leaves the code lock mounted. The ledger's slot
+  state includes the lock; completion requires every required door locked; a
+  removed/replaced door reopens and gets re-locked. Other crew members do not
+  get free authorization: every member with the site code performs the real
+  `authorize_door` action at the locked door using the ordinary WorkerRunner
+  path (work_crews_unit confirms all four are authorized after the door is
+  locked). `/buildrequest`, `/groupbuild` and `/teambuild` now name the metal
+  requirement; `/buildrequest` refuses if no known metal node is nearby.
+- **Player-identical foundation height rule.** `foundationTerrainFit` mirrors
+  the client's 9-sample `terrainUnder`; `foundationTopRule` accepts only:
+  free placement = local terrain max + 0.3 m, or a shared/snapped top beside an
+  existing same-level foundation within 4.5 m where local slope <= 0.9,
+  ground max <= top - 0.02, top - local ground max <= 1.5 m and top >= local
+  minimum. `resolveBlueprintLevel` computes the highest legal free foundation
+  peak + 0.3 m and proves an adjacency-expanding placement order for the rest;
+  bot planning (`/buildrequest`, `/groupbuild`, `/teambuild`) passes
+  `playerLegal:true` and `createSite` re-checks it. Sandbox `/basegen` keeps its
+  separate 4.5 m relief/deep-skirt allowance. ActionRuntime re-runs the rule at
+  impact for shared/snapped tops, so deleting the neighbour during wind-up
+  refuses the foundation. This removes the old bot-only "up to 4.5 m above
+  local ground" shortcut.
+- **No structural or deployable placement through ANY living body.** A shared
+  body test (`bodyVerticalOverlap`/`bodyHitsPolys`) compares real piece
+  footprint polygons/boxes and vertical bands with every living player and bot
+  (including the placer). Foundations, walls/windows/doorways, floors and
+  stairs all check it at wind-up and impact; deployables use the real furniture
+  footprints/height and also reject the placer, with no after-the-fact
+  push-out. WorkerRunner approach stances use the exact clearance/standoff so
+  the crew walks to a clear ring first instead of spawning a wall on top of a
+  teammate.
+- **10-bot performance.** `WorldView.enemies()` used to build a complete
+  8-category snapshot (all resource/tree/hemp/berry catalogs, deployables,
+  LOS + wall checks, JSON clones) for every living bot every 50 ms. It is now a
+  players-only live LOS scan with the same fields/distance rounding/relation;
+  a neutral or no-hostile room returns the frozen empty array immediately.
+  `snapshot()` now uses grid spatial indexes for all four catalogs, precomputed
+  occluder plans, allocation-free line tests, squared-distance early rejects,
+  no hot-path JSON clones and incremental counts; Knowledge/Discovery avoid
+  double clones and cache exact route costs; perception is deterministically
+  staggered (~1 Hz per bot); discovery reads live WorkerRunner state rather
+  than deep-cloning botTask; DefenseRuntime has a zero-allocation no-enemy
+  path and no longer ping-pongs team alerts between two allies (which had
+  kept workers interrupted forever after an attacker left LOS). `isEngaged`
+  reads the live tactical fighter record instead of cloning it.
+  **Measured by `node --expose-gc dbg/bot_perf_unit.js --scenario=all` on the
+  integrated branch** (`10 bots, 1000 trees / 300 resources / 240 hemp / 120
+  berries, 16 wall pieces, real DustTerrain`, 240 ticks @ 50 ms):
+  - 10 working crew bots: **20.641 -> 0.677 ms/tick mean** (~30x), p95
+    **48.243 -> 2.182 ms**, p99 **52.873 -> 4.323 ms**, allocation
+    **13.6 MB -> 756 KB/tick** (~18x), peak heap 155.5 -> 87.7 MB;
+  - 10 idle bots: **18.262 -> 0.248 ms/tick mean**, p95 **23.274 -> 0.798 ms**;
+  - armed skirmish (10 blue vs 4 red fighters): **25.19 -> 1.642 ms/tick
+    mean**, p95 **45.166 -> 1.734 ms**; the remaining max tick ~259 ms is a
+    one-time new-NavWorld local-graph build spike (also ~325 ms before), not
+    steady-state cost. Clean vs profiled benchmark state digests match.
+  The benchmark is committed as `dbg/bot_perf_unit.js` (scenarios `work`,
+  `idle`, `combat` or `all`).
+- **Verification.** `work_crews_unit` **11/11** now builds a 4-bot compact
+  crew with **4 real bags** (3 ground + 1 roof, each owned/placed by its
+  assigned bot), a **locked door** with all four crew really authorized;
+  `construction_b_unit` **25/25**; new `dbg/bot_build_parity_unit.js` covers
+  the player foundation rule, body overlap, per-bot bag ownership and door
+  locks; `bot_perf_unit.js` passes all scenarios; `slice_e_unit` **21/21**;
+  `slice_e_browser` **3/3**; full unit sweep, required real-Edge suite and
+  updated `work_crews_browser` results are recorded in `todo-progress.md`.
 
 ## Persistent world state
 

@@ -2101,7 +2101,7 @@ function createGameMultiplayer() {
     // /spawnbot needs a real world-space look-ray hit. screenToGround's normal
     // build-aim fallback would invent a point when looking at the sky, so use
     // strict mode: no hit simply sends no target and the server explains why.
-    if (/^\/(?:spawnbot|spawnnode|spawntree|spawnhemp|tactics|basegen|base|mission|campaign|walkto|buildrequest|groupbuild|buildstatus|explore)(?:\s|$)/i.test(raw.trim())) {
+    if (/^\/(?:spawnbot|spawnnode|spawntree|spawnhemp|tactics|basegen|base|mission|campaign|walkto|buildrequest|groupbuild|teambuild|buildstatus|explore)(?:\s|$)/i.test(raw.trim())) {
       // /walkto aims at the surface really under the crosshair (real building
       // meshes first: a ground-floor slab inside a roofed hut, a stair tread,
       // or open ground); the other commands keep the strict height-field hit.
@@ -2110,11 +2110,11 @@ function createGameMultiplayer() {
         : screenToGround(window.innerWidth / 2, window.innerHeight / 2, { strict: true });
       if (hit) payload.target = [+hit.x.toFixed(4), +hit.y.toFixed(4), +hit.z.toFixed(4)];
     }
-    if (/^\/(?:work|buildrequest|groupbuild|buildstatus|explore)(?:\s|$)/i.test(raw.trim())) {
+    if (/^\/(?:work|buildrequest|groupbuild|teambuild|buildstatus|explore)(?:\s|$)/i.test(raw.trim())) {
       const hit = screenToGround(window.innerWidth / 2, window.innerHeight / 2, { strict: true });
       if (hit) {
         payload.target = [+hit.x.toFixed(4), +hit.y.toFixed(4), +hit.z.toFixed(4)];
-        const buildRequestScene = /^\/(?:buildrequest|groupbuild|buildstatus|explore)(?:\s|$)/i.test(raw.trim());
+        const buildRequestScene = /^\/(?:buildrequest|groupbuild|teambuild|buildstatus|explore)(?:\s|$)/i.test(raw.trim());
         const resourceRadius = buildRequestScene ? 56 : 22, treeRadius = buildRequestScene ? 64 : 42;
         // The rendered deterministic scenery is the catalog source for a
         // construction request/status refresh. Only nearby physical identities/

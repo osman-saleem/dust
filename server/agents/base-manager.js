@@ -604,9 +604,14 @@ class BaseManager {
       const isTree = job.params.treeIndex !== undefined;
       const state = isTree ? this.runtime.worldView.treeState(job.params.treeIndex) : this.runtime.worldView.resourceState(job.params.resourceId);
       if (!state || !state.alive) { this._jobFailed(job, 'target_gone', null); continue; }
+      // Ordinary starter bots own Rock + crafted Stone tools, while the
+      // campaign showcase grants metal axe/pickaxe. Pick the best real tool this
+      // worker actually carries instead of assuming a sandbox loadout.
+      const woodTool = countInventory(rec, 'stone_axe') > 0 ? 'stone_axe' : (countInventory(rec, 'axe') > 0 ? 'axe' : 'rock');
+      const nodeTool = countInventory(rec, 'stone_pickaxe') > 0 ? 'stone_pickaxe' : (countInventory(rec, 'pickaxe') > 0 ? 'pickaxe' : 'rock');
       const steps = isTree
-        ? [{ type: 'equip', tool: 'axe', label: 'Take axe' }, { type: 'chopTree', treeIndex: job.params.treeIndex, hits: job.params.hits, label: 'Chop ' + job.params.itemId + ' for ' + job.id }]
-        : [{ type: 'equip', tool: 'pickaxe', label: 'Take pickaxe' }, { type: 'gather', resourceId: job.params.resourceId, hits: job.params.hits, label: 'Harvest ' + job.params.itemId + ' for ' + job.id }];
+        ? [{ type: 'equip', tool: woodTool, label: 'Take ' + woodTool }, { type: 'chopTree', treeIndex: job.params.treeIndex, hits: job.params.hits, label: 'Chop ' + job.params.itemId + ' for ' + job.id }]
+        : [{ type: 'equip', tool: nodeTool, label: 'Take ' + nodeTool }, { type: 'gather', resourceId: job.params.resourceId, hits: job.params.hits, label: 'Harvest ' + job.params.itemId + ' for ' + job.id }];
       const stand = this.plan.returnStands[worker] || this.plan.returnStand;
       if (stand) steps.push({ type: 'goto', point: [stand.x, 0, stand.z], label: 'Return to yard' });
       steps.push({ type: 'deposit', containerUid: job.params.containerUid, itemId: job.params.itemId, label: 'Store ' + job.params.itemId + ' for ' + job.id });

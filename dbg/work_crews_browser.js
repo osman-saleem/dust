@@ -153,7 +153,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
     const saw = {}; const botsWithOrders = new Set(); let maxClaims = 0, maxBuilds = 0, maxDeploys = 0;
     const t0 = Date.now(); let snap = null;
-    while (Date.now() - t0 < 900000) {
+    // A 4-bot compact crew now also mines + smelts 100 metal for the real code
+    // lock (300 s furnace burn) and places 4 bags; real-time completion is
+    // ~15-16 min on normal hardware, so allow 25 min rather than the old 15.
+    while (Date.now() - t0 < 1500000) {
       snap = room.getConstructionSite(siteId); if (!snap) break;
       if (snap.ledger.claims.length > maxClaims) maxClaims = snap.ledger.claims.length;
       for (const c of snap.ledger.claims) { saw[c.kind] = true; botsWithOrders.add(c.botId); }

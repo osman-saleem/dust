@@ -1052,7 +1052,7 @@ function siteObstacleCircles(room) {
 // Preflight the whole footprint against the real terrain and room before
 // placing a single record. The target is the outside threshold of the main
 // entrance; the base extends away from the player and faces its requester.
-function planBlueprintSiteAtYaw(room, blueprint, target, yaw, sampler, extraObstacles = []) {
+function planBlueprintSiteAtYaw(room, blueprint, target, yaw, sampler, extraObstacles = [], options = {}) {
   const placement = { x: target.x, z: target.z, yaw };
   const geo = baseBlueprints.worldGeometry(blueprint, placement);
   const limit = terrain.WORLD_SIZE / 2 - 4;
@@ -1076,8 +1076,23 @@ function planBlueprintSiteAtYaw(room, blueprint, target, yaw, sampler, extraObst
     // skirt on its downhill cells, each extending to its own local ground.
     foundationBottoms[f.partId] = localLow - 0.6;
   }
-  if (!Number.isFinite(peak) || peak - low > BASEGEN_MAX_RELIEF + 1e-9) return { ok: false, reason: 'The ground is too steep for one shared floor level here (height range ' + (peak - low).toFixed(2) + ' m).' };
-  const baseY = peak + 0.3;
+  if (!Number.isFinite(peak)) return { ok: false, reason: 'The terrain here could not be sampled.' };
+  // Bots must obey the same foundation top rules as a player: local terrain
+  // max + 0.3 for a free foundation, or a shared level only beside an
+  // adjacent same-level foundation within 4.5 m (slope <= 0.9, step above
+  // local ground <= 1.5 m). ConstructionRuntime owns the same resolver and
+  // createSite re-checks it, so planning can never accept a bot-only height.
+  const playerLegal = options && options.playerLegal === true;
+  const level = playerLegal && typeof construction.resolveBlueprintLevel === 'function'
+    ? construction.resolveBlueprintLevel(blueprint, placement, sampler, [...room.world.builds.values()])
+    : null;
+  if (level) {
+    if (!level.ok) return { ok: false, reason: 'The ground here cannot support this base under the player foundation rules (' + level.reason + ').' };
+    peak = level.peak; low = level.low;
+  } else if (peak - low > BASEGEN_MAX_RELIEF + 1e-9) {
+    return { ok: false, reason: 'The ground is too steep for one shared floor level here (height range ' + (peak - low).toFixed(2) + ' m).' };
+  }
+  const baseY = level ? level.baseY : peak + 0.3;
   let maxRise = -Infinity;
   const seenPerEntrance = new Map();
   for (const p of geo.approach) {
@@ -1106,7 +1121,7 @@ function planBlueprintSiteAtYaw(room, blueprint, target, yaw, sampler, extraObst
 // other orientations and prefer the one with the easiest uphill-side entry.
 // Each foundation then follows its own local ground depth under the shared
 // finished floor, so slopes become retaining plinths instead of refusals.
-function planBlueprintSite(room, blueprint, target, player, sampler = terrain.sampleTerrain, extraObstacles = []) {
+function planBlueprintSite(room, blueprint, target, player, sampler = terrain.sampleTerrain, extraObstacles = [], options = {}) {
   const dx = player.x - target.x, dz = player.z - target.z;
   if (Math.hypot(dx, dz) < 0.05) return { ok: false, reason: 'Aim a little further in front of you.' };
   const preferredYaw = Math.atan2(dx, dz), yaws = [preferredYaw];
@@ -1121,7 +1136,7 @@ function planBlueprintSite(room, blueprint, target, player, sampler = terrain.sa
     const origin = { x: target.x + awayX * distance, z: target.z + awayZ * distance };
     const candidates = [];
     for (const yaw of yaws) {
-      const fit = planBlueprintSiteAtYaw(room, blueprint, origin, yaw, sampler, extraObstacles);
+      const fit = planBlueprintSiteAtYaw(room, blueprint, origin, yaw, sampler, extraObstacles, options);
       if (!fit.ok) { last = fit; continue; }
       fit.shift = distance;
       if (yaw === preferredYaw) return fit;
@@ -1171,7 +1186,7 @@ function selectTerrainBlueprint(room, target, player, style, seed, options = {})
       const variantSeed = i === 0 ? actualSeed : actualSeed.slice(0, 72) + '#' + i;
       let candidate;
       try { candidate = baseBlueprints.generateBlueprint({ style: tryStyle, seed: variantSeed }); } catch (e) { continue; }
-      const fit = planBlueprintSite(room, candidate, target, player);
+      const fit = planBlueprintSite(room, candidate, target, player, undefined, [], { playerLegal: botOnly });
       if (fit.ok) return { ok: true, blueprint: candidate, site: { ...fit, compact: candidate.style === 'compact' }, requestedStyle: style, terrainFit: candidate.style === 'compact' ? 'compact-1x2' : 'shared-level' };
       lastReason = fit.reason;
     }
@@ -1467,7 +1482,7 @@ function navMeshCommand(room, client, args) {
 // The request never installs a base or stocks materials. The selected existing
 // bot gathers, crafts, hauls and installs everything through real actions.
 // /buildstatus and /buildstop are normal inspection/control commands.
-const BUILD_USAGE = 'Slice B construction: /buildrequest [compact|shed|lodge|townhouse|tower|auto] [seed] - aim at open ground near trees, ore and wild hemp; assigns an existing ordinary bot (spawn one with /spawnbot first; ordinary builders start with only Rock + Torch, no free axe/pickaxe) to a seeded, terrain-fitted >=1x2 blueprint through real work orders. The builder first gathers a rock-only bootstrap, then crafts and equips Stone Axe + Stone Pickaxe (200 wood + 100 stone each) and uses them for the main gathering. Every bot target requires the old package plus a Sleeping Bag (30 cloth from hemp) and a Tool Cupboard (1000 wood, foundation/floor only). It never spawns a builder or materialises/stocks anything; the 1x1 hut is sandbox-only (/basegen hut) and /buildrequest hut is refused. /buildstatus [siteId] - inspect target parts/installed UIDs, delivered chest stock, carried stock, bootstrap state, current work order, raw/production needs and last error. /buildstop [siteId|all] - pause the site work orders; installed pieces and stock stay in the world.';
+const BUILD_USAGE = 'Slice B construction: /buildrequest [compact|shed|lodge|townhouse|tower|auto] [seed] - aim at open ground near trees, ore and wild hemp; assigns an existing ordinary bot (spawn one with /spawnbot first; ordinary builders start with only Rock + Torch, no free axe/pickaxe) to a seeded, terrain-fitted >=1x2 blueprint through real work orders. The builder first gathers a rock-only bootstrap, then crafts and equips Stone Axe + Stone Pickaxe (200 wood + 100 stone each) and uses them for the main gathering. Every bot target requires the old package plus one Sleeping Bag per living crew member (30 cloth from hemp each), a Tool Cupboard (1000 wood, foundation/floor only), and a real Code Lock on every door (one code_lock item each: 100 metal smelted from metal ore). It never spawns a builder or materialises/stocks anything; the 1x1 hut is sandbox-only (/basegen hut) and /buildrequest hut is refused. /buildstatus [siteId] - inspect target parts/installed UIDs, delivered chest stock, carried stock, bootstrap state, current work order, raw/production needs and last error. /buildstop [siteId|all] - pause the site work orders; installed pieces and stock stay in the world.';
 
 // Shared parsing / target / scene-provision / terrain-preflight work for the
 // /buildrequest path. The caller materialises nothing; every piece is later
@@ -1559,7 +1574,7 @@ function prepareBlueprintCommand(room, client, args, payload, options = {}) {
     const variantSeed = variant === 0 ? seed : (seed.slice(0, 72) + '#' + variant);
     let candidate;
     try { candidate = baseBlueprints.generateBlueprint({ style: tryStyle, seed: variantSeed }); } catch (e) { lastFitReason = (e && e.message) || 'generation failed'; return null; }
-    const fitTry = planBlueprintSite(room, candidate, target, client.player, undefined, blockers);
+    const fitTry = planBlueprintSite(room, candidate, target, client.player, undefined, blockers, { playerLegal: true });
     if (!fitTry.ok) { lastFitReason = fitTry.reason; return null; }
     return { blueprint: candidate, fit: fitTry, requestedStyle: style, terrainFit: tryStyle === 'compact' ? 'compact-1x2' : 'shared-level' };
   };
@@ -1644,7 +1659,7 @@ function buildRequestCommand(room, client, args, payload) {
   if (!started.ok) return fail('Could not create the construction request: ' + started.reason);
   room._lastConstructionSiteId = started.siteId;
   const snap = started.snapshot;
-  const message = 'Build request [' + seq + '] started: ' + snap.title + ' (' + snap.style + ', seed ' + seed + ', ' + snap.progress.partsTotal + ' pieces + ' + snap.progress.slotsTotal + ' required deployables including a Sleeping Bag + Tool Cupboard; >=1x2 footprint). Assigned existing ordinary bot ' + builder.player.name + ' (' + builder.id + ') through the normal work-order ledger; no bot was spawned and nothing is built or stocked yet. It starts with only the Rock + Torch starter kit: first a rock-only bootstrap (17 tree hits -> 425 wood, 6 stone-node hits -> 214 stone), then it crafts and equips Stone Axe + Stone Pickaxe and gathers the rest with those stone tools. It knows ' + sources.trees.length + ' tree(s), ' + sources.resources.length + ' resource node(s) and ' + sources.hemp.length + ' hemp plant(s). Raw demand: ' + Object.entries(demand.rawNeeds).map(([k, v]) => k + ' ' + v).join(', ') + ' (total harvest incl. bootstrap: wood ' + demand.bootstrap.wood.hits + ' rock tree hits + ' + demand.harvest.wood.hits + ' stone-axe tree hits, stone ' + demand.bootstrap.stone.hits + ' rock node hits + ' + demand.harvest.stone.hits + ' stone-pickaxe hits, cloth ' + demand.harvest.cloth.hempPlants + ' hemp plants). Watch it choose work: /buildstatus ' + started.siteId + '. /buildstop ' + started.siteId + ' pauses the site.';
+  const message = 'Build request [' + seq + '] started: ' + snap.title + ' (' + snap.style + ', seed ' + seed + ', ' + snap.progress.partsTotal + ' pieces + ' + snap.progress.slotsTotal + ' required deployables including a Sleeping Bag + Tool Cupboard + a real Code Lock on every door; >=1x2 footprint). Assigned existing ordinary bot ' + builder.player.name + ' (' + builder.id + ') through the normal work-order ledger; no bot was spawned and nothing is built or stocked yet. It starts with only the Rock + Torch starter kit: first a rock-only bootstrap (17 tree hits -> 425 wood, 6 stone-node hits -> 214 stone), then it crafts and equips Stone Axe + Stone Pickaxe and gathers the rest with those stone tools. It knows ' + sources.trees.length + ' tree(s), ' + sources.resources.length + ' resource node(s) and ' + sources.hemp.length + ' hemp plant(s). Raw demand: ' + Object.entries(demand.rawNeeds).map(([k, v]) => k + ' ' + v).join(', ') + ' (total harvest incl. bootstrap: wood ' + demand.bootstrap.wood.hits + ' rock tree hits + ' + demand.harvest.wood.hits + ' stone-axe tree hits, stone ' + demand.bootstrap.stone.hits + ' rock node hits + ' + demand.harvest.stone.hits + ' stone-pickaxe hits, cloth ' + demand.harvest.cloth.hempPlants + ' hemp plants). Watch it choose work: /buildstatus ' + started.siteId + '. /buildstop ' + started.siteId + ' pauses the site.';
   systemMessage(room, null, message, true);
   room.agents.record('command:buildrequest', { by: client.id, siteId: started.siteId, botId: builder.id, style, seed, rawNeeds: demand.rawNeeds, sources: {}, bootstrap: demand.bootstrap, harvest: demand.harvest });
   return { handled: true, command: 'buildrequest', ok: true, seq, siteId: started.siteId, botId: builder.id, style, requestedStyle: plan.requestedStyle || style, seed, blueprint, placement: fit.placement, snapshot: snap, message };
@@ -1656,19 +1671,34 @@ function buildRequestCommand(room, client, args, payload) {
 // the island from what they actually perceive while the client streams the
 // deterministic scenery around each bot. All crew members gather, haul, craft
 // and install through the ordinary ConstructionRuntime ledger.
-const GROUP_BUILD_USAGE = 'Slice D.5 work crews: /groupbuild [compact|shed|lodge|townhouse|tower|auto] [seed] - aim at open dry ground. Assigns ALL available ordinary starter bots (Rock + Torch, not already in another active crew, not tactical fighters or busy with another job) as one crew on a seeded, terrain-fitted >=1x2 blueprint. No trees, ore or hemp are required near the site: each member first bootstraps their own Stone Axe + Stone Pickaxe + build plan with the rock, then the crew explores outward using real perception/knowledge and gathers, crafts, delivers and builds together. The site starts with no known resource sources. /buildstatus [siteId] shows crew roles/state; /buildstop [siteId|all] pauses every member\'s orders. The 1x1 hut stays sandbox-only.';
+const GROUP_BUILD_USAGE = 'Slice D.5 work crews: /groupbuild [compact|shed|lodge|townhouse|tower|auto] [seed] - aim at open dry ground. Assigns ALL available ordinary starter bots (Rock + Torch, not already in another active crew, not tactical fighters or busy with another job) as one crew on a seeded, terrain-fitted >=1x2 blueprint. No trees, ore or hemp are required near the site: each member first bootstraps their own Stone Axe + Stone Pickaxe + build plan with the rock, then the crew explores outward using real perception/knowledge and gathers, crafts, delivers and builds together. The site starts with no known resource sources. /buildstatus [siteId] shows crew roles/state; /buildstop [siteId|all] pauses every member\'s orders. Every crew member gets their own Sleeping Bag and every built door gets a real code lock (one code_lock item each). The 1x1 hut stays sandbox-only.';
 
-function groupBuildCommand(room, client, args, payload) {
+function groupBuildCommand(room, client, args, payload, options = {}) {
   const fail = (text) => { systemMessage(room, client, text); return { handled: true, command: 'groupbuild', ok: false, reason: text, message: text }; };
-  const preParts = String(args || '').trim().split(/\s+/).filter(Boolean);
+  // `/groupbuild ... team:<id>` and `/teambuild <teamId> ...` reuse this whole
+  // crew flow with one team filter; the token is stripped before blueprint
+  // argument parsing so style/seed keep their normal positions.
+  let rawArgs = String(args || '');
+  let teamFilter = options.teamId ? String(options.teamId) : null;
+  const rawTokens = rawArgs.trim().split(/\s+/).filter(Boolean);
+  if (!teamFilter) {
+    const teamToken = rawTokens.find((t) => /^team:/i.test(t));
+    if (teamToken) {
+      teamFilter = teamToken.slice(5);
+      if (!/^[A-Za-z0-9_-]{1,24}$/.test(teamFilter)) return fail('Bad team filter "' + teamFilter + '". Use team:<1-24 letters, digits, _ or ->.');
+      rawArgs = rawTokens.filter((t) => t !== teamToken).join(' ');
+    }
+  }
+  const preParts = rawArgs.trim().split(/\s+/).filter(Boolean);
   const preStyle = (preParts[0] || 'auto').toLowerCase();
   if (preStyle === 'help' || preStyle === '?') { systemMessage(room, client, GROUP_BUILD_USAGE); return { handled: true, command: 'groupbuild', ok: true, help: true, message: GROUP_BUILD_USAGE }; }
   const holdsStarterTools = (rec) => Array.isArray(rec && rec.inventory) && ['rock', 'torch'].every((id) => rec.inventory.some((s) => s && s.id === id && s.count > 0));
   const allBots = [...room.agents.bots.values()];
   const living = allBots.filter((rec) => rec.player && rec.player.alive !== false && rec.player.health > 0);
-  const ordinary = living.filter(holdsStarterTools);
+  const ordinaryAll = living.filter(holdsStarterTools);
+  const ordinary = teamFilter ? ordinaryAll.filter((rec) => String(rec.player.teamId || 'neutral') === teamFilter) : ordinaryAll;
   if (!allBots.length) return fail('No existing bot is available for /groupbuild. Spawn ordinary bots with /spawnbot first (Rock + Torch starter kit), then aim at open ground and retry.');
-  if (!ordinary.length) return fail('No existing living bot carries the ordinary Rock + Torch starter kit. Spawn bots with /spawnbot first; /groupbuild never spawns or equips a crew.');
+  if (!ordinary.length) return fail(teamFilter ? 'No existing living ordinary Rock + Torch starter bot belongs to team "' + teamFilter + '". Assign bots with /team <botId> ' + teamFilter + ' or spawn fresh bots with /spawnbot.' : 'No existing living bot carries the ordinary Rock + Torch starter kit. Spawn bots with /spawnbot first; /groupbuild never spawns or equips a crew.');
   const crewBusy = new Set();
   for (const s of room.agents.constructions.list()) {
     if (s.status === 'complete') continue;
@@ -1689,7 +1719,7 @@ function groupBuildCommand(room, client, args, payload) {
     eligible.push(rec);
   }
   if (!eligible.length) return fail('No free ordinary starter bot is available for /groupbuild: all are already in an active crew/site, are tactical fighters, or are busy with another job. Finish or stop that work, or spawn fresh bots with /spawnbot.');
-  const plan = prepareBlueprintCommand(room, client, args, payload, { tag: '/groupbuild', discovery: true });
+  const plan = prepareBlueprintCommand(room, client, rawArgs, payload, { tag: options.tag || '/groupbuild', discovery: true });
   if (!plan.ok) return fail(plan.reason);
   if (plan.help) { systemMessage(room, client, plan.message); return { handled: true, command: 'groupbuild', ok: true, help: true, message: plan.message }; }
   const { style, seed, target, blueprint, fit } = plan;
@@ -1711,10 +1741,22 @@ function groupBuildCommand(room, client, args, payload) {
   const rawText = Object.entries(crewDemand.rawNeeds || {}).map(([k, v]) => k + ' ' + v).join(', ');
   const crewList = crew.map((r, i) => r.player.name + ' (' + r.id + (i === 0 ? ' lead' : '') + ')').join(', ');
   const skippedText = skipped.length ? ' Skipped ' + skipped.length + ' non-free bot(s): ' + skipped.map((s) => s.botId + ' (' + s.reason + ')').join(', ') + '.' : '';
-  const message = 'Group build [' + seq + '] started: ' + started.snapshot.title + ' (' + started.snapshot.style + ', seed ' + seed + ', ' + started.snapshot.progress.partsTotal + ' pieces + ' + started.snapshot.progress.slotsTotal + ' required deployables). Crew of ' + crew.length + ': ' + crewList + '. All are ordinary Rock + Torch starter bots. No nearby resources required and no source list is pre-filled: each member bootstraps their OWN stone tools + build plan (420 wood + 200 stone harvested with the rock), then the crew explores using real perception/knowledge, gathers, crafts, delivers and installs together through the ordinary work-order ledger. Total crew raw demand incl. every member\'s bootstrap kit: ' + rawText + '. Watch them choose work: /buildstatus ' + started.siteId + '. /buildstop ' + started.siteId + ' pauses the site. ' + yielded.filter((y) => y.cancelled).length + ' self-directed explore job(s) were yielded to the crew.' + skippedText;
+  const message = 'Group build [' + seq + '] started: ' + started.snapshot.title + ' (' + started.snapshot.style + ', seed ' + seed + ', ' + started.snapshot.progress.partsTotal + ' pieces + ' + started.snapshot.progress.slotsTotal + ' required deployables, including one Sleeping Bag per crew member and a real code lock on every door). Crew of ' + crew.length + ': ' + crewList + '.' + (teamFilter ? ' Team filter: ' + teamFilter + '.' : '') + ' All are ordinary Rock + Torch starter bots. No nearby resources required and no source list is pre-filled: each member bootstraps their OWN stone tools + build plan (420 wood + 200 stone harvested with the rock), then the crew explores using real perception/knowledge, gathers, crafts, delivers and installs together through the ordinary work-order ledger. Total crew raw demand incl. every member\'s bootstrap kit: ' + rawText + '. Watch them choose work: /buildstatus ' + started.siteId + '. /buildstop ' + started.siteId + ' pauses the site. ' + yielded.filter((y) => y.cancelled).length + ' self-directed explore job(s) were yielded to the crew.' + skippedText;
   systemMessage(room, null, message, true);
-  room.agents.record('command:groupbuild', { by: client.id, siteId: started.siteId, leaderId: leader.id, crew: crew.map((r) => r.id), style, seed, rawNeeds: crewDemand.rawNeeds, sources: {}, skipped });
-  return { handled: true, command: 'groupbuild', ok: true, seq, siteId: started.siteId, leaderId: leader.id, crew: crew.map((r) => r.id), botId: leader.id, style, requestedStyle: plan.requestedStyle || style, seed, blueprint, placement: fit.placement, snapshot: started.snapshot, skipped, message };
+  room.agents.record('command:groupbuild', { by: client.id, siteId: started.siteId, leaderId: leader.id, crew: crew.map((r) => r.id), teamFilter, style, seed, rawNeeds: crewDemand.rawNeeds, sources: {}, skipped });
+  return { handled: true, command: 'groupbuild', ok: true, seq, siteId: started.siteId, leaderId: leader.id, crew: crew.map((r) => r.id), teamFilter, botId: leader.id, style, requestedStyle: plan.requestedStyle || style, seed, blueprint, placement: fit.placement, snapshot: started.snapshot, skipped, message };
+}
+
+function teamBuildCommand(room, client, args, payload) {
+  const parts = String(args || '').trim().split(/\s+/).filter(Boolean);
+  const teamId = parts.shift() || '';
+  if (!/^[A-Za-z0-9_-]{1,24}$/.test(teamId) || teamId === 'neutral') {
+    const message = 'Usage: /teambuild <teamId> [compact|shed|lodge|townhouse|tower|auto] [seed] - aim at open dry ground. Same as /groupbuild, but only for ordinary starter bots on that team.';
+    systemMessage(room, client, message);
+    return { handled: true, command: 'teambuild', ok: false, reason: 'usage', message };
+  }
+  const res = groupBuildCommand(room, client, parts.join(' '), payload, { teamId, tag: '/teambuild' });
+  return { ...res, command: 'teambuild' };
 }
 
 function buildStatusCommand(room, client, args, payload = {}) {
@@ -1905,6 +1947,73 @@ function knowledgeCommand(room, client, args) {
   return { handled: true, command: 'knowledge', ok: true, message: text, snapshot: k, discovery: db, defense: ds };
 }
 
+// `/team <botId> <teamId>` reassigns an existing bot's replicated team so two
+// ordinary groups can live in one room. `/strategy` is the Slice E observer and
+// operator surface: group beliefs, scouting orders, strategy decisions and
+// adaptive raid status all come from the real StrategyRuntime state.
+const STRATEGY_USAGE = 'Usage: /strategy [status [teamId]] | /strategy auto <teamId> on|off | /strategy scout <teamId> [targetTeamId] [trips] | /strategy raid <teamId> <targetTeamId> [acceptedRisk] | /strategy decide <teamId> | /strategy standdown <teamId>.';
+function teamCommand(room, client, args) {
+  const parts = String(args || '').trim().split(/\s+/).filter(Boolean);
+  if (parts.length !== 2) {
+    const message = 'Usage: /team <botId> <teamId> - reassign an existing bot to a 1-24 character team id (letters, digits, _ or -).';
+    systemMessage(room, client, message);
+    return { handled: true, command: 'team', ok: false, reason: 'usage', message };
+  }
+  const res = room.setBotTeam(parts[0], parts[1]);
+  if (!res.ok) {
+    const message = res.reason === 'unknown_bot' ? 'Unknown bot "' + parts[0] + '". Use /buildstatus or /knowledge to find a bot id.' : 'Bad team id "' + parts[1] + '". Use 1-24 letters, digits, _ or -.';
+    systemMessage(room, client, message);
+    return { handled: true, command: 'team', ok: false, reason: res.reason, message };
+  }
+  const message = 'Reassigned ' + res.name + ' (' + res.botId + ') to team "' + res.teamId + '".';
+  systemMessage(room, client, message);
+  return { handled: true, command: 'team', ok: true, botId: res.botId, teamId: res.teamId, message };
+}
+
+function strategyCommand(room, client, args) {
+  const strategy = room.agents && room.agents.strategy;
+  if (!strategy) { const message = 'Strategy runtime is unavailable in this room.'; systemMessage(room, client, message); return { handled: true, command: 'strategy', ok: false, reason: 'unavailable', message }; }
+  const tokens = String(args || '').trim().split(/\s+/).filter(Boolean);
+  const sub = (tokens[0] || 'status').toLowerCase();
+  const send = (res) => {
+    const message = res && res.message ? res.message : (res && res.text) || 'No strategy state.';
+    systemMessage(room, client, message);
+    return { handled: true, command: 'strategy', ...res, message };
+  };
+  if (sub === 'status' || sub === 'beliefs') {
+    const teamId = tokens[1] ? tokens[1].toLowerCase() : '';
+    if (teamId) {
+      const res = strategy.describe(teamId);
+      if (!res) return send({ ok: false, reason: 'unknown_group', message: 'No strategy group "' + teamId + '". ' + STRATEGY_USAGE });
+      return send({ ok: true, teamId, text: res.text, snapshot: res.snapshot });
+    }
+    const list = strategy.status();
+    const text = list.length ? list.map((s) => strategy.describe(s.teamId).text).join(' ') : 'No strategy groups exist yet. Spawn/team bots, then use /strategy auto <teamId> on. ' + STRATEGY_USAGE;
+    return send({ ok: true, status: list, text });
+  }
+  if (sub === 'auto') {
+    const teamId = tokens[1] || '', state = (tokens[2] || '').toLowerCase();
+    if (!teamId || !['on', 'off', 'true', 'false', '1', '0'].includes(state)) return send({ ok: false, reason: 'usage', message: 'Usage: /strategy auto <teamId> on|off. ' + STRATEGY_USAGE });
+    const res = strategy.enableGroup(teamId, state === 'on' || state === 'true' || state === '1');
+    return send(res);
+  }
+  if (sub === 'scout') {
+    const teamId = tokens[1] || '', target = tokens[2] || '', trips = tokens[3];
+    const res = strategy.requestScout(teamId, target || undefined, trips === undefined ? undefined : Number(trips));
+    return send(res);
+  }
+  if (sub === 'raid') {
+    const teamId = tokens[1] || '', target = tokens[2] || '', riskTok = tokens[3];
+    const risk = riskTok === undefined ? undefined : Number(riskTok);
+    if (riskTok !== undefined && (!Number.isFinite(risk) || risk < 0.05 || risk > 1.5)) return send({ ok: false, reason: 'usage', message: 'acceptedRisk must be a number from 0.05 to 1.5. ' + STRATEGY_USAGE });
+    const res = strategy.requestRaid(teamId, target, risk);
+    return send(res);
+  }
+  if (sub === 'decide') { const res = strategy.forceDecision(tokens[1] || ''); return send(res); }
+  if (sub === 'standdown') { const res = strategy.standDown(tokens[1] || ''); return send(res); }
+  return send({ ok: false, reason: 'usage', message: STRATEGY_USAGE });
+}
+
 // Returns {handled:true, command, ok, ...}; non-slash text is not handled here.
 function handleChatCommand(room, client, text, payload = {}) {
   const raw = typeof text === 'string' ? text.trim() : '';
@@ -1943,6 +2052,9 @@ function handleChatCommand(room, client, text, payload = {}) {
   if (command === 'buildstatus') return buildStatusCommand(room, client, args, payload && typeof payload === 'object' ? payload : {});
   if (command === 'buildstop') return buildStopCommand(room, client, args);
   if (command === 'groupbuild') return groupBuildCommand(room, client, args, payload && typeof payload === 'object' ? payload : {});
+  if (command === 'teambuild') return teamBuildCommand(room, client, args, payload && typeof payload === 'object' ? payload : {});
+  if (command === 'team') return teamCommand(room, client, args);
+  if (command === 'strategy') return strategyCommand(room, client, args);
   if (command === 'explore') return exploreCommand(room, client, args, payload && typeof payload === 'object' ? payload : {});
   if (command === 'knowledge') return knowledgeCommand(room, client, args);
   if (command === 'operator') return operatorCommand(room, client, args);
@@ -1958,7 +2070,7 @@ function handleChatCommand(room, client, text, payload = {}) {
     return { handled: true, command: 'noclip', ok: true, enabled: !!client.noclip, message };
   }
   if (command === 'help') {
-    const message = 'Commands (operators only): /spawnbot [name] - standing bot with the rock+torch starter kit where you look. /buildrequest [compact|shed|lodge|townhouse|tower|auto] [seed] - assign a seeded >=1x2 blueprint (required Sleeping Bag + Tool Cupboard; builder starts with Rock + Torch and bootstraps Stone Axe + Stone Pickaxe) to an existing ordinary bot through normal work orders (never spawns or materialises; use /spawnbot first; the 1x1 hut is sandbox-only and refused). /groupbuild [compact|shed|lodge|townhouse|tower|auto] [seed] - assign ALL available ordinary starter bots as one crew to a base where you look; no nearby resources are required, every member bootstraps their own stone tools + build plan and the crew searches the island for wood, stone and cloth, gathers, crafts, hauls and installs together. /buildstatus [siteId] - inspect a construction site. /buildstop [siteId|all] - pause its work. /basegen [style] [seed] - generate a walkable base blueprint and place it on the ground where you look (styles: ' + baseBlueprints.STYLES.join(', ') + '; compact = 1x2 bunk, hut = sandbox-only 1x1 never accepted as a bot target; /basegen help for details). /work [name] - ordinary Rock + Torch Miner job beside ore (rock mining, 50% yield). /spawnnode [stone|metal|sulfur|high_quality_metal] - ore where you look. /spawntree [pine|birch|maple|spruce] - tree where you look. /spawnhemp - hemp where you look. /noclip - toggle collision-free flying (WASD, Space/Ctrl, Shift faster). /kickbots - remove every bot. /give [item] [amount] - give yourself any item at any stack size (amount defaults to 1). /day - make it daytime. /night - make it nighttime. /squad [squadId] <attack|hold|retreat> - set tactical squad orders. /formation <squadId> <line|column|wedge> [spacing] - set opt-in squad formation. /role <botId> <leader|follower|flanker> - assign a fighter role. /tactics [rifle|bow|patrol] - start a tactical bot demo where you look (default rifle skirmish; bow = archer vs rifleman; patrol = blue squad walking a loop). /base [quick|raid] - SANDBOX FIXTURE production demo yard where you look (quick = build_plan craft; raid = gunpowder x5 -> rifle_ammo x1 chain on a real furnace); it grants its workers free metal axe + pickaxe and is not the construction economy path. /mission [status] - start a full two-base raid demo where you look (ready chest -> equip -> stage -> travel -> C4 breach -> assault -> loot -> return -> deposit); status prints its live phase. /campaign [status] - SANDBOX FIXTURE: start the full autonomous two-base arms race in a fresh room (grants its four workers free metal axe + pickaxe; not the construction economy path): both bots-only bases really gather raw nodes/trees, smelt and craft their own uzi+ammo package; Blue launches the raid when readiness passes and Red defends with its produced package; status reports both bases, production and defense. /walkto [botId] [x z [storey]|stop] - walk a free /spawnbot bot to the ground you are aiming at or to explicit world X Z; optional 0-based storey picks a building floor (0=ground); with no botId uses the latest bot you spawned; stop cancels. It enters /basegen bases through their real doors (auto open/cross/close), follows real floor heights and stairs. /navstatus [botId] - show the walk status of that bot including storey/surface, door state, remaining waypoints/distance and last path stats. /navmesh [on|off|toggle] [radiusMeters] - toggle a nearby-only overlay of the navmesh points bots see (default 12 m, max 80 m): green terrain, cyan storey 0, orange storey 1, magenta storey 2, yellow storey 3, violet storey 4, teal storey 5+, red = blocked by live scenery. /operator list | grant <playerId> | revoke <playerId> - list players with stable IDs; grant or revoke operator status. /explore [on|off] [botId|all] - Slice C self-directed bots: register the nearby scene as world truth, then let the bot perceive, remember, claim and forage/eat real food. /knowledge [botId] - inspect that bot and its limited knowledge, claims, failures, needs and current exploration job. /help - show this.';
+    const message = 'Commands (operators only): /spawnbot [name] - standing bot with the rock+torch starter kit where you look. /buildrequest [compact|shed|lodge|townhouse|tower|auto] [seed] - assign a seeded >=1x2 blueprint (required Sleeping Bag + Tool Cupboard per bot plus a real Code Lock on every door; builder starts with Rock + Torch and bootstraps Stone Axe + Stone Pickaxe) to an existing ordinary bot through normal work orders (never spawns or materialises; use /spawnbot first; the 1x1 hut is sandbox-only and refused). /groupbuild [compact|shed|lodge|townhouse|tower|auto] [seed] - assign ALL available ordinary starter bots as one crew to a base where you look; no nearby resources are required, every member bootstraps their own stone tools + build plan and the crew searches the island for wood, stone and cloth, gathers, crafts, hauls and installs together. /buildstatus [siteId] - inspect a construction site. /buildstop [siteId|all] - pause its work. /basegen [style] [seed] - generate a walkable base blueprint and place it on the ground where you look (styles: ' + baseBlueprints.STYLES.join(', ') + '; compact = 1x2 bunk, hut = sandbox-only 1x1 never accepted as a bot target; /basegen help for details). /work [name] - ordinary Rock + Torch Miner job beside ore (rock mining, 50% yield). /spawnnode [stone|metal|sulfur|high_quality_metal] - ore where you look. /spawntree [pine|birch|maple|spruce] - tree where you look. /spawnhemp - hemp where you look. /noclip - toggle collision-free flying (WASD, Space/Ctrl, Shift faster). /kickbots - remove every bot. /give [item] [amount] - give yourself any item at any stack size (amount defaults to 1). /day - make it daytime. /night - make it nighttime. /squad [squadId] <attack|hold|retreat> - set tactical squad orders. /formation <squadId> <line|column|wedge> [spacing] - set opt-in squad formation. /role <botId> <leader|follower|flanker> - assign a fighter role. /tactics [rifle|bow|patrol] - start a tactical bot demo where you look (default rifle skirmish; bow = archer vs rifleman; patrol = blue squad walking a loop). /base [quick|raid] - SANDBOX FIXTURE production demo yard where you look (quick = build_plan craft; raid = gunpowder x5 -> rifle_ammo x1 chain on a real furnace); it grants its workers free metal axe + pickaxe and is not the construction economy path. /mission [status] - start a full two-base raid demo where you look (ready chest -> equip -> stage -> travel -> C4 breach -> assault -> loot -> return -> deposit); status prints its live phase. /campaign [status] - SANDBOX FIXTURE: start the full autonomous two-base arms race in a fresh room (grants its four workers free metal axe + pickaxe; not the construction economy path): both bots-only bases really gather raw nodes/trees, smelt and craft their own uzi+ammo package; Blue launches the raid when readiness passes and Red defends with its produced package; status reports both bases, production and defense. /walkto [botId] [x z [storey]|stop] - walk a free /spawnbot bot to the ground you are aiming at or to explicit world X Z; optional 0-based storey picks a building floor (0=ground); with no botId uses the latest bot you spawned; stop cancels. It enters /basegen bases through their real doors (auto open/cross/close), follows real floor heights and stairs. /navstatus [botId] - show the walk status of that bot including storey/surface, door state, remaining waypoints/distance and last path stats. /navmesh [on|off|toggle] [radiusMeters] - toggle a nearby-only overlay of the navmesh points bots see (default 12 m, max 80 m): green terrain, cyan storey 0, orange storey 1, magenta storey 2, yellow storey 3, violet storey 4, teal storey 5+, red = blocked by live scenery. /operator list | grant <playerId> | revoke <playerId> - list players with stable IDs; grant or revoke operator status. /explore [on|off] [botId|all] - Slice C self-directed bots: register the nearby scene as world truth, then let the bot perceive, remember, claim and forage/eat real food. /knowledge [botId] - inspect that bot and its limited knowledge, claims, failures, needs and current exploration job. /team <botId> <teamId> - move an existing bot to a team id (for two ordinary groups in one room). /teambuild <teamId> [compact|shed|lodge|townhouse|tower|auto] [seed] - /groupbuild limited to one team. /strategy [status [teamId]] - Slice E group beliefs, scouting trips, decisions, armory bills and adaptive raid phase. /strategy auto <teamId> on|off - enable automatic scouting/strategy/raids for that bot team. /strategy scout <teamId> [targetTeamId] [trips] - order real LOS scouting trips. /strategy raid <teamId> <targetTeamId> [acceptedRisk] - request a raid; refuses or prepares a real raid package first if unready. /strategy decide <teamId> | standdown <teamId> - force a decision or cancel trips/intents/raid. /help - show this.';
     systemMessage(room, client, message);
     return { handled: true, command: 'help', ok: true, message };
   }
@@ -1967,4 +2079,4 @@ function handleChatCommand(room, client, text, payload = {}) {
   return { handled: true, command, ok: false, reason: 'unknown_command', message };
 }
 
-module.exports = { handleChatCommand, operatorCommand, basegenCommand, selectTerrainBlueprint, planBlueprintSite, missionDemoCommand, campaignDemoCommand, walkToCommand, navStatusCommand, navMeshCommand, buildNavMeshMessage, buildRequestCommand, groupBuildCommand, prepareBlueprintCommand, groundHeightAt, pointInPoly, readTarget, validateGroundTarget, parseGiveArgs, resolveGiveItem, giveCommand, timeCommand, DAY_COMMAND_TIME, NIGHT_COMMAND_TIME, DEFAULT_SPAWN_NAME, SPAWN_REACH, GROUND_TOLERANCE, WORK_ORE_RADIUS, WORK_HITS, BASEGEN_MAX_RELIEF, BASEGEN_MAX_ENTRY_RISE };
+module.exports = { handleChatCommand, operatorCommand, basegenCommand, selectTerrainBlueprint, planBlueprintSite, missionDemoCommand, campaignDemoCommand, walkToCommand, navStatusCommand, navMeshCommand, buildNavMeshMessage, buildRequestCommand, groupBuildCommand, teamBuildCommand, teamCommand, strategyCommand, prepareBlueprintCommand, groundHeightAt, pointInPoly, readTarget, validateGroundTarget, parseGiveArgs, resolveGiveItem, giveCommand, timeCommand, DAY_COMMAND_TIME, NIGHT_COMMAND_TIME, DEFAULT_SPAWN_NAME, SPAWN_REACH, GROUND_TOLERANCE, WORK_ORE_RADIUS, WORK_HITS, BASEGEN_MAX_RELIEF, BASEGEN_MAX_ENTRY_RISE };

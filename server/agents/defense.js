@@ -286,7 +286,9 @@ class DefenseRuntime {
   }
   isEngaged(botId) {
     const s = this.states.get(String(botId)); if (s && s.active) return true;
-    const t = this.runtime.tactics && this.runtime.tactics.get(botId);
+    // Read the live tactical record: this runs for every bot from
+    // discovery.tick, so do not deep-clone a whole fighter state via get().
+    const t = this.runtime.tactics && this.runtime.tactics.fighters && this.runtime.tactics.fighters.get(String(botId));
     if (!t) return false;
     return t.pausedWorker === true || ['engaged', 'reacting', 'in_cover', 'holding', 'alerted', 'taking_cover', 'retreating', 'responding', 'flanking', 'reloading', 'out_of_ammo'].includes(t.status);
   }

@@ -22,6 +22,7 @@ const { ConstructionRuntime } = require('./construction');
 const { KnowledgeRuntime } = require('./knowledge');
 const { DiscoveryRuntime } = require('./discovery');
 const { DefenseRuntime } = require('./defense');
+const { StrategyRuntime } = require('./strategy');
 const rules = require('../../shared/game-rules');
 const { PLAYER_COLORS, BACKPACK_SLOTS, ARROW_SPEED, ARROW_GRAVITY, ARROW_EYE_HEIGHT } = config;
 
@@ -133,6 +134,7 @@ class AgentRuntime {
     this.knowledge = new KnowledgeRuntime(this); // Slice C limited knowledge (per bot + per team)
     this.discovery = new DiscoveryRuntime(this); // Slice C exploration, utility work choice, survival pre-emption
     this.defense = new DefenseRuntime(this); // Slice D universal threat perception + tool-only early defence
+    this.strategy = new StrategyRuntime(this); // Slice E group beliefs, scouting, strategy, adaptive raids
     this.knowledgeSeed = 0;
     this.baseManagers = new Map();
     this.tactics = null; // opt-in Phase 6 tactical runtime
@@ -332,6 +334,10 @@ class AgentRuntime {
     // the first chance to observe a finished job (marking its bill complete)
     // before a Phase 7 controller may start the next script on that worker.
     for (const manager of this.baseManagers.values()) manager.tick();
+    // Slice E: group perception/beliefs and the strategy layer run after the
+    // managers and before mission phase machines, so an adaptive raid can
+    // replan into the same tick and a mission can still advance afterwards.
+    if (this.strategy) this.strategy.tick();
     // Phase 7 campaigns evaluate real stock and advance their current phase
     // before the bots below run the scripts/orders they just started.
     if (this.missions) this.missions.tick(now, elapsed);
@@ -445,7 +451,8 @@ class AgentRuntime {
       });
     }
     return { nextBotSeq: this.nextBotSeq, bots, constructions: this.constructions ? this.constructions.exportState() : [],
-      knowledge: this.knowledge ? this.knowledge.exportState() : null, discovery: this.discovery ? this.discovery.exportState() : null };
+      knowledge: this.knowledge ? this.knowledge.exportState() : null, discovery: this.discovery ? this.discovery.exportState() : null,
+      strategy: this.strategy ? this.strategy.exportState() : null };
   }
 
   restoreState(raw) {
@@ -463,6 +470,7 @@ class AgentRuntime {
     if (this.knowledge) this.knowledge.reset();
     if (this.discovery) this.discovery.reset();
     if (this.defense) this.defense.reset();
+    if (this.strategy) this.strategy.reset();
     this.baseManagers.clear();
     if (this.missions) this.missions.reset();
     if (this.terrainWalker) this.terrainWalker.reset();
@@ -500,6 +508,7 @@ class AgentRuntime {
     this._restoreWorldViewCatalogs();
     if (this.knowledge) this.knowledge.restoreState(saved.knowledge);
     if (this.discovery) this.discovery.restoreState(saved.discovery);
+    if (this.strategy) this.strategy.restoreState(saved.strategy);
     return true;
   }
 
