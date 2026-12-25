@@ -21,6 +21,15 @@ const EXPLORE_RECALL_LIMIT = 4;
 const EXPLORE_RECALL_STANDOFF = 1.8;
 function finite(n) { return Number.isFinite(Number(n)); }
 function hashText(s) { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0) / 4294967296; }
+// Deterministic per-bot phase offset (0..900 ms in 50 ms steps) for the 1 Hz
+// perception refresh. FNV alone barely separates ids that differ in one digit,
+// so finish with an integer avalanche mix before folding into the phase.
+function observePhase(id) {
+  let h = 2166136261;
+  for (let i = 0; i < id.length; i++) { h ^= id.charCodeAt(i); h = Math.imul(h, 16777619); }
+  h ^= h >>> 15; h = Math.imul(h, 2246822507); h ^= h >>> 13; h = Math.imul(h, 3266489909); h ^= h >>> 16;
+  return Math.round(((h >>> 0) / 4294967296) * 900 / 50) * 50;
+}
 function count(rec, id) { return rec.inventory.filter((s) => s && s.id === id).reduce((n, s) => n + s.count, 0); }
 function clone(v) { return v === undefined ? undefined : JSON.parse(JSON.stringify(v)); }
 
@@ -35,11 +44,13 @@ class DiscoveryRuntime {
     this.survival = new Map();     // botId -> { phase:'eat', actionId, resumeRunId, startedAt, eaten }
     this.lastObserve = new Map();
     this.nextExploreAt = new Map(); // botId -> earliest ms for another search start
+    this._costCache = null;         // per-tick route-cost memo (exact position+goal)
     this.nextSeq = 1;
     this.stats = { observes: 0, explores: 0, exploreFailures: 0, gatherJobs: 0, gatherJobsDone: 0, gatherJobsFailed: 0, haulJobs: 0, haulJobsDone: 0, haulJobsFailed: 0, preempts: 0, berriesEaten: 0, resumed: 0, decisions: 0 };
   }
   reset() {
     this.autonomous.clear(); this.searches.clear(); this.jobs.clear(); this.survival.clear(); this.lastObserve.clear(); this.nextExploreAt.clear();
+    this._costCache = null;
     this.nextSeq = 1;
     this.stats = { observes: 0, explores: 0, exploreFailures: 0, gatherJobs: 0, gatherJobsDone: 0, gatherJobsFailed: 0, haulJobs: 0, haulJobsDone: 0, haulJobsFailed: 0, preempts: 0, berriesEaten: 0, resumed: 0, decisions: 0 };
   }
@@ -85,15 +96,23 @@ class DiscoveryRuntime {
   // score - the shared mover still derives and follows the real route.
   navCost(rec, x, z) {
     const p = rec.player, straight = Math.hypot(x - p.x, z - p.z);
+    // Utility scoring can ask for the same (bot pose, goal) more than once in a
+    // single decision pass; memoise exact keys for the duration of one tick
+    // only, so stale routes can never leak across ticks.
+    const cache = this._costCache;
+    const cacheKey = cache ? (rec.id + '|' + p.x + '|' + p.y + '|' + p.z + '|' + x + '|' + z) : null;
+    if (cache && cache.has(cacheKey)) return cache.get(cacheKey);
+    let value = straight * 1.25;
     try {
       const nav = this.runtime.terrainWalker && this.runtime.terrainWalker.navigatorFor && this.runtime.terrainWalker.navigatorFor();
       if (nav && typeof nav.findPath === 'function') {
         const res = nav.findPath([p.x, p.y, p.z], [x, p.y, z], { maxExpanded: 6000 });
-        if (res && res.ok) return Number(res.cost) || straight;
-        if (res && (res.reason === 'unreachable' || res.reason === 'goal_not_walkable' || res.reason === 'out_of_bounds')) return Infinity;
+        if (res && res.ok) value = Number(res.cost) || straight;
+        else if (res && (res.reason === 'unreachable' || res.reason === 'goal_not_walkable' || res.reason === 'out_of_bounds')) value = Infinity;
       }
     } catch (e) { /* terrain navigator is optional in legacy arena fixtures */ }
-    return straight * 1.25;
+    if (cache) cache.set(cacheKey, value);
+    return value;
   }
 
   candidates(rec, item, options = {}) {
@@ -120,12 +139,31 @@ class DiscoveryRuntime {
 
   // ---- perception -----------------------------------------------------------
   _observeDue(rec, now) {
-    const last = this.lastObserve.get(rec.id) || 0;
-    if (now - last < 1000) return false;
-    this.lastObserve.set(rec.id, now);
+    const last = this.lastObserve.get(rec.id);
+    if (last !== undefined && now - last < 1000) return false;
     const res = this.runtime.knowledge.observe(rec.id);
-    if (res) { this.stats.observes++; return true; }
+    if (res) {
+      // The first observation is immediate (as before); afterwards each bot's
+      // 1 Hz refresh is anchored to a deterministic per-bot phase so a whole
+      // crew's perception snapshots do not all land in the same tick as a
+      // periodic spike. Steady-state cadence stays ~1 s per bot.
+      if (last === undefined) this.lastObserve.set(rec.id, now - observePhase(String(rec.id)));
+      else this.lastObserve.set(rec.id, now);
+      this.stats.observes++;
+      return true;
+    }
+    this.lastObserve.set(rec.id, now);
     return false;
+  }
+
+  // Live WorkerRunner run record for read-only status checks. room.botTask()
+  // returns a detached JSON clone; the discovery loop only reads status/result
+  // for the bot's own run every tick, so use the live record when available
+  // (falling back to the public accessor for alternative runner fixtures).
+  _taskOf(rec) {
+    const w = this.runtime.worker;
+    if (w && w.lastByBot && typeof w.lastByBot.get === 'function') return w.lastByBot.get(String(rec.id)) || null;
+    return this.room.botTask(rec.id);
   }
 
   // ---- low-need pre-emption / eating with hysteresis ------------------------
@@ -254,7 +292,7 @@ class DiscoveryRuntime {
   _searchTick(rec, now) {
     const s = this.searches.get(rec.id);
     if (!s) return false;
-    const task = this.room.botTask(rec.id);
+    const task = this._taskOf(rec);
     if (task && task.id === s.runId && task.status === 'running') {
       if (now - s.startedAt > 60000) {
         this.room.botCancelTask(rec.id, 'explore_timeout');
@@ -282,7 +320,7 @@ class DiscoveryRuntime {
   _jobTick(rec, now) {
     const j = this.jobs.get(rec.id);
     if (!j) return false;
-    const task = this.room.botTask(rec.id);
+    const task = this._taskOf(rec);
     if (task && task.id === j.runId && task.status === 'running') return true;
     this.jobs.delete(rec.id);
     const k = this.runtime.knowledge;
@@ -360,7 +398,11 @@ class DiscoveryRuntime {
     const chests = k.recall(id, { kind: 'structure', maxAgeMs: 5 * 60 * 1000 })
       .filter((r) => r.uid && r.structureType === 'container' && (r.type === 'chest' || r.type === 'small_chest'))
       .filter((r) => { const c = this.room.world.deployables.get(r.uid); return c && (c.type === 'chest' || c.type === 'small_chest'); })
-      .sort((a, b) => this.navCost(rec, a.x, a.z) - this.navCost(rec, b.x, b.z));
+      // Route cost is computed once per chest (decorate-sort-undecorate) rather
+      // than inside every comparison of the sort.
+      .map((r) => ({ r, cost: this.navCost(rec, r.x, r.z) }))
+      .sort((a, b) => a.cost - b.cost)
+      .map((x) => x.r);
     if (!chests.length) return false;
     const chest = chests[0];
     const steps = want.map((w) => ({ type: 'deposit', containerUid: String(chest.uid), itemId: w.itemId, count: w.count }));
@@ -387,6 +429,8 @@ class DiscoveryRuntime {
   tick() {
     const now = Number(this.clock()), k = this.runtime.knowledge;
     if (!k) return;
+    this._costCache = new Map();
+    try {
     for (const rec of this.runtime.bots.values()) {
       const p = rec.player;
       if (this.room.world.players.get(rec.id) !== p) continue;
@@ -412,6 +456,7 @@ class DiscoveryRuntime {
         this._startExplore(rec, now, 'autonomy', null);
       }
     }
+    } finally { this._costCache = null; }
   }
 
   snapshot() {
