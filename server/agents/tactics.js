@@ -101,7 +101,12 @@ class TacticalRuntime {
     return true;
   }
   _sees(st, rec) {
-    const enemies = this.runtime.worldView ? this.runtime.worldView.enemies(rec.id, { radius: st.sightRange }) : [];
+    // Combat targets are enemy-team players plus real human players. Humans
+    // join without a team id, so a team-relation-only scan would never let an
+    // armed bot open fire on a person. hostiles() still excludes same-team
+    // humans and requires a real, live, ready, visible target.
+    const wv = this.runtime.worldView;
+    const enemies = wv ? (typeof wv.hostiles === 'function' ? wv.hostiles(rec.id, { radius: st.sightRange }) : wv.enemies(rec.id, { radius: st.sightRange })) : [];
     const out = enemies.filter((e) => e.visible && e.alive && Math.abs(e.y - rec.player.y) < 8).sort((a, b) => a.distance - b.distance);
     // Slice D auto-defence: a player who actually attacked this bot is a valid
     // visible target even when their team relation is neutral (ordinary human).

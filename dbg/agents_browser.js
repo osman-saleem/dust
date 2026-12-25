@@ -265,6 +265,11 @@ async function waitUntil(fn, ms = 5000, label = 'condition') {
     await front(A);
     await ev(A, () => { const I = __island; I.setYaw(-Math.PI / 2); I.setPitch(0); I.tick(0.001); I.multiplayer.syncNow(); });
     await sleep(180);
+    // The blue scout's real death drop (item 9) is close enough for any newly
+    // spawned armed bot to be assigned its pickup by the loot runtime. This
+    // probe tests an immediate manual bot gunshot, not looting, so clear the
+    // unclaimed drops before introducing the red gunner.
+    for (const d of [...room.world.drops.values()]) if (d && d.owner === bot.id) room.world.drops.delete(d.uid);
     const red = room.spawnBot({ id: 'bot-red-gunner', name: 'Red Gunner', teamId: 'red', position: { x: 138, y: ground.start, z: 73 }, loadout: { tool: 'rifle', items: [{ id: 'rifle', count: 1 }] } });
     await Promise.all([A, B, C].map((p) => p.page.waitForFunction((id) => { const r = __island.multiplayer.remotePlayers.find((q) => q.id === id); return !!(r && r.ready && r.isBot && r.teamId === 'red'); }, { timeout: 6000 }, red.id)));
     check('Alice is alive at full health before the bot counter-attack and all clients see the red gunner', (await ev(A, () => __island.vitals.health)) === 100 && (await getBot(B, red.id)).target.tool === 'rifle' && (await getBot(C, red.id)).teamId === 'red', { human: await ev(A, () => __island.vitals), red: await getBot(B, red.id) });

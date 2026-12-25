@@ -48,6 +48,15 @@ class DefenseRuntime {
     this.stats = { observed: 0, threats: 0, alerts: 0, preempts: 0, toolAttacks: 0, toolHits: 0, evades: 0, approaches: 0, coverMoves: 0, resumes: 0, autoArmed: 0 };
   }
   _team(rec) { const t = rec && rec.player && rec.player.teamId; return t && t !== 'neutral' ? String(t) : null; }
+  // Threat perception includes real human players (neutral team ids) as well
+  // as enemy-team players. This does not make an ordinary working bot attack
+  // on sight: observe() still needs real damage or a trusted callout to start
+  // a defence state; an already active defence may engage any visible hostile.
+  _hostiles(rec, radius) {
+    const wv = this.runtime.worldView; if (!wv) return NO_ENEMIES;
+    if (typeof wv.hostiles === 'function') return wv.hostiles(rec.id, { radius }) || NO_ENEMIES;
+    return wv.enemies(rec.id, { radius }) || NO_ENEMIES;
+  }
   _rangedWeapon(rec) {
     for (const w of ['rifle', 'uzi', 'bow']) {
       if (countInventory(rec, w) < 1) continue;
@@ -111,7 +120,7 @@ class DefenseRuntime {
     this.stats.observed++;
     if (this.runtime.tactics && this.runtime.tactics.fighters.has(id)) return;
     let s = this.states.get(id) || null;
-    const enemies = this.runtime.worldView ? this.runtime.worldView.enemies(id, { radius: this.config.sightRange }) : NO_ENEMIES;
+    const enemies = this._hostiles(rec, this.config.sightRange);
     // Steady state is "no hostile visible": avoid allocating a filtered/sorted
     // copy and a new sightings row every 50 ms for every living bot. The
     // sighting timestamp still advances exactly as before.
@@ -245,7 +254,7 @@ class DefenseRuntime {
       if (a && a.id === s.actionId && a.status === 'done') { this.stats.toolHits++; s.lastAttackAt = now; }
       s.actionId = null;
     }
-    const rawEnemies = this.runtime.worldView.enemies(rec.id, { radius: this.config.sightRange });
+    const rawEnemies = this._hostiles(rec, this.config.sightRange);
     let target = null;
     for (let i = 0; i < rawEnemies.length; i++) {
       const e = rawEnemies[i];

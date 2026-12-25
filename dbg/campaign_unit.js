@@ -27,7 +27,11 @@ function human(room, name) {
   room.join(c); c.sent.length = 0;
   const x = TX, z = TZ + 6.5, eyeY = terrain.sampleTerrain(x, z) + config.ARROW_EYE_HEIGHT;
   const dx = TX - x, dy = TY - eyeY, dz = TZ - z;
-  Object.assign(c.player, { x, y: terrain.sampleTerrain(x, z), z, yaw: Math.atan2(-dx, -dz), headYaw: Math.atan2(-dx, -dz), pitch: Math.atan2(dy, Math.hypot(dx, dz)), ready: true, alive: true, health: 100 });
+  // Chat-only observer fixture: positioned so the look-ray aim payload works,
+  // but not marked ready. Armed bots now engage real human players on sight;
+  // this unit probe covers bot-vs-bot campaign behaviour, so its operator must
+  // not also be a live combat target during the fight.
+  Object.assign(c.player, { x, y: terrain.sampleTerrain(x, z), z, yaw: Math.atan2(-dx, -dz), headYaw: Math.atan2(-dx, -dz), pitch: Math.atan2(dy, Math.hypot(dx, dz)), ready: false, alive: true, health: 100 });
   return c;
 }
 const payload = (extra = {}) => ({ target: target.slice(), ...extra });
