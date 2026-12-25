@@ -3040,3 +3040,124 @@ and were stopped.
   probes (`worker_browser`, `work_chat_browser`, `task4_sprint`) were not
   re-run/changed. Multi-storey/compact bases stay flat-only. Gun/C4 economy
   costs unchanged (see item 9 caveat). Branch not merged to master.
+
+## 2026-12-25 — owner go-ahead: Slice E merged to master + bots shoot real human players (branch `feature/bot-player-combat`, `40386eb`)
+
+**Owner instructions.** "k get this in master. btw do bots shoot me/other real
+players too? they should."
+
+### Slice E integration (master `3c8c5fe`)
+
+- Primary checkout was clean on `master` `e898731`; fetched origin and merged
+  `feature/bot-slice-e` (`1f220c2`) with `git merge --no-ff
+  feature/bot-slice-e` -> **`3c8c5fe`**, pushed `origin/master`.
+- On merged master: full sequential `dbg/*_unit.js` sweep **69/69 PASS**, zero
+  FAIL lines, exit 0 (`.qwen/verify-master-slice-e/sweep-summary.txt`,
+  01:26:43-01:30:13). Required real-Edge suite on a fresh isolated server
+  :8139 with own state `.qwen/verify-master-slice-e/state-8139.json` (stopped
+  after): task1 **14/14**, task2 **37/37**, task3 **72/72**, task13 **40/40**
+  = **163/163**, exit 0 (`.qwen/verify-master-slice-e/required-summary.txt`).
+  The owner's live 8021 server and state were not touched.
+
+### Answer to "do bots shoot real players?"
+
+Before this follow-up: **no, not proactively.** Real humans join without a
+`teamId` (`relation='neutral'`), while `WorldView.enemies()`,
+`TacticalRuntime._sees()` and `DefenseRuntime` scanned non-neutral enemy teams
+plus a specific `forcedThreatId`/hit attacker. A bot returned fire only after
+that human damaged it (or a trusted team callout); it never acquired an
+unprovoked real player just by seeing them. Humans cannot be assigned to a bot
+team via `/team` (that command accepts bots only).
+
+### Change — `40386eb` (merged to master `c0ec24c`)
+
+- `server/agents/world-view.js`: new
+  `enemies(actorId, { includeHumans: true })` / `hostiles(actorId, options)`
+  adds real non-bot players who are `ready === true`, alive (`health > 0`), in
+  range and visible by the existing LOS/terrain/wall/door scan. A human who
+  shares the actor's non-neutral team is skipped. Default `enemies()` and
+  `snapshot().enemies` keep their team-relation-only contract; knowledge and
+  belief code are unchanged.
+- `server/agents/tactics.js` (`_sees`) and `server/agents/defense.js`
+  (`observe`, `tickBot` via `_hostiles`) use `hostiles()`. Every registered
+  fighter now engages visible real humans on sight: auto-team members after
+  the armament goal, mission/raid/demo squad fighters and active defenders.
+  Existing reaction delay, deterministic aim error, flinch/suppression, real
+  Uzi/rifle/bow ammo and cadence, bot-round `gunWorldObstruction`, the
+  authoritative hit, `player:hit`, and the human death/respawn path are
+  unchanged. Ordinary unarmed workers stay non-aggressive until armament
+  makes them fighters, or until real damage/a trusted callout starts defence.
+- Same-team humans, unready (still joining) humans, dead humans, and
+  out-of-range/occluded humans are not acquired; bot bullets still skip
+  same-team bodies. First-hit/callout response (`forcedThreatId`) is
+  unchanged.
+- Human kills stay on the existing human path: the record stays in
+  `world.players` for respawn; the client gets the replicated gunfire and
+  `serverHit` `player:hit` and enters death with the real cause. No bot-only
+  `combat:bot_killed`, death drops, loot-pickup run or `/strategy`
+  `Combat: kills` increment is invented for human victims; bots do not
+  auto-loot human inventories. No human-base raid targeting or safe zones
+  were added. Humans remain neutral, so every bot team treats any real
+  player (including the operator) as a valid target.
+- Fixture repairs only (no assertion weakened): `dbg/campaign_unit.js` and
+  `dbg/showcase_commands_unit.js` chat-only observers are now `ready:false`
+  so the bot-vs-bot probes are not also live human targets; in
+  `dbg/agents_browser.js` the blue scout's unclaimed death drop is cleared
+  before spawning the red gunner. That probe was already red on `1f220c2`
+  (**16/17**): item 9's loot runtime assigned the newly spawned red bot the
+  nearby drop, so the manual `botFireGun` returned `busy`; with the drop
+  cleared it is **17/17**.
+- Docs: README section "Bots also shoot real human players";
+  `docs/living-bot-plan.md` Slice E follow-up paragraph.
+
+### Verification
+
+- New deterministic `node dbg/bot_human_combat_unit.js`: **14/14** —
+  `hostiles()` vs `enemies()` contract (ready, unready, dead, same-team, far,
+  neutral-team bot, wall occlusion); an armed registered fighter in a room
+  with no enemy-team bot acquires and kills a real joined human who never
+  attacked it in 8 real Uzi hits (100->86->72->58->44->30->16->2->0: seven
+  14-damage hits + lethal 2, 8 magazine rounds spent, attacker blue/target
+  neutral, `lastHitBy` = bot, real `serverHit` broadcasts, no auto-armed
+  defence state); same-team human stays at 100 HP; unready human is ignored
+  then killed once ready; a real wall blocks targeting until removed; the
+  real post-base armament path withdraws/equips its Uzi, registers the
+  attack-order fighter first and then kills a human in view.
+- New real-Edge `node dbg/bot_human_combat_browser.js`: **4/4** on an
+  ephemeral server. A real browser page joins neutral; with no enemy-team
+  bot the old team scan is empty while `hostiles()` selects the human; the
+  registered Uzi fighter kills it in 8 authoritative hits; the page's own
+  `__island.vitals` reaches `health 0`, `dead: true`, `deathCause: 'uzi'` and
+  `lastDamage.cause: 'uzi'`; the bot renders with `gunInHand: 'uzi'` and
+  `gunShots >= 1`; zero console/page errors. Green on the branch and again
+  on merged master (`.qwen/verify-master-player-combat/bot_human_combat_browser.log`).
+- `node dbg/agents_browser.js` after the fixture repair: **17/17** on the
+  branch and again on merged master. `campaign_unit` **13/13**,
+  `showcase_commands_unit` **11/11** after the observer `ready:false` fixture
+  update.
+- Branch full sequential `dbg/*_unit.js` sweep: **70/70 PASS**, zero FAIL
+  lines, exit 0 (`.qwen/human-combat-verify/sweep-summary.txt`,
+  01:51:05-01:54:46). Branch required Edge suite on fresh isolated server
+  :8141, own state, stopped after: **163/163**, exit 0
+  (`.qwen/human-combat-verify/branch-required-summary.txt`).
+- Merged master `c0ec24c`: full sequential `dbg/*_unit.js` sweep **70/70
+  PASS**, zero FAIL lines, exit 0
+  (`.qwen/verify-master-player-combat/sweep-summary.txt`,
+  01:57:13-02:01:00). Required real-Edge suite on fresh isolated server :8142
+  with own state (stopped after): task1 **14/14**, task2 **37/37**, task3
+  **72/72**, task13 **40/40** = **163/163**, exit 0
+  (`.qwen/verify-master-player-combat/master-required-summary.txt`). Owner's
+  8021 process/state untouched throughout.
+- **Known pre-existing/stale, not claimed green:**
+  `dbg/slice_e_browser.js` (not a required-suite probe; unchanged since the
+  initial Slice E commit) is stale under item 9's armament-first order. Its
+  two-member fixture arms one member, engages the red defender during
+  arming and ends short of ammo for the raid package; this fails in the
+  armament/raid fixture path and was not fixed here. All other earlier
+  caveats (stepped full-site bot E2E blocked; gun/C4 economy; multi-storey
+  bases flat-only; pose tuner 32/33) are unchanged by this follow-up.
+
+**State.** `feature/bot-slice-e` (`1f220c2`) merged to master at `3c8c5fe`;
+`feature/bot-player-combat` (`40386eb`) merged at `c0ec24c`; both pushed to
+`origin/master`. This ledger entry is committed on the follow-up branch and
+merged docs-only. Both worktrees remain until the owner confirms cleanup.
