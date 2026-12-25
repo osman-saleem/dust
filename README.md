@@ -6732,7 +6732,12 @@ simultaneous smelting, output/charcoal and a real 200-ore bill in
   `compact` (it is not a bot build).
 - 4-bot `/groupbuild shed` therefore selects a 42-piece 3×3 shed with 3
   furnaces and 12 roof-edge half-wall parapets; `owner_feedback_basegen_unit`
-  covers compact refusal, auto selection, teambuild and no-fit paths.
+  covers compact refusal, auto selection, teambuild and no-fit paths. The exact
+  reported case `/team_create 6 4` then `/teambuild 4 tower` is pinned too: it
+  now selects the generated tower (115 pieces, 3 required furnaces, 12 half-wall
+  parapets, crew 6), never the old compact 2×1 downgrade. The old code had no
+  team-size input and its tower chain was `tower → townhouse → lodge → compact`,
+  so a failed larger fit silently fell all the way back to a 2×1 bunk.
 
 ### 4. Bots gather food
 
@@ -6783,7 +6788,8 @@ remains 100 m.
   them). Compact and sandbox hut have no half walls. Stepped plans shift
   parapets with their roof. `dbg/owner_feedback_building_unit.js` 43/43,
   `building_tiers_unit` 38/38, `base_blueprints_unit` 48/48,
-  `stepped_foundations_unit` 59/59, `owner_feedback_basegen_unit` 9/9.
+  `stepped_foundations_unit` 59/59, `owner_feedback_basegen_unit` **10/10**
+  (including the exact 6-bot `/teambuild 4 tower` regression).
   Real-Edge screenshots inspected and kept as tracked evidence:
   `dbg/owner_feedback_half_wall_radial.png`,
   `dbg/owner_feedback_half_wall_tiers.png`.
@@ -6927,7 +6933,7 @@ server with a huge debounce/autosave interval, changes the clock, runs
 ### Verification for the round
 
 - New probes: `owner_feedback_bots_unit.js` 17/17, `owner_feedback_building_unit.js`
-  43/43, `owner_feedback_basegen_unit.js` 9/9, `owner_feedback_survival_unit.js`
+  43/43, `owner_feedback_basegen_unit.js` 10/10, `owner_feedback_survival_unit.js`
   31/31, `owner_feedback_commands_unit.js` 25/25,
   `owner_feedback_inventory_unit.js` 63/63.
 - Alt-port real-Edge probes: `owner_feedback_commands_browser.js` 16/16,

@@ -3253,7 +3253,9 @@ seen in the long 4-bot crew / townhouse probes.
 
 - New deterministic unit probes: `owner_feedback_bots_unit.js` **17/17**,
   `owner_feedback_building_unit.js` **43/43**, `owner_feedback_basegen_unit.js`
-  **9/9**, `owner_feedback_survival_unit.js` **31/31**,
+  **10/10** (including the exact owner report `/team_create 6 4` then
+  `/teambuild 4 tower`: 115-piece generated tower, crew 6, 3 required furnaces,
+  12 half-wall parapets, never compact), `owner_feedback_survival_unit.js` **31/31**,
   `owner_feedback_commands_unit.js` **25/25**, `owner_feedback_inventory_unit.js`
   **63/63**.
 - Key updated existing probes: `actions_unit` 61/61, `base_blueprints_unit`

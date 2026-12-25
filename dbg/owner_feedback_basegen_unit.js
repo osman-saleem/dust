@@ -1,4 +1,4 @@
-﻿'use strict';
+'use strict';
 // Owner-feedback base generation policy probes (items 3 + 6):
 //  - teams / crews of 3+ never select the compact 1x2 bunk: explicit compact
 //    is refused, compact is dropped from auto/downgrade chains and a no-fit
@@ -140,6 +140,31 @@ try {
   }
 
   // ---- 6. compact is excluded from auto/downgrade chains for teams 3+ ---------
+  // ---- 5b. exact owner report: /team_create 6 4 then /teambuild 4 tower ------
+  // Before this round /teambuild had no team-size check and its tower chain
+  // downgraded tower -> townhouse -> lodge -> compact, so a 6-bot team named
+  // "4" could silently end up with a 2x1 bunk when a larger tower failed to
+  // fit. The exact command pair must now select a real non-compact tower for
+  // the six-bot team.
+  {
+    const r = mk('ofbg_team_create_tower'); const c = addClient(r);
+    aim(c, 0, 3.0);
+    const payload = { target: [0, FLAT, 3.0], scene: { trees: [], resources: [], hemp: [], berries: [] } };
+    r.enableActivities();
+    const made = commands.handleChatCommand(r, c, '/team_create 6 4', payload);
+    const teamBots = made.ok ? [...r.agents.bots.values()].filter((b) => b.player && b.player.teamId === '4') : [];
+    const built = commands.handleChatCommand(r, c, '/teambuild 4 tower', payload);
+    const site = built.ok ? r.agents.constructions.get(built.siteId) : null;
+    check('exact owner case: /team_create 6 4 makes 6 bots on team "4"; /teambuild 4 tower then selects a real generated tower (not the old compact 2x1 downgrade), sized for all 6 bots: 115 pieces, 3 required furnaces, 12 half-wall parapets; no compact template can be selected for a team of 3+',
+      made.ok && teamBots.length === 6 && built.ok && built.command === 'teambuild' && site &&
+      site.blueprint.style === 'tower' && site.blueprint.layout !== bp.COMPACT_LAYOUT && site.blueprint.parts.length === 115 &&
+      site.crew.length === 6 && site.blueprint.rules.crewSize === 6 && site.blueprint.rules.requiredFurnaces === 3 &&
+      fCount(site.blueprint) === 3 && hwCount(site.blueprint) === 12 && bp.validateBotBlueprint(site.blueprint).ok &&
+      site.blueprint.parts.filter((p) => p.role === 'foundation').length > 2,
+      { made: { ok: made.ok, count: teamBots.length, msg: made.message && made.message.slice(0, 220) }, built: { ok: built.ok, reason: built.reason, msg: built.message && built.message.slice(0, 360) }, style: site && site.blueprint.style, parts: site && site.blueprint.parts.length, crew: site && site.crew.length, furnaces: site && fCount(site.blueprint), hw: site && hwCount(site.blueprint), rules: site && site.blueprint.rules });
+  }
+
+  // ---- 6. compact is excluded from auto/downgrade chains for teams 3+ ---------
   {
     const a = roomBots('ofbg_chain_team', ['ch-1', 'ch-2', 'ch-3', 'ch-4'], 'blue');
     const orig = bp.generateBlueprint; const calls = [];
@@ -206,6 +231,5 @@ try {
 const pass = checks.filter(Boolean).length;
 console.log((pass === checks.length ? 'ALL PASS ' : 'FAILED ') + pass + '/' + checks.length);
 process.exit(pass === checks.length ? 0 : 1);
-
 
 
