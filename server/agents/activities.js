@@ -78,6 +78,10 @@ class AgentActivityRuntime {
     const overlay = typeof room.getTerrainObstacleOverlay === 'function' ? room.getTerrainObstacleOverlay() : null;
     const reservedDoorUids = this.walker()._reservedDoorsFor(rec.id);
     const start = { x: p.x, y: p.y, z: p.z };
+    // Optional caller predicate: a candidate working stance is only usable if
+    // it is physically allowed by the interaction (e.g. a container inside a
+    // walled room requires an interior stance, never one outside the wall).
+    const acceptGoal = typeof options.acceptGoal === 'function' ? options.acceptGoal : null;
     let best = null, diagnostic = null;
     for (const ring of [0, 0.65, 1.3]) {
       const beforeRing = best;
@@ -90,6 +94,10 @@ class AgentActivityRuntime {
         const path = world.findPath(start, spec, { overlay, botId: rec.id, reservedDoorUids, ...(options.autoDoors === false ? { autoDoors: false } : {}) });
         if (!path.ok) { if (!diagnostic) diagnostic = path; continue; }
         const end = path.goal || spec;
+        if (acceptGoal && !acceptGoal({ x: Number(end.x), y: Number(end.y), z: Number(end.z) })) {
+          if (!diagnostic) diagnostic = { reason: 'stance_not_inside' };
+          continue;
+        }
         // A planned goal is only usable if the real body actually fits there:
         // the navigator can snap a goal onto a nearby node that grazes a
         // closed door or wall clearance. Such a stance must be rejected here
@@ -163,7 +171,10 @@ class AgentActivityRuntime {
     } else if (tactic) {
       activity = { kind: 'tactical-ready', label: 'Armed and watching', status: tactic.status, order: tactic.order };
     } else {
-      activity = { kind: 'idle', label: 'Idle', status: 'idle', reason: null };
+      const idle = this.runtime.idle ? this.runtime.idle.describe(id) : null;
+      const label = idle && idle.status === 'going_home' ? 'Returning home' : (idle && idle.status === 'at_home' ? 'At home' : 'Idle');
+      activity = { kind: 'idle', label, status: 'idle', reason: idle && idle.status === 'cooldown' ? (idle.reason || 'home_unreachable') : null,
+        ...(idle ? { idle: { status: idle.status, homeKind: idle.homeKind, runId: idle.runId } } : {}) };
     }
     const lease = walk && Array.isArray(walk.gates) ? walk.gates.find((g) => g.stage !== 'done') || null : null;
     const liveLease = lease ? this.walker().doorLease(lease.uid) : null;

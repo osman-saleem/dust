@@ -148,6 +148,11 @@ class TacticalRuntime {
           if (this.runtime.terrainWalker.isWalking(rec.id)) { this.runtime.activities.cancelMove(rec.id, 'combat_interrupt'); st.orderedNav = false; }
         } else if (this.runtime.navigation && this.runtime.navigation.isNavigating(rec.id)) { this.runtime.navigation.cancel(rec.id, 'combat_interrupt'); st.orderedNav = false; }
       }
+      // An armed team member may be in the middle of an ordinary work task
+      // holding its work tool (pickaxe, hammer, ...). Swap to the real carried
+      // weapon before returning fire; the old tool is restored before the
+      // interrupted worker run resumes (see _restoreAutoTool).
+      this._equipWeaponForCombat(rec, st);
       this.runtime.record('tactic:damaged', { botId: rec.id, attacker: p.lastHitBy, health: p.health });
     }
     // A working defender reacts to a *visible* hostile even while a timed
@@ -167,10 +172,28 @@ class TacticalRuntime {
     const threat = enemies.find((x) => x.id === st.targetId) || enemies[0];
     const int = this.runtime.worker.interrupt(rec.id, 'combat:' + threat.id);
     if (!int.ok) return false;
+    // The interrupted work task may have equipped a work tool; put the real
+    // weapon back in hand so the fighter can actually fire. previousTool is
+    // restored by _restoreAutoTool before the worker run resumes.
+    this._equipWeaponForCombat(rec, st);
     st.pausedWorker = true; st.defending = true; st.defenseTargetId = threat.id;
     st.interruptions++; this.stats.interruptions++; this.stats.defenseOrders++;
     this.runtime.record('tactic:defense_order', { botId: rec.id, squadId: st.squadId, threatId: threat.id, reason: 'visible_threat', runId: ctx.run.id, stepIndex: int.stepIndex });
     this.runtime.record('tactic:worker_interrupted', { botId: rec.id, runId: ctx.run.id, reason: int.reason, source: 'defense_order', threatId: threat.id });
+    return true;
+  }
+  // Ensure a registered fighter holds its registered firearm. Bots pre-armed
+  // by team armament keep their uzi in the pack while a WorkerRunner step has
+  // them holding an axe/pickaxe/hammer; the worker action is either already
+  // interrupted or about to be, so switching the replicated tool changes no
+  // work state. Returns true when the weapon is in hand afterwards.
+  _equipWeaponForCombat(rec, st) {
+    const p = rec.player;
+    if (p.tool === st.weapon) return true;
+    if (!(countInventory(rec, st.weapon) > 0)) return false;
+    if (st.previousTool === null || st.previousTool === undefined) st.previousTool = p.tool || null;
+    p.tool = st.weapon; rec.loadout.tool = st.weapon; this.runtime._broadcastState(p);
+    this.runtime.record('tactic:combat_equip', { botId: rec.id, weapon: st.weapon, replaced: st.previousTool });
     return true;
   }
   findCover(botId, threatId, options = {}) {
@@ -187,6 +210,10 @@ class TacticalRuntime {
   _reloadMs(st) { return st.weapon === 'bow' ? this.defaults.bowReloadMs : this.defaults.reloadMs; }
   _aimAndFire(st, rec, target, now) {
     const p = rec.player, spec = this._specFor(st.weapon);
+    // Never waste a cadence slot or count a hit on a bot still holding a work
+    // tool: swap to the carried weapon first (no-op for a fighter already
+    // holding it). If the weapon was lost, there is nothing real to fire.
+    if (!this._equipWeaponForCombat(rec, st)) return;
     if (st.magazine <= 0) {
       // An empty magazine can only be refilled from the fighter's real
       // inventory reserve. No reserve → out_of_ammo (no invented shots).
@@ -346,9 +373,7 @@ class TacticalRuntime {
     // Slice D auto-defence: an ordinary working bot that picks a carried gun to
     // answer a threat returns to its previous tool when clear (restored below)
     // and re-equips the real weapon here on a later threat.
-    if (st.autoDefense && enemies.length && p.tool !== st.weapon && countInventory(rec, st.weapon) > 0) {
-      p.tool = st.weapon; rec.loadout.tool = st.weapon; this.runtime._broadcastState(p);
-    }
+    if (st.autoDefense && enemies.length && p.tool !== st.weapon && countInventory(rec, st.weapon) > 0) this._equipWeaponForCombat(rec, st);
     if (enemies.length && st.order !== 'hold') {
       const e = enemies.find((x) => x.id === st.targetId) || enemies[0]; this._contact(board, st, e.id, now); st.heardCallout = false;
     } else if (!enemies.length) {
@@ -417,13 +442,30 @@ class TacticalRuntime {
     const threatFresh = st.lastThreatAt !== null && now - st.lastThreatAt <= this.defaults.forgetMs;
     if (!threatFresh && !enemies.length && !st.heardCallout && ['engaged', 'reacting', 'in_cover', 'holding', 'alerted', 'taking_cover', 'retreating', 'out_of_ammo'].includes(st.status)) {
       st.status = 'idle'; st.targetId = null; st.cover = null; st.lastSeen = null; st.flankTargetId = null; st.flankSettled = false; st.flankGoal = null; st.forcedThreatId = null;
-      if (st.autoDefense) this._restoreAutoTool(rec, st);
-      if (st.pausedWorker) {
-        const resumed = this.runtime.worker.resume(rec.id);
-        if (resumed.ok) {
-          st.pausedWorker = false; st.resumed++; this.stats.resumed++; this.runtime.record('tactic:worker_resumed', { botId: rec.id });
-          if (st.defending) { st.defending = false; st.defenseTargetId = null; this.stats.defenseResumes++; this.runtime.record('tactic:defense_resumed', { botId: rec.id, runId: resumed.runId }); }
-        }
+      // Restore the work tool (axe/pickaxe/hammer) BEFORE any worker run is
+      // resumed so a resumed gather/build step never sees the gun as its tool.
+      if (st.previousTool) this._restoreAutoTool(rec, st);
+      if (!st.pausedWorker) return false;
+    }
+    // Resume/retry suspended work once combat is clear. This is kept outside
+    // the status branch above because a post-combat looting run
+    // (WorkerRunner.startPriority) temporarily owns the worker slot while the
+    // original run is parked interrupted: the first resume attempt fails with
+    // `not_interrupted`, and must be retried on later ticks after the priority
+    // run restores the original. While that priority run is active the tick is
+    // released so WorkerRunner can advance it.
+    if (st.pausedWorker && !threatFresh && !enemies.length && !st.heardCallout) {
+      const ctx = this.runtime.worker.active.get(rec.id);
+      if (ctx && ctx.run && ctx.run.priority) return false;
+      const resumed = this.runtime.worker.resume(rec.id);
+      if (resumed.ok) {
+        st.pausedWorker = false; st.resumed++; this.stats.resumed++; this.runtime.record('tactic:worker_resumed', { botId: rec.id });
+        if (st.defending) { st.defending = false; st.defenseTargetId = null; this.stats.defenseResumes++; this.runtime.record('tactic:defense_resumed', { botId: rec.id, runId: resumed.runId }); }
+      } else if (!ctx) {
+        // The paused run no longer exists (cancelled/removed): do not strand
+        // the fighter in a permanent pausedWorker state.
+        st.pausedWorker = false; st.defending = false; st.defenseTargetId = null;
+        this.runtime.record('tactic:worker_resume_lost', { botId: rec.id, reason: resumed.reason || 'not_running' });
       }
       return false;
     }
@@ -467,7 +509,8 @@ class TacticalRuntime {
     const prev = st.previousTool;
     if (!prev || rec.player.tool !== st.weapon || !(countInventory(rec, prev) > 0)) return false;
     rec.player.tool = prev; rec.loadout.tool = prev; this.runtime._broadcastState(rec.player);
-    this.runtime.record('tactic:auto_tool_restored', { botId: rec.id, tool: prev });
+    this.runtime.record(st.autoDefense ? 'tactic:auto_tool_restored' : 'tactic:tool_restored', { botId: rec.id, tool: prev, from: st.weapon });
+    st.previousTool = null;
     return true;
   }
 }

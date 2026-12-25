@@ -116,7 +116,10 @@ function count(rec, id) { return rec.inventory.filter((s) => s && s.id === id).r
       spawn(r, 'red-1', 'red', 11.5, -1.5, 5.3);
       const home = placeBase(r, 'blue-1', -20, 0, 'se-e2-blue');
       const target = placeBase(r, 'red-1', 10, 0, 'se-e2-red');
-      fillChest(home.chest, [['uzi', 2], ['9mm_bullets', 8]]);
+      // Post-base team armament comes first: both blue members arm themselves
+      // from this chest (2 uzi + 2x4 9mm) before the raid package is checked;
+      // the remaining 2 uzi + 8 9mm are the real strike package they withdraw.
+      fillChest(home.chest, [['uzi', 4], ['9mm_bullets', 16]]);
       fillChest(target.chest, [['metal', 20], ['high_quality_metal', 5]]);
       const s = r.agents.strategy;
       s.registerBase('blue', { x: -20, y: 5.3, z: 0, chestUid: home.chest.uid, furnaceUid: home.furnace.uid });
@@ -139,7 +142,9 @@ function count(rec, id) { return rec.inventory.filter((s) => s && s.id === id).r
         completed && mission.phase === 'complete' && targetItems.length === 0 && homeItems.includes('metal:20') && homeItems.includes('high_quality_metal:5'),
         { completed, phase: mission && mission.phase, failure: mission && mission.failureReason, homeItems, targetItems, history: mission && mission.history.slice(-8) });
       check('E2c attackers withdrew and equipped real uzi/9mm from the chest; the target defender was killed through the real combat path',
-        !r.agents.get('red-1') && count(r.agents.get('blue-1'), 'uzi') === 1 && count(r.agents.get('blue-1'), '9mm_bullets') === 4 && count(r.agents.get('blue-2'), 'uzi') === 1 && count(r.agents.get('blue-2'), '9mm_bullets') === 4,
+        // Each attacker now keeps the uzi + 4 rounds from team armament and
+        // withdraws a second uzi + 4 rounds as the raid strike package.
+        !r.agents.get('red-1') && count(r.agents.get('blue-1'), 'uzi') === 2 && count(r.agents.get('blue-1'), '9mm_bullets') === 8 && count(r.agents.get('blue-2'), 'uzi') === 2 && count(r.agents.get('blue-2'), '9mm_bullets') === 8,
         { bots: [...r.agents.bots.values()].map((b) => ({ id: b.id, inv: b.inventory.filter(Boolean) })) });
       check('E2d raid history is inspectable with launch reason, phase changes and completion facts',
         s.groups.get('blue').history.some((h) => h.type === 'raid_launched') && s.groups.get('blue').history.some((h) => h.type === 'raid_phase' && h.phase === 'loot') && s.groups.get('blue').history.some((h) => h.type === 'raid_complete'),
@@ -172,9 +177,14 @@ function count(rec, id) { return rec.inventory.filter((s) => s && s.id === id).r
         { bills: armory && [...armory.bills.values()].map((b) => b.id + ':' + b.itemId + 'x' + b.count + ':' + b.status) });
       // Deliver the real package (still real chest slots): the existing armory
       // readiness gate must now pass and the prepare intent become a raid.
-      fillChest(home.chest, [['uzi', 2], ['9mm_bullets', 8], ['c4', 1]]);
+      // Armament takes 2 uzi + 8 9mm first; the delivered stock still leaves
+      // the full raid package (2 uzi + 8 9mm + 1 C4) behind it.
+      fillChest(home.chest, [['uzi', 4], ['9mm_bullets', 16], ['c4', 1]]);
       let launched = false;
-      for (let i = 0; i < 80 && !launched; i++) { step(r); launched = r.listMissions().some((m) => m.id.startsWith('strategy-raid-') && m.status === 'active'); }
+      // The scout may be away from home when the stock arrives: it has to walk
+      // back, withdraw its armament and equip before the raid package is
+      // checked and the mission can launch (real travel time, no teleport).
+      for (let i = 0; i < 260 && !launched; i++) { step(r); launched = r.listMissions().some((m) => m.id.startsWith('strategy-raid-') && m.status === 'active'); }
       const mission = r.listMissions().find((m) => m.id.startsWith('strategy-raid-'));
       check('E3c once the real chest holds the required uzi/ammo/C4, readiness passes and the prepared raid launches against a locked base (breach target chosen from observed walls)',
         launched && mission && mission.objective.wallUid && r.world.builds.has(mission.objective.wallUid) && mission.squad.some((q) => q.charges === 1),
@@ -204,7 +214,7 @@ function count(rec, id) { return rec.inventory.filter((s) => s && s.id === id).r
       spawn(r, 'red-1', 'red', 11.5, -1.5, 5.3);
       const home = placeBase(r, 'blue-1', -20, 0, 'se-e4-blue');
       const target = placeBase(r, 'red-1', 10, 0, 'se-e4-red');
-      fillChest(home.chest, [['uzi', 2], ['9mm_bullets', 8]]);
+      fillChest(home.chest, [['uzi', 4], ['9mm_bullets', 16]]);
       fillChest(target.chest, [['metal', 20]]);
       const s = r.agents.strategy;
       s.registerBase('blue', { x: -20, y: 5.3, z: 0, chestUid: home.chest.uid, furnaceUid: home.furnace.uid });
@@ -232,7 +242,7 @@ function count(rec, id) { return rec.inventory.filter((s) => s && s.id === id).r
       spawn(r, 'blue-1', 'blue', -18.4, -1.5, 5.3); spawn(r, 'blue-2', 'blue', -17.6, -1.1, 5.3);
       spawn(r, 'red-1', 'red', 60, -1.5, FLAT);
       const home = placeBase(r, 'blue-1', -20, 0, 'se-e5-blue');
-      fillChest(home.chest, [['uzi', 1], ['9mm_bullets', 8]]);
+      fillChest(home.chest, [['uzi', 2], ['9mm_bullets', 8]]);
       const s = r.agents.strategy;
       s.registerBase('blue', { x: -20, y: 5.3, z: 0, chestUid: home.chest.uid, furnaceUid: home.furnace.uid });
       s.enableGroup('blue', true);
@@ -271,11 +281,13 @@ function count(rec, id) { return rec.inventory.filter((s) => s && s.id === id).r
       spawn(r, 'red-1', 'red', 11.5, -1.5, 5.3);
       const home = placeBase(r, 'blue-1', -20, 0, 'se-e6-blue');
       const target = placeBase(r, 'red-1', 10, 0, 'se-e6-red');
-      fillChest(home.chest, [['uzi', 2], ['9mm_bullets', 8]]);
+      fillChest(home.chest, [['uzi', 4], ['9mm_bullets', 16]]);
       const s = r.agents.strategy;
       s.registerBase('blue', { x: -20, y: 5.3, z: 0, chestUid: home.chest.uid, furnaceUid: home.furnace.uid });
       s.enableGroup('blue', true);
-      for (let i = 0; i < 20; i++) step(r);
+      // Team armament now runs before the first auto-scouting trip, so wait
+      // until the real belief about red exists before snapshotting the state.
+      for (let i = 0; i < 400 && !(s.groups.get('blue').beliefs.red && s.groups.get('blue').beliefs.red.bases.length); i++) step(r);
       const before = { character: clone(s.groups.get('blue').character), base: s.groups.get('blue').beliefs.red && s.groups.get('blue').beliefs.red.bases.length, conf: s.groups.get('blue').beliefs.red && s.groups.get('blue').beliefs.red.bases[0].confidence, enabled: s.groups.get('blue').enabled };
       const saved = r.exportState();
       const r2 = mk('slice_e_persist_restored');

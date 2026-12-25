@@ -9,6 +9,8 @@ const {
   TIERS, PIECES, normalizeTier, isStructuralPiece, isStructuralTier, tierIndex,
   buildCost, upgradeCost, buildC4Hits, isDoorType, DOOR_TYPES, doorC4Hits,
   detailBuilderKey, lodBuilderKey, BUILD_LOD_DISTANCE,
+  WALL_HEIGHT, FOUNDATION_STEP, FOUNDATION_RISE, FOUNDATION_SINK, FOUNDATION_MAX_SLOPE,
+  FOUNDATION_MAX_ABOVE_GROUND, foundationTerrainFit, foundationSnapReason,
 } = globalThis.DustBuildingPieces;
 // ============================================================
 // Eight piece types build on a shared 3 m module: foundations are placed
@@ -22,13 +24,17 @@ const BUILD_REACH = 8;         // how far the player may aim to place
 const SNAP_JOIN2 = 2.25;       // (1.5 m)^2: aim within this of a mirrored centre snaps the join
 const MAX_PIECES = 500;        // hard cap, toast when hit
 const WALL_T = 0.25;           // wall thickness
-const WALL_H = 3;              // wall height
+const WALL_H = WALL_HEIGHT;    // wall height (shared manifest: 3 m)
+// Half a wall = 1.5 m: the up/down step offered when a snapped foundation is
+// looked above/below its neighbour's snap point. Shared constants live in
+// shared/building-pieces.js so the server validates the exact same numbers.
+const FOUND_STEP = FOUNDATION_STEP;
 // Wall tops are landings, not just blockers. A wall is only 0.25 m thick while
 // the walking body is 1.2 m wide, so allow the feet to be supported a little
 // outside the narrow cap (0.33 m each side). This is what makes hopping from
 // a stair ledge at half wall height up onto the adjacent wall reasonably easy.
 const WALL_TOP_MARGIN = PLAYER_RADIUS * 0.55;
-const FOUND_RISE = 0.3;        // foundation top = max terrain + this (<= step-over)
+const FOUND_RISE = FOUNDATION_RISE; // foundation top = max terrain + this (<= step-over)
 const FLOOR_T = 0.2;           // floor slab thickness
 const DOOR_W = 1.5;            // doorway opening width. The brief says 1.0 m, but
 const DOOR_H = 2.1;            // a 1.2 m-wide player + 0.6 m radius cannot fit a
@@ -40,10 +46,9 @@ const ST_RISE_MAX = 0.5;       // max riser height (walkable step)
 // L/U ladders mirror the reference photos: treads on 45° stringers (tread
 // depth = riser height), nine risers per flight over the full wall height.
 const LADDER_RISERS = 18;      // ladder riser count, 9 per flight
-const MAX_SLOPE = 0.9;         // steeper ground never takes the shared level
-const MAX_ABOVE_GROUND = 1.5;  // a snapped top this far above the ground is a
-                               // pillar, not a foundation — refuse the placement
-const FOUND_SINK = 0.6;        // how far the slab buries under its lowest point
+const MAX_SLOPE = FOUNDATION_MAX_SLOPE;            // shared manifest: 0.9
+const MAX_ABOVE_GROUND = FOUNDATION_MAX_ABOVE_GROUND; // shared manifest: 1.5 — a snapped top this far above the ground is a pillar, not a foundation
+const FOUND_SINK = FOUNDATION_SINK;                // how far the slab buries under its lowest point
 
 // Shared palette (same colours as the cabin, fog-capped like every other mat).
 const buildMatStone = new THREE.MeshStandardMaterial({ color: 0x7d7a72, roughness: 1 });
@@ -573,6 +578,59 @@ function stairsTopLayout(type, d) {
   return { treads, land, polys, flights };
 }
 
+// Resolve a foundation descriptor's top from the ground and its snap/gaze
+// context. Shared by computePlacement (and the socket candidates in stage 12):
+//   * free placement: local terrain max + 0.3 m;
+//   * free placement beside an existing foundation (within 4.5 m): the nearest
+//     foundation's shared top when that top is legal for this footprint under
+//     the player height rule (ground max <= top-0.02, slope <= 0.9,
+//     top - ground max <= 1.5, top >= ground min);
+//   * snapped join (slot.snapTo): the neighbour's exact top (slot.step 0) or
+//     exactly one HALF WALL step (1.5 m) above (step +1) / below (step -1) it.
+//     The same height/terrain checks apply, and a failing join carries `bad`
+//     with the shared clear reason (too far off the ground / fully under the
+//     terrain / buried in the terrain / ground rises above the foundation /
+//     ground is too steep).
+function finishFoundationPlacement(d, slot, tr) {
+  const fit = { ok: true, high: tr.max, low: tr.min, slope: tr.slope, nominal: tr.max + FOUND_RISE };
+  let top = tr.max + FOUND_RISE;
+  let step = 0, snapped = false;
+  if (slot.snapTo) {
+    const nf = foundationById(slot.snapTo);
+    if (nf) {
+      step = slot.step === 1 || slot.step === -1 ? slot.step : 0;
+      top = nf.maxY + step * FOUND_STEP;
+      snapped = true;
+    }
+  }
+  if (!snapped) {
+    // Shared-level adjacency: the nearest existing foundation within 4.5 m.
+    // A stepped base has several tops; the nearest slab is the level you are
+    // building beside, not one global BUILD.level.
+    let near = null, nd = Infinity;
+    const r2 = (1.5 * BUILD_CELL) * (1.5 * BUILD_CELL);
+    for (const p of BUILD.pieces) {
+      if (p.type !== 'foundation_sq' && p.type !== 'foundation_tri') continue;
+      const dd = (p.x - d.x) * (p.x - d.x) + (p.z - d.z) * (p.z - d.z);
+      if (dd <= r2 && dd < nd) { near = p; nd = dd; }
+    }
+    if (near) {
+      const shared = near.maxY;
+      if (tr.max <= shared - 0.02 + 1e-9 && tr.slope <= MAX_SLOPE + 1e-9 &&
+          shared - tr.max <= MAX_ABOVE_GROUND + 1e-9 && shared >= tr.min - 1e-6) top = shared;
+    }
+  }
+  d.top = top;
+  d.bottom = tr.min - FOUND_SINK;
+  d.step = step;
+  if (snapped) {
+    const why = foundationSnapReason(fit, top, step);
+    if (why) d.bad = why;
+  }
+  d.minY = d.bottom; d.maxY = d.top;
+  return d;
+}
+
 // ---- placement computation ------------------------------------------
 // Returns a descriptor with every field the visual/collider builders need,
 // or null when the slot is structurally impossible (missing support, stairs
@@ -590,26 +648,7 @@ function computePlacement(slot) {
     d.yaw = slot.yaw || 0;
     d.poly = foundationPoly(t, d.x, d.z, d.yaw);
     const tr = terrainUnder(d.poly);
-    // The slab always sits on the ground under the aim, uphill or down. A slot
-    // that snapped to an existing foundation takes that foundation's exact top
-    // so the join stays level; a slot beside an existing foundation keeps the
-    // shared build level; a free placement follows the terrain instead.
-    let top = tr.max + FOUND_RISE;
-    if (BUILD.level !== null && tr.max <= BUILD.level - 0.02 &&
-        tr.slope <= MAX_SLOPE && nearFoundation(d.x, d.z)) top = BUILD.level;
-    if (slot.snapTo) {
-      const nf = foundationById(slot.snapTo);
-      if (nf) top = nf.maxY;
-    }
-    d.top = top;
-    d.bottom = tr.min - FOUND_SINK;
-    // Clipping part of the slab under the ground is fine, but a snapped top
-    // hanging far above the ground (a pillar) or buried below every terrain
-    // point under the footprint (invisible) are not placements.
-    if (slot.snapTo && top - tr.max > MAX_ABOVE_GROUND) d.bad = 'too far off the ground';
-    else if (top < tr.min - 1e-6) d.bad = 'fully under the terrain';
-    d.minY = d.bottom; d.maxY = d.top;
-    return d;
+    return finishFoundationPlacement(d, slot, tr);
   }
 
   if (t === 'l_stairs' || t === 'u_stairs') {
@@ -862,6 +901,17 @@ function conflictReason(d) {
     // Floor slabs seat on the wall tops, so their footprints necessarily cross
     // the walls' top edge band — that is structural contact, not a conflict.
     if ((IS_FLOOR(d.type) && IS_WALL(p.type)) || (IS_FLOOR(p.type) && IS_WALL(d.type))) continue;
+    // A wall stands centred on its host foundation edge, so its 0.125 m inner
+    // half overlaps a joined neighbour's foundation footprint. On flat ground
+    // the vertical bands do not intersect; in a stepped base the neighbour may
+    // sit one half-wall step HIGHER (wall on the lower edge) or LOWER (wall on
+    // the higher edge). That thin strip is the same edge joint, not a conflict.
+    // Any real crossing overlaps far more than half a wall thickness.
+    if ((IS_WALL(d.type) && IS_FOUND(p.type)) || (IS_FOUND(d.type) && IS_WALL(p.type))) {
+      const wall = IS_WALL(d.type) ? d : p, found = IS_WALL(d.type) ? p : d;
+      const a = wall.poly, b = (found.d && found.d.poly) || found.poly;
+      if (a && b && polyAreaOverlap(a, b) <= WALL_T * BUILD_CELL * 0.5 + 1e-6) continue;
+    }
     // Perpendicular walls meeting at a cell corner each overhang the corner
     // line by half their thickness; that joint is real carpentry, not a
     // conflict. A duplicate on the same edge (or a true crossing) overlaps

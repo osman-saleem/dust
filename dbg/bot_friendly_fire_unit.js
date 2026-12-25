@@ -14,6 +14,11 @@ function check(name, ok, detail) {
 }
 function mk(name) {
   const r = new Room(name); clearInterval(r.timer); r.broadcast = () => {};
+  // Bots now trace authoritative world obstruction for their gunfire. This
+  // fixture parks synthetic bots on a FLAT=5 plane, so give the room that same
+  // flat ground truth instead of the default island terrain (which is ~160 m
+  // high at the origin and would correctly swallow every bot shot as terrain).
+  r.enableWorldView({ heightAt: () => FLAT, resources: [], trees: [], hemp: [], berries: [] });
   r.enableActivities();
   return r;
 }

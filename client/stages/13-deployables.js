@@ -280,6 +280,9 @@ function tickFurnaces(dt) {
 
 function furnaceToggle(rec, force) {
   if (!rec || rec.type !== 'furnace') return false;
+  // Power/fuel edits go through the same reach + line-of-sight gate as every
+  // other furnace:set write; losing access closes the open panel.
+  if (!containerAccessOk(rec)) { enforceOpenContainerAccess(); return false; }
   const want = force === undefined ? !rec.on : !!force;
   if (want) {
     if (rec.fuel.id !== 'wood' || rec.fuel.count <= 0) return false;
@@ -1463,7 +1466,7 @@ function placeDoor(cand) {
     group: model.root, pivot: model.pivot, meshes: model.meshes,
     x: cand.x, z: cand.z, base: cand.base, yaw: cand.yaw,
     open: false, openT: 0, angle: 0, animDuration: DOOR_ANIM_TIME,
-    lock: null, lockModel: null, knockT: 0, knockCount: 0,
+    lock: null, lockModel: null, lockModelBack: null, lockModels: [], knockT: 0, knockCount: 0,
     colliderActive: false,
     collider: { t: 4, x: cand.x, z: cand.z, cs: Math.cos(cand.yaw), sn: Math.sin(cand.yaw),
       hx: DOOR_PANEL_W / 2, hz: DOOR_PANEL_T / 2, y0: cand.base + 0.03, y1: cand.base + DOOR_PANEL_H + 0.03, door: true },
@@ -1800,6 +1803,14 @@ function tryToggleDoor() {
     if (dist <= bestDist) { bestDist = dist; best = rec; }
   }
   if (!best) return false;
+  // An OPEN door's virtual closed-leaf footprint overlaps anything visible
+  // through the doorway. Accessible containers under the crosshair win: E opens
+  // the chest / starts the furnace gesture just inside an open doorway instead
+  // of closing the door. A closed door occludes the container (crosshair is
+  // null), so E still operates the door; holding E on a furnace keeps its hold
+  // state machine.
+  if (best.open && chestUnderCrosshair()) return false;
+  if (best.open && (furnaceHold || furnaceUnderCrosshair())) return false;
   return interactDoor(best);
 }
 
@@ -1876,6 +1887,7 @@ function startFurnaceDrag(rec, kind, index, el) {
 function withdrawFurnaceStack(src, invIndex) {
   const rec = src.furnace, kind = src.kind, index = src.index;
   if (!rec || rec.type !== 'furnace' || !Number.isInteger(invIndex) || invIndex < 0 || invIndex >= inv.length) return false;
+  if (!containerAccessOk(rec)) { enforceOpenContainerAccess(); return false; }
   let stack;
   if (kind === 'fuel') stack = rec.fuel;
   else if (kind === 'ore') stack = rec.ore[index];
@@ -1909,6 +1921,7 @@ function depositInventorySlotToFurnace(srcSlot, fEl) {
   const rec = furnaceOpenRec;
   const item = inv[srcSlot];
   if (!rec || !item || !furnaceOpen) return false;
+  if (!containerAccessOk(rec)) { enforceOpenContainerAccess(); return false; }
   const kind = fEl.dataset.furnaceSlot, index = Number(fEl.dataset.index);
   if (!furnaceSlotAccepts(kind, item.id)) return false; // wrong fuel/ore or any deposit to output
   let dst, take;
@@ -1934,6 +1947,7 @@ function depositInventorySlotToFurnace(srcSlot, fEl) {
 
 function collectFurnaceOutputs(rec) {
   if (!rec || rec.type !== 'furnace') return 0;
+  if (!containerAccessOk(rec)) { enforceOpenContainerAccess(); return 0; }
   let total = 0;
   for (let i = 0; i < rec.output.length; i++) {
     const stack = rec.output[i];
@@ -1970,11 +1984,44 @@ furnaceToggleBtn.addEventListener('click', () => {
 // from their slots; collectFurnaceOutputs remains available as a plain helper
 // for existing automation/diagnostic callers.
 
+// ---- Shared container access policy (same helper the server runs) ----------
+// A chest or furnace is usable only while the local eye can both reach its
+// volume and see its centre. shared/container-access.js mirrors the real wall /
+// doorway / window / floor / closed-door geometry, so a container occluded by a
+// solid wall, a window's glass, a closed door leaf or a floor slab is not a
+// crosshair target and cannot be opened. The authoritative Room re-runs this
+// exact policy on chest:set / furnace:set from the player's server position.
+function containerAccessCheck(rec) {
+  const policy = globalThis.DustContainerAccess;
+  if (!policy || !rec) return { ok: false, reason: 'unknown_container' };
+  return policy.evaluateContainerAccess({ eye: camera.position, container: rec, builds: BUILD.pieces, deployables: DEPLOY.placed });
+}
+function containerAccessOk(rec) { return containerAccessCheck(rec).ok; }
+// A non-modal chest/furnace panel stays open while the player keeps moving, so
+// walk-away / walk-behind-a-wall must close it before the next edit: otherwise
+// the server (correctly) refuses the write and the UI would be editing state it
+// no longer owns. Called every frame from updateDeployHold and before every
+// transfer mutation. Returns true when it closed a panel.
+function enforceOpenContainerAccess() {
+  const openRec = chestOpen ? chestOpenRec : (furnaceOpen ? furnaceOpenRec : null);
+  if (!openRec) return false;
+  const access = containerAccessCheck(openRec);
+  if (access.ok) return false;
+  const wasChest = chestOpenRec === openRec, wasFurnace = furnaceOpenRec === openRec;
+  if (wasChest) closeChest(true);
+  if (wasFurnace) closeFurnace(true);
+  deployNotice(access.reason === 'too_far' ? 'Moved out of reach of the container.' : 'Lost line of sight to the container.');
+  return wasChest || wasFurnace;
+}
+
 function furnaceUnderCrosshair(maxDist = 5.5) {
   camera.updateMatrixWorld(true);
   _deployRay.setFromCamera(_deployCenter, camera);
   let best = null, bestDist = maxDist;
   for (const rec of FURNACES) {
+    // Wall/door/glass/floor occlusion and reach are decided by the shared
+    // policy; a furnace behind a solid wall is never under the crosshair.
+    if (!containerAccessOk(rec)) continue;
     rec.group.updateMatrixWorld(true);
     const hits = _deployRay.intersectObject(rec.group, true);
     for (const h of hits) if (h.distance < bestDist && h.object && h.object.isMesh) { bestDist = h.distance; best = rec; }
@@ -1984,6 +2031,9 @@ function furnaceUnderCrosshair(maxDist = 5.5) {
 
 function openFurnace(rec) {
   if (!rec || rec.type !== 'furnace') return false;
+  // Reach + line of sight to the furnace (same gate the server applies to
+  // furnace:set): no opening a furnace through a wall, closed door or glass.
+  if (!containerAccessOk(rec)) return false;
   if (furnaceOpen || chestOpen || backpackOpen || optionsOpen || invOpen || craftOpen || BUILD.mode === 'build' || BUILD.radialOpen || codePadOpen || codeLockRadialOpen) return false;
   setSoftLock(false);
   furnaceOpen = true; furnaceOpenRec = rec;
@@ -2188,6 +2238,10 @@ function chestUnderCrosshair(maxDist = CHEST_REACH) {
   let best = null, bestDist = maxDist;
   for (const rec of DEPLOY.placed) {
     if (!isChestKind(rec.type)) continue;
+    // Reach + line of sight from the shared policy: a chest hidden behind a
+    // wall, closed door, window glass or floor slab is not a valid target even
+    // when the ray happens to pass through its model.
+    if (!containerAccessOk(rec)) continue;
     rec.group.updateMatrixWorld(true);
     const hits = _deployRay.intersectObject(rec.group, true);
     for (const h of hits) {
@@ -2238,6 +2292,9 @@ function renderChestUI() {
 }
 function openChest(rec) {
   if (!rec || !isChestKind(rec.type) || !DEPLOY.placed.includes(rec)) return false;
+  // Reach + line of sight to the chest (same gate the server applies to
+  // chest:set): no opening a chest through a wall, closed door or glass.
+  if (!containerAccessOk(rec)) return false;
   if (chestOpen || furnaceOpen || furnaceRadialOpen || backpackOpen || optionsOpen || invOpen || craftOpen || playerDead ||
       BUILD.mode === 'build' || BUILD.radialOpen || codePadOpen || codeLockRadialOpen || chatOpen) return false;
   setSoftLock(false);
@@ -2270,6 +2327,7 @@ function publishChestItems(rec) {
 function withdrawChestStack(src, invIndex) {
   const rec = src && src.chest;
   if (!rec || !isChestKind(rec.type) || !DEPLOY.placed.includes(rec) || !chestOpen || chestOpenRec !== rec) return false;
+  if (!containerAccessOk(rec)) { enforceOpenContainerAccess(); return false; }
   if (!Number.isInteger(invIndex) || invIndex < 0 || invIndex >= inv.length) return false;
   const stack = rec.items[src.slot]; if (!stack || stack.count <= 0) return false;
   const dst = inv[invIndex], max = ITEMS[stack.id].stack || 1;
@@ -2287,6 +2345,7 @@ function withdrawChestStack(src, invIndex) {
 function depositInventorySlotToChest(srcSlot, chestIndex) {
   const rec = chestOpenRec, item = inv[srcSlot];
   if (!rec || !item || !chestOpen || !isChestKind(rec.type)) return false;
+  if (!containerAccessOk(rec)) { enforceOpenContainerAccess(); return false; }
   if (!Number.isInteger(chestIndex) || chestIndex < 0 || chestIndex >= rec.items.length) return false;
   const dst = rec.items[chestIndex], max = ITEMS[item.id].stack || 1;
   if (dst && dst.id !== item.id) return false;
@@ -2301,6 +2360,7 @@ function depositInventorySlotToChest(srcSlot, chestIndex) {
 }
 function moveChestStack(rec, from, to) {
   if (!rec || !isChestKind(rec.type) || !Number.isInteger(from) || !Number.isInteger(to) || from === to) return false;
+  if (!containerAccessOk(rec)) { enforceOpenContainerAccess(); return false; }
   if (from < 0 || to < 0 || from >= rec.items.length || to >= rec.items.length) return false;
   const a = rec.items[from], b = rec.items[to];
   if (!a || a.count <= 0) return false;
@@ -2335,7 +2395,10 @@ document.addEventListener('keydown', (e) => {
 // ============================================================================
 // State is stored on the door record (`door.lock`) and replicated through the
 // room; the model is parented to the door's hinge pivot, so opening/closing
-// carries the lock, board, lights and keypad texture with the leaf.
+// carries the lock, board, lights and keypad texture with the leaf. The
+// hardware is mounted on BOTH faces of every locked door (`lockModel` on the
+// side it was placed from, `lockModelBack` on the opposite face facing
+// outward), with one shared lock state, lights and zap on both sides.
 const DOOR_KNOCK_TIME = 0.42;
 const DOOR_KNOCK_ANGLE = 0.095;
 const CODE_LOCK_REACH = 4.2;
@@ -2503,24 +2566,52 @@ function setCodeLockLamp(material, on, onColor, offColor, intensity = 2.2) {
   material.emissiveIntensity = on ? intensity : 0;
 }
 
+// Every mounted lock has hardware on BOTH faces of the door leaf: `lockModel`
+// is the primary side the lock was placed from (kept first for existing
+// probes/APIs) and `lockModelBack` is the duplicate on the opposite face,
+// rotated 180 degrees about the leaf so its keypad and lamps face outward.
+// `lockModels` lists both. They are one lock: `door.lock` stays the single
+// authoritative state, and lights, zap effects and crosshair hits apply to both.
+function codeLockModels(door) {
+  if (!door) return [];
+  if (Array.isArray(door.lockModels) && door.lockModels.length) return door.lockModels;
+  return door.lockModel ? [door.lockModel] : [];
+}
+function removeCodeLockModels(door) {
+  if (!door) return;
+  for (const m of codeLockModels(door)) if (m && m.root && m.root.parent) m.root.parent.remove(m.root);
+  door.lockModel = null; door.lockModelBack = null; door.lockModels = [];
+}
+
 function updateCodeLockLights(door) {
-  const m = door && door.lockModel;
-  if (!m || !door.lock) return;
+  if (!door || !door.lock) return;
   const locked = !!door.lock.locked;
-  setCodeLockLamp(m.greenMat, !locked, CODE_LOCK_GREEN_ON, CODE_LOCK_GREEN_OFF);
-  setCodeLockLamp(m.redMat, locked, CODE_LOCK_RED_ON, CODE_LOCK_RED_OFF);
+  for (const m of codeLockModels(door)) {
+    setCodeLockLamp(m.greenMat, !locked, CODE_LOCK_GREEN_ON, CODE_LOCK_GREEN_OFF);
+    setCodeLockLamp(m.redMat, locked, CODE_LOCK_RED_ON, CODE_LOCK_RED_OFF);
+  }
 }
 
 function attachCodeLockModel(door, side) {
-  if (!door.lockModel || door.lockModel.side !== side) {
-    if (door.lockModel) door.pivot.remove(door.lockModel.root);
-    const model = buildCodeLockModel({ ghost: false });
-    door.pivot.add(model.root);
-    const baseZ = side * (DOOR_PANEL_T / 2 + CODE_LOCK_T / 2 + 0.003);
-    const baseYaw = side === -1 ? Math.PI : 0;
-    model.root.position.set(CODE_LOCK_MOUNT_X, CODE_LOCK_MOUNT_Y, baseZ);
-    model.root.rotation.set(0, baseYaw, 0);
-    door.lockModel = { ...model, side, baseZ, baseYaw, zapT: 0 };
+  const mountSide = side === -1 ? -1 : 1;
+  if (!door.lockModel || door.lockModel.side !== mountSide) {
+    removeCodeLockModels(door);
+    const build = (s) => {
+      const model = buildCodeLockModel({ ghost: false });
+      door.pivot.add(model.root);
+      const baseZ = s * (DOOR_PANEL_T / 2 + CODE_LOCK_T / 2 + 0.003);
+      const baseYaw = s === -1 ? Math.PI : 0;
+      model.root.position.set(CODE_LOCK_MOUNT_X, CODE_LOCK_MOUNT_Y, baseZ);
+      model.root.rotation.set(0, baseYaw, 0);
+      return { ...model, side: s, baseZ, baseYaw, zapT: 0 };
+    };
+    // Primary face = state.side; the opposite face gets the mirrored-orientation
+    // duplicate (same mount spot on its own outward face, yaw + PI).
+    const primary = build(mountSide);
+    const back = build(mountSide === -1 ? 1 : -1);
+    door.lockModel = primary;
+    door.lockModelBack = back;
+    door.lockModels = [primary, back];
   }
   return door.lockModel;
 }
@@ -2530,7 +2621,7 @@ function applyCodeLockState(door, raw) {
     if (!door || !isDoorType(door.type)) return null;
   const state = normalizeCodeLockState(raw);
   if (!state) {
-    if (door.lockModel) { door.pivot.remove(door.lockModel.root); door.lockModel = null; }
+    removeCodeLockModels(door);
     door.lock = null;
     if (codeLockRadialDoor === door && codeLockRadialOpen) closeCodeLockRadial(false);
     if (codePadDoorRec === door && codePadOpen) closeCodePad(false);
@@ -2544,34 +2635,38 @@ function applyCodeLockState(door, raw) {
 }
 
 function updateCodeLockEffects(door, dt) {
-  const m = door.lockModel;
-  if (!m || !door.lock) return;
-  if (m.zapT > 0) m.zapT = Math.max(0, m.zapT - dt);
-  const active = m.zapT > 0;
-  const phase = active ? 1 - m.zapT / CODE_LOCK_ZAP_TIME : 0;
-  const jitter = active ? Math.sin(phase * Math.PI * 18) : 0;
-  m.root.position.set(CODE_LOCK_MOUNT_X + (active ? jitter * 0.011 : 0), CODE_LOCK_MOUNT_Y + (active ? Math.cos(phase * Math.PI * 17) * 0.006 : 0), m.baseZ);
-  m.root.rotation.set(0, m.baseYaw, active ? jitter * 0.14 : 0);
-  if (m.zapMat && m.zapMesh) {
-    m.zapMesh.visible = active;
-    m.zapMat.opacity = active ? 0.43 + 0.52 * Math.abs(Math.sin(phase * Math.PI * 15)) : 0;
-    m.zapMesh.rotation.z = phase * 1.9;
-    m.zapMesh.scale.setScalar(active ? 0.94 + 0.10 * Math.abs(jitter) : 1);
-  }
-  if (m.greenMat && m.redMat) {
-    const locked = !!door.lock.locked;
-    const pulse = active ? (Math.sin(phase * Math.PI * 23) > 0 ? 1 : 0.12) : 1;
-    m.greenMat.emissiveIntensity = locked ? (active ? 0.20 * pulse : 0) : (1.85 + (active ? 0.8 * pulse : 0));
-    m.redMat.emissiveIntensity = locked ? (2.25 + (active ? 0.65 * pulse : 0)) : (active ? 0.85 * pulse : 0);
+  if (!door || !door.lock) return;
+  const locked = !!door.lock.locked;
+  for (const m of codeLockModels(door)) {
+    if (m.zapT > 0) m.zapT = Math.max(0, m.zapT - dt);
+    const active = m.zapT > 0;
+    const phase = active ? 1 - m.zapT / CODE_LOCK_ZAP_TIME : 0;
+    const jitter = active ? Math.sin(phase * Math.PI * 18) : 0;
+    m.root.position.set(CODE_LOCK_MOUNT_X + (active ? jitter * 0.011 : 0), CODE_LOCK_MOUNT_Y + (active ? Math.cos(phase * Math.PI * 17) * 0.006 : 0), m.baseZ);
+    m.root.rotation.set(0, m.baseYaw, active ? jitter * 0.14 : 0);
+    if (m.zapMat && m.zapMesh) {
+      m.zapMesh.visible = active;
+      m.zapMat.opacity = active ? 0.43 + 0.52 * Math.abs(Math.sin(phase * Math.PI * 15)) : 0;
+      m.zapMesh.rotation.z = phase * 1.9;
+      m.zapMesh.scale.setScalar(active ? 0.94 + 0.10 * Math.abs(jitter) : 1);
+    }
+    if (m.greenMat && m.redMat) {
+      const pulse = active ? (Math.sin(phase * Math.PI * 23) > 0 ? 1 : 0.12) : 1;
+      m.greenMat.emissiveIntensity = locked ? (active ? 0.20 * pulse : 0) : (1.85 + (active ? 0.8 * pulse : 0));
+      m.redMat.emissiveIntensity = locked ? (2.25 + (active ? 0.65 * pulse : 0)) : (active ? 0.85 * pulse : 0);
+    }
   }
 }
 
 function triggerCodeLockZap(door) {
     if (!door || !isDoorType(door.type) || !door.lockModel) return false;
-  const m = door.lockModel;
-  m.zapT = CODE_LOCK_ZAP_TIME;
-  // Each lock owns a cloned animated material, so flashing stays local.
-  if (m.zapMesh) { m.zapMesh.visible = true; m.zapMat.opacity = 0.95; }
+  // Both faces carry live hardware: a wrong code (or debug zap) arcs on both
+  // keypads at once. Each model owns cloned animated materials, so flashing
+  // stays local to this lock.
+  for (const m of codeLockModels(door)) {
+    m.zapT = CODE_LOCK_ZAP_TIME;
+    if (m.zapMesh) { m.zapMesh.visible = true; m.zapMat.opacity = 0.95; }
+  }
   return true;
 }
 
@@ -2890,9 +2985,14 @@ function codeLockUnderCrosshair(maxDist = CODE_LOCK_REACH) {
   let best = null, bestDist = maxDist;
   for (const door of DEPLOY.placed) {
     if (!isDoorType(door.type) || !door.lockModel) continue;
-    door.lockModel.root.updateMatrixWorld(true);
-    const hits = _deployRay.intersectObject(door.lockModel.root, true);
-    for (const h of hits) if (h.object && h.object.isMesh && h.distance < bestDist) { bestDist = h.distance; best = { door, distance: h.distance }; }
+    // Both faces carry hardware, so the player can aim at whichever keypad is
+    // on their side of the leaf; the nearest model is the one facing them.
+    for (const m of codeLockModels(door)) {
+      if (!m || !m.root) continue;
+      m.root.updateMatrixWorld(true);
+      const hits = _deployRay.intersectObject(m.root, true);
+      for (const h of hits) if (h.object && h.object.isMesh && h.distance < bestDist) { bestDist = h.distance; best = { door, distance: h.distance, side: m.side }; }
+    }
   }
   return best;
 }
@@ -2951,7 +3051,7 @@ const codeLockAPI = {
   openRadial: openCodeLockRadial, closeRadial: closeCodeLockRadial, choose: (action) => applyCodeLockRadialAction(codeLockRadialDoor, action),
   interact: interactDoor, isAuthorized: isDoorLockAuthorized, setState: applyCodeLockState,
   removeToInventory: removeCodeLockToInventory, knock: knockDoor, zap: triggerCodeLockZap,
-  underCrosshair: () => { const h = codeLockUnderCrosshair(); return h ? { doorId: h.door.id, distance: h.distance } : null; },
+  underCrosshair: () => { const h = codeLockUnderCrosshair(); return h ? { doorId: h.door.id, distance: h.distance, side: h.side || null } : null; },
 };
 
 // ============================================================================
@@ -3274,6 +3374,10 @@ function updateCupboardHold(dt) {
 }
 // Called every animation frame by stage 17 (after updateDeploy).
 function updateDeployHold(dt) {
+  // Non-modal container panels (chest / furnace sidebar) stay live while the
+  // player moves; walking out of reach or behind a wall closes them at once
+  // (checked after the camera update, before any further transfer can happen).
+  enforceOpenContainerAccess();
   // Death or any other UI taking over cancels every new overlay/gesture with
   // no choice applied (Esc/blur/record-removed follow the same cancel rule).
   if (playerDead || invOpen || craftOpen || optionsOpen || chatOpen || codePadOpen || codeLockRadialOpen ||

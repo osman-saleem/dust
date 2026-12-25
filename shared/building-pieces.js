@@ -51,6 +51,151 @@
   // Far visual level swap distance in metres (purely visual; tunable).
   const BUILD_LOD_DISTANCE = 40;
 
+  // ---- foundation height / terrain rules (ONE source of truth) -------------
+  // Shared verbatim by the browser placement code (client/stages/10) and the
+  // authoritative server (server/agents/actions.js, server/room.js, base
+  // generation). Values mirror the building module; never duplicate them.
+  const WALL_HEIGHT = 3;                   // wall height in metres
+  const FOUNDATION_STEP = WALL_HEIGHT / 2; // 1.5 m: one half-wall up/down step between snapped foundations
+  const FOUNDATION_RISE = 0.3;             // free foundation top = local terrain max + this
+  const FOUNDATION_SINK = 0.6;             // skirt depth below the lowest local ground
+  const FOUNDATION_MAX_SLOPE = 0.9;        // steeper ground never takes a snapped/stepped foundation
+  const FOUNDATION_MAX_ABOVE_GROUND = 1.5; // a snapped/stepped top higher than this above local terrain max is refused
+  const FOUNDATION_LEVEL_EPS = 0.005;      // top/level equality tolerance
+  const NEAR_FOUNDATION_RANGE = 1.5 * 3;   // 4.5 m: adjacency range for shared/stepped joins
+
+  // Client terrainUnder() sample set: footprint vertices + centroid + edge
+  // midpoints, with 0.5 m central-difference slope. This is the exact sample
+  // set both the human placement preview and the server validate against.
+  function foundationTerrainFit(poly, heightAt) {
+    if (typeof heightAt !== 'function' || !Array.isArray(poly) || poly.length < 3) return { ok: false };
+    const sample = (x, z) => Number(heightAt(x, z));
+    let high = -Infinity, low = Infinity, slope = 0, cx = 0, cz = 0;
+    for (const p of poly) { cx += p[0]; cz += p[1]; }
+    cx /= poly.length; cz /= poly.length;
+    const pts = poly.map((p) => [p[0], p[1]]); pts.push([cx, cz]);
+    for (let k = 0; k < poly.length; k++) { const a = poly[k], b = poly[(k + 1) % poly.length]; pts.push([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]); }
+    const e = 0.5;
+    for (const [x, z] of pts) {
+      const h = sample(x, z);
+      if (!Number.isFinite(h)) return { ok: false };
+      if (h > high) high = h; if (h < low) low = h;
+      const gx = (sample(x + e, z) - sample(x - e, z)) / (2 * e);
+      const gz = (sample(x, z + e) - sample(x, z - e)) / (2 * e);
+      const s = Math.hypot(gx, gz);
+      if (Number.isFinite(s) && s > slope) slope = s;
+    }
+    if (!Number.isFinite(high) || !Number.isFinite(low)) return { ok: false };
+    return { ok: true, high, low, slope, nominal: high + FOUNDATION_RISE };
+  }
+
+  // Height checks for a SNAPPED (same-level or +-1.5 m stepped) foundation
+  // top against its own footprint's terrain fit. The same predicate feeds the
+  // client preview reason and the server foundationTopRule, so what the ghost
+  // offers green is exactly what the room accepts.
+  //   max above ground: top - local terrain max <= 1.5 m  (a pillar / floating
+  //                     step is refused; a +1.5 step needs local ground high
+  //                     enough to carry it)
+  //   not buried:       top >= local terrain min (a -1.5 step fully below the
+  //                     ground is refused outright)
+  //   shared level:     local terrain max <= top - 0.02 (the slab may only
+  //                     clip the ground on its uphill lip, never be buried;
+  //                     a -1.5 down-step needs the local ground below it)
+  //   slope:            local slope <= 0.9
+  function foundationFitChecks(fit, top) {
+    return {
+      sharedLevel: fit.high <= top - 0.02 + 1e-9,
+      slope: fit.slope <= FOUNDATION_MAX_SLOPE + 1e-9,
+      maxAboveGround: top - fit.high <= FOUNDATION_MAX_ABOVE_GROUND + 1e-9,
+      aboveLowest: top >= fit.low - 1e-6,
+    };
+  }
+  // Human-readable rejection for a snapped/stepped placement, or '' when the
+  // fit is legal. Order: floating first (preserves the long-standing "too far
+  // off the ground" reason for a pillar), then burying, then slope.
+  function foundationSnapReason(fit, top, step) {
+    const s = Number(step) || 0;
+    if (!fit || !fit.ok) return 'no terrain under this spot';
+    if (top - fit.high > FOUNDATION_MAX_ABOVE_GROUND + 1e-9) {
+      return s > 0 ? 'too far off the ground for this step' : 'too far off the ground';
+    }
+    if (top < fit.low - 1e-6) return 'fully under the terrain';
+    if (fit.high > top - 0.02 + 1e-9) {
+      if (s < 0) return 'buried in the terrain';
+      return s > 0 ? 'ground rises above this stepped foundation' : 'ground rises above this foundation';
+    }
+    if (fit.slope > FOUNDATION_MAX_SLOPE + 1e-9) return 'ground is too steep';
+    return '';
+  }
+
+  // Neighbour lookup for a requested foundation top: a same-level foundation
+  // (`nearSame`) or one exactly one half-wall step above/below (`nearStep`)
+  // within 1.5*BUILD_CELL (4.5 m). `builds` may be world build records
+  // ({d:{x,z,top|maxY}, type, uid}) or client pieces ({d, type, id, maxY}).
+  function foundationNeighbors(requested, x, z, builds) {
+    let nearSame = null, nearStep = null, step = 0;
+    for (const b of builds || []) {
+      if (!b) continue;
+      const d = b.d || b;
+      const type = b.type || d.type;
+      if (type !== 'foundation_sq' && type !== 'foundation_tri') continue;
+      const bx = Number(d.x), bz = Number(d.z);
+      const rawTop = d.top != null ? d.top : d.maxY != null ? d.maxY : b.maxY;
+      const top = Number(rawTop);
+      if (![bx, bz, top].every(Number.isFinite)) continue;
+      if (Math.hypot(bx - x, bz - z) > NEAR_FOUNDATION_RANGE + 1e-9) continue;
+      const uid = b.uid != null ? b.uid : (b.id != null ? b.id : null);
+      const diff = requested - top;
+      if (Math.abs(diff) <= FOUNDATION_LEVEL_EPS) { if (!nearSame) nearSame = { uid, top }; }
+      else if (Math.abs(Math.abs(diff) - FOUNDATION_STEP) <= FOUNDATION_LEVEL_EPS) {
+        if (!nearStep) { nearStep = { uid, top }; step = diff > 0 ? 1 : -1; }
+      }
+    }
+    return { nearSame, nearStep, step };
+  }
+
+  // Player foundation top rule for a requested top:
+  //  1. free placement: top == local terrain max + 0.3 -> legal anywhere;
+  //  2. snapped same-level: beside an existing foundation within 4.5 m at the
+  //     SAME top, legal when slope <= 0.9, top - localMax <= 1.5, top >= localMin
+  //     and localMax <= top - 0.02;
+  //  3. snapped stepped: beside an existing foundation within 4.5 m whose top is
+  //     exactly one FOUNDATION_STEP (1.5 m) above or below the requested top,
+  //     under the same checks (so a +1.5 step needs local ground high enough
+  //     that top - localMax <= 1.5, and a -1.5 step needs its local ground below
+  //     the stepped-down top and not fully above it).
+  // Anything else is refused with the failing checks in `detail`.
+  function foundationTopRule(poly, x, z, requested, heightAt, builds) {
+    const request = Number(requested);
+    const fit = foundationTerrainFit(poly, heightAt);
+    if (!fit.ok) return { ok: false, reason: 'no_terrain_support', fit };
+    if (!Number.isFinite(request)) return { ok: false, reason: 'bad_position', fit };
+    const localNominal = fit.nominal;
+    if (Math.abs(request - localNominal) <= FOUNDATION_LEVEL_EPS) {
+      return { ok: true, mode: 'local', top: request, localNominal, fit, nearSame: null, nearStep: null, step: 0 };
+    }
+    const { nearSame, nearStep, step } = foundationNeighbors(request, x, z, builds);
+    const baseChecks = foundationFitChecks(fit, request);
+    if (nearSame) {
+      const checks = { nearSame: true, nearStep: false, sharedLevel: baseChecks.sharedLevel, slope: baseChecks.slope, maxAboveGround: baseChecks.maxAboveGround, aboveLowest: baseChecks.aboveLowest };
+      if (checks.sharedLevel && checks.slope && checks.maxAboveGround && checks.aboveLowest) {
+        return { ok: true, mode: 'shared', top: request, localNominal, fit, nearSame: nearSame.uid, nearStep: null, step: 0, checks };
+      }
+    }
+    if (nearStep) {
+      const checks = { nearSame: false, nearStep: true, sharedLevel: baseChecks.sharedLevel, slope: baseChecks.slope, maxAboveGround: baseChecks.maxAboveGround, aboveLowest: baseChecks.aboveLowest };
+      if (checks.sharedLevel && checks.slope && checks.maxAboveGround && checks.aboveLowest) {
+        return { ok: true, mode: step > 0 ? 'step_up' : 'step_down', step, top: request, localNominal, fit, nearSame: null, nearStep: nearStep.uid, checks };
+      }
+    }
+    const checks = { nearSame: !!nearSame, nearStep: !!nearStep, sharedLevel: baseChecks.sharedLevel, slope: baseChecks.slope, maxAboveGround: baseChecks.maxAboveGround, aboveLowest: baseChecks.aboveLowest };
+    return { ok: false, reason: 'bad_ground_fit', fit, detail: {
+      expected: localNominal, got: request, localHigh: fit.high, localLow: fit.low, localSlope: fit.slope,
+      reliefAboveLocalMax: request - fit.high, maxAboveGround: FOUNDATION_MAX_ABOVE_GROUND, maxSlope: FOUNDATION_MAX_SLOPE,
+      nearSame: nearSame ? nearSame.uid : null, nearStep: nearStep ? nearStep.uid : null, step, checks,
+    } };
+  }
+
   function pieceDef(pieceId) { return typeof pieceId === 'string' && Object.prototype.hasOwnProperty.call(PIECE_BY_ID, pieceId) ? PIECE_BY_ID[pieceId] : null; }
   function tierDef(tier) { return typeof tier === 'string' && Object.prototype.hasOwnProperty.call(TIER_BY_ID, tier) ? TIER_BY_ID[tier] : null; }
   function isStructuralPiece(pieceId) { return !!pieceDef(pieceId); }
@@ -117,8 +262,11 @@
   return Object.freeze({
     DEFAULT_PIECE_MULTIPLIER, DEFAULT_TIER, TIERS, PIECES, PIECE_BY_ID, TIER_BY_ID,
     DOOR_TYPES, DOOR_C4_HITS, BUILD_LOD_DISTANCE,
+    WALL_HEIGHT, FOUNDATION_STEP, FOUNDATION_RISE, FOUNDATION_SINK, FOUNDATION_MAX_SLOPE,
+    FOUNDATION_MAX_ABOVE_GROUND, FOUNDATION_LEVEL_EPS, NEAR_FOUNDATION_RANGE,
     pieceDef, tierDef, tierById, isStructuralPiece, isStructuralTier, normalizeTier, tierIndex,
     pieceMultiplier, buildCostAmount, buildCost, upgradeCost, buildC4Hits,
     isDoorType, doorC4Hits, detailBuilderKey, lodBuilderKey, validateManifest,
+    foundationTerrainFit, foundationFitChecks, foundationSnapReason, foundationNeighbors, foundationTopRule,
   });
 });

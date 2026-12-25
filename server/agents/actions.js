@@ -16,6 +16,7 @@ const config = require('../config');
 const { clampNum, cleanText, cloneStacks } = require('../util');
 const furnace = require('../furnace');
 const blueprints = require('../base-blueprints');
+const interior = require('./interior');
 
 const { ITEMS, SWING_CFG, RESOURCE_TYPES, RESOURCE_NODE_HITS, TREE_WOOD_TOTAL, TREE_HITS, LOG_HITS, LOG_WOOD_TOTAL,
   HEMP_REWARD, DEPLOYABLE_DIMS, SLEEPING_BAG_DEFAULT_NAME,
@@ -245,79 +246,22 @@ function deployRadius(type) {
 
 // ---- player-parity body + foundation rules ---------------------------------
 // Client constants (client/stages/01-foundation.js PLAYER_RADIUS/HEIGHT,
-// 10-building-placement.js MAX_SLOPE/MAX_ABOVE_GROUND, 13-deployables.js
+// shared/building-pieces.js foundation rules, 13-deployables.js
 // furniturePlayerClipReason). One shared set of constants for build, place and
 // the construction ledger/worker; no separate bot-only rule table.
 const BODY_RADIUS = 0.6;           // structural conflict circle (client PLAYER_RADIUS)
 const BODY_HEIGHT = 1.8;           // client PLAYER_HEIGHT
 const FURNITURE_BODY_RADIUS = 0.59; // client furniturePlayerClipReason (PLAYER_RADIUS - 0.01)
-const MAX_ABOVE_GROUND = 1.5;      // client MAX_ABOVE_GROUND (snapped/shared foundations)
-const MAX_FOUNDATION_SLOPE = 0.9;  // client MAX_SLOPE (shared level only)
-const NEAR_FOUNDATION_RANGE = 1.5 * BUILD_CELL; // client nearFoundation radius (4.5 m)
-const FOUNDATION_LEVEL_EPS = 0.005;
-
-// The client's terrainUnder(): footprint vertices + centroid + edge midpoints,
-// with slope from 0.5 m central differences. This is the exact sample set the
-// player's computePlacement() uses to decide a foundation's top, NOT a dense
-// internal grid.
-function foundationTerrainFit(poly, heightAt) {
-  if (typeof heightAt !== 'function' || !Array.isArray(poly) || poly.length < 3) return { ok: false };
-  const sample = (x, z) => Number(heightAt(x, z));
-  let high = -Infinity, low = Infinity, slope = 0, cx = 0, cz = 0;
-  for (const p of poly) { cx += p[0]; cz += p[1]; }
-  cx /= poly.length; cz /= poly.length;
-  const pts = poly.map((p) => [p[0], p[1]]); pts.push([cx, cz]);
-  for (let k = 0; k < poly.length; k++) { const a = poly[k], b = poly[(k + 1) % poly.length]; pts.push([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]); }
-  const e = 0.5;
-  for (const [x, z] of pts) {
-    const h = sample(x, z);
-    if (!Number.isFinite(h)) return { ok: false };
-    if (h > high) high = h; if (h < low) low = h;
-    const gx = (sample(x + e, z) - sample(x - e, z)) / (2 * e);
-    const gz = (sample(x, z + e) - sample(x, z - e)) / (2 * e);
-    const s = Math.hypot(gx, gz);
-    if (Number.isFinite(s) && s > slope) slope = s;
-  }
-  if (!Number.isFinite(high) || !Number.isFinite(low)) return { ok: false };
-  return { ok: true, high, low, slope, nominal: high + FOUND_RISE };
-}
-
-// Player foundation top rule for a requested shared blueprint top:
-//  1. free placement: top = local terrain max + 0.3 (0.3 m rise);
-//  2. snapped/shared level beside an existing same-level foundation within
-//     1.5*BUILD_CELL (4.5 m) when the ground is no higher than level-0.02,
-//     the local slope is <= 0.9, top - localMax <= MAX_ABOVE_GROUND (1.5) and
-//     the top is not below the footprint's lowest ground.
-// Anything else is the old looser bot-only "shared top up to relief 4.5" rule.
-function foundationTopRule(poly, x, z, requested, heightAt, builds) {
-  const request = Number(requested);
-  const fit = foundationTerrainFit(poly, heightAt);
-  if (!fit.ok) return { ok: false, reason: 'no_terrain_support', fit };
-  if (!Number.isFinite(request)) return { ok: false, reason: 'bad_position', fit };
-  const localNominal = fit.nominal;
-  if (Math.abs(request - localNominal) <= FOUNDATION_LEVEL_EPS) return { ok: true, mode: 'local', top: request, localNominal, fit, nearSame: null };
-  let nearSame = null;
-  for (const b of builds || []) {
-    if (!b || !b.d || (b.type !== 'foundation_sq' && b.type !== 'foundation_tri')) continue;
-    if (![b.d.x, b.d.z, b.d.top].every((v) => Number.isFinite(Number(v)))) continue;
-    if (Math.hypot(Number(b.d.x) - x, Number(b.d.z) - z) > NEAR_FOUNDATION_RANGE + 1e-9) continue;
-    if (Math.abs(Number(b.d.top) - request) > FOUNDATION_LEVEL_EPS) continue;
-    nearSame = b; break;
-  }
-  const checks = {
-    nearSame: !!nearSame,
-    sharedLevel: !!nearSame && fit.high <= request - 0.02 + 1e-9,
-    slope: fit.slope <= MAX_FOUNDATION_SLOPE + 1e-9,
-    maxAboveGround: request - fit.high <= MAX_ABOVE_GROUND + 1e-9,
-    aboveLowest: request >= fit.low - 1e-6,
-  };
-  if (Object.values(checks).every(Boolean)) return { ok: true, mode: 'shared', top: request, localNominal, fit, nearSame: nearSame.uid || null, checks };
-  return { ok: false, reason: 'bad_ground_fit', fit, detail: {
-    expected: localNominal, got: request, localHigh: fit.high, localLow: fit.low, localSlope: fit.slope,
-    reliefAboveLocalMax: request - fit.high, maxAboveGround: MAX_ABOVE_GROUND, maxSlope: MAX_FOUNDATION_SLOPE,
-    nearSame: nearSame ? (nearSame.uid || true) : null, checks,
-  } };
-}
+// Foundation height/terrain rules come verbatim from the shared manifest
+// (shared/building-pieces.js): the browser preview, human build:add validation
+// and bot build actions all call the same foundationTerrainFit/foundationTopRule.
+const MAX_ABOVE_GROUND = pieces.FOUNDATION_MAX_ABOVE_GROUND;
+const MAX_FOUNDATION_SLOPE = pieces.FOUNDATION_MAX_SLOPE;
+const NEAR_FOUNDATION_RANGE = pieces.NEAR_FOUNDATION_RANGE;
+const FOUNDATION_LEVEL_EPS = pieces.FOUNDATION_LEVEL_EPS;
+const foundationTerrainFit = pieces.foundationTerrainFit;
+const foundationTopRule = pieces.foundationTopRule;
+const FOUNDATION_STEP = pieces.FOUNDATION_STEP;
 
 // A living body's vertical band against a piece [minY, maxY]. Feet up to 10 cm
 // above the top still count as "on" the piece (standing on its footprint);
@@ -858,6 +802,10 @@ class ActionRuntime {
     const c = target.rec, point = [c.data.x, c.data.base + 0.4, c.data.z];
     const near = this._nearTarget(rec, point, CONTAINER_REACH);
     if (near) return { ok: false, reason: near };
+    // Indoor chests may only be used from inside their room: a stance outside
+    // a wall or in the doorway opening is refused even when within reach.
+    const outside = interior.botContainerBlock(this.room, rec, c);
+    if (outside) return { ok: false, reason: outside };
     const id = act.params.itemId;
     if (typeof id !== 'string' || !ITEMS[id]) return { ok: false, reason: 'unknown_item' };
     const deposit = act.type === 'deposit';
@@ -885,6 +833,8 @@ class ActionRuntime {
   _impactTransfer(rec, act) {
     const d = act.data, c = this.room.world.deployables.get(d.uid);
     if (!c || (c.type !== 'chest' && c.type !== 'small_chest')) return { ok: false, reason: 'unknown_container' };
+    const outside = interior.botContainerBlock(this.room, rec, c);
+    if (outside) return { ok: false, reason: outside };
     if (act.type === 'deposit') {
       if (countInventory(rec, d.itemId) < d.count) return { ok: false, reason: 'insufficient_items' };
       if (storageCapacity(c.state.items, d.itemId) < d.count) return { ok: false, reason: 'no_space' };
@@ -1390,6 +1340,10 @@ class ActionRuntime {
     const f = target.rec, point = [f.data.x, f.data.base + 0.6, f.data.z];
     const near = this._nearTarget(rec, point, FURNACE_REACH);
     if (near) return { ok: false, reason: near };
+    // An indoor furnace is operated from inside its room, never through a
+    // wall or from outside the doorway.
+    const outside = interior.botContainerBlock(this.room, rec, f);
+    if (outside) return { ok: false, reason: outside };
     const state = f.state;
     if (act.type === 'operate_furnace') {
       const on = act.params.on === undefined ? true : !!act.params.on;
@@ -1455,6 +1409,8 @@ class ActionRuntime {
   _impactFurnace(rec, act) {
     const d = act.data, f = this.room.world.deployables.get(d.uid);
     if (!f || f.type !== 'furnace') return { ok: false, reason: 'unknown_furnace' };
+    const outside = interior.botContainerBlock(this.room, rec, f);
+    if (outside) return { ok: false, reason: outside };
     const state = furnace.normalizeFurnaceState(f.state);
     if (act.type === 'operate_furnace') {
       if (d.on && state.fuel.count <= 0) return { ok: false, reason: 'no_fuel' };

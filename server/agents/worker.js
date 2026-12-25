@@ -13,6 +13,7 @@ const pieces = require('../../shared/building-pieces');
 const { cleanText, clampNum } = require('../util');
 const { countInventory, deployRadius, placeSelfClearance, placeStandoff, CHOP_REACH, CONTAINER_REACH, DOOR_REACH, FURNACE_REACH, BUILD_REACH, polyEdges, edgeRect, foundationPoly, polygonDistance } = require('./actions');
 const blueprints = require('../base-blueprints');
+const interior = require('./interior');
 
 const { ITEMS, toolCanHarvest } = rules;
 const isDoorType = pieces.isDoorType;
@@ -23,7 +24,7 @@ const DEFAULT_SPEED = 2.4;
 // client PLAYER_RADIUS is 0.6 m, plus a small planning buffer.
 const BUILD_STANCE_MARGIN = 0.65;
 const ACTION_STEP_TYPES = new Set(['equip', 'gather', 'craft', 'deposit', 'withdraw', 'pickup', 'build', 'place', 'load_furnace', 'operate_furnace', 'unload_furnace', 'lock_door', 'authorize_door', 'unlock_door', 'open_door']);
-const STEP_TYPES = new Set(['goto', 'equip', 'gather', 'chopTree', 'pickHemp', 'pickBerry', 'eat', 'authorizeCupboard', 'withdraw', 'deposit', 'openDoor', 'plantC4', 'loadFurnace', 'operateFurnace', 'unloadFurnace', 'waitFurnace', 'build', 'place', 'action']);
+const STEP_TYPES = new Set(['goto', 'equip', 'gather', 'chopTree', 'pickHemp', 'pickBerry', 'eat', 'authorizeCupboard', 'withdraw', 'deposit', 'pickup', 'openDoor', 'plantC4', 'loadFurnace', 'operateFurnace', 'unloadFurnace', 'waitFurnace', 'build', 'place', 'action']);
 const xzOf = (raw) => {
   if (Array.isArray(raw) && raw.length >= 3 && Number.isFinite(Number(raw[0])) && Number.isFinite(Number(raw[2]))) return { x: Number(raw[0]), z: Number(raw[2]) };
   if (raw && typeof raw === 'object' && Number.isFinite(Number(raw.x)) && Number.isFinite(Number(raw.z))) return { x: Number(raw.x), z: Number(raw.z) };
@@ -46,6 +47,9 @@ function normalizeSteps(raw) {
       const goal = xzOf(src.point || src);
       if (!goal) return { ok: false, reason: 'bad_goto', index: i };
       step = { type: 'goto', x: goal.x, z: goal.z };
+      // Optional surface height/storey goal (used when returning to a base
+      // interior so the navigator chooses the real foundation/floor surface).
+      if (src.y !== undefined && Number.isFinite(Number(src.y))) step.y = Number(src.y);
     } else if (src.type === 'equip') {
       const tool = src.tool || src.item;
       if (typeof tool !== 'string' || !ITEMS[tool]) return { ok: false, reason: 'bad_equip', index: i };
@@ -93,6 +97,13 @@ function normalizeSteps(raw) {
         if (!Number.isSafeInteger(count) || count <= 0) return { ok: false, reason: 'bad_deposit_count', index: i };
         step.count = count;
       }
+    } else if (src.type === 'pickup') {
+      // Pick up one real world drop. The runner walks to the drop and aims at
+      // it before asking the ordinary authoritative pickup action; this is
+      // used by autonomous haulers and post-combat looting.
+      const uid = src.uid || src.dropUid || src.dropId;
+      if (typeof uid !== 'string' || !uid) return { ok: false, reason: 'bad_pickup', index: i };
+      step = { type: 'pickup', uid };
     } else if (src.type === 'openDoor') {
       const doorUid = src.doorUid || src.uid;
       if (typeof doorUid !== 'string' || !doorUid) return { ok: false, reason: 'bad_open_door', index: i };
@@ -244,6 +255,10 @@ class WorkerRunner {
     this.room = room;
     this.runtime = runtime;
     this.active = new Map();
+    // Original interrupted runs parked while a higher-priority run (combat
+    // looting) temporarily owns the bot. Restored into active when that run
+    // finishes, still interrupted, so resume() continues the original task.
+    this.parked = new Map();
     this.lastByBot = new Map();
     this.nextRunId = 1;
     this.stats = { started: 0, completed: 0, failed: 0, cancelled: 0, interrupted: 0, resumed: 0, stepsDone: 0, actions: 0, navs: 0 };
@@ -257,12 +272,21 @@ class WorkerRunner {
 
   reset() {
     this.active.clear();
+    this.parked.clear();
     this.lastByBot.clear();
     this.stats = { started: 0, completed: 0, failed: 0, cancelled: 0, interrupted: 0, resumed: 0, stepsDone: 0, actions: 0, navs: 0 };
   }
 
   isRunning(botId) { const ctx = this.active.get(String(botId)); return !!(ctx && ctx.run.status === 'running'); }
-  isActive(botId) { return this.active.has(String(botId)); }
+  // A running low-priority fallback (idle return-home) does not count as
+  // "busy" for controllers: they may claim the bot and start real work, which
+  // atomically pre-empts the home walk in start(). An interrupted low-priority
+  // run (e.g. paused for combat) still counts as active so nobody races it.
+  isActive(botId) {
+    const ctx = this.active.get(String(botId));
+    if (!ctx) return false;
+    return !(ctx.run.lowPriority && ctx.run.status === 'running');
+  }
   get(botId) { const r = this.lastByBot.get(String(botId)); return r ? JSON.parse(JSON.stringify(r)) : null; }
   list() { return [...this.lastByBot.values()].map((r) => ({ id: r.id, botId: r.botId, name: r.name, status: r.status, stepIndex: r.stepIndex, reason: r.reason })); }
 
@@ -321,8 +345,20 @@ class WorkerRunner {
     const id = String(botId), rec = this.runtime.get(id);
     if (!rec) return { ok: false, reason: 'unknown_bot' };
     if (rec.player.alive === false || !(rec.player.health > 0)) return { ok: false, reason: 'dead' };
-    const existing = this.active.get(id);
-    if (existing) return { ok: false, reason: 'busy', activeId: existing.run.id, status: existing.run.status };
+    let existing = this.active.get(id);
+    // Real work always wins over the idle return-home fallback. Cancel only a
+    // low-priority home walk that is running; all other active runs are busy.
+    if (existing && existing.run.lowPriority && existing.run.status === 'running' && !(options && options.priority)) {
+      this.cancel(id, 'preempted_by_work');
+      existing = this.active.get(id);
+    }
+    // A higher-priority run is allowed to start while the original run is
+    // parked (startPriority moved it there before calling start).
+    const blockedByParked = this.parked.has(id) && !(options && options.priority);
+    if (existing || blockedByParked) {
+      const held = existing || this.parked.get(id);
+      return { ok: false, reason: 'busy', activeId: held.run.id, status: held.run.status };
+    }
     let stepsRaw = stepsOrPlan, cfg = options && typeof options === 'object' ? options : {};
     if (stepsOrPlan && !Array.isArray(stepsOrPlan) && typeof stepsOrPlan === 'object') {
       stepsRaw = stepsOrPlan.steps;
@@ -336,6 +372,7 @@ class WorkerRunner {
       id: 'worker-' + this.nextRunId++, botId: id, name: cleanText(typeof cfg.name === 'string' ? cfg.name : '', 48, 'workloop'),
       status: 'running', reason: null, stepIndex: 0, cycle: 1, repeats, cyclesCompleted: 0, speed: clampNum(cfg.speed, 0.1, 12, this.runtime.defaultNavSpeed || DEFAULT_SPEED),
       startedAt: Date.now(), endedAt: null, interruptedAt: null, interruptions: 0, result: null, reasonDetail: null,
+      priority: !!cfg.priority, lowPriority: !!cfg.lowPriority,
       steps: normalized.steps.map((s) => ({ ...s, status: 'pending', startedAt: null, endedAt: null, attempts: 0, reason: null, result: null })),
     };
     const ctx = { run, actionId: null, navStarted: false, navGoal: null, navStartDistance: undefined, atTarget: false, aimed: false, approachGoal: null,
@@ -345,6 +382,35 @@ class WorkerRunner {
     this.runtime.record('worker:started', { botId: id, runId: run.id, name: run.name, steps: run.steps.length, repeats });
     this._publish(ctx, true);
     return { ok: true, runId: run.id, botId: id, status: run.status, name: run.name, steps: run.steps.length, repeats };
+  }
+
+  // Start a temporary higher-priority run (post-combat looting) on a bot whose
+  // normal run was interrupted. The interrupted original is parked, not
+  // discarded; when this run finishes (done/failed/cancelled) the original is
+  // restored to `active` still interrupted so resume() continues it exactly
+  // where it stopped. A bot with a running non-priority task or another
+  // priority run is busy and is never pre-empted here.
+  startPriority(botId, stepsOrPlan, options = {}) {
+    const id = String(botId), rec = this.runtime.get(id);
+    if (!rec) return { ok: false, reason: 'unknown_bot' };
+    if (rec.player.alive === false || !(rec.player.health > 0)) return { ok: false, reason: 'dead' };
+    const existing = this.active.get(id);
+    if (this.parked.has(id)) return { ok: false, reason: 'priority_active' };
+    if (existing) {
+      if (existing.run.priority) return { ok: false, reason: 'priority_active' };
+      if (existing.run.status !== 'interrupted') return { ok: false, reason: 'busy', activeId: existing.run.id, status: existing.run.status };
+      this.active.delete(id);
+      this.parked.set(id, existing);
+    }
+    const res = this.start(id, stepsOrPlan, { ...(options || {}), priority: true });
+    if (!res.ok) {
+      const parked = this.parked.get(id);
+      if (parked) { this.parked.delete(id); this.active.set(id, parked); this.lastByBot.set(id, parked.run); }
+      return res;
+    }
+    const ctx = this.active.get(id);
+    if (ctx && ctx.run) ctx.run.priority = true;
+    return res;
   }
 
   _startStep(ctx, rec, step) {
@@ -359,6 +425,17 @@ class WorkerRunner {
     run.status = status; run.reason = reason || null; run.endedAt = status === 'interrupted' ? null : Date.now();
     if (result !== undefined) run.result = JSON.parse(JSON.stringify(result));
     this.active.delete(rec.id);
+    // A finished higher-priority run hands the bot back to its parked original
+    // task, still in the interrupted state so the caller's normal resume()
+    // continues exactly the step it paused on.
+    const parked = this.parked.get(rec.id);
+    if (parked && parked !== ctx) {
+      this.parked.delete(rec.id);
+      this.active.set(rec.id, parked);
+      this.lastByBot.set(rec.id, parked.run);
+      this.runtime.record('worker:priority_finished', { botId: rec.id, runId: run.id, status, reason: run.reason || null,
+        restoredRunId: parked.run.id, restoredStep: parked.run.stepIndex });
+    }
     if (rec) {
       const p = rec.player;
       if (p.moving || p.speed || p.sprinting) { p.moving = false; p.speed = 0; p.sprinting = false; this.runtime._broadcastState(p); }
@@ -473,12 +550,17 @@ class WorkerRunner {
     // rejects overlapping bodies); a too-close builder first walks to a clear ring.
     const selfOk = !options || !(options.minSelfDist > 0) || Math.hypot(p.x - targetX, p.z - targetZ) >= options.minSelfDist;
     const avoidOk = !options || !Array.isArray(options.avoidPoly) || polygonDistance(p.x, p.z, options.avoidPoly) >= (Number.isFinite(Number(options.avoidMargin)) ? options.avoidMargin : 0.3);
-    if (!ctx.navStarted && selfOk && avoidOk && this._inReach(rec, actionPoint, reach)) { ctx.navStarted = true; ctx.atTarget = true; return { ready: true }; }
+    // Container interactions may require standing inside the room that owns
+    // the chest/furnace. That applies to the current position too: being in
+    // reach from outside the wall/doorway is not a valid working stance.
+    const stanceOk = !options || typeof options.acceptStance !== 'function' || options.acceptStance({ x: p.x, y: p.y, z: p.z });
+    if (!ctx.navStarted && selfOk && avoidOk && stanceOk && this._inReach(rec, actionPoint, reach)) { ctx.navStarted = true; ctx.atTarget = true; return { ready: true }; }
     if (!ctx.navStarted) {
       if (shared) {
         const autoDoors = step.type !== 'openDoor' && !(step.type === 'plantC4' && step.targetKind === 'door') ? true : false;
         const pickOpts = { autoDoors };
         if (options && Array.isArray(options.avoidPoly)) { pickOpts.avoidPoly = options.avoidPoly; pickOpts.avoidMargin = options.avoidMargin; }
+        if (options && typeof options.acceptGoal === 'function') pickOpts.acceptGoal = options.acceptGoal;
         const pick = this.runtime.activities.chooseApproach(rec, targetX, targetZ, actionPoint, reach, standoff, standY, pickOpts);
         if (!pick.ok) {
           // Close-range placement fallback: if a clear ring stance cannot be
@@ -507,6 +589,7 @@ class WorkerRunner {
         const r = standoff + ring;
         for (let i = 0; i < 12; i++) {
           const a = i * Math.PI / 6, gx = targetX + Math.cos(a) * r, gz = targetZ + Math.sin(a) * r;
+          if (options && typeof options.acceptGoal === 'function' && !options.acceptGoal({ x: gx, y: Number.isFinite(Number(standY)) ? Number(standY) : p.y, z: gz })) continue;
           const path = mesh.findPath(p, { x: gx, z: gz }, { actorId: rec.id });
           if (path.ok) {
             let score = path.cost + ring * 0.5;
@@ -535,7 +618,14 @@ class WorkerRunner {
       this._publish(ctx, true);
       return { wait: true };
     }
-    if (ctx.atTarget) return { ready: true };
+    if (ctx.atTarget) {
+      if (stanceOk) return { ready: true };
+      // Arrived but no longer inside the required room (e.g. a replan placed
+      // the body outside a wall): clear the approach so the next tick chooses
+      // an interior stance again instead of interacting through the wall.
+      ctx.navStarted = false; ctx.atTarget = false; ctx.navGoal = null; ctx.aimed = false; ctx.approachGoal = null;
+      return { wait: true };
+    }
     if (shared) {
       if (this.runtime.terrainWalker.isWalking(rec.id)) return { wait: true };
       const state = this.runtime.terrainWalker.get(rec.id);
@@ -578,7 +668,8 @@ class WorkerRunner {
     const shared = this._shared(), nav = this.runtime.navigation, p = rec.player;
     if (!ctx.navStarted) {
       if (shared) {
-        const res = this.runtime.activities.requestMove(rec, { x: step.x, z: step.z }, { speed: ctx.run.speed, doorPolicy: 'close' });
+        const goal = { x: step.x, z: step.z, ...(Number.isFinite(Number(step.y)) ? { y: Number(step.y) } : {}) };
+        const res = this.runtime.activities.requestMove(rec, goal, { speed: ctx.run.speed, doorPolicy: 'close' });
         this.stats.navs++;
         if (!res.ok) return this._failStep(ctx, rec, step, res.reason || 'navigation_failed', { blockedGates: res.blockedGates || [] });
         ctx.navStarted = true; ctx.navGoal = res.goal ? { x: res.goal.x, z: res.goal.z } : { x: step.x, z: step.z };
@@ -751,7 +842,10 @@ class WorkerRunner {
       }
     }
     const d = chest.data, point = [Number(d.x), Number(d.base) + 0.4, Number(d.z)];
-    const ap = this._approach(ctx, rec, step, Number(d.x), Number(d.z), point, CONTAINER_REACH, 1.4, ctx.run.speed, dt, Number(d.base));
+    // A chest inside a walled room must be used from inside it: never deposit
+    // through a wall/doorway from a stance outside the room.
+    const accept = (pt) => interior.isPointInside(this.room, chest, pt);
+    const ap = this._approach(ctx, rec, step, Number(d.x), Number(d.z), point, CONTAINER_REACH, 1.4, ctx.run.speed, dt, Number(d.base), { acceptGoal: accept, acceptStance: accept });
     if (ap.failed || ap.wait) return true;
     if (!ctx.aimed) { this.room.botAimAt(rec.id, point); ctx.aimed = true; }
     const res = this._startAction(ctx, rec, 'deposit', { uid: chest.uid, itemId: step.itemId, count });
@@ -766,12 +860,32 @@ class WorkerRunner {
     let stored = 0; for (const s of items) if (s && s.id === step.itemId) stored += s.count;
     if (stored < step.count) return this._failStep(ctx, rec, step, 'insufficient_items', { stored, requested: step.count });
     const d = chest.data, point = [Number(d.x), Number(d.base) + 0.4, Number(d.z)];
-    const ap = this._approach(ctx, rec, step, Number(d.x), Number(d.z), point, CONTAINER_REACH, 1.4, ctx.run.speed, dt, Number(d.base));
+    // Withdrawing from an indoor chest also requires an interior stance.
+    const accept = (pt) => interior.isPointInside(this.room, chest, pt);
+    const ap = this._approach(ctx, rec, step, Number(d.x), Number(d.z), point, CONTAINER_REACH, 1.4, ctx.run.speed, dt, Number(d.base), { acceptGoal: accept, acceptStance: accept });
     if (ap.failed || ap.wait) return true;
     if (!ctx.aimed) { this.room.botAimAt(rec.id, point); ctx.aimed = true; }
     const res = this._startAction(ctx, rec, 'withdraw', { uid: chest.uid, itemId: step.itemId, count: step.count });
     if (res.ok) return true;
     return this._failStep(ctx, rec, step, res.reason === 'no_space' ? 'inventory_full' : (res.reason || 'withdraw_failed'), res.detail);
+  }
+
+  // Walk to one real world drop and pick it up through the ordinary
+  // authoritative pickup action. A drop that disappeared (another bot took
+  // it, it was picked up, or it expired) is a harmless skipped step so a
+  // post-combat looting script can move on to the next drop.
+  _tickPickup(ctx, rec, step, dt) {
+    const drop = this.room.world.drops.get(step.uid);
+    if (!drop) return this._completeStep(ctx, rec, step, { uid: step.uid, skipped: true, reason: 'drop_gone' });
+    const pos = Array.isArray(drop.pos) && drop.pos.length >= 3 ? drop.pos.map(Number) : null;
+    if (!pos || !pos.every(Number.isFinite)) return this._failStep(ctx, rec, step, 'bad_drop_position', { uid: drop.uid });
+    const ap = this._approach(ctx, rec, step, pos[0], pos[2], pos, CONTAINER_REACH, 1.0, ctx.run.speed, dt, pos[1] - 0.25);
+    if (ap.failed || ap.wait) return true;
+    if (!ctx.aimed) { this.room.botAimAt(rec.id, pos); ctx.aimed = true; }
+    const res = this._startAction(ctx, rec, 'pickup', { uid: drop.uid });
+    if (res.ok) return true;
+    if (res.reason === 'unknown_drop') return this._completeStep(ctx, rec, step, { uid: drop.uid, skipped: true, reason: 'drop_gone' });
+    return this._failStep(ctx, rec, step, res.reason === 'no_space' ? 'inventory_full' : (res.reason || 'pickup_failed'), res.detail);
   }
 
   _tickOpenDoor(ctx, rec, step, dt) {
@@ -792,7 +906,9 @@ class WorkerRunner {
     const f = this.room.world.deployables.get(step.furnaceUid);
     if (!f || f.type !== 'furnace') return this._failStep(ctx, rec, step, 'unknown_furnace');
     const d = f.data, point = [Number(d.x), Number(d.base) + 0.6, Number(d.z)];
-    const ap = this._approach(ctx, rec, step, Number(d.x), Number(d.z), point, FURNACE_REACH, 1.8, ctx.run.speed, dt, Number(d.base));
+    // An indoor furnace is loaded/operated/unloaded from inside its room.
+    const accept = (pt) => interior.isPointInside(this.room, f, pt);
+    const ap = this._approach(ctx, rec, step, Number(d.x), Number(d.z), point, FURNACE_REACH, 1.8, ctx.run.speed, dt, Number(d.base), { acceptGoal: accept, acceptStance: accept });
     if (ap.failed || ap.wait) return true;
     if (!ctx.aimed) { this.room.botAimAt(rec.id, point); ctx.aimed = true; }
     let action, params;
@@ -819,7 +935,8 @@ class WorkerRunner {
     const f = this.room.world.deployables.get(step.furnaceUid);
     if (!f || f.type !== 'furnace') return this._failStep(ctx, rec, step, 'unknown_furnace');
     const d = f.data, point = [Number(d.x), Number(d.base) + 0.6, Number(d.z)];
-    const ap = this._approach(ctx, rec, step, Number(d.x), Number(d.z), point, FURNACE_REACH, 1.8, ctx.run.speed, dt, Number(d.base));
+    const accept = (pt) => interior.isPointInside(this.room, f, pt);
+    const ap = this._approach(ctx, rec, step, Number(d.x), Number(d.z), point, FURNACE_REACH, 1.8, ctx.run.speed, dt, Number(d.base), { acceptGoal: accept, acceptStance: accept });
     if (ap.failed || ap.wait) return true;
     if (!ctx.aimed) { this.room.botAimAt(rec.id, point); ctx.aimed = true; }
     const state = f.state || {};
@@ -1035,6 +1152,7 @@ class WorkerRunner {
     if (step.type === 'authorizeCupboard') return this._tickAuthorizeCupboard(ctx, rec, step, dt);
     if (step.type === 'withdraw') return this._tickWithdraw(ctx, rec, step, dt);
     if (step.type === 'deposit') return this._tickDeposit(ctx, rec, step, dt);
+    if (step.type === 'pickup') return this._tickPickup(ctx, rec, step, dt);
     if (step.type === 'openDoor') return this._tickOpenDoor(ctx, rec, step, dt);
     if (step.type === 'plantC4') return this._tickPlantC4(ctx, rec, step, dt);
     if (step.type === 'loadFurnace' || step.type === 'operateFurnace' || step.type === 'unloadFurnace') return this._tickFurnace(ctx, rec, step, dt);

@@ -6,6 +6,7 @@
 // spawnBot path (real replicated actor, no transport Client).
 const terrain = require('../shared/terrain-height');
 const rules = require('../shared/game-rules');
+const dayCycle = require('../shared/day-cycle');
 const { ARROW_EYE_HEIGHT, CHAT_HISTORY_LIMIT, CHEST_GRIDS, BACKPACK_SLOTS, GIVE_MAX_STACK } = require('./config');
 const { cleanText } = require('./util');
 const { foundationPoly, polyEdges, edgeRect } = require('./agents/actions');
@@ -22,8 +23,11 @@ const GROUND_TOLERANCE = 0.22;
 const SYSTEM_NAME = 'Dust';
 const SYSTEM_COLOR = '#8fd5ff';
 // Chat clock commands jump the shared day/night cycle to true noon/midnight.
-const DAY_COMMAND_TIME = 0.25;
-const NIGHT_COMMAND_TIME = 0.75;
+// The cycle is 60 min: 45 min of light (timeOfDay 0..0.5, noon at 0.25) and
+// 15 min of dark (0.5..1, midnight at 0.75), so /day and /night land in the
+// middle of their half (see shared/day-cycle.js).
+const DAY_COMMAND_TIME = dayCycle.NOON;
+const NIGHT_COMMAND_TIME = dayCycle.MIDNIGHT;
 const WORK_ORE_RADIUS = 18;
 const WORK_HITS = 5;
 const WORK_SPEED = 2.5;
@@ -335,16 +339,20 @@ function kickBotsCommand(room, client) {
   return { handled: true, command: 'kickbots', ok: true, count: ids.length, ids, message: text };
 }
 
-// `/day` and `/night` set the room's authoritative shared clock. The normal
-// clock tick resumes from the new time, every client receives the immediate
-// `clock` update (sun/moon, sky, lights and viewmodel darkness follow it), and
-// the chosen time is included in persistence like any other clock change.
+// `/day` and `/night` set the room's authoritative shared clock. `/day` lands
+// on true noon (0.25, the middle of the 45-minute light half) and `/night` on
+// true midnight (0.75, the middle of the 15-minute dark half). The normal clock
+// tick resumes from the new time, every client receives the immediate `clock`
+// update (sun/moon, sky, lights and viewmodel darkness follow it), and the
+// chosen time is included in persistence like any other clock change.
 function timeCommand(room, client, command) {
   const daytime = command === 'day';
   const timeOfDay = daytime ? DAY_COMMAND_TIME : NIGHT_COMMAND_TIME;
   room.world.timeOfDay = timeOfDay;
   room.broadcast({ t: 'clock', timeOfDay });
-  const message = daytime ? 'Time set to day (noon).' : 'Time set to night (midnight).';
+  const message = daytime
+    ? 'Time set to day (noon). Daytime lasts 45 minutes.'
+    : 'Time set to night (midnight). Nighttime lasts 15 minutes.';
   systemMessage(room, client, message);
   room.agents.record('command:' + command, { by: client.id, timeOfDay });
   room.changed(true);
@@ -1054,7 +1062,7 @@ function siteObstacleCircles(room) {
 // entrance; the base extends away from the player and faces its requester.
 function planBlueprintSiteAtYaw(room, blueprint, target, yaw, sampler, extraObstacles = [], options = {}) {
   const placement = { x: target.x, z: target.z, yaw };
-  const geo = baseBlueprints.worldGeometry(blueprint, placement);
+  let geo = baseBlueprints.worldGeometry(blueprint, placement);
   const limit = terrain.WORLD_SIZE / 2 - 4;
   let peak = -Infinity, low = Infinity;
   const foundationBottoms = {};
@@ -1071,34 +1079,50 @@ function planBlueprintSiteAtYaw(room, blueprint, target, yaw, sampler, extraObst
       if (!Number.isFinite(h) || h <= 0.2) return { ok: false, reason: 'The foundations would be underwater or on the shoreline.' };
       if (h > peak) peak = h; if (h < low) low = h; if (h < localLow) localLow = h;
     }
-    // Normal foundations bury 0.6 m below the lowest ground under their own
-    // footprint. A shared-level base on a hill therefore gets a tall stone
-    // skirt on its downhill cells, each extending to its own local ground.
+    // Every foundation buries 0.6 m below the lowest ground under its OWN
+    // footprint: a shared-level base on a hill gets a tall stone skirt on its
+    // downhill cells, and a stepped base gets a separate skirt per level.
     foundationBottoms[f.partId] = localLow - 0.6;
   }
   if (!Number.isFinite(peak)) return { ok: false, reason: 'The terrain here could not be sampled.' };
-  // Bots must obey the same foundation top rules as a player: local terrain
-  // max + 0.3 for a free foundation, or a shared level only beside an
-  // adjacent same-level foundation within 4.5 m (slope <= 0.9, step above
-  // local ground <= 1.5 m). ConstructionRuntime owns the same resolver and
-  // createSite re-checks it, so planning can never accept a bot-only height.
+  // Player-legal foundation levels: the flat shared level, or — for a
+  // single-storey layout whose shared level is not placeable — a stepped
+  // half-wall plan (per-foundation 1.5 m levels, step walls, a door per
+  // level-region; see base-blueprints.planSteppedBlueprint). ConstructionRuntime
+  // owns the same resolver and createSite re-checks it, so bot targets can
+  // never accept a bot-only height.
   const playerLegal = options && options.playerLegal === true;
-  const level = playerLegal && typeof construction.resolveBlueprintLevel === 'function'
+  let level = typeof construction.resolveBlueprintLevel === 'function'
     ? construction.resolveBlueprintLevel(blueprint, placement, sampler, [...room.world.builds.values()])
     : null;
-  if (level) {
-    if (!level.ok) return { ok: false, reason: 'The ground here cannot support this base under the player foundation rules (' + level.reason + ').' };
-    peak = level.peak; low = level.low;
-  } else if (peak - low > BASEGEN_MAX_RELIEF + 1e-9) {
-    return { ok: false, reason: 'The ground is too steep for one shared floor level here (height range ' + (peak - low).toFixed(2) + ' m).' };
+  // A flat shared level over more than BASEGEN_MAX_RELIEF of relief is not a fit.
+  if (level && level.ok && !level.stepped && peak - low > BASEGEN_MAX_RELIEF + 1e-9) level = { ok: false, reason: 'ground_relief_too_large', baseY: peak + 0.3, peak, low };
+  if ((!level || !level.ok) && !playerLegal && options && options.legacyFallback === true) {
+    // Sandbox /basegen legacy fallback (never used for bot construction sites):
+    // when neither a player-legal shared level nor a walkable stepped plan
+    // fits, a larger generated base may still be stamped on a steep picture-
+    // esque slope on ONE shared finished floor level with deep per-foundation
+    // retaining skirts, exactly as /basegen always did for relief <= 4.5 m.
+    if (peak - low <= BASEGEN_MAX_RELIEF + 1e-9 && sampler(placement.x, placement.z) > 0.2) {
+      level = { ok: true, baseY: peak + 0.3, peak, low, stepped: false, legacySharedLevel: true };
+    }
   }
-  const baseY = level ? level.baseY : peak + 0.3;
+  if (!level || !level.ok) {
+    if (level && level.reason === 'ground_relief_too_large') return { ok: false, reason: 'The ground is too steep for one shared floor level here (height range ' + (peak - low).toFixed(2) + ' m).' };
+    return { ok: false, reason: 'The ground here cannot support this base under the player foundation rules' + (level && level.reason ? ' (' + level.reason + ')' : '') + '.' };
+  }
+  const bp = level.blueprint || blueprint;
+  if (bp !== blueprint) geo = baseBlueprints.worldGeometry(bp, placement);
+  const baseY = level.baseY;
+  if (level.peak != null) peak = level.peak;
+  if (level.low != null) low = level.low;
   let maxRise = -Infinity;
   const seenPerEntrance = new Map();
   for (const p of geo.approach) {
     if (Math.abs(p.x) > limit || Math.abs(p.z) > limit) return { ok: false, reason: 'An entrance path would extend outside the island.' };
     const h = sampler(p.x, p.z);
-    const rise = baseY - h;
+    // Doorway threshold = its host foundation's top (baseY + level*1.5 + 0 m).
+    const rise = baseY + (Number(p.top) || 0) - h;
     if (!Number.isFinite(h) || h <= 0.2) return { ok: false, reason: 'An entrance would open onto water or shore.' };
     const sampleIndex = seenPerEntrance.get(p.entranceId) || 0; seenPerEntrance.set(p.entranceId, sampleIndex + 1);
     // Only the first two 3-sample rows (0.15 m and 0.40 m outside the
@@ -1113,7 +1137,9 @@ function planBlueprintSiteAtYaw(room, blueprint, target, yaw, sampler, extraObst
   const obstacle = blueprintObstacleReason(room, geo, extraObstacles);
   if (obstacle) return { ok: false, reason: obstacle };
   placement.foundationBottoms = foundationBottoms;
-  return { ok: true, yaw: placement.yaw, baseY, peak, low, maxRise, placement, geometry: geo };
+  placement.baseY = baseY;
+  return { ok: true, yaw: placement.yaw, baseY, peak, low, maxRise, placement, geometry: geo,
+    blueprint: bp, stepped: !!level.stepped, levels: level.levels || null, tops: level.tops || null, order: level.order || null };
 }
 
 // A joined multi-tile base can be rotated independently of the player. Try
@@ -1181,13 +1207,21 @@ function selectTerrainBlueprint(room, target, player, style, seed, options = {})
   const actualSeed = seed !== undefined ? String(seed) : Date.now().toString(36) + '-' + Math.floor(Math.random() * 0xffffffff).toString(36);
   const preferYaw = Math.atan2(player.x - target.x, player.z - target.z);
   let lastReason = '';
-  const attemptStyle = (tryStyle, count) => {
+  // `legacy` only ever applies to sandbox /basegen: when no player-legal fit
+  // (flat shared level or stepped half-wall plan) exists on a steep slope, the
+  // historical shared-floor-with-deep-skirts placement is still offered.
+  const attemptStyle = (tryStyle, count, legacy = false) => {
     for (let i = 0; i < count; i++) {
       const variantSeed = i === 0 ? actualSeed : actualSeed.slice(0, 72) + '#' + i;
       let candidate;
       try { candidate = baseBlueprints.generateBlueprint({ style: tryStyle, seed: variantSeed }); } catch (e) { continue; }
-      const fit = planBlueprintSite(room, candidate, target, player, undefined, [], { playerLegal: botOnly });
-      if (fit.ok) return { ok: true, blueprint: candidate, site: { ...fit, compact: candidate.style === 'compact' }, requestedStyle: style, terrainFit: candidate.style === 'compact' ? 'compact-1x2' : 'shared-level' };
+      const fit = planBlueprintSite(room, candidate, target, player, undefined, [], { playerLegal: botOnly, legacyFallback: legacy === true });
+      if (fit.ok) {
+        // A single-storey layout whose shared level is not player-legal comes
+        // back as a stepped blueprint (+ its baseY/tops): stamp that one.
+        return { ok: true, blueprint: fit.blueprint || candidate, site: { ...fit, compact: candidate.style === 'compact' }, requestedStyle: style,
+          terrainFit: fit.stepped ? 'stepped-levels' : (candidate.style === 'compact' ? 'compact-1x2' : 'shared-level') };
+      }
       lastReason = fit.reason;
     }
     return null;
@@ -1202,31 +1236,60 @@ function selectTerrainBlueprint(room, target, player, style, seed, options = {})
       const chosen = attemptStyle('auto', 24);
       if (chosen) return chosen;
       const compact = attemptStyle('compact', 8);
-      if (compact) return { ...compact, terrainFit: 'compact-1x2-fallback' };
+      if (compact) return { ...compact, terrainFit: compact.terrainFit === 'stepped-levels' ? 'stepped-levels-fallback' : 'compact-1x2-fallback' };
       return { ok: false, reason: 'No >=1x2 bot base fits at that spot' + (lastReason ? ': ' + lastReason : '') + '. Aim at a larger open dry patch near trees, ore and hemp.' };
     }
     const chain = chains[style] || ['compact'];
     for (let i = 0; i < chain.length; i++) {
       const chosen = attemptStyle(chain[i], i === 0 ? 14 : 8);
-      if (chosen) return { ...chosen, requestedStyle: style, terrainFit: i === 0 ? (chain[i] === 'compact' ? 'compact-1x2' : 'shared-level') : (chain[i] === 'compact' ? 'compact-1x2-downgraded' : 'shared-level-downgraded') };
+      if (chosen) {
+        const terrainFit = chosen.terrainFit === 'stepped-levels' ? (i === 0 ? 'stepped-levels' : 'stepped-levels-downgraded')
+          : (i === 0 ? (chain[i] === 'compact' ? 'compact-1x2' : 'shared-level') : (chain[i] === 'compact' ? 'compact-1x2-downgraded' : 'shared-level-downgraded'));
+        return { ...chosen, requestedStyle: style, terrainFit };
+      }
     }
     return { ok: false, reason: 'No valid build site for a ' + style + ' bot base there' + (lastReason ? ': ' + lastReason : '') + '. Aim at a larger open dry patch near trees, ore and hemp.' };
   }
-  // /basegen (sandbox allowed): normal generated bases first, then compact 1x2,
-  // then the legacy 1x1 hut.
+  // /basegen (sandbox allowed), in preference order:
+  //   1. PLAYER-LEGAL fits: a flat shared level, or a stepped half-wall plan
+  //      (per-foundation 1.5 m levels, step walls, a door per level-region);
+  //   2. the historical shared-floor-with-deep-skirts placement for steep
+  //      slopes (relief <= 4.5 m) when no player-legal fit exists — this keeps
+  //      the old /basegen behaviour for large multi-storey styles that cannot
+  //      step (townhouse/tower) and for very steep hillsides;
+  //   3. the sandbox-only 1x1 hut.
   if (style !== 'hut') {
+    const chains = { compact: ['compact'], shed: ['shed', 'compact'], lodge: ['lodge', 'compact'], townhouse: ['townhouse', 'lodge', 'compact'], tower: ['tower', 'townhouse', 'lodge', 'compact'] };
     if (style === 'auto') {
-      const chosen = attemptStyle('auto', 24);
+      // Phase 1 (player-legal): larger stepped/flat layouts first, never compact.
+      const chosen = attemptStyle('auto', 24, false);
       if (chosen) return chosen;
-      const shed = attemptStyle('shed', 8);
+      const shed = attemptStyle('shed', 8, false);
       if (shed) return shed;
-      const compact = attemptStyle('compact', 8);
-      if (compact) return { ...compact, terrainFit: 'compact-1x2-fallback' };
+      // Phase 2 (legacy shared level on steep slopes; old /basegen selection).
+      const legacyAuto = attemptStyle('auto', 24, true);
+      if (legacyAuto) return legacyAuto;
+      const legacyShed = attemptStyle('shed', 8, true);
+      if (legacyShed) return legacyShed;
+      // Phase 3: sandbox compact 1x2 fallback (player-legal first, then legacy).
+      const compact = attemptStyle('compact', 8, false) || attemptStyle('compact', 8, true);
+      if (compact) return { ...compact, terrainFit: compact.terrainFit === 'stepped-levels' ? 'stepped-levels-fallback' : 'compact-1x2-fallback' };
     } else {
-      const chains = { compact: ['compact'], shed: ['shed', 'compact'], lodge: ['lodge', 'compact'], townhouse: ['townhouse', 'lodge', 'compact'], tower: ['tower', 'townhouse', 'lodge', 'compact'] };
-      for (let i = 0; i < chains[style].length; i++) {
-        const chosen = attemptStyle(chains[style][i], i === 0 ? 14 : 8);
-        if (chosen) return { ...chosen, requestedStyle: style, terrainFit: i === 0 ? 'shared-level' : 'shared-level-downgraded' };
+      // Phase 1: player-legal non-compact styles in the requested chain.
+      const chain = chains[style] || ['compact'];
+      for (let i = 0; i < chain.length; i++) {
+        if (chain[i] === 'compact') continue;
+        const chosen = attemptStyle(chain[i], i === 0 ? 14 : 8, false);
+        if (chosen) return { ...chosen, requestedStyle: style, terrainFit: chosen.terrainFit === 'stepped-levels' ? (i === 0 ? 'stepped-levels' : 'stepped-levels-downgraded') : (i === 0 ? 'shared-level' : 'shared-level-downgraded') };
+      }
+      // Phase 2: legacy shared-level fits along the whole chain (old behaviour).
+      for (let i = 0; i < chain.length; i++) {
+        const chosen = attemptStyle(chain[i], i === 0 ? 14 : 8, true);
+        if (chosen) {
+          const terrainFit = chosen.terrainFit === 'stepped-levels' ? (i === 0 ? 'stepped-levels' : 'stepped-levels-downgraded')
+            : (chain[i] === 'compact' ? (i === 0 ? 'compact-1x2' : 'compact-1x2-downgraded') : (i === 0 ? 'shared-level' : 'shared-level-downgraded'));
+          return { ...chosen, requestedStyle: style, terrainFit };
+        }
       }
     }
   }
@@ -1286,9 +1349,15 @@ function basegenCommand(room, client, args, payload) {
   const summary = baseBlueprints.installedSummary(blueprint), opt = blueprint.slots.filter((s) => !s.required);
   const origin = materialized.install.origin, where = origin.x.toFixed(1) + ', ' + site.baseY.toFixed(1) + ', ' + origin.z.toFixed(1);
   const shifted = Math.hypot(origin.x - target.x, origin.z - target.z);
-  const text = 'Generated ' + blueprint.title + ' [' + blueprint.style + ', seed "' + blueprint.seed + '"]: ' + summary + '. Placed at ' + where + (shifted > 0.05 ? ' (anchor moved ' + shifted.toFixed(1) + ' m along your aim to keep the base off you)' : '') + ' (id ' + owner + ').' + (opt.length ? ' Open deployable spots: ' + opt.map((s) => s.id).join(', ') + '.' : '');
+  // Stepped bases report their per-foundation half-wall levels so the reply is
+  // honest about what was stamped (one 1.5 m step per level, doors per region).
+  const stepLevels = blueprint.levels && blueprint.levels.foundation ? [...new Set(Object.values(blueprint.levels.foundation))].sort((a, b) => a - b) : null;
+  const steppedText = stepLevels && stepLevels.length > 1
+    ? ' Foundations are stepped across ' + stepLevels.length + ' half-wall levels (' + stepLevels.map((k) => '+' + k + '×1.5 m').join(', ') + ' from ' + site.baseY.toFixed(1) + ' m); step walls and an exterior door into every level-region keep each room reachable.'
+    : '';
+  const text = 'Generated ' + blueprint.title + ' [' + blueprint.style + ', seed "' + blueprint.seed + '"]: ' + summary + '. Placed at ' + where + (shifted > 0.05 ? ' (anchor moved ' + shifted.toFixed(1) + ' m along your aim to keep the base off you)' : '') + ' (id ' + owner + ').' + steppedText + (opt.length ? ' Open deployable spots: ' + opt.map((s) => s.id).join(', ') + '.' : '');
   systemMessage(room, null, text, true);
-  if (room.agents && typeof room.agents.record === 'function') room.agents.record('command:basegen', { by: client.id, owner, style: blueprint.style, requestedStyle: selected.requestedStyle, terrainFit: selected.terrainFit, seed: blueprint.seed, shapes: blueprint.shape, storeys: blueprint.storeys, target: [target.x, site.baseY, target.z], origin: [origin.x, site.baseY, origin.z], parts: materialized.builds.length, deployables: materialized.deployables.length });
+  if (room.agents && typeof room.agents.record === 'function') room.agents.record('command:basegen', { by: client.id, owner, style: blueprint.style, requestedStyle: selected.requestedStyle, terrainFit: selected.terrainFit, seed: blueprint.seed, shapes: blueprint.shape, storeys: blueprint.storeys, target: [target.x, site.baseY, target.z], origin: [origin.x, site.baseY, origin.z], parts: materialized.builds.length, deployables: materialized.deployables.length, stepped: !!(stepLevels && stepLevels.length > 1), stepLevels: stepLevels || null });
   return { handled: true, command: 'basegen', ok: true, blueprint, install: materialized.install, builds: materialized.builds, deployables: materialized.deployables,
     owner, requestedStyle: selected.requestedStyle, terrainFit: selected.terrainFit, position: { x: origin.x, y: site.baseY, z: origin.z, yaw: site.yaw, shift: shifted }, stats: baseBlueprints.validateBlueprint(blueprint).stats, message: text };
 }
@@ -1576,7 +1645,10 @@ function prepareBlueprintCommand(room, client, args, payload, options = {}) {
     try { candidate = baseBlueprints.generateBlueprint({ style: tryStyle, seed: variantSeed }); } catch (e) { lastFitReason = (e && e.message) || 'generation failed'; return null; }
     const fitTry = planBlueprintSite(room, candidate, target, client.player, undefined, blockers, { playerLegal: true });
     if (!fitTry.ok) { lastFitReason = fitTry.reason; return null; }
-    return { blueprint: candidate, fit: fitTry, requestedStyle: style, terrainFit: tryStyle === 'compact' ? 'compact-1x2' : 'shared-level' };
+    // A single-storey layout that only fits as a stepped base comes back with
+    // its stepped blueprint (blueprint.levels + step walls + region doors).
+    return { blueprint: fitTry.blueprint || candidate, fit: fitTry, requestedStyle: style,
+      terrainFit: fitTry.stepped ? 'stepped-levels' : (tryStyle === 'compact' ? 'compact-1x2' : 'shared-level') };
   };
   for (const tryStyle of (botChains[style] || ['compact'])) {
     const tries = attemptsByStyle[tryStyle] || 1;
@@ -2070,7 +2142,7 @@ function handleChatCommand(room, client, text, payload = {}) {
     return { handled: true, command: 'noclip', ok: true, enabled: !!client.noclip, message };
   }
   if (command === 'help') {
-    const message = 'Commands (operators only): /spawnbot [name] - standing bot with the rock+torch starter kit where you look. /buildrequest [compact|shed|lodge|townhouse|tower|auto] [seed] - assign a seeded >=1x2 blueprint (required Sleeping Bag + Tool Cupboard per bot plus a real Code Lock on every door; builder starts with Rock + Torch and bootstraps Stone Axe + Stone Pickaxe) to an existing ordinary bot through normal work orders (never spawns or materialises; use /spawnbot first; the 1x1 hut is sandbox-only and refused). /groupbuild [compact|shed|lodge|townhouse|tower|auto] [seed] - assign ALL available ordinary starter bots as one crew to a base where you look; no nearby resources are required, every member bootstraps their own stone tools + build plan and the crew searches the island for wood, stone and cloth, gathers, crafts, hauls and installs together. /buildstatus [siteId] - inspect a construction site. /buildstop [siteId|all] - pause its work. /basegen [style] [seed] - generate a walkable base blueprint and place it on the ground where you look (styles: ' + baseBlueprints.STYLES.join(', ') + '; compact = 1x2 bunk, hut = sandbox-only 1x1 never accepted as a bot target; /basegen help for details). /work [name] - ordinary Rock + Torch Miner job beside ore (rock mining, 50% yield). /spawnnode [stone|metal|sulfur|high_quality_metal] - ore where you look. /spawntree [pine|birch|maple|spruce] - tree where you look. /spawnhemp - hemp where you look. /noclip - toggle collision-free flying (WASD, Space/Ctrl, Shift faster). /kickbots - remove every bot. /give [item] [amount] - give yourself any item at any stack size (amount defaults to 1). /day - make it daytime. /night - make it nighttime. /squad [squadId] <attack|hold|retreat> - set tactical squad orders. /formation <squadId> <line|column|wedge> [spacing] - set opt-in squad formation. /role <botId> <leader|follower|flanker> - assign a fighter role. /tactics [rifle|bow|patrol] - start a tactical bot demo where you look (default rifle skirmish; bow = archer vs rifleman; patrol = blue squad walking a loop). /base [quick|raid] - SANDBOX FIXTURE production demo yard where you look (quick = build_plan craft; raid = gunpowder x5 -> rifle_ammo x1 chain on a real furnace); it grants its workers free metal axe + pickaxe and is not the construction economy path. /mission [status] - start a full two-base raid demo where you look (ready chest -> equip -> stage -> travel -> C4 breach -> assault -> loot -> return -> deposit); status prints its live phase. /campaign [status] - SANDBOX FIXTURE: start the full autonomous two-base arms race in a fresh room (grants its four workers free metal axe + pickaxe; not the construction economy path): both bots-only bases really gather raw nodes/trees, smelt and craft their own uzi+ammo package; Blue launches the raid when readiness passes and Red defends with its produced package; status reports both bases, production and defense. /walkto [botId] [x z [storey]|stop] - walk a free /spawnbot bot to the ground you are aiming at or to explicit world X Z; optional 0-based storey picks a building floor (0=ground); with no botId uses the latest bot you spawned; stop cancels. It enters /basegen bases through their real doors (auto open/cross/close), follows real floor heights and stairs. /navstatus [botId] - show the walk status of that bot including storey/surface, door state, remaining waypoints/distance and last path stats. /navmesh [on|off|toggle] [radiusMeters] - toggle a nearby-only overlay of the navmesh points bots see (default 12 m, max 80 m): green terrain, cyan storey 0, orange storey 1, magenta storey 2, yellow storey 3, violet storey 4, teal storey 5+, red = blocked by live scenery. /operator list | grant <playerId> | revoke <playerId> - list players with stable IDs; grant or revoke operator status. /explore [on|off] [botId|all] - Slice C self-directed bots: register the nearby scene as world truth, then let the bot perceive, remember, claim and forage/eat real food. /knowledge [botId] - inspect that bot and its limited knowledge, claims, failures, needs and current exploration job. /team <botId> <teamId> - move an existing bot to a team id (for two ordinary groups in one room). /teambuild <teamId> [compact|shed|lodge|townhouse|tower|auto] [seed] - /groupbuild limited to one team. /strategy [status [teamId]] - Slice E group beliefs, scouting trips, decisions, armory bills and adaptive raid phase. /strategy auto <teamId> on|off - enable automatic scouting/strategy/raids for that bot team. /strategy scout <teamId> [targetTeamId] [trips] - order real LOS scouting trips. /strategy raid <teamId> <targetTeamId> [acceptedRisk] - request a raid; refuses or prepares a real raid package first if unready. /strategy decide <teamId> | standdown <teamId> - force a decision or cancel trips/intents/raid. /help - show this.';
+    const message = 'Commands (operators only): /spawnbot [name] - standing bot with the rock+torch starter kit where you look. /buildrequest [compact|shed|lodge|townhouse|tower|auto] [seed] - assign a seeded >=1x2 blueprint (required Sleeping Bag + Tool Cupboard per bot plus a real Code Lock on every door; builder starts with Rock + Torch and bootstraps Stone Axe + Stone Pickaxe) to an existing ordinary bot through normal work orders (never spawns or materialises; use /spawnbot first; the 1x1 hut is sandbox-only and refused). /groupbuild [compact|shed|lodge|townhouse|tower|auto] [seed] - assign ALL available ordinary starter bots as one crew to a base where you look; no nearby resources are required, every member bootstraps their own stone tools + build plan and the crew searches the island for wood, stone and cloth, gathers, crafts, hauls and installs together. /buildstatus [siteId] - inspect a construction site. /buildstop [siteId|all] - pause its work. /basegen [style] [seed] - generate a walkable base blueprint and place it on the ground where you look (styles: ' + baseBlueprints.STYLES.join(', ') + '; compact = 1x2 bunk, hut = sandbox-only 1x1 never accepted as a bot target; /basegen help for details). /work [name] - ordinary Rock + Torch Miner job beside ore (rock mining, 50% yield). /spawnnode [stone|metal|sulfur|high_quality_metal] - ore where you look. /spawntree [pine|birch|maple|spruce] - tree where you look. /spawnhemp - hemp where you look. /noclip - toggle collision-free flying (WASD, Space/Ctrl, Shift faster). /kickbots - remove every bot. /give [item] [amount] - give yourself any item at any stack size (amount defaults to 1). /day - make it daytime (noon; the 45-minute light half). /night - make it nighttime (midnight; the 15-minute dark half). /squad [squadId] <attack|hold|retreat> - set tactical squad orders. /formation <squadId> <line|column|wedge> [spacing] - set opt-in squad formation. /role <botId> <leader|follower|flanker> - assign a fighter role. /tactics [rifle|bow|patrol] - start a tactical bot demo where you look (default rifle skirmish; bow = archer vs rifleman; patrol = blue squad walking a loop). /base [quick|raid] - SANDBOX FIXTURE production demo yard where you look (quick = build_plan craft; raid = gunpowder x5 -> rifle_ammo x1 chain on a real furnace); it grants its workers free metal axe + pickaxe and is not the construction economy path. /mission [status] - start a full two-base raid demo where you look (ready chest -> equip -> stage -> travel -> C4 breach -> assault -> loot -> return -> deposit); status prints its live phase. /campaign [status] - SANDBOX FIXTURE: start the full autonomous two-base arms race in a fresh room (grants its four workers free metal axe + pickaxe; not the construction economy path): both bots-only bases really gather raw nodes/trees, smelt and craft their own uzi+ammo package; Blue launches the raid when readiness passes and Red defends with its produced package; status reports both bases, production and defense. /walkto [botId] [x z [storey]|stop] - walk a free /spawnbot bot to the ground you are aiming at or to explicit world X Z; optional 0-based storey picks a building floor (0=ground); with no botId uses the latest bot you spawned; stop cancels. It enters /basegen bases through their real doors (auto open/cross/close), follows real floor heights and stairs. /navstatus [botId] - show the walk status of that bot including storey/surface, door state, remaining waypoints/distance and last path stats. /navmesh [on|off|toggle] [radiusMeters] - toggle a nearby-only overlay of the navmesh points bots see (default 12 m, max 80 m): green terrain, cyan storey 0, orange storey 1, magenta storey 2, yellow storey 3, violet storey 4, teal storey 5+, red = blocked by live scenery. /operator list | grant <playerId> | revoke <playerId> - list players with stable IDs; grant or revoke operator status. /explore [on|off] [botId|all] - Slice C self-directed bots: register the nearby scene as world truth, then let the bot perceive, remember, claim and forage/eat real food. /knowledge [botId] - inspect that bot and its limited knowledge, claims, failures, needs and current exploration job. /team <botId> <teamId> - move an existing bot to a team id (for two ordinary groups in one room). /teambuild <teamId> [compact|shed|lodge|townhouse|tower|auto] [seed] - /groupbuild limited to one team. /strategy [status [teamId]] - Slice E group beliefs, scouting trips, decisions, armory bills and adaptive raid phase. /strategy auto <teamId> on|off - enable automatic scouting/strategy/raids for that bot team. /strategy scout <teamId> [targetTeamId] [trips] - order real LOS scouting trips. /strategy raid <teamId> <targetTeamId> [acceptedRisk] - request a raid; refuses or prepares a real raid package first if unready. /strategy decide <teamId> | standdown <teamId> - force a decision or cancel trips/intents/raid. /help - show this.';
     systemMessage(room, client, message);
     return { handled: true, command: 'help', ok: true, message };
   }

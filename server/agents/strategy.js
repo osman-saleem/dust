@@ -82,8 +82,10 @@ function newGroup(teamId, now) {
     teamId, createdAt: now, updatedAt: now, enabled: false, auto: false,
     character: characterFor(teamId),
     base: null, home: null,
+    armament: null,
     beliefs: {}, intents: [], history: [], alert: null, lastDecision: null,
-    nextBaseSeq: 1, stats: { scouts: 0, scoutFails: 0, detections: 0, decisions: 0, raidsLaunched: 0, raidsWon: 0, raidsFailed: 0, alerts: 0, defenderArms: 0 },
+    nextBaseSeq: 1, stats: { scouts: 0, scoutFails: 0, detections: 0, decisions: 0, raidsLaunched: 0, raidsWon: 0, raidsFailed: 0, alerts: 0, defenderArms: 0,
+      armamentArms: 0, kills: 0, lootPickups: 0, lootItems: 0 },
     nextDecisionAt: 0, nextScoutAt: 0, lastDecisionAt: 0, hintTrips: 0,
     lastHitSeen: {}, lastOwnRemovals: null, lastRaid: null,
   };
@@ -94,10 +96,19 @@ class StrategyRuntime {
     this.runtime = runtime;
     this.room = runtime.room;
     this.clock = () => Date.now();
+    const { ArmamentRuntime } = require('./armament');
+    const { LootRuntime } = require('./loot');
+    this.armament = new ArmamentRuntime(this);
+    this.loot = new LootRuntime(this);
     this.groups = new Map();
     this.trips = new Map();            // teamId -> active scouting trip (derived, not persisted)
     this.raids = new Map();            // missionId -> adaptive raid context (derived)
     this.pendingDefenders = new Map(); // botId -> arm-from-home-chest run (derived)
+    // Owner id -> team id memory. Bases, walls and chests stay owned by the bot
+    // that built them after that bot dies; without remembering the team, a
+    // dead defender's remaining base would stop being attributed to its team
+    // (so a raid that killed the owner could never find the loot chest).
+    this.ownerTeams = new Map();
     this.nextIntentSeq = 1;
     this.nextScoutSeq = 1;
     this.nextRaidSeq = 1;
@@ -108,6 +119,9 @@ class StrategyRuntime {
   }
   reset() {
     this.groups.clear(); this.trips.clear(); this.raids.clear(); this.pendingDefenders.clear();
+    if (this.ownerTeams) this.ownerTeams.clear();
+    if (this.armament) this.armament.reset();
+    if (this.loot) this.loot.reset();
     this.nextIntentSeq = 1; this.nextScoutSeq = 1; this.nextRaidSeq = 1; this.nextAlertSeq = 1;
     this.lastObserveAt = 0; this.lastArmoryRefreshAt = 0;
     this.stats = { observations: 0, beliefsUpdated: 0, basesDiscovered: 0, scoutTrips: 0, scoutFailures: 0, detections: 0, decisions: 0, raidsLaunched: 0, raidsWon: 0, raidsFailed: 0, alerts: 0, replans: 0, aborts: 0 };
@@ -126,11 +140,22 @@ class StrategyRuntime {
     return out;
   }
   _teamOfOwner(ownerId) {
-    const bot = this.runtime.get(ownerId);
+    const id = String(ownerId || '');
+    const bot = this.runtime.get(id);
     if (bot && bot.player) return String(bot.player.teamId || 'neutral');
-    const p = this.room.world.players.get(ownerId);
+    const p = this.room.world.players.get(id);
     if (p && p.teamId) return String(p.teamId);
+    if (this.ownerTeams && this.ownerTeams.has(id)) return this.ownerTeams.get(id);
     return null;
+  }
+  _rememberOwners() {
+    if (!this.ownerTeams) this.ownerTeams = new Map();
+    for (const rec of this.runtime.bots.values()) {
+      const p = rec && rec.player; if (!p) continue;
+      const t = p.teamId && p.teamId !== 'neutral' ? String(p.teamId) : null;
+      if (t) this.ownerTeams.set(rec.id, t);
+    }
+    if (this.ownerTeams.size > 512) { let n = 0; for (const key of this.ownerTeams.keys()) { if (n++ < 256) continue; this.ownerTeams.delete(key); } }
   }
   // Owner-authorized coarse intel: every strategy group knows roughly which
   // way the nearest enemy base lies, but never its coordinates, distance or
@@ -281,11 +306,15 @@ class StrategyRuntime {
   // ---- durable state ---------------------------------------------------------
   exportState() {
     const groups = [...this.groups.values()].map((g) => clone(g));
-    return { version: 1, nextIntentSeq: this.nextIntentSeq, nextScoutSeq: this.nextScoutSeq, nextRaidSeq: this.nextRaidSeq, nextAlertSeq: this.nextAlertSeq, stats: { ...this.stats }, groups };
+    return { version: 1, nextIntentSeq: this.nextIntentSeq, nextScoutSeq: this.nextScoutSeq, nextRaidSeq: this.nextRaidSeq, nextAlertSeq: this.nextAlertSeq, stats: { ...this.stats }, groups,
+      ownerTeams: this.ownerTeams ? Object.fromEntries(this.ownerTeams) : {} };
   }
   restoreState(raw) {
     this.reset();
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+    if (raw.ownerTeams && typeof raw.ownerTeams === 'object' && !Array.isArray(raw.ownerTeams)) {
+      for (const [id, team] of Object.entries(raw.ownerTeams)) if (typeof id === 'string' && typeof team === 'string' && team !== 'neutral') this.ownerTeams.set(id, team);
+    }
     this.nextIntentSeq = Math.max(1, Math.floor(Number(raw.nextIntentSeq) || 1));
     this.nextScoutSeq = Math.max(1, Math.floor(Number(raw.nextScoutSeq) || 1));
     this.nextRaidSeq = Math.max(1, Math.floor(Number(raw.nextRaidSeq) || 1));
@@ -320,6 +349,7 @@ class StrategyRuntime {
   // ---- perception -> group beliefs ------------------------------------------
   tick() {
     const now = Number(this.clock());
+    this._rememberOwners();
     if (now - this.lastObserveAt >= POLICY.observationMs) {
       this.lastObserveAt = now;
       this._observeAll(now);
@@ -332,6 +362,12 @@ class StrategyRuntime {
       this._tickAlert(group, now);
     }
     this._processPendingDefenders(now);
+    // Team armament (post-base goals) and post-combat looting run on every
+    // tick the strategy runtime exists: armament re-evaluates real stock and
+    // keeps armed members registered as fighters; looting tails authoritative
+    // kill events even when no group currently has an active intent.
+    this.armament.tick(now);
+    this.loot.tick(now);
     this._tickRaids(now);
     for (const group of this.groups.values()) {
       if (!group.enabled && !group.auto && !this._activeIntent(group) && !group.alert) continue;
@@ -720,6 +756,13 @@ class StrategyRuntime {
   _prepareHomeDefenders(group, now) {
     if (!group.alert || !group.alert.threatTeamId) return; // neutral human attackers use personal DefenceRuntime auto-arm
     const squad = this._raidSquadIds(group);
+    // With a team armament goal in charge, every armed member is already a
+    // registered fighter and unarmed members are being supplied through the
+    // armament ledger; this path only keeps orders ready and records the
+    // alert-time defender facts once per alert. Legacy groups without an
+    // armament record keep the original withdraw-from-chest defender flow.
+    const alertKey = group.alert.id || 'alert';
+    if (group._defenderNotedAlert !== alertKey) { group._defenderNotedAlert = alertKey; group._defenderNoted = {}; }
     for (const rec of this.members(group.teamId)) {
       if (squad.has(rec.id)) continue;
       const load = this._rangedLoadout(rec);
@@ -735,9 +778,15 @@ class StrategyRuntime {
         } else if (this.runtime.tactics.fighters.has(rec.id)) {
           const st = this.runtime.tactics.get(rec.id);
           if (st && st.order === 'hold') this.room.setSquadOrder(rec.id, 'attack');
+          if (!group._defenderNoted[rec.id]) {
+            group._defenderNoted[rec.id] = true;
+            group.stats.defenderArms++;
+            this._note(group, 'defender_armed', { botId: rec.id, weapon: load.weapon, source: group.armament ? 'armament' : 'inventory' });
+          }
         }
         continue;
       }
+      if (group.armament) continue; // the armament goal owns supplying the team
       if (this.pendingDefenders.has(rec.id)) continue;
       if (!group.base || !group.base.chestUid) continue;
       if (this.runtime.worker.isActive(rec.id) || this.runtime.actions.isBusy(rec.id)) continue;
@@ -1027,7 +1076,19 @@ class StrategyRuntime {
       group.nextDecisionAt = now + 500; return;
     }
     const active = this._activeIntent(group);
-    if (active) { group.nextDecisionAt = now + 500; return; }
+    if (active) {
+      // Team armament is the higher-priority goal: once the ledger becomes
+      // actionable again after a stall (stock delivered / production resumed),
+      // an automatic scout trip or raid preparation steps aside so the team
+      // arms first. Operator-ordered scouting and any live raid/security
+      // intent keep their priority.
+      const armState = group.armament;
+      const canPreempt = (active.kind === 'prepare' || (active.kind === 'scout' && active.auto === true)) &&
+        !!armState && !armState.complete && !armState.stalled && this.armament.baseStatus(group).ok;
+      if (!canPreempt) { group.nextDecisionAt = now + 500; return; }
+      if (active.kind === 'scout') this._cancelTrip(group, 'team_armament_priority');
+      this._endIntent(group, active, 'cancelled', { reason: 'team_armament_priority' });
+    }
     group.nextDecisionAt = now + POLICY.decisionMs;
     const members = this.members(group.teamId); if (!members.length) return;
     // Coarse, owner-authorized direction to the closest enemy base. It is
@@ -1041,6 +1102,25 @@ class StrategyRuntime {
     if (!group.base || !group.base.chestUid) {
       this._recordDecision(group, { kind: 'growth', targetTeamId: null, reason: 'need_home_base' }, now);
       group.nextDecisionAt = now + 5000;
+      return;
+    }
+    // Armament is the group's next goal once its base is really down: own
+    // chest + furnace, and a completed construction site when the base came
+    // from one (sandbox/registered bases only need the real chest+furnace
+    // pair). Until every living member carries a real gun and matching
+    // ammunition, scouting/raiding waits. If the armament ledger has stalled
+    // with no progress, the group may still scout or prepare while the ledger
+    // keeps retrying in the background.
+    const baseState = this.armament.baseStatus(group);
+    if (!baseState.ok) {
+      this._recordDecision(group, { kind: 'growth', targetTeamId: null, reason: baseState.reason || 'base_not_complete' }, now);
+      group.nextDecisionAt = now + 1000;
+      return;
+    }
+    const arm = this.armament.ensureGroup(group, now);
+    if (!arm.complete && !arm.stalled) {
+      this._recordDecision(group, { kind: 'armament', targetTeamId: null, reason: 'team_armament', armed: arm.armed || 0, total: arm.total || members.length }, now);
+      this._setIntent(group, { kind: 'armament', reason: 'team_armament', armed: arm.armed || 0, total: arm.total || members.length });
       return;
     }
     const candidates = [];
@@ -1197,7 +1277,11 @@ class StrategyRuntime {
     if (now < (group.nextScoutAt || 0)) return false;
     if (!this.runtime.activities || !this.runtime.activities.enabled) return false;
     const blockedSquad = this._raidSquadIds(group);
-    const candidates = this.members(group.teamId).filter((rec) => !blockedSquad.has(rec.id) && rec.player.health > 0 && rec.player.alive !== false && !this.runtime.worker.isActive(rec.id) && !this.runtime.actions.isBusy(rec.id) && !this.runtime.defense.isEngaged(rec.id) && !(this.runtime.worker.active.get(rec.id)));
+    // worker.isActive() deliberately ignores a running low-priority idle
+    // "return home" run (it is pre-emptible); starting the scout run cancels
+    // that fallback and real work wins. Only genuinely busy (non-priority or
+    // interrupted) workers are excluded.
+    const candidates = this.members(group.teamId).filter((rec) => !blockedSquad.has(rec.id) && rec.player.health > 0 && rec.player.alive !== false && !this.runtime.worker.isActive(rec.id) && !this.runtime.actions.isBusy(rec.id) && !this.runtime.defense.isEngaged(rec.id));
     if (!candidates.length) return false;
     candidates.sort((a, b) => Math.hypot(a.player.x - (group.home ? group.home.x : a.player.x), a.player.z - (group.home ? group.home.z : a.player.z)) - Math.hypot(b.player.x - (group.home ? group.home.x : b.player.x), b.player.z - (group.home ? group.home.z : b.player.z)));
     const rec = candidates[0];
@@ -1258,6 +1342,20 @@ class StrategyRuntime {
   _tickIntent(group, now) {
     const intent = this._activeIntent(group);
     if (!intent) return;
+    if (intent.kind === 'armament') {
+      const arm = group.armament;
+      if (!arm || arm.complete) {
+        this._endIntent(group, intent, 'done', { reason: 'team_armed', armed: arm ? arm.armed || 0 : 0, total: arm ? arm.total || 0 : 0 });
+        group.nextDecisionAt = 0;
+        return;
+      }
+      if (arm.stalled) {
+        this._endIntent(group, intent, 'stalled', { reason: arm.stallReason || 'no_progress', armed: arm.armed || 0, total: arm.total || 0 });
+        group.nextDecisionAt = 0;
+        return;
+      }
+      return;
+    }
     if (intent.kind === 'scout') {
       if (intent.auto) {
         const fresh = Object.values(group.beliefs).filter((b) => (b.bases || []).some((x) => now - Number(x.observedAt || 0) <= POLICY.staleMs));
@@ -1619,6 +1717,9 @@ class StrategyRuntime {
     const raidCtx = active && active.kind === 'raid' ? this.raids.get(active.missionId) : null;
     const mission = active && active.kind === 'raid' && this.runtime.missions ? this.runtime.missions.get(active.missionId) : null;
     const trip = this.trips.get(group.teamId);
+    const armament = this.armament.status(group, now);
+    const tactics = this.runtime.tactics;
+    const fighters = tactics ? [...tactics.fighters.values()].filter((f) => f.squadId === String(group.teamId)).map((f) => ({ botId: f.botId, weapon: f.weapon, order: f.order, status: f.status, pausedWorker: !!f.pausedWorker, shots: f.shots || 0, hits: f.hits || 0 })) : [];
     return clone({
       teamId: group.teamId, enabled: group.enabled, auto: group.auto, character: group.character, home: group.home, base: group.base,
       directionHint: this._closestEnemyBaseHint(group, now), hintTrips: Number(group.hintTrips) || 0,
@@ -1626,6 +1727,8 @@ class StrategyRuntime {
       beliefs, activeIntent: active ? clone(active) : null, alert: clone(group.alert || null), lastDecision: clone(group.lastDecision || null),
       armory: armory ? { id: armory.id, ready: active && active.kind === 'raid' ? null : undefined, bills: [...armory.bills.values()].map((b) => ({ id: b.id, itemId: b.itemId, count: b.count, status: b.status, gap: b.gap || null })), sources: (armory.plan.sources || []).length + (armory.plan.treeSources || []).length, workers: armory.plan.workers.length } : null,
       army: null,
+      armament,
+      combat: { fighters, kills: group.stats.kills || 0, lootPickups: group.stats.lootPickups || 0, lootItems: group.stats.lootItems || 0, loot: this.loot.snapshotTeam(group.teamId, now) },
       raid: mission ? { missionId: mission.id, phase: mission.phase, status: mission.status, targetTeamId: active.targetTeamId, acceptedRisk: active.acceptedRisk, risk: raidCtx ? raidCtx.lastRisk : null, squad: mission.squad.map((s) => ({ botId: s.botId, alive: !!this.runtime.get(s.botId) && this.runtime.get(s.botId).player.alive !== false, weapon: s.weapon, charges: s.charges })) } : null,
       trip: trip ? { botId: trip.botId, targetTeamId: trip.targetTeamId || null, goal: trip.goal, hint: trip.hint || null, pressOn: !!trip.pressOn, detected: !!trip.detected } : null,
       lastRaid: group.lastRaid || null, stats: clone(group.stats), history: clone(group.history.slice(-12)),
@@ -1654,6 +1757,21 @@ class StrategyRuntime {
     if (s.armory) parts.push('Armory: ' + s.armory.bills.filter((b) => b.status !== 'complete').length + ' open bill(s), ' + s.armory.sources + ' known source(s), ' + s.armory.bills.filter((b) => b.status === 'blocked').slice(0, 4).map((b) => b.itemId + ':' + (b.gap || 'blocked')).join(', ') + '.');
     if (s.raid) parts.push('Raid: ' + s.raid.missionId + ' phase ' + s.raid.phase + ' status ' + s.raid.status + (s.raid.risk !== null && s.raid.risk !== undefined ? ' risk ' + s.raid.risk + '/' + s.raid.acceptedRisk : '') + '.');
     if (s.trip) parts.push('Scouting: ' + s.trip.botId + ' to ' + round(s.trip.goal.x, 1) + ',' + round(s.trip.goal.z, 1) + (s.trip.targetTeamId ? ' for ' + s.trip.targetTeamId : '') + (s.trip.detected ? ' (DETECTED)' : '') + '.');
+    if (s.armament) {
+      const a = s.armament;
+      let line = 'Armament: ' + a.armed + '/' + a.total + ' armed';
+      if (a.complete) line += ' (complete)';
+      else if (a.stalled) line += ' (stalled: ' + (a.stallReason || 'no_progress') + ')';
+      else if (a.tracked) line += ' (in progress' + (a.ready ? ', stock ready' : ', producing') + ')';
+      else line += ' (base not complete: ' + (a.baseReason || 'need_base_chest') + ')';
+      if (a.members && a.members.length) line += ' [' + a.members.map((m) => m.botId + ':' + (m.armed ? m.weapon + '/' + m.ammo : (m.pending ? 'arming' : 'unarmed'))).join(', ') + ']';
+      if (!a.complete && a.missing && a.missing.length) line += ' missing ' + a.missing.slice(0, 4).map((m) => m.itemId + ' x' + m.missing).join(', ');
+      if (a.bills && a.bills.length) line += '; bills ' + a.bills.map((b) => b.itemId + 'x' + b.count + ':' + b.status + (b.gap ? '(' + b.gap + ')' : '')).join(', ');
+      parts.push(line + '.');
+    }
+    if (s.combat && (s.combat.fighters.length || s.combat.kills || s.combat.lootPickups)) {
+      parts.push('Combat: ' + s.combat.fighters.length + ' registered fighter(s), ' + s.combat.kills + ' kill(s), ' + s.combat.lootPickups + ' loot stack(s) / ' + s.combat.lootItems + ' item(s) looted' + (s.combat.fighters.length ? ' [' + s.combat.fighters.map((f) => f.botId + ':' + f.weapon + '/' + f.order + '/' + f.status).join(', ') + ']' : '') + '.');
+    }
     return { text: parts.join(' '), snapshot: s };
   }
   status() {

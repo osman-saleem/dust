@@ -23,6 +23,7 @@ const { KnowledgeRuntime } = require('./knowledge');
 const { DiscoveryRuntime } = require('./discovery');
 const { DefenseRuntime } = require('./defense');
 const { StrategyRuntime } = require('./strategy');
+const { IdleRecoveryRuntime } = require('./idle');
 const { moveSpeed } = require('../hunger');
 const rules = require('../../shared/game-rules');
 const { PLAYER_COLORS, BACKPACK_SLOTS, ARROW_SPEED, ARROW_GRAVITY, ARROW_EYE_HEIGHT } = config;
@@ -136,6 +137,7 @@ class AgentRuntime {
     this.discovery = new DiscoveryRuntime(this); // Slice C exploration, utility work choice, survival pre-emption
     this.defense = new DefenseRuntime(this); // Slice D universal threat perception + tool-only early defence
     this.strategy = new StrategyRuntime(this); // Slice E group beliefs, scouting, strategy, adaptive raids
+    this.idle = new IdleRecoveryRuntime(this); // post-task fallback: walk home when no controller has work
     this.knowledgeSeed = 0;
     this.baseManagers = new Map();
     this.tactics = null; // opt-in Phase 6 tactical runtime
@@ -223,6 +225,8 @@ class AgentRuntime {
     const dropped = options && options.dropItems && typeof this.room.dropBotLoot === 'function' ? this.room.dropBotLoot(rec) : [];
     if (this.tactics) this.tactics.fighters.delete(id);
     if (this.worker && this.worker.isActive(id)) this.worker.cancel(id, 'removed');
+    if (this.worker) { this.worker.active.delete(id); if (this.worker.parked) this.worker.parked.delete(id); }
+    if (this.idle) this.idle.states.delete(id);
     if (this.actions.isBusy(id)) this.actions.cancel(id, 'removed');
     if (this.navigation) this.navigation.cancel(id, 'removed');
     if (this.terrainWalker) this.terrainWalker.cancel(id, 'removed');
@@ -385,6 +389,10 @@ class AgentRuntime {
         // controllers observe that result or submit the next action/move.
         // Legacy arena probes stay on the original priority chain below.
         if (this.activities.tickBot(rec, now, elapsed)) continue;
+        // No controller owns this bot right now (task complete / no next
+        // order): walk it home using the ordinary worker + navigator instead
+        // of leaving it standing wherever the last task ended.
+        if (this.idle && this.idle.tickBot(rec, now)) continue;
       } else {
         if (this.defense && this.defense.tickBot(rec, now, elapsed)) continue;
         if (this.tactics && this.tactics.tickBot(rec, now, elapsed)) continue;
@@ -477,6 +485,7 @@ class AgentRuntime {
     if (this.discovery) this.discovery.reset();
     if (this.defense) this.defense.reset();
     if (this.strategy) this.strategy.reset();
+    if (this.idle) this.idle.reset();
     this.baseManagers.clear();
     if (this.missions) this.missions.reset();
     if (this.terrainWalker) this.terrainWalker.reset();

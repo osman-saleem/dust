@@ -333,7 +333,7 @@ back to gameplay as with ordinary chat):
 /groupbuild [compact|shed|lodge|townhouse|tower|auto] [seed]   make ALL free ordinary starter bots one work crew and build a base where you look (no nearby resources required; they explore, find and bootstrap)
 /team <botId> <teamId>                               reassign an existing bot to a 1-24 character team id (two ordinary groups in one room)
 /teambuild <teamId> [compact|shed|lodge|townhouse|tower|auto] [seed]   same as /groupbuild, limited to ordinary starter bots on that team
-/strategy [status [teamId]]                        show Slice E group beliefs, base evidence, intents, decision reasons, armory bills and raid phase
+/strategy [status [teamId]]                        show Slice E group beliefs, base evidence, intents, decision reasons, team armament, armory bills, registered fighters, kills/loot and raid phase
 /strategy auto <teamId> on|off                     enable/disable automatic scouting, strategy and adaptive raids for that team
 /strategy scout <teamId> [targetTeamId] [trips]    order real LOS scouting trips (default 3)
 /strategy raid <teamId> <targetTeamId> [acceptedRisk]   request a raid; refuses or prepares a real package first when unready
@@ -1381,6 +1381,16 @@ kinds balanced and high-quality metal at roughly one node in twenty. The
   refused. The first valid 4-digit code locks the door: the green lamp turns
   off, the red lamp turns on, and the player who entered the code becomes its
   first authorized user.
+- **Both faces of the door carry the hardware.** One placed Code Lock mounts two
+  complete models on the hinge pivot: the primary board on the side it was
+  placed from (`door.lockModel`) and an identical duplicate on the opposite
+  face (`door.lockModelBack`), rotated 180° about the leaf so its keypad and
+  lamps face outward. They share the one authoritative `door.lock` record
+  (`door.lockModels` lists both); green/red lamps, the electrical zap and the
+  crosshair hit-test apply to both. Aim, tap-E keypad, hold-E radial and the
+  locked/unlocked door toggle work identically from either side of the leaf,
+  and both models swing with it. (Covered by
+  `dbg/code_lock_both_sides_browser.js`, below.)
 - When a lock is **locked**, authorized players can open and close the door
   freely with plain **E** and never need to retype the code. An unauthorized
   player pressing **E** on the door or lock gets the blurred keypad in
@@ -2334,6 +2344,50 @@ prop, held viewmodel, ground drop and icon render.
   broadcasts accepted changes live, and snapshot/welcome include deep-cloned
   chest contents for late joiners. Sequential multi-client edits were tested;
   simultaneous whole-list edits are last-write-wins (risk noted below).
+- **Access validation — no using containers through walls.** Chest and furnace
+  use one shared policy (`shared/container-access.js`) on both the client
+  crosshair/open/transfer path and the authoritative room:
+  - **Reach** is measured from the eye to the nearest point of the container's
+    volume: chest and small chest **4.6 m**, furnace **5.5 m** (the client's
+    existing crosshair reaches, plus 0.15 m tolerance for camera bob).
+  - **Line of sight** is the segment from the eye (`feet + 1.7 m`) to the
+    container's centre against the real structural records: solid walls
+    (3 × 3 × 0.25 m), doorway jambs + lintel around a real **1.5 × 2.1 m
+    opening**, window walls (solid apron/header/jambs **and the glass pane**,
+    which blocks reach), floor/foundation slabs across storeys and a **closed
+    door leaf** filling the doorway. An open door leaf is ignored, so an open
+    doorway can be reached through; a closed door, solid wall or glazed window
+    cannot. Stairs, ladders, furniture and terrain are not blockers.
+  - **Client:** `chestUnderCrosshair` / `furnaceUnderCrosshair`, `openChest` /
+    `openFurnace`, every deposit/withdraw/move/toggle and the publication
+    choke points all require the shared check. The non-modal chest/furnace
+    sidebar closes itself on the frame its container leaves reach/line of
+    sight (with a `Lost line of sight to the container.` / `Moved out of reach`
+    Build notice) so the player cannot keep editing an inaccessible container.
+    **E** with an accessible container under the crosshair wins over an open
+    door's virtual panel, so an open doorway no longer makes E close the door
+    instead of opening the chest/furnace just inside it; a closed door hides
+    the container (crosshair null) and still takes E itself.
+  - **Server (authoritative):** `containerAccess(playerLike, rec)` on `Room` is
+    the reusable helper (accepts a human `c.player` or any `{x,y,z,alive?,health?}`
+    body such as a bot's player record). `chest:set` and `furnace:set` run it
+    from the room's own player position before any mutation. A write from a
+    dead player, an unknown position, beyond reach or without line of sight is
+    refused: state, `lastSetBy`, `lastSetSeq` and furnaces' burn clocks are
+    untouched, nothing is broadcast, and only the author receives
+    `{t:'container:rejected', op, uid, reason:'occluded'|'too_far'|'dead'|'invalid_player', blocker, items|state}`
+    with the unchanged authoritative contents. The client rolls an optimistic
+    local container edit back to that payload and closes the panel. Legitimate
+    in-room edits from the real UI continue to sanitize/broadcast as before.
+    Bot container use adds its own stricter must-be-inside-the-walled-room rule
+    in `server/agents/interior.js`; `room.containerAccess` is the shared
+    reach/LOS half if a bot path wants to reuse it.
+  - Unit evidence: `node dbg/container_access_unit.js` (47 checks: shared
+    geometry for walls/open doorway/closed+open leaf/jamb/window glass/floor
+    slab/foundation/tri slab/reach and yaw; authoritative Room accept + reject
+    for chest and furnace, dead player, far write that would overwrite existing
+    stock, missing position, window and floor). Real browser evidence:
+    `dbg/container_access_browser.js` (21 checks + screenshots below).
 - **Free placement for chests and furnaces.** Furnaces no longer snap to a
   3×3 foundation lattice and chests have no snap points. With one of these
   items held, the ghost follows the exact aim ray intersection on a
@@ -4652,6 +4706,208 @@ fixtures; Slice E is the ordinary-economy strategy path.
   existing BaseManager bills; it is not free. Persistent factions/traits/
   history affecting future decisions beyond these fields remain Slice F.
 
+### Bot team armament, organic armed fights, server gun obstruction and post-kill looting (2026-12-24)
+
+Owner item 9, on the same `feature/bot-slice-e` branch. This is the ordinary
+strategy path (not a demo): once a group's base is down its next goal is to
+arm every living member, then any peacetime encounter with another team's bots
+is a real fight, and a killer loots the real death drops before continuing the
+work it was doing.
+
+- **Post-base armament goal.** In `server/agents/strategy.js` the decision
+  order is now growth/base → `armament` → scouting → raid prepare/raid. A base
+  is complete when the group owns a real chest **and** furnace, and - when the
+  base came from a `ConstructionRuntime` site (`base.siteId` or a site ledger
+  that installed the chest) - that site's status is `complete`; sandbox/
+  registered bases without a site only need the real chest+furnace pair.
+  `server/agents/armament.js` (`ArmamentRuntime`, `room.agents.strategy.armament`)
+  targets `uzi` + 4×`9mm_bullets` per unarmed member (a rifle plus matching
+  rounds already carried or present in the chest is accepted too). Existing
+  members with a ranged weapon and at least one matching round count as armed
+  (the tactical runtime loads the 30-round uzi magazine; 4 reserve rounds are
+  one real 9mm craft batch, and a member with fewer than 4 available rounds is
+  still armed with what the chest really holds; it is restocked once it runs
+  out).
+- **Real economy only, own ledger.** Stock already in the group's own chest is
+  withdrawn through an ordinary `WorkerRunner` script
+  (`withdraw uzi 1` → `withdraw 9mm N` → `equip uzi`, with labels/events
+  `armament:arm_started` / `armament:armed`). Missing stock is produced by a
+  dedicated `BaseManager` ledger id `strategy-armament-<team>` (priority 35,
+  bills only `uzi` and `9mm_bullets`, same `ProductionPlanner` recipes, own
+  furnace, real `_knowledgeSources` merged on the armory cadence, worker
+  contracts from the jobs board). It never adds C4 or gunpowder chunks, so a
+  raid's breach package can never starve the guns. Production is
+  **incremental**: at most one open bill per item, each sized `live chest
+  stock + one chunk` so the planner produces exactly one chunk beyond what is
+  already in the chest — **one uzi per bill** (200 metal + 10 HQM) and **one
+  4-round 9mm batch per bill** (5 gunpowder + 10 metal). The first crafted uzi
+  can be withdrawn and equipped as soon as it lands (together with whatever
+  matching ammo is already in the chest); nobody waits for all members' guns
+  or all members' ammo to be produced before the first member arms. Uzi chunks
+  are queued before ammo chunks, and no ammo is produced beyond each unarmed
+  member's 4-round target.
+  When every living member is armed the ledger is cancelled and removed; a
+  later unarmed member or a member with zero matching rounds re-opens the goal
+  and a fresh ledger is derived. `group.armament` is durable through
+  `strategy.exportState()` / restore; managers, pending scripts and roster
+  registration are re-derived on the first tick after restore.
+- **Unavailable ingredients never deadlock the group.** Blocked/failed bills
+  and the gap reason (`raw_materials_needed`, `no_production_route`,
+  `unknown_furnace`, `furnace_busy`, `waiting_for_stock`, `members_busy`, ...)
+  stay visible. After a 1.5 s no-progress grace the goal is marked `stalled`,
+  the armament intent ends as `stalled` (`armament_stalled` /
+  `intent_stalled` events) and the group may still scout or prepare while the
+  ledger keeps retrying (failed bills reopen when new knowledge appears or
+  after 20 s). Any real progress (stock/armed count/active jobs changing)
+  revives the goal; an automatic scout trip or raid preparation is then
+  cancelled with `team_armament_priority`, the team arms first, and only then
+  resumes scouting/preparing. Operator-ordered scouting and live raid/security
+  intents are never pre-empted. `/strategy auto ... off` / `standdown` cancels
+  the armament ledger and in-flight arm scripts but keeps armed members.
+- **Peacetime fights.** `ArmamentRuntime._syncRoster` registers every armed
+  living member of an armament-tracked group with the ordinary
+  `TacticalRuntime` (`squadId = teamId`, `order = attack`) and keeps them
+  registered. `TacticalRuntime` already engages any visible bot on a different
+  non-neutral team (`WorldView.enemies`), so an armed gatherer/builder/scout
+  is interrupted by `_tryDefenseInterrupt` (`tactic:defense_order`,
+  `tactic:worker_interrupted`), or by real damage, and fires through the same
+  `Room.botFireGun` path with the real magazine/ammo reserve and cadence.
+  If the member was holding a work tool (pickaxe/axe/hammer), it is swapped
+  for the carried weapon (`tactic:combat_equip`) and the old tool is restored
+  (`tactic:tool_restored` / `tactic:auto_tool_restored`) **before** the
+  interrupted run resumes; the worker then continues the same run/step.
+  `TacticalRuntime.tickBot` now retries the resume of a paused run on later
+  ticks even if its status already fell to `idle`, and releases the tick while
+  a post-combat looting run owns the worker slot. An active mission keeps
+  ownership of its squad's orders; after a mission finishes, an armed
+  survivor's `hold` is promoted back to `attack`, and a `retreat` that has
+  outlived its threat is restored to `attack`, so the next encounter is again
+  a fight. Friendly fire is still excluded by the existing bot same-team ray
+  filter. Idle armed members remain free for the idle-recovery home walk;
+  a running low-priority home `goto` is interrupted/resumed by the same
+  tactical pause path.
+- **Authoritative world obstruction for bot gunfire.** Human shots still send
+  the client-measured `blockedAt` cap and keep the original hit rule. Bots have
+  no client, so `Room.fireGunFor` now calls
+  `combat.gunWorldObstruction(room, origin, dir, spec.range)` for bot actors
+  and caps range at the nearest real obstruction: opaque `wall` / `wall_window`
+  pieces (same rectangle geometry and opacity rule as `WorldView._lineBlock`),
+  closed `door`/`metal_door`/`armored_door` leaves (an opened leaf passes
+  rounds, a doorway frame without a door is an opening), registered static
+  occluders, and a terrain march with surface refinement. The replicated
+  `gun:fire` still carries `maxRange`/`end`; a blocked bot miss also sets
+  `worldHit`, `blockedAt` and the tracer ends on the wall/door/ground. No
+  damage or `combat:hit` is produced through a wall. Human behaviour and all
+  existing hit-scan tests are unchanged; the two pure-unit gun fixtures that
+  place synthetic bots on a flat plane (`bot_friendly_fire_unit.js`,
+  `agents_unit.js`) now give their room that same flat `heightAt`, because the
+  real island terrain is ~160 m high at the origin and the new authoritative
+  terrain trace correctly treats those old underground shots as blocked.
+- **Combat telemetry.** Every accepted gun hit records `combat:hit`
+  (`attacker`, `attackerTeam`, `target`, `targetTeam`, `weapon`, `zone`,
+  `damage` (applied), `health`, `alive`, `killed`); a lethal bot hit records
+  `combat:bot_killed` after `Room.dropBotLoot` with `victim`, `victimTeam`,
+  `attacker`, `attackerTeam`, `weapon` and the real `dropUids`. No item or
+  damage is invented by the events.
+- **Post-kill looting.** `server/agents/loot.js` (`LootRuntime`) tails runtime
+  events for `combat:bot_killed` (gun kills) and, only when the killer is an
+  already-registered armed fighter, arrow/tool combat removals of bots
+  (tool-only `DefenseRuntime` kills keep their own pause/resume ownership and
+  are not hijacked). The killer is the looter; if the killer is dead or
+  unavailable, a nearby living armed teammate (within 24 m) is chosen; no
+  looter within the 8 s give-up window leaves the drops on the ground
+  (`loot:none`, `unclaimed`). Drops are read from the real `world.drops`
+  records (nearest first, max 14 per run) and only stacks that fit the
+  looter's real 30-slot inventory are planned (inventory capacity simulated
+  with the shared `addInventory`/`inventoryCapacity`). Pickup is the
+  first-class `WorkerRunner` `pickup` step / authoritative `pickup` action:
+  the looter walks to each real drop, aims and picks it up; nothing is
+  teleported or removed except by that action.
+- **Looting never loses the interrupted task.** If the looter's original run
+  is running it is interrupted (`combat_loot`); a running low-priority
+  "return home" fallback is cancelled instead (it is not a real task). The
+  loot steps then run through `worker.startPriority(...)`, which parks the
+  interrupted original; when the loot run finishes (done/failed/cancelled) the
+  parked original is restored still interrupted and the looter's previous
+  tool is already back in hand. A `TacticalRuntime`-paused fighter is resumed
+  by its own retry path (`loot:resume.resumedBy = 'tactics'`,
+  `tactic:worker_resumed`); a task interrupted only by looting is resumed by
+  the loot runtime (`resumedBy = 'loot'`). An idle killer simply finishes the
+  loot run and remains an armed, registered defender at home. Events:
+  `loot:kill`, `loot:assigned`, `loot:skipped`, `loot:picked`,
+  `loot:partial`, `loot:complete`, `loot:resume`, `loot:failed`, `loot:none`,
+  `loot:looter_lost`, `loot:run_lost`, `loot:assign_failed`; partial loot
+  reports the leftover real drop uids and the kill is marked `partial`.
+- **Status surface.** `snapshotTeam()` gains `armament` (`tracked`, `complete`,
+  `armed`, `total`, per-member `armed/weapon/ammo/pending`, `pending`,
+  `baseComplete`/`baseReason`, `managerId`, live `bills`, `ready`, `stalled`/
+  `stallReason`, `missing`, plan) and `combat` (`fighters` with weapon/order/
+  status/pausedWorker/shots/hits, `kills`, `lootPickups`, `lootItems`, and
+  `loot` with per-team stats, active loot runs and recent kill records).
+  `describe()` appends an `Armament: a/b armed (complete|in progress|stalled:
+  reason|base not complete: reason) [...]` line and, once there is anything to
+  report, a `Combat: N registered fighter(s), K kill(s), P loot stack(s) / I
+  item(s) looted [...]` line; `/strategy status <team>` prints them.
+- **Cost/time of the real gun economy (no recipe changes).** Per member, one
+  uzi = 200 metal + 10 HQM, and 4×9mm = one 9mm batch = 5 gunpowder + 10 metal.
+  With the real furnace/smelting chain that is, per member: 210 metal smelted
+  (3 s/item = 630 s), 10 HQM (9 s/item = 90 s), 100 sulfur (1.5 s/item = 150 s)
+  and charcoal for 5 gunpowder (the smelts coproduce some; worst case 150
+  charcoal = 187.5 wood ≈ 338 s of burn at 0.555 wood/s), i.e. roughly 20 min
+  of single-furnace burn time before ore-slot scheduling and gathering travel.
+  A four-member team with empty chests needs 800 metal (40 min), 40 HQM
+  (6 min), 400 sulfur (10 min) and 600 charcoal (750 wood ≈ 22.5 min burn):
+  about 78 min of furnace burn time. With chests that already hold 8×9mm each
+  (the owner snapshot), only two extra 9mm chunks per team are needed, about
+  63 min. Armament therefore arms members incrementally as each chunk lands,
+  but the underlying gun/gunpowder economy remains expensive; changing those
+  recipes/rates was explicitly out of scope for this item.
+- **Verification.** New `node dbg/bot_team_combat_unit.js` — **27/27**
+  deterministic Room/AgentRuntime checks: base gating (chest without furnace,
+  in-progress vs complete construction site, sandbox base); full team
+  armament by real chest withdraw/equip (no minting, conservation, status,
+  both members registered, stays armed); real `BaseManager` craft production
+  of incremental `uzi` + 4-round `9mm` chunks from chest ingredients (the
+  first uzi lands while teammates are still unarmed; chest passes through 1
+  uzi and a 4-round ammo chunk before completion) then withdrawal; wall / closed
+  door / open door / terrain / clear-line obstruction for real bot shots
+  (and human `blockedAt` semantics preserved); a whole loop where an armed
+  gatherer's real `WorkerRunner` gather run is interrupted on sight of a
+  hostile bot, the pickaxe is swapped for its uzi, four real shots kill the
+  enemy while the enemy auto-arms its carried rifle and really wounds the
+  gatherer (100→80 hp), the killer walks to the five real death drops and
+  picks them all up, the original gather run is restored at the paused step
+  and finishes with real stone, and the team stays armed 2/2 with kill/loot
+  stats; full-backpack partial looting (only the 4 dropped 9mm rounds merge
+  and fit; rock/metal/berries stay on the ground and are reported); and the
+  empty-chest stall → later-stock revival that pre-empts automatic scouting
+  and arms first; plus a restart check where an incomplete armament (1/2
+  armed, ledger stalled) survives `Room.exportState()` → fresh `Room.restoreState()`
+  with real inventories/team ownership, then rebuilds its ledger from live
+  stock, revives, arms the remaining member and re-registers both fighters.
+  `dbg/slice_e_unit.js` was updated only for the intentional new order:
+  E2 stock 4 uzi + 16 ammo (2 uzi + 8 ammo are consumed by armament; the
+  remaining 2 + 8 is the raid package) and attackers end with 2 uzi + 8 9mm
+  each (armament package + withdrawn raid package); E3 delivered stock
+  4 uzi + 16 ammo + 1 C4 for the same reason and waits up to 260 ticks because
+  the scout must physically walk back to the chest and arm before the package
+  is checked; E5 stock 2 uzi + 8 ammo so both members arm; E6 waits for the
+  real red belief before snapshotting; E9c keeps 1 uzi + 8 ammo. No assertion
+  was weakened or removed. `dbg/bot_friendly_fire_unit.js` and
+  `dbg/agents_unit.js` only gained the flat `heightAt` fixture described above.
+- **Boundaries.** Looted items stay in the looter's real inventory (no
+  automatic home deposit and no second raid-loot rewrite); partial pickup
+  works at stack granularity (a drop whose whole stack does not fit is left
+  intact); only the first 14 nearest drops per run are planned; ammo is
+  restocked when a member has zero matching rounds left, not topped up after
+  every exchange; arming uses uzi by default and accepts a carried or stocked
+  rifle, never a bow. Kills by unarmed/tool-only defenders are not
+  auto-looted. `strategy.ownerTeams` now remembers an owner bot's team after
+  that bot dies (persisted, bounded) so a base/chest built by the sole
+  defender stays attributed to its team: without it, a peacetime scout killing
+  the only defender orphaned the target chest and a following raid failed
+  `loot_container_gone`. This also keeps a base when its builder dies.
+
 ### Bot owner hardening: per-bot bags, door locks, player parity and 10-bot performance (2026-12-24)
 
 Implemented on the same `feature/bot-slice-e` branch after the owner's trial
@@ -5620,27 +5876,161 @@ Inspected screenshots: `dbg/task68_give_autocomplete.png` (white `/give clo`
 and grey `th` in the open composer) and `dbg/task68_give_inventory.png` (the
 open inventory with Cloth x1000000, High Quality Metal x4321 and Arrow x5040).
 
-## Day/night chat commands
+## Day/night cycle: 45-minute day + 15-minute night (one shared clock)
 
-While alive or dead, any player can type `/day` or `/night` in chat. `/day`
-jumps the room's authoritative clock to true noon (`timeOfDay = 0.25`) and
-`/night` to true midnight (`0.75`). The room immediately broadcasts a `clock`
-update to every connected client; the sun/moon, sky/fog/stars, lights, terrain
-dimming and dark viewmodels follow it within the next frame. The requester gets
-a private Dust confirmation (`Time set to day (noon).` or `Time set to night
-(midnight).`). The normal day/night cycle keeps advancing from the new time
-and the value is persisted with the room clock. Both commands are listed by
-`/help`.
+`shared/day-cycle.js` is the single source of truth for the cycle, loaded in the
+browser boot manifest before the sky stage and `require()`d by `server/config.js`
+(`DAY_LENGTH`), the authoritative `Room.tick` and `server/commands.js`. The sky
+mapping is unchanged: `timeOfDay` `0` = sunrise, `0.25` = noon (sun elevation
++1), `0.5` = sunset, `0.75` = midnight (sun elevation −1), with the sun/moon
+arc, dusk warmth, star fade, lighting, fog and night dimming computed exactly as
+before from that phase. What changed is the **clock rate**, so the sun is up for
+45 minutes and down for 15 in a 60-minute (3600 s) cycle:
 
-`SHOT=1 node dbg/task69_day_night_commands.js` passes **11/11**: authoritative
-Room broadcasts/refusals, export/restore, and two real Edge clients (one sends
-`/day` then `/night`, the other sees each shared change and later sends `/day`
-itself). Day renders brightness/night factor 0 with bright sky; night renders
-darkness factor 1 with the starfield; the clock resumes its normal ≈1/600 per
-second advance. Inspected screenshots: `dbg/task69_day_command.png` (sunny
-island with `Dust Time set to day (noon).`) and
-`dbg/task69_night_command.png` (same view under stars with both Dust
-confirmations).
+| phase `timeOfDay` | sun | real seconds | phase rate |
+| --- | --- | --- | --- |
+| `[0, 0.5)` sunrise → sunset (day / light half) | above horizon | **2700 s = 45 min** | `1/5400` per second |
+| `[0.5, 1)` sunset → sunrise (night / dark half) | below horizon | **900 s = 15 min** | `1/1800` per second |
+
+Day fraction = 0.75, night fraction = 0.25, full cycle = 2700 + 900 = 3600 s.
+`DAY_LENGTH = 3600`, `DAYTIME_SECONDS = 2700`, `NIGHTTIME_SECONDS = 900`,
+`DAY_RATE = 1/5400`, `NIGHT_RATE = 1/1800`; noon is the middle of the 45-minute
+day and midnight the middle of the 15-minute night. `advanceTimeOfDay(t, dt)`
+integrates the two rates exactly across sunrise/sunset (no jump at the boundary,
+no drift over cycles) and both the client `updateSky` and `Room.tick` call it.
+Because the phase→sky mapping is untouched, every existing `setDayTime(t)`
+probe/screenshot keeps the lighting it had; only wall-clock timing changed.
+(`/night` at midnight leaves ~7.5 min of dark before sunrise; `/day` at noon
+leaves ~22.5 min of light before sunset.)
+
+The chat commands are unchanged in meaning: while alive or dead, any player can
+type `/day` or `/night` in chat. `/day` jumps the room's authoritative clock to
+true noon (`timeOfDay = 0.25`, the middle of the 45-minute light half) and
+`/night` to true midnight (`0.75`, the middle of the 15-minute dark half). The
+room immediately broadcasts a `clock` update to every connected client; the
+sun/moon, sky/fog/stars, lights, terrain dimming and dark viewmodels follow it
+within the next frame. The requester gets a private Dust confirmation
+(`Time set to day (noon). Daytime lasts 45 minutes.` or `Time set to night
+(midnight). Nighttime lasts 15 minutes.`). The normal cycle keeps advancing
+from the new time at the rate of the half it is in and the value is persisted
+with the room clock. Both commands are listed by `/help` with the 45/15-minute
+halves.
+
+- `node dbg/day_cycle_unit.js` passes **15/15**: constants/rates, landmark
+  elevations, `[0, 0.5)` day boundary, exact 2700 s/900 s halves and wrap,
+  integration across sunset/sunrise and through midnight, a simulated 3600 s
+  cycle (2700 s light / 900 s dark), three irregular-dt cycles with no drift,
+  `/day`/`/night` + help text, `Room.tick` at both rates, persistence/resume
+  and the client/server wiring (both call the shared advance; config reads the
+  shared `DAY_LENGTH`; no old 600 s constant remains).
+- `BASE_URL=http://localhost:8021 node dbg/task2_day.js` passes **5/5**: client
+  `dayLength === 3600`/cycle constants, measured client sky rate
+  `1/5400`/s in the light half and `1/1800`/s in the dark half, and noon bright
+  / midnight dark with the new `isDaytime` flag.
+- `SHOT=1 node dbg/task69_day_night_commands.js` passes **12/12**:
+  authoritative Room broadcasts/refusals, export/restore, `/help`, and two real
+  Edge clients (one sends `/day` then `/night`, the other sees each shared
+  change and later sends `/day` itself). Day renders brightness/night factor 0
+  with bright sky; night renders darkness factor 1 with the starfield; after
+  `/day` 0.9 s adds `0.00017` (light-half rate) and after `/night` 1.2 s adds
+  `0.00067` (night-half rate) instead of the old uniform `1/600` per second.
+  Inspected screenshots: `dbg/task69_day_command.png` (sunny island with
+  `Dust Time set to day (noon).`) and `dbg/task69_night_command.png` (same view
+  under stars with both Dust confirmations).
+- `dbg/task13_multiplayer.js`'s shared-clock assertion was updated to the
+  night-half rate for `setDayTime(0.72)` (~`1/1800`/s, 1.15 s adds ~`0.00064`).
+- `dbg/task2_day.js` header updated from the old 600 s / 5+5 min assumption.
+
+## World interactions verification (two-sided locks, no container reach through walls)
+
+- **Two-sided code locks** (`client/stages/13-deployables.js`):
+  `SHOT=1 node dbg/code_lock_both_sides_browser.js` on an isolated server passes
+  **19/19** with three real Edge clients (Alice outside, Bob and Cara inside a
+  3×3 room with a door in its south doorway):
+  - one LMB-placed lock creates `lockModel` (outside, side −1) and
+    `lockModelBack` (inside, side +1, yaw +π) on the same hinge pivot, 0.154 m
+    apart across the 0.09 m leaf, both facing outward with board/keypad/two
+    lamps/zap mesh; one `door.lock`, one `lockedDoors` entry, one item consumed;
+  - unlocked green and locked red states show on both models on every client;
+    A sets `1234` through the real outside keypad; Bob (unauthorized, inside)
+    aims at the inside duplicate (`underCrosshair` side +1), gets the
+    authorize keypad on E, enters wrong codes from inside: the server deals
+    10 damage each and the zap arcs on **both models on all three clients**;
+    correct `1234` authorizes Bob on the single shared lock;
+  - Bob's hold-E radial from the inside shows Unlock / Open Door / Knock; his
+    E toggles the locked door open/closed without a keypad, both hardware
+    models riding the leaf; no page errors.
+  - Inspected screenshots: `dbg/world_lock_front_locked.png` (outside face,
+    keypad + red lamp on, green off), `dbg/world_lock_back_locked.png` (inside
+    face, same hardware, red lamp on), `dbg/world_lock_front_zap.png` (arc on
+    the outside primary while Bob types a wrong code inside),
+    `dbg/world_lock_back_zap.png` (Cara's unblurred inside view of the
+    duplicate arcing), `dbg/world_lock_back_wrongcode.png` (Bob's blurred
+    authorize keypad + WRONG CODE −10 HEALTH), and
+    `dbg/world_lock_back_radial.png` (inside hold-E radial).
+- **No container use through walls** (`shared/container-access.js`,
+  `Room.containerAccess`, `chest:set`/`furnace:set` gates,
+  `client/stages/13-deployables.js`, `17-loop-multiplayer.js`
+  `container:rejected` rollback + publish guards):
+  `SHOT=1 BASE_URL=http://localhost:8124 node dbg/container_access_browser.js`
+  passes **21/21** with two real Edge clients (Alice in/around a 3×3 room with
+  a closed south door, a chest and a furnace inside; Bob as remote observer):
+  - in-room aim resolves the chest and real E opens its sidebar; dragging 17
+    wood in is accepted and the observer converges on `{wood:17}`; walking
+    behind the north wall auto-closes the panel with `Build Lost line of sight
+    to the container.`;
+  - outside the solid north wall, aiming exactly at the chest centre gives
+    `chestUnderCrosshair() === null`, E opens nothing, and a raw `chest:set`
+    (with an optimistic local overwrite) is refused `container:rejected`
+    `occluded`/`wall`; the local edit rolls back to `{wood:17}` and the
+    observer is untouched;
+  - outside the closed south door the crosshair is null and a raw `chest:set`
+    is refused `occluded`/`closed_door`, rolled back; a real E there opens the
+    door itself (never the hidden chest). With the door open through that same
+    real E, the chest resolves through the doorway, E opens it from outside and
+    the door stays open; closing the door seals it again;
+  - the same through-wall denial holds for the furnace: `furnaceUnderCrosshair`
+    null, E tap does nothing, raw `furnace:set` refused `occluded`/`wall` with
+    the optimistic on/50-wood edit rolled back to off/0; in-room E tap opens the
+    furnace sidebar, 17 wood deposits, the power toggle is accepted/replicated
+    (on, fuel ~16.7 and ticking), walking behind the wall auto-closes the panel,
+    and a raw off/0 write from outside is refused while the burning stock
+    survives on both clients. No page errors.
+  - Inspected screenshots: `dbg/world_chest_through_wall.png` (crosshair on the
+    opaque outside wall, no chest UI, lost-LOS notice),
+    `dbg/world_chest_in_room.png` (real chest sidebar inside the room, 17 wood,
+    lid up), `dbg/world_chest_through_doorway.png` (chest visible and resolved
+    through the really-open doorway), `dbg/world_furnace_through_wall.png`
+    (opaque wall, no furnace UI, denial notices) and
+    `dbg/world_furnace_in_room.png` (open burning furnace sidebar, fuel 16,
+    Turn Off).
+  - Existing behaviour kept: `task35_code_lock.js` **40/40**, `task57_chests_free_deployables.js`
+    **47/47** (small-chest UI stance moved into its own walled room; large
+    chest reopen after returning to room A), `task69_day_night_commands.js`
+    **12/12**, `task2_day.js` **5/5** on the isolated server; deterministic
+    `day_cycle_unit.js` **15/15**, `container_access_unit.js` **47/47**,
+    `persistence_unit.js` **27/27**, `base_game_prereqs_unit.js` **106/106**,
+    `actions_unit.js` **61/61**, `worker_unit.js` **31/31**,
+    `chat_commands_unit.js` **17/17**.
+  - Known limits: `door:set`, code-lock operations and Hammer `deploy:pickup`
+    keep their existing validation (pickup is owner-only, empty-only and
+    already reach/facing/cupboard gated) and are not line-of-sight gated by
+    this change; chest/furnace edits are whole-container writes validated by
+    reach+LOS and the existing sanitizers, not per-drag transactions; the
+    client's carried inventory remains client-owned as before, so a
+    server-rejected write rolls the container back but the rare legitimate
+    race (an edit sent in the same frame the player loses access) can leave the
+    local carried stack out of step until the next loadout sync.
+  - Adjacent-suite note (not caused by items 1–3): `node dbg/task3_furnace.js`
+    on the shared tree scored **69/72**; the failing group is the wall-block
+    preview check and its second-spot follow-up. The fixture's observer
+    foundation landed EAST of the main foundation (`obs = main + (3,0)`), so
+    the newly placed east wall sits between the player and the aimed floor
+    points and `freeFurnitureCandidateForRay` correctly returns no preview
+    (`wallPrev/secondPrev = null`). That is a task-8 stepped-foundation
+    placement side-effect on the probe's fixture assumption, not container
+    access; owner should either pick a non-east observer stance in the probe or
+    place the test wall away from the observer.
 
 ## Held-item depth contract (chests and bandage)
 
@@ -5781,3 +6171,388 @@ This section supersedes the old `BUILD_COSTS` / global C4 paragraphs above. The 
 - **Hitch investigation/fix (0.5 s).** The client's `syncNavObstaclesNow()` used to walk every scenery collider, rebuild the flat circle array and hash the whole list twice a second even when nothing changed, and door/tier world rebuilds could amplify it. Stage 17 now caches `navCircles`/`navFlat`/`navCatalogSig`: `addCollider`/`removeCollider` only flip `navDirty`, periodic ticks increment `calls`+`skipped` with zero rebuilds/sends while idle, and only the next tick after a real collider change (or a forced `/walkto` sync) rebuilds once. Tier upgrades never touch colliders/catalog. `__island.multiplayer.stats.navSyncStats` exposes calls/rebuilds/skipped/sends/lastMs/lastRebuildMs/maxMs. Browser probe measured 3 idle calls over 1.6 s → 0 rebuilds/0 sends and `lastRebuildMs` ≈3.5 ms only when actually rebuilding (warm build once at startup). Server-side NavWorld revision also stayed unchanged across a real tier upgrade. See `todo-progress.md` for the full verification record.
 - **Owner-feedback follow-up (2026-12-23).** (1) `/builddemo hut` could stall/finish with the builder wedged against the closed door or sealed behind furniture: the autoDoors graph treated an operable closed door as empty clearance and let interior routes use nodes that graze the physical panel, and the hut's 0.61 m gap between chest/furnace was too narrow for the 0.28 m navigation clearance (the back strip became a separate component). `nav-world.js` now keeps every closed door panel (and an open door reserved by another bot until handoff) as a body-clearance blocker and adds explicit crossing edges through the real doorway; only those edges produce a gate and open the door. `base-blueprints.js` moves the small chest to x=0.84 and the furnace to x=-0.90 (still inside the inner wall faces), widening the central aisle to 0.78 m so the back strip routes to the door once both exist. `validateSingleRoomHut` still accepts the exact legacy chest/furnace poses so saved hut blueprints/sites from before the aisle fix validate and restore instead of being dropped. (2) Wood foundations now use warm timber materials and plank/timber details instead of the old grey stone palettes; Wood walls/floors/stairs are unchanged. (3) Stone/Metal/HQM wall top caps now span the wall thickness (`WALL_T + 0.06/0.07`) instead of the 3 m room footprint; the HQM crest is a slim top rail, not a plate. **Bots are still Wood-only:** blueprint construction uses `buildCost(type,'wood')` and the normal build actions, crafts no Hammer and never issues `build:upgrade`; humans can still hammer-upgrade any finished structural piece, including bot-built ones.
 - **Probes added/updated.** New: `node dbg/building_tiers_unit.js` (37/37, deterministic manifest/cost/upgrade/C4/door/ledger/buildrequest checks) and `node dbg/building_tiers_browser.js` (17/17 with server, real Edge; `SHOT=1` writes the `dbg/building_tiers_*.png` screenshots, including `building_tiers_wall_caps.png`). `dbg/nav_interior_unit.js` is 21/21 (new I2b closed-door grazing + I2c connected-hut-aisle regressions). Updated/verified affected probes: `task8_building_models.js`, `task4_door.js`, `task60_c4.js`; required suite `task1_hq_metal.js` 14/14, `task2_item_models.js` 37/37, `task3_furnace.js` 72/72, `task13_multiplayer.js` 40/40. Full unit sweep results are in `todo-progress.md` / handback.
+
+## Stepped foundations and stepped base generation (owner items 7 & 8, 2026-12-24)
+
+Half-wall (1.5 m) up/down foundation snapping, authoritative foundation
+validation, and per-foundation stepped base generation/construction. Files:
+`shared/building-pieces.js`, `client/stages/10-building-placement.js`,
+`client/stages/12-building-aim-ui.js`, `server/agents/actions.js`,
+`server/room.js` (build validation / `build:add` only),
+`server/base-blueprints.js`, `server/agents/construction.js`,
+`server/commands.js` (basegen/planner sections), `server/agents/nav-world.js`
+(terrain A* under raised slabs), `dbg/stepped_foundations_unit.js`,
+`dbg/stepped_construction_e2e_unit.js`, `dbg/stepped_foundations_browser.js`,
+and the fixture updates in `dbg/bot_build_parity_unit.js`/`dbg/nav_interior_unit.js`/`dbg/persistence_unit.js`
+(see below).
+
+### Item 7 — snapping a foundation one half-wall step up/down
+
+- **One source of truth for the rules.** `shared/building-pieces.js` exports
+  `WALL_HEIGHT=3`, `FOUNDATION_STEP=1.5` (= `WALL_HEIGHT/2`), `FOUNDATION_RISE=0.3`,
+  `FOUNDATION_SINK=0.6`, `FOUNDATION_MAX_SLOPE=0.9`,
+  `FOUNDATION_MAX_ABOVE_GROUND=1.5`, `NEAR_FOUNDATION_RANGE=4.5`,
+  `foundationTerrainFit(poly,heightAt)` (the client `terrainUnder` sample set:
+  footprint vertices + centroid + edge midpoints, 0.5 m central-difference
+  slope), `foundationFitChecks`, `foundationSnapReason`, `foundationNeighbors`
+  and `foundationTopRule(poly,x,z,requested,heightAt,builds)`. The browser
+  preview, `server/room.js` human `build:add` validation and the bot
+  `ActionRuntime` all call the same functions (actions.js re-exports them, so
+  `require('../server/agents/actions').foundationTopRule` is the same object).
+- **Legal top rule.** A foundation top is legal when it is
+  (1) *local/free*: exactly `local terrain max + 0.3` (anywhere, no slope
+  limit — unchanged), or
+  (2) *snapped same-level*: equal to an existing foundation's top within
+  4.5 m, or
+  (3) *snapped stepped*: exactly one `FOUNDATION_STEP` (1.5 m) **above**
+  (`mode: 'step_up'`) or **below** (`mode: 'step_down'`) an existing
+  foundation's top within 4.5 m.
+  Snapped/stepped joins additionally require all of: `slope <= 0.9`,
+  `top - local terrain max <= 1.5` (A +1.5 step is only legal if the local
+  ground is high enough: `tr.max >= neighbourTop`; on flat ground it is
+  refused "too far off the ground for this step"), `top >= local terrain min`
+  (a -1.5 step fully below the ground is refused "fully under the terrain"),
+  and `local terrain max <= top - 0.02` (`sharedLevel`: a stepped slab may not
+  be buried; a -1.5 step whose ground is above the stepped-down top is refused
+  "buried in the terrain"). The client preview uses the same checks and shows
+  the shared clear reasons (`too far off the ground`, `too far off the ground
+  for this step`, `fully under the terrain`, `buried in the terrain`, `ground
+  rises above this foundation`, `ground rises above this stepped foundation`,
+  `ground is too steep`). Stepped joins only ever attach to an existing
+  foundation, at the same edge-flush XZ socket/yaw, one step max per placement;
+  square and triangle foundations both work (the socket/yaw solver is the
+  existing `snapYaw`).
+- **Candidates.** `candidatesFor(type, aim)` (used by `socketsAt` and as the
+  base for the look pass) offers, per edge-flush socket, same-level first and
+  then the `+1` and `-1` variants at the same XZ/yaw; validity ordering is
+  unchanged (valid snap before free; same-level stays the first valid at a
+  socket; `socketsAt`/`candidatesFor` remain aim-based).
+- **Gaze rule (look pass).** `lookCandidatesFor` adds ray-aimed sockets: the
+  horizontal view ray passes over the socket tile (`lateral <= 1.4 m` square /
+  `1.0 m` triangle at the socket centre) and, at the **snap-point depth** (the
+  shared edge midpoint), the reticle is on the socket's vertical column
+  (`T - 1.5 - G <= rayY <= T + 1.5 + G`). The **snap point** is the shared edge
+  midpoint at the neighbour's top `T`; the view ray's height at that depth
+  minus `T` selects the level: `>= +G` → looking up → `+1.5 m` step;
+  `<= -G` → looking down → `-1.5 m` step; otherwise looking level → same-level
+  edge-flush join. `G = FOUNDATION_GAZE = 1.2 m` (80% of the 1.5 m step), so
+  aiming at the ground in the new tile, at the edge or at the neighbour's top
+  keeps the same-level join; the stepped join needs a deliberate raise/lower
+  of the reticle (max one step). At the primary aimed socket its
+  gaze-selected level is the outline **even when the terrain refuses it**
+  (red ghost + clear reason, e.g. looking down on flat ground shows the −1.5
+  ghost "buried in the terrain"/"fully under the terrain"; looking up on too
+  low ground shows "+1.5 too far off the ground for this step"); the valid
+  same-level join is the next candidate in the list. Valid candidates at other
+  sockets/free placement still rank valid-first. `build.gazeStep(rayY, top)`,
+  `build.stepConstants()` and the candidate fields `step`/`socketKey`/
+  `socketTop`/`snapX/Z`/`socketX/Z` are exposed for probes. The band is
+  evaluated at the snap-point depth (not the socket centre) so a downward look
+  at the snap edge keeps the socket aimed even though the ray keeps falling
+  toward the tile centre.
+- **Attachment, stability and visuals.** Walls/doors, floors/roofs, stairs and
+  L/U stairs already seat on `host.maxY`, so in a stepped base every piece
+  attaches to its own foundation's top; stability only follows explicit
+  `fid`/`sup`/`snapFloor` links (no accidental support from a neighbouring
+  higher/lower foundation). A wall on a lower foundation's edge may sit flush
+  against a joined neighbour foundation one step higher: `conflictReason`
+  allows only the 0.125 m half-thickness strip overlap (`polyAreaOverlap <=
+  WALL_T*3*0.5`), never a real crossing. The foundation mesh/skirt already
+  spans `bottom..top` per foundation (bottom = local terrain min − 0.6 for a
+  placed piece), so raised slabs show a tall stone/timber plinth and lower
+  steps extend to their own terrain.
+- **Server authority for humans.** `server/room.js` `build:add` no longer
+  trusts the client descriptor for foundations. `_foundationBuildDescriptor`
+  rebuilds the footprint polygon from `type/x/z/yaw` (client `poly` ignored),
+  re-runs `foundationTopRule` against the real terrain sampler and existing
+  builds for **all** foundations (same-level and stepped), requires the
+  requested `d.top`/`d.maxY` to be legal (`bad_ground_fit` /
+  `no_terrain_support`, no cost charged, `build:rejected`), and stores a
+  server-derived descriptor: server poly, validated top, skirt
+  `bottom = fit.low - 0.6`, `step`, `mode` (unknown extra descriptor fields
+  are preserved for forward-compatible persistence). Non-foundation pieces keep
+  their existing shape/support checks. Bots go through the same
+  `foundationTopRule` in `_prepareBuild`/`_impactBuild`, using each part's
+  expected absolute top (`exp.top`).
+- **Client/server parity tests.** `dbg/stepped_foundations_unit.js` covers the
+  shared rule (step up/down legality, slope/above-ground/buried refusals,
+  forged top/step/poly refusals through real `Room` `build:add` with no cost
+  charged), candidate/step metadata, and blueprint/materialization.
+  `dbg/bot_build_parity_unit.js` P1* (foundation parity) and P2* (blueprint
+  level resolver + real bot build) still pass unchanged.
+
+### Item 8 — stepped base generation (per-foundation top levels)
+
+- **Representation/API.** A *stepped blueprint* is the flat generated template
+  plus `blueprint.levels = { step: 1.5, foundation: { [foundationPartId]: k },
+  max }` (integer `k >= 0`, `min k = 0`), with the parts themselves already
+  shifted relative to the placement benchmark: foundation `d.top = k*1.5`
+  (`bottom = top - 1.5`), ground walls `d.base = k*1.5 .. +3`, storey-1 roof
+  slabs `d.top = k*1.5 + 3`, and every slot/furniture pose `base += k*1.5` on
+  its host tile's level. **Absolute top = `placement.baseY + part.d.top`**;
+  `placement.baseY` remains the single level-0 benchmark (`max_i(local nominal_i
+  - k_i*1.5)`), `placement.foundationBottoms[partId]` stays an absolute
+  per-foundation skirt. Flat blueprints carry no `levels` and are byte-identical
+  to before. `worldDescriptor(part, placement, baseY)` is unchanged (it adds
+  `baseY`), so `materializeBlueprint`, `ConstructionRuntime` (`_matchPart`,
+  `_expectedSlot`, `_tryInstallPart`, `_partBuildStep`), `availableSlots` and
+  `restoreInstall` work on stepped blueprints through the same code paths.
+  `worldGeometry(blueprint, placement)` adds the relative `top` to each
+  foundation and to every entrance approach sample (absolute doorway threshold
+  = `baseY + top`); `materializeBlueprint` applies `foundationBottoms` to both
+  square and triangular foundations and records the stepped blueprint in the
+  install origin.
+- **Planner.** `base-blueprints.planSteppedBlueprint(blueprint, placement,
+  heightAt)` handles single-storey layouts (`storeys === 1`: `compact` is still
+  flat-only because its strict template validator is separate; `shed` and
+  single-storey `lodge` step): for every foundation it picks the unique lattice
+  top `baseY + k*1.5` inside the player-legal band `[local terrain max + 0.02,
+  local terrain max + 1.5]`, with at least one free local-nominal anchor per
+  connected component, adjacent levels differing by at most one step (existing
+  interior doorway/partition edges pin both tiles to the same level), slope
+  `<= 0.9` for snapped tiles, and a complete player-legal build order through
+  `foundationTopRule` (lowest legal ground first). Candidate benchmarks are
+  ranked by most free anchors, least fill above local terrain, then highest
+  benchmark (deterministic; same seed/site → same plan). A candidate is skipped
+  if its furniture cannot be made usable. `applySteppedLevels` adds a **step
+  wall** on every shared edge between different levels, hosted on the LOWER
+  tile: `base = lower top`, `top = lower top + 3 = upper top + 1.5` (so it
+  starts at the lower room's floor and rises >= 1.4 m above the upper floor —
+  both rooms stay enclosed and the lower room keeps its wall ring).
+  `arrangeSteppedFurniture` deterministically re-seats ground-floor furniture
+  (backtracking, original tiles first, optional spots dropped only if they
+  cannot fit) so every level-region keeps a free, connected walkable set
+  containing its door tiles, and every furniture tile has a free reachable
+  neighbour in its own region; a region with no exterior entrance reserves a
+  free boundary-wall tile. `ensureRegionEntrances` cuts a real doorway (wall
+  part → `wall_doorway` + required door slot + entrance metadata, best approach
+  scored) into every level-region that has no entrance, and a candidate is
+  accepted only if **all** entrances (template doors + added region doors)
+  pass the first-two-rows `0.55 m` step-over (and not buried) at their own
+  level's threshold. `blueprint.entrances` therefore has one exterior door per
+  region; `blueprintDemand` includes the added doors/code locks/step walls.
+  `resolveSteppedLevel(blueprint, placement, heightAt, existingBuilds)` re-derives
+  the same benchmark for an already-stepped blueprint by trying each foundation
+  as the free anchor; `construction.resolveBlueprintLevel` validates stepped
+  blueprints with it and, for a FLAT blueprint, tries the flat shared level
+  first and only falls back to the stepped plan when the flat level is not
+  player-legal (flat results are unchanged).
+- **Validator.** `validateBlueprint` is level-aware: foundation/roof/wall/stair/
+  furniture heights use the tile's `k*1.5` base; `blueprint.levels` must cover
+  every foundation with integers, `min = 0`; adjacent foundations may differ by
+  at most one step; every mixed-level edge must carry a full step wall on the
+  lower tile (`base = lower top`, `top >= upper top + 1.4`, no doorway across a
+  step — a removed step wall is rejected); route/furniture checks are
+  region-aware (`furnitureIssues` walk graph: same-level, non-solid edges;
+  every free interior node must be reachable from an exterior doorway, every
+  region needs its own entrance, every slot needs a reachable approach tile);
+  stability uses the shifted heights (stepped roofs on different levels do not
+  tie).
+- **`/basegen`, `/buildrequest`, `/basegroup` fit logic** (`commands.js`
+  `planBlueprintSiteAtYaw`, `construction.fitBlueprintToSite`): flat player-legal
+  fit first → stepped plan if flat fails → for sandbox `/basegen` only, the
+  historical shared-floor-with-deep-skirts placement (relief `<= 4.5 m`) as a
+  last resort. So moderate slopes get real stepped bases (e.g.
+  `/basegen lodge` at `(-110,-54)` and `(-221,-134)` → stepped 2-level 44-piece
+  lodge with `terrainFit: 'stepped-levels'`; `/basegen auto` at `(50,-80)` →
+  stepped lodge), while the **steep spawn hillside `(216.25,116.55)` keeps the
+  legacy shared-level deep-skirt placement** (the old 42-piece rotated lodge
+  for `/basegen tower steep-test`, basegen_walk's larger rotating slope base);
+  stepping is not possible there because every candidate's region doors fail
+  the step-over on that hillside. `/basegen`'s reply appends
+  `Foundations are stepped across N half-wall levels (+0×1.5 m, +1×1.5 m from
+  <baseY> m); step walls and an exterior door into every level-region keep each
+  room reachable.` when stepped, and the `command:basegen` record carries
+  `stepped`/`stepLevels`. `/buildrequest` and `/groupbuild` are bot targets:
+  no legacy fallback (only player-legal flat or stepped; multi-storey
+  townhouse/tower stay flat and the existing style chain falls back to
+  single-storey stepped/flat styles then compact).
+- **Limitations (explicit).**
+  - Multi-storey styles (`townhouse`, `tower`) and `compact` stay flat-only;
+    only single-storey layouts (`shed`, single-storey `lodge`) step.
+  - No internal stairs/ramp are added between the 1.5 m levels. Each level is a
+    sealed region with its own exterior door, and upper regions are only
+    walkable from ground that is within 0.55 m of their top (e.g. the uphill
+    side in the stepped shed on the rounded hill). Bots build all stepped
+    foundations and the first walls through real work orders/actions, but
+    **full-site bot completion is currently BLOCKED** (see E2E below): after
+    9 foundations + 3 walls the builder ends at terrain height inside the
+    raised slab footprint and subsequent `withdraw`/`install_part` orders fail
+    `start_blocked (phase approach)`. The trace shows it leaving the upper
+    slab through the open doorway, dropping onto the hillside and then
+    following a terrain/local path back under the upper foundation; an
+    experimental terrain-A*/local-node under-slab block was tried and
+    reverted because it did not change the path or resolve the stall. Treat
+    "bots build a complete stepped base" as **unverified/broken** until a
+    full-site E2E completes.
+- **E2E stepped construction.**
+  `node dbg/stepped_construction_e2e_unit.js` (deterministic, ~1–2 min):
+  `fitBlueprintToSite` returns a stepped 2-level shed on a rounded hill
+  (`levels 111111000`, tops 10.419 / 11.919, 3 step walls, 2 entrances);
+  `createConstructionSite` accepts it; the ordinary rock+torch starter bot
+  builds **all 9 stepped foundations across BOTH tops through real work orders
+  and real `build` actions** (real bootstrap + Wood costs, zero
+  `bad_ground_fit`/`overlaps_entity` refusals, adjacent diffs 0 or exactly
+  1.5 m, ledger marks all 9 foundations installed). Result: **ALL PASS 5/5**.
+  *Full-site completion (all 33 pieces + 6 deployables) is NOT yet verified.*
+  The longer 40k-tick run stalls after 9 foundations + 3 walls (parts 12/33,
+  slots 2/6): the bot ends at terrain height inside the raised slab footprint
+  and `withdraw`/`install_part` orders fail `start_blocked (phase approach)`;
+  `e2e6.log`/lead trace show it moving from the upper slab (11.92) through the
+  doorway onto the hillside (11.57) and then under the upper slab to terrain
+  height (11.0), where nav `start_blocked` persists. Root cause is in
+  stepped-base worker/nav routing and/or install order (no internal access
+  between regions; chest on the lower region); it is NOT fixed. Treat "bots
+  build a complete stepped base" as unverified/broken; the probe asserts only
+  the foundation phase and says so.
+- **Browser probe (real Edge, isolated in-process server — no port 8021/owner
+  state).** `node dbg/stepped_foundations_browser.js` drives the real client
+  view: looks level / up / down at a snapped foundation edge, checks the same /
+  +1.5 / -1.5 candidate tops and ghost colours, places stepped foundations
+  through the real client → server `build:add` path, rejects an illegal step,
+  and runs `/basegen` on a slope showing stepped foundations. Screenshots in
+  `dbg/`: `stepped_ghost_up.png`, `stepped_ghost_down.png`,
+  `stepped_ghost_illegal_up.png`, `stepped_placed_up.png`,
+  `stepped_placed_down.png`, `stepped_basegen_slope.png`. Owner probe run:
+  ALL PASS 17/17 (see `.qwen/verify-required/building-test/`). The downward
+  look case drove a real fix: the ray-socket vertical band is evaluated at the
+  snap-point depth (see Gaze rule).
+- **Probes/expectations.** `dbg/stepped_foundations_unit.js` (59/59),
+  `dbg/stepped_construction_e2e_unit.js` (5/5, foundation phase),
+  `dbg/stepped_foundations_browser.js` (17/17), `dbg/building_tiers_unit.js`
+  (38/38), `dbg/base_blueprints_unit.js` (43/43 — the steep spawn-hillside
+  `/basegen tower steep-test` keeps the former 42-piece rotated lodge via the
+  legacy fallback; untouched), `dbg/base_game_prereqs_unit.js` (106/106),
+  `dbg/construction_b_unit.js` (25/25), `dbg/bot_build_parity_unit.js` (46/46),
+  `dbg/nav_interior_unit.js` (21/21 — I8's forged `top=g0+3.1` blocking pillar
+  was replaced by a player-legal foundation at its terrain nominal + a real
+  wall on its route-facing edge; 8 builds / nav pieces >= 11), and
+  `dbg/persistence_unit.js` (27/27 — the round-trip fixtures now use
+  `legalFoundation(x,z,yaw)` = real terrain nominal `high+0.3` / skirt
+  `low-0.6`; the unknown `futureBuildField` is preserved on the stored
+  descriptor). `dbg/basegen_walk.js` (real Edge slope walk) is unchanged in
+  intent: the spawn hillside still gets the legacy shared-floor rotated base
+  and `/basegen hut` is unchanged.
+
+## Bot task-completion recovery and indoor container use (owner follow-up, 2026-12-25)
+
+Owner items 4, 5 and 6 on `feature/bot-slice-e`.
+
+### Item 4 — idle bots walk home after finishing a task
+
+`server/agents/idle.js` (`IdleRecoveryRuntime`, `room.agents.idle`) runs after
+every higher-priority controller has had its chance to assign work. When a
+living bot has no active WorkerRunner task, action, walk, fight,
+autonomous-exploration job or authored route, and it has a real home, it starts
+an ordinary WorkerRunner `goto` named **return home** through the shared
+navigator and real door gates. It never teleports a bot and never moves items.
+
+- **Home choice.** The group's own strategy base chest first; then a completed
+  construction site's installed chest (or site centre); then the nearest chest
+  owned by a living member of the bot's team; otherwise no home. Sleeping-bag /
+  chest ownership uses the persisted team attribution (`strategy.ownerTeams`)
+  so a team's completed base remains its home after its builder dies.
+- **No interference while work still owns the bot.** The fallback waits a 700 ms
+  grace after going idle (managers, construction, armory and missions tick
+  first), and skips entirely:
+  * members of an **active** construction site (status `active`) — they stay on
+    the site between orders so a home walk cannot cross a teammate's pending
+    sleeping-bag/placement footprint (regression caught by
+    `bootstrap_parallel_unit` BP3c);
+  * members of an active mission squad or an arming `DefenseController` batch
+    (their batch observes completed runs by id in `worker.lastByBot`);
+  * tactical fighters with an active `breach` order or paused worker;
+  * autonomous `/explore` bots and bots on an authored fixed route.
+- **Real work always wins.** The home walk is a WorkerRunner run flagged
+  `lowPriority: true`. `worker.isActive(bot)` returns false while such a run is
+  merely walking, so BaseManager, construction, armory, scouting, missions and
+  combat can claim the bot normally; `worker.start`/`botRunScript` atomically
+  cancels the home walk (`worker:cancelled` reason `preempted_by_work`) and
+  starts the real job. If a defender/combat interrupts the walk, it pauses like
+  any worker run and the tactical runtime resumes it after the fight. After
+  the real job completes, the fallback re-evaluates and walks the bot home
+  again. A second priority run is refused while one is active; a briefly
+  failed/unreachable home retries after 9 s.
+- **Observability.** Events `idle:return_home`, `idle:home_arrived`,
+  `idle:at_home`, `idle:home_failed`, `idle:home_unreachable`; `room.agents.idle
+  .snapshot()` / `describe(botId)`; `room.botActivity(id).activity.label` shows
+  `Returning home` / `At home` (kind remains `idle`). `idle:at_home` is set
+  only when the bot is actually inside/near the home chest (interior rule for
+  walled rooms), not merely after the worker reported done.
+- **Verification.** `node dbg/idle_home_unit.js` — **9/9**: real compact base
+  with a locked/authorized door, bot finishes a distant goto, auto-walks home
+  through the door and ends inside near the chest; team-chest fallback without
+  any strategy group; already-at-home bot stays put with no loop; no-home bot
+  is left alone; real job started mid-walk pre-empts the home run and the bot
+  re-homes after the job. `node dbg/bootstrap_parallel_unit.js` **10/10**
+  (mixed crew + active-site no-interference), `slice_e_unit` **24/24**
+  (missions/raids unaffected), `worker_priority_pickup_unit` **6/6**.
+  Offline replay of a copy of the owner's snapshot through real
+  `Room.restoreState`/terrain: the far-away team members start real
+  `idle:return_home` runs, one enters its base (`idle:at_home`) and the other
+  continues through the locked door, while team 3's active build crew is not
+  diverted. Owner `.dust/state.json` was never used for tests and no server was
+  started against it.
+
+### Item 5 — bots must go inside before using a base chest/furnace
+
+`server/agents/interior.js` derives a room from the real structural records, and
+both the WorkerRunner approach and the authoritative ActionRuntime enforce it.
+
+- **Interior rule.** For a chest/furnace whose floor is surrounded by a closed
+  ring of same-storey walls, a bot may only deposit, withdraw, load, unload,
+  light or watch the furnace while its feet are on that room's floor inside the
+  wall ring. `enclosureFor()` casts 32 rays from the container and considers it
+  enclosed only when every ray hits a wall (so open-yard / open-platform
+  containers keep the old behaviour). The walls included are those starting at
+  or below the container floor (within 0.35 m) and reaching at least 1.4 m above
+  it, which covers stepped-base walls hosted on the lower foundation as well as
+  ordinary rooms. A **doorway wall stays part of the ring whether its leaf is
+  open or closed**; crossing the doorway is what puts the body inside. A point
+  is inside when it is on the container's floor height (within 0.25 m, never the
+  terrain beneath the slab) and the straight segment from that point to the
+  container crosses no wall; the doorway threshold itself is inside the wall box
+  and is rejected.
+- **Worker path.** `_tickDeposit`, `_tickWithdraw`, `_tickFurnace` and
+  `_tickWaitFurnace` pass an interior-stance predicate into
+  `AgentActivityRuntime.chooseApproach`; a stance outside the wall is never
+  offered. The old early "already in reach → act immediately" shortcut is
+  disabled for an outdoor stance, so a bot parked just outside a door within
+  chest reach now has to open the door, walk through the real doorway and reach
+  an interior stance before the first transfer action starts. For an open-yard
+  container the predicate is always true, preserving all existing sandbox/crew
+  fixtures.
+- **Authoritative path.** `ActionRuntime._prepareTransfer` / `_impactTransfer`
+  and `_prepareFurnace` / `_impactFurnace` reject with reason
+  **`must_enter_base`** when an enclosed container is used from outside or from
+  the doorway; nothing is moved and no furnace state changes. This cannot be
+  bypassed by a script or client because it runs at action start and impact.
+  The bot-side rule is stricter than the human reach/LOS policy above: a human
+  may reach a chest through an actually open doorway; a bot must still step
+  inside a walled room.
+- **Observability.** Action rejections surface as worker `step.reason =
+  must_enter_base`; interior geometry helpers are exported from
+  `server/agents/interior.js` (`enclosureFor`, `isPointInside`,
+  `botContainerBlock`, `levelWalls`); the check is derived from live world
+  records and is never persisted.
+- **Verification.** `node dbg/container_interior_unit.js` — **12/12**: a real
+  compact base's chest/furnace are enclosed (doorway wall remains a barrier when
+  the leaf is open), open platforms are not; a bot outside within the old reach
+  shortcut is refused `must_enter_base` for deposit, withdraw, furnace load and
+  furnace operate with state/inventory unchanged; the same deposit from inside
+  succeeds; the real WorkerRunner deposit from just outside the door walks
+  through the doorway and is on the room floor at the moment the chest changes,
+  finishing `done`; an open-yard chest still works from outside.
+  Existing container/crew/construction probes remain green:
+  `multi_container_unit` 6/6, `cross_container_unit` 4/4,
+  `work_crews_unit` 11/11, `construction_b_unit` 25/25,
+  `bootstrap_parallel_unit` 10/10, `worker_unit` 31/31,
+  `activity_slice_unit` 7/7, `agents_unit` 28/28, `slice_e_unit` 24/24.
+
+### Item 6 — owner tuned grip overrides pushed
+
+The owner's updated `assets/operator/operator_grip_overrides.json` (version 2,
+38 first-person view poses incl. rock/torch/stone tools/sleeping bag etc.) was
+committed on its own as **`fc87341`** (`chore(operator): update grip overrides
+from owner tuning`) and pushed to `origin/feature/bot-slice-e` before the other
+follow-up work, so it is independently reviewable.

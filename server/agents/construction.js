@@ -70,20 +70,34 @@ function crewLockCode(site) {
   return String(1000 + ((h >>> 0) % 9000));
 }
 
-// Player-legal shared finish level for a blueprint placement.
+// Player-legal foundation levels for a blueprint placement.
+// FLAT blueprints (no blueprint.levels): original shared-level rule, unchanged:
 //  - every foundation is sampled with the client's terrainUnder();
 //  - baseY = max(local terrain max) + 0.3 (free placement of the highest tile);
 //  - every other foundation must then be placeable at that EXACT shared top
-//    under the player shared/snapped rule (adjacent same-level foundation
-//    within 4.5 m, ground max <= level-0.02, slope <= 0.9, level - max <= 1.5,
-//    level >= local min), expanding adjacency outward.
-// Returns { ok, baseY, peak, low, order, unplaceable? }. Commands' planner and
-// ConstructionRuntime both call this so the blueprint level is achievable with
+//    under the player shared/snapped rule, expanding adjacency outward.
+// If the flat shared level is not placeable and the layout is a single-storey
+// one, a STEPPED plan is tried (base-blueprints.planSteppedBlueprint): per-
+// foundation half-wall (1.5 m) tops following the terrain, adjacent steps of
+// at most one level, step walls + a door per level-region. The stepped
+// blueprint is returned as `blueprint` (it carries blueprint.levels); the
+// caller must stamp THAT blueprint. `baseY` stays the level-0 benchmark.
+// STEPPED blueprints (already carrying levels) validate their own levels via
+// base-blueprints.resolveSteppedLevel (recovering the same baseY).
+// Returns { ok, baseY, peak, low, order, unplaceable?, stepped, levels?, tops?,
+//           blueprint?, geometry }. Commands' planner, fitBlueprintToSite and
+// ConstructionRuntime all call this so the blueprint level is achievable with
 // ordinary player foundation rules (never the old 4.5 m bot-only relief).
 function resolveBlueprintLevel(blueprint, placement, heightAt, existingBuilds = []) {
   if (typeof heightAt !== 'function') return { ok: false, reason: 'no_terrain_sampler' };
   const p = { x: Number(placement && placement.x), z: Number(placement && placement.z), yaw: Number.isFinite(Number(placement && placement.yaw)) ? Number(placement.yaw) : 0 };
   if (![p.x, p.z, p.yaw].every(Number.isFinite)) return { ok: false, reason: 'bad_placement' };
+  // Already-stepped blueprint: verify its assigned levels at this site.
+  if (typeof blueprints.foundationLevelsOf === 'function' && blueprints.foundationLevelsOf(blueprint)) {
+    const r = blueprints.resolveSteppedLevel(blueprint, p, heightAt, existingBuilds);
+    if (!r.ok) return r;
+    return { ...r, mode: 'stepped', blueprint, geometry: blueprints.worldGeometry(blueprint, p) };
+  }
   const geo = blueprints.worldGeometry(blueprint, p);
   const fits = [];
   for (const f of geo.foundations) {
@@ -102,6 +116,7 @@ function resolveBlueprintLevel(blueprint, placement, heightAt, existingBuilds = 
   for (const b of existingBuilds || []) if (b && b.d && (b.type === 'foundation_sq' || b.type === 'foundation_tri')) installed.push(b);
   const pending = fits.slice();
   const order = [];
+  let flatOk = true;
   while (pending.length) {
     let pick = -1, pickRule = null;
     for (let k = 0; k < pending.length; k++) {
@@ -114,17 +129,29 @@ function resolveBlueprintLevel(blueprint, placement, heightAt, existingBuilds = 
       if (ff < cf || (ff === cf && f.fit.high > cur.fit.high + 1e-9)) { pick = k; pickRule = rule; }
     }
     if (pick < 0) {
+      flatOk = false;
       const unplaceable = pending.map((f) => {
         const rule = foundationTopRule(f.poly, f.cx, f.cz, baseY, heightAt, installed);
         return { partId: f.partId, localHigh: +f.fit.high.toFixed(3), localLow: +f.fit.low.toFixed(3), slope: +f.fit.slope.toFixed(3), checks: rule.detail && rule.detail.checks || null, nearSame: rule.detail && rule.detail.nearSame || null };
       });
+      // Fallback: stepped half-wall levels for single-storey layouts. Flat
+      // sites never reach this branch, so their results stay byte-identical.
+      if (typeof blueprints.planSteppedBlueprint === 'function') {
+        const plan = blueprints.planSteppedBlueprint(blueprint, p, heightAt);
+        if (plan.ok) {
+          const steppedLevel = blueprints.resolveSteppedLevel(plan.blueprint, p, heightAt, existingBuilds);
+          if (steppedLevel.ok) {
+            return { ...steppedLevel, mode: 'stepped', blueprint: plan.blueprint, geometry: blueprints.worldGeometry(plan.blueprint, p) };
+          }
+        }
+      }
       return { ok: false, reason: 'foundations_not_shared_level_placeable', baseY, peak, low, order, unplaceable };
     }
     const f = pending.splice(pick, 1)[0];
     order.push(f.partId);
     installed.push({ uid: 'plan:' + f.partId, type: f.type, d: { x: f.cx, z: f.cz, top: baseY } });
   }
-  return { ok: true, baseY, peak, low, order, geometry: geo };
+  return { ok: true, mode: 'flat', stepped: false, baseY, peak, low, order, geometry: geo };
 }
 
 // Which carried tool does the main gathering phase use for a target class?
@@ -183,7 +210,7 @@ function fitBlueprintToSite(blueprint, target, options = {}) {
   const rise = blueprints._internals.foundRise, maxRelief = rules.FOUNDATION_MAX_RELIEF;
   function tryYaw(yaw) {
     const placement = { x: tx, z: tz, yaw };
-    const geo = blueprints.worldGeometry(blueprint, placement);
+    let geo = blueprints.worldGeometry(blueprint, placement);
     let peak = -Infinity, low = Infinity;
     const foundationBottoms = {};
     for (const f of geo.foundations) {
@@ -206,20 +233,34 @@ function fitBlueprintToSite(blueprint, target, options = {}) {
         if (pointPolyDist(Number(b.x), Number(b.z), f.poly) < radius + 0.08) return { ok: false, reason: 'a tree or resource node is in the way of the foundations.' };
       }
     }
-    if (!Number.isFinite(peak) || peak - low > maxRelief + 1e-9) return { ok: false, reason: 'The ground is too steep for one shared floor level here (height range ' + (Number.isFinite(peak) ? (peak - low).toFixed(2) : '?') + ' m).' };
-    // Player parity: the shared top must be achievable with the client's
-    // foundation height rule; a blueprint that only fits by hovering a
-    // foundation above local ground is refused here (try another yaw/site).
+    if (!Number.isFinite(peak)) return { ok: false, reason: 'The ground is too steep for one shared floor level here (height range ? m).' };
+    // Player parity: the shared top — or, for a single-storey layout whose
+    // shared level is not placeable, a stepped half-wall plan — must be
+    // achievable with the client's foundation height rule.
     const densePeak = peak;
-    const level = resolveBlueprintLevel(blueprint, placement, sampler);
+    const flatLevel = resolveBlueprintLevel(blueprint, placement, sampler);
+    let level = flatLevel;
+    let bp = blueprint;
+    // Flat shared-level rule: keep the original global relief gate. A stepped
+    // plan deliberately spans more relief, so the gate does not apply to it.
+    if (level.ok && !level.stepped && peak - low > maxRelief + 1e-9) {
+      level = { ok: false, reason: 'foundations_not_shared_level_placeable', baseY: peak + 0.3, peak, low };
+    }
     if (!level.ok) {
+      // resolveBlueprintLevel already tried the stepped plan for single-storey layouts.
       const firstStuck = level.unplaceable && level.unplaceable[0];
       return { ok: false, reason: level.reason === 'foundations_not_shared_level_placeable'
         ? 'The shared floor level at ' + level.baseY.toFixed(2) + ' m is not placeable by the player foundation rule' + (firstStuck ? ' (foundation ' + firstStuck.partId + ': ground ' + firstStuck.localHigh + '..' + firstStuck.localLow + ' m, slope ' + firstStuck.slope + ')' : '') + '.'
         : 'The terrain cannot support the player-legal foundation level (' + level.reason + ').' };
     }
+    if (level.blueprint && level.blueprint !== blueprint) {
+      // Stepped plan: stamp the stepped blueprint; its extra doors add approach
+      // samples, so rebuild the world geometry and its foundation bottoms.
+      bp = level.blueprint;
+      geo = blueprints.worldGeometry(bp, placement);
+    }
     const baseY = level.baseY;
-    peak = level.peak;
+    peak = level.peak != null ? level.peak : peak;
     let maxRise = -Infinity;
     const seen = new Map();
     for (const p of geo.approach) {
@@ -228,7 +269,7 @@ function fitBlueprintToSite(blueprint, target, options = {}) {
       if (!Number.isFinite(h) || h <= 0.2) return { ok: false, reason: 'An entrance would open onto water or shore.' };
       const idx = seen.get(p.entranceId) || 0; seen.set(p.entranceId, idx + 1);
       if (idx < 6) {
-        const head = baseY - h;
+        const head = baseY + (Number(p.top) || 0) - h;
         if (head > maxRise) maxRise = head;
         if (head > 0.54 + 1e-9) return { ok: false, reason: 'A doorway opens onto ground too far below its threshold for the 0.55 m step-over.' };
         if (head < -0.12) return { ok: false, reason: 'A doorway is buried below higher ground.' };
@@ -239,7 +280,8 @@ function fitBlueprintToSite(blueprint, target, options = {}) {
       }
     }
     placement.baseY = baseY; placement.foundationBottoms = foundationBottoms;
-    return { ok: true, yaw, baseY, peak, low, densePeak, maxRise, order: level.order, placement, geometry: geo };
+    return { ok: true, yaw, baseY, peak, low, densePeak, maxRise, order: level.order, placement, geometry: geo,
+      blueprint: bp, stepped: !!level.stepped, levels: level.levels || null, tops: level.tops || null };
   }
   let lastReason = 'no valid foundation site for this blueprint at that spot';
   const first = tryYaw(preferred); if (first.ok) return first; lastReason = first.reason;
@@ -513,6 +555,9 @@ class ConstructionRuntime {
     const p = options.placement || {};
     const placement = { x: Number(p.x), z: Number(p.z), yaw: Number.isFinite(Number(p.yaw)) ? Number(p.yaw) : 0, baseY: Number(p.baseY) };
     if (![placement.x, placement.z, placement.yaw, placement.baseY].every(Number.isFinite)) return { ok: false, reason: 'bad_placement' };
+    // Per-foundation terrain skirts from the fit are part of the site plan
+    // (absolute bottoms; a stepped base has a different skirt under each level).
+    if (p.foundationBottoms && typeof p.foundationBottoms === 'object') placement.foundationBottoms = clone(p.foundationBottoms);
     const owner = String(options.owner || '');
     const rec = r.get(owner);
     if (!rec) return { ok: false, reason: 'unknown_owner' };
@@ -543,6 +588,10 @@ class ConstructionRuntime {
       const level = resolveBlueprintLevel(blueprint, placement, heightAt, [...room.world.builds.values()]);
       if (!level.ok) return { ok: false, reason: level.reason || 'terrain_not_player_legal', detail: { placement, baseY: level.baseY, unplaceable: level.unplaceable || null } };
       placement.baseY = level.baseY;
+      // A flat request that only fits as a stepped base is upgraded here: the
+      // site then builds the returned stepped blueprint (levels + step walls +
+      // one entrance per level-region) through the same real build actions.
+      if (level.blueprint && level.blueprint !== blueprint) blueprint = level.blueprint;
     }
     // A target may not be dropped on top of existing structures. Check only
     // footprint overlap with real builds; nothing is modified here.
@@ -1097,7 +1146,7 @@ class ConstructionRuntime {
   }
   _partBuildStep(site, part) {
     const L = site.ledger, exp = blueprints.worldDescriptor(part, site.placement, site.placement.baseY);
-    if (part.role === 'foundation') return { type: 'build', piece: part.type, x: exp.x, z: exp.z, yaw: exp.yaw, top: site.placement.baseY, label: 'Build foundation ' + part.id };
+    if (part.role === 'foundation') return { type: 'build', piece: part.type, x: exp.x, z: exp.z, yaw: exp.yaw, top: exp.top, label: 'Build foundation ' + part.id };
     const hs = part.support && L.parts[part.support.partId];
     if (!hs || hs.state !== 'installed' || !hs.uid) return null;
     if (part.role === 'wall') return { type: 'build', piece: part.type, hostUid: hs.uid, edge: part.d.e, label: 'Build ' + part.type + ' ' + part.id };
@@ -1112,15 +1161,16 @@ class ConstructionRuntime {
     if ((L.skipUntil[key] || 0) > now) return null;
     if (this._hasClaimKey(site, key)) return null;
     // Foundation height parity: only attempt a foundation the PLAYER rule
-    // allows at the blueprint's shared top right now. The highest local-nominal
-    // foundation is free-legal first; shared-level tiles unlock as their
-    // installed neighbour appears, so a too-high tile is skipped (not failed)
-    // until a player-legal adjacent same-level foundation exists.
+    // allows at its own blueprint top right now (`exp.top` = baseY +
+    // level*1.5 for a stepped base). Free local-nominal anchors go first;
+    // same-level / one-step neighbours unlock as their installed neighbour
+    // appears, so a not-yet-placeable tile is skipped (not failed) until a
+    // player-legal adjacent foundation exists.
     if (part.role === 'foundation') {
       const heightAt = this.runtime.worldView && this.runtime.worldView.heightAt;
       if (typeof heightAt === 'function') {
         const exp = blueprints.worldDescriptor(part, site.placement, site.placement.baseY);
-        const rule = foundationTopRule(exp.poly, exp.x, exp.z, site.placement.baseY, heightAt, [...this.room.world.builds.values()]);
+        const rule = foundationTopRule(exp.poly, exp.x, exp.z, exp.top, heightAt, [...this.room.world.builds.values()]);
         if (!rule.ok) return null;
       }
     }
@@ -1535,22 +1585,25 @@ class ConstructionRuntime {
     // reusable build plan, then the storage chest item and its install.
     if (!chestUid) {
       const storageHostId = storageSlots.length ? storageSlots[0].hostPartId : null;
-      // Player foundation order: the highest local-nominal (free-legal)
-      // foundation first, then shared-level tiles that are legal beside an
-      // installed same-level neighbour; illegal tiles go last (and
-      // _tryInstallPart skips them without failing).
+      // Player foundation order: local-nominal (free-legal) anchors first, then
+      // tiles that are legal beside an installed neighbour at the same top or
+      // one 1.5 m step away; illegal tiles go last (and _tryInstallPart skips
+      // them without failing).
       const hAt = this.runtime.worldView && this.runtime.worldView.heightAt;
       const fInfo = (p) => {
         if (typeof hAt !== 'function') return { ok: true, free: true, high: 0 };
         const ex = blueprints.worldDescriptor(p, site.placement, site.placement.baseY);
-        const rule = foundationTopRule(ex.poly, ex.x, ex.z, site.placement.baseY, hAt, [...this.room.world.builds.values()]);
+        const rule = foundationTopRule(ex.poly, ex.x, ex.z, ex.top, hAt, [...this.room.world.builds.values()]);
         return { ok: rule.ok, free: rule.mode === 'local', high: rule.fit && rule.fit.high || 0 };
       };
       const foundationFirst = bp.parts.filter((p) => p.role === 'foundation' && L.parts[p.id].state !== 'installed').sort((a, b) => {
         const ia = fInfo(a), ib = fInfo(b);
         if (ia.ok !== ib.ok) return ia.ok ? -1 : 1;
         if (ia.free !== ib.free) return ia.free ? -1 : 1;
-        const hi = (ib.high - ia.high) || 0; if (Math.abs(hi) > 1e-9) return hi;
+        // Lowest legal ground first: a builder standing on the lower ground can
+        // reach up to a foundation one 1.5 m step higher, but a builder left on
+        // a higher slab cannot walk down to the lower ground in a stepped base.
+        const hi = (ia.high - ib.high) || 0; if (Math.abs(hi) > 1e-9) return hi;
         if (a.id === storageHostId && b.id !== storageHostId) return -1;
         if (b.id === storageHostId && a.id !== storageHostId) return 1;
         return partRank(a) - partRank(b);
@@ -1803,6 +1856,7 @@ class ConstructionRuntime {
       if (!bp || !blueprints.validateBlueprint(bp).ok) continue;
       const p = r.placement || {}; const placement = { x: Number(p.x), z: Number(p.z), yaw: Number(p.yaw) || 0, baseY: Number(p.baseY) };
       if (![placement.x, placement.z, placement.yaw, placement.baseY].every(Number.isFinite)) continue;
+      if (p.foundationBottoms && typeof p.foundationBottoms === 'object') placement.foundationBottoms = clone(p.foundationBottoms);
       const owner = typeof r.owner === 'string' && this.runtime.get(r.owner) ? r.owner : null;
       let crew = Array.isArray(r.crew) ? [...new Set(r.crew.map((id) => String(id)).filter((id) => !!this.runtime.get(id)))] : [];
       if (owner && !crew.includes(owner)) crew.unshift(owner);
