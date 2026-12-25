@@ -59,7 +59,7 @@ function restoreLock(raw) {
 const ROOM_STATE_KEYS = new Set(['name', 'savedAt', 'clock', 'timeOfDay', 'trees', 'logs', 'resources', 'hemp', 'berries', 'builds', 'deployables', 'drops', 'arrows', 'backpacks', 'chat', 'chatSeq', 'chatLog', 'backpackSeq', 'profiles', 'agents', 'baseBlueprints', 'starterKitRevision']);
 // Ops that do not change persistent room state on their own. Everything else
 // goes through handleOp as a durable mutation and schedules a quick save.
-const QUIET_OPS = new Set(['player:state', 'player:hit', 'arrow:update', 'lock:knock']);
+const QUIET_OPS = new Set(['player:state', 'player:hit', 'arrow:update', 'lock:knock', 'scenery:sync']);
 const PROFILE_STATE_KEYS = new Set(['token', 'player', 'inventory', 'selected', 'guns', 'bow', 'equipment', 'lastSeenAt', 'operator', 'operatorExplicit']);
 const PLAYER_COLORS_SET = new Set(PLAYER_COLORS);
 const EQUIPMENT_IDS = Object.freeze({ shirt: 'field_shirt', jacket: 'field_jacket', trousers: 'cargo_trousers', boots: 'field_boots', rig: 'chest_rig' });
@@ -1023,6 +1023,50 @@ class Room {
     this.agents.record('nav:obstacles_synced', { from: c.id, count: circles.length, revision: this.navObstacles.revision });
     return true;
   }
+  // Slice D.5: the observing client streams deterministic scenery around each
+  // living bot as WORLD truth (never as bot knowledge). Bots still only learn
+  // via their own WorldView.snapshot perception or trusted same-team callouts;
+  // this simply gives the server the nearby physical entities that the client
+  // already renders, so a bot that walks away from the aimed scene can find
+  // real trees/nodes/hemp/berries beyond it. Rows are bounded and must be near
+  // the named living bot; add* validates/identity-normalises every row and
+  // admits it to world truth exactly once.
+  receiveScenerySync(c, msg) {
+    const view = this.worldView;
+    const bot = msg && typeof msg.botId === 'string' ? this.agents.get(msg.botId) : null;
+    if (!view || !bot || !bot.player || bot.player.alive === false || !(bot.player.health > 0)) return { ok: false, reason: 'unknown_bot' };
+    const bx = Number(bot.player.x), bz = Number(bot.player.z);
+    if (!Number.isFinite(bx) || !Number.isFinite(bz)) return { ok: false, reason: 'bad_bot_position' };
+    const radius = Math.max(1, Math.min(96, Number(msg.radius) || 72));
+    const maxDist = radius + 24;
+    const near = (x, z) => Number.isFinite(x) && Number.isFinite(z) && Math.hypot(x - bx, z - bz) <= maxDist;
+    const added = { trees: 0, resources: 0, hemp: 0, berries: 0 };
+    for (const raw of Array.isArray(msg.trees) ? msg.trees.slice(0, 600) : []) {
+      if (!raw || typeof raw !== 'object') continue;
+      if (!near(Number(raw.x), Number(raw.z))) continue;
+      if (view.addTree(raw)) added.trees++;
+    }
+    for (const raw of Array.isArray(msg.resources) ? msg.resources.slice(0, 180) : []) {
+      if (!raw || typeof raw !== 'object') continue;
+      if (!near(Number(raw.x), Number(raw.z))) continue;
+      if (view.addResource(raw)) added.resources++;
+    }
+    for (const raw of Array.isArray(msg.hemp) ? msg.hemp.slice(0, 180) : []) {
+      if (!raw || typeof raw !== 'object') continue;
+      if (!near(Number(raw.x), Number(raw.z))) continue;
+      if (view.addHemp(raw)) added.hemp++;
+    }
+    for (const raw of Array.isArray(msg.berries) ? msg.berries.slice(0, 120) : []) {
+      if (!raw || typeof raw !== 'object') continue;
+      if (!near(Number(raw.x), Number(raw.z))) continue;
+      if (typeof view.addBerry === 'function' && view.addBerry(raw)) added.berries++;
+    }
+    const addedTotal = added.trees + added.resources + added.hemp + added.berries;
+    const stats = this._scenerySync || (this._scenerySync = { syncs: 0, added: 0, trees: 0, resources: 0, hemp: 0, berries: 0, lastAt: 0, lastBot: null });
+    stats.syncs++; stats.added += addedTotal; stats.trees += added.trees; stats.resources += added.resources; stats.hemp += added.hemp; stats.berries += added.berries;
+    stats.lastAt = Date.now(); stats.lastBot = bot.id;
+    return { ok: true, added: addedTotal, counts: added };
+  }
   getTerrainObstacleOverlay() {
     const cat = this.navObstacles;
     if (!cat || !cat.circles.length) return null;
@@ -1270,6 +1314,7 @@ class Room {
     switch (msg.op) {
       case 'player:state': this.playerState(c, msg); return;
       case 'nav:obstacles': return this.receiveNavObstaclePart(c, msg);
+      case 'scenery:sync': return this.receiveScenerySync(c, msg);
       case 'player:loadout': {
         // The owner is authoritative for its carried inventory, selected
         // hotbar slot and tiny weapon magazines (client stage 17 snapshots

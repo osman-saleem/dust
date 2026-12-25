@@ -428,6 +428,7 @@ class WorldView {
       return true;
     };
     for (const info of this.resourceCatalog.values()) {
+      if (Math.abs(info.x - actor.x) > radius || Math.abs(info.z - actor.z) > radius) continue;
       const data = this.resourceState(info.id);
       if (!data) continue; // catalog identity without an authoritative world record is not a target
       const types = options.resourceTypes || options.types;
@@ -436,12 +437,14 @@ class WorldView {
       tryFresh('resources', data, { x: data.x, y: data.y + 0.45, z: data.z });
     }
     for (const info of this.treeCatalog.values()) {
+      if (Math.abs(info.x - actor.x) > radius || Math.abs(info.z - actor.z) > radius) continue;
       const data = this.treeState(info.index);
       if (!data) continue;
       if (!options.includeFelled && !data.alive) continue;
       tryFresh('trees', data, { x: data.x, y: data.y + 1, z: data.z });
     }
     for (const info of this.hempCatalog.values()) {
+      if (Math.abs(info.x - actor.x) > radius || Math.abs(info.z - actor.z) > radius) continue;
       if (options.includeHemp === false) continue;
       const data = this.hempState(info.id);
       if (!data) continue;
@@ -449,6 +452,7 @@ class WorldView {
       tryFresh('hemp', data, { x: data.x, y: data.y + 0.6, z: data.z });
     }
     for (const info of this.berryCatalog.values()) {
+      if (Math.abs(info.x - actor.x) > radius || Math.abs(info.z - actor.z) > radius) continue;
       if (options.includeBerries === false) continue;
       const data = this.berryState(info.id);
       if (!data) continue;

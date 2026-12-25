@@ -42,6 +42,36 @@ class DiscoveryRuntime {
     return this.autonomous.has(id);
   }
   isAutonomous(botId) { return this.autonomous.has(String(botId)); }
+  // /groupbuild takes over discovery-owned work. Cancel the bot's self-directed
+  // search/gather run (its current resources stay in inventory; it never marks a
+  // target gone), drop its autonomous flag and let construction dispatch it.
+  // Other worker runs (e.g. /work, tactics) are never touched here.
+  yieldToCrew(botIds, reason = 'crew') {
+    const out = [];
+    for (const raw of Array.isArray(botIds) ? botIds : []) {
+      const id = String(raw);
+      this.autonomous.delete(id);
+      let cancelled = false;
+      for (const map of [this.searches, this.jobs]) {
+        const owned = map.get(id);
+        if (!owned) continue;
+        map.delete(id);
+        const task = this.room.botTask(id);
+        if (task && task.id === owned.runId && (task.status === 'running' || task.status === 'interrupted')) {
+          this.room.botCancelTask(id, reason); cancelled = true;
+        }
+        if (map === this.jobs && this.runtime.knowledge && owned.key) this.runtime.knowledge.release(id, owned.key);
+      }
+      out.push({ botId: id, cancelled });
+    }
+    return out;
+  }
+  hasSelfDirectedWork(botId) {
+    const id = String(botId);
+    if (this.searches.has(id) || this.jobs.has(id) || this.survival.has(id)) return true;
+    const task = this.room.botTask(id);
+    return !!(task && (task.status === 'running' || task.status === 'interrupted') && /^(explore |discover |haul to chest)/.test(task.name || ''));
+  }
 
   // Distance used by utility = the terrain navigator's route cost when it can
   // answer; otherwise a conservative straight-line estimate. It is only a
@@ -298,9 +328,10 @@ class DiscoveryRuntime {
   _siteSearchGap(rec) {
     const list = this.runtime.constructions ? this.runtime.constructions.list() : [];
     for (const s of list) {
-      if (s.owner !== rec.id || s.status !== 'active' || s.legacy || s.paused) continue;
-      if (Object.keys(s.ledger.claims).length) continue;
-      const gap = s.ledger.lastError && s.ledger.lastError.gap;
+      const crew = Array.isArray(s.crew) && s.crew.length ? s.crew : [s.owner];
+      if (!crew.includes(rec.id) || s.status !== 'active' || s.legacy || s.paused) continue;
+      const own = s.ledger.gapsByBot && s.ledger.gapsByBot[rec.id];
+      const gap = own && own.gap;
       if (typeof gap === 'string' && gap.startsWith('search_for_')) return gap.slice('search_for_'.length) || null;
     }
     return null;
