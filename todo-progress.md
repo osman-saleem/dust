@@ -3319,3 +3319,132 @@ direct owner message.
 **State.** Owner-trial branch only (`feature/owner-feedback-round`, implementation
 `d0301ee`); not merged/pushed to master. No Dust server or browser process was
 left running (only the owner's pre-existing 8021 process remains, untouched).
+
+---
+
+## 2026-12-25 — Owner revamp round: bot construction, dense furniture, food/idle, nav performance
+
+**Branch:** `feature/bot-work-revamp` (worktree `.qwen/worktrees/bot-work-revamp`, base
+`5f5ed0a` = merged owner-feedback-round). Implementation commit **`3c0ae9b`**
+("Revamp bot construction scheduling, dense furniture and idle behaviour").
+Owner-trial only: primary untouched, master not merged/pushed. The owner's live
+8021 server/state was never touched; no server was started for this round, so
+the four-probe required browser suite was **not run** (shared port 8021 occupied
+by the owner's live process throughout). Packed furniture was verified with a
+real WorkerRunner/ActionRuntime placement probe and the bench host-tile checks,
+not a fresh browser screenshot.
+
+**Diagnosis from frozen live state (~62–64 min):** build-1 39/115, build-2
+114/115, **0 doors / 0 locks**, six furnaces on six tiles, bots 100–500 m away at
+hunger 0–59. Old scheduler hoarded the entire 22.8k-wood bill before walls
+(one-tree round trips), built all parts before doors and put smelt/locks last,
+smelted alone on one furnace while a bot waited, pre-empted workers at low
+need, reserved a whole foundation per piece, and only provisioned 56/64 m of
+scenery (both live bases had zero ore/hemp rows; nearest metal/stone/hemp
+124–166 m from build-1).
+
+**Changed (31 files, commit 3c0ae9b):**
+- `server/agents/construction.js` — incremental JIT scheduler: build/craft/smelt
+  from live stock first, gather only when needed; hard foundation gate before
+  walls; doorway walls/door early (unlocked), Tool Cupboard after ground walls;
+  crew field kit on `/groupbuild`/`/teambuild`; batch gather (6 trees / 8 hemp /
+  3 nodes) nearest-first with fair split across free crew, early 1/2-tree wood
+  trips, material lanes (metal/stone/cloth/wood; largest uncovered fallback;
+  wood first for a solo/mixed ready worker); claim withdrawal reservations;
+  per-tick plan cache; 5 s nav-block cooldown; async parallel smelt start /
+  collect with split across all installed furnaces and pending-output pipeline
+  stock (`_syncSmelting` for restore); code locks in a final sweep after all
+  parts + non-door slots (door hangs/unlocks early; real authorize actions
+  remain); door stance no longer requires plinth height; batches/word-first
+  rules above replace old gather-all flow.
+- `client/stages/17-loop-multiplayer.js`, `server/commands.js` — 180 m build
+  scene window (client + server validation/caps), registered rows become
+  nearest-first site sources with discovery fallback; crew field kit +
+  crew-kit raw demand (`blueprintDemand(...,{crewKit:true})`); `/groupbuild`
+  help/usage text updated; explicit `/basegen` style now tries requested style
+  player-legal then legacy shared-level (preserving townhouse/tower stairs)
+  before downgrading to other styles (fixes nav_interior I13 without touching
+  the test).
+- `server/base-blueprints.js` — dense furniture banks: 3 furnace poses on one
+  foundation tile (`(-0.80,-0.80) (0.80,-0.80) (0,0.75)`; K=2→[2], K=4→[2,2],
+  K=5→[3,2], K=6→[3,3]); storage bank chest+bag+cupboard on one tile; real
+  DEPLOY_SPECS footprint/inside-inner-face/pairwise-non-overlap validation;
+  shared `slot.access.cell`, `slot.packed`, `rules.packedFurniture/maxFurnacesPerTile`;
+  `furnitureBanks()`, stepped banks moved as units; old whole-tile centre poses
+  still valid; compact/hut untouched. Rules requiredFurnaces no longer
+  footprint-clamped.
+- `server/agents/discovery.js`, `idle.js`, `runtime.js`, `worker.js`, `hunger.js` —
+  removed working-bot low-need pre-emption and bot zero-need health damage/death
+  (human zero-need 1 hp/s unchanged); boundary quickEat of carried berries;
+  universal low-priority idle work (food → haul → gather → bounded scan → home
+  only if nothing), no strategy-auto/3 s gate; active-site crew gap work
+  anchored at site; active BaseManager workers owned by their running plan;
+  bots on a `/walkto` left alone; food search widened (~46–52 m) so known
+  bushes are reachable; door action/placement stance surface relaxed to allow
+  outside terrain stances; door helper/worker fixes.
+- `server/agents/activities.js`, `nav-world.js`, `terrain-navigation.js` —
+  ordered/adaptive approach stances (first near-straight valid / best of 2),
+  path memo TTL 6 s; static component prefilter with once-per-navigator terrain
+  components; door-signature-shared contexts; cell-indexed `_snapNodes`;
+  `requireGoalY`; faster A*/local-graph build; `_routeStillValid`; plus
+  `findPath` doorway-threshold start recovery (nearest same-storey free node
+  within 1.8 m as planning origin, no body teleport) — fixes the 3x3 packed-shed
+  furnace collect `start_blocked` loop.
+- Docs/tests: README revamp section (~240 lines) + superseded notes;
+  `docs/base-blueprints.md` dense-bank contract; `docs/living-bot-plan.md`
+  revamp banner; updated/regression probes listed below; new
+  `dbg/owner_feedback_perf_unit.js`, `dbg/packed_furniture_placement_unit.js`,
+  `dbg/crew_revamp_bench.js`.
+
+**Independent 6-bot tower benchmark** (`node dbg/crew_revamp_bench.js
+--max-ticks 12000 --max-wall-sec 180 --progress-every 600 --label lead-final`,
+fixed seed, far-ish resources: trees 53–110 m, stone 112–158 m, metal 86–154 m,
+hemp 64–130 m, berries 32–129 m; `/team_create 6 4` + `/teambuild 4 tower`):
+- baseline `5f5ed0a`: 16/115 parts, 1/14 slots, 0 walls/doors/locks/furnaces at
+  600 s sim; 4/6 bootstrapped, 2 bots never found stone; 6 low-need pre-empts;
+  later exploded to 195 s wall by 17 sim min.
+- final revamp: **COMPLETE 115/115 parts, 14/14 slots at 541.3 s sim (9.02 min)
+  / 33.82 s wall** (160 ticks/s), 218 orders started / 208 done / 10 transient
+  retries, 0 open claims. First foundation 39.0 s; first doorway 138.5 s;
+  physical doors 143.2 / 151.4 / 156.8 s (unlocked); all parts 503.4 s; code
+  locks 507.5–531.8 s; all doors authorized 541.2 s. All 3 furnaces on ONE
+  tile `foundation:c3r2` (126.2/127.2/128.2 s; host tile resolved; expected
+  hosts matched); chest+bag+cupboard share `foundation:c3r1`; 7 furniture
+  tiles total, maxPerTile 3. **0 low-need pre-empts, 0 low-need bot-ticks,
+  hunger/water minima 41.2+, 0 deaths, 100 health, truly idle 0.9 %**, 16 auto
+  berry meals / 20 eaten. Earlier snapshots: 623.0 s/57.2 s wall and 592.5 s/
+  43.5 s. Old 56/64 m window control (same earlier snapshot): completes at
+  994.5 s sim (first foundation 155.5 s, first door 248.4 s) — wider window
+  saves ~37 % sim time, first foundation 4× sooner.
+- perf probe on real tower fixture: pristine cold approach 82.8 s / 384
+  `findPath` → 0.19–0.31 s / 162 cold (2–4 ms warm), reference parity 9/9.
+
+**Tests on final product code (commit `3c0ae9b`):**
+- Final full sequential `dbg/*_unit.js` sweep: **78/78 probes exit 0, zero FAIL
+  lines** (`.qwen/lead_sweep3/summary.txt`; includes new
+  `packed_furniture_placement_unit.js` 7/7 and `owner_feedback_perf_unit.js`).
+  Notables: `construction_b_unit` **25/25**, `campaign_unit` **13/13**,
+  `owner_feedback_bots_unit` **24/24**, `work_crews_unit` **11/11**,
+  `bootstrap_parallel_unit` **10/10**, `bot_build_parity_unit` **46/46**,
+  `nav_interior_unit` **21/21**, `terrain_navigation_unit` 11/11,
+  `worker_unit` 31/31, `owner_feedback_basegen_unit` 11/11,
+  `base_blueprints_unit` 50/50, `stepped_foundations_unit` 59/59,
+  `owner_feedback_survival_unit` 32/32, `owner_feedback_building_unit` 43/43,
+  `slice_c_unit` 21/21, `slice_e_unit` 24/24, `idle_home_unit` 9/9,
+  `stepped_construction_e2e_unit` 5/5, `packed_furniture_placement_unit` 7/7.
+- Test-expectation updates (owner-intended behaviour changes, not weakened
+  product checks): `bootstrap_parallel_unit` BP1c/BP3c allow ≤2 transient route
+  retries while still requiring complete site + zero claims; `construction_b`
+  B3c accepts whole-tree batch surplus and auto-harvested wood (`wood >= 13`,
+  conservation chest == delivered, stone/metal_ore/charcoal exact); B5b sums
+  duplicate wood stacks (test bug); B4/B8c cancel post-completion idle auto job
+  before deterministic nav probes; B7 injects at the new all-foundations/idle
+  dispatch boundary; `campaign_unit` P3 accepts a tree in `falling` state after
+  idle harvesting and R1 falls back to the live event ring when the kill-tick
+  snapshot races loot event emission; `owner_feedback_bots` D2 disables idle
+  home recovery for its 40-tick cancel-state check; food-idle/perf/dense test
+  updates per their files.
+- **Not run:** four-probe required Edge suite on 8021 (owner live server owns
+  the shared slot; not killed/touched), no fresh browser screenshot of packed
+  furniture (placement probe + bench physical host checks instead). No server
+  started/left running by this round.

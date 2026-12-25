@@ -7104,8 +7104,9 @@ bots spent the first quarter-hour wandering in search.
   normal idle work applies. A bot on an active `/walkto` is left alone until
   the route ends (idle work must not replace the terrain walker underneath a
   navigation probe/user walk).
-- Result in the bench: **0 low_need pre-empts, 0 `survival*` events, 0 deaths,
-  100 health**, truly idle 1.9 %, and low-priority idle work fills gaps.
+- Result in the final bench: **0 low_need pre-empts, 0 low-need bot-ticks, 0
+  deaths, 100 health**, hunger/water minima 41.2+, 16 auto berry meals (20
+  berries eaten), truly idle 0.9 %, and low-priority idle work fills gaps.
 
 ### 6. Navigation/planning performance (`server/agents/activities.js`, `nav-world.js`, `terrain-navigation.js`)
 
@@ -7145,17 +7146,22 @@ lodge. Explicit styles now try (1) the requested style player-legally,
   - baseline `5f5ed0a`: stuck at **16/115 parts, 1/14 slots, 0 walls/doors/
     locks/furnaces** after 10 sim min (16 foundations + chest only); two bots
     never found stone; 6 low-need pre-empts.
-  - revamp auto (180 m window): **COMPLETE 115/115 parts, 14/14 slots at
-    592.5 s sim (43.5 s wall)**; an earlier snapshot of the same code family
-    completed at 623.0 s sim / 57.2 s wall. First foundation 39.0 s; three
-    physical doors 143.2/151.4/156.8 s; all three furnaces on the **same**
-    foundation tile by 128.2 s; code locks 567.3–570.5 s; all doors authorized
-    592.4 s; 0 low-need pre-empts, 0 deaths, min health 100, truly idle 0.9 %.
+  - revamp auto (180 m window), final committed code: **COMPLETE 115/115
+    parts, 14/14 slots at 541.3 s sim (33.8 s wall)**; earlier snapshots of the
+    same code family completed at 592.5 s / 43.5 s and 623.0 s / 57.2 s.
+    First foundation 39.0 s; all parts 503.4 s; three physical doors
+    143.2/151.4/156.8 s (unlocked); all three furnaces on the **same**
+    foundation tile by 128.2 s; code locks 507.5–531.8 s; all doors authorized
+    541.2 s. **0 low-need pre-empts, 0 low-need bot-ticks, hunger/water
+    minima 41.2+, 0 deaths, 100 health, truly idle 0.9 %**; 16 automatic berry
+    meals / 20 berries eaten at idle boundaries (hungry idle bots now forage
+    known bushes within ~46–52 m of the site). Orders 218 started / 208 done /
+    10 transient retries; 0 open claims.
   - old 56/64 m window control: also completes but **994.5 s sim** (first
     foundation 155.5 s, first door 248.4 s) — the wider window saves ~37 % sim
     time and lands the first foundation 4× sooner.
-  - JSON/logs: `.qwen/bench_runs/revamp-auto.json` (worktree),
-    `.qwen/revamp_auto.log`, `.qwen/bench_runs/revamp-oldscene.json`; harness
+  - JSON/logs: `.qwen/bench_runs/lead-final.json` and `revamp-auto.json`
+    (worktree), `.qwen/revamp_final.log`, `.qwen/bench_runs/revamp-oldscene.json`; harness
     `dbg/crew_revamp_bench.js` (not part of the `*_unit.js` sweep).
 - New/updated probes: `owner_feedback_perf_unit.js` (approach probe, 9/9 with
   `--reference`), `owner_feedback_basegen_unit.js` 11/11,
