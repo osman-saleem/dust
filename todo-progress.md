@@ -2725,3 +2725,116 @@ master or pushed by this task; owner trial is on the feature branch.
   covers deployables only; occupied structural footprints are refused/retried.
   One-time NavWorld local-graph build spike remains (~259 ms) on first complex
   path after world rebuild.
+
+---
+
+## 2026-12-24 — owner trial follow-up: enemy direction + scout recovery, parallel crew bootstrap, hunger sprint, all-item world models (`7bd4347`)
+
+**What the live state showed first:** both 4-bot teams (`1` and `2`) had finished
+their compact bases at `58.3,278.1` and `-109.8,134.5` (221 m apart) with auto
+on, but were deadlocked: team 1's nearest free `bot-4` (`16,192`) and team 2's
+nearest free `bot-7` (`-8,176`) were 28.8 m apart, inside the 32 m LOS range.
+Both auto loops launched that pair every ~5 s, each was `scout_detected` by
+the other in 0.25–0.5 s, both aborted the 3-trip intent and retried the same
+exposed pair. Totals: 80/79 scout trips, 40/41 detections, zero base beliefs,
+zero raids, zero armory bills. Owner asked for a coarse direction hint to the
+closest enemy base, plus the three listed fixes. All work stayed on
+`feature/bot-slice-e`; **not merged to master/pushed master** (owner trial).
+
+**Changes (`7bd4347`):**
+- `server/agents/strategy.js`: owner-authorized `_closestEnemyBaseHint` — only a
+  45° compass sector (`N…NW`, north=-Z, east=+X), target team and timestamp to
+  the closest enemy structure cluster; no x/z/distance/contents/lock state.
+  Auto scouting (no belief) sweeps five rays inside that sector on rings
+  200/280/380/500/660/860 m; partial contact switches instantly to the close
+  observation orbit; auto scouts press on when detected (recorded once as
+  `scout_detected pressOn:true`), while operator `/strategy scout` keeps
+  abort-on-detection. Confidence threshold now 0.5; auto intent yields to a
+  freshly known base immediately; timeout 100 s. Decision/history/status expose
+  the coarse direction. Same-team damage is ignored as an invasion alert.
+- `server/combat.js` + `server/room.js`: **bot projectiles cannot friendly-fire
+  their own team** — bot gunshots pass a same-team predicate to
+  `sweepGunRayAgainstPlayers`, bot-owned arrows skip same-team bodies; raw
+  sweeps and human shots/arrows keep the original every-body rule. This was a
+  real raid bug exposed by the new timing (blue-2's uzi killed blue-1 in the
+  Slice E browser fixture); new `dbg/bot_friendly_fire_unit.js` **4/4**.
+- `server/agents/construction.js` + `discovery.js`: removed the all-crew
+  `_allBootstrapped` gate. Each member's own kit (plan + both stone tools) is
+  the only gate; mixed crews plan only for ready members, exclude
+  bootstrappers' reserved carried materials from planner stock, keep bootstrap
+  materials in the member's own inventory (no deposit while bootstrapping),
+  prevent cross-phase double-claiming of the same tree/node/hemp, and never
+  hand out another member's kit. `/buildstatus` reports mixed state.
+  `dbg/bootstrap_parallel_unit.js` **10/10**; `work_crews_unit` W2b updated to
+  the correct per-member invariant.
+- `shared/game-rules.js` + new `server/hunger.js` + `terrain-navigation.js` /
+  `navigation.js` / `runtime.js` / `worker.js`: bots sprint at the player's
+  **1.6x** pace while **hunger > 20%** (strict; at ≤20 walk the controller's
+  base pace), on every server locomotion path; `player.sprinting` drives the
+  existing 10/min (vs 1/min) hunger/water drain, clears on stop/arrival/cancel/
+  fail/death, no stamina or starvation added. `/navstatus` now says
+  `is sprinting` and documents the rate. `dbg/bot_sprint_unit.js` **29/29**;
+  7 existing unit probes pin walking-baseline fixture bots to hunger 20.
+- `client/stages/17b-operator.js`, `player-models.js`, `pose-tuner.js`:
+  WORLD AVATAR item list derives from `DustRules.holdableItemIds(ITEMS)` (all
+  **38** non-clothing canonical items; no hard-coded five); BlockyPlayer lazily
+  mounts real shared held models for every item (new real builder branches for
+  Hammer, Metal/Armored Door, Sleeping Bag, Tool Cupboard), and pose-tuner
+  refreshes its world list from the runtime so future items auto-appear.
+  `dbg/pose_tuner_world_list_unit.js` **23/23**, `pose_tuner_all_items_probe`
+  **13/13** (isolated server 8137; evidence under
+  `dbg/pose_tuner_all_items_shots/`), `pose_tuner_delete_world_probe` **37/37**,
+  `operator_pose_tuner_probe` **19/19**; `pose_tuner_keyframes_probe` **32/33**
+  with the single pre-existing first-person-only gap for the 4 deployables
+  (metal_door, armored_door, sleeping_bag, tool_cupboard) left un-narrowed and
+  documented in README.
+
+**Verification on final tree (`7bd4347` + this ledger):**
+- `node dbg/slice_e_unit.js` -> **ALL PASS 24/24**: E9a closest-of-three enemy
+  base = green/N, no coords/distance keys, status text; E9b live-like 221 m
+  two-team deadlock regression (4 scattered bots/team, bot-4/bot-7 29 m apart,
+  NW/SE hints, detections with pressOn, both walk 60+ m, both orbit real bases
+  to conf ≥0.5, both reach `prepare`); E9c friendly fire never raises a bogus
+  security alert. Plus all prior 21.
+- `node dbg/bot_friendly_fire_unit.js` **4/4**; tactics_* 10 probes, breach_*,
+  slice_e all green.
+- `node dbg/bootstrap_parallel_unit.js` **10/10**; `work_crews_unit` **11/11**;
+  `construction_b_unit` **25/25**; `bot_build_parity_unit` **46/46**;
+  `building_tiers_unit` **38/38**; `slice_c_unit` 19/19; `slice_d_unit` 15/15;
+  `crew_unstick_unit` 6/6.
+- `node dbg/bot_sprint_unit.js` **29/29**; walking-baseline pins in
+  activity_slice/agents/nav_interior/nav_obstacles/navigation/terrain_navigation/
+  worker unit probes only; no assertion weakened.
+- `node dbg/pose_tuner_world_list_unit.js` **23/23**; browser probes as above.
+- **Full `dbg/*_unit.js` sweep: 61/61 exit 0, zero `FAIL` lines**
+  (`.qwen/agent-integration/runs/owner-followup-final-sweep.log`).
+- **Required real-Edge suite on updated tree**, isolated 8021 server with
+  `DUST_STATE_FILE=.qwen/verify-required/round2/state.json` (owner `.dust`
+  untouched; port free; server stopped by PID): `task1_hq_metal` **14/14**,
+  `task2_item_models` **37/37**, `task3_furnace` **72/72**,
+  `task13_multiplayer` **40/40** = **163/163**, and `slice_e_browser.js`
+  **3/3** (both raiders alive / 2 living members, real raid complete, defender
+  dead, loot physically deposited, typed `/strategy status blue` in chat DOM,
+  20 pieces/10 deployables rendered, zero page errors). Logs:
+  `.qwen/verify-required/round2/SUMMARY.md` and `*.log`.
+- Sprint-affected browser probes: `agents_browser` **17/17** (walking pin +
+  repaired pre-existing starter-kit Rifle grant and current lethal-auto-removal
+  assertions), `nav_obstacles_browser` **LIVE_BROWSER_OK true** (walking pin +
+  removed post-arrival idle drift in its tree-distance sampling),
+  `navigation_browser` **8/8** (walking pin), `nav_interior_browser`
+  **LIVE_BROWSER_OK true** (tower walking pin + canonical townhouse slot count
+  derived instead of hardcoded 4). Not caused by this work / left untouched:
+  `worker_browser` 3/8 and `work_chat_browser` 1/5 fail on old hardcoded
+  resource positions; `task4_sprint.js` expects old player speeds (5/6 stale).
+- Live snapshot replay offline through real `Room.restoreState` + real terrain
+  (copy of owner state at 22:00:49, never written): both teams had no base
+  beliefs before; new hints NW/SE; one press-on detection each; team 2 reached
+  `prepare` at ~25–30 s and team 1 at ~80 s; both created real armories from
+  their own chests/furnace. No live server was started against owner state.
+- **Boundary:** locked bases still require the real strike package, and C4
+  remains the pre-existing deliberately expensive 2,000-gunpowder bill (at the
+  current gunpowder recipe 20 sulfur + 30 charcoal each, that is 40,000 sulfur
+  + 60,000 charcoal), so auto groups will enter `prepare` and may stay there;
+  economy/gunpowder recipe was not changed here. Exact enemy coordinates still
+  require real LOS; only the coarse direction is cheated. Old single-builder
+  probes/owner live state were not rerun/touched.
