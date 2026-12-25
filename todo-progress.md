@@ -3161,3 +3161,159 @@ team via `/team` (that command accepts bots only).
 `feature/bot-player-combat` (`40386eb`) merged at `c0ec24c`; both pushed to
 `origin/master`. This ledger entry is committed on the follow-up branch and
 merged docs-only. Both worktrees remain until the owner confirms cleanup.
+
+## 2026-12-25 — Owner feedback round, items 1–15 (`feature/owner-feedback-round`)
+
+**Branch / commit:** `feature/owner-feedback-round`, implementation commit
+`d0301ee` (this ledger and docs follow-up committed separately). Owner-trial
+branch only: **not merged to `master`, not pushed to `master`**; primary
+checkout was never edited. Worktree:
+`.qwen/worktrees/owner-feedback-round`.
+
+**What changed (all 15 items):**
+
+1. Bots close doors: every normal/defence/retreat move uses `doorPolicy:'close'`;
+   an already-open door on the route is adopted with a real lease, crossed,
+   then closed. Cancel/fail/replan while holding an open door closes it or
+   hands it to a queued waiter; replans preserve the lease. A dead/despawned
+   bot with no waiter can still leave one open (cannot act).
+2. Dual furnace ore: `server/furnace.js` dual-slot helpers; BaseManager and
+   construction emit explicit `loadFurnace` steps with `slot: 0/1` and split
+   one ore load across both slots (200 → 100+100); smelt capacity 2×MAX_STACK;
+   chunked overflow; no duplicate burn when output already sits in the chest.
+3. More furnaces + no 2×1 for teams ≥3: generated multi-tile bases require ≥2
+   furnaces (2 for team 1–3, 3 for 4–7, 4 for 8–11, 5 for 12–15, 6 for 16,
+   clamped by tile packing). `/buildrequest` uses the builder's team size;
+   `/groupbuild`/`/teambuild` use crew/team size; explicit compact and compact
+   auto/downgrade fallbacks are refused for team ≥3, failing honestly if no
+   larger base fits. `/basegen` sandbox still allows compact.
+4. Food gathering: Discovery survival preempts working bots at low needs
+   (≤35), eats carried berries, goes to a known ripe bush or walks a real
+   search, picks/eats real berries to ≥60, resumes the same interrupted order;
+   bounded 6 trips, 45 s travel timeout, 15 s retry; no-bush worlds keep old
+   behavior.
+5. Tool Cupboard radius 30 m (`TOOL_CUPBOARD_RADIUS=30`), minimum separation
+   60 m (`TOOL_CUPBOARD_MIN_SEPARATION=60`); all logic, UI, comments/tests/docs
+   updated. Sleeping-bag 100 m propagation unchanged.
+6. Half Wall (`half_wall`, 1.5 m, multiplier 1, all four tiers with tier
+   high-detail builds + far LOD, 11th radial wedge, wall-family placement/
+   stacking/collision/stability/bot+human build/upgrade/C4/nav/container
+   blocking; intentionally not a room-enclosing/door/window/step-wall type).
+   Every generated normal base adds 12–20 roof-edge half-wall parapets;
+   compact/hut have none; stepped plans shift parapets.
+7. Triangle hitbox: triangle foundation/floor `t:5` colliders now carry finite
+   centroid x/z and `colliderGridCells` derives a polygon centroid + bbox
+   fallback; all 3 sides block the player, tops remain walkable.
+8. Zero-need drain: `ZERO_NEED_DRAIN_PER_SECOND=1`; hunger and/or water at 0
+   drains 1 health/s total (both zero still 1/s) until death; starvation /
+   dehydration / exposure causes/messages; client + server bots share helpers;
+   respawn resets; bots die, drop loot and leave roster.
+9. Fall damage: `fallDamageForDrop=clamp(100*(drop-3)/12, 0, 100)`; 3 m = 0,
+   6 m = 25, 9 m = 50, 12 m = 75, ≥15 m = 100 lethal; real takeoff-to-landing
+   drop tracked in client physics; normal jumps 0; `damagePlayer(...,'fall')`
+   drives HUD/death/sync/respawn.
+10. Strategy-auto idle bots take low-priority, pre-emptible Discovery work:
+    food first (eat/forage to needs ≥60 and berry reserve), else wood/stone/
+    cloth + haul to team chest, only after armament complete and without close
+    hostile contact/scout/defence/mission/construction/tactics ownership;
+    non-auto idle home walk unchanged.
+11. `/team_create [size] [name]`: defaults 4 / `Squad`; size 1–64 limited by
+    free bot slots; name one 1–24 `[A-Za-z0-9_-]` token; ordinary Rock+Torch
+    bots in a perpendicular 1.4 m-spaced line centred on aimed dry ground,
+    facing placer, all team `[name]`, names `<name> 1..N`, all slots validated
+    before spawn with rollback on unexpected failure; operator-only; client
+    attaches look target; `/help` updated.
+12. Chat scroll: open `#chat`/`#chat-log` are pointer-interactive; wheel over
+    open log scrolls with containment/preventDefault (no camera/build wheel
+    leak); new messages preserve a scrolled-up reader's position and follow
+    only at bottom; PageUp/PageDown/Home/End scroll while open; T/Esc/Enter/Tab
+    unchanged.
+13. Recipes: 27 total; Bow = 200 wood + 50 cloth (Weapons, 1); Arrow = 25 wood
+    + 10 stone (Ammo, 2); Furnace/Chest/Small Chest (and Sleeping Bag) in Items.
+14. Inventory: left-drag same-item merge with overflow staying in source; full
+    same-item target no-op; middle-click drag splits stack (source floor, drag
+    ceil) across inventory/chest/small chest/furnace/backpack, overflow/cancel/
+    panel-close restore safely; Shift-click auto-transfers inventory↔chest/
+    small chest/furnace/backpack (matching then empty, wood→fuel, ore→matching/
+    empty ore slot, never output; remainder stays); all drag ghosts positioned
+    at click coordinates on mousedown before any mousemove.
+15. `/stopserver`: operator-only graceful shutdown through `server.dustShutdown`
+    after a bounded 250 ms reply window; plain rooms without a handler refuse
+    `shutdown_unavailable`. Abrupt `taskkill /F` can lose unsaved world state
+    (500 ms debounce / 15 s autosave); Ctrl+C/SIGTERM or `/stopserver` flush
+    safely. Verified with a real CLI child on an isolated ephemeral port.
+
+**Integration fixes found during verification:** construction no longer tries
+to bank survival-foraged berries as site materials (they raced low-need meals
+and failed `deliver:insufficient_items`), and `_trySmeltOp` skips a second burn
+when the prior burn's output is already in the chest. These removed the stalls
+seen in the long 4-bot crew / townhouse probes.
+
+**Verification (all run from the worktree root):**
+
+- New deterministic unit probes: `owner_feedback_bots_unit.js` **17/17**,
+  `owner_feedback_building_unit.js` **43/43**, `owner_feedback_basegen_unit.js`
+  **9/9**, `owner_feedback_survival_unit.js` **31/31**,
+  `owner_feedback_commands_unit.js` **25/25**, `owner_feedback_inventory_unit.js`
+  **63/63**.
+- Key updated existing probes: `actions_unit` 61/61, `base_blueprints_unit`
+  48/48 (41 s), `building_tiers_unit` 38/38, `chat_commands_unit` 18/18,
+  `nav_interior_unit` 21/21, `stepped_foundations_unit` 59/59,
+  `stepped_construction_e2e_unit` 5/5, `bot_build_parity_unit` 46/46,
+  `bootstrap_parallel_unit` 10/10, `construction_b_unit` **25/25** (430 s;
+  B8 townhouse 83/83 pieces incl. 12 half_wall + 2 furnaces),
+  `work_crews_unit` **11/11** (6.5 s; W1 proves 4-bot `/groupbuild compact`
+  refusal + shed selection; W2–W4 use a direct compact fixture; W5 passed),
+  `slice_c_unit` 19/19, `slice_e_unit` 24/24, `idle_home_unit` 9/9,
+  `bot_sprint_unit` 29/29, `nav_obstacles_unit` 11/11,
+  `base_game_prereqs_unit` 106/106, `container_access_unit` 47/47,
+  `raid_package_unit` 5/5, `smelt_bill_unit` 10/10.
+- Full sequential `dbg/*_unit.js` sweep: **76/76 probes exit 0**, zero FAIL
+  lines (71 probes print `ALL PASS`; five legacy-format probes
+  `bot_perf_unit`, `breach_tactics_unit`, `breach_unit`,
+  `pose_tuner_world_list_unit`, `rock_formations_unit` exit 0 and print their
+  own PASS/RESULT summaries). Total 650.5 s; results in
+  `.qwen/unit-final.txt` (ignored). `construction_b_unit` is 430 s of that.
+- Real headless Edge on **alt ports only**, isolated state, all stopped after:
+  `owner_feedback_commands_browser.js` **16/16** (self-hosted ephemeral room;
+  chat wheel/containment/preservation/keys, `/team_create 3 Red` + second-page
+  replication, real Q crafting categories/costs);
+  `owner_feedback_survival_browser.js` **18/18** (HUD zero-need starvation/
+  dehydration/exposure death at 100 s, observer sync, respawn reset; real
+  physics fall heights 3/6/9/12/15/60 m => 0/25/50/75/100/100; flat jump 0);
+  `owner_feedback_inventory_browser.js` **73/73** (ghost-at-click, merge/overflow,
+  middle splits in inventory/chest/furnace/backpack incl. burning furnace,
+  Tab-close restore, Shift-click both directions); building Edge check
+  **12/12** (11 radial wedges, 4 tier half-wall models + LOD swap, triangle
+  collider push-out on all 3 sides for foundation and floor).
+- `base_game_bags_cupboard_browser.js` on alt port after the 30/60 m change:
+  **72/72**. `task63_survival_rates` alt port **12/12**.
+  `task65_commands` alt port **24/24** after its fixture supplied the operator
+  loopback address; `task66_hotbar_swap` 10/10; `task57_chests_free_deployables`
+  47/47; `task16_furnace_tab` 14/14.
+- Screenshots inspected and committed: `dbg/owner_feedback_half_wall_tiers.png`,
+  `dbg/owner_feedback_half_wall_radial.png`,
+  `dbg/owner_feedback_triangle_foundation.png`,
+  `dbg/owner_feedback_chat_scrolled.png`,
+  `dbg/owner_feedback_crafting_items.png`.
+- **Not run:** the four-probe required browser suite on 8021, because the
+  owner's live server occupied that slot throughout; the owner/integrator
+  should run it on the trial branch. Known stale browser probes not updated:
+  `building_tiers_browser.js`, `task8_building_models.js`,
+  `task8_radial_hold.js`, `task23_radial_cursor_repeat.js` (still expect 10
+  wedges/40 build combos), `task57_crafting_queue.js` 26/27 (catalog/category/
+  queue pass; one old furnace non-modal Space/close expectation fails),
+  `task9_inventory.js` (two pre-existing CSS colour-token expectations),
+  `task26_death_backpack.js` (stale legacy-kit fixture). `actions_browser.js`
+  and `chat_commands_browser.js` also contain pre-existing stale recipe/kit
+  expectations and were not used as evidence.
+
+**Docs:** README gets a top owner-feedback summary, updated radius/commands/
+crafting/survival/chest paragraphs, and a full “Owner feedback round
+(2026-12-25)” section covering all 15 items, defaults/choices and probe
+commands. `todo.txt` was left as the historical list; this round came from the
+direct owner message.
+
+**State.** Owner-trial branch only (`feature/owner-feedback-round`, implementation
+`d0301ee`); not merged/pushed to master. No Dust server or browser process was
+left running (only the owner's pre-existing 8021 process remains, untouched).
