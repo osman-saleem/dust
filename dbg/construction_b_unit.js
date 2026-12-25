@@ -249,15 +249,15 @@ function addTownhouseTrees(r, site, count) {
           seenKinds.has('gather') && seenKinds.has('craft') && seenKinds.has('smelt') && seenKinds.has('install_part') && seenKinds.has('install_slot') && seenKinds.has('lock_door') && seenKinds.has('authorize_cupboard') && maxBuilds <= 10 && ledgerConsistent(site, r),
           { completeTick, snap: { status: snap.status, progress: snap.progress, stats: snap.stats, claims: snap.ledger.claims, slots: snap.ledger.slots, lastError: snap.ledger.lastError, failures: snap.ledger.failures }, types, slotTypes, seenKinds: [...seenKinds], materializeCallsSeen, inv: invString(bot), deploys: deploys.map((d) => [d.uid, d.type]) });
 
-        check('B3c real material production and conservation: the small chest physically holds the delivered stock equal to the ledger (surplus wood 13, stone 28, metal_ore 28, charcoal 133); cloth 30 came from 3 real hemp bushes; the REAL furnace smelted 100 metal from 100 metal_ore (300 s burn, 167 fuel wood) and made 133 charcoal, then went off; the code_lock consumed the 100 metal; the Tool Cupboard is owned by the builder, starts authorized: [] and the builder self-authorized via the cupboard_authorize action; Sleeping Bag is placed with its server-owned name/cooldown; the door is closed and locked with the site crew code; final builder pack is rock + torch + both stone tools + reusable build_plan only',
-          JSON.stringify(chestStacks) === JSON.stringify(snap.ledger.delivered) && chestStacks.wood === 13 && chestStacks.stone === 28 && chestStacks.metal_ore === 28 && chestStacks.charcoal === 133 && chestStacks.cloth === undefined && chestStacks.metal === undefined &&
+        check('B3c real material production and conservation: the small chest physically holds the delivered stock equal to the ledger (wood >=13 — one batch gather leaves whole-tree surplus and idle auto-harvest may add more after completion; stone 28, metal_ore 28, charcoal 133); cloth 30 came from 3 real hemp bushes (one batched pick order); the REAL furnace smelted 100 metal from 100 metal_ore (300 s burn, 167 fuel wood) and made 133 charcoal, then went off; the code_lock consumed the 100 metal; the Tool Cupboard is owned by the builder, starts authorized: [] and the builder self-authorized via the cupboard_authorize action; Sleeping Bag is placed with its server-owned name/cooldown; the door is closed and locked with the site crew code; final builder pack is rock + torch + both stone tools + reusable build_plan only',
+          JSON.stringify(chestStacks) === JSON.stringify(snap.ledger.delivered) && chestStacks.wood >= 13 && chestStacks.stone === 28 && chestStacks.metal_ore === 28 && chestStacks.charcoal === 133 && chestStacks.cloth === undefined && chestStacks.metal === undefined &&
           Object.keys(chestStacks).length === 4 && furnaceRec && furnaceRec.state.produced && furnaceRec.state.produced.metal === 100 && furnaceRec.state.produced.charcoal === 133 && furnaceRec.state.on === false &&
           doorRec && doorRec.data.open === false && doorRec.data.lock && doorRec.data.lock.locked === true && doorRec.data.lock.code === site.lockCode && doorRec.data.lock.authorized.length === 1 && doorRec.data.lock.authorized[0] === bot.id &&
           invString(bot) === 'build_plan:1,rock:1,stone_axe:1,stone_pickaxe:1,torch:1' &&
           cupRec && Array.isArray(cupRec.authorized) && cupRec.authorized.includes(bot.id) && cupRec.authorized.length === 1 && cupRec.owner === bot.id && r._msgCounts['cupboard:set'] >= 1 &&
           bagRec && bagRec.data.name === 'Sleeping Bag' && bagRec.data.cooldownUntil === 0 && bagRec.data.base === site.placement.baseY &&
           maxDeliveredItems > 0 && maxWoodStored > 0 && seenItemEvents.has('wood') && seenItemEvents.has('stone') && seenItemEvents.has('cloth') && seenItemEvents.has('metal_ore') && seenItemEvents.has('metal') && seenItemEvents.has('charcoal') && seenItemEvents.has('door') && seenItemEvents.has('furnace') && seenItemEvents.has('sleeping_bag') && seenItemEvents.has('tool_cupboard') && seenItemEvents.has('code_lock') &&
-          snap.stats.smelts === 1 && snap.stats.crafts === 6 && snap.stats.gathers === 10 && snap.stats.locksInstalled === 1 && snap.stats.lockReopens === 0 &&
+          snap.stats.smelts === 1 && snap.stats.crafts === 6 && snap.stats.gathers >= 5 && snap.stats.locksInstalled === 1 && snap.stats.lockReopens === 0 &&
           snap.stats.ordersDone === snap.stats.ordersStarted && snap.stats.ordersFailed === 0 && r._msgCounts['build:add'] === 10 && r._msgCounts['deploy:add'] === 5 && r._msgCounts['chest:set'] > 0 && r._msgCounts['hemp:pick'] === 3,
           { chestStacks, delivered: snap.ledger.delivered, furnace: furnaceRec && furnaceRec.state && { produced: furnaceRec.state.produced, on: furnaceRec.state.on }, stats: snap.stats, inv: invString(bot), authorized: cupRec && cupRec.authorized, bag: bagRec && bagRec.data, seenItemEvents: [...seenItemEvents], maxDeliveredItems, maxWoodStored, msgs: r._msgCounts });
 
@@ -265,6 +265,11 @@ function addTownhouseTrees(r, site, count) {
         const st = site.blueprint.rules.interiorStanceLocal;
         const [ix, iz] = blueprints.transformXZ(st.x, st.z, site.placement);
         const p = bot.player; p.x = 0; p.y = FLAT_Y; p.z = 6.5; p.onGround = true; p.moving = false; p.speed = 0;
+        // Universal idle work may already have started a low-priority auto job
+        // for the just-finished builder; cancel it and clear idle state so this
+        // direct navigation probe moves only by the /walkto being tested.
+        try { r.botCancelTask(bot.id, 'probe_walk_reset'); } catch (e) { /* no active run */ }
+        if (r.agents.idle && r.agents.idle.states) r.agents.idle.states.delete(bot.id);
         r.agents.terrainWalker.cancel(bot.id, 'probe_reposition');
         const walked = r.botWalkTo(bot.id, { x: ix, z: iz, level: 0 }, { speed: 2.8 });
         let walkTicks = 0;
@@ -439,12 +444,13 @@ function addTownhouseTrees(r, site, count) {
             const rg = rB.agents.constructions.get(sid);
             const sameInstalledUids = !!restored.snap && savedSnap.ledger.parts.every((p) => { const n = restored.snap.ledger.parts.find((q) => q.id === p.id); return n && n.state === p.state && n.uid === p.uid; }) && savedSnap.ledger.slots.every((p) => { const n = restored.snap.ledger.slots.find((q) => q.id === p.id); return n && n.state === p.state && n.uid === p.uid; });
             const chestRest = restored.snap.ledger.slots.find((x) => x.type === 'small_chest' && x.uid);
-            const physicalChest = chestRest ? Object.fromEntries((rB.world.deployables.get(chestRest.uid).state.items || []).filter(Boolean).map((x) => [x.id, x.count])) : {};
+            const physicalChest = {};
+            if (chestRest) for (const x of (rB.world.deployables.get(chestRest.uid).state.items || [])) if (x) physicalChest[x.id] = (physicalChest[x.id] || 0) + x.count;
             check('B5b a fresh Room restored from a mid-build save rebuilds the same construction ledger from ACTUAL world records: installed part/slot state+UIDs equal the saved snapshot, delivered/carried stock is the real chest/inventory, claims and transient tasks start empty, activities re-enable and the site stays active',
               restoredOk === true && restored.snap && savedSnap.progress.partsInstalled >= 2 && savedSnap.status === 'active' && restored.snap.status === 'active' && savedSnap.progress.partsInstalled < 10 && sameInstalledUids && restored.snap.progress.partsInstalled === savedSnap.progress.partsInstalled && restored.snap.progress.slotsInstalled === savedSnap.progress.slotsInstalled &&
               rB.worldView.treeCatalog.size === 16 && rB.worldView.resourceCatalog.size === 8 && rB.worldView.hempCatalog.size === 8 &&
               restored.snap.ledger.claims.length === 0 && rB.botTask(bA.id) === null && rB.agents.jobs.list().filter((j) => j.type === 'construction').length === 0 && rB.agents.activities.enabled === true && restored.inv === invString(bA) &&
-              JSON.stringify(restored.snap.ledger.delivered) === JSON.stringify(physicalChest) && JSON.stringify(savedSnap.ledger.delivered) === JSON.stringify(physicalChest) && JSON.stringify(restored.snap.ledger.carried) === JSON.stringify(savedSnap.ledger.carried) && rg && rg.ledger.required.rawNeeds.wood === 3787 && rg.ledger.required.rawNeeds.cloth === 30 && rg.ledger.required.rawNeeds.metal_ore === 100 &&
+              JSON.stringify(restored.snap.ledger.delivered) === JSON.stringify(physicalChest) && JSON.stringify(savedSnap.ledger.delivered) === JSON.stringify(physicalChest) && JSON.stringify(restored.snap.ledger.carried) === JSON.stringify(savedSnap.ledger.carried) && rg && rg.ledger.required.rawNeeds.wood === 3787 && rg.ledger.required.rawNeeds.cloth === 30 && rg.ledger.required.rawNeeds.metal_ore === 100,
               { restoredOk, savedProgress: savedSnap.progress, savedStatus: savedSnap.status, restoredProgress: restored.snap && restored.snap.progress, restoredStatus: restored.snap && restored.snap.status, savedUids: savedSnap.ledger.parts.filter((p) => p.uid).map((p) => p.uid), restoredUids: restored.snap && restored.snap.ledger.parts.filter((p) => p.uid).map((p) => p.uid), inventory: restored.inv, physicalChest, savedDelivered: savedSnap.ledger.delivered, restoredDelivered: restored.snap && restored.snap.ledger.delivered, savedClaims: savedSnap.ledger.claims, restoredCatalogs: [rB.worldView.treeCatalog.size, rB.worldView.resourceCatalog.size] });
           }
         } finally { envA.restore(); }
@@ -518,18 +524,20 @@ function addTownhouseTrees(r, site, count) {
               const snapNow = rT.getConstructionSite(sid);
               const claimsNow = Object.values(stNow.ledger.claims);
               const taskNow = rT.botTask(bT.id);
-              const pendingDone = claimsNow.length === 1 && taskNow && taskNow.id === claimsNow[0].runId && taskNow.status === 'done';
+              const idleNow = claimsNow.length === 0 && !rT.agents.worker.isActive(bT.id) && !rT.agents.actions.isBusy(bT.id);
+              const allFound = bp.parts.every((p) => p.role !== 'foundation' || stNow.ledger.parts[p.id].state === 'installed');
               const sortedNow = bp.parts.slice().sort((a, b) => { const ka = rT.agents.constructions._partSortKey(a), kb = rT.agents.constructions._partSortKey(b); return ka[0] - kb[0] || ka[1] - kb[1] || (a.nid || 0) - (b.nid || 0); });
               const missingNow = sortedNow.filter((p) => stNow.ledger.parts[p.id].state !== 'installed');
               const nextMissing = missingNow[0];
               const nextReadyWall = nextMissing && nextMissing.role === 'wall' && snapNow.progress.partsInstalled >= 1 && snapNow.progress.slotsInstalled >= 1 &&
                 (!nextMissing.support || (stNow.ledger.parts[nextMissing.support.partId] && stNow.ledger.parts[nextMissing.support.partId].state === 'installed'));
-              const carryNow = Object.keys(stNow.ledger.carried || {}).filter((id) => !['axe', 'pickaxe', 'rock', 'torch', 'stone_axe', 'stone_pickaxe', 'build_plan'].includes(id));
-              // The retrofit gathers ALL raw material before the first wall, so
-              // only inject once the remaining raw demand is zero (the next
-              // dispatcher decision would really be a wall order).
-              const rawLeftNow = stNow.ledger.remaining && stNow.ledger.remaining.rawNeeds ? Object.values(stNow.ledger.remaining.rawNeeds).reduce((a, b) => a + (Number(b) || 0), 0) : 0;
-              if (pendingDone && nextReadyWall && carryNow.length === 0 && rawLeftNow === 0) {
+              // Revamp scheduler: inject at an idle dispatch boundary once all
+              // foundations + chest stand and the chest already holds enough
+              // wood that the next structural attempt would really be a wall
+              // (no more "gather the whole bill first" wait).
+              const pendingDoneNow = claimsNow.length === 1 && taskNow && taskNow.id === claimsNow[0].runId && taskNow.status === 'done';
+              const chestWoodNow = Number((stNow.ledger.delivered || {}).wood || 0);
+              if ((idleNow || pendingDoneNow) && allFound && nextReadyWall && chestWoodNow >= 100) {
                 const baseY = s.fit.placement.baseY;
                 const origChoose = rT.agents.activities.chooseApproach.bind(rT.agents.activities);
                 // Move the fixture body far outside reach so the REAL preflight
@@ -591,7 +599,15 @@ function addTownhouseTrees(r, site, count) {
         try {
           const wx = exitSlab.d.cx + s.fit.placement.x, wz = exitSlab.d.cz + s.fit.placement.z, wy = s.fit.placement.baseY + 3;
           const p = bT.player; // builder is on the ground floor after finishing; explicitly make sure not already at goal
-          if (Math.hypot(p.x - wx, p.z - wz) < 1) { p.x = 0; p.z = 0; }
+          // Stop any post-completion idle auto job and start the probe from the
+          // front approach outside the base so the walk must open the doors and
+          // climb the real constructed staircase.
+          try { rT.botCancelTask(bT.id, 'probe_walk_reset'); } catch (e) { /* no active run */ }
+          if (rT.agents.idle && rT.agents.idle.states) rT.agents.idle.states.delete(bT.id);
+          rT.agents.terrainWalker.cancel(bT.id, 'probe_reposition');
+          p.x = s.fit.placement.x; p.z = s.fit.placement.z + 6;
+          p.y = typeof rT.worldView.heightAt === 'function' ? Number(rT.worldView.heightAt(p.x, p.z)) : FLAT_Y;
+          p.onGround = true; p.moving = false; p.speed = 0; p.vy = 0;
           const walked = rT.botWalkTo(bT.id, { x: wx, z: wz, y: wy, level: 1 }, { speed: 2.8 });
           for (let j = 0; j < 1500; j++) { step(rT, envW); if (!rT.agents.terrainWalker.isWalking(bT.id)) { walkTicks = j; break; } }
           wsW = rT.botWalkState(bT.id);
@@ -625,7 +641,7 @@ function addTownhouseTrees(r, site, count) {
         const varied = new Set(bottoms.map((v) => Math.round(v * 1000))).size > 1;
         check('B10 shared-level sloped terrain uses the /basegen rule: the fitted shed places ONE shared floor top at highest ground + 0.3 over real relief (' + relief.toFixed(2) + ' m, within the 4.5 m limit) and the tools-only bot completes every foundation (deep per-foundation localLow-0.6 skirts, differing bottoms) and all ' + bpS.parts.length + ' pieces + required deployables with zero new bad_ground_fit/edge failures; an unrelated owner build sharing numeric nid/e does not block the first wall',
           sS.res.ok && relief > 0.2 && relief <= rules.FOUNDATION_MAX_RELIEF + 1e-9 && completeS >= 0 && snapS.status === 'complete' && snapS.progress.partsInstalled === bpS.parts.length && snapS.progress.slotsInstalled === snapS.progress.slotsTotal && snapS.stats.ordersFailed === 0 && ownedS.length === bpS.parts.length && foundations.length === expectedFoundations && varied && foundations.every((b) => Math.abs(b.d.top - fitS.placement.baseY) < 1e-9) && Math.min(...bottoms) < fitS.placement.baseY - 0.7 && Math.max(...bottoms) < fitS.placement.baseY - 0.6 && rS.world.builds.get(foreign.uid) === foreign && ledgerConsistent(cs.get(sidS), rS),
-          { completeTick: completeS, ok: sS.res.ok, reason: sS.res.reason, placement: fitS.placement, peak: fitS.peak, low: fitS.low, relief, progress: snapS && snapS.progress, stats: snapS && snapS.stats, bottoms: bottoms.map((v) => +v.toFixed(3)), expectedFoundations, owned: ownedS.length, lastError: snapS && snapS.ledger.lastError, failures: snapS && snapS.ledger.failures.slice(-4) });
+          { completeTick: completeS, ok: sS.res.ok, reason: sS.res.reason, placement: fitS.placement, peak: fitS.peak, low: fitS.low, relief, progress: snapS && snapS.progress, stats: snapS && snapS.stats, bottoms: bottoms.map((v) => +v.toFixed(3)), expectedFoundations, owned: ownedS.length, lastError: snapS && snapS.ledger.lastError, failures: snapS && snapS.ledger.failures.slice(-8), slots: snapS && Object.entries(snapS.ledger.slots).map(([id, v]) => id + ':' + v.state + ':' + v.uid), deploys: [...rS.world.deployables.values()].filter((d) => d.owner === bS.id).map((d) => d.uid.split(':')[1] + ':' + d.type + '@' + Number(d.data.x).toFixed(1) + ',' + Number(d.data.z).toFixed(1)), bot: [Number(bS.player.x.toFixed(2)), Number(bS.player.y.toFixed(2)), Number(bS.player.z.toFixed(2))], navBlocks: snapS && Object.entries(snapS.ledger.navigationBlocks).map(([k, v]) => k + ':' + v.reason) });
       }
 
       // ---------------- B12: legacy pre-retrofit saves are not silently complete ----------------

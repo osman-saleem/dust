@@ -310,9 +310,10 @@ function fitBlueprintToSite(blueprint, target, options = {}) {
 //    slots), 30 cloth each; a single builder still needs one);
 //  - one real code_lock per required door (100 metal -> 100 metal_ore mined and
 //    smelted in the real furnace, plus the furnace fuel wood).
-function blueprintDemand(blueprint, crewSize = 1) {
+function blueprintDemand(blueprint, crewSize = 1, options = {}) {
   const crew = Math.max(1, Math.min(MAX_CREW, Math.floor(Number(crewSize) || 1)));
-  const wanted = { build_plan: crew, stone_axe: crew, stone_pickaxe: crew };
+  const kit = options.crewKit === true;
+  const wanted = kit ? {} : { build_plan: crew, stone_axe: crew, stone_pickaxe: crew };
   for (const part of blueprint.parts) for (const [item, n] of Object.entries(pieces.buildCost(part.type, 'wood') || {})) wanted[item] = (wanted[item] || 0) + n;
   let reservedBags = 0, doorCount = 0;
   for (const slot of blueprint.slots) {
@@ -330,10 +331,10 @@ function blueprintDemand(blueprint, crewSize = 1) {
   // the build plan, and enough stone for both tool heads. Cumulative integer
   // schedules mean 17 rock tree hits pay 425 wood and 6 rock stone-node hits
   // pay 214 stone; the small surpluses carry into the main phase.
-  const bootWoodHits = hitsToYield(TOOL_TIER.bootstrap, rules.TREE_WOOD_TOTAL, rules.TREE_HITS, BOOTSTRAP_WOOD_TARGET);
-  const bootWoodHarvested = Math.floor(rules.toolYieldTotal(TOOL_TIER.bootstrap, rules.TREE_WOOD_TOTAL) * bootWoodHits / rules.TREE_HITS + 1e-9);
-  const bootStoneHits = hitsToYield(TOOL_TIER.bootstrap, BOOTSTRAP_ROCK_NODE_BASE, rules.RESOURCE_NODE_HITS, BOOTSTRAP_STONE_TARGET);
-  const bootStoneHarvested = Math.floor(rules.toolYieldTotal(TOOL_TIER.bootstrap, BOOTSTRAP_ROCK_NODE_BASE) * bootStoneHits / rules.RESOURCE_NODE_HITS + 1e-9);
+  const bootWoodHits = kit ? 0 : hitsToYield(TOOL_TIER.bootstrap, rules.TREE_WOOD_TOTAL, rules.TREE_HITS, BOOTSTRAP_WOOD_TARGET);
+  const bootWoodHarvested = kit ? 0 : Math.floor(rules.toolYieldTotal(TOOL_TIER.bootstrap, rules.TREE_WOOD_TOTAL) * bootWoodHits / rules.TREE_HITS + 1e-9);
+  const bootStoneHits = kit ? 0 : hitsToYield(TOOL_TIER.bootstrap, BOOTSTRAP_ROCK_NODE_BASE, rules.RESOURCE_NODE_HITS, BOOTSTRAP_STONE_TARGET);
+  const bootStoneHarvested = kit ? 0 : Math.floor(rules.toolYieldTotal(TOOL_TIER.bootstrap, BOOTSTRAP_ROCK_NODE_BASE) * bootStoneHits / rules.RESOURCE_NODE_HITS + 1e-9);
   // Main gathering at the crafted stone tier (75% yield), using the bootstrap
   // surpluses first. `need` is what still has to be harvested after bootstrap.
   const mainWoodNeed = Math.max(0, (rawNeeds.wood || 0) - bootWoodHarvested);
@@ -342,7 +343,7 @@ function blueprintDemand(blueprint, crewSize = 1) {
   const mainStoneHits = hitsToYield(TOOL_TIER.node, BOOTSTRAP_ROCK_NODE_BASE, rules.RESOURCE_NODE_HITS, mainStoneNeed);
   const fullTreeYield = rules.toolYieldTotal(TOOL_TIER.wood, rules.TREE_WOOD_TOTAL);
   const clothNeed = rawNeeds.cloth || 0;
-  const bootstrap = {
+  const bootstrap = kit ? { issued: true, tools: [], plan: null, wood: { hits: 0, harvested: 0, surplus: 0 }, stone: { hits: 0, harvested: 0, surplus: 0 } } : {
     tools: BOOTSTRAP_TOOLS.slice(), plan: { item: 'build_plan', wood: BOOTSTRAP_WOOD_TARGET - 400 },
     wood: { target: BOOTSTRAP_WOOD_TARGET, tool: TOOL_TIER.bootstrap, hits: bootWoodHits, harvested: bootWoodHarvested, surplus: bootWoodHarvested - BOOTSTRAP_WOOD_TARGET },
     stone: { target: BOOTSTRAP_STONE_TARGET, tool: TOOL_TIER.bootstrap, hits: bootStoneHits, harvested: bootStoneHarvested, surplus: bootStoneHarvested - BOOTSTRAP_STONE_TARGET },
@@ -364,9 +365,10 @@ class ConstructionRuntime {
     this.room = runtime.room;
     this.sites = new Map();
     this.nextSiteSeq = 1;
+    this._tickSeq = 0;
     this.stats = { sitesCreated: 0, sitesCompleted: 0, ordersStarted: 0, ordersDone: 0, ordersFailed: 0 };
   }
-  reset() { this.sites.clear(); this.nextSiteSeq = 1; this.stats = { sitesCreated: 0, sitesCompleted: 0, ordersStarted: 0, ordersDone: 0, ordersFailed: 0 }; }
+  reset() { this.sites.clear(); this.nextSiteSeq = 1; this._tickSeq = 0; this.stats = { sitesCreated: 0, sitesCompleted: 0, ordersStarted: 0, ordersDone: 0, ordersFailed: 0 }; }
   get(id) { return this.sites.get(String(id)) || null; }
   list() { return [...this.sites.values()]; }
   _crewIds(site) { return Array.isArray(site && site.crew) && site.crew.length ? site.crew : [site.owner]; }
@@ -401,8 +403,21 @@ class ConstructionRuntime {
   // node concurrently (their keys differ, the world target does not).
   _targetClaimed(site, target) {
     if (!target) return false;
-    for (const c of Object.values(site.ledger.claims || {})) if (c && c.meta && c.meta.target === target) return true;
+    for (const c of Object.values(site.ledger.claims || {})) {
+      const meta = c && c.meta;
+      if (!meta) continue;
+      if (meta.target === target) return true;
+      if (Array.isArray(meta.targets) && meta.targets.includes(target)) return true;
+    }
     return false;
+  }
+  _targetAlive(key) {
+    const view = this.runtime.worldView; if (!view) return true;
+    const s = String(key || '');
+    if (s.startsWith('tree:')) { const i = view.treeState(Number(s.slice(5))); return !!(i && i.alive !== false && i.health > 0); }
+    if (s.startsWith('resource:')) { const i = view.resourceState(s.slice(9)); return !!(i && i.alive !== false && !(Number.isFinite(Number(i.health)) && !(i.health > 0))); }
+    if (s.startsWith('hemp:')) { const i = typeof view.hempState === 'function' ? view.hempState(s.slice(5)) : null; return !!(i && i.alive !== false); }
+    return true;
   }
 
   _event(site, type, data = {}) {
@@ -412,7 +427,8 @@ class ConstructionRuntime {
 
   _initLedger(site) {
     site.ledger = { parts: {}, slots: {}, delivered: {}, carried: {}, stock: {}, claims: {}, gapsByBot: {}, navigationBlocks: {}, skipUntil: {},
-      failures: [], events: [], required: null, remaining: null, lastError: null, reconciledAt: 0, removals: [], deliveredUid: null };
+      failures: [], events: [], required: null, remaining: null, lastError: null, reconciledAt: 0, removals: [], deliveredUid: null,
+      smelting: {}, reserved: {} };
     for (const part of site.blueprint.parts) site.ledger.parts[part.id] = { state: 'planned', uid: null, type: part.type, role: part.role, storey: part.storey, everInstalled: false };
     for (const def of this._slotDefs(site)) {
       site.ledger.slots[def.id] = { state: 'planned', uid: null, type: def.type, role: def.role, everInstalled: false,
@@ -845,13 +861,18 @@ class ConstructionRuntime {
     return wanted;
   }
   _plan(site, rec = null) {
+    if (site._planCache && site._planCache.seq === this._tickSeq) return site._planCache.plan;
     const wanted = this._wanted(site, {});
     const actor = rec || this.runtime.get(site.owner) || this._crewRecs(site)[0] || null;
     const tools = { wood: pickWoodTool(actor), node: pickNodeTool(actor) };
     const planner = new ProductionPlanner({ stock: this._mainStock(site), tools });
     const plan = planner.plan(wanted);
-    site.ledger.remaining = { items: wanted, rawNeeds: { ...plan.rawNeeds }, operations: clone(plan.operations), gaps: clone(plan.gaps), ok: plan.ok,
-      tools, estimatedNodeHits: clone(plan.estimatedNodeHits) };
+    // The planner returns fresh plain objects every call and nothing mutates
+    // them afterwards; keep references instead of re-serialising the whole
+    // operation list through JSON on every dispatch.
+    site.ledger.remaining = { items: wanted, rawNeeds: { ...plan.rawNeeds }, operations: plan.operations, gaps: plan.gaps, ok: plan.ok,
+      tools, estimatedNodeHits: plan.estimatedNodeHits };
+    site._planCache = { seq: this._tickSeq, plan };
     return plan;
   }
 
@@ -892,6 +913,14 @@ class ConstructionRuntime {
   }
   _startOrder(site, rec, order) {
     if (this._hasClaimKey(site, order.key)) return { ok: false, gap: 'claimed' };
+    // Every concrete order can reserve materials from the chest. Track the
+    // exact withdrawal plan on the claim so other members never promise the
+    // same wood/stone/metal twice while the first worker is still walking to
+    // the chest (the old race surfaced as deliver/withdraw insufficient_items).
+    const withdraws = {};
+    for (const st of order.steps || []) {
+      if (st && st.type === 'withdraw' && st.itemId) withdraws[st.itemId] = (withdraws[st.itemId] || 0) + (Number(st.count) || 0);
+    }
     const board = this.runtime.jobs;
     const params = { siteId: site.id, kind: order.kind, key: order.key };
     const job = board.addJob({ type: 'construction', label: (site.name + ': ' + (order.label || order.kind)).slice(0, 100), priority: 30, plan: 'construction:' + site.id, params });
@@ -902,7 +931,9 @@ class ConstructionRuntime {
     if (!started.ok) { board.fail(claimed.id, started.reason || 'worker_start_failed'); return { ok: false, gap: started.reason || 'worker_start_failed' }; }
     board.start(claimed.id, rec.id, started.runId);
     site.ledger.claims[claimed.id] = { id: claimed.id, kind: order.kind, key: order.key, label: order.label || order.kind, botId: rec.id, runId: started.runId, at: Date.now(),
+      withdraws,
       ...(order.meta ? { meta: clone(order.meta) } : {}) };
+    site._planCache = null;
     site.stats.ordersStarted++; this.stats.ordersStarted++;
     this._event(site, 'order_started', { claimId: claimed.id, kind: order.kind, key: order.key, label: order.label || order.kind });
     this.runtime.record('construction:order_started', { siteId: site.id, jobId: claimed.id, kind: order.kind, key: order.key, steps: order.steps.length });
@@ -927,7 +958,15 @@ class ConstructionRuntime {
   }
   _claimDone(site, claim, job) {
     delete site.ledger.claims[claim.id];
-    if (this.runtime.knowledge && claim.meta && claim.meta.targetKey) {
+    site._planCache = null;
+    if (claim.kind === 'smelt_collect' && claim.meta && claim.meta.furnaceUid) delete site.ledger.smelting[claim.meta.furnaceUid];
+    if (this.runtime.knowledge && claim.meta && Array.isArray(claim.meta.targets)) {
+      const k = this.runtime.knowledge, owner = claim.botId || site.owner;
+      for (const key of claim.meta.targets) {
+        if (!this._targetAlive(key)) k.markDepleted(owner, key);
+        else { k.release(owner, key); k.observe(owner); }
+      }
+    } else if (this.runtime.knowledge && claim.meta && claim.meta.targetKey) {
       const k = this.runtime.knowledge, owner = claim.botId || site.owner, targetKey = claim.meta.targetKey;
       const task = this.room.botTask(owner), last = task && task.result && task.result.lastResult || null;
       if (last && (last.fell || last.depleted || last.kind === 'hemp')) k.markDepleted(owner, targetKey);
@@ -961,7 +1000,15 @@ class ConstructionRuntime {
   }
   _claimFailed(site, claim, job, reason, task) {
     delete site.ledger.claims[claim.id];
-    if (this.runtime.knowledge && claim.meta && claim.meta.targetKey) {
+    site._planCache = null;
+    if (claim.kind === 'smelt' && claim.meta && claim.meta.smel && claim.meta.furnaceUid) delete site.ledger.smelting[claim.meta.furnaceUid];
+    if (this.runtime.knowledge && claim.meta && Array.isArray(claim.meta.targets)) {
+      const k = this.runtime.knowledge, owner = claim.botId || site.owner;
+      for (const key of claim.meta.targets) {
+        if (!this._targetAlive(key)) k.markGone(owner, key, reason);
+        else { k.fail(owner, key, reason, 15000); k.release(owner, key); }
+      }
+    } else if (this.runtime.knowledge && claim.meta && claim.meta.targetKey) {
       const k = this.runtime.knowledge, owner = claim.botId || site.owner, targetKey = claim.meta.targetKey;
       const goneReasons = new Set(['target_gone', 'unknown_tree', 'unknown_resource', 'unknown_hemp', 'target_unpositioned', 'out_of_range', 'not_facing', 'no_ripe_berries']);
       if (goneReasons.has(reason)) k.markGone(owner, targetKey, reason);
@@ -1001,6 +1048,7 @@ class ConstructionRuntime {
     if (def.door && l.uid) return null;
     const key = 'slot:' + def.id;
     if ((L.skipUntil[key] || 0) > now) return null;
+    { const nb = L.navigationBlocks[key]; if (nb && nb.at && now - nb.at < 5000) return null; }
     if (this._hasClaimKey(site, key)) return null;
     let hostRec = null;
     if (!def.ground) {
@@ -1022,7 +1070,9 @@ class ConstructionRuntime {
     if (door) {
       if (!hostRec || hostRec.type !== 'wall_doorway') return null;
       tx = Number(hostRec.d.cx); tz = Number(hostRec.d.cz);
-      point = [tx, Number(hostRec.d.base) + 1, tz]; reach = DOOR_REACH; standoff = 1.7; standY = Number(hostRec.d.base);
+      // Doors are hung from whichever side is reachable: foundation/floor inside
+      // or the (possibly 0.3 m lower) terrain just outside the doorway.
+      point = [tx, Number(hostRec.d.base) + 1, tz]; reach = DOOR_REACH; standoff = 1.7; standY = undefined;
     } else if (def.ground) {
       tx = wp.x; tz = wp.z; point = [tx, wp.base + 0.5, tz]; reach = FURNACE_REACH; standoff = placeStandoff(type); standY = wp.base;
     } else {
@@ -1060,23 +1110,40 @@ class ConstructionRuntime {
   _tryLockSlot(site, rec, def, chests, now) {
     const L = site.ledger, l = L.slots[def.id];
     if (!def.door || !l || l.state !== 'unlocked' || !l.uid) return null;
+    // Doors are hung unlocked as soon as their doorway stands (early visible/
+    // usable entrance), but the real code-lock hardware goes on once the rest
+    // of the build is in place. Locking mid-build strands outside crew and
+    // turns ordinary deliveries into door_locked/door_out_of_range retry loops;
+    // doing the lock sweep near the end keeps the entrance usable throughout
+    // and completes the secure door as the final step (smelting still runs
+    // from minute ~2).
+    const allBuilt = site.blueprint.parts.every((p) => L.parts[p.id] && L.parts[p.id].state === 'installed')
+      && this._slotDefs(site).every((d) => d.door || (L.slots[d.id] && L.slots[d.id].state === 'installed'));
+    if (!allBuilt) return null;
     const key = 'lock:' + def.id;
     if ((L.skipUntil[key] || 0) > now) return null;
+    { const nb = L.navigationBlocks[key]; if (nb && nb.at && now - nb.at < 5000) return null; }
     if (this._hasClaimKey(site, key)) return null;
     const door = this.room.world.deployables.get(l.uid);
     if (!door || !pieces.isDoorType(door.type) || !this._crewSet(site).has(door.owner)) return null;
     const d = door.data || {};
     const tx = Number(d.x), tz = Number(d.z), base = Number(d.base) || 0;
     if (![tx, tz, base].every(Number.isFinite)) return null;
-    const pf = this._preflight(rec, tx, tz, [tx, base + 1, tz], DOOR_REACH, 1.7, base);
+    // Check material availability BEFORE any approach plan: most unlocked
+    // doors wait minutes for their code_lock metal. Preflighting every door for
+    // every idle bot each tick was the single largest construction CPU sink.
+    let withdraw = null;
+    if (!d.lock) {
+      withdraw = this._withdrawPlan(rec, { code_lock: 1 }, chests);
+      if (!withdraw) return null;
+    }
+    const pf = this._preflight(rec, tx, tz, [tx, base + 1, tz], DOOR_REACH, 1.7, undefined);
     if (!pf.ok) { L.navigationBlocks[key] = { reason: pf.reason, blockedGates: pf.blockedGates || [], at: now }; return null; }
     delete L.navigationBlocks[key];
     const lock = d.lock, steps = [];
     if (!lock) {
       // A lock-less door needs one REAL code_lock item. Crafting it is real
       // work: 100 metal smelted from real metal ore in the site furnace.
-      const withdraw = this._withdrawPlan(rec, { code_lock: 1 }, chests);
-      if (!withdraw) return null;
       steps.push(...withdraw.steps);
       steps.push({ type: 'action', action: 'lock_door', params: { uid: door.uid, code: site.lockCode }, label: 'Install code lock on ' + def.id });
     } else if (!lock.locked) {
@@ -1107,11 +1174,12 @@ class ConstructionRuntime {
       if (Array.isArray(lock.authorized) && lock.authorized.includes(rec.id)) continue;
       const key = 'doorauth:' + def.id + ':' + rec.id;
       if ((L.skipUntil[key] || 0) > now) continue;
+      { const nb = L.navigationBlocks[key]; if (nb && nb.at && now - nb.at < 5000) continue; }
       if (this._hasClaimKey(site, key)) continue;
       const d = door.data || {};
       const tx = Number(d.x), tz = Number(d.z), base = Number(d.base) || 0;
       if (![tx, tz, base].every(Number.isFinite)) continue;
-      const pf = this._preflight(rec, tx, tz, [tx, base + 1, tz], DOOR_REACH, 1.7, base);
+      const pf = this._preflight(rec, tx, tz, [tx, base + 1, tz], DOOR_REACH, 1.7, undefined);
       if (!pf.ok) { L.navigationBlocks[key] = { reason: pf.reason, blockedGates: pf.blockedGates || [], at: now }; continue; }
       delete L.navigationBlocks[key];
       const steps = [{ type: 'action', action: 'authorize_door', params: { uid: door.uid, code: site.lockCode }, label: 'Authorize at locked door ' + def.id }];
@@ -1178,6 +1246,10 @@ class ConstructionRuntime {
     if (!l || l.state === 'installed') return null;
     const key = 'part:' + part.id;
     if ((L.skipUntil[key] || 0) > now) return null;
+    // A preflight that found no usable stance is retried after a short cooldown,
+    // not on every tick for every idle crew member: the old retry storm issued
+    // hundreds of expensive approach plans per second once walls existed.
+    { const nb = L.navigationBlocks[key]; if (nb && nb.at && now - nb.at < 5000) return null; }
     if (this._hasClaimKey(site, key)) return null;
     // Foundation height parity: only attempt a foundation the PLAYER rule
     // allows at its own blueprint top right now (`exp.top` = baseY +
@@ -1225,64 +1297,140 @@ class ConstructionRuntime {
     if (chestUid) steps.push({ type: 'deposit', containerUid: chestUid, itemId: op.output, count: op.outputCount, label: 'Deliver ' + op.outputCount + ' ' + op.output });
     return this._startOrder(site, rec, { kind: 'craft', key, label: 'Craft ' + op.outputCount + ' ' + op.output, steps });
   }
-  _furnaceUid(site) {
-    const crewSet = this._crewSet(site);
+  _installedFurnaces(site) {
+    const crewSet = this._crewSet(site), out = [];
     for (const slot of site.blueprint.slots) {
       if (!slot.required || validTargetType(slot) !== 'furnace') continue;
       const l = site.ledger.slots[slot.id]; if (!l || l.state !== 'installed' || !l.uid) continue;
       const rec = this.room.world.deployables.get(l.uid);
-      if (rec && rec.type === 'furnace' && crewSet.has(rec.owner)) return l.uid;
+      if (rec && rec.type === 'furnace' && crewSet.has(rec.owner)) out.push({ uid: l.uid, rec, slotId: slot.id, index: out.length + 1 });
+    }
+    return out;
+  }
+  _furnaceUid(site) { const f = this._installedFurnaces(site)[0]; return f ? f.uid : null; }
+  _furnaceHasClaimOrPending(site, uid) {
+    if (site.ledger.smelting && site.ledger.smelting[uid]) return true;
+    for (const c of Object.values(site.ledger.claims || {})) if (c && c.meta && c.meta.furnaceUid === uid) return true;
+    return false;
+  }
+  // Keep the planner's pipeline view honest across save/restore: a furnace
+  // that is still burning or holding output/ore is an in-flight smelt even
+  // though the in-memory claim table is not persisted.
+  _syncSmelting(site) {
+    if (!site.ledger.smelting) site.ledger.smelting = {};
+    for (const f of this._installedFurnaces(site)) {
+      if (site.ledger.smelting[f.uid]) continue;
+      const st = f.rec.state || {};
+      const ore = Array.isArray(st.ore) ? st.ore.filter((s) => s && s.id && s.count > 0) : [];
+      const out = Array.isArray(st.output) ? st.output.filter((s) => s && s.id && s.count > 1e-9) : [];
+      const hasOre = ore.length > 0, hasOut = out.length > 0;
+      if (!hasOre && !hasOut) continue;
+      // A just-started load/operate order owns the furnace already; don't
+      // double-count it.
+      let claimed = false;
+      for (const c of Object.values(site.ledger.claims || {})) if (c && c.meta && c.meta.furnaceUid === f.uid) { claimed = true; break; }
+      if (claimed) continue;
+      const input = ore.length ? ore[0].id : null;
+      const recipe = input ? config.FURNACE_RECIPES[input] : null;
+      const output = recipe ? recipe.output : (out.find((s) => s.id !== 'charcoal') || out[0] || {}).id || null;
+      const outCount = out.filter((s) => s.id === output).reduce((n, s) => n + Math.floor(s.count + 1e-9), 0);
+      const oreCount = ore.reduce((n, s) => n + Math.floor(s.count + 1e-9), 0);
+      const charExisting = out.filter((s) => s.id === 'charcoal').reduce((n, s) => n + Math.floor(s.count + 1e-9), 0);
+      const fuelLeft = Number(st.fuel && st.fuel.count) || 0;
+      site.ledger.smelting[f.uid] = { furnaceUid: f.uid, input, output, count: oreCount,
+        outputCount: outCount + (input ? oreCount : 0), charcoalExpected: charExisting + Math.floor(fuelLeft * config.FURNACE_CHARCOAL_PER_WOOD + 1e-9),
+        startedAt: Number(f.rec.lastTick) || Date.now(), restored: true };
+    }
+    // Drop stale pending entries for furnaces that were removed.
+    const live = new Set(this._installedFurnaces(site).map((f) => f.uid));
+    for (const uid of Object.keys(site.ledger.smelting)) if (!live.has(uid)) delete site.ledger.smelting[uid];
+  }
+  // Asynchronous, parallel smelting: one order only walks to a clean furnace,
+  // loads fuel + ore into both physical slots and lights it, then releases the
+  // bot immediately. The furnace burns unattended (the Room simulates it), so
+  // three furnaces can run three chunks at once and no bot ever stands around
+  // "waiting for metal" for five minutes. A separate collect order unloads
+  // and delivers the finished output once the furnace goes out.
+  _tryCollectFurnace(site, rec, chestUid, now) {
+    if (!chestUid) return null;
+    for (const f of this._installedFurnaces(site)) {
+      const st = f.rec.state || {};
+      const outputs = (Array.isArray(st.output) ? st.output : []).filter((s) => s && s.id && s.count > 1e-9);
+      if (st.on === true || !outputs.length) continue;
+      const key = 'collect:' + f.uid;
+      if ((site.ledger.skipUntil[key] || 0) > now || this._hasClaimKey(site, key)) continue;
+      if (this._furnaceHasClaimOrPending(site, f.uid) && !site.ledger.smelting[f.uid]) continue;
+      // A start claim still walking to this furnace owns it.
+      let startClaim = false;
+      for (const c of Object.values(site.ledger.claims || {})) if (c && c.meta && c.meta.furnaceUid === f.uid) { startClaim = true; break; }
+      if (startClaim) continue;
+      const steps = [{ type: 'unloadFurnace', furnaceUid: f.uid, label: 'Take furnace ' + f.index + ' outputs' }];
+      for (const s of outputs) steps.push({ type: 'deposit', containerUid: chestUid, itemId: s.id, label: 'Deliver furnace ' + f.index + ' ' + s.id });
+      const out = this._startOrder(site, rec, { kind: 'smelt_collect', key, label: 'Collect furnace ' + f.index + ' output', steps, meta: { furnaceUid: f.uid } });
+      if (out && out.ok) return out;
     }
     return null;
   }
-  _trySmeltOp(site, rec, op, chestUid, chests) {
-    const furnaceUid = this._furnaceUid(site); if (!furnaceUid || !chestUid) return null;
-    const kiln = this.room.world.deployables.get(furnaceUid); if (!kiln || kiln.type !== 'furnace') return null;
-    const key = 'smelt:' + op.input + ':' + op.output;
-    if (this._hasClaimKey(site, key)) return null;
-    // The previous burn may have just deposited its whole output in the same
-    // tick that created the downstream craft order. Do not start a second
-    // 5-minute burn for metal that is already sitting in the site chest.
-    const haveOutput = (chests || []).reduce((n, c) => n + ((c && c.counts && Number(c.counts[op.output])) || 0), 0);
-    if (haveOutput >= (Number(op.outputCount) || 1)) return null;
-    // Dual-slot smelting: the plan may need more ore than one slot holds (e.g.
-    // two doors -> two code locks -> 200 metal_ore). One burn can fill BOTH
-    // real ore slots (MAX_STACK each); every load step names its physical slot
-    // explicitly so the worker never piles everything into slot 0. When the
-    // full amount cannot fit right now, smelt the chunk that does fit and let
-    // the next plan iteration cover the remainder from live delivered stock.
-    const opCount = Math.max(0, Math.floor(Number(op.batches) || 0));
-    if (!(opCount > 0)) return null;
-    let runCount = opCount, loads = null, fuel = 0;
-    let charcoalProduced = Number(op.charcoalProduced) || 0;
-    const perItemBurn = Number(op.burnSeconds) / opCount;
-    const whole = furnace.planFurnaceOreLoads(kiln.state, op.input, opCount);
-    if (whole.ok) {
-      loads = whole.loads; fuel = Math.ceil(Number(op.fuelWood) - 1e-9);
-    } else {
-      const cap = furnace.furnaceOreLoadCapacity(kiln.state, op.input);
-      if (!(cap > 0)) return null;
-      runCount = Math.min(opCount, cap);
-      const chunk = furnace.planFurnaceOreLoads(kiln.state, op.input, runCount);
-      if (!chunk.ok) return null;
-      loads = chunk.loads;
+  _cleanFurnaces(site) {
+    return this._installedFurnaces(site).filter((f) => {
+      const st = f.rec.state || {};
+      if (st.on === true) return false;
+      if ((st.ore || []).some((s) => s && s.count > 1e-9)) return false;
+      if ((st.output || []).some((s) => s && s.count > 1e-9)) return false;
+      return !this._furnaceHasClaimOrPending(site, f.uid);
+    });
+  }
+  _trySmeltAll(site, rec, plan, chestUid, chests, now) {
+    if (!chestUid) return null;
+    const smeltOps = (plan.operations || []).filter((o) => o.kind === 'smelt');
+    if (!smeltOps.length) return null;
+    const pending = Object.values(site.ledger.smelting || {});
+    for (const op of smeltOps) {
+      const clean = this._cleanFurnaces(site);
+      if (!clean.length) return null;
+      const pendingForOp = pending.filter((p) => p && p.input === op.input && p.output === op.output);
+      const opCount = Math.floor(Number(op.batches) || 0);
+      if (!(opCount > 0)) continue;
+      const totalNeed = opCount + pendingForOp.reduce((n, p) => n + (Number(p.outputCount) || 0), 0);
+      // Divide the WHOLE remaining demand evenly across every furnace that is
+      // either clean or already burning this recipe, so three furnaces split
+      // 300 ore as 100/100/100 and 100 ore as 34/34/32 (~100 s instead of 5 min).
+      const lanes = Math.max(clean.length + pendingForOp.length, this._installedFurnaces(site).length);
+      let runCount = Math.min(opCount, Math.max(1, Math.ceil(totalNeed / Math.max(1, lanes))));
+      let loadsPlan = furnace.planFurnaceOreLoads(clean[0].rec.state, op.input, runCount);
+      if (!loadsPlan.ok) {
+        const cap = furnace.furnaceOreLoadCapacity(clean[0].rec.state, op.input);
+        if (!(cap > 0)) continue;
+        runCount = Math.min(runCount, cap);
+        loadsPlan = furnace.planFurnaceOreLoads(clean[0].rec.state, op.input, runCount);
+        if (!loadsPlan.ok) continue;
+      }
+      const perItemBurn = Number(op.burnSeconds) / Math.max(1, opCount);
       const runWood = perItemBurn * runCount * config.FURNACE_WOOD_PER_SECOND;
-      fuel = Math.ceil(runWood - 1e-9);
-      charcoalProduced = Math.floor(runWood * config.FURNACE_CHARCOAL_PER_WOOD + 1e-9);
+      const fuel = Math.ceil(runWood - 1e-9);
+      const charcoalExpected = Math.floor(runWood * config.FURNACE_CHARCOAL_PER_WOOD + 1e-9);
+      if (fuel > config.FURNACE_WOOD_CAPACITY) continue;
+      // Pick the first clean furnace that does not already have a key claim.
+      const f = clean.find((x) => !this._hasClaimKey(site, 'smelt:' + x.uid + ':' + op.input));
+      if (!f) continue;
+      loadsPlan = furnace.planFurnaceOreLoads(f.rec.state, op.input, runCount);
+      if (!loadsPlan.ok) continue;
+      const withdraw = this._withdrawPlan(rec, { [op.input]: runCount, wood: fuel }, chests);
+      if (!withdraw) continue;
+      const key = 'smelt:' + f.uid + ':' + op.input;
+      const steps = [...withdraw.steps,
+        { type: 'loadFurnace', furnaceUid: f.uid, itemId: 'wood', count: fuel, label: 'Fuel furnace ' + f.index + ' (' + fuel + ' wood)' }];
+      for (const load of loadsPlan.loads) steps.push({ type: 'loadFurnace', furnaceUid: f.uid, itemId: op.input, count: load.count, slot: load.slot, label: 'Load furnace ' + f.index + ' ' + load.count + ' ' + op.input + ' (slot ' + (load.slot + 1) + ')' });
+      steps.push({ type: 'operateFurnace', furnaceUid: f.uid, on: true, label: 'Light furnace ' + f.index });
+      const res = this._startOrder(site, rec, { kind: 'smelt', key, label: 'Start smelt ' + op.output + ' (' + runCount + ' ore, furnace ' + f.index + ')', steps,
+        meta: { furnaceUid: f.uid, smelt: true, input: op.input, output: op.output, runCount, fuel, charcoalExpected } });
+      if (res && res.ok) {
+        site.ledger.smelting[f.uid] = { furnaceUid: f.uid, input: op.input, output: op.output, count: runCount, outputCount: runCount, charcoalExpected, startedAt: Date.now() };
+        site._planCache = null;
+        return res;
+      }
     }
-    const withdraw = this._withdrawPlan(rec, { [op.input]: runCount, wood: fuel }, chests);
-    if (!withdraw) return null;
-    const timeout = Math.max(30000, Math.ceil(perItemBurn * runCount * 1000) + 30000);
-    const steps = [...withdraw.steps,
-      { type: 'loadFurnace', furnaceUid, itemId: 'wood', count: fuel, label: 'Fuel furnace (' + fuel + ' wood)' }];
-    for (const load of loads) steps.push({ type: 'loadFurnace', furnaceUid, itemId: op.input, count: load.count, slot: load.slot, label: 'Load ' + load.count + ' ' + op.input + ' (ore slot ' + (load.slot + 1) + ')' });
-    steps.push(
-      { type: 'operateFurnace', furnaceUid, on: true, label: 'Light furnace' },
-      { type: 'waitFurnace', furnaceUid, itemId: op.output, count: runCount, timeoutMs: timeout, label: 'Wait for ' + runCount + ' ' + op.output },
-      { type: 'unloadFurnace', furnaceUid, label: 'Unload furnace' },
-      { type: 'deposit', containerUid: chestUid, itemId: op.output, count: runCount, label: 'Deliver ' + runCount + ' ' + op.output });
-    if (charcoalProduced > 0) steps.push({ type: 'deposit', containerUid: chestUid, itemId: 'charcoal', count: charcoalProduced, label: 'Deliver charcoal ' + charcoalProduced });
-    return this._startOrder(site, rec, { kind: 'smelt', key, label: 'Smelt ' + op.output, steps });
+    return null;
   }
   // ---- Slice B retrofit: rock-only bootstrap then stone-tool main gathering -
   // Every ordinary builder starts with only Rock + Torch. Before any base
@@ -1327,11 +1475,43 @@ class ConstructionRuntime {
   // inventories of ready members. A bootstrapping member's carried wood/stone
   // is reserved for their own kit and must not mask a raw shortage (once they
   // finish, their surplus joins this projection on the next tick).
+  _claimReservations(site) {
+    const reserved = {};
+    for (const c of Object.values(site.ledger.claims || {})) {
+      for (const [id, n] of Object.entries((c && c.withdraws) || {})) reserved[id] = (reserved[id] || 0) + (Number(n) || 0);
+    }
+    return reserved;
+  }
+  _availableChests(site) {
+    const reserved = this._claimReservations(site);
+    return this._siteChests(site).map((c) => {
+      const counts = { ...c.counts };
+      for (const id of Object.keys(counts)) {
+        if (reserved[id] > 0) { const use = Math.min(counts[id], reserved[id]); counts[id] -= use; reserved[id] -= use; }
+      }
+      return { uid: c.uid, counts };
+    });
+  }
   _mainStock(site, split = null) {
     const s = split || this._bootstrapSplit(site);
-    if (!(s.ready.length && s.booting.length)) return { ...site.ledger.stock };
-    const stock = { ...(site.ledger.delivered || {}) };
-    for (const r of s.ready) addCounts(stock, inventoryCounts(r));
+    let stock;
+    if (!(s.ready.length && s.booting.length)) stock = { ...site.ledger.stock };
+    else {
+      stock = { ...(site.ledger.delivered || {}) };
+      for (const r of s.ready) addCounts(stock, inventoryCounts(r));
+    }
+    // Chest withdrawals already promised to in-flight orders are unavailable
+    // to the planner until those orders finish/fail.
+    const reserved = this._claimReservations(site);
+    for (const [id, n] of Object.entries(reserved)) if (stock[id] !== undefined) stock[id] = Math.max(0, Number(stock[id]) - n);
+    // Outputs that a furnace is already producing are real pipeline stock:
+    // count them so the planner does not queue another 5-minute burn or a
+    // second gather trip for metal that is already on its way.
+    for (const p of Object.values(site.ledger.smelting || {})) {
+      if (!p) continue;
+      if (p.output && p.outputCount > 0) stock[p.output] = (stock[p.output] || 0) + Number(p.outputCount);
+      if (p.charcoalExpected > 0) stock.charcoal = (stock.charcoal || 0) + Number(p.charcoalExpected);
+    }
     return stock;
   }
   _noteBootstrapComplete(site, rec) {
@@ -1409,7 +1589,7 @@ class ConstructionRuntime {
         }
         this.runtime.knowledge.release(rec.id, kc.cand.key);
       }
-      return { ok: false, gap: 'search_for_wood' };
+      return { ok: false, gap: this._gatherCandidates(site, rec, 'wood', true).length ? 'waiting_for_wood' : 'search_for_wood' };
     }
     for (const id of site.sources.resources) {
       const info = view.resourceState(id);
@@ -1443,7 +1623,7 @@ class ConstructionRuntime {
       }
       this.runtime.knowledge.release(rec.id, kc.cand.key);
     }
-    return { ok: false, gap: 'search_for_stone' };
+    return { ok: false, gap: this._gatherCandidates(site, rec, 'stone', true).length ? 'waiting_for_stone' : 'search_for_stone' };
   }
   _bootstrapDispatch(site, rec, now) {
     const boot = this._bootstrapInfo(rec);
@@ -1475,7 +1655,196 @@ class ConstructionRuntime {
     return this._startOrder(site, rec, { kind: 'authorize_cupboard', key: 'authorize:' + missing.uid + ':' + rec.id, label: 'Authorize at Tool Cupboard', steps });
   }
 
+  // Every live, unclaimed source for one raw item, nearest first. Provisioned
+  // site rows (wide scene window around the base) come first; perceived/
+  // streamed knowledge fills in anything discovered later.
+  _gatherCandidates(site, rec, item, ignoreClaims = false) {
+    const view = this.runtime.worldView, k = this.runtime.knowledge;
+    if (!view) return [];
+    const out = [], seen = new Set();
+    const p = rec.player;
+    const dist = (x, z) => Math.hypot(Number(x) - p.x, Number(z) - p.z);
+    const add = (kind, key, info, knowledgeKey, x, y, z) => {
+      if (!info || seen.has(key) || (!ignoreClaims && this._targetClaimed(site, key))) return;
+      if (info.alive === false) return;
+      if (Number.isFinite(Number(info.health)) && !(Number(info.health) > 0)) return;
+      seen.add(key);
+      out.push({ kind, key, knowledgeKey, info, x: Number(x), y: Number(y), z: Number(z), dist: dist(x, z) });
+    };
+    if (item === 'wood') {
+      for (const idx of site.sources.trees || []) {
+        const info = view.treeState(idx); if (!info) continue;
+        add('tree', 'tree:' + idx, info, 'tree:' + idx, info.x, info.y, info.z);
+      }
+    } else if (item === 'cloth') {
+      for (const hid of site.sources.hemp || []) {
+        const info = typeof view.hempState === 'function' ? view.hempState(hid) : null;
+        if (!info) continue;
+        add('hemp', 'hemp:' + hid, info, 'hemp:' + hid, info.x, info.y, info.z);
+      }
+    } else {
+      for (const id of site.sources.resources || []) {
+        const info = view.resourceState(id); if (!info) continue;
+        const def = rules.RESOURCE_TYPES[info.type];
+        if (!(def && def.rewards && def.rewards[item] > 0)) continue;
+        add('resource', 'resource:' + id, info, 'resource:' + id, info.x, info.y, info.z);
+      }
+    }
+    if (k && typeof k.candidates === 'function') {
+      const wantKind = item === 'wood' ? 'tree' : item === 'cloth' ? 'hemp' : 'resource';
+      let list = [];
+      try { list = k.candidates(rec.id, item, { includeGroup: true, maxAgeMs: 300000, limit: 32 }); } catch (e) { list = []; }
+      for (const c of list) {
+        if (!c || c.kind !== wantKind) continue;
+        if (c.kind === 'tree') {
+          const idx = Number(c.index), key = c.key || ('tree:' + idx);
+          const info = view.treeState(idx); if (!info) continue;
+          add('tree', 'tree:' + idx, info, key, info.x, info.y, info.z);
+        } else if (c.kind === 'hemp') {
+          const id = String(c.id), key = c.key || ('hemp:' + id);
+          const info = typeof view.hempState === 'function' ? view.hempState(id) : null; if (!info) continue;
+          add('hemp', 'hemp:' + id, info, key, info.x, info.y, info.z);
+        } else if (c.kind === 'resource') {
+          const id = String(c.id), key = c.key || ('resource:' + id);
+          const info = view.resourceState(id); if (!info) continue;
+          const def = rules.RESOURCE_TYPES[info.type];
+          if (!(def && def.rewards && def.rewards[item] > 0)) continue;
+          add('resource', 'resource:' + id, info, key, info.x, info.y, info.z);
+        }
+      }
+    }
+    out.sort((a, b) => a.dist - b.dist || String(a.key).localeCompare(String(b.key)));
+    return out;
+  }
+  // Plan one batched trip for an item: chain up to 6 trees / 8 hemp plants /
+  // 3 ore nodes from nearest-first live targets and deposit once on the way
+  // back. This removes the old one-tree-per-round-trip pattern that made a
+  // 30-tree tower a 30-trip marathon.
+  _pickGatherBatch(site, rec, item, need) {
+    const view = this.runtime.worldView, k = this.runtime.knowledge;
+    if (!view) return null;
+    const tool = item === 'wood' ? pickWoodTool(rec) : (item === 'cloth' ? null : pickNodeTool(rec));
+    // Keep the first wood trips short so milestones land quickly: one tree
+    // before the first foundation exists, two trees while the entrance
+    // doorway/door is still missing, then full 6-tree batches for the long
+    // haul. A six-tree first trip would hide every foundation/door behind a
+    // ~100 s delivery even though the crew could already be building.
+    const pivots = Object.values(site.ledger.parts || {});
+    const anyFoundation = pivots.some((p) => p.role === 'foundation' && p.state === 'installed');
+    const anyWall = pivots.some((p) => p.role === 'wall' && p.state === 'installed');
+    const anyDoor = Object.values(site.ledger.slots || {}).some((s) => s.type === 'door' && (s.uid || s.state === 'unlocked' || s.state === 'installed'));
+    const perTargetCap = item === 'wood' ? rules.toolYieldTotal(tool, rules.TREE_WOOD_TOTAL)
+      : item === 'cloth' ? rules.HEMP_REWARD.count : 900;
+    const earlyWood = item === 'wood' && (!anyFoundation || !anyWall || !anyDoor);
+    const earlyCap = !anyFoundation ? 1 : 2;
+    const baseMax = item === 'wood' ? (earlyWood ? earlyCap : 6) : (item === 'cloth' ? 8 : 3);
+    // Split a batch across the crew members who are currently free of any
+    // construction claim. A single 6-tree trip when only 2,850 wood is missing
+    // leaves five teammates idling for ~100 s; four one-tree trips finish it
+    // in ~25 s. When the whole bill is still open each free wood gatherer
+    // naturally takes the full 6-tree batch.
+    const claimedBots = new Set(Object.values(site.ledger.claims || {}).map((c) => c && c.botId).filter(Boolean));
+    const freeNow = Math.max(1, this._crewRecs(site).filter((r) => !claimedBots.has(r.id)).length);
+    const sitesNeeded = Math.ceil(Math.max(0, Number(need) || 0) / Math.max(1, perTargetCap) - 1e-9);
+    const fairShare = Math.max(1, Math.min(baseMax, Math.ceil(sitesNeeded / freeNow)));
+    const maxTargets = Math.max(1, Math.min(baseMax, fairShare));
+    const cap = Math.min(Math.max(1, Number(need) || 1), maxTargets * perTargetCap);
+    const cands = this._gatherCandidates(site, rec, item);
+    const steps = [], targetKeys = [], knowledgeKeys = [];
+    let expected = 0, used = 0;
+    const claimKnowledge = (cand) => {
+      if (!k || !cand.knowledgeKey) return true;
+      const res = k.claim(rec.id, cand.knowledgeKey, 180000);
+      if (res && res.ok === false) return false;
+      knowledgeKeys.push(cand.knowledgeKey);
+      return true;
+    };
+    for (const cand of cands) {
+      if (used >= maxTargets || expected >= cap - 1e-9) break;
+      const want = Math.min(need, cap) - expected;
+      if (!(want > 1e-9)) break;
+      if (cand.kind === 'tree') {
+        const info = cand.info, done = rules.TREE_HITS - info.health, total = rules.toolYieldTotal(tool, rules.TREE_WOOD_TOTAL);
+        const base = Math.floor(total * done / rules.TREE_HITS + 1e-9);
+        let hits = 0, got = 0;
+        for (let h = 1; h <= info.health && got < want; h++) { hits = h; got = Math.floor(total * (done + h) / rules.TREE_HITS + 1e-9) - base; }
+        if (!(hits > 0) || got <= 0) continue;
+        if (!claimKnowledge(cand)) continue;
+        expected += got; used++; targetKeys.push(cand.key);
+        steps.push({ type: 'chopTree', treeIndex: Number(info.index), hits, label: 'Chop tree ' + info.index + ' ×' + hits + ' for wood (' + tool + ')' });
+      } else if (cand.kind === 'hemp') {
+        if (!claimKnowledge(cand)) continue;
+        const got = rules.HEMP_REWARD.count;
+        expected += got; used++; targetKeys.push(cand.key);
+        steps.push({ type: 'pickHemp', hempId: String(cand.info.id), label: 'Forage hemp ' + cand.info.id + ' (+' + got + ' cloth)' });
+      } else {
+        const info = cand.info, def = rules.RESOURCE_TYPES[info.type], rawTotal = def && def.rewards && def.rewards[item];
+        if (!(rawTotal > 0)) continue;
+        const total = rules.toolYieldTotal(tool, rawTotal), done = info.hitsTaken || 0;
+        const base = Math.floor(total * done / NODE_HITS + 1e-9);
+        let hits = 0, got = 0;
+        for (let h = 1; h <= info.health && got < want; h++) { hits = h; got = Math.floor(total * (done + h) / NODE_HITS + 1e-9) - base; }
+        if (!(hits > 0) || got <= 0) continue;
+        if (!claimKnowledge(cand)) continue;
+        expected += got; used++; targetKeys.push(cand.key);
+        steps.push({ type: 'gather', resourceId: String(info.id), hits, label: 'Mine ' + info.id + ' ×' + hits + ' for ' + item + ' (' + tool + ')' });
+      }
+    }
+    if (!targetKeys.length) return null;
+    return { tool, steps, targetKeys, knowledgeKeys, expected };
+  }
+  // JIT batch gathering: build/craft/smelt that the chest can already afford
+  // runs first (see _dispatch), so this only runs when no order is ready. It
+  // spreads idle crew across the needed raw materials (metal/stone/cloth lanes
+  // first, the rest on wood) and gathers in batches instead of one target at a
+  // time. Full raw demand is never hoarded before the first wall any more.
   _tryGather(site, rec, plan, chestUid) {
+    const uncovered = {};
+    for (const [item, need] of Object.entries(plan.rawNeeds || {})) if (Number(need) > 1e-9) uncovered[item] = Number(need);
+    const active = {};
+    for (const c of Object.values(site.ledger.claims || {})) {
+      const m = c && c.meta;
+      if (m && m.rawItem && m.expectedYield) {
+        uncovered[m.rawItem] = Math.max(0, (uncovered[m.rawItem] || 0) - (Number(m.expectedYield) || 0));
+        active[m.rawItem] = (active[m.rawItem] || 0) + 1;
+      }
+    }
+    const pref = ['metal_ore', 'high_quality_metal_ore', 'stone', 'cloth', 'wood'];
+    const items = Object.keys(uncovered).filter((i) => uncovered[i] > 1e-6);
+    let order = pref.filter((i) => items.includes(i)).concat(items.filter((i) => !pref.includes(i)));
+    // With only one member actually free to work (solo builder, or a mixed
+    // crew whose teammates are still bootstrapping), wood comes first so the
+    // first foundation/chest can go up immediately instead of after a long
+    // metal/stone/cloth expedition. Bigger ready crews spread across lanes.
+    let readyCount = 0;
+    try { readyCount = this._bootstrapSplit(site).ready.length; } catch (e) { readyCount = 0; }
+    if (readyCount <= 1 && items.includes('wood')) order = ['wood', ...order.filter((i) => i !== 'wood')];
+    // Prefer an untouched material lane; once every lane has a claim in
+    // flight, put extra idle gatherers on the LARGEST uncovered need (almost
+    // always wood), not on the first leftover sliver of cloth.
+    const chosen = order.find((i) => (active[i] || 0) === 0)
+      || order.slice().sort((a, b) => uncovered[b] - uncovered[a] || pref.indexOf(a) - pref.indexOf(b))[0];
+    if (!chosen) return { ok: false, gap: 'no_raw_need' };
+    const batch = this._pickGatherBatch(site, rec, chosen, uncovered[chosen]);
+    if (!batch || !batch.targetKeys.length) {
+      // Teammates already hold every known target for this item: wait for one
+      // of them to finish instead of sending this bot on a pointless explore
+      // run across the island.
+      const known = this._gatherCandidates(site, rec, chosen, true);
+      return { ok: false, gap: known.length ? 'waiting_for_' + chosen : 'search_for_' + chosen };
+    }
+    const steps = [];
+    if (batch.tool) steps.push({ type: 'equip', tool: batch.tool, label: 'Take ' + batch.tool });
+    steps.push(...batch.steps);
+    if (chestUid) steps.push({ type: 'deposit', containerUid: chestUid, itemId: chosen, label: 'Deliver gathered ' + chosen });
+    const key = 'gather:' + chosen + ':batch:' + batch.targetKeys.join('|');
+    const out = this._startOrder(site, rec, { kind: 'gather', key, label: 'Gather ' + Math.round(batch.expected) + ' ' + chosen + ' (' + batch.targetKeys.length + ' site' + (batch.targetKeys.length === 1 ? '' : 's') + ')', steps,
+      meta: { rawItem: chosen, expectedYield: batch.expected, targets: batch.targetKeys, target: batch.targetKeys[0] } });
+    if (out && out.ok) return out;
+    if (this.runtime.knowledge) for (const kk of batch.knowledgeKeys) this.runtime.knowledge.release(rec.id, kk);
+    return { ok: false, gap: out && out.gap || 'gather_start_failed' };
+  }
+  _tryGatherSingleLegacy(site, rec, plan, chestUid) {
     for (const [item, needRaw] of Object.entries(plan.rawNeeds || {})) {
       const need = Number(needRaw); if (!(need > 0)) continue;
       if (item === 'wood') {
@@ -1598,50 +1967,52 @@ class ConstructionRuntime {
     return steps;
   }
 
+  // Revamped dispatcher: crew-first, incremental, no hoarding. Foundations and
+  // an early chest/furnace come first, then main-entrance doorway walls and
+  // doors, then the rest of the structure as materials arrive. Smithing is
+  // asynchronous and parallel across every installed furnace; materials are
+  // only gathered when nothing can be built/crafted/smelted from the stock
+  // already in the chest. Raw gathering runs in nearest-first batches.
   _dispatch(site, rec) {
     const L = site.ledger, bp = site.blueprint, now = Date.now();
     const plan = this._plan(site, rec);
-    const chests = this._siteChests(site), chestUid = chests.length ? chests[0].uid : null;
+    const chests = this._availableChests(site), chestUid = chests.length ? chests[0].uid : null;
     const slotDefs = this._slotDefs(site);
     const storageSlots = slotDefs.filter((d) => CHESTS.has(d.type));
     const furnaceSlots = slotDefs.filter((d) => d.type === 'furnace');
-    // Remaining required deployables: the Tool Cupboard first (so building
-    // authorization is established early), then the crew's sleeping bags (in
-    // crew order: each assigned member places their own), other deployables,
-    // and finally doors.
-    const restRank = (def) => { const t = def.type; return t === 'tool_cupboard' ? 0 : t === 'sleeping_bag' ? 1 : def.door ? 3 : 2; };
-    const restSlots = slotDefs.filter((d) => !CHESTS.has(d.type) && d.type !== 'furnace').sort((a, b) => restRank(a) - restRank(b) || (a.bag ? a.bagIndex : 0) - (b.bag ? b.bagIndex : 0));
-    const partsSorted = bp.parts.slice().sort((a, b) => { const ka = this._partSortKey(a), kb = this._partSortKey(b); return ka[0] - kb[0] || ka[1] - kb[1] || (a.nid || 0) - (b.nid || 0); });
-    const partIndex = new Map(bp.parts.map((p, i) => [p.id, i]));
-    const partRank = (p) => { const k = this._partSortKey(p); return k[0] * 10 + k[1]; };
+    const isMainDoor = (d) => d.role === 'airlock_outer' || d.role === 'main_door';
+    const doorSlots = slotDefs.filter((d) => d.door).sort((a, b) => (isMainDoor(a) ? 0 : 1) - (isMainDoor(b) ? 0 : 1) || (a.bagIndex || 0) - (b.bagIndex || 0));
+    const restRank = (def) => { const t = def.type; return t === 'tool_cupboard' ? 0 : t === 'sleeping_bag' ? 1 : 2; };
+    const restSlots = slotDefs.filter((d) => !CHESTS.has(d.type) && d.type !== 'furnace' && !d.door).sort((a, b) => restRank(a) - restRank(b) || (a.bag ? a.bagIndex : 0) - (b.bag ? b.bagIndex : 0));
+    // Installation order: foundations -> ground-storey doorway walls -> other
+    // ground walls -> ground stairs -> upper storeys (ground-up) -> roof
+    // parapets last. Upper slabs before upper walls at the same level would
+    // require a finer dependency sort; support checks already skip any part
+    // whose host is not installed yet.
+    const installRank = (p) => {
+      if (p.role === 'foundation') return 0;
+      if (p.role === 'wall' && p.storey === 0) return p.type === 'wall_doorway' ? 10 : 11;
+      if (p.role === 'stairs' && p.storey === 0) return 20;
+      if (p.role === 'wall') return 30 + p.storey * 10 + (p.type === 'wall_doorway' ? 0 : 1);
+      if (p.role === 'slab') return 30 + p.storey * 10 + 5;
+      if (p.role === 'half_wall') return 100 + p.storey;
+      const k = this._partSortKey(p); return 40 + k[0] * 10 + k[1];
+    };
+    const partsSorted = bp.parts.slice().sort((a, b) => installRank(a) - installRank(b) || (a.nid || 0) - (b.nid || 0));
 
-    // Priority 0: rock-only stone-tool bootstrap and Tool Cupboard
-    // self-authorization both precede every build/place order.
+    // Priority 0: rock-only bootstrap, cupboard self-authorization and crew
+    // door authorization all precede build/place orders.
     const bootOrder = this._bootstrapDispatch(site, rec, now);
     if (bootOrder) return bootOrder;
-    // Each member's OWN bootstrap is the only gate: a member who personally
-    // carries their build plan + both stone tools keeps doing real site work
-    // while the remaining crew members finish their own rock -> stone
-    // bootstrap. Bootstrapping members never reach here (their own
-    // _bootstrapDispatch above returns an order), and the main-phase planner
-    // excludes their kit/reserved materials, so nothing is crafted for them.
     const authOrder = this._authDispatch(site, rec);
     if (authOrder) return authOrder;
-    // A locked site door requires every living crew member on its real
-    // authorization list; each member walks over and uses authorize_door with
-    // the site's crew code (ordinary player-equivalent rule) before other work.
     const doorAuthOrder = this._doorAuthDispatch(site, rec, now);
     if (doorAuthOrder) return doorAuthOrder;
 
-    // Priority 1: bootstrap the site when no target chest is installed yet.
-    // foundation host of the storage slot first, then any foundation, then the
-    // reusable build plan, then the storage chest item and its install.
+    // Priority 1: until a real site chest exists, bootstrap foundations + the
+    // storage item (the existing guarded path, unchanged).
     if (!chestUid) {
       const storageHostId = storageSlots.length ? storageSlots[0].hostPartId : null;
-      // Player foundation order: local-nominal (free-legal) anchors first, then
-      // tiles that are legal beside an installed neighbour at the same top or
-      // one 1.5 m step away; illegal tiles go last (and _tryInstallPart skips
-      // them without failing).
       const hAt = this.runtime.worldView && this.runtime.worldView.heightAt;
       const fInfo = (p) => {
         if (typeof hAt !== 'function') return { ok: true, free: true, high: 0 };
@@ -1653,96 +2024,141 @@ class ConstructionRuntime {
         const ia = fInfo(a), ib = fInfo(b);
         if (ia.ok !== ib.ok) return ia.ok ? -1 : 1;
         if (ia.free !== ib.free) return ia.free ? -1 : 1;
-        // Lowest legal ground first: a builder standing on the lower ground can
-        // reach up to a foundation one 1.5 m step higher, but a builder left on
-        // a higher slab cannot walk down to the lower ground in a stepped base.
         const hi = (ia.high - ib.high) || 0; if (Math.abs(hi) > 1e-9) return hi;
         if (a.id === storageHostId && b.id !== storageHostId) return -1;
         if (b.id === storageHostId && a.id !== storageHostId) return 1;
-        return partRank(a) - partRank(b);
+        return (a.nid || 0) - (b.nid || 0);
       });
-      for (const part of foundationFirst) { const r = this._tryInstallPart(site, rec, part, chests, now); if (r) return r; }
-      // If a foundation exists, finish crafting the storage item as soon as its recipe is ready.
-      if (bp.parts.some((p) => p.role === 'foundation' && L.parts[p.id].state === 'installed')) {
-        for (const op of plan.operations) {
+      if (!bp.parts.some((p) => p.role === 'foundation' && L.parts[p.id].state === 'installed')) {
+        // Get exactly ONE foundation standing first. Raising several before
+        // storage can drain a starter load below the chest recipe and deadlock
+        // the whole crew behind "no chest yet".
+        for (const part of foundationFirst) { const r = this._tryInstallPart(site, rec, part, chests, now); if (r) return r; }
+      } else {
+        // A foundation exists: the storage item and its install come ahead of
+        // any further foundations so carried wood can actually be banked.
+        for (const op of plan.operations || []) {
           if (op.kind !== 'craft') continue;
           const out = rules.CRAFT_RECIPES.find((r) => r.id === op.recipeId);
           if (!out || !CHESTS.has(out.outId)) continue;
           const r = this._tryCraftOp(site, rec, op, chestUid, chests); if (r) return r;
         }
         for (const slot of storageSlots) { const r = this._tryInstallSlot(site, rec, slot, chests, now); if (r) return r; }
-      }
-      // build_plan is the first operation the planner emits when missing and wood is available.
-      for (const op of plan.operations) {
-        if (op.kind !== 'craft' || op.output !== 'build_plan') continue;
-        const r = this._tryCraftOp(site, rec, op, chestUid, chests); if (r) return r;
+        // Stepped/sloped sites may need another foundation raised before the
+        // storage host becomes legal. Keep building foundations toward it.
+        const storageHost = storageSlots.length ? L.parts[storageSlots[0].hostPartId] : null;
+        if (!storageHost || storageHost.state !== 'installed') {
+          for (const part of foundationFirst) { const r = this._tryInstallPart(site, rec, part, chests, now); if (r) return r; }
+        }
+        // Another member holds the storage craft/install claim (or this member
+        // has no usable wood): use the time gathering instead of spending the
+        // last starter wood on extra foundations.
+        return this._tryGather(site, rec, plan, chestUid);
       }
     }
 
-    // Priority 2: with a real site chest, deliver what the builder is carrying.
+    // Priority 2: deposit anything useful the bot is already carrying.
     if (chestUid) {
-      const steps = this._deliverSteps(site, rec, chestUid);
-      if (steps && steps.length) return this._startOrder(site, rec, { kind: 'deliver', key: 'deliver:stock:' + rec.id, label: 'Deliver carried materials', steps });
+      const dkey = 'deliver:stock:' + rec.id;
+      // A locked outer door can refuse a delivery run from outside. Respect the
+      // worker's failed-order cooldown so the bot does not retry every tick;
+      // door authorization / unlocking (higher priority) gets a chance first.
+      if (!((L.skipUntil[dkey] || 0) > now)) {
+        const steps = this._deliverSteps(site, rec, chestUid);
+        if (steps && steps.length) return this._startOrder(site, rec, { kind: 'deliver', key: dkey, label: 'Deliver carried materials', steps });
+      }
     }
 
-    // Priority 3: bootstrap the required furnace (production station).
+    // Priority 3: get every required furnace crafted and installed as early as
+    // stone/wood allow. Furnaces are the production bottleneck (metal locks).
     for (const slot of furnaceSlots) {
       if (L.slots[slot.id].state === 'installed') continue;
+      for (const op of plan.operations || []) {
+        if (op.kind !== 'craft' || op.output !== 'furnace') continue;
+        const c = this._tryCraftOp(site, rec, op, chestUid, chests); if (c) return c;
+      }
       const r = this._tryInstallSlot(site, rec, slot, chests, now); if (r) return r;
-      for (const op of plan.operations) {
+    }
+
+    // Priority 4: furnace pipeline. Collect finished output, then start every
+    // possible parallel smelt (one clean furnace per new burn). No bot waits
+    // at a furnace; the Room simulates the burn while the crew builds.
+    if (chestUid && furnaceSlots.some((s) => L.slots[s.id] && L.slots[s.id].state === 'installed')) {
+      const collected = this._tryCollectFurnace(site, rec, chestUid, now); if (collected) return collected;
+      // Wait until every required furnace is installed before starting a burn:
+      // otherwise the first furnace gobbles all 300 ore in one 8-minute solo
+      // burn while the other two are installed seconds later and sit idle.
+      // Collection above still runs as soon as any furnace finishes.
+      if (furnaceSlots.every((s) => L.slots[s.id] && L.slots[s.id].state === 'installed')) {
+        const smelted = this._trySmeltAll(site, rec, plan, chestUid, chests, now); if (smelted) return smelted;
+      }
+    }
+
+    // Priority 5: critical crafts (door + real code lock) ahead of general
+    // structure so the entrance can be hung as soon as its doorway wall exists.
+    if (chestUid) {
+      for (const op of plan.operations || []) {
         if (op.kind !== 'craft') continue;
-        const out = rules.CRAFT_RECIPES.find((x) => x.id === op.recipeId);
-        if (!out || out.outId !== 'furnace') continue;
+        if (!['door', 'code_lock', 'metal_door', 'armored_door'].includes(op.output)) continue;
         const c = this._tryCraftOp(site, rec, op, chestUid, chests); if (c) return c;
       }
     }
 
-    // Priority 4: gather ALL remaining known raw material (wood/stone/cloth)
-    // and deliver it while the only built pieces are foundations/chest/furnace.
-    // Walls/roofs are not started until the raw stock is in the chest, so the
-    // builder is never sealed inside a finished shell it must leave for
-    // supplies (the terrain-level route planner does not treat built walls as
-    // terrain obstacles).
-    const gathered = this._tryGather(site, rec, plan, chestUid);
-    if (gathered && (gathered.ok || gathered.gap !== 'no_raw_need')) return gathered;
-
-    // Priority 5: real structural pieces in a support- and access-aware order.
-    // If the next piece has no reachable working position the preflight leaves
-    // a navigation block and this loop simply tries the following piece.
-    for (const part of partsSorted) { const r = this._tryInstallPart(site, rec, part, chests, now); if (r) return r; }
-
-    // Priority 5.5: every installed door must carry a real code lock. A door
-    // without one is 'unlocked' in the ledger, not complete: run the real
-    // lock_door action (withdrawing/crafting a real code_lock item when the
-    // door has no hardware). This runs before new door placements so each
-    // door is secured as soon as it exists.
-    for (const def of slotDefs) {
-      if (!def.door) continue;
-      const r = this._tryLockSlot(site, rec, def, chests, now); if (r) return r;
-    }
-
-    // Priority 6: remaining required deployables. The Tool Cupboard comes
-    // first (then the builder self-authorizes before any later placement);
-    // doors stay last and are not installed while another non-door target
-    // deployable is still missing (so the doorway stays open while the bag and
-    // cupboard are carried in).
-    const pendingNonDoor = restSlots.some((d) => !d.door && L.slots[d.id].state !== 'installed');
-    for (const def of restSlots) {
-      if (def.door && pendingNonDoor) continue;
+    // Priority 6: hang the main entrance door (then the inner airlock door) as
+    // soon as its doorway wall is installed — never after all roofs/parapets.
+    for (const def of doorSlots) {
+      const l = L.slots[def.id]; if (!l || l.state === 'installed' || l.uid) continue;
+      const host = L.parts[def.hostPartId]; if (!host || host.state !== 'installed' || !host.uid) continue;
       const r = this._tryInstallSlot(site, rec, def, chests, now); if (r) return r;
     }
+    // Lock every installed unlocked door as soon as a real code_lock is in stock.
+    for (const def of doorSlots) { const r = this._tryLockSlot(site, rec, def, chests, now); if (r) return r; }
 
-    // Priority 7: run the next ready recipe/smelt operation from the planner.
-    for (const op of plan.operations) {
-      if (op.kind === 'craft') {
-        const r = this._tryCraftOp(site, rec, op, chestUid, chests); if (r) return r;
-      } else if (op.kind === 'smelt') {
-        const r = this._trySmeltOp(site, rec, op, chestUid, chests); if (r) return r;
+    // Once the ground-storey walls stand, get the required Tool Cupboard
+    // crafted and installed BEFORE the upper storeys/roofs. Leaving it to the
+    // very end made a nearly-finished 114/115 tower wait on one last 1,000-wood
+    // item after every other part was already done.
+    const groundWallsDone = bp.parts.every((p) => p.role !== 'wall' || p.storey !== 0 || L.parts[p.id].state === 'installed');
+    if (chestUid && groundWallsDone) {
+      for (const op of plan.operations || []) {
+        if (op.kind !== 'craft' || op.output !== 'tool_cupboard') continue;
+        const c = this._tryCraftOp(site, rec, op, chestUid, chests); if (c) return c;
+      }
+      for (const def of restSlots) {
+        if (def.type !== 'tool_cupboard') continue;
+        const r = this._tryInstallSlot(site, rec, def, chests, now); if (r) return r;
       }
     }
 
+    // Priority 7: structural pieces, using whatever raw stock is already in the
+    // chest. Bots only fall through to gathering when no ready part is affordable.
+    // Hard foundation gate: never raise a wall while ANY foundation tile is
+    // missing. A wall on the shared edge of an unbuilt neighbour permanently
+    // overlaps that neighbour's eventual placement (the old failure mode left
+    // an interior tower tile unbuildable and the site stuck at 114/115).
+    const allFoundations = bp.parts.every((p) => p.role !== 'foundation' || L.parts[p.id].state === 'installed');
+    for (const part of partsSorted) {
+      if (!allFoundations && part.role !== 'foundation') continue;
+      const r = this._tryInstallPart(site, rec, part, chests, now); if (r) return r;
+    }
+
+    // Priority 8: remaining crafts (sleeping bags, cupboard, etc.) then their
+    // deployable installs. Door slots were already handled above.
+    if (chestUid) {
+      for (const op of plan.operations || []) {
+        if (op.kind !== 'craft') continue;
+        const c = this._tryCraftOp(site, rec, op, chestUid, chests); if (c) return c;
+      }
+    }
+    for (const def of restSlots) { const r = this._tryInstallSlot(site, rec, def, chests, now); if (r) return r; }
+
+    // Priority 9: gather only now, in nearest-first batches and spread across
+    // needed materials; JIT stock is consumed by the build priorities above.
+    const gathered = this._tryGather(site, rec, plan, chestUid);
+    if (gathered && (gathered.ok || gathered.gap !== 'no_raw_need')) return gathered;
+
     // Nothing dispatchable: report the most concrete missing prerequisite.
-    const missingOps = plan.operations.map((op) => op.kind + ':' + (op.output || op.input));
+    const missingOps = (plan.operations || []).map((op) => op.kind + ':' + (op.output || op.input));
     const blocked = Object.keys(L.navigationBlocks).length;
     const gaps = plan.gaps && plan.gaps.length ? plan.gaps.map((g) => g.item + ':' + g.reason).join(',') : null;
     const gap = gaps ? 'production_gap:' + gaps
@@ -1751,8 +2167,10 @@ class ConstructionRuntime {
   }
 
   tick() {
+    this._tickSeq++;
     if (!this.sites.size) return;
     for (const site of this.sites.values()) {
+      site._planCache = null;
       this.reconcile(site);
       // Pre-retrofit (v1 / 1x1 hut / missing bag+cupboard) saved sites are
       // legacy records: kept for honest inspection only, paused, never
@@ -1761,6 +2179,7 @@ class ConstructionRuntime {
       const crewRecs = this._crewRecs(site);
       if (!crewRecs.length) { site.ledger.lastError = { reason: 'crew_missing', at: Date.now() }; continue; }
       this._monitor(site);
+      this._syncSmelting(site);
       const complete = this._allInstalled(site);
       // A site is only declared complete once every physical piece is
       // installed AND the final order's WorkerRunner run has really ended.

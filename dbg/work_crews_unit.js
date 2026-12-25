@@ -154,7 +154,7 @@ function aim(c, tx, tz) {
     let siteId = res.siteId; const site = res.ok ? r.agents.constructions.get(siteId) : null;
     const cancelled = res.ok ? bots.map((b) => { const t = r.botTask(b.id); return t ? t.status + ':' + t.reason : 'no_task'; }) : [];
     let crewIds = res.crew || [];
-    check('W1b /groupbuild shed with 4 free ordinary starter bots turns off active /explore tasks and assigns ALL four as one crew on ONE aimed site (refusing compact for a team of 3+); the generated shed has 42 pieces incl. 12 roof half-wall parapets + 3 required furnaces; no site source list and zero resource rows exist before any streaming',
+    check('W1b /groupbuild shed with 4 free ordinary starter bots turns off active /explore tasks and assigns ALL four as one crew on ONE aimed site (refusing compact for a team of 3+); the generated shed has 42 pieces incl. 12 roof half-wall parapets + 3 required furnaces; each member is issued the crew field kit (plan + stone axe + stone pickaxe) and no site source list/zero resource rows exist before any streaming',
       res.ok && res.command === 'groupbuild' && res.crew.length === 4 && crewIds.includes('crew-1') && crewIds.includes('crew-2') && crewIds.includes('crew-3') && crewIds.includes('crew-4') &&
       (!res.skipped || res.skipped.length === 0) &&
       pre.searches === 4 && pre.tasks.every((t) => /explore .*\/running/.test(t || '')) &&
@@ -164,7 +164,7 @@ function aim(c, tx, tz) {
       site.sources.trees.length === 0 && site.sources.resources.length === 0 && site.sources.hemp.length === 0 && emptyBefore &&
       r.worldView.treeCatalog.size === 0 && r.worldView.resourceCatalog.size === 0 && r.worldView.hempCatalog.size === 0 &&
       r.world.builds.size === 0 && r.world.deployables.size === 0 && r.baseBlueprints.length === 0 && r.agents.bots.size === 4 &&
-      bots.every((b) => inv(b) === 'rock:1,torch:1') &&
+      bots.every((b) => inv(b) === 'build_plan:1,rock:1,stone_axe:1,stone_pickaxe:1,torch:1') && res.crewKit.length === 4 &&
       site.blueprint.style === 'shed' && site.blueprint.parts.length === 42 && site.blueprint.parts.filter((p) => p.type === 'half_wall').length === 12 &&
       site.blueprint.slots.filter((s) => s.required && s.accepts.includes('furnace')).length === 3 &&
       site.ledger.required.crewSize === 4 && site.ledger.required.items.build_plan === 4 && site.ledger.required.items.stone_axe === 4 && site.ledger.required.items.stone_pickaxe === 4 &&

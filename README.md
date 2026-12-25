@@ -6723,6 +6723,9 @@ simultaneous smelting, output/charcoal and a real 200-ore bill in
   **6** for 16 (clamped by the chosen footprint's real whole-tile packing
   capacity). Compact remains the explicit 1×2, 10-piece, 1-furnace, 5-required
   -slot minimum for solo/duo teams only; the sandbox hut is unchanged.
+  **Superseded by the 2026-12-25 revamp below:** furnaces now pack 2–3 per
+  shared foundation bank (one tile for 3 furnaces), and storage shares a tile;
+  the crew-scaled count is no longer footprint-clamped.
 - `/buildrequest` uses the living bots on the assigned builder's team;
   `/groupbuild` uses the crew count; `/teambuild` / `team:<id>` uses
   `max(crew count, living bots on that team)`. For team size **>= 3** explicit
@@ -6740,6 +6743,10 @@ simultaneous smelting, output/charcoal and a real 200-ore bill in
   so a failed larger fit silently fell all the way back to a 2×1 bunk.
 
 ### 4. Bots gather food
+
+**Superseded by the 2026-12-25 revamp below: working bots are never pre-empted
+for low needs; food is boundary eating plus idle/auto work, and bots no longer
+take zero-need damage.**
 
 Discovery's survival state machine now handles working bots as well as idle
 ones. At `min(hunger, water) <= 35` (and not in combat/defence) a bot safely
@@ -6831,6 +6838,10 @@ produce drop 0. Real-Edge physics drops 3/6/9/12/15/60 m verified in
 replicates to observers); debug hook `__island.survival.fall`.
 
 ### 10. Idle bots under strategy auto take real work
+
+**Superseded by the 2026-12-25 revamp below: idle self-directed work is
+universal (no strategy-auto/armament gate, no 3 s grace); see the revamp's
+food/idle section.**
 
 Once a team's armament is complete and there is no close hostile contact /
 active scout / defence / mission / construction / tactical ownership, an idle
@@ -6952,3 +6963,233 @@ server with a huge debounce/autosave interval, changes the clock, runs
   one legacy furnace non-modal Space/close step is stale; `task65_commands` is
   24/24 with its stale operator fixture fixed; some older browser probes assume
   the old 20-stack legacy kit.
+
+
+---
+
+## Owner revamp round (2026-12-25, `feature/bot-work-revamp`)
+
+The owner rejected the previous round's live behaviour: six-bot towers took an
+hour, many bots sat on "work complete"/`low_need`, two crews never finished a
+door/lock, and one furnace sat alone on each foundation tile. The branch is for
+**owner trial**; primary was not edited. This section supersedes the previous
+round's statements about pre-emption (§4), strategy-auto-only idle work (§10)
+and one-furnace-per-tile packing (§3).
+
+### What the frozen live state showed
+
+From a read-only copy of the running state (~62–64 min in): two 6-bot tower
+crews; `build-1` 39/115 parts and `build-2` 114/115 parts, **zero doors and zero
+locks** in the whole world; six furnaces on six separate foundation tiles;
+most bots 100–500 m from base at hunger 0–59. The old scheduler (a) gathered
+the **entire** 22,870-wood bill before raising a wall, one target per round
+trip; (b) built all 115 parts before installing a door and put smelting/locks
+last; (c) smelted on ONE furnace with a waiting bot while three furnaces stood
+idle; (d) pre-empted workers at low need and sent them on long berry searches;
+(e) reserved a whole 3×3 foundation per piece of furniture; and (f) only sent
+the client's 56/64 m scene window for `/teambuild` — both live bases had zero
+ore/hemp rows and build-1's nearest metal/stone/hemp were 124–166 m away, so
+bots spent the first quarter-hour wandering in search.
+
+### 1. Incremental, crew-first construction scheduler (`server/agents/construction.js`)
+
+- **No raw hoarding.** Bots build/craft/smelt from stock already in the chest
+  first and gather only when no ready order is affordable. A **hard foundation
+  gate** still requires every foundation before any wall (an already-built wall
+  on a missing neighbour's edge permanently overlapped that foundation — the
+  old 114/115 dead-end).
+- **Early entrance.** Doorway walls sort first; the real door is crafted and
+  hung **unlocked** as soon as its doorway stands (bench: three physical doors
+  at 143/151/157 s). The Tool Cupboard is installed after the ground-storey
+  walls, before upper storeys/roofs.
+- **Crew field kit.** `/groupbuild` and `/teambuild` issue each crew member
+  missing `stone_axe` + `stone_pickaxe` + reusable `build_plan` from the crew
+  locker at site start (no free items for `/buildrequest` solo builders or
+  combat bots, who still do the real rock-only bootstrap). First workers are
+  productive on tick 1 instead of spending 100–140 s each on bootstrap.
+- **Batch gathering.** Nearest-first batches chain several `chopTree` /
+  `gather` / `pickHemp` steps with one deposit: up to 6 trees, 8 hemp plants or
+  3 nodes. Before any foundation exists, wood trips are one tree; until the
+  entrance door is hung, two trees; then full batches. Batch size is split
+  fairly across currently-free crew (a 2,850-wood remainder is four one-tree
+  trips, not one 6-tree trip with five idle teammates).
+- **Material lanes.** Idle gatherers spread across metal → stone → cloth →
+  wood; once every lane has a claim, extras join the largest uncovered need
+  (wood). A single free worker (solo builder / mixed bootstrap crew) takes
+  wood first so the first foundation goes up immediately. If every known
+  target is already claimed, the bot gets a `waiting_for_<item>` gap instead of
+  exploring the island.
+- **Wide provisioned window.** Build commands now send and accept a 180 m
+  scene window (`client/stages/17-loop-multiplayer.js`, `server/commands.js`):
+  nearby trees, ore, hemp and berries are registered as real world truth and
+  passed as the site's nearest-first source list (with perception/search
+  fallback if a row is genuinely absent). This is what makes far-but-known
+  stone/metal/hemp reachable by planned batch trips instead of blind search.
+- **Claim reservations.** Every order records its planned chest withdrawals so
+  other members cannot promise the same wood/stone/metal twice; the planner
+  also subtracts reserved stock. Plan results are cached per tick and
+  invalidated when an order starts; preflight navigation blocks have a 5 s
+  cooldown instead of a per-tick approach-plan storm.
+
+### 2. Asynchronous, parallel smelting
+
+- The planner's pending smelt output is counted as pipeline stock, so it never
+  queues a second burn or extra ore trip for metal already coming.
+- A `smelt` order now only withdraws fuel + ore, loads both real ore slots
+  explicitly, lights the furnace and **releases the bot**; nobody waits five
+  minutes at a furnace. `smelt_collect` unloads and deposits finished output.
+- Smelting starts only once **all required furnaces are installed**, and the
+  whole remaining demand is split evenly across the installed furnaces (300
+  ore → 100/100/100; 200 → 67/67/66), so three furnaces finish together
+  instead of one furnace hogging a 15-minute solo burn. `_syncSmelting`
+  reconstructs in-flight pipeline state after restore.
+
+### 3. Real doors, real locks, no stranded crew
+
+- Doors are usable immediately (unlocked) while the build runs. The real code
+  locks are installed in the final sweep, after all parts and non-door slots
+  are in place and the `code_lock` items exist (metal was already smelting from
+  ~minute 2). Locking the outer door mid-build stranded outside bots and
+  produced `door_locked`/`door_out_of_range` retry loops; the final sweep keeps
+  deliveries working and still ends with every door locked to the crew code
+  and every living member on its real `authorize_door` list.
+- Door lock/authorize/placement stances no longer require standing at the
+  plinth height: outside terrain is ~0.3 m below the foundation, so the old
+  surface check rejected every outside approach on real ground. Worker and
+  scheduler door approaches now accept either side.
+
+### 4. Dense furniture — no more one-furnace-per-foundation
+
+`server/base-blueprints.js` now packs generated normal bases:
+
+- **Furnace bank:** 3 furnaces on ONE foundation tile at `(-0.80,-0.80)`,
+  `(0.80,-0.80)`, `(0,0.75)`; K=2 uses two on one tile; 4–6 use two bank tiles
+  (2+2 / 3+2 / 3+3). 6-bot tower = 3 furnaces on one tile (bench confirmed all
+  three physically hosted by `foundation:c3r2`). Optional leftover apex/corner
+  positions become optional furnaces on the same tile.
+- **Storage bank:** chest + sleeping bag + Tool Cupboard share ONE tile at
+  `(0.945,0)`, `(-0.89,0)`, `(0.055,0)`; optional storage spots remain
+  whole-tile extras that the crew scheduler does not build.
+- Validation now checks real `DEPLOY_SPECS` footprints inside the tile's inner
+  faces (±1.375 m), pairwise non-overlap, shared `slot.access.cell`, and keeps
+  old whole-tile centre poses valid. `slot.packed`, `rules.packedFurniture`,
+  `rules.maxFurnacesPerTile=3`, `furnitureBanks()` and `arrangeSteppedFurniture`
+  moving banks as units are the new contract. Hut/compact exact templates are
+  untouched. `dbg/packed_furniture_placement_unit.js` (real WorkerRunner +
+  ActionRuntime) placed 7/7 packed layouts
+  (shed 3-on-one, shed 4 across 2 tiles, townhouse solo/crew12, tower crew16
+  6 furnaces on 2 tiles, lodge) from reachable free tiles with zero failures.
+
+### 5. No low-need pauses, no idle sitting
+
+- **Removed** Discovery's working-bot survival pre-emption state machine and
+  **removed bot zero-need health damage/death** (human players still lose
+  1 hp/s at zero hunger/water through the unchanged client rule). Bots keep
+  hunger/water drain and eat/forage behaviour.
+- Boundary eating: idle bots with carried berries eat them quickly through the
+  authoritative `eat` action (`discovery.quickEat`, hysteresis to 60). At
+  order boundaries the bot is never interrupted mid-order.
+- **Universal idle work:** `IdleRecoveryRuntime` no longer gates on strategy
+  auto/armament or a 3 s grace. Any truly idle bot (completed site, non-auto
+  team, ordinary bot, or an active-site crew member with no claim) takes the
+  same low-priority, pre-emptible work: eat → forage/bounded local berry search
+  when hungry → haul surplus to its/team chest (active crews only near the
+  site) → gather wood/stone/cloth near the anchor → bounded work scan → home
+  only when nothing. Active crew with a live claim stays owned by the site.
+  Food search is allowed a wider local ring (to ~46 m) so hungry idle bots
+  actually reach the nearest bush instead of repeating a futile 22 m scan.
+  Active **BaseManager** workers are owned by their running plan (they wait
+  for the manager's next gather/craft order instead of chopping the remaining
+  campaign trees or carrying its ore away); once the manager completes,
+  normal idle work applies. A bot on an active `/walkto` is left alone until
+  the route ends (idle work must not replace the terrain walker underneath a
+  navigation probe/user walk).
+- Result in the bench: **0 low_need pre-empts, 0 `survival*` events, 0 deaths,
+  100 health**, truly idle 1.9 %, and low-priority idle work fills gaps.
+
+### 6. Navigation/planning performance (`server/agents/activities.js`, `nav-world.js`, `terrain-navigation.js`)
+
+- `chooseApproach` tries nearest bearing first, unoccupied stances first,
+  accepts the first near-straight valid stance (else best of two), pre-filters
+  reach, and memoises exact paths for 6 s within a world/overlay revision.
+- `nav-world.findPath`: static component prefilter skips disconnected goal
+  choices before A*; terrain components are computed once per navigator;
+  per-door-signature context sharing; cell-indexed goal snapping;
+  `requireGoalY` skips wrong-storey goals; faster A* heuristic/buffers; faster
+  local graph build. `terrain-navigation` skips full replans for
+  structure-only revisions when the remaining route/doors are still valid.
+  `findPath` also recovers a planning origin a few centimetres off the layered
+  graph at a doorway threshold (snap to the nearest real same-storey free node
+  within 1.8 m, never teleport the body) — this removes the `start_blocked`
+  loop when a builder stands in the doorway of the packed 3×3 shed and tries
+  to collect its furnaces.
+- Probe on the real 6-bot tower fixture: pristine cold approach 82.8 s / 384
+  `findPath` → 0.19–0.31 s / 162 cold, 2–4 ms warm. Reference parity 9/9.
+  Remaining hotspot (follow-up): local-graph/ctx rebuild per structure or
+  door-state revision; caching graphs across door toggles is the next lever.
+
+### 7. Explicit `/basegen` style is honoured before downgrade
+
+Dense furniture made stepped single-storey fits succeed more often, which
+turned an explicit `/basegen townhouse` on a slope into a single-storey stepped
+lodge. Explicit styles now try (1) the requested style player-legally,
+(2) the same requested style on the historical shared-level-with-skirts fit
+(so townhouse/tower keep their real stairs), and only then downgrade
+(3) other styles player-legally/legacy, then compact, then the sandbox hut.
+
+### Verification (this round)
+
+- **Independent 6-bot tower benchmark** (`node dbg/crew_revamp_bench.js`,
+  fixed seed, far-ish resources, `/team_create 6 4` + `/teambuild 4 tower`,
+  100 ms fake ticks):
+  - baseline `5f5ed0a`: stuck at **16/115 parts, 1/14 slots, 0 walls/doors/
+    locks/furnaces** after 10 sim min (16 foundations + chest only); two bots
+    never found stone; 6 low-need pre-empts.
+  - revamp auto (180 m window): **COMPLETE 115/115 parts, 14/14 slots at
+    592.5 s sim (43.5 s wall)**; an earlier snapshot of the same code family
+    completed at 623.0 s sim / 57.2 s wall. First foundation 39.0 s; three
+    physical doors 143.2/151.4/156.8 s; all three furnaces on the **same**
+    foundation tile by 128.2 s; code locks 567.3–570.5 s; all doors authorized
+    592.4 s; 0 low-need pre-empts, 0 deaths, min health 100, truly idle 0.9 %.
+  - old 56/64 m window control: also completes but **994.5 s sim** (first
+    foundation 155.5 s, first door 248.4 s) — the wider window saves ~37 % sim
+    time and lands the first foundation 4× sooner.
+  - JSON/logs: `.qwen/bench_runs/revamp-auto.json` (worktree),
+    `.qwen/revamp_auto.log`, `.qwen/bench_runs/revamp-oldscene.json`; harness
+    `dbg/crew_revamp_bench.js` (not part of the `*_unit.js` sweep).
+- New/updated probes: `owner_feedback_perf_unit.js` (approach probe, 9/9 with
+  `--reference`), `owner_feedback_basegen_unit.js` 11/11,
+  `base_blueprints_unit.js` 50/50, `stepped_foundations_unit.js` 59/59,
+  `owner_feedback_bots_unit.js` 24/24, `owner_feedback_survival_unit.js` 32/32,
+  `idle_home_unit.js` 9/9, `slice_c_unit.js` 21/21, `work_crews_unit.js`
+  11/11, `bootstrap_parallel_unit.js` (BP1c/BP3c allow ≤2 transient route
+  retries while still requiring the complete site and zero leftover claims),
+  `bot_build_parity_unit.js` 46/46, `nav_interior_unit.js` 21/21,
+  `terrain_navigation_unit.js` 11/11, `worker_unit.js` 31/31,
+  `stepped_construction_e2e_unit.js` 5/5, `construction_b_unit.js` 25/25,
+  `campaign_unit.js` 13/13, `packed_furniture_placement_unit.js` 7/7.
+- **Final full sequential `dbg/*_unit.js` sweep after all edits: 78/78 probes
+  exit 0, zero FAIL lines** (`.qwen/lead_sweep3/summary.txt` in the worktree).
+- Real **browser/Edge required suite was not run**: port 8021 and the owner's
+  live server/state occupied the single shared slot throughout; no server we
+  started was left running. The packed-furniture layouts were verified by
+  blueprint validation + `packed_furniture_placement_unit.js` 7/7 + bench
+  host-tile checks, not by a fresh screenshot.
+
+### Known limits / follow-ups
+
+- A complete 6-bot 115-piece tower still takes ~10.4 sim minutes on the far
+  bench fixture; the 3-door/300-ore seed's 5-minute real smelt plus 115 build
+  actions set a floor. First foundation/door/furnace are now 0.7/2.4/2.1
+  minutes; the remaining wall time is mostly late local-graph rebuilds per
+  structure/door revision.
+- Idle food search now reaches nearby bushes, but bots still only eat
+  **carried** berries at an idle boundary; there is no automatic
+  chest-withdraw-and-eat order for a crew that never foraged. Bots no longer
+  lose health at zero needs, so this is cosmetic/roleplay, not a stall.
+- Tool Cupboard authorization is one real walk per crew member once installed;
+  optional storage slots and unfinished half-wall LOD/collision work are
+  unchanged.
+- `nav_interior_unit` I13 regression was traced to explicit `/basegen
+  townhouse` being downgraded to a stepped single-storey lodge; fixed by the
+  explicit-style ordering above (not by weakening the test).

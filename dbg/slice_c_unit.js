@@ -1,6 +1,6 @@
 'use strict';
 // Slice C deterministic probe: limited knowledge, exploration, utility choice,
-// survival pre-emption/eating, and a no-source ordinary builder.
+// boundary eating (low needs never pre-empt an active run), and a no-source ordinary builder.
 // Run from repository root: node dbg/slice_c_unit.js
 const { Room } = require('../server/room');
 const { TerrainNavigator } = require('../server/agents/terrain-navigation');
@@ -170,63 +170,95 @@ function addClient(r) {
       r.agents.knowledge.release(rec.id, pick.key);
     }
 
-    // ---------------- 5. low-need pre-emption + eat with hysteresis + resume same run -------------
+    // ---------------- 5. low needs never pre-empt work; food is a boundary task -------------
+    // Owner revamp: a bot on a worker run is NEVER interrupted for low needs and
+    // server bots take no zero-need health damage. Food is a normal task /
+    // boundary action: when genuinely idle with carried berries it eats them
+    // through the authoritative eat action until the lowNeedExit hysteresis;
+    // with none carried, idle auto work forages real berries as a low-priority
+    // job (which real work can pre-empt).
     {
-      const r = mk('slicec_survival', { trees: [{ index: 5, x: 4, y: FLAT, z: 0, radius: 0.8, species: 1 }] });
+      const r = mk('slicec_boundary_eat', { trees: [{ index: 5, x: 4, y: FLAT, z: 0, radius: 0.8, species: 1 }] });
       r.enableActivities();
       r.spawnBot({ id: 'bot-surv', name: 'Survivor', teamId: 'blue', position: [0, FLAT, 0], yaw: 0,
         loadout: { tool: 'stone_axe', items: [{ id: 'stone_axe', count: 1 }, { id: 'berries', count: 6 }] } });
       const rec = r.agents.get('bot-surv'), d = r.agents.discovery;
       const started = r.botRunScript('bot-surv', [{ type: 'chopTree', treeIndex: 5, hits: 10 }]);
       rec.player.hunger = 30; rec.player.water = 50;
-      let sawInterrupt = false, sawEat = false, sawResume = false, maxEaten = 0;
-      for (let i = 0; i < 500; i++) {
+      let sawInterrupted = false, doneAt = -1, sawEatAction = false, ate = false, minHealth = 100, doneTask = null;
+      for (let i = 0; i < 700; i++) {
         step(r, 100);
-        const task = r.botTask('bot-surv'), snap = d.snapshot().bots.find((b) => b.botId === 'bot-surv');
-        if (task && task.status === 'interrupted') sawInterrupt = true;
-        if (snap && snap.survival) { sawEat = true; maxEaten = Math.max(maxEaten, snap.survival.eaten); }
-        if (sawInterrupt && task && task.status === 'running' && task.id === started.runId) sawResume = true;
-        if (sawResume && i > 100) break;
+        const task = r.botTask('bot-surv'), act = r.botAction('bot-surv');
+        if (task && task.status === 'interrupted') sawInterrupted = true;
+        if (act && act.type === 'eat') sawEatAction = true;
+        minHealth = Math.min(minHealth, rec.player.health);
+        if (r.agents.events.some((e) => e.type === 'discovery:auto_eat_started' && e.botId === 'bot-surv')) ate = true;
+        if (doneAt < 0 && task && task.id === started.runId && task.status === 'done') { doneAt = i; doneTask = task; }
+        if (ate && !d.survival.has('bot-surv') && d.stats.berriesEaten >= 6 && i > 10) break;
       }
       const task = r.botTask('bot-surv'), tree = r.world.trees.get(5);
-      check('low needs pre-empt the active worker run before a critical level: the bot eats real carried berries through the authoritative action until hysteresis, then resumes the SAME interrupted run',
-        started.ok && sawInterrupt && sawEat && sawResume && task && task.id === started.runId && task.status !== 'failed' && rec.player.hunger > 30 && rec.player.water > 50 &&
-        count(rec, 'berries') === 0 && d.stats.preempts === 1 && d.stats.berriesEaten === 6 && d.stats.resumed === 1 && tree && tree.health < 20,
-        { started, sawInterrupt, sawEat, sawResume, hunger: rec.player.hunger, water: rec.player.water, berries: count(rec, 'berries'), stats: d.stats, task: task && { id: task.id, status: task.status, reason: task.reason }, tree });
-      // Low needs with NO carried food (owner items 4 + 8, supersedes the old
-      // "never abandon work for an unknown meal" rule): the bot pre-empts its
-      // worker run at a safe point, picks REAL berries from real bushes with
-      // the authoritative pick_berry action, eats them through the
-      // authoritative eat action until hysteresis (need >= lowNeedExit 60),
-      // then resumes the SAME interrupted run and finishes the work. It never
-      // reaches zero hunger/water, so the zero-need health drain never fires.
-      const r2 = mk('slicec_no_carried_food', { trees: [{ index: 5, x: 4, y: FLAT, z: 0, radius: 0.8, species: 1 }],
+      const lowNeedEvents = r.agents.events.filter((e) => e.botId === 'bot-surv' && (/worker:interrupted/.test(e.type) || /discovery:survival_/.test(e.type)));
+      check('B1 a working bot at low hunger (30) with 6 carried berries is NOT interrupted: the run finishes untouched (no worker:interrupted low_need, no pre-emption events, min health 100), the tree is really chopped; only after the run is done does the idle bot eat all 6 carried berries through the authoritative eat action (autoMeals>=1, berriesEaten=6, hunger back to >= 59, health stays 100)',
+        started.ok && doneAt >= 0 && doneTask && doneTask.id === started.runId && doneTask.status === 'done' && doneTask.reason == null && !sawInterrupted && lowNeedEvents.length === 0 && ate && sawEatAction &&
+        d.stats.berriesEaten === 6 && d.stats.autoMeals >= 1 && count(rec, 'berries') === 0 && rec.player.hunger >= 59 && rec.player.water > 70 && minHealth === 100 && rec.player.health === 100 &&
+        rec.player.alive !== false && tree && tree.health < 20,
+        { started, doneAt, doneTask: doneTask && { id: doneTask.id, status: doneTask.status, reason: doneTask.reason }, sawInterrupted, lowNeedEvents: lowNeedEvents.map((e) => e.type + ':' + (e.reason || '')), ate, sawEatAction, hunger: rec.player.hunger, water: rec.player.water, berries: count(rec, 'berries'), stats: d.stats, task: task && { id: task.id, name: task.name, status: task.status, reason: task.reason }, tree: tree && tree.health });
+
+      // No carried food: the working bot still finishes its order untouched.
+      // Only after the order ends does idle auto work forage real berries from
+      // the known bushes (low-priority 'discover berries' job, authoritative
+      // pick_berry), eat them via the authoritative eat action to >= 60
+      // hysteresis, and top the carried reserve back up.
+      const r2 = mk('slicec_boundary_forage', { trees: [{ index: 5, x: 4, y: FLAT, z: 0, radius: 0.8, species: 1 }],
         berries: [{ id: 'berry-10', x: 2, y: FLAT, z: 1, radius: 0.6, scale: 1, yaw: 0 }, { id: 'berry-20', x: -2, y: FLAT, z: 1, radius: 0.6, scale: 1, yaw: 0 }] });
       r2.enableActivities();
       r2.spawnBot({ id: 'bot-nf', name: 'NoFood', teamId: 'blue', position: [0, FLAT, 0], yaw: 0, loadout: { tool: 'stone_axe', items: [{ id: 'stone_axe', count: 1 }] } });
       const nf = r2.agents.get('bot-nf'), d2 = r2.agents.discovery;
       nf.player.hunger = 20; nf.player.water = 20;
       const nfRun = r2.botRunScript('bot-nf', [{ type: 'chopTree', treeIndex: 5, hits: 10 }]);
-      let nfInterrupted = false, nfResumed = false, nfMinHealth = 100, nfMinNeed = 20, nfNeedAfter = 0, nfPicked = 0;
-      for (let i = 0; i < 1200; i++) {
+      let nfInterrupted = false, nfDone = false, nfForageLow = false, nfMinHealth = 100, nfNeedAfter = 0, nfEatenAtDone = 0, nfSlicesAtDone = 0;
+      const nfSlices = () => ['berry-10', 'berry-20'].reduce((n, id) => { const b = r2.world.berries.get(id); return n + (b && b.picked ? Object.keys(b.picked).length : 0); }, 0);
+      for (let i = 0; i < 1800; i++) {
         step(r2, 100);
         const t = r2.botTask('bot-nf');
         nfMinHealth = Math.min(nfMinHealth, nf.player.health);
-        nfMinNeed = Math.min(nfMinNeed, Math.min(nf.player.hunger, nf.player.water));
-        nfPicked = Math.max(nfPicked, d2.stats.survivalBerriesPicked || 0);
-        if (t && t.id === nfRun.runId && t.status === 'interrupted') nfInterrupted = true;
-        if (nfInterrupted && t && t.id === nfRun.runId && (t.status === 'running' || t.status === 'done')) nfResumed = true;
-        if (nfResumed && !d2.survival.has('bot-nf')) nfNeedAfter = Math.max(nfNeedAfter, Math.min(nf.player.hunger, nf.player.water));
-        if (nfResumed && t && t.status === 'done') break;
+        if (t && t.status === 'interrupted') nfInterrupted = true;
+        if (t && t.id === nfRun.runId && t.status === 'done') {
+          if (!nfDone) { nfDone = true; nfEatenAtDone = d2.stats.berriesEaten; nfSlicesAtDone = nfSlices(); }
+        }
+        if (nfDone && t && t.id !== nfRun.runId && t.lowPriority === true && /^discover /.test(t.name || '')) nfForageLow = true;
+        if (nfDone && !d2.survival.has('bot-nf') && d2.stats.berriesEaten >= 8) nfNeedAfter = Math.max(nfNeedAfter, Math.min(nf.player.hunger, nf.player.water));
+        if (nfDone && nfNeedAfter >= 60 && d2.stats.berriesEaten >= 8 && !d2.survival.has('bot-nf') && i > 0) break;
       }
-      const nfTask = r2.botTask('bot-nf'), nfTree = r2.world.trees.get(5);
-      const nfSlices = (r2.world.berries.get('berry-10').picked ? Object.keys(r2.world.berries.get('berry-10').picked).length : 0) + (r2.world.berries.get('berry-20').picked ? Object.keys(r2.world.berries.get('berry-20').picked).length : 0);
-      check('without carried food a low-need builder no longer ignores its needs: it pre-empts the worker run, picks real berries from real bushes (authoritative pick_berry), eats them via the authoritative eat action back to >= 60 hysteresis, then resumes and completes the SAME interrupted run; hunger/water never hit zero, health stays 100 and no food is invented',
-        nfRun.ok && nfInterrupted && nfResumed && nfTask && nfTask.id === nfRun.runId && nfTask.status === 'done' && nfTask.reason == null &&
-        d2.stats.preempts === 1 && d2.stats.survivalForages >= 2 && nfPicked >= 6 && nfSlices === nfPicked && d2.stats.berriesEaten >= 6 && d2.stats.resumed === 1 &&
-        nfNeedAfter >= 60 && nfMinNeed > 0 && nfMinHealth === 100 && nf.player.alive !== false && nf.player.health === 100 &&
-        nfTree && nfTree.health < 20 && nf.player.hunger >= 60 && nf.player.water >= 60,
-        { run: nfRun, nfTask: nfTask && [nfTask.id, nfTask.status, nfTask.reason], nfInterrupted, nfResumed, nfPicked, nfSlices, nfMinHealth, nfMinNeed, nfNeedAfter, stats: d2.stats, hunger: nf.player.hunger, water: nf.player.water, berries: count(nf, 'berries'), tree: nfTree && nfTree.health, survival: d2.survival.get('bot-nf') || null });
+      const nfTask = r2.botTask('bot-nf'), nfTree = r2.world.trees.get(5), nfLowEvents = r2.agents.events.filter((e) => e.botId === 'bot-nf' && /worker:interrupted|discovery:survival_/.test(e.type));
+      check('B2 without carried food a low-need working bot is still NOT interrupted and eats nothing mid-order (0 berries eaten / 0 slices picked when the run completes, no worker:interrupted, min health 100); after the order ends, idle auto work forages real berries as a low-priority job (authoritative pick_berry from the real bushes), eats them through the authoritative eat action back to >= 60 hysteresis, tops the reserve back up and the tree was really felled',
+        nfRun.ok && nfDone && !nfInterrupted && nfLowEvents.length === 0 && nfEatenAtDone === 0 && nfSlicesAtDone === 0 && nfForageLow &&
+        d2.stats.berriesEaten >= 8 && nfNeedAfter >= 60 && count(nf, 'berries') >= 2 && nfSlices() === count(nf, 'berries') + d2.stats.berriesEaten &&
+        nfMinHealth === 100 && nf.player.alive !== false && nf.player.health === 100 && nfTree && nfTree.health < 20 && nf.player.hunger >= 60 && nf.player.water >= 60,
+        { run: nfRun, nfDone, nfInterrupted, nfLowEvents: nfLowEvents.map((e) => e.type + ':' + (e.reason || '')), nfForageLow, nfEatenAtDone, nfSlicesAtDone, nfPicked: nfSlices(), nfNeedAfter, nfMinHealth, stats: d2.stats, hunger: nf.player.hunger, water: nf.player.water, berries: count(nf, 'berries'), tree: nfTree && nfTree.health, task: nfTask && [nfTask.name, nfTask.status, nfTask.reason] });
+
+      // Zero-need working bot: even with needs pinned at 0 it keeps working,
+      // never loses health and never dies. Afterwards it still isn't force-fed
+      // mid-order (there is nothing carried anyway).
+      const r3 = mk('slicec_zero_need_work', { trees: [{ index: 5, x: 4, y: FLAT, z: 0, radius: 0.8, species: 1 }] });
+      r3.enableActivities();
+      r3.spawnBot({ id: 'bot-zero', name: 'Zero', teamId: 'blue', position: [0, FLAT, 0], yaw: 0, loadout: { tool: 'stone_axe', items: [{ id: 'stone_axe', count: 1 }] } });
+      const zero = r3.agents.get('bot-zero'), dz = r3.agents.discovery;
+      zero.player.hunger = 0; zero.player.water = 0;
+      const zRun = r3.botRunScript('bot-zero', [{ type: 'chopTree', treeIndex: 5, hits: 3 }]);
+      let zHealth = 100, zInterrupted = false;
+      for (let i = 0; i < 300; i++) {
+        step(r3, 100);
+        const t = r3.botTask('bot-zero');
+        zHealth = Math.min(zHealth, zero.player.health);
+        if (t && t.status === 'interrupted') zInterrupted = true;
+        if (t && t.id === zRun.runId && t.status === 'done' && i > 2) break;
+      }
+      const zTask = r3.botTask('bot-zero');
+      check('B3 a working bot at hunger 0 / water 0 is not interrupted and takes no zero-need damage: the order completes (no worker:interrupted), health stays exactly 100, the bot stays alive in the roster and both needs stay clamped at 0',
+        zRun.ok && zTask && zTask.id === zRun.runId && zTask.status === 'done' && !zInterrupted && zHealth === 100 && zero.player.health === 100 && zero.player.alive === true &&
+        r3.agents.bots.has('bot-zero') && zero.player.hunger === 0 && zero.player.water === 0 && r3.agents.events.filter((e) => e.type === 'survival:bot_died').length === 0 && dz.stats.berriesEaten === 0,
+        { run: zRun, task: zTask && [zTask.id, zTask.status, zTask.reason], zInterrupted, zHealth, health: zero.player.health, alive: zero.player.alive, hunger: zero.player.hunger, water: zero.player.water, stats: dz.stats });
     }
 
     // ---------------- 6. /explore and /knowledge: the ordinary in-game way to start/inspect ---------
@@ -269,6 +301,30 @@ function addClient(r) {
         site.ok && snap && snap.status === 'complete' && snap.progress.partsInstalled === 10 && snap.progress.slotsInstalled === 5 && r.world.builds.size === 10 && r.world.deployables.size === 5 &&
         snap.sources.trees.length === 0 && snap.sources.resources.length === 0 && snap.sources.hemp.length === 0 && r.agents.knowledge.snapshot(b.id).fresh.length > 0 && ticks < 8000,
         { ok: site.ok, reason: site.reason, ticks, progress: snap && snap.progress, gap: s && s.ledger.lastError, builds: r.world.builds.size, deploys: r.world.deployables.size, stats: r.agents.discovery.stats });
+      // Owner revamp: once the site is complete the crew member is no longer
+      // owned by construction; universal idle work hands it real low-priority
+      // self-directed work (food / gather / haul / local search) instead of
+      // leaving it at "work complete".
+      let idleWork = null, postHomeWalk = false, postAutoEvents = [];
+      const evMark = r.agents.events.length;
+      for (let k = 0; k < 500 && !idleWork; k++) {
+        step(r, 100);
+        const ev = r.agents.events;
+        for (let q = evMark; q < ev.length; q++) {
+          const e = ev[q];
+          if (e.botId !== b.id) continue;
+          if (e.type === 'idle:auto_work') postAutoEvents.push(e.kind + ':' + (e.item || ''));
+          if (e.type === 'idle:return_home') postHomeWalk = true;
+        }
+        const t = r.botTask(b.id), idleSt = r.agents.idle.describe(b.id);
+        if (t && t.lowPriority === true && t.status === 'running' && /^(discover |explore |haul to chest)/.test(t.name || '') && idleSt && idleSt.status === 'auto_work') {
+          idleWork = { name: t.name, lowPriority: true, stepTypes: t.steps.map((x) => x.type) };
+        }
+      }
+      const still = r.getConstructionSite(site.siteId);
+      check('after the real no-source site completes, its builder crew member gets universal idle work: the site stays complete and the bot starts a low-priority self-directed run (discover/explore/haul) with idle status auto_work (and does not just walk home first)',
+        site.ok && still && still.status === 'complete' && !!idleWork && idleWork.lowPriority === true && !postHomeWalk && r.agents.events.some((e) => e.botId === b.id && e.type === 'idle:auto_work'),
+        { ok: site.ok, status: still && still.status, idleWork, postAutoEvents, postHomeWalk, idle: r.agents.idle.describe(b.id), stats: r.agents.discovery.stats, task: r.botTask(b.id) && [r.botTask(b.id).name, r.botTask(b.id).status, r.botTask(b.id).lowPriority] });
       // Same ledger still survives export/restore: complete site stays complete, knowledge still there.
       if (site.ok) {
         const saved = JSON.parse(JSON.stringify(r.exportState()));

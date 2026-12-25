@@ -304,6 +304,45 @@ function doorOperableBy(door, botId) {
   return false;
 }
 
+// Connected components of the static terrain grid. `nav.edges` is immutable
+// after TerrainNavigator._build(), so the result is cached on the navigator
+// and shared by every NavWorld / door-passability ctx built on it. Returns
+// `dense[id]`: >= 0 is a dense component index in [0, count); < 0 marks an
+// isolated terrain node (-1 - id) that no edge touches.
+function terrainComponents(nav) {
+  if (nav._terrainComponents && nav._terrainComponents.edges === nav.edges) return nav._terrainComponents;
+  const t0 = Date.now();
+  const count = nav.count, cols = nav.cols, edges = nav.edges;
+  const parent = new Int32Array(count);
+  for (let i = 0; i < count; i++) parent[i] = i;
+  const find = (i) => { let r = i; while (parent[r] !== r) r = parent[r]; while (parent[i] !== r) { const p = parent[i]; parent[i] = r; i = p; } return r; };
+  for (let cur = 0; cur < count; cur++) {
+    const mask = edges[cur];
+    if (!mask) continue;
+    for (let d = 0; d < 8; d++) {
+      if (!(mask & (1 << d))) continue;
+      const nid = cur + DIRS[d].dz * cols + DIRS[d].dx;
+      let a = cur, b = nid;
+      while (parent[a] !== a) { parent[a] = parent[parent[a]]; a = parent[a]; }
+      while (parent[b] !== b) { parent[b] = parent[parent[b]]; b = parent[b]; }
+      if (a !== b) parent[b] = a;
+    }
+  }
+  const dense = new Int32Array(count);
+  const rootToDense = new Int32Array(count).fill(-1);
+  let n = 0;
+  for (let i = 0; i < count; i++) {
+    if (!edges[i]) { dense[i] = -1 - i; continue; }
+    const r = find(i);
+    let id = rootToDense[r];
+    if (id < 0) { id = n++; rootToDense[r] = id; }
+    dense[i] = id;
+  }
+  const out = { edges, dense, count: n, buildMs: Date.now() - t0 };
+  nav._terrainComponents = out;
+  return out;
+}
+
 // ---- NavWorld --------------------------------------------------------------
 class NavWorld {
   constructor(room, options = {}) {
@@ -616,9 +655,28 @@ class NavWorld {
     return graph;
   }
 
+  // Identity of everything the layered context (and findPath's door gates and
+  // failure hints) depends on for one bot: per door, whether it is passable,
+  // whether it is free-open (not leased by another bot) and whether this bot
+  // may operate it. autoDoors is part of the prefix. Two bots with the same
+  // signature get identical graphs and identical routes for the same
+  // start/goal/overlay, so a crew shares one ctx (and its static connectivity
+  // components + allowed-node mask) whenever no door distinguishes them, and
+  // callers may also share memoized routes across their ids.
+  doorSignature(botId, autoDoors, reservedDoors = null) {
+    const doors = this.doors;
+    let sig = autoDoors ? 'A' : 'a';
+    for (let i = 0; i < doors.length; i++) {
+      const d = doors[i], reserved = !!(reservedDoors && reservedDoors.has(d.uid));
+      const openFree = d.open && !reserved, operable = doorOperableBy(d, botId);
+      const passable = openFree || (autoDoors && operable);
+      sig += '|' + d.uid + (passable ? 'P' : 'p') + (openFree ? 'O' : 'o') + (operable ? 'E' : 'e');
+    }
+    return sig;
+  }
+
   _getContext(botId, autoDoors, reservedDoors = null) {
-    const reservedKey = reservedDoors && reservedDoors.size ? [...reservedDoors].sort().join(',') : '';
-    const key = (botId || '') + '|' + (autoDoors ? 1 : 0) + (reservedKey ? '|r:' + reservedKey : '');
+    const key = this.doorSignature(botId, autoDoors, reservedDoors);
     let ctx = this._ctxCache.get(key);
     if (ctx) return ctx;
     const graphs = []; let total = 0;
@@ -661,6 +719,70 @@ class NavWorld {
     for (let li = 0; li < ctx.total; li++) { const nd = ctx.nodes[li]; if (this._localPointFree(nd.x, nd.z, overlay)) allowed[li] = 1; }
     this._allowedCache = { overlay, ctx, allowed };
     return allowed;
+  }
+
+  // Static connectivity of the combined terrain + layered-local state graph
+  // for one door-passability context (door state is already baked into ctx;
+  // the transient scenery overlay is deliberately ignored here). Every edge
+  // A* can ever traverse is unioned, and edges are treated as undirected so
+  // the result over-approximates real reachability: two states in different
+  // components can never be connected, even without overlay blocking. This
+  // lets findPath skip unreachable goal choices (for example a roof/parapet
+  // stance whose upper-storey graph block has no stair connection) in O(1)
+  // instead of exhausting the local A* before falling back to the next goal
+  // choice.
+  //
+  // The terrain grid (~1.1M nodes on the real island) is static per navigator
+  // and independent of door passability / structure world, so its component
+  // ids are computed once per TerrainNavigator and shared by every NavWorld and
+  // every ctx. A ctx only unions its local nodes + terrain connectors against
+  // those terrain component ids (a few thousand nodes), which keeps per-world
+  // rebuilds cheap.
+  _staticComponents(ctx) {
+    if (ctx.staticComponents) return ctx.staticComponents;
+    const nav = this.nav, total = ctx.total;
+    const tc = terrainComponents(nav);
+    const T = tc.count, dense = tc.dense;
+    // Terrain nodes without any edge are isolated and can never be A* states;
+    // give the few that local connectors reference their own pseudo component.
+    const negIds = new Map();
+    const noteTid = (tid) => { if (tid >= 0) { const c = dense[tid]; if (c < 0 && !negIds.has(c)) negIds.set(c, negIds.size); } };
+    for (let li = 0; li < total; li++) noteTid(ctx.terrainOfLocal[li]);
+    for (const tid of ctx.terrainConnectors.keys()) noteTid(tid);
+    const parent = new Int32Array(T + total + negIds.size);
+    for (let i = 0; i < parent.length; i++) parent[i] = i;
+    const find = (i) => { let r = i; while (parent[r] !== r) r = parent[r]; while (parent[i] !== r) { const p = parent[i]; parent[i] = r; i = p; } return r; };
+    const union = (a, b) => { a = find(a); b = find(b); if (a !== b) parent[b] = a; };
+    const terrainNode = (tid) => { const c = dense[tid]; return c >= 0 ? c : T + total + negIds.get(c); };
+    for (let li = 0; li < total; li++) {
+      const adj = ctx.adj[li];
+      for (let k = 0; k < adj.length; k++) union(T + li, T + adj[k].to);
+      const tid = ctx.terrainOfLocal[li];
+      if (tid >= 0) union(T + li, terrainNode(tid));
+    }
+    for (const [tid, list] of ctx.terrainConnectors) { const tn = terrainNode(tid); for (const e of list) union(tn, T + e.li); }
+    const terrainRoots = new Int32Array(T);
+    for (let c = 0; c < T; c++) terrainRoots[c] = find(c);
+    const local = new Int32Array(total);
+    for (let li = 0; li < total; li++) local[li] = find(T + li);
+    const negRoots = new Map();
+    for (const [c, idx] of negIds) negRoots.set(c, find(T + total + idx));
+    ctx.staticComponents = { dense, terrainRoots, local, negRoots };
+    return ctx.staticComponents;
+  }
+
+  // Concrete hint when a closed, non-operable door is the obvious blocker.
+  _doorFailureHint(relevantClusters, botId, reservedDoors) {
+    let lockedUid = null, needsCodeUid = null;
+    for (const d of this.doors) {
+      if (relevantClusters.size && !relevantClusters.has(d.clusterId)) continue;
+      if ((d.open && !(reservedDoors && reservedDoors.has(d.uid))) || doorOperableBy(d, botId)) continue;
+      if (d.lock && d.lock.locked) { if (!lockedUid) lockedUid = d.uid; }
+      else if (d.lock && !d.lock.locked) { if (!needsCodeUid) needsCodeUid = d.uid; }
+    }
+    if (lockedUid) return { reason: 'door_locked', doorUid: lockedUid };
+    if (needsCodeUid) return { reason: 'door_needs_code', doorUid: needsCodeUid };
+    return null;
   }
 
   // Scenery overlay with the duplicate circles of real furnace deployables
@@ -726,6 +848,29 @@ class NavWorld {
   // next nearest surface at that point.
   _snapNodes(g, x, z, filter, radius = 2.2) {
     const out = [];
+    // Only scan the GRID cells overlapping the snap disc instead of every
+    // local node (the lattice can hold ~15k nodes in a large base; this is
+    // called for every goal candidate). Nodes are created row-major, so
+    // visiting cells in the same order + the same distance sort yields the
+    // same list as the full scan.
+    if (Array.isArray(g.cellNodes) && Number.isFinite(g.gx0) && Number.isFinite(g.gz0)) {
+      const ix0 = Math.max(0, Math.floor((x - radius - g.gx0) / GRID) - 1);
+      const ix1 = Math.min(g.cols - 1, Math.ceil((x + radius - g.gx0) / GRID) + 1);
+      const iz0 = Math.max(0, Math.floor((z - radius - g.gz0) / GRID) - 1);
+      const iz1 = Math.min(g.rows - 1, Math.ceil((z + radius - g.gz0) / GRID) + 1);
+      for (let iz = iz0; iz <= iz1; iz++) for (let ix = ix0; ix <= ix1; ix++) {
+        const list = g.cellNodes[iz * g.cols + ix];
+        if (!list) continue;
+        for (let k = 0; k < list.length; k++) {
+          const ni = list[k], nd = g.nodes[ni];
+          if (!filter(nd)) continue;
+          const d = Math.hypot(nd.x - x, nd.z - z);
+          if (d <= radius) out.push({ ni, d });
+        }
+      }
+      out.sort((a, b) => a.d - b.d);
+      return out;
+    }
     for (let i = 0; i < g.nodes.length; i++) {
       const nd = g.nodes[i]; if (!filter(nd)) continue;
       const d = Math.hypot(nd.x - x, nd.z - z); if (d <= radius) out.push({ ni: i, d });
@@ -870,6 +1015,11 @@ class NavWorld {
     const autoDoors = options.autoDoors !== false;
     const botId = options.botId !== undefined && options.botId !== null ? String(options.botId) : null;
     const reservedDoors = options.reservedDoorUids ? new Set(Array.from(options.reservedDoorUids, String)) : null;
+    // Optional exact-surface requirement for callers such as chooseApproach:
+    // local goal choices on another storey are skipped before A* instead of
+    // being reached and rejected by the caller afterwards. A terrain-only
+    // choice keeps its old behaviour (it reports no y).
+    const requireGoalY = options.requireGoalY !== undefined && options.requireGoalY !== null && Number.isFinite(Number(options.requireGoalY)) ? Number(options.requireGoalY) : null;
 
     if (!this.hasLocal) {
       // No usable structures: the slice-1 terrain planner answers unchanged.
@@ -886,24 +1036,54 @@ class NavWorld {
     { const sw = this._graphAt(ctx, sx, sz); if (sw) relevantClusters.add(sw.g.clusterId); }
 
     // ---- start resolution ----
-    const sr = this._resolveStart({ x: sx, y: sy, z: sz }, ctx, overlay);
-    if (!sr.ok) return fail(sr.reason);
     let startState;
-    if (sr.local) {
-      startState = nav.count + sr.graphOffset + sr.localIndex;
-      const sli = startState - nav.count;
-      if (allowed && !allowed[sli]) return fail('start_blocked');
-    } else {
-      if (!nav._pointWalkable(sx, sz)) return fail('start_not_walkable');
-      if (overlay && !nav._pointObstacleFree(sx, sz, overlay)) return fail('start_blocked');
-      const sn = nav._nearestConnectedNode({ x: sx, z: sz }, 3, overlay);
-      if (!sn) return fail('start_not_walkable');
-      startState = sn.id;
+    let sr = this._resolveStart({ x: sx, y: sy, z: sz }, ctx, overlay);
+    // Doorway-threshold recovery, built in for every caller (WorkerRunner's
+    // chooseApproach used to bypass TerrainWalker's own recovery): a body a few
+    // centimetres off the layered graph — typically standing exactly in a
+    // door opening after hanging/using a door — has no local start node within
+    // 0.45 m and every plan fails start_blocked. Plan from the nearest real
+    // same-storey free node within 1.8 m instead; the body still has to walk
+    // there through the normal walker (no teleport).
+    if (!sr.ok && (sr.reason === 'start_blocked' || sr.reason === 'start_not_walkable')) {
+      let best = null, bestD = 1.8;
+      for (let li = 0; li < ctx.total; li++) {
+        const nd = ctx.nodes[li];
+        if (Math.abs(nd.y - sy) > 0.35) continue;
+        const d = Math.hypot(nd.x - sx, nd.z - sz);
+        if (d >= bestD) continue;
+        if (allowed && !allowed[li]) continue;
+        if (overlay && !this._localPointFree(nd.x, nd.z, overlay)) continue;
+        best = li; bestD = d;
+      }
+      if (best !== null) {
+        const node = ctx.nodes[best];
+        startState = nav.count + best;
+        sr = { ok: true, local: true, recovered: true, node, terrain: !!node.terrain, graphOffset: 0, localIndex: best };
+        this.stats.startRecoveries = (this.stats.startRecoveries || 0) + 1;
+      }
+    }
+    if (!sr.ok) return fail(sr.reason);
+    if (!startState) {
+      if (sr.local) {
+        startState = nav.count + sr.graphOffset + sr.localIndex;
+        const sli = startState - nav.count;
+        if (allowed && !allowed[sli]) return fail('start_blocked');
+      } else {
+        if (!nav._pointWalkable(sx, sz)) return fail('start_not_walkable');
+        if (overlay && !nav._pointObstacleFree(sx, sz, overlay)) return fail('start_blocked');
+        const sn = nav._nearestConnectedNode({ x: sx, z: sz }, 3, overlay);
+        if (!sn) return fail('start_not_walkable');
+        startState = sn.id;
+      }
     }
 
     const count = nav.count, cols = nav.cols, half = nav.half, step = nav.step;
     const total = ctx.total;
     const maxExpanded = options.maxExpanded ? Number(options.maxExpanded) : 0;
+    const comps = this._staticComponents(ctx);
+    const compOfTerrain = (tid) => { const c = comps.dense[tid]; if (c >= 0) return comps.terrainRoots[c]; const r = comps.negRoots.get(c); return r !== undefined ? r : -1 - tid; };
+    const startComp = startState < count ? compOfTerrain(startState) : comps.local[startState - count];
     let lastFail = null;
 
     for (let ci = 0; ci < gch.choices.length; ci++) {
@@ -921,6 +1101,16 @@ class NavWorld {
         if (!gn) return fail('goal_not_walkable');
         goalState = gn.id; goalY = nav.heightAt(gx, gz); goalXn = gn.point.x; goalZn = gn.point.z;
       }
+      if (requireGoalY !== null && choice.local && !(Number.isFinite(Number(goalY)) && Math.abs(Number(goalY) - requireGoalY) <= 0.06)) {
+        lastFail = { reason: 'goal_surface_mismatch' };
+        continue;
+      }
+      // A goal state in a different static component can never be reached from
+      // the start (no overlay or door change adds edges); skip the A* entirely.
+      // If every choice is disconnected the saved reason is resolved to the
+      // same lock/code/unreachable hint the exhausted search used to report.
+      const goalComp = goalState < count ? compOfTerrain(goalState) : comps.local[goalState - count];
+      if (goalComp !== startComp) { lastFail = { reason: 'disconnected' }; continue; }
       const exactAppend = choice.local && Math.hypot(goalNode.x - gx, goalNode.z - gz) <= 0.3 && this._canAppendExact(ctx, goalNode, gx, gz, overlay);
       const finishGoal = (pts) => {
         const goalOut = choice.local
@@ -945,11 +1135,20 @@ class NavWorld {
       // ---- A* over [terrain grid nodes 0..count-1 | local nodes count..] ----
       const q = ++nav.querySeq || (nav.querySeq = 1);
       const lq = ++this._localQuerySeq || (this._localQuerySeq = 1);
-      const lg = new Float64Array(total), lstamp = new Uint32Array(total), lclosed = new Uint32Array(total), lfrom = new Int32Array(total);
-      const heap = new MinHeap();
+      // Reuse the per-query local scratch arrays and heap across findPath calls
+      // on this NavWorld (they are keyed by the monotonic lq stamp, so old
+      // entries are never read); only the size ever grows.
+      let scratch = this._scratch;
+      if (!scratch || scratch.total < total) scratch = this._scratch = { total, lg: new Float64Array(total), lstamp: new Uint32Array(total), lclosed: new Uint32Array(total), lfrom: new Int32Array(total) };
+      const lg = scratch.lg, lstamp = scratch.lstamp, lclosed = scratch.lclosed, lfrom = scratch.lfrom;
+      let heap = this._heap;
+      if (!heap) heap = this._heap = new MinHeap();
+      heap.ids.length = 0; heap.fs.length = 0;
       const h = (id) => {
-        if (id < count) { const ix = id % cols, iz = (id / cols) | 0; return Math.hypot(nav._x(ix) - goalXn, nav._z(iz) - goalZn); }
-        const nd = ctx.nodes[id - count]; return Math.hypot(nd.x - goalXn, nd.z - goalZn);
+        // sqrt(dx^2+dz^2) instead of Math.hypot (same value, much cheaper in
+        // the A* inner loop); inline the grid coordinate math as well.
+        if (id < count) { const ix = id % cols, iz = (id / cols) | 0; const dx = -half + ix * step - goalXn, dz = -half + iz * step - goalZn; return Math.sqrt(dx * dx + dz * dz); }
+        const nd = ctx.nodes[id - count]; const dx = nd.x - goalXn, dz = nd.z - goalZn; return Math.sqrt(dx * dx + dz * dz);
       };
       const relaxT = (nid, ng, from) => {
         if (nav.stamp[nid] !== q || ng + 1e-9 < nav.gScore[nid]) { nav.stamp[nid] = q; nav.gScore[nid] = ng; nav.cameFrom[nid] = from; heap.push(nid, ng + h(nid)); }
@@ -1009,18 +1208,9 @@ class NavWorld {
         }
       }
       if (!found) {
-        // Honest hint when a closed, non-operable door is the obvious blocker.
-        let lockedUid = null, needsCodeUid = null;
-        for (const d of this.doors) {
-          if (relevantClusters.size && !relevantClusters.has(d.clusterId)) continue;
-          if ((d.open && !(reservedDoors && reservedDoors.has(d.uid))) || doorOperableBy(d, botId)) continue;
-          if (d.lock && d.lock.locked) { if (!lockedUid) lockedUid = d.uid; }
-          else if (d.lock && !d.lock.locked) { if (!needsCodeUid) needsCodeUid = d.uid; }
-        }
+        const hint = this._doorFailureHint(relevantClusters, botId, reservedDoors);
         const extra = { expanded };
-        if (lockedUid) lastFail = { reason: 'door_locked', ...extra, doorUid: lockedUid };
-        else if (needsCodeUid) lastFail = { reason: 'door_needs_code', ...extra, doorUid: needsCodeUid };
-        else lastFail = { reason: 'unreachable', ...extra };
+        lastFail = hint ? { ...hint, ...extra } : { reason: 'unreachable', ...extra };
         if (lastFail.reason === 'door_locked' || lastFail.reason === 'door_needs_code') break;
         continue;
       }
@@ -1167,6 +1357,10 @@ class NavWorld {
         structureAware: true, structureRevision: this.revision, localNodes: ctx.total, localWaypoints: localWp,
         gates, goal: finishGoal(pts), startKind: sr.local ? 'structure' : 'terrain', goalKind: choice.local ? (goalTerrain ? 'structure-terrain' : 'structure') : 'terrain' };
     }
+    if (lastFail && lastFail.reason === 'disconnected') {
+      const hint = this._doorFailureHint(relevantClusters, botId, reservedDoors);
+      lastFail = hint ? { ...hint, expanded: 0 } : { reason: 'unreachable', expanded: 0 };
+    }
     if (lastFail) return fail(lastFail.reason, { expanded: lastFail.expanded, ...(lastFail.doorUid ? { doorUid: lastFail.doorUid } : {}) });
     return fail('goal_blocked');
   }
@@ -1263,13 +1457,67 @@ function buildLocalGraph(world, cluster, passableSet, reservedDoors = null) {
   }
   const cellNodes = new Array(N); // arrays of local node indices
   const nodes = [];
+  // Spatial bucket of surfaces per GRID cell: a large base has hundreds of
+  // floor/foundation/stair surfaces, and testing every surface at every one
+  // of the ~15k lattice cells made each graph rebuild quadratic in base size.
+  // Each surface is inserted only into the cells its (padded) bounding box
+  // touches; the per-cell test still runs the exact same surfaceHeightAt.
+  const surfBuckets = new Array(N);
+  {
+    const bucket = (s, minX, maxX, minZ, maxZ) => {
+      const ix0 = Math.max(0, Math.floor((minX - gx0) / GRID) - 1), ix1 = Math.min(cols - 1, Math.ceil((maxX - gx0) / GRID) + 1);
+      const iz0 = Math.max(0, Math.floor((minZ - gz0) / GRID) - 1), iz1 = Math.min(rows - 1, Math.ceil((maxZ - gz0) / GRID) + 1);
+      for (let iz = iz0; iz <= iz1; iz++) for (let ix = ix0; ix <= ix1; ix++) {
+        const ci = iz * cols + ix; let arr = surfBuckets[ci]; if (!arr) { arr = []; surfBuckets[ci] = arr; } arr.push(s);
+      }
+    };
+    for (const s of cluster.surfaces) {
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      const grow = (x0, x1, z0, z1) => { if (x0 < minX) minX = x0; if (x1 > maxX) maxX = x1; if (z0 < minZ) minZ = z0; if (z1 > maxZ) maxZ = z1; };
+      if (s.kind === 'stair') {
+        for (const poly of s.polys || []) { for (const q of poly) { grow(q[0], q[0], q[1], q[1]); } }
+        const lam = s.land;
+        if (lam) {
+          const cs = Math.abs(Math.cos(lam.yaw || 0)), sn = Math.abs(Math.sin(lam.yaw || 0));
+          const hx = lam.hx + Math.abs(lam.ox || 0), hz = lam.hz + Math.abs(lam.oz || 0);
+          const ex = hx * cs + hz * sn, ez = hx * sn + hz * cs;
+          grow(lam.x - ex, lam.x + ex, lam.z - ez, lam.z + ez);
+        }
+        const hl = ST_W / 2, hd = Math.max(0.05, s.treadDepth || ST_TREAD_DEFAULT) / 2;
+        for (const tr of s.treads || []) {
+          const cs = Math.abs(Math.cos(tr.yaw || 0)), sn = Math.abs(Math.sin(tr.yaw || 0));
+          const ex = hl * cs + hd * sn, ez = hl * sn + hd * cs;
+          grow(tr.x - ex, tr.x + ex, tr.z - ez, tr.z + ez);
+        }
+      } else if (Array.isArray(s.pts)) {
+        for (const q of s.pts) grow(q[0], q[0], q[1], q[1]);
+      }
+      if (![minX, maxX, minZ, maxZ].every(Number.isFinite)) continue;
+      bucket(s, minX - 0.02, maxX + 0.02, minZ - 0.02, maxZ + 0.02);
+    }
+  }
+  // Terrain height / walkability at local-lattice cell centres is static per
+  // navigator and the lattice is globally aligned (gx0/gz0 are multiples of
+  // GRID), so cache the terrain sampler results across graph rebuilds of the
+  // same or shifting clusters instead of re-sampling all 5 height probes per
+  // cell for every new world.
+  const terrainCache = nav._localTerrainCache || (nav._localTerrainCache = new Map());
   for (let iz = 0; iz < rows; iz++) for (let ix = 0; ix < cols; ix++) {
     const ci = iz * cols + ix, x = gx0 + (ix + 0.5) * GRID, z = gz0 + (iz + 0.5) * GRID;
-    const h = heightAt(x, z);
-    const terrainOk = nav._pointWalkable(x, z);
+    const tkey = Math.round(x / GRID) * 100000 + Math.round(z / GRID);
+    let sample = terrainCache.get(tkey);
+    if (sample === undefined) {
+      if (terrainCache.size > 250000) terrainCache.clear();
+      sample = { h: heightAt(x, z), ok: nav._pointWalkable(x, z) };
+      terrainCache.set(tkey, sample);
+    }
+    const h = sample.h;
+    const terrainOk = sample.ok;
     const cands = [];
     if (terrainOk) cands.push({ y: h, terrain: true });
-    for (const s of cluster.surfaces) {
+    const surfList = surfBuckets[ci];
+    if (surfList) for (let si = 0; si < surfList.length; si++) {
+      const s = surfList[si];
       const y = surfaceHeightAt(s, x, z);
       if (y === null || !Number.isFinite(y)) continue;
       if (y < h - 0.05) continue; // buried under the terrain
@@ -1351,14 +1599,21 @@ function buildLocalGraph(world, cluster, passableSet, reservedDoors = null) {
       if (Math.abs(lat) > DOOR_W / 2 - BOT_RADIUS) continue;
       sides[side > 0 ? 0 : 1].push({ i, x: nd.x, y: nd.y, z: nd.z, side, lat });
     }
-    const otherBlockers = blockers.filter((bl) => bl !== solid);
     const clearCrossing = (a, b) => {
       const dx = b.x - a.x, dz = b.z - a.z, dy = b.y - a.y, len = Math.hypot(dx, dz);
       if (len < 1e-9 || len > 1.4) return false;
       const n = Math.max(1, Math.ceil(len / 0.05));
       for (let k = 0; k <= n; k++) {
         const t = k / n, x = a.x + dx * t, z = a.z + dz * t, y = a.y + dy * t;
-        for (const bl of otherBlockers) {
+        // Use the per-cell blocker buckets instead of testing every blocker in
+        // the cluster: the doorway nodepairs x clearance samples loop was
+        // dominating local graph builds for bases with several doors.
+        const ix = Math.floor((x - gx0) / GRID), iz = Math.floor((z - gz0) / GRID);
+        const reach = (ix < 0 || iz < 0 || ix >= cols || iz >= rows) ? null : buckets[iz * cols + ix];
+        if (!reach) continue;
+        for (let bi = 0; bi < reach.length; bi++) {
+          const bl = blockers[reach[bi]];
+          if (bl === solid) continue;
           if (!bl.alwaysBlock && bl.y1 <= y + STEP_UP + 1e-6) continue;
           if (bl.y0 >= y + BODY_H - 1e-6) continue;
           if (bl.y1 <= y + 0.02) continue;
@@ -1392,8 +1647,8 @@ function buildLocalGraph(world, cluster, passableSet, reservedDoors = null) {
       for (const j of nl) {
         const b = nodes[j]; const dy = Math.abs(a.y - b.y);
         if (dy > 0.08) continue; // seam gaps are within one surface level
-        const hdist = Math.hypot(b.x - a.x, b.z - a.z);
-        if (hdist > 0.46) continue;
+        const hdx = b.x - a.x, hdz = b.z - a.z, h2 = hdx * hdx + hdz * hdz;
+        if (h2 > 0.46 * 0.46) continue;
         if (adj[i].some((e) => e.to === j)) continue; // normal neighbour edge already linked
         // If an intermediate cell already carries a level that links both
         // endpoints (the normal two-step route), this is not a coverage seam.
@@ -1412,7 +1667,14 @@ function buildLocalGraph(world, cluster, passableSet, reservedDoors = null) {
         let clear = true;
         for (const t of [0.15, 0.3, 0.45, 0.5, 0.55, 0.7, 0.85]) {
           const x = a.x + (b.x - a.x) * t, z = a.z + (b.z - a.z) * t, y = a.y + (b.y - a.y) * t;
-          for (const bl of blockers) {
+          // Per-cell blocker buckets: the seam candidate loop sees many pairs
+          // on opposite sides of walls/blockers at the same level; testing
+          // every blocker at 7 samples each made graph builds expensive.
+          const ix = Math.floor((x - gx0) / GRID), iz = Math.floor((z - gz0) / GRID);
+          const reach = (ix < 0 || iz < 0 || ix >= cols || iz >= rows) ? null : buckets[iz * cols + ix];
+          if (!reach) continue;
+          for (let bi = 0; bi < reach.length; bi++) {
+            const bl = blockers[reach[bi]];
             if (!bl.alwaysBlock && bl.y1 <= y + STEP_UP + 1e-6) continue;
             if (bl.y0 >= y + BODY_H - 1e-6) continue;
             if (bl.y1 <= y + 0.02) continue;
@@ -1421,7 +1683,7 @@ function buildLocalGraph(world, cluster, passableSet, reservedDoors = null) {
           if (!clear) break;
         }
         if (!clear) continue;
-        link(i, j, Math.hypot(hdist, dy));
+        link(i, j, Math.sqrt(h2 + dy * dy));
       }
     }
   }

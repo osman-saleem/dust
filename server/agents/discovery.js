@@ -1,13 +1,13 @@
 'use strict';
-// Slice C: limited-knowledge work choice, exploration and survival.
+// Slice C: limited-knowledge work choice, exploration and boundary eating.
 //
 // DiscoveryRuntime sits above the shared mover/activity layer. It never moves a
 // body or mutates resources directly: it chooses a job by utility, claims a
 // target from the bot's own knowledge, and hands a WorkerRunner script or a real
-// ActionRuntime action to the existing single-activity path. Low needs
-// pre-empt an active worker run at a safe point, the bot eats real carried
-// berries through the authoritative eat action (hysteresis), then resumes the
-// interrupted run.
+// ActionRuntime action to the existing single-activity path. Low needs never
+// pre-empt an active worker/task run: a genuinely idle bot eats real carried
+// berries through the authoritative eat action (hysteresis), or forages/works
+// as an ordinary low-priority self-directed job that real work can pre-empt.
 const rules = require('../../shared/game-rules');
 const terrain = require('../../shared/terrain-height');
 const { TARGET_MAX_AGE_MS, RECORD_TTL_MS } = require('./knowledge');
@@ -19,15 +19,12 @@ const POLICY = rules.SURVIVAL_POLICY || { lowNeedEnter: 35, lowNeedExit: 60, foo
 const EXPLORE_RETRY_MS = 2000;
 const EXPLORE_RECALL_LIMIT = 4;
 const EXPLORE_RECALL_STANDOFF = 1.8;
-// Survival foraging (owner items 4 + 8): a bot whose hunger/water hits the
-// existing lowNeedEnter threshold pauses its worker run at a safe point, eats
-// carried berries, and otherwise goes to a known ripe bush or walks a real
-// search for one. All of it is bounded so a bot never abandons work forever
-// when no food exists, and it never loops preempt/resume every tick.
-const SURVIVAL_FORAGE_TRIPS = 6;
-const SURVIVAL_RETRY_MS = 15000;
-const SURVIVAL_TRAVEL_TIMEOUT_MS = 45000;
-const SURVIVAL_PICK_REACH = 4.0;   // = actions.CHOP_REACH, the pick_berry reach
+// Boundary eating (owner revamp): low needs never pause/interrupt a worker run
+// and server bots take no zero-need health damage. Food is a normal task or an
+// idle-boundary action: when genuinely idle the bot eats carried berries through
+// the authoritative eat action until the lowNeedExit hysteresis; with none
+// carried, auto work forages real berries as a low-priority job. The per-meal
+// cap only stops a pathological loop if the eat action never raises a need.
 const SURVIVAL_EAT_LIMIT = 40;
 function finite(n) { return Number.isFinite(Number(n)); }
 function hashText(s) { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0) / 4294967296; }
@@ -51,19 +48,18 @@ class DiscoveryRuntime {
     this.autonomous = new Set();   // explicit self-directed bots (/explore)
     this.searches = new Map();     // botId -> { runId, goal, reason, item, startedAt, seq }
     this.jobs = new Map();         // botId -> { runId, key, item } self-directed gather
-    this.survival = new Map();     // botId -> { phase:'eat', actionId, resumeRunId, startedAt, eaten }
+    this.survival = new Map();     // botId -> boundary meal state { phase:'eat', actionId, startedAt, eaten, auto } (never pre-empts work)
     this.lastObserve = new Map();
     this.nextExploreAt = new Map(); // botId -> earliest ms for another search start
-    this.nextSurvivalAt = new Map(); // botId -> earliest ms for another survival episode after giving up
     this._costCache = null;         // per-tick route-cost memo (exact position+goal)
     this.nextSeq = 1;
-    this.stats = { observes: 0, explores: 0, exploreFailures: 0, explorePreempted: 0, gatherJobs: 0, gatherJobsDone: 0, gatherJobsFailed: 0, jobsPreempted: 0, haulJobs: 0, haulJobsDone: 0, haulJobsFailed: 0, preempts: 0, berriesEaten: 0, autoMeals: 0, survivalForages: 0, survivalSearches: 0, survivalBerriesPicked: 0, resumed: 0, decisions: 0 };
+    this.stats = { observes: 0, explores: 0, exploreFailures: 0, explorePreempted: 0, gatherJobs: 0, gatherJobsDone: 0, gatherJobsFailed: 0, jobsPreempted: 0, haulJobs: 0, haulJobsDone: 0, haulJobsFailed: 0, berriesEaten: 0, autoMeals: 0, decisions: 0 };
   }
   reset() {
-    this.autonomous.clear(); this.searches.clear(); this.jobs.clear(); this.survival.clear(); this.lastObserve.clear(); this.nextExploreAt.clear(); this.nextSurvivalAt.clear();
+    this.autonomous.clear(); this.searches.clear(); this.jobs.clear(); this.survival.clear(); this.lastObserve.clear(); this.nextExploreAt.clear();
     this._costCache = null;
     this.nextSeq = 1;
-    this.stats = { observes: 0, explores: 0, exploreFailures: 0, explorePreempted: 0, gatherJobs: 0, gatherJobsDone: 0, gatherJobsFailed: 0, jobsPreempted: 0, haulJobs: 0, haulJobsDone: 0, haulJobsFailed: 0, preempts: 0, berriesEaten: 0, autoMeals: 0, survivalForages: 0, survivalSearches: 0, survivalBerriesPicked: 0, resumed: 0, decisions: 0 };
+    this.stats = { observes: 0, explores: 0, exploreFailures: 0, explorePreempted: 0, gatherJobs: 0, gatherJobsDone: 0, gatherJobsFailed: 0, jobsPreempted: 0, haulJobs: 0, haulJobsDone: 0, haulJobsFailed: 0, berriesEaten: 0, autoMeals: 0, decisions: 0 };
   }
   setAutonomous(botId, on) {
     const id = String(botId);
@@ -180,267 +176,86 @@ class DiscoveryRuntime {
     return this.room.botTask(rec.id);
   }
 
-  // ---- low-need pre-emption / eating with hysteresis ------------------------
-  _pauseWorker(rec) {
-    const task = this.room.botTask(rec.id);
-    if (!task || task.status !== 'running') return null;
-    const res = this.runtime.worker.interrupt(rec.id, 'low_need');
-    if (res && res.ok) { this.stats.preempts++; return task.id; }
-    return null;
-  }
-  _resume(rec, runId) {
-    if (!runId) return false;
-    const task = this.room.botTask(rec.id);
-    if (!task || task.id !== runId || task.status !== 'interrupted') return false;
-    const res = this.runtime.worker.resume(rec.id);
-    if (res && res.ok) { this.stats.resumed++; return true; }
-    return false;
-  }
+  // ---- boundary eating (idle / between orders only) --------------------------
+  // Owner revamp: low needs never pre-empt an in-flight worker/task run and
+  // server bots take no zero-need health damage. A bot eats real carried berries
+  // only when it is genuinely idle between orders (IdleRecovery -> tickAutoIdle
+  // -> quickEat) through the same authoritative eat action the client uses,
+  // with the lowNeedExit hysteresis. A long order simply finishes and the meal
+  // happens at the next boundary; with nothing carried, auto work forages real
+  // berries as an ordinary low-priority job.
+  _need(rec) { return Math.min(rec.player.hunger, rec.player.water); }
   _startEat(rec, state) {
     const res = this.room.botAct(rec.id, 'eat', { itemId: 'berries' });
     if (res && res.ok) { state.actionId = res.id || null; state.startedAt = Number(this.clock()); return true; }
     state.actionId = null; state.failReason = res && res.reason || 'eat_failed';
     return false;
   }
-  _releaseSurvivalClaim(rec, state) {
-    if (state && state.claimKey && this.runtime.knowledge) this.runtime.knowledge.release(rec.id, state.claimKey);
-    if (state) state.claimKey = null;
-  }
-  _finishSurvival(rec, state) {
-    const id = rec.id;
-    this.survival.delete(id);
-    this._releaseSurvivalClaim(rec, state);
-    state.target = null;
-    // Stop any travel this survival episode still owns.
-    if (state.phase === 'travel' || state.phase === 'search') {
-      try {
-        if (this.runtime.activities && this.runtime.activities.enabled && this.runtime.terrainWalker && this.runtime.terrainWalker.isWalking(id)) this.runtime.activities.cancelMove(id, 'survival_done');
-      } catch (e) { /* optional */ }
+  // Reusable quick-eat helper for an idle bot (and for any controller that wants
+  // a boundary meal for a bot that is truly between orders). Eats real carried
+  // berries through the authoritative eat action until the lowNeedExit
+  // hysteresis. It never interrupts a worker run or a busy action: callers get
+  // a reason instead. Returns { ok, reason, eaten } where `eaten` is the number
+  // of berries this meal has consumed so far (0 right after a successful start;
+  // _autoEatTick advances the state once per tick) and `reason` is one of
+  // 'eating' (ok), or 'dead' | 'no_need' | 'no_berries' | 'busy' | <eat reason>.
+  quickEat(rec, options = {}) {
+    const id = rec && rec.id !== undefined ? String(rec.id) : '';
+    const p = rec && rec.player;
+    if (!p || p.alive === false || !(p.health > 0)) return { ok: false, reason: 'dead', eaten: 0 };
+    const existing = this.survival.get(id);
+    if (existing) return { ok: true, reason: 'eating', eaten: existing.eaten || 0 };
+    const need = this._need(rec);
+    const below = options.needBelow === undefined ? (Number(POLICY.lowNeedExit) || 60) : Number(options.needBelow);
+    if (!(need < below)) return { ok: false, reason: 'no_need', eaten: 0 };
+    const carried = count(rec, 'berries');
+    if (carried < 1) return { ok: false, reason: 'no_berries', eaten: 0 };
+    // Never pre-empt or race a real worker run / another action / home walk.
+    if (this.runtime.worker.isActive(id) || this.runtime.actions.isBusy(id) || (this.runtime.worker.active && this.runtime.worker.active.has(id))) {
+      return { ok: false, reason: 'busy', eaten: 0 };
     }
-    // Ended below the hysteresis (no reachable food / gave up / could not
-    // finish eating): give the bot a work window before another attempt so it
-    // never loops preempt -> resume every tick. A successful meal sets no
-    // cooldown because need has reached lowNeedExit.
-    if (Math.min(rec.player.hunger, rec.player.water) < POLICY.lowNeedExit) this.nextSurvivalAt.set(id, Number(this.clock()) + SURVIVAL_RETRY_MS);
-    this._resume(rec, state.resumeRunId);
-  }
-  _survivalNeed(rec) { return Math.min(rec.player.hunger, rec.player.water); }
-  // Active combat/defence owns the bot; survival must not pull it out to eat.
-  _inCombat(id) {
-    const d = this.runtime.defense;
-    if (d && typeof d.isEngaged === 'function' && d.isEngaged(id)) return true;
-    const t = this.runtime.tactics;
-    if (t && t.fighters && typeof t.fighters.get === 'function') {
-      const st = t.fighters.get(id);
-      if (st) {
-        if (st.pausedWorker) return true;
-        if (st.order === 'breach' || st.order === 'retreat') return true;
-        if (/^(engaged|reacting|reloading|retreating|responding|taking_cover|flanking|searching|out_of_ammo|breaching|breach_armed|defending|suppressed)$/.test(String(st.status || ''))) return true;
-      }
+    const state = { phase: 'eat', actionId: null, resumeRunId: null, startedAt: Number(this.clock()), eaten: 0, auto: true };
+    this.survival.set(id, state);
+    if (!this._startEat(rec, state)) {
+      const reason = state.failReason || 'eat_failed';
+      this.survival.delete(id);
+      return { ok: false, reason, eaten: 0 };
     }
-    return false;
+    this.stats.autoMeals++;
+    this.runtime.record('discovery:auto_eat_started', { botId: id, hunger: Math.round(p.hunger * 10) / 10, water: Math.round(p.water * 10) / 10, berries: carried, ...(options.source ? { source: String(options.source) } : {}) });
+    return { ok: true, reason: 'eating', eaten: 0 };
   }
-  // Can this bot go get real food right now? Requires a real berry bush in
-  // the room's scenery catalog (otherwise there is nothing to find and the
-  // old no-preemption behaviour is kept), shared movement, and either a worker
-  // run (normal/low-priority/priority/interrupted) or a truly idle body. A
-  // direct /walkto or authored fixed route is never hijacked.
-  _canForage(rec) {
-    const w = this.runtime.worldView;
-    if (!w || !w.berryCatalog || w.berryCatalog.size < 1) return false;
-    if (!(this.runtime.activities && this.runtime.activities.enabled)) return false;
-    const wctx = this.runtime.worker && this.runtime.worker.active ? this.runtime.worker.active.get(rec.id) : null;
-    if (wctx) return true;
-    if (rec.route && Array.isArray(rec.route.points) && rec.route.points.length && rec.route.speed > 0) return false;
-    if (this.runtime.terrainWalker && this.runtime.terrainWalker.isWalking(rec.id)) return false;
-    if (this.runtime.navigation && typeof this.runtime.navigation.isNavigating === 'function' && this.runtime.navigation.isNavigating(rec.id)) return false;
-    return true;
-  }
-  // Walk to the best KNOWN ripe bush (own or team sighting; never the world
-  // map) and pick it. Claims the target, chooses a reachable stance by the
-  // real pick reach and sends the bot there with the shared walker.
-  _survivalGoPick(rec, state) {
-    const k = this.runtime.knowledge, id = rec.id, acts = this.runtime.activities, view = this.runtime.worldView;
-    const need = this._survivalNeed(rec);
-    const reserve = Math.max(0, Number(POLICY.berryReserve) || 0);
-    const want = Math.max(1, Math.ceil(Math.max(0, POLICY.lowNeedExit - need) / rules.BERRY_HUNGER_RESTORE) + reserve);
-    for (let attempt = 0; attempt < 4; attempt++) {
-      const best = this._pickBest(rec, ['berries'], { berries: 2 });
-      if (!best) return false;
-      const live = view && typeof view.berryState === 'function' ? view.berryState(best.id) : null;
-      if (!live || !(live.ripe > 0)) { k.markObserved(id, best.key, { ripe: 0, alive: true }); continue; }
-      const claim = k.claim(id, best.key, 150000);
-      if (!claim.ok) continue;
-      const standoff = Math.max(0.7, (Number(live.radius) || 0.6) + 1.0);
-      const point = [Number(live.x), Number(live.y) + 0.5, Number(live.z)];
-      const pick = acts.chooseApproach(rec, Number(live.x), Number(live.z), point, SURVIVAL_PICK_REACH, standoff, Number(live.y), {});
-      if (!pick || !pick.ok) { k.release(id, best.key); k.fail(id, best.key, (pick && pick.reason) || 'no_approach', 15000); continue; }
-      const goal = { x: Number(pick.goal.x), z: Number(pick.goal.z) };
-      if (Number.isFinite(Number(pick.goal.y))) goal.y = Number(pick.goal.y);
-      const move = acts.requestMove(rec, goal, { speed: 2.8, doorPolicy: 'close' });
-      if (!move || !move.ok) { k.release(id, best.key); k.fail(id, best.key, (move && move.reason) || 'no_route', 15000); continue; }
-      state.phase = 'travel'; state.travelKind = 'pick';
-      state.target = { berryId: String(live.id || best.id), key: best.key, point, x: Number(live.x), y: Number(live.y), z: Number(live.z), radius: Number(live.radius) || 0.6 };
-      state.claimKey = best.key; state.want = want;
-      state.navGoal = { x: move.goal ? Number(move.goal.x) : goal.x, z: move.goal ? Number(move.goal.z) : goal.z };
-      state.travelStartedAt = Number(this.clock()); state.trips = (state.trips || 0) + 1;
-      state.actionId = null; state.aimed = false; state.pickFails = 0; state.travelTimedOut = false;
-      this.stats.survivalForages = (this.stats.survivalForages || 0) + 1;
-      this.runtime.record('discovery:survival_forage_started', { botId: id, kind: 'pick', berryId: state.target.berryId, count: want, runId: state.resumeRunId || null, hunger: Math.round(rec.player.hunger * 10) / 10, water: Math.round(rec.player.water * 10) / 10 });
-      return true;
-    }
-    return false;
-  }
-  // No known ripe bush: walk a real search around the current position (stale
-  // remembered berry spots first, then reachable ring points). Nothing is
-  // picked from the world map; only what perception actually reveals.
-  _survivalGoSearch(rec, state) {
-    const acts = this.runtime.activities;
-    const goal = this._exploreGoal(rec, 'berries');
-    if (!goal) return false;
-    const move = acts.requestMove(rec, { x: goal.x, z: goal.z }, { speed: 2.8, doorPolicy: 'close' });
-    if (!move || !move.ok) return false;
-    state.phase = 'travel'; state.travelKind = 'search'; state.target = null;
-    state.navGoal = { x: move.goal ? Number(move.goal.x) : goal.x, z: move.goal ? Number(move.goal.z) : goal.z };
-    state.travelStartedAt = Number(this.clock()); state.trips = (state.trips || 0) + 1;
-    state.actionId = null; state.aimed = false; state.travelTimedOut = false;
-    this.stats.survivalSearches = (this.stats.survivalSearches || 0) + 1;
-    this.runtime.record('discovery:survival_search_started', { botId: rec.id, goal: [Math.round(goal.x * 10) / 10, Math.round(goal.z * 10) / 10], runId: state.resumeRunId || null, hunger: Math.round(rec.player.hunger * 10) / 10, water: Math.round(rec.player.water * 10) / 10 });
-    return true;
-  }
-  // Decide the next foraging step: eat carried berries; else a known bush;
-  // else a real search; bounded by SURVIVAL_FORAGE_TRIPS. Returns false when
-  // there is nothing (more) to do.
-  _survivalNextTrip(rec, state) {
-    if (count(rec, 'berries') > 0) { state.phase = 'eat'; state.actionId = null; return true; }
-    if (!this._canForage(rec)) return false;
-    if ((state.trips || 0) >= SURVIVAL_FORAGE_TRIPS) return false;
-    if (this._survivalGoPick(rec, state)) return true;
-    if ((state.trips || 0) >= SURVIVAL_FORAGE_TRIPS) return false;
-    if (this._survivalGoSearch(rec, state)) return true;
-    return false;
-  }
-  _survivalTravelTick(rec, state, now) {
-    const id = rec.id, acts = this.runtime.activities, walker = this.runtime.terrainWalker;
-    if (walker && walker.isWalking(id)) {
-      if (state.travelStartedAt !== undefined && now - state.travelStartedAt > SURVIVAL_TRAVEL_TIMEOUT_MS) {
-        state.travelTimedOut = true;
-        try { acts.cancelMove(id, 'survival_travel_timeout'); } catch (e) { /* optional */ }
-      }
-      return;
-    }
-    const w = walker && typeof walker.get === 'function' ? walker.get(id) : null;
-    const arrived = !!(w && w.status === 'arrived') && !state.travelTimedOut;
-    const kind = state.travelKind || 'search';
-    if (arrived && kind === 'pick' && state.target) {
-      const p = rec.player, t = state.target;
-      const inReach = Math.hypot(t.point[0] - p.x, t.point[1] - (p.y + 1.7), t.point[2] - p.z) <= SURVIVAL_PICK_REACH - 0.04;
-      if (inReach) { state.phase = 'pick'; state.actionId = null; state.aimed = false; state.pickFails = 0; return; }
-    }
-    if (arrived && kind === 'search') {
-      // Look around for real berries, then pick a known bush or search again.
-      try { this.runtime.knowledge.observe(id); } catch (e) { /* optional */ }
-    } else if (kind === 'pick' && state.target && state.claimKey) {
-      // Could not reach the bush: remember it as temporarily unreachable (not
-      // gone) so another bush is tried; the cooldown expires by itself.
-      try { this.runtime.knowledge.fail(id, state.claimKey, state.travelTimedOut ? 'travel_timeout' : 'no_route', 20000); } catch (e) { /* optional */ }
-    }
-    this._releaseSurvivalClaim(rec, state);
-    state.target = null; state.travelTimedOut = false;
-    if (!this._survivalNextTrip(rec, state)) this._finishSurvival(rec, state);
-  }
-  _survivalPickTick(rec, state, now) {
-    const id = rec.id, t = state.target, view = this.runtime.worldView, k = this.runtime.knowledge;
-    if (!t) { state.phase = 'gather'; if (!this._survivalNextTrip(rec, state)) this._finishSurvival(rec, state); return; }
-    const info = view && typeof view.berryState === 'function' ? view.berryState(t.berryId) : null;
+  // Advance the boundary meal: one real eat action per carried berry until the
+  // needs reach lowNeedExit or no berries are carried. A real controller/worker
+  // run that claims the bot wins immediately and the meal is abandoned (it will
+  // be restarted at the next idle boundary); nothing here pauses work.
+  _autoEatTick(rec, now) {
+    const p = rec.player, id = rec.id, state = this.survival.get(id);
+    if (!state) return false;
+    if (!p.alive || !(p.health > 0)) { this.survival.delete(id); return false; }
+    if (this.runtime.worker.isActive(id)) { this.survival.delete(id); return false; }
     const act = this.room.botAction(id);
     if (state.actionId) {
-      if (act && act.id === state.actionId && act.status === 'in_progress') return;
+      if (act && act.id === state.actionId && act.status === 'in_progress') return true;
       if (act && act.id === state.actionId && act.status === 'done') {
+        state.eaten = (state.eaten || 0) + 1;
+        this.stats.berriesEaten++;
         state.actionId = null;
-        this.stats.survivalBerriesPicked = (this.stats.survivalBerriesPicked || 0) + 1;
-        const st = view && typeof view.berryState === 'function' ? view.berryState(t.berryId) : null;
-        if (k && t.key) { if (st) k.markObserved(id, t.key, { ripe: Number(st.ripe) || 0, alive: true }); else k.markDepleted(id, t.key); }
       } else {
-        state.actionId = null; state.pickFails = (state.pickFails || 0) + 1; state.lastFailed = true;
+        // Cancelled/failed (e.g. a tactic or defence move took over): stop the
+        // meal; the next idle boundary will try again.
+        state.actionId = null; state.lastFailed = true;
       }
     }
-    const need = this._survivalNeed(rec), carried = count(rec, 'berries');
-    const want = Math.max(1, Number(state.want) || 1);
-    if (need >= POLICY.lowNeedExit || carried >= want) { state.phase = 'eat'; state.actionId = null; return; }
-    if (!info || !(info.ripe > 0)) {
-      // Bush exhausted (or another bot took the last slices): eat what we have
-      // and continue with another known bush / a real search.
-      this._releaseSurvivalClaim(rec, state); state.target = null;
-      if (carried > 0) { state.phase = 'eat'; state.actionId = null; return; }
-      state.phase = 'gather';
-      if (!this._survivalNextTrip(rec, state)) this._finishSurvival(rec, state);
-      return;
+    const need = this._need(rec), carried = count(rec, 'berries');
+    if (!this.runtime.actions.isBusy(id) && need < POLICY.lowNeedExit && carried > 0 && (state.eaten || 0) < SURVIVAL_EAT_LIMIT) {
+      if (this._startEat(rec, state)) return true;
+      state.lastFailed = true;
     }
-    if ((state.pickFails || 0) >= 3) {
-      if (k && state.claimKey) k.fail(id, state.claimKey, 'pick_failed', 15000);
-      this._releaseSurvivalClaim(rec, state); state.target = null; state.pickFails = 0; state.phase = 'gather';
-      if (!this._survivalNextTrip(rec, state)) this._finishSurvival(rec, state);
-      return;
-    }
-    if (!state.aimed) { try { this.room.botAimAt(id, t.point); } catch (e) { /* optional */ } state.aimed = true; }
-    const res = this.room.botAct(id, 'pick_berry', { id: t.berryId, point: t.point });
-    if (res && res.ok) { state.actionId = res.id || null; state.pickFails = 0; return; }
-    if (res && res.reason === 'cooldown') return;
-    state.pickFails = (state.pickFails || 0) + 1; state.aimed = false;
-    state.lastFailReason = res && res.reason || 'pick_failed';
+    this.survival.delete(id);
+    return false;
   }
-  _survivalTick(rec, now) {
-    const p = rec.player, id = rec.id, state = this.survival.get(id);
-    if (!p.alive || !(p.health > 0)) { if (state) { this._releaseSurvivalClaim(rec, state); this.survival.delete(id); } return; }
-    if (state) {
-      if (state.phase === 'travel' || state.phase === 'search') { this._survivalTravelTick(rec, state, now); return; }
-      if (state.phase === 'pick') { this._survivalPickTick(rec, state, now); return; }
-      // phase 'eat'
-      const act = this.room.botAction(id);
-      if (state.actionId && act && act.id === state.actionId && act.status === 'in_progress') return;
-      if (state.actionId && act && act.id === state.actionId && act.status === 'done') { state.eaten = (state.eaten || 0) + 1; this.stats.berriesEaten++; state.actionId = null; }
-      else if (state.actionId) { state.actionId = null; state.lastFailed = true; }
-      const need = this._survivalNeed(rec);
-      if (need < POLICY.lowNeedExit && count(rec, 'berries') > 0 && (state.eaten || 0) < SURVIVAL_EAT_LIMIT) {
-        if (this._startEat(rec, state)) return;
-      }
-      if (need < POLICY.lowNeedExit && count(rec, 'berries') < 1) {
-        // Carried food is exhausted but hysteresis is not reached yet: keep the
-        // interrupted run paused and go get real food instead of resuming a
-        // starving bot.
-        if (this._survivalNextTrip(rec, state) && state.phase !== 'eat') return;
-      }
-      this._finishSurvival(rec, state);
-      return;
-    }
-    if (this._survivalNeed(rec) > POLICY.lowNeedEnter) return;
-    if (now < (this.nextSurvivalAt.get(id) || 0)) return;
-    if (this._inCombat(id)) return;
-    const carried = count(rec, 'berries');
-    // No carried food and no real food source / movement: keep the old
-    // behaviour (do not abandon work for an unknown meal).
-    if (carried < 1 && !this._canForage(rec)) return;
-    // Only start when no other action is active; interrupting an active timed
-    // action is exactly what WorkerRunner.interrupt does cleanly at the next
-    // safe point (before impact, refund/reissue semantics preserved).
-    if (this.runtime.actions.isBusy(id) && !this.runtime.worker.isActive(id)) return;
-    const wctx = this.runtime.worker && this.runtime.worker.active ? this.runtime.worker.active.get(id) : null;
-    const task = this.room.botTask(id);
-    let resumeRunId = null;
-    if (task && task.status === 'interrupted' && wctx) resumeRunId = task.id; // already paused (e.g. combat/tactic): keep the same run to resume
-    else resumeRunId = this._pauseWorker(rec);
-    const next = { phase: carried > 0 ? 'eat' : 'gather', actionId: null, resumeRunId, startedAt: now, eaten: 0, trips: 0, claimKey: null, target: null, travelKind: null };
-    this.survival.set(id, next);
-    if (carried > 0) {
-      if (!this._startEat(rec, next)) {
-        next.actionId = null;
-        if (!this._survivalNextTrip(rec, next)) this._finishSurvival(rec, next);
-      }
-      return;
-    }
-    if (!this._survivalNextTrip(rec, next)) this._finishSurvival(rec, next);
-  }
+  _beginAutoEat(rec, now) { return this.quickEat(rec, { now }).ok; }
 
   // ---- exploration ----------------------------------------------------------
   // A remembered item's (x,z) is the item's own centre, which sits inside its
@@ -462,7 +277,9 @@ class DiscoveryRuntime {
     // Prefer a stale remembered location for the needed item: route there and
     // look again (an old sighting is a destination, never a live target).
     if (item) {
+      const near = options.near && finite(options.near.x) && finite(options.near.z) ? options.near : null;
       const stale = k.recall(id, { item, maxAgeMs: RECORD_TTL_MS }).filter((r) => r.ageMs > TARGET_MAX_AGE_MS)
+        .filter((r) => !near || Math.hypot(Number(r.x) - Number(near.x), Number(r.z) - Number(near.z)) <= Number(near.r))
         .sort((a, b) => Math.hypot(a.x - rec.player.x, a.z - rec.player.z) - Math.hypot(b.x - rec.player.x, b.z - rec.player.z));
       // Try the nearest few. A point that cannot be approached is remembered
       // against that sighting so the next tick does not plan it all over again.
@@ -602,11 +419,18 @@ class DiscoveryRuntime {
     }
     return false;
   }
-  // Highest-utility claimed-target candidate across the requested items.
-  _pickBest(rec, items, weights) {
+  // Highest-utility known candidate across the requested items. With
+  // options.near ({ x, z, r }) only targets within r of the local anchor are
+  // eligible, so idle work stays local to the base/site instead of walking a
+  // bot 100 m away.
+  _pickBest(rec, items, weights, options = {}) {
+    const near = options.near && finite(options.near.x) && finite(options.near.z) ? options.near : null;
     let best = null;
     for (const item of items) {
-      for (const c of this.candidates(rec, item, { value: () => weights[item], limit: 8 }).slice(0, 3)) if (!best || c.utility > best.utility) { best = { ...c, item }; }
+      for (const c of this.candidates(rec, item, { value: () => weights[item], limit: 16 })) {
+        if (near && Math.hypot(Number(c.x) - Number(near.x), Number(c.z) - Number(near.z)) > Number(near.r)) continue;
+        if (!best || c.utility > best.utility) best = { ...c, item };
+      }
     }
     return best;
   }
@@ -655,15 +479,39 @@ class DiscoveryRuntime {
     if (!steps) return false;
     return this._launchSelfJob(rec, now, best, steps).started;
   }
-  // ---- strategy-auto idle self-directed work (owner item 10) ---------------
+  // ---- universal idle self-directed work (owner revamp) ---------------------
+  // Auto work is handed out by IdleRecoveryRuntime to any genuinely idle bot
+  // (strategy-auto or not, armed or not, active crew in a dispatch gap,
+  // completed-site crew, ordinary bots with no queued work). Every run is
+  // lowPriority WorkerRunner work: a real construction / armament / raid /
+  // scout / defence / mission order always pre-empts it, and a pre-empted
+  // auto target is never marked gone/depleted.
+  _hasFoodScenery() {
+    const w = this.runtime.worldView;
+    return !!(w && w.berryCatalog && w.berryCatalog.size > 0);
+  }
+  // Is there any real world scenery the non-food auto gather can work? A
+  // berry-only world has no work scenery; trees/hemp/stone nodes do. Checking
+  // the live catalogs keeps an empty sandbox ("truly nothing to do") from
+  // starting pointless search walks.
+  _hasWorkScenery() {
+    const w = this.runtime.worldView;
+    if (!w) return false;
+    if (w.treeCatalog && w.treeCatalog.size > 0) return true;
+    if (w.hempCatalog && w.hempCatalog.size > 0) return true;
+    if (w.resourceCatalog && w.resourceCatalog.size > 0) {
+      for (const info of w.resourceCatalog.values()) if (info && info.type === 'stone') return true;
+    }
+    return false;
+  }
   // Non-food gathering only (wood/stone/cloth): berries are handled by the
-  // food-first branch above so an idle bot never eats into a food shortage by
+  // food-first branch so an idle bot never eats into a food shortage by
   // choosing cloth/wood at random.
-  _startAutoGather(rec, now, items = ['wood', 'stone', 'cloth']) {
+  _startAutoGather(rec, now, items = ['wood', 'stone', 'cloth'], options = {}) {
     const weights = { wood: 1, stone: 1, cloth: 1 };
-    const best = this._pickBest(rec, items, weights);
+    const best = this._pickBest(rec, items, weights, { near: options.near });
     if (!best) return { started: false };
-    const steps = this._planForCandidate(rec, best, Math.min(rec.player.hunger, rec.player.water));
+    const steps = this._planForCandidate(rec, best, this._need(rec));
     if (!steps) return { started: false };
     const r = this._launchSelfJob(rec, now, best, steps, { auto: true, lowPriority: true });
     return { ...r, item: best.item };
@@ -671,33 +519,18 @@ class DiscoveryRuntime {
   // Food first: pick ripe berries from the best known bush. The count covers
   // both eating back up to lowNeedExit (when hungry/thirsty) and the carried
   // berry reserve; it is capped by the bush's real ripe slice count.
-  _startAutoFood(rec, now) {
-    const p = rec.player, need = Math.min(p.hunger, p.water), berries = count(rec, 'berries');
+  _startAutoFood(rec, now, options = {}) {
+    const p = rec.player, need = this._need(rec), berries = count(rec, 'berries');
     const reserve = Math.max(0, Number(POLICY.berryReserve) || 0);
     const deficit = Math.max(0, reserve - berries);
     const eatTo = need < POLICY.lowNeedExit ? Math.ceil((POLICY.lowNeedExit - need) / rules.BERRY_HUNGER_RESTORE) : 0;
     const want = Math.max(1, deficit + eatTo, eatTo || deficit || 1);
-    const best = this._pickBest(rec, ['berries'], { berries: 2 });
+    const best = this._pickBest(rec, ['berries'], { berries: 2 }, { near: options.near });
     if (!best) return { started: false };
     const steps = this._planForCandidate(rec, best, need, want);
     if (!steps) return { started: false };
     const r = this._launchSelfJob(rec, now, best, steps, { auto: true, lowPriority: true });
     return { ...r, item: 'berries' };
-  }
-  // Eat carried berries through the existing authoritative eat + hysteresis
-  // state machine when needs are low but above the survival pre-emption
-  // threshold (lowNeedEnter). Survival pre-emption keeps owning the critical
-  // case; this only starts the same state for a low-but-not-critical idle bot.
-  _beginAutoEat(rec, now) {
-    const id = rec.id;
-    if (this.survival.has(id)) return true;
-    if (this.runtime.actions.isBusy(id) || this.runtime.worker.isActive(id)) return false;
-    const state = { phase: 'eat', actionId: null, resumeRunId: null, startedAt: now, eaten: 0, auto: true };
-    this.survival.set(id, state);
-    if (!this._startEat(rec, state)) { this.survival.delete(id); return false; }
-    this.stats.autoMeals++;
-    this.runtime.record('discovery:auto_eat_started', { botId: id, hunger: Math.round(rec.player.hunger * 10) / 10, water: Math.round(rec.player.water * 10) / 10, berries: count(rec, 'berries') });
-    return true;
   }
   _autoChestUid(rec, options = {}) {
     const group = options.group || null;
@@ -706,58 +539,108 @@ class DiscoveryRuntime {
     const c = this.room.world.deployables.get(uid);
     return c && (c.type === 'chest' || c.type === 'small_chest') ? uid : null;
   }
-  // Called by IdleRecoveryRuntime for a living, idle member of an enabled
-  // strategy-auto team. Every run starts as lowPriority WorkerRunner work, so
-  // construction / armament / raid / scout / defence can pre-empt it at any
-  // time; the discovery maps still track and reconcile it.
+  // Universal self-directed idle work. Options (all optional):
+  //   group        strategy group for the team (anchor fallback + base chest)
+  //   anchor       { x, z } local anchor: active site, else own/team home/base
+  //   homeChestUid own/team/base chest to haul surplus into
+  //   site         active construction site anchor { x, z, id }
+  //   activeSite   true when the bot is an idle crew member of an active site
+  // Order: boundary meal of carried berries -> food forage/search -> haul
+  // surplus -> wood/stone/cloth gather -> local scenery search -> 'none'.
+  // Returns { status: 'started', kind, item, runId } | { status:'pending', reason }
+  // | { status:'none' } (caller may then fall back to home/hold).
   tickAutoIdle(rec, now, options = {}) {
     const id = rec.id, p = rec.player, k = this.runtime.knowledge;
     if (!k || !p || p.alive === false || !(p.health > 0)) return { status: 'none' };
     if (this.survival.has(id)) return { status: 'pending', reason: 'eating' };
     if (this.searches.has(id) || this.jobs.has(id)) return { status: 'pending', reason: 'tracked' };
     if (this.runtime.actions.isBusy(id) || this.runtime.worker.isActive(id)) return { status: 'pending', reason: 'busy' };
-    const need = Math.min(p.hunger, p.water), berries = count(rec, 'berries');
+    if (this.runtime.worker.active && this.runtime.worker.active.has(String(id))) return { status: 'pending', reason: 'busy' };
+    const need = this._need(rec), berries = count(rec, 'berries');
     const reserve = Math.max(0, Number(POLICY.berryReserve) || 0);
     const lowNeedExit = Number(POLICY.lowNeedExit) || 60;
-    // Keep self-directed searches local to the group's home base (fall back to
-    // the bot's own position when no base/home is registered).
+    const foodSearchEnter = Number(POLICY.foodSearchEnter) || 55;
+    // Active construction crew: stay local to the site. Otherwise anchor on the
+    // bot's own/team home base when it has one, else the bot's own position.
+    const site = options.site && finite(options.site.x) && finite(options.site.z) ? { x: Number(options.site.x), z: Number(options.site.z) } : null;
+    const activeSite = !!site && options.activeSite !== false;
     const group = options.group || null;
-    const hb = group && (group.home || group.base) || null;
-    const anchor = hb && finite(hb.x) && finite(hb.z) ? { x: Number(hb.x), z: Number(hb.z) } : null;
-    const searchOptions = { lowPriority: true, auto: true, anchor, radii: [8, 12, 18] };
-    // 1. Food first: eat what is carried when low, then forage when low on
-    //    needs or out of the berry reserve (known ripe bush, else real search).
+    const rawAnchor = options.anchor && finite(options.anchor.x) && finite(options.anchor.z) ? { x: Number(options.anchor.x), z: Number(options.anchor.z) } : null;
+    const hb = rawAnchor || (group && (group.home || group.base)) || null;
+    const anchor = activeSite ? site : (hb && finite(hb.x) && finite(hb.z) ? { x: Number(hb.x), z: Number(hb.z) } : null);
+    // Local anchor for auto jobs: active site, else own/team home/base, else
+    // the bot's own position. Auto work never picks a known target or stale
+    // recall outside this radius, so idle bots stay near home/site instead of
+    // wandering 100 m away (and an active crew stays local to the build).
+    const localCenter = anchor || { x: Number(rec.player.x), z: Number(rec.player.z) };
+    const near = { x: localCenter.x, z: localCenter.z, r: activeSite ? 30 : 46 };
+    // Food may reach a bit farther than work/haul so a known bush just
+    // outside the tight site ring (bench: 32 m) can actually be foraged; the
+    // food job is still low-priority and anchored/local.
+    const foodNear = { x: localCenter.x, z: localCenter.z, r: activeSite ? 52 : 46 };
+    const searchOptions = { lowPriority: true, auto: true, anchor, near, radii: activeSite ? [6, 10, 15] : [8, 12, 18] };
+    // Food is the one idle job allowed a somewhat wider local ring: the
+    // nearest berry bush is often just outside a tight 22 m site ring (bench
+    // fixture: 32 m), and a search that can never reach it just repeats as
+    // useless wandering. Work/haul stay tight to the site; food search may
+    // reach the nearest real bush within ~46 m while the crew is hungry.
+    const foodSearchOptions = { lowPriority: true, auto: true, anchor, near, radii: activeSite ? [8, 14, 22, 32, 46] : [10, 16, 24, 32, 44] };
+    const foodScenery = this._hasFoodScenery();
+    const workScenery = this._hasWorkScenery();
+    // 1. Food first at an idle boundary: eat carried berries quickly through the
+    //    authoritative eat action (hysteresis to lowNeedExit).
     if (need < lowNeedExit && berries > 0) {
-      if (this._beginAutoEat(rec, now)) return { status: 'started', kind: 'eat', item: 'berries', runId: null };
+      const eat = this.quickEat(rec, { now });
+      if (eat.ok) return { status: 'started', kind: 'eat', item: 'berries', runId: null };
+      if (eat.reason === 'eating') return { status: 'pending', reason: 'eating' };
     }
-    const wantFood = need < (Number(POLICY.foodSearchEnter) || 55) || berries < reserve;
-    if (wantFood) {
-      if (this._startAutoFood(rec, now).started) {
+    // 2. Forage real berries when hungry/thirsty (need below foodSearchEnter)
+    //    or short of the carried reserve. A known (near) bush is always tried
+    //    first. A blind local search only runs while the bot is actually hungry
+    //    AND the world has berry scenery: with needs fine and only the reserve
+    //    short, an endless search for a scarce bush must not starve
+    //    hauling/gathering — a failed food search falls through to real work and
+    //    is retried at the next idle boundary.
+    const hungry = need < foodSearchEnter;
+    if (hungry || berries < reserve) {
+      const knownFood = this._pickBest(rec, ['berries'], { berries: 2 }, { near: foodNear });
+      if (knownFood && this._startAutoFood(rec, now, { near: foodNear }).started) {
         const j = this.jobs.get(id);
         return { status: 'started', kind: 'food', item: 'berries', runId: j ? j.runId : null };
       }
-      if (this._startExplore(rec, now, 'auto_food', 'berries', searchOptions)) {
+      if (hungry && foodScenery && this._startExplore(rec, now, 'auto_food', 'berries', foodSearchOptions)) {
         const s = this.searches.get(id);
         return { status: 'started', kind: 'search', item: 'berries', runId: s ? s.runId : null };
       }
-      return now < (this.nextExploreAt.get(id) || 0) ? { status: 'pending', reason: 'food_search_backoff' } : { status: 'none' };
     }
-    // 2. Haul surplus to the group's real base chest so gathered stock is
-    //    actually useful (berries keep the reserve; bots never deposit tools).
-    if (this._startHaul(rec, now, { homeChestUid: this._autoChestUid(rec, options), lowPriority: true, auto: true })) {
+    // 3. Haul surplus to the bot's own/team/base chest. An active-site crew only
+    //    hauls to a chest that is itself near the site: no long trips off-site
+    //    while a build is running. With no chest at all, gathering still runs.
+    const homeChestUid = options.homeChestUid ? String(options.homeChestUid) : this._autoChestUid(rec, options);
+    let haulUid = homeChestUid;
+    if (activeSite && haulUid && anchor) {
+      const c = this.room.world.deployables.get(haulUid);
+      const cx = c && c.data ? Number(c.data.x) : NaN, cz = c && c.data ? Number(c.data.z) : NaN;
+      if (!finite(cx) || !finite(cz) || Math.hypot(cx - anchor.x, cz - anchor.z) > 34) haulUid = null;
+    }
+    if (haulUid && this._startHaul(rec, now, { homeChestUid: haulUid, lowPriority: true, auto: true, ownOnly: true })) {
       const j = this.jobs.get(id);
       return { status: 'started', kind: 'haul', runId: j ? j.runId : null };
     }
-    // 3. Wood / stone / cloth gathering from known real targets.
-    const g = this._startAutoGather(rec, now, ['wood', 'stone', 'cloth']);
+    // 4. Wood / stone / cloth gathering from known real targets near the anchor,
+    //    using only tools the bot really carries.
+    const gatherable = ['wood', 'stone', 'cloth'].filter((item) => item === 'cloth' || this._toolFor(rec, item === 'wood' ? 'tree' : 'node'));
+    const g = this._startAutoGather(rec, now, gatherable, { near });
     if (g.started) return { status: 'started', kind: 'gather', item: g.item, runId: g.runId };
-    // 4. Nothing known yet: look for real resource scenery (low priority; the
-    //    next idle decision re-plans from what was actually perceived).
-    if (this._startExplore(rec, now, 'auto_work', null, searchOptions)) {
-      const s = this.searches.get(id);
-      return { status: 'started', kind: 'search', item: null, runId: s ? s.runId : null };
+    // 5. Nothing known yet: walk a real local search for resource scenery (low
+    //    priority; the next idle decision re-plans from what was perceived).
+    if (workScenery) {
+      if (this._startExplore(rec, now, 'auto_work', null, searchOptions)) {
+        const s = this.searches.get(id);
+        return { status: 'started', kind: 'search', item: null, runId: s ? s.runId : null };
+      }
+      if (now < (this.nextExploreAt.get(id) || 0)) return { status: 'pending', reason: 'work_search_backoff' };
     }
-    if (now < (this.nextExploreAt.get(id) || 0)) return { status: 'pending', reason: 'work_search_backoff' };
     return { status: 'none' };
   }
 
@@ -783,6 +666,10 @@ class DiscoveryRuntime {
       if (c && (c.type === 'chest' || c.type === 'small_chest') && c.data) chest = { uid: String(c.uid), key: 'structure:' + c.uid, x: Number(c.data.x), z: Number(c.data.z) };
     }
     if (!chest) {
+      // Universal auto work only hauls to the bot's own/team/base chest (passed
+      // in as homeChestUid); without one the bot keeps its stock and keeps
+      // working locally instead of handing it to an arbitrary perceived chest.
+      if (options.ownOnly) return false;
       const chests = k.recall(id, { kind: 'structure', maxAgeMs: 5 * 60 * 1000 })
         .filter((r) => r.uid && r.structureType === 'container' && (r.type === 'chest' || r.type === 'small_chest'))
         .filter((r) => { const c = this.room.world.deployables.get(r.uid); return c && (c.type === 'chest' || c.type === 'small_chest'); })
@@ -828,7 +715,9 @@ class DiscoveryRuntime {
       // Slice D: combat owns the bot until the threat clears. Both tool-only
       // defence and TacticalRuntime fighters resume interrupted work themselves.
       if (this.runtime.defense && this.runtime.defense.isEngaged(rec.id)) continue;
-      this._survivalTick(rec, now);
+      // Boundary meals run only for a bot that is not on a real worker run:
+      // low needs never pre-empt an in-flight order.
+      this._autoEatTick(rec, now);
       if (this.survival.has(rec.id)) continue;
       if (this._searchTick(rec, now)) continue;
       if (this._jobTick(rec, now)) continue;
@@ -856,7 +745,7 @@ class DiscoveryRuntime {
       list.push({ botId: rec.id, autonomous: this.autonomous.has(rec.id), hunger: Math.round(rec.player.hunger * 10) / 10, water: Math.round(rec.player.water * 10) / 10,
         search: s ? { reason: s.reason, item: s.item, goal: s.goal, startedAt: s.startedAt } : null,
         job: j ? { item: j.item, key: j.key, utility: j.utility, at: j.at } : null,
-        survival: sv ? { phase: sv.phase, eaten: sv.eaten, resumeRunId: sv.resumeRunId || null } : null });
+        survival: sv ? { phase: sv.phase, eaten: sv.eaten, auto: !!sv.auto } : null });
     }
     return clone({ at: now, stats: this.stats, autonomous: [...this.autonomous], bots: list });
   }

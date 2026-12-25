@@ -93,7 +93,7 @@ function staleStoneRoom(name, stoneX = 70, circleR = 0.71) {
       step(r, 100);
       const s0 = d.searches.get(rec.id), g0 = s0 && s0.goal;
       const dist0 = g0 ? Math.hypot(g0.x - stoneX, g0.z) : NaN;
-      let observedAt = beforeObservedAt, refreshTick = -1, arrivedTick = -1, taskMsgs = 0, failedMsgs = 0, maxPerTick = 0;
+      let observedAt = beforeObservedAt, refreshTick = -1, arrivedTick = -1, taskMsgs = 0, failedMsgs = 0, maxPerTick = 0, arrivedTask = null;
       let minDist = Infinity;
       for (let i = 0; i < 450; i++) {
         const msgs = i === 0 ? r.agentMsgs.slice() : step(r, 100);
@@ -105,11 +105,22 @@ function staleStoneRoom(name, stoneX = 70, circleR = 0.71) {
         // walk is still in progress; the already-planned approach finishes
         // (there is no new search because construction's gap has cleared).
         if (refreshTick < 0 && own && own.observedAt > beforeObservedAt) { observedAt = own.observedAt; refreshTick = i; }
-        if (refreshTick >= 0 && d.searches.size === 0) { arrivedTick = i; break; }
+        if (refreshTick >= 0 && d.searches.size === 0) { arrivedTick = i; arrivedTask = r.botTask(rec.id); break; }
       }
       const own = k.recall(rec.id, { item: 'stone', includeGroup: false }).find((x) => x.id === STONE);
-      let afterTasks = 0;
-      for (let i = 0; i < 10; i++) afterTasks += step(r, 100).length;
+      // Owner revamp: with the construction gap cleared and a fresh real stone
+      // sighting, the now-idle bot takes universal low-priority self-directed
+      // work (gather the known stone) instead of sitting idle — but it must not
+      // start another explore retry while the sighting is fresh.
+      let autoJob = null, autoTask = null;
+      for (let i = 0; i < 30 && !autoJob; i++) {
+        step(r, 100);
+        const j = d.jobs.get(rec.id);
+        if (j && j.auto && j.item === 'stone') {
+          const t = r.botTask(rec.id);
+          if (t && t.id === j.runId && t.status === 'running') { autoJob = j; autoTask = t; }
+        }
+      }
       check('U1a with the real overlay the remembered node centre is genuinely goal_blocked; the fixed explorer instead picks a free standoff outside the collider and starts one normal walk (no failed worker, no broadcast storm)',
         direct.ok === false && direct.reason === 'goal_blocked' &&
         Math.abs(directDist - 1.8) <= 0.3 && Math.abs(dist0 - 1.8) <= 0.3 &&
@@ -120,11 +131,13 @@ function staleStoneRoom(name, stoneX = 70, circleR = 0.71) {
         observedAt > beforeObservedAt && arrivedTick >= 0 && arrivedTick < 400 &&
         own && own.ageMs < 1000 && own.alive === true && Math.hypot(rec.player.x - stoneX, rec.player.z) <= 3.5 && minDist <= 3.5 &&
         d.searches.size === 0 && d.stats.explores === 1 && d.stats.exploreFailures === 0 && k.failuresOf(rec.id).length === 0,
-        { observedAt, beforeObservedAt, refreshTick, arrivedTick, minDist, pos: [rec.player.x, rec.player.z], own, searches: d.searches.size, stats: d.stats, failures: k.failuresOf(rec.id), lastTask: r.botTask(rec.id), afterTasks });
-      const last = r.botTask(rec.id);
-      check('U1c the arrival is a real completed worker run (explore stone / done), not a fresh retry; the bot stays idle while the sighting is fresh',
-        last && last.name === 'explore stone' && last.status === 'done' && last.id === s0.runId && afterTasks === 0 && d.searches.size === 0,
-        { last, afterTasks, search: d.searches.get(rec.id), exploreStats: d.stats });
+        { observedAt, beforeObservedAt, refreshTick, arrivedTick, minDist, pos: [rec.player.x, rec.player.z], own, searches: d.searches.size, stats: d.stats, failures: k.failuresOf(rec.id), lastTask: r.botTask(rec.id) });
+      check('U1c the arrival is a real completed worker run (explore stone / done, same run id), not a fresh retry: no new explore is started (explores stays 1, searches empty); with the gap cleared the idle bot then takes universal low-priority self-directed work on the freshly seen real stone (discover stone, lowPriority run, idle auto_work) instead of sitting idle',
+        arrivedTask && arrivedTask.name === 'explore stone' && arrivedTask.status === 'done' && arrivedTask.id === s0.runId &&
+        d.stats.explores === 1 && d.searches.size === 0 && k.failuresOf(rec.id).length === 0 &&
+        !!autoJob && autoJob.lowPriority === true && autoJob.auto === true && autoTask && autoTask.name === 'discover stone' && autoTask.status === 'running' &&
+        r.agents.idle.describe(rec.id) && r.agents.idle.describe(rec.id).status === 'auto_work',
+        { arrivedTask, autoJob: autoJob && { item: autoJob.item, auto: autoJob.auto, lowPriority: autoJob.lowPriority }, autoTask: autoTask && [autoTask.name, autoTask.status], idle: r.agents.idle.describe(rec.id), search: d.searches.get(rec.id), exploreStats: d.stats, failures: k.failuresOf(rec.id) });
     }
 
     // ---------------- U2: mid-walk failure -> failed-trip key + 2 s backoff ----------

@@ -1,5 +1,21 @@
 # Dust living bots: post-navigation integration plan
 
+> **Owner revamp note (2026-12-25, `feature/bot-work-revamp`) — authoritative
+> where this plan predates it.** Low food/water and ordinary low needs no
+> longer pre-empt or pause a bot's work order (the old §0/§6/§... "low
+> food/water can pre-empt current work" wording is superseded). NPC bots no
+> longer take zero-need health damage or die (human players still do; the
+> client rule is unchanged). Food is boundary eating of carried berries plus
+> normal idle work (forage/eat), and idle self-directed work is universal —
+> not gated on strategy-auto/armament. Work-crew builds receive the crew field
+> kit (stone axe, stone pickaxe, reusable build plan) and the aimed site's
+> 180 m provisioned world-truth window; they build incrementally (foundations
+> → early entrance door → rest), batch-gather nearest-first and smelt in
+> parallel across all installed furnaces. Generated bases pack 2–3 furnaces on
+> one foundation tile and chest+bag+cupboard on one storage tile. See
+> `README.md` → "Owner revamp round (2026-12-25)" for the full design and
+> evidence.
+
 **Status:** Slice A landed on `master` (`e55804c`, 2026-12-22); its temporary commands were removed after review. Slice B, its retrofit + [`BASE_GAME_PREREQUISITES_HANDOFF.md`](../BASE_GAME_PREREQUISITES_HANDOFF.md), the harvest world-truth fix, **Slice C**, **Slice D**, and **Slice D.5 (work crews + island resource discovery)** are merged to `master` (through `e898731`). **Slice E (scouting, group beliefs/strategy, adaptive raids and home defence)** is implemented for owner trial on `feature/bot-slice-e` on top of that master; its implementation state is below. Slice F remains proposed.
 **Baseline:** `f242914` (2026-12-22), after terrain/building navigation, physical bot
 collision, door traversal and bot gravity landed  

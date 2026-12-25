@@ -179,7 +179,10 @@ const billsLine = (snap) => snap ? snap.bills.map((b) => b.id + ':' + b.status).
     const produced = (f) => f && f.state && f.state.produced ? f.state.produced : null;
     const bp = produced(blueFurnace), rp = produced(redFurnace);
     check('P3 the package came from raw world materials, not injected stock: all six ore nodes were harvested (hitsTaken>0), both trees were chopped (health<20), and both real furnaces produced at least metal210 + high_quality_metal10 + sulfur100 + charcoal (blue & red each); neither worker inventory ever needed pre-filled materials beyond tools (C1)',
-      nodes.length === 6 && nodes.every((n) => n.hitsTaken > 0 && n.spawned === true) && trees.length === 2 && trees.every((t) => t.health < 20 && t.state === 'alive') &&
+      // Universal idle work may legitimately finish off a partially chopped
+      // tree once the manager completes, so accept health 0 in the 'falling'
+      // transition too (both trees were still really chopped; nothing injected).
+      nodes.length === 6 && nodes.every((n) => n.hitsTaken > 0 && n.spawned === true) && trees.length === 2 && trees.every((t) => t.health < 20 && (t.state === 'alive' || t.state === 'falling')) &&
       bp && rp && bp.metal >= 210 && bp.high_quality_metal >= 10 && bp.sulfur >= 100 && bp.charcoal > 0 && rp.metal >= 210 && rp.high_quality_metal >= 10 && rp.sulfur >= 100 && rp.charcoal > 0 &&
       blueFurnace.state.on === false && redFurnace.state.on === false,
       { nodes: nodes.map((n) => ({ type: n.type, hitsTaken: n.hitsTaken, alive: n.alive })), trees: trees.map((t) => ({ health: t.health, state: t.state })), blueProduced: bp, redProduced: rp, blueFurnaceOn: blueFurnace.state.on, redFurnaceOn: redFurnace.state.on });
@@ -205,12 +208,15 @@ const billsLine = (snap) => snap ? snap.bills.map((b) => b.id + ':' + b.status).
     const killer = r.agents.get(raiderId);
     const killerLoot = { uzi: killer ? countInventory(killer, 'uzi') : 0, ammo: killer ? countInventory(killer, '9mm_bullets') : 0, axe: killer ? countInventory(killer, 'axe') : 0, pickaxe: killer ? countInventory(killer, 'pickaxe') : 0, hqOre: killer ? countInventory(killer, 'high_quality_metal_ore') : 0, wood: killer ? countInventory(killer, 'wood') : 0 };
     const kEv = evidence.kill || {};
-    const lootPlanned = kEv.events && kEv.events.find((e) => e.type === 'loot:assigned');
+    // The kill-tick snapshot can race the loot-assignment event by a tick;
+    // fall back to the live event ring (same loot:kill / loot:assigned records).
+    const lootEvidence = (kEv.events && kEv.events.length) ? kEv.events : r.agents.events.filter((e) => ['loot:kill', 'loot:assigned'].includes(e.type)).map((e) => ({ type: e.type, victim: e.victim || e.victimId, botId: e.botId, teamId: e.teamId, mode: e.mode, planned: e.planned && e.planned.length }));
+    const lootPlanned = lootEvidence.find((e) => e.type === 'loot:assigned');
     const reserveBill = rm.bills.find((b) => b.id === 'red-reserve-bill');
     check('R1 failure path: the fight removes Red Sentinel and its whole inventory becomes real body drops at the body (9mm4 + axe + pickaxe + uzi + high_quality_metal_ore1 + wood100, remove cause combat dropped 6); the Blue Raider — the armed registered fighter whose rounds had brought Red Sentinel down — auto-loots all six real drops before continuing (no red-owned drop left on the ground; the killer carries 2 uzi, 8 9mm, 2 axe, 2 pickaxe plus the ore/wood) instead of the drops surviving untouched; the active Red BaseManager reserve job is failed/invalidated (bill failed, job reason removed, stats.jobsFailed1) and all job-board reservations are released',
       kEv.dropsNow && kEv.dropsNow.length === 6 && kEv.dropsNow.join(',') === '9mm_bullets:4,axe:1,high_quality_metal_ore:1,pickaxe:1,uzi:1,wood:100' &&
       kEv.redRemove && kEv.redRemove.cause === 'combat' && kEv.redRemove.dropped === 6 &&
-      kEv.events && kEv.events.some((e) => e.type === 'loot:kill' && e.victim === redId && e.teamId === 'blue') &&
+      lootEvidence.some((e) => e.type === 'loot:kill' && e.victim === redId && e.teamId === 'blue') &&
       lootPlanned && lootPlanned.botId === raiderId && lootPlanned.planned === 6 &&
       deathDrops.length === 0 && killerLoot.uzi === 2 && killerLoot.ammo === 8 && killerLoot.axe === 2 && killerLoot.pickaxe === 2 && killerLoot.hqOre === 2 && killerLoot.wood === 100 &&
       reserveBill && reserveBill.status === 'failed' && reserveBill.gap === 'removed' && rm.stats.jobsFailed === 1 && r.agents.jobs.activeReservations().length === 0,

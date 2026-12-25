@@ -321,6 +321,12 @@ function loadSurvivalStage() {
 }
 
 // ------------------------------------------------- B. Server bots (real runtime)
+// Owner revamp: server bots drain hunger/water exactly like a human and clamp
+// at zero, but they take NO zero-need health damage: an empty stomach/thirst
+// never kills a bot, never drops its loot and never removes it from the
+// roster. Food is handled at idle boundaries (real carried/foraged berries,
+// see owner_feedback_bots_unit) and the human client's 1 hp/s zero-need rule is
+// untouched (Z/K above + B7 below).
 function bootBotRoom(name) {
   const r = new Room(name); clearInterval(r.timer); rooms.push(r);
   r.messages = []; r.broadcast = (m) => { r.messages.push(m); };
@@ -334,68 +340,76 @@ function spawnBot(r, id, x, z, items) {
   return bot ? r.agents.get(id) : null;
 }
 {
-  // Hunger only: 1 hp/s total.
+  // Hunger only: needs drain, no health damage.
   const r = bootBotRoom('surv_bot_hunger');
   const rec = spawnBot(r, 'bot-h', 0, 0); rec.player.hunger = 0; rec.player.water = 100;
   for (let i = 0; i < 10; i++) tickBot(r);
-  check('B1 bot with hunger 0 / water 100: 10 x 0.1 s ticks lose 1.0 health total (100->99), hunger stays 0, water drains at the normal 1/min rate to ~99.983, bot stays alive',
-    near(rec.player.health, 99, 1e-6) && rec.player.hunger === 0 && near(rec.player.water, 100 - 10 * 0.1 / 60, 1e-9) && rec.player.alive === true && r.agents.bots.has('bot-h'),
+  check('B1 bot with hunger 0 / water 100: 10 x 0.1 s ticks drain water at the normal 1/min rate to ~99.983 and clamp hunger at 0, but health stays exactly 100 (no zero-need damage) and the bot stays alive',
+    rec.player.health === 100 && rec.player.hunger === 0 && near(rec.player.water, 100 - 10 * 0.1 / 60, 1e-9) && rec.player.alive === true && r.agents.bots.has('bot-h') &&
+    r.agents.events.filter((e) => e.type === 'survival:bot_died').length === 0,
     { health: rec.player.health, hunger: rec.player.hunger, water: rec.player.water, alive: rec.player.alive });
-  // Both zero: still 1 hp/s total.
+  // Both zero: still no health damage.
   const r2 = bootBotRoom('surv_bot_both');
   const rec2 = spawnBot(r2, 'bot-b', 0, 0); rec2.player.hunger = 0; rec2.player.water = 0;
   for (let i = 0; i < 50; i++) tickBot(r2);
-  check('B2 bot with BOTH hunger and water at 0: 5 s loses exactly 5.0 health (100->95), not 10; still alive',
-    near(rec2.player.health, 95, 1e-6) && rec2.player.alive === true && rec2.player.hunger === 0 && rec2.player.water === 0, { health: rec2.player.health, alive: rec2.player.alive });
-  // Zero clamp, death broadcast, loot drop, roster removal (both zero -> exposure).
-  const r3 = bootBotRoom('surv_bot_death');
+  check('B2 bot with BOTH hunger and water at 0: 5 s keeps health exactly 100 (previously 95 under the 1 hp/s drain), both needs stay clamped at 0 and the bot is still alive',
+    rec2.player.health === 100 && rec2.player.alive === true && rec2.player.hunger === 0 && rec2.player.water === 0 && r2.agents.bots.has('bot-b'),
+    { health: rec2.player.health, alive: rec2.player.alive });
+  // Zero needs with a tiny health pool: no death, no loot drop, no removal.
+  const r3 = bootBotRoom('surv_bot_nodeath');
   const rec3 = spawnBot(r3, 'bot-d', 3, 4, [{ id: 'rock', count: 1 }, { id: 'wood', count: 7 }]);
   rec3.player.hunger = 0; rec3.player.water = 0; rec3.player.health = 0.25;
   const msg0 = r3.messages.length;
   const hp = []; for (let i = 0; i < 3; i++) { tickBot(r3); hp.push(rec3.player.health); }
+  for (let i = 0; i < 600; i++) tickBot(r3);
   const diedEv = r3.agents.events.filter((e) => e.type === 'survival:bot_died');
-  const stateMsgs = r3.messages.slice(msg0).filter((m) => m.t === 'player:state' && m.state && m.state.id === 'bot-d');
-  const deadState = stateMsgs.find((m) => m.state.alive === false);
+  const diedMsgs = r3.messages.slice(msg0).filter((m) => m.t === 'player:state' && m.state && m.state.id === 'bot-d' && m.state.alive === false);
   const leave = r3.messages.slice(msg0).find((m) => m.t === 'player:leave' && m.id === 'bot-d');
   const drops = [...r3.world.drops.values()].filter((d) => d.owner === 'bot-d');
-  const woodDrop = drops.find((d) => d.id === 'wood');
-  check('B3 bot health 0.25 at zero needs: each 0.1 s tick drains 0.1 -> 0.15, 0.05, then 0.0 (health never negative); death records survival:bot_died cause exposure, broadcasts player:state alive=false/health=0, drops rock+wood 7 as real world loot, removes the bot from agents/world and broadcasts player:leave',
-    hp.length === 3 && near(hp[0], 0.15, 1e-9) && near(hp[1], 0.05, 1e-9) && hp[2] === 0 &&
-    diedEv.length === 1 && diedEv[0].botId === 'bot-d' && diedEv[0].cause === 'exposure' && near(diedEv[0].damage, 0.05, 1e-9) &&
-    deadState && deadState.state.health === 0 && deadState.state.alive === false && Number.isFinite(deadState.state.diedAt) &&
-    leave && leave.reason === 'removed_bot' && !r3.agents.bots.has('bot-d') && !r3.world.players.has('bot-d') &&
-    !!woodDrop && woodDrop.count === 7 && near(woodDrop.pos[0], 3, 0.6) && near(woodDrop.pos[2], 4, 0.6) && drops.some((d) => d.id === 'rock'),
-    { hp, diedEv, deadState: deadState && { health: deadState.state.health, alive: deadState.state.alive }, leave, drops: drops.map((d) => ({ id: d.id, count: d.count, pos: d.pos })) });
-  // Water-only death names dehydration and removes/drops loot too.
+  check('B3 bot at hunger/water 0 with only 0.25 health: 60 s later health is still exactly 0.25 (never drained), alive stays true, it stays in the agents roster and world players, carries its rock+wood, no survival:bot_died event, no dead player:state broadcast, no player:leave and no loot drop',
+    hp.length === 3 && hp.every((h) => h === 0.25) && rec3.player.health === 0.25 && rec3.player.alive === true &&
+    diedEv.length === 0 && diedMsgs.length === 0 && !leave && drops.length === 0 &&
+    r3.agents.bots.has('bot-d') && r3.world.players.has('bot-d') && rec3.inventory.filter(Boolean).some((s) => s.id === 'wood' && s.count === 7) && rec3.inventory.filter(Boolean).some((s) => s.id === 'rock'),
+    { hp, survivedHealth: rec3.player.health, alive: rec3.player.alive, diedEv, diedMsgs: diedMsgs.length, leave: leave || null, drops: drops.map((d) => ({ id: d.id, count: d.count })), has: r3.agents.bots.has('bot-d') });
+  // Water-only zero: no dehydration death either.
   const r4 = bootBotRoom('surv_bot_water');
   const rec4 = spawnBot(r4, 'bot-w', 3, 4, [{ id: 'rock', count: 1 }, { id: 'wood', count: 7 }]);
   rec4.player.hunger = 100; rec4.player.water = 0; rec4.player.health = 0.05;
   const msg4 = r4.messages.length;
-  tickBot(r4);
+  for (let i = 0; i < 200; i++) tickBot(r4);
   const ev4 = r4.agents.events.filter((e) => e.type === 'survival:bot_died');
   const dead4 = r4.messages.slice(msg4).find((m) => m.t === 'player:state' && m.state && m.state.id === 'bot-w' && m.state.alive === false);
-  check('B4 bot with water 0 / hunger 100 and 0.05 health dies on the next tick with cause dehydration (not exposure/starvation), broadcasts the dead state, drops its wood and is removed',
-    ev4.length === 1 && ev4[0].cause === 'dehydration' && near(ev4[0].damage, 0.05, 1e-9) && dead4 && dead4.state.health === 0 && dead4.state.alive === false &&
-    !r4.agents.bots.has('bot-w') && !r4.world.players.has('bot-w') && [...r4.world.drops.values()].some((d) => d.owner === 'bot-w' && d.id === 'wood' && d.count === 7),
-    { ev4, dead4: dead4 && { health: dead4.state.health, alive: dead4.state.alive }, drops: [...r4.world.drops.values()].map((d) => ({ id: d.id, count: d.count })) });
-  // Full 100 s boundary from 100 hp with both needs zero; hunger-only names starvation.
+  check('B4 bot with water 0 / hunger 100 and 0.05 health: 20 s later health is still 0.05 and the bot is alive in the roster; no dehydration death, no dead-state broadcast, no dropped wood and no removal',
+    ev4.length === 0 && !dead4 && rec4.player.health === 0.05 && rec4.player.alive === true && r4.agents.bots.has('bot-w') && r4.world.players.has('bot-w') &&
+    [...r4.world.drops.values()].every((d) => d.owner !== 'bot-w') && rec4.inventory.filter(Boolean).some((s) => s.id === 'wood' && s.count === 7),
+    { ev4, dead4: dead4 || null, health: rec4.player.health, alive: rec4.player.alive, drops: [...r4.world.drops.values()].map((d) => ({ id: d.id, count: d.count })) });
+  // Full 100 s at zero: old rule died on this boundary; new rule is untouched.
   const r5 = bootBotRoom('surv_bot_100');
   const rec5 = spawnBot(r5, 'bot-100', 0, 0, [{ id: 'rock', count: 1 }]); rec5.player.hunger = 0; rec5.player.water = 0;
-  for (let i = 0; i < 999; i++) tickBot(r5);
-  const at999 = { health: rec5.player.health, alive: rec5.player.alive, has: r5.agents.bots.has('bot-100') };
-  tickBot(r5);
+  for (let i = 0; i < 1000; i++) tickBot(r5);
   const ev5 = r5.agents.events.filter((e) => e.type === 'survival:bot_died');
-  check('B5 bot at zero needs from full health survives 99.9 s with ~0.1 hp left, then dies on the 100.0 s boundary (health 0, cause exposure, removed) instead of one tick late from float dust',
-    at999.has && at999.alive === true && near(at999.health, 0.1, 1e-6) && !r5.agents.bots.has('bot-100') && !r5.world.players.has('bot-100') &&
-    ev5.length === 1 && ev5[0].cause === 'exposure' && near(ev5[0].damage, at999.health, 1e-9) && ev5[0].damage <= 0.1 + 1e-6,
-    { at999, ev5 });
+  check('B5 a bot at zero needs from full health survives 100 s with health exactly 100 and alive true (the old 100 s exposure death boundary is gone for bots); both needs remain 0, it stays in the roster and no survival:bot_died event exists',
+    rec5.player.health === 100 && rec5.player.alive === true && rec5.player.hunger === 0 && rec5.player.water === 0 &&
+    r5.agents.bots.has('bot-100') && r5.world.players.has('bot-100') && ev5.length === 0,
+    { health: rec5.player.health, alive: rec5.player.alive, has: r5.agents.bots.has('bot-100'), ev5 });
+  // Hunger-only zero at low health: still no starvation death.
   const r6 = bootBotRoom('surv_bot_starve');
   const rec6 = spawnBot(r6, 'bot-s', 0, 0, [{ id: 'rock', count: 1 }]); rec6.player.hunger = 0; rec6.player.water = 100; rec6.player.health = 0.05;
-  tickBot(r6);
+  for (let i = 0; i < 100; i++) tickBot(r6);
   const ev6 = r6.agents.events.filter((e) => e.type === 'survival:bot_died');
-  check('B6 bot out of hunger only (water still positive) dies with cause starvation, health 0 and removed; a living bot with both needs positive never calls the zero-need death path in the same span',
-    ev6.length === 1 && ev6[0].cause === 'starvation' && !r6.agents.bots.has('bot-s') && r6.agents.events.filter((e) => e.type === 'survival:bot_died').length === 1,
-    { ev6 });
+  check('B6 bot out of hunger only (water still positive) at 0.05 health stays alive at 0.05 health for 10 s: no starvation death, no removal, no survival:bot_died event; a bot with positive needs never enters any zero-need death path either',
+    ev6.length === 0 && rec6.player.health === 0.05 && rec6.player.alive === true && r6.agents.bots.has('bot-s') && rec6.player.hunger === 0,
+    { ev6, health: rec6.player.health, alive: rec6.player.alive, has: r6.agents.bots.has('bot-s') });
+  // Policy boundary: bots take no zero-need damage, humans still do (1 hp/s total).
+  const runtimeSrc = read('server/agents/runtime.js');
+  const botHungerBlock = runtimeSrc.slice(runtimeSrc.indexOf('Bots are alive game actors too'), runtimeSrc.indexOf('if (!p.alive || !(p.health > 0)) {'));
+  check('B7 policy split: the shared human zero-need rule is unchanged (hunger 0 or water 0 or both -> 1 hp/s total: 10 s from full = 10 hp; helpers still exported and used by client 17g), while the server bot hunger block only drains/clamps needs and contains no zero-need damage, death, loot-drop or bot-removal path',
+    rules.zeroNeedDrain(0, 100, 100, 10) === 10 && rules.zeroNeedDrain(100, 0, 100, 10) === 10 && rules.zeroNeedDrain(0, 0, 100, 10) === 10 &&
+    rules.zeroNeedDrain(0, 0, 100, 1) === 1 && rules.ZERO_NEED_DRAIN_PER_SECOND === 1 &&
+    /zeroNeedExposureSeconds\(hungerBefore, waterBefore, rate, sec\)/.test(read('client/stages/17g-survival.js')) &&
+    /zeroNeedDrain\(hunger, waterLevel, health, exposure\)/.test(read('client/stages/17g-survival.js')) &&
+    botHungerBlock.length > 80 && !/rules\\.zeroNeed/.test(botHungerBlock) && !/bot_died/.test(botHungerBlock) && !/removeBot/.test(botHungerBlock) && !/dropItems/.test(botHungerBlock) && !/p\.health\s*-=/.test(botHungerBlock),
+    { humanDrain: [rules.zeroNeedDrain(0, 100, 100, 10), rules.zeroNeedDrain(100, 0, 100, 10), rules.zeroNeedDrain(0, 0, 100, 10)], botBlock: botHungerBlock.slice(0, 500) });
 }
 
 // ---------------------------------------------------------------- summary

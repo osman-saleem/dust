@@ -349,45 +349,27 @@ class AgentRuntime {
     // Slice B: construction ledgers reconcile from real world records, then
     // dispatch at most one concrete physical work order to an idle builder.
     if (this.constructions) this.constructions.tick();
-    // Slice C: perception -> knowledge; survival pre-empts safely; idle bots
-    // search or take a utility-chosen job. It hands work to the same worker /
-    // action / mover path below and never mutates the world itself.
+    // Slice C: perception -> knowledge; idle bots eat carried food at a
+    // boundary, search or take a utility-chosen low-priority job. It never
+    // pre-empts an in-flight worker/task run and hands work to the same worker
+    // / action / mover path below; it never mutates the world itself.
     if (this.discovery) this.discovery.tick();
     for (const rec of this.bots.values()) {
       const p = rec.player;
       if (world.players.get(rec.id) !== p) continue;
       // Bots are alive game actors too: hunger and water drain on the same
       // real game-time rates the owner client uses for a human (1 point/min
-      // walking/idle, 10/min sprinting), clamped at zero. Owner zero-need rule
-      // (shared/game-rules.js, same helpers as the client survival stage):
-      // once hunger OR water is at 0 the bot loses 1 health per second in
-      // total (both empty still 1/s, never 2/s) until death, never below 0.
-      // A bot that dies of it is removed like any other death and drops its
-      // carried loot. Values are carried on player:state and persisted with
-      // the bot's player record.
+      // walking/idle, 10/min sprinting), clamped at zero. Server bots never
+      // take zero-need health damage: an empty stomach/thirst only makes them
+      // eat real carried/foraged berries at an idle boundary and never kills
+      // them or drops their loot. The human client's zero-need exposure rule
+      // (1 hp/s while hunger or water is 0, shared/game-rules zeroNeed* helpers
+      // and the client survival stage) is intentionally unchanged. Values are
+      // carried on player:state and persisted with the bot's player record.
       if (p.alive && p.health > 0 && elapsed > 0) {
         const perSec = (p.sprinting ? rules.SURVIVAL_RATES.sprintPerMinute : rules.SURVIVAL_RATES.normalPerMinute) / 60;
-        const hungerBefore = p.hunger, waterBefore = p.water;
         p.hunger = Math.max(0, p.hunger - perSec * elapsed);
         p.water = Math.max(0, p.water - perSec * elapsed);
-        const exposure = rules.zeroNeedExposureSeconds(hungerBefore, waterBefore, perSec, elapsed);
-        if (exposure > 0 && p.health > 0) {
-          const cause = rules.zeroNeedDeathCause(p.hunger, p.water) || 'exposure';
-          const damage = rules.zeroNeedDrain(p.hunger, p.water, p.health, exposure);
-          const healthBefore = p.health;
-          p.health = Math.max(0, p.health - damage);
-          if (p.health <= 0) {
-            p.health = 0; p.alive = false; p.diedAt = Date.now();
-            p.moving = false; p.speed = 0; p.sprinting = false;
-            this.record('survival:bot_died', { botId: rec.id, cause, hunger: p.hunger, water: p.water, damage: healthBefore });
-            this._broadcastState(p);
-            // Real death: drop the bot's carried stacks at its body and remove
-            // it from the active roster (also cancels its worker/action/nav).
-            if (typeof this.room.removeBot === 'function') this.room.removeBot(rec.id, { dropItems: true, cause });
-            continue;
-          }
-          if (p.health !== healthBefore) this._broadcastState(p);
-        }
       }
       if (!p.alive || !(p.health > 0)) {
         if (this.worker) this.worker.tickBot(rec, elapsed);

@@ -741,6 +741,46 @@ class TerrainWalker {
   // Replan from the bot's authoritative current position to its unchanged
   // goal. Used for scenery catalog revisions and structure-world revisions
   // (piece placed/removed, door opened/closed/locked).
+  //
+  // Conservative cheap check used before a structure-only replan: can the
+  // remaining planned route simply be followed in the new world? Every
+  // installed build/deployable bumps the NavWorld revision, and replanning
+  // every active walker from scratch for each piece was by far the largest
+  // planning cost of a building crew. Any route with a door gate, a blocked
+  // remaining leg, a waypoint whose floor is gone, an invalid goal or a body
+  // overlap still falls back to the full replan (so door add/remove, blocking
+  // walls and removed floors are replanned exactly as before).
+  _routeStillValid(rec, state, world, overlay) {
+    if (!world || !state || !state.structureAware) return false;
+    if (state.gates && state.gates.length) return false;
+    const p = rec.player;
+    if (typeof world.resolveBody === 'function') {
+      const here = world.resolveBody(p.x, p.z, p.y, { radius: BOT_BODY_RADIUS, overlay });
+      if (here && here.hit) return false;
+    }
+    const wps = state.waypoints || [];
+    let prev = p;
+    for (let i = Math.max(1, state.index); i < wps.length; i++) {
+      const wp = wps[i];
+      if (!wp || !Number.isFinite(wp.x) || !Number.isFinite(wp.z)) return false;
+      if (typeof world.segmentBlocked === 'function') {
+        try { if (world.segmentBlocked(prev, wp, { radius: BOT_BODY_RADIUS, overlay, step: 0.35 })) return false; } catch (e) { return false; }
+      }
+      if (!wp.terrain && Number.isFinite(wp.y)) {
+        if (typeof world.supportAtOrBelow !== 'function') return false;
+        const sup = world.supportAtOrBelow(wp.x, wp.z, wp.y + 0.35);
+        if (sup === null || Math.abs(sup - wp.y) > 0.35) return false;
+      }
+      prev = wp;
+    }
+    const g = state.goal;
+    if (!g || !Number.isFinite(g.x) || !Number.isFinite(g.z)) return false;
+    if (Number.isFinite(g.y) && typeof world.resolveBody === 'function') {
+      const fit = world.resolveBody(g.x, g.z, g.y, { radius: BOT_BODY_RADIUS, overlay });
+      if (fit && fit.hit) return false;
+    }
+    return true;
+  }
   _planFrom(p, state, overlay, world, nav) {
     const goal = state.requestedGoal || state.goal;
     if (world) {
@@ -1093,6 +1133,11 @@ class TerrainWalker {
     const structureChanged = state.structureRevision !== undefined && state.structureRevision !== structureRevision;
     if (structureChanged || state.catalogRevision !== catalogRevision) {
       const cause = structureChanged ? 'structure_changed' : 'obstacle_catalog_changed';
+      if (structureChanged && state.catalogRevision === catalogRevision && this._routeStillValid(rec, state, world, overlay)) {
+        state.structureRevision = structureRevision;
+        // The route (and its gates, normally none) still holds in the new
+        // world: no replan needed for this structural change.
+      } else {
       let escapedM = 0;
       // A new tree/node/large rock can appear on top of the moving bot before
       // the client sync lands. Resolve that penetration to the nearest free
@@ -1112,6 +1157,7 @@ class TerrainWalker {
       const ok = this._replan(rec, state, cause, { catalogRevision, structureRevision, ...(escapedM ? { escapedM: Math.round(escapedM * 100) / 100 } : {}) });
       if (!ok) return true;
       if (escapedM) state.lastEscapeM = escapedM;
+      }
     }
     // Door approach / open / cross / close state machine.
     if (!this._processGates(rec, state)) return true;
