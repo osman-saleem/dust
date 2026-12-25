@@ -1208,6 +1208,29 @@ class Room {
     return { accepted: true, shotId: seq, hit: true, target: target.id, zone, damage: requested, applied, health: target.health, alive: target.alive };
   }
 
+  // Slice D: authoritative melee damage for a real held tool. ActionRuntime's
+  // tool_attack validates wind-up/range/facing; this shared room method owns
+  // the HP change, lastHitBy/lastHitAt metadata, broadcast, and bot death loot.
+  applyToolHit(actor, targetId, weaponId) {
+    const weapon = typeof weaponId === 'string' ? weaponId : (actor.player && actor.player.tool);
+    const spec = gameRules.TOOL_ATTACKS && Object.prototype.hasOwnProperty.call(gameRules.TOOL_ATTACKS, weapon) ? gameRules.TOOL_ATTACKS[weapon] : null;
+    if (!spec) return { ok: false, reason: 'not_a_tool_weapon' };
+    const p = actor.player; if (!p || !p.alive || !(p.health > 0)) return { ok: false, reason: 'dead' };
+    if (p.tool !== weapon) return { ok: false, reason: 'wrong_tool' };
+    const target = this.world.players.get(String(targetId));
+    if (!target || target.id === actor.id || target.alive === false || !(target.health > 0)) return { ok: false, reason: 'invalid_target' };
+    const now = Date.now(), requested = spec.damage, applied = Math.min(target.health, requested);
+    target.health = Math.max(0, target.health - requested);
+    target.alive = target.health > 0;
+    target.lastHitBy = actor.id; target.lastHitAt = now;
+    if (!target.alive) target.diedAt = now;
+    const eye = [p.x, p.y + ARROW_EYE_HEIGHT, p.z], dx = target.x - eye[0], dy = target.y + 1.1 - eye[1], dz = target.z - eye[2], len = Math.hypot(dx, dy, dz) || 1;
+    this.broadcast({ t: 'player:hit', attacker: actor.id, target: target.id, zone: 'body', damage: requested, applied, health: target.health, alive: target.alive,
+      point: [target.x, target.y + 1.1, target.z], dir: [dx / len, dy / len, dz / len], weapon, serverHit: true, diedAt: target.diedAt || null });
+    if (!target.alive && target.isBot) this.removeBot(target.id, { dropItems: true, cause: 'combat' });
+    return { ok: true, target: target.id, weapon, damage: requested, applied, health: target.health, alive: target.alive };
+  }
+
   // Shared launch path for a human's `arrow:launch` op and the bot bow API.
   // The flight is simulated only by tick(); its owner merely asks to start it.
   launchArrow(actor, msg) {

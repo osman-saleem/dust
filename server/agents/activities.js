@@ -54,6 +54,7 @@ class AgentActivityRuntime {
     this.stats.ticks++;
     const id = rec.id;
     this.walker().tickBot(rec, elapsed);
+    if (this.runtime.defense && this.runtime.defense.tickBot(rec, now, elapsed)) return true;
     if (this.runtime.tactics && this.runtime.tactics.tickBot(rec, now, elapsed)) {
       this.stats.tacticalTicks++;
       return true;

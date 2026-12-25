@@ -1,4 +1,4 @@
-'use strict';
+﻿'use strict';
 // Slice C deterministic probe: limited knowledge, exploration, utility choice,
 // survival pre-emption/eating, and a no-source ordinary builder.
 // Run from repository root: node dbg/slice_c_unit.js
@@ -43,7 +43,7 @@ function addClient(r) {
       const r = mk('slicec_knowledge', {
         trees: [{ index: 1, x: 5, y: FLAT, z: 0, radius: 0.8, species: 1 }, { index: 2, x: 40, y: FLAT, z: 0, radius: 0.8, species: 1 }],
         resources: [{ id: 'stone-901', type: 'stone', x: 4, y: FLAT, z: 4, radius: 0.66, scale: 1 }],
-        berries: [{ id: 'berry-901', x: 3, y: FLAT, z: -3, radius: 0.6, scale: 1, yaw: 0 }],
+        berries: [{ id: 'berry-910', x: 3, y: FLAT, z: -3, radius: 0.6, scale: 1, yaw: 0 }],
         hemp: [{ id: 'hemp-901', x: 4, y: FLAT, z: -4, radius: 0.5, scale: 1, yaw: 0 }],
       });
       r.spawnBot({ id: 'bot-a', name: 'Alice', teamId: 'blue', position: [0, FLAT, 0], yaw: 0, loadout: { tool: 'rock', items: [{ id: 'rock', count: 1 }] } });
@@ -53,7 +53,7 @@ function addClient(r) {
       const res = k.observe('bot-a');
       const aSees = k.recall('bot-a', { maxAgeMs: 60000 }).map((x) => x.key).sort();
       check('perception -> knowledge records only what the bot actually saw within its LOS/range: near tree/node/hemp/berry, never the 40 m tree',
-        res && res.counts.tree === 1 && aSees.includes('tree:1') && !aSees.includes('tree:2') && aSees.includes('resource:stone-901') && aSees.includes('hemp:hemp-901') && aSees.includes('berry:berry-901'),
+        res && res.counts.tree === 1 && aSees.includes('tree:1') && !aSees.includes('tree:2') && aSees.includes('resource:stone-901') && aSees.includes('hemp:hemp-901') && aSees.includes('berry:berry-910'),
         { aSees, counts: res && res.counts });
       check('a same-team bot recalls the shared sighting without seeing it itself; a different team gets nothing',
         k.recall('bot-b', { maxAgeMs: 60000 }).some((x) => x.key === 'tree:1') && !k.recall('bot-c', { maxAgeMs: 60000 }).some((x) => x.key === 'tree:1') && k.recall('bot-c', { maxAgeMs: 60000 }).length === 0,
@@ -94,18 +94,18 @@ function addClient(r) {
 
     // ---------------- 2. authoritative pick_berry + eat actions --------------------------------
     {
-      const r = mk('slicec_berries', { berries: [{ id: 'berry-1', x: 2, y: FLAT, z: 0, radius: 0.6, scale: 1, yaw: 0 }] });
+      const r = mk('slicec_berries', { berries: [{ id: 'berry-10', x: 2, y: FLAT, z: 0, radius: 0.6, scale: 1, yaw: 0 }] });
       r.spawnBot({ id: 'bot-eat', name: 'Eater', teamId: 'blue', position: [0, FLAT, 0], yaw: 0, loadout: { tool: 'rock', items: [{ id: 'rock', count: 1 }] } });
       const rec = r.agents.get('bot-eat'), k = r.agents.knowledge;
       r.botAimAt('bot-eat', [2, FLAT + 0.5, 0]);
-      const before = r.worldView.berryState('berry-1');
-      const pick = r.botAct('bot-eat', 'pick_berry', { id: 'berry-1', point: [2, FLAT + 0.5, 0] });
+      const before = r.worldView.berryState('berry-10');
+      const pick = r.botAct('bot-eat', 'pick_berry', { id: 'berry-10', point: [2, FLAT + 0.5, 0] });
       advance(r, 600);
-      const after = r.worldView.berryState('berry-1');
+      const after = r.worldView.berryState('berry-10');
       k.observe('bot-eat');
-      const sawBerryKnown = k.recall('bot-eat', { maxAgeMs: 60000 }).some((x) => x.key === 'berry:berry-1');
+      const sawBerryKnown = k.recall('bot-eat', { maxAgeMs: 60000 }).some((x) => x.key === 'berry:berry-10');
       check('pick_berry is a real timed action: it consumes one ripe slice from the authoritative bush, adds one real berry, and the bush reports 5 of 6 ripe',
-        before.ripe === 6 && pick.ok && count(rec, 'berries') === 1 && after.ripe === 5 && r.botAction('bot-eat').status === 'done' && Object.keys(r.world.berries.get('berry-1').picked).length === 1,
+        before.ripe === 6 && pick.ok && count(rec, 'berries') === 1 && after.ripe === 5 && r.botAction('bot-eat').status === 'done' && Object.keys(r.world.berries.get('berry-10').picked).length === 1,
         { before, after, pick, inv: rec.inventory.filter(Boolean) });
       rec.player.hunger = 40; rec.player.water = 40;
       const eat = r.botAct('bot-eat', 'eat', { itemId: 'berries' });
@@ -116,10 +116,10 @@ function addClient(r) {
       const noFood = r.botAct('bot-eat', 'eat', { itemId: 'berries' });
       check('eat with no carried food is refused with item_not_in_inventory and changes no need value', noFood.ok === false && noFood.reason === 'item_not_in_inventory' && rec.player.hunger === 45, noFood);
       // Empty the bush and verify there is no free berry from an empty bush.
-      for (let i = 0; i < 5; i++) { advance(r, 600); r.botAct('bot-eat', 'pick_berry', { id: 'berry-1', point: [2, FLAT + 0.5, 0] }); advance(r, 600); }
+      for (let i = 0; i < 5; i++) { advance(r, 600); r.botAct('bot-eat', 'pick_berry', { id: 'berry-10', point: [2, FLAT + 0.5, 0] }); advance(r, 600); }
       advance(r, 600);
-      const emptyState = r.worldView.berryState('berry-1');
-      const emptyPick = r.botAct('bot-eat', 'pick_berry', { id: 'berry-1', point: [2, FLAT + 0.5, 0] });
+      const emptyState = r.worldView.berryState('berry-10');
+      const emptyPick = r.botAct('bot-eat', 'pick_berry', { id: 'berry-10', point: [2, FLAT + 0.5, 0] });
       check('after all six slices are picked berryState is empty and pick_berry is refused no_ripe_berries (no invented food)', emptyState.ripe === 0 && emptyPick.ok === false && emptyPick.reason === 'no_ripe_berries', { emptyState, emptyPick });
       check('knowledge records the bush only after the bot observed it while ripe (a real sighting, not a world-map read)', sawBerryKnown, k.recall('bot-eat', { maxAgeMs: 60000 }));
     }
@@ -204,7 +204,7 @@ function addClient(r) {
 
     // ---------------- 6. /explore and /knowledge: the ordinary in-game way to start/inspect ---------
     {
-      const r = mk('slicec_commands', { trees: [{ index: 5, x: 8, y: FLAT, z: 0, radius: 0.8, species: 1 }], berries: [{ id: 'berry-5', x: 7, y: FLAT, z: 2, radius: 0.6, scale: 1, yaw: 0 }] });
+      const r = mk('slicec_commands', { trees: [{ index: 5, x: 8, y: FLAT, z: 0, radius: 0.8, species: 1 }], berries: [{ id: 'berry-10', x: 7, y: FLAT, z: 2, radius: 0.6, scale: 1, yaw: 0 }] });
       r.spawnBot({ id: 'bot-cmd', name: 'Command Bot', teamId: 'blue', position: [0, FLAT, 0], yaw: 0, loadout: { tool: 'rock', items: [{ id: 'rock', count: 1 }] } });
       const c = addClient(r);
       const ex = commands.handleChatCommand(r, c, '/explore bot-cmd', { target: [0, FLAT, 0], scene: { trees: [], resources: [], hemp: [], berries: [] } });
@@ -227,7 +227,7 @@ function addClient(r) {
       const hemp = [];
       for (let i = 0; i < 8; i++) { const a = i * Math.PI / 4 + 0.35; hemp.push({ id: 'hemp-' + (400 + i), x: 16 * Math.cos(a), y: FLAT, z: 22 + 16 * Math.sin(a), radius: 0.5, scale: 1, yaw: i }); }
       const berries = [];
-      for (let i = 0; i < 6; i++) { const a = i * Math.PI / 3 + 0.9; berries.push({ id: 'berry-' + (500 + i), x: 12 * Math.cos(a), y: FLAT, z: 12 + 12 * Math.sin(a), radius: 0.6, scale: 1, yaw: i }); }
+      for (let i = 0; i < 6; i++) { const a = i * Math.PI / 3 + 0.9; berries.push({ id: 'berry-' + (500 + i * 10), x: 12 * Math.cos(a), y: FLAT, z: 12 + 12 * Math.sin(a), radius: 0.6, scale: 1, yaw: i }); }
       const r = mk('slicec_nosource_build', { resources, trees, hemp, berries });
       r.enableActivities();
       const b = r.spawnBot({ id: 'bot-builder', name: 'Builder', teamId: 'blue', position: [0, FLAT, 12], yaw: 0, loadout: { tool: 'rock', items: rules.starterInventory() } });

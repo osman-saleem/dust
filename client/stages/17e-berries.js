@@ -4,7 +4,7 @@
 // vertex, rendered through one instanced draw. Each berry is individually
 // picked with E and regrows on its own five-minute clock (room-authoritative
 // online, local offline). Locker/mesh hiding is per berry via its matrix.
-const { BERRY_REGROW_MS } = globalThis.DustRules;
+const { BERRY_REGROW_MS, berryBushBearsFruit } = globalThis.DustRules;
 // Keep all six slice indices in every quality mode so multiplayer pick/ripen
 // messages stay consistent between a low-end client and a full-detail client.
 const BERRY_SLICES_PER_BUSH = 6;
@@ -61,6 +61,9 @@ attribute vec3 aBerryBushOrigin;`);
   for (let bi = 0; bi < bushEntries.length; bi++) {
     const e = bushEntries[bi], variant = foliageVariants.find((v) => v.type === 'bush' && v.variant === e.variant);
     if (!variant) continue;
+    // Owner decision (Slice D): only every 10th bush bears berries; the rest
+    // stay normal rendered foliage bushes (no red slices, no berry entry).
+    if (!berryBushBearsFruit(bi)) continue;
     const id = 'berry-' + bi;
     const bush = { id, index: bi, entry: e, berries: [] };
     berryBushes.push(bush);

@@ -21,6 +21,7 @@ const { AgentActivityRuntime } = require('./activities');
 const { ConstructionRuntime } = require('./construction');
 const { KnowledgeRuntime } = require('./knowledge');
 const { DiscoveryRuntime } = require('./discovery');
+const { DefenseRuntime } = require('./defense');
 const rules = require('../../shared/game-rules');
 const { PLAYER_COLORS, BACKPACK_SLOTS, ARROW_SPEED, ARROW_GRAVITY, ARROW_EYE_HEIGHT } = config;
 
@@ -131,6 +132,7 @@ class AgentRuntime {
     this.constructions = new ConstructionRuntime(this); // Slice B physical construction ledgers
     this.knowledge = new KnowledgeRuntime(this); // Slice C limited knowledge (per bot + per team)
     this.discovery = new DiscoveryRuntime(this); // Slice C exploration, utility work choice, survival pre-emption
+    this.defense = new DefenseRuntime(this); // Slice D universal threat perception + tool-only early defence
     this.knowledgeSeed = 0;
     this.baseManagers = new Map();
     this.tactics = null; // opt-in Phase 6 tactical runtime
@@ -362,6 +364,9 @@ class AgentRuntime {
       // the bot is falling, pause its controller and the fixed route; it lands
       // first, then the active controller resumes/replans from the new floor.
       if (elapsed > 0) this._applyBotGravity(rec, elapsed);
+      // Slice D: every living bot notices damage/visible hostiles/team calls
+      // before the action-busy gate; armed bots hand off to TacticalRuntime.
+      if (this.defense) this.defense.observe(rec, now);
       if (this.tactics) this.tactics.observe(rec, now);
       if (!p.onGround) {
         if (p.moving || p.speed) { p.moving = false; p.speed = 0; this._broadcastState(p); }
@@ -374,6 +379,7 @@ class AgentRuntime {
         // Legacy arena probes stay on the original priority chain below.
         if (this.activities.tickBot(rec, now, elapsed)) continue;
       } else {
+        if (this.defense && this.defense.tickBot(rec, now, elapsed)) continue;
         if (this.tactics && this.tactics.tickBot(rec, now, elapsed)) continue;
         // Phase 4: an explicit worker step list owns this bot while running or
         // interrupted. It advances Phase 3 navigation itself when it is moving.
@@ -456,6 +462,7 @@ class AgentRuntime {
     if (this.constructions) this.constructions.reset();
     if (this.knowledge) this.knowledge.reset();
     if (this.discovery) this.discovery.reset();
+    if (this.defense) this.defense.reset();
     this.baseManagers.clear();
     if (this.missions) this.missions.reset();
     if (this.terrainWalker) this.terrainWalker.reset();

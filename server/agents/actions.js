@@ -20,6 +20,7 @@ const blueprints = require('../base-blueprints');
 const { ITEMS, SWING_CFG, RESOURCE_TYPES, RESOURCE_NODE_HITS, TREE_WOOD_TOTAL, TREE_HITS, LOG_HITS, LOG_WOOD_TOTAL,
   HEMP_REWARD, DEPLOYABLE_DIMS, SLEEPING_BAG_DEFAULT_NAME,
   BERRY_EAT_MS, BERRY_HUNGER_RESTORE, BERRY_WATER_RESTORE, BERRY_REGROW_MS, BERRY_SLICES_PER_BUSH,
+  TOOL_ATTACKS, TOOL_ATTACK_REACH, TOOL_ATTACK_INTERVAL_MS,
   toolCanHarvest, toolSwingInterval, toolYieldForHit } = rules;
 const isDoorType = pieces.isDoorType;
 const { ARROW_EYE_HEIGHT, BACKPACK_SLOTS, MAX_STACK, FURNACE_WOOD_CAPACITY,
@@ -359,6 +360,7 @@ class ActionRuntime {
       case 'pick_hemp': return this._prepareHemp(rec, act);
       case 'pick_berry': return this._prepareBerryPick(rec, act);
       case 'eat': return this._prepareEat(rec, act);
+      case 'tool_attack': return this._prepareToolAttack(rec, act);
       case 'craft': return this._prepareCraft(rec, act);
       case 'deposit':
       case 'withdraw': return this._prepareTransfer(rec, act);
@@ -579,6 +581,40 @@ class ActionRuntime {
     this._broadcastState(rec);
     this.room.broadcast({ t: 'player:fed', target: rec.id, food: itemId, amount: applied, appliedWater, hunger: p.hunger, water: p.water, by: rec.id });
     return { ok: true, result: { kind: 'eat', itemId, consumed: 1, hunger: p.hunger, water: p.water, applied, appliedWater } };
+  }
+
+  // ---- Slice D: real tool melee (authoritative timed action) ----------------
+  _targetBodyPoint(target) { return [Number(target.x), Number(target.y) + 1.1, Number(target.z)]; }
+  _prepareToolAttack(rec, act) {
+    const params = act.params || {}, p = rec.player, tool = p.tool;
+    const spec = TOOL_ATTACKS && Object.prototype.hasOwnProperty.call(TOOL_ATTACKS, tool) ? TOOL_ATTACKS[tool] : null;
+    if (!spec) return { ok: false, reason: 'not_a_tool_weapon', detail: { held: tool || null } };
+    if (countInventory(rec, tool) < 1) return { ok: false, reason: 'missing_tool', detail: { tool } };
+    const targetId = cleanText(params.targetId !== undefined ? params.targetId : params.target, 48, '');
+    const target = this.room.world.players.get(targetId);
+    if (!target || target.id === rec.id || target.alive === false || !(target.health > 0)) return { ok: false, reason: 'invalid_target' };
+    const point = this._targetBodyPoint(target);
+    const near = this._nearTarget(rec, point, TOOL_ATTACK_REACH, 0.25);
+    if (near) return { ok: false, reason: near };
+    const cd = this.cooldowns.get(rec.id) || 0;
+    if (this.nowMs + 1e-9 < cd) return { ok: false, reason: 'cooldown', detail: { remainingMs: Math.ceil(cd - this.nowMs) } };
+    const cfg = SWING_CFG[tool] || SWING_CFG.rock || { duration: 0.5, impact: 0.5 };
+    act.data = { targetId: target.id, point, tool, damage: spec.damage };
+    p.swing = { tool, t: 0 };
+    this.cooldowns.set(rec.id, this.nowMs + TOOL_ATTACK_INTERVAL_MS);
+    return { ok: true, windupMs: cfg.duration * 1000 * cfg.impact, durationMs: cfg.duration * 1000 };
+  }
+  _impactToolAttack(rec, act) {
+    const d = act.data, p = rec.player;
+    if (p.tool !== d.tool || countInventory(rec, d.tool) < 1) return { ok: false, reason: 'missing_tool', detail: { tool: d.tool } };
+    const target = this.room.world.players.get(d.targetId);
+    if (!target || target.alive === false || !(target.health > 0)) return { ok: false, reason: 'target_gone' };
+    const point = this._targetBodyPoint(target);
+    const near = this._nearTarget(rec, point, TOOL_ATTACK_REACH, 0.25);
+    if (near) return { ok: false, reason: near };
+    const out = this.room.applyToolHit(rec, target.id, d.tool);
+    if (!out || out.ok !== true) return { ok: false, reason: (out && out.reason) || 'tool_hit_failed' };
+    return { ok: true, result: { kind: 'tool_attack', ...out } };
   }
 
   _hitPayload(rec, act) {
@@ -1371,6 +1407,7 @@ class ActionRuntime {
       case 'pick_hemp': return this._impactHemp(rec, act);
       case 'pick_berry': return this._impactBerryPick(rec, act);
       case 'eat': return this._impactEat(rec, act);
+      case 'tool_attack': return this._impactToolAttack(rec, act);
       case 'craft': return this._impactCraft(rec, act);
       case 'deposit':
       case 'withdraw': return this._impactTransfer(rec, act);
@@ -1403,7 +1440,7 @@ class ActionRuntime {
       }
       const p = rec.player;
       act.elapsedMs = Math.min(act.durationMs, act.elapsedMs + sec * 1000);
-      if (act.type === 'gather' && p.swing) {
+      if ((act.type === 'gather' || act.type === 'tool_attack') && p.swing) {
         p.swing = { tool: act.data.tool, t: clampNum(act.elapsedMs / act.durationMs, 0, 1, 0) };
         this._broadcastState(rec);
       }

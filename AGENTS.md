@@ -102,7 +102,7 @@ git push origin master
 ## 5. Where the current work briefs live
 
 - Root `*_HANDOFF.md`: owner-assigned task briefs (read the one named by the owner completely; it is your scope). Completed/outdated handoffs were removed on 2026-12-23; their durable outcomes live in `README.md`, `docs/living-bot-plan.md`, and `todo-progress.md`.
-- `BASE_GAME_PREREQUISITES_HANDOFF.md`: the base-game prerequisites (identity/operators, starter tools and real-model icons, sleeping bags, Tool Cupboard/build authorization, Hammer pickup) plus the Slice A/B retrofit are implemented on the owner-trial branch line (`feature/base-game-prerequisites`, `fix/bot-gather-world-truth`, `feature/bot-slice-c`); not yet merged to `master`.
-- `docs/living-bot-plan.md`: long-term slices (Slice A landed; Slice B + retrofit and Slice C are implemented for owner trial on the branches above; Slices D–F remain proposed).
+- `BASE_GAME_PREREQUISITES_HANDOFF.md`: the base-game prerequisites, the Slice A/B retrofit, the harvest world-truth fix and Slice C are merged to `master` (through `2bc4e28`).
+- `docs/living-bot-plan.md`: long-term slices (Slice A, B + retrofit and C landed; Slice D is implemented for owner trial on `feature/bot-slice-d`; Slices E–F remain proposed).
 - `instructions.txt`: general contributor/agent hygiene, test commands, definition of done (except where an owner-trial handoff explicitly overrides the automatic-merge/todo.txt defaults as above).
 - `todo-progress.md`: append-only verification ledger; never overwrite another person's record.

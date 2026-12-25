@@ -69,9 +69,11 @@ class TacticalRuntime {
     const weapon = options.weapon || rec.player.tool;
     if (!['rifle', 'uzi', 'bow'].includes(weapon) || !rules.ITEMS[weapon]) return { ok: false, reason: 'unsupported_weapon' };
     if (!rec.inventory.some((s) => s && s.id === weapon && s.count > 0)) return { ok: false, reason: 'weapon_not_in_inventory' };
+    const prevTool = rec.player.tool;
     rec.player.tool = weapon; rec.loadout.tool = weapon;
     const spec = this._specFor(weapon);
     const st = { botId: rec.id, squadId: String(options.squadId || rec.player.teamId || 'default'), weapon, magazine: spec.magazine, status: 'idle', order: 'attack', targetId: null,
+      autoDefense: options.autoDefense === true, previousTool: options.autoDefense === true && prevTool !== weapon ? prevTool : null,
       lastSeen: null, lastSeenAt: null, alertedAt: null, reactAt: null, lastThreatAt: null, lastShotAt: -Infinity, lastHitAt: 0, reloadUntil: 0, shots: 0, hits: 0, interruptions: 0, resumed: 0,
       cover: null, orderedNav: false, goal: null, pausedWorker: false, defending: false, defenseTargetId: null, heardCallout: false, orderTarget: null, breachRunId: null, breachStarted: false,
       reloads: 0, roundsLoaded: 0, dryReloads: 0, flinchUntil: 0, flinchDmg: 0, flinchErrorScale: 1, suppressedUntil: 0, lastHealth: rec.player.health, searchIndex: 0, flankTargetId: null, flankSettled: false, flankGoal: null, flankMoves: 0, reactionMs: clampNum(options.reactionMs, 0, 10000, this.defaults.reactionMs), aimErrorDeg: clampNum(options.aimErrorDeg, 0, 45, this.defaults.aimErrorDeg),
@@ -100,7 +102,17 @@ class TacticalRuntime {
   }
   _sees(st, rec) {
     const enemies = this.runtime.worldView ? this.runtime.worldView.enemies(rec.id, { radius: st.sightRange }) : [];
-    return enemies.filter((e) => e.visible && e.alive && Math.abs(e.y - rec.player.y) < 8).sort((a, b) => a.distance - b.distance);
+    const out = enemies.filter((e) => e.visible && e.alive && Math.abs(e.y - rec.player.y) < 8).sort((a, b) => a.distance - b.distance);
+    // Slice D auto-defence: a player who actually attacked this bot is a valid
+    // visible target even when their team relation is neutral (ordinary human).
+    if (st.forcedThreatId && !out.some((e) => e.id === st.forcedThreatId)) {
+      const p = this.room.world.players.get(String(st.forcedThreatId));
+      if (p && p.alive !== false && p.health > 0 && Math.abs(p.y - rec.player.y) < 8 && this.runtime.worldView.canSee(rec.id, { x: p.x, y: p.y + 1.1, z: p.z }, st.sightRange)) {
+        out.push({ id: p.id, x: p.x, y: p.y, z: p.z, health: p.health, alive: true, visible: true, distance: Math.hypot(p.x - rec.player.x, p.y - rec.player.y, p.z - rec.player.z) });
+        out.sort((a, b) => a.distance - b.distance);
+      }
+    }
+    return out;
   }
   _contact(board, st, targetId, now) {
     const target = this.room.world.players.get(String(targetId)); if (!target) return;
@@ -164,33 +176,7 @@ class TacticalRuntime {
   findCover(botId, threatId, options = {}) {
     const rec = this.runtime.get(botId), threat = this.room.world.players.get(String(threatId)); const st = this.fighters.get(String(botId));
     if (!rec || !threat || !st) return [];
-    if (this._shared()) {
-      const world = this.room.getNavWorld(), p = rec.player, radius = clampNum(options.radius, 1, 20, this.defaults.coverRange), found = [];
-      const overlay = typeof this.room.getTerrainObstacleOverlay === 'function' ? this.room.getTerrainObstacleOverlay() : null;
-      for (const r of [1.5, 2.5, 3.5, 5]) for (let i = 0; i < 12; i++) {
-        const a = i * Math.PI / 6, x = p.x + Math.cos(a) * r, z = p.z + Math.sin(a) * r;
-        if (Math.hypot(x - threat.x, z - threat.z) > radius) continue;
-        let y = world.supportAtOrBelow(x, z, p.y + 1.2);
-        if (y === null) y = this.runtime.terrainWalker.navigatorFor().heightAt(x, z);
-        if (!Number.isFinite(Number(y))) continue;
-        if (this.runtime.worldView.canSee(threat.id, { x, y: y + 1.1, z }, 80)) continue;
-        const path = world.findPath({ x: p.x, y: p.y, z: p.z }, { x, z, y }, { overlay, botId: rec.id });
-        if (!path.ok) continue;
-        found.push({ x, y, z, distance: path.cost, hiddenFrom: threat.id });
-      }
-      found.sort((a, b) => a.distance - b.distance); return found;
-    }
-    if (!this.runtime.navigation) return [];
-    const mesh = this.runtime.navigation.mesh, p = rec.player, radius = clampNum(options.radius, 1, 20, this.defaults.coverRange), found = [];
-    for (const r of [1.5, 2.5, 3.5, 5]) for (let i = 0; i < 12; i++) {
-      const a = i * Math.PI / 6, x = p.x + Math.cos(a) * r, z = p.z + Math.sin(a) * r;
-      if (Math.hypot(x - threat.x, z - threat.z) > radius) continue;
-      if (mesh.nearestPolygon({ x, z }, 0.2) === null) continue;
-      if (this.runtime.worldView.canSee(threat.id, { x, y: mesh.heightAt(x, z) + 1.1, z }, 80)) continue;
-      const path = mesh.findPath(p, { x, z }, { actorId: rec.id }); if (!path.ok) continue;
-      found.push({ x, y: mesh.heightAt(x, z), z, distance: path.cost, hiddenFrom: threat.id });
-    }
-    found.sort((a, b) => a.distance - b.distance); return found;
+    return findCoverCandidates(this.room, this.runtime, rec, threat, { radius: options.radius === undefined ? this.defaults.coverRange : options.radius });
   }
   // Weapon specs: firearms use the shared GUN_SPECS; the bow is a single-arrow
   // weapon that nocks from real inventory `arrow` items between shots.
@@ -357,6 +343,12 @@ class TacticalRuntime {
       if (task && task.id === st.breachRunId && ['failed', 'cancelled'].includes(task.status)) { st.status = 'breach_failed'; st.breachError = task.reason || task.status; st.breachRunId = null; return true; }
     }
     const board = this.squad(st.squadId), enemies = this._sees(st, rec);
+    // Slice D auto-defence: an ordinary working bot that picks a carried gun to
+    // answer a threat returns to its previous tool when clear (restored below)
+    // and re-equips the real weapon here on a later threat.
+    if (st.autoDefense && enemies.length && p.tool !== st.weapon && countInventory(rec, st.weapon) > 0) {
+      p.tool = st.weapon; rec.loadout.tool = st.weapon; this.runtime._broadcastState(p);
+    }
     if (enemies.length && st.order !== 'hold') {
       const e = enemies.find((x) => x.id === st.targetId) || enemies[0]; this._contact(board, st, e.id, now); st.heardCallout = false;
     } else if (!enemies.length) {
@@ -423,8 +415,9 @@ class TacticalRuntime {
     // Combat finished/forgotten: only now resume suspended work. WorkerRunner
     // revalidates preconditions naturally; a vanished node produces target_gone.
     const threatFresh = st.lastThreatAt !== null && now - st.lastThreatAt <= this.defaults.forgetMs;
-    if (!threatFresh && !enemies.length && !st.heardCallout && ['engaged', 'reacting', 'in_cover', 'holding', 'alerted', 'taking_cover', 'retreating'].includes(st.status)) {
-      st.status = 'idle'; st.targetId = null; st.cover = null; st.lastSeen = null; st.flankTargetId = null; st.flankSettled = false; st.flankGoal = null;
+    if (!threatFresh && !enemies.length && !st.heardCallout && ['engaged', 'reacting', 'in_cover', 'holding', 'alerted', 'taking_cover', 'retreating', 'out_of_ammo'].includes(st.status)) {
+      st.status = 'idle'; st.targetId = null; st.cover = null; st.lastSeen = null; st.flankTargetId = null; st.flankSettled = false; st.flankGoal = null; st.forcedThreatId = null;
+      if (st.autoDefense) this._restoreAutoTool(rec, st);
       if (st.pausedWorker) {
         const resumed = this.runtime.worker.resume(rec.id);
         if (resumed.ok) {
@@ -470,5 +463,48 @@ class TacticalRuntime {
     }
     return st.status !== 'idle' || st.pausedWorker || st.heardCallout;
   }
+  _restoreAutoTool(rec, st) {
+    const prev = st.previousTool;
+    if (!prev || rec.player.tool !== st.weapon || !(countInventory(rec, prev) > 0)) return false;
+    rec.player.tool = prev; rec.loadout.tool = prev; this.runtime._broadcastState(rec.player);
+    this.runtime.record('tactic:auto_tool_restored', { botId: rec.id, tool: prev });
+    return true;
+  }
 }
-module.exports = { TacticalRuntime, SquadBlackboard };
+// Shared cover query (Slice D reuses this for tool-only defenders too): real
+// current NavWorld/terrain LOS + live path cost, never the old arena mesh in
+// shared-mode rooms. A candidate is hidden from the threat's own eye line.
+function findCoverCandidates(room, runtime, rec, threat, options = {}) {
+  if (!rec || !threat) return [];
+  const p = rec.player, radius = clampNum(options.radius, 1, 20, 9), found = [];
+  if (runtime.activities && runtime.activities.enabled) {
+    if (typeof room.getNavWorld !== 'function') return [];
+    const world = room.getNavWorld();
+    const overlay = typeof room.getTerrainObstacleOverlay === 'function' ? room.getTerrainObstacleOverlay() : null;
+    for (const r of [1.5, 2.5, 3.5, 5]) for (let i = 0; i < 12; i++) {
+      const a = i * Math.PI / 6, x = p.x + Math.cos(a) * r, z = p.z + Math.sin(a) * r;
+      if (Math.hypot(x - threat.x, z - threat.z) > radius) continue;
+      let y = world.supportAtOrBelow(x, z, p.y + 1.2);
+      if (y === null) y = runtime.terrainWalker.navigatorFor().heightAt(x, z);
+      if (!Number.isFinite(Number(y))) continue;
+      if (runtime.worldView.canSee(threat.id, { x, y: y + 1.1, z }, 80)) continue;
+      const path = world.findPath({ x: p.x, y: p.y, z: p.z }, { x, z, y }, { overlay, botId: rec.id });
+      if (!path.ok) continue;
+      found.push({ x, y, z, distance: path.cost, hiddenFrom: threat.id });
+    }
+    found.sort((a, b) => a.distance - b.distance); return found;
+  }
+  if (!runtime.navigation) return [];
+  const mesh = runtime.navigation.mesh;
+  for (const r of [1.5, 2.5, 3.5, 5]) for (let i = 0; i < 12; i++) {
+    const a = i * Math.PI / 6, x = p.x + Math.cos(a) * r, z = p.z + Math.sin(a) * r;
+    if (Math.hypot(x - threat.x, z - threat.z) > radius) continue;
+    if (mesh.nearestPolygon({ x, z }, 0.2) === null) continue;
+    if (runtime.worldView.canSee(threat.id, { x, y: mesh.heightAt(x, z) + 1.1, z }, 80)) continue;
+    const path = mesh.findPath(p, { x, z }, { actorId: rec.id }); if (!path.ok) continue;
+    found.push({ x, y: mesh.heightAt(x, z), z, distance: path.cost, hiddenFrom: threat.id });
+  }
+  found.sort((a, b) => a.distance - b.distance); return found;
+}
+
+module.exports = { TacticalRuntime, SquadBlackboard, findCoverCandidates };

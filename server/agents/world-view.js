@@ -202,6 +202,9 @@ class WorldView {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw) || this.berryCatalog.size >= MAX_CATALOG) return null;
     const id = cleanText(raw.id, 64, '');
     if (!/^berry-\d+$/.test(id)) return null;
+    // Slice D owner decision: only 1 in 10 bushes bear fruit. A stale/forged
+    // row for a normal foliage bush is not a world berry source.
+    if (typeof rules.berryBushBearsFruit === 'function' && !rules.berryBushBearsFruit(Number(id.slice('berry-'.length)))) return null;
     const x = Number(raw.x), z = Number(raw.z);
     if (!Number.isFinite(x) || !Number.isFinite(z) || Math.abs(x) > 10000 || Math.abs(z) > 10000) return null;
     const y = finite(raw.y) ? Number(raw.y) : Number(this.heightAt(x, z));
