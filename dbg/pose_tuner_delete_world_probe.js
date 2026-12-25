@@ -22,6 +22,18 @@ const D2R = Math.PI / 180;
     pg.on('pageerror', (e) => { errors.push(label + ': ' + e.message); console.log('PAGEERROR', label, e.message); });
     pg.on('console', (m) => { if (m.type() === 'error' && !/favicon|404/.test(m.text())) { errors.push(label + ': ' + m.text()); console.log('CONSOLE', label, m.text()); } });
   };
+  // Hermetic code-default checks: the owner's tuned shipped override file is
+  // normal-play data; serve an empty file on every probe page (editor + remote
+  // peer) so it cannot leak into the stock-key/default expectations. Browser
+  // save/reload still runs for real through localStorage.
+  async function hermetic(pg) {
+    await pg.setRequestInterception(true);
+    pg.on('request', (req) => {
+      if (/operator_grip_overrides\.json(\?|$)/.test(req.url())) req.respond({ status: 200, contentType: 'application/json', body: '{}' }).catch(() => {});
+      else req.continue().catch(() => {});
+    });
+  }
+  await hermetic(page);
   watch(page, 'editor');
 
   async function load() {
@@ -104,15 +116,18 @@ const D2R = Math.PI / 180;
   let mode = await page.evaluate(() => {
     const t = window.poseTuner.tuner, w = window.poseTuner.win, I = w.__island, c = window.poseTuner.current;
     return { mode: window.poseTuner.state.mode, current: c && c.mode, id: window.poseTuner.state.id, items: [...document.querySelectorAll('#item-select option')].map((o) => o.value),
-      worldIds: t.worldHoldables(), info: t.world(), camUi: !document.getElementById('world-camera-ui').classList.contains('hidden'), camButtons: [...document.querySelectorAll('[data-world-cam]')].map((b) => b.dataset.worldCam),
+      worldIds: t.worldHoldables(), canonical: w.DustRules.holdableItemIds(I.items), uiWorldIds: window.poseTuner.worldIds, info: t.world(), camUi: !document.getElementById('world-camera-ui').classList.contains('hidden'), camButtons: [...document.querySelectorAll('[data-world-cam]')].map((b) => b.dataset.worldCam),
       poseText: document.getElementById('pose-card').innerText, animText: document.getElementById('anim-card').innerText, partsDisplay: getComputedStyle(document.getElementById('parts-card')).display,
       operatorThird: I.operator.thirdPerson, vmVisible: w.eval('vmGroup.visible'), blockyVisible: w.eval('OP_TUNER_BLOCKY && OP_TUNER_BLOCKY.root.visible'), operatorVisible: w.eval('OP_LOCAL_AVATAR ? OP_LOCAL_AVATAR.root.visible : false') };
   });
   check('WORLD AVATAR mode renders the real BlockyPlayer used by live remote players, not the dormant Operator rig',
     mode.mode === 'world' && mode.current === 'world' && mode.info.avatarModel === 'blocky-voxel-player' && mode.info.avatarId === 'pose-tuner-world' && mode.blockyVisible === true && mode.operatorVisible === false && mode.operatorThird === false && mode.vmVisible === false && mode.info.holder && mode.info.holder.visible === true,
     { mode: mode.mode, info: mode.info, blockyVisible: mode.blockyVisible, operatorVisible: mode.operatorVisible, operatorThird: mode.operatorThird, vmVisible: mode.vmVisible });
-  check('World item selector lists only the five items BlockyPlayer actually holds (axe, pickaxe, bow, rifle, uzi)',
-    JSON.stringify(mode.items) === JSON.stringify(['axe', 'pickaxe', 'bow', 'rifle', 'uzi']) && JSON.stringify(mode.worldIds) === JSON.stringify(mode.items) && /BlockyPlayer/.test(mode.poseText) && /player-models\.js/.test(mode.poseText) && /BlockyPlayer clip/.test(mode.animText) && !/Operator rig/.test(mode.poseText), { items: mode.items, pose: mode.poseText.slice(0, 260) });
+  check('World item selector lists every canonical ITEMS holdable (all 38: new tools, hammer, deployables, materials, consumables, ammo, guns) derived live from ITEMS',
+    JSON.stringify(mode.items) === JSON.stringify(mode.canonical) && JSON.stringify(mode.worldIds) === JSON.stringify(mode.canonical) && JSON.stringify(mode.uiWorldIds) === JSON.stringify(mode.canonical) &&
+    mode.items.length === 38 && ['rock', 'torch', 'stone_axe', 'stone_pickaxe', 'hammer', 'metal_door', 'armored_door', 'sleeping_bag', 'tool_cupboard', 'cloth', 'bandage', 'c4', 'berries', 'rifle', 'uzi'].every((id) => mode.items.includes(id)) &&
+    /BlockyPlayer/.test(mode.poseText) && /player-models\.js/.test(mode.poseText) && /BlockyPlayer clip/.test(mode.animText) && !/Operator rig/.test(mode.poseText) && !/axe, pickaxe, bow, rifle and uzi/.test(mode.poseText),
+    { n: mode.items.length, items: mode.items, missing: mode.canonical.filter((id) => !mode.items.includes(id)), pose: mode.poseText.slice(0, 260) });
   check('World camera overlay is present in world mode with drag/pan/zoom/WASD hints and preset buttons',
     mode.camUi === true && JSON.stringify(mode.camButtons) === JSON.stringify(['front', 'back', 'left', 'right', 'top', 'reset']) && /Drag: orbit/.test(await page.evaluate(() => document.querySelector('.cam-hint').innerText)) && mode.partsDisplay === 'none', { camUi: mode.camUi, camButtons: mode.camButtons, partsDisplay: mode.partsDisplay });
   await select('item-select', 'axe'); await sleep(250);
@@ -215,10 +230,17 @@ const D2R = Math.PI / 180;
 
   // ================= save/export/reload =================
   await page.evaluate(() => document.getElementById('save-local').click()); await sleep(350);
-  const exported = await page.evaluate(() => window.poseTuner.tuner.exportConfig());
+  const exported = await page.evaluate(() => {
+    const w = window.poseTuner.win, j = window.poseTuner.tuner.exportConfig();
+    return { ...j, worldKeys: Object.keys(j.worldCfg || {}).sort(), canonical: w.DustRules.holdableItemIds(w.__island.items).slice().sort() };
+  });
   check('Export stores actual-world BlockyPlayer tuning under worldCfg/anim.world without legacy hand/fp/world sections or unsupported world parts',
-    JSON.stringify(Object.keys(exported.worldCfg || {}).sort()) === JSON.stringify(['axe', 'bow', 'pickaxe', 'rifle', 'uzi']) && exported.worldCfg.axe && close(exported.worldCfg.axe.off[0], 0.04, 0.001) && Array.isArray(exported.anim.world.axe.swing_tool) && Array.isArray(exported.anim.world.bow.bow_draw) && !('world' in exported.parts) && !('hand' in exported) && !('fp' in exported) && !('world' in exported),
-    { top: Object.keys(exported), worldIds: Object.keys(exported.worldCfg || {}), axeCfg: exported.worldCfg.axe, parts: Object.keys(exported.parts || {}) });
+    JSON.stringify(exported.worldKeys) === JSON.stringify(exported.canonical) && exported.canonical.length === 38 &&
+    ['axe', 'bow', 'pickaxe', 'rifle', 'uzi', 'rock', 'torch', 'stone_axe', 'stone_pickaxe', 'hammer', 'sleeping_bag', 'tool_cupboard', 'cloth', 'bandage', 'c4', 'berries'].every((id) => exported.worldKeys.includes(id)) &&
+    exported.worldCfg.axe && close(exported.worldCfg.axe.off[0], 0.04, 0.001) &&
+    JSON.stringify(exported.worldCfg.cloth) === JSON.stringify({ off: [0, 0, 0], rot: [0, 0, 0], scale: [1, 1, 1] }) &&
+    Array.isArray(exported.anim.world.axe.swing_tool) && Array.isArray(exported.anim.world.bow.bow_draw) && !('world' in exported.parts) && !('hand' in exported) && !('fp' in exported) && !('world' in exported),
+    { top: Object.keys(exported), worldIds: exported.worldKeys, axeCfg: exported.worldCfg.axe, clothCfg: exported.worldCfg.cloth, parts: Object.keys(exported.parts || {}) });
   await load(); await page.evaluate(() => { const w = window.poseTuner.win; w.__island.setDayTime(0.25); w.eval('updateSky(0.016)'); document.getElementById('mode-world').click(); }); await sleep(1700);
   await select('item-select', 'axe'); await select('anim-clip-select', 'swing_tool');
   cs = await chips(); await clickChip('Hit'); const reloadedAxe = await world();
@@ -236,11 +258,16 @@ const D2R = Math.PI / 180;
   await page.waitForFunction('window.__island && window.__island.multiplayer && window.__operatorPoseTuner', { timeout: 120000 });
   await page.waitForFunction('window.__island.multiplayer.online === true', { timeout: 30000 }).catch(() => {}); await sleep(500);
   const page2 = await browser.newPage(); watch(page2, 'peer'); await page2.setViewport({ width: 1100, height: 720 });
+  await hermetic(page2);
   await page2.goto(`${BASE}/index.html?room=${room}&name=Bob`, { waitUntil: 'domcontentloaded', timeout: 180000 });
   await page2.waitForFunction('window.__island && window.__island.multiplayer && window.__operatorPoseTuner', { timeout: 120000 });
   await page2.waitForFunction('window.__island.multiplayer.online === true', { timeout: 30000 }).catch(() => {});
-  await page2.bringToFront(); await page2.mouse.click(550, 360); await sleep(500); await page2.keyboard.press('Digit1'); await sleep(500);
-  await page2.evaluate(() => { window.__island.inventory.selectHotbar(0); });
+  await page2.bringToFront(); await page2.mouse.click(550, 360); await sleep(500);
+  // The current starter kit is rock + torch. Give Bob a real axe on his hotbar
+  // through the ordinary inventory/equip path so the remote BlockyPlayer axe
+  // world-tuning path is actually exercised.
+  await page2.evaluate(() => { const I = window.__island; I.inventory.slots[24] = { id: 'axe', count: 1 }; I.inventory.selectHotbar(0); });
+  await sleep(500);
   await page2.waitForFunction('window.__island.vm === "axe"', { timeout: 5000 }).catch(() => {});
   await page.bringToFront();
   await page.waitForFunction(() => { const I = window.__island, r = I.multiplayer.remotePlayers.find((p) => p.name === 'Bob'); return r && r.avatar && r.tool === 'axe'; }, { timeout: 30000 }).catch(() => {});

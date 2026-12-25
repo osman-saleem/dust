@@ -23,6 +23,15 @@ const D2R = Math.PI / 180;
   const errors = [];
   page.on('pageerror', (e) => { errors.push(e.message); console.log('PAGEERROR', e.message); });
   page.on('console', (m) => { if (m.type() === 'error' && !/favicon|404/.test(m.text())) { errors.push(m.text()); console.log('CONSOLE', m.text()); } });
+  // Hermetic code-default checks: serve an empty shipped override file so the
+  // owner's tuned assets/operator/operator_grip_overrides.json cannot leak into
+  // the stock-keyframe/default assertions. Browser save/reload still runs for
+  // real through localStorage.
+  await page.setRequestInterception(true);
+  page.on('request', (req) => {
+    if (/operator_grip_overrides\.json(\?|$)/.test(req.url())) req.respond({ status: 200, contentType: 'application/json', body: '{}' }).catch(() => {});
+    else req.continue().catch(() => {});
+  });
 
   async function load() {
     await page.goto(BASE + '/pose-tuner.html', { waitUntil: 'domcontentloaded', timeout: 180000 });

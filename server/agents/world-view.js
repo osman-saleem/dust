@@ -25,11 +25,96 @@ const isDoorType = pieces.isDoorType;
 const MAX_RANGE = 256;
 const MAX_CATALOG = 10000;
 const CATEGORIES = ['resources', 'trees', 'hemp', 'berries', 'containers', 'stations', 'doors', 'players'];
+const INDEX_CELL = 16;
 
 function finite(n) { return Number.isFinite(Number(n)); }
 function clone(v) { return v === undefined ? undefined : JSON.parse(JSON.stringify(v)); }
+// Hot-path deep copy for the small plain JSON-like records built here. JSON
+// round-tripping is several times slower than walking these shallow shapes.
+function fastClone(v) {
+  if (v === null || typeof v !== 'object') return v;
+  if (Array.isArray(v)) {
+    const n = v.length, out = new Array(n);
+    for (let i = 0; i < n; i++) { const x = v[i]; out[i] = (x !== null && typeof x === 'object') ? fastClone(x) : x; }
+    return out;
+  }
+  const out = {};
+  for (const k in v) { const x = v[k]; out[k] = (x !== null && typeof x === 'object') ? fastClone(x) : x; }
+  return out;
+}
+function keyLess(a, b) { return a < b ? -1 : (a > b ? 1 : 0); }
+// Detach a fresh perception record for last-seen memory. Most categories are
+// flat primitive records; only resources/containers/stations own nested data,
+// so copying by shape is far cheaper than a generic deep walk for every
+// visible entity on every refresh.
+function memoryCopy(rec) {
+  switch (rec.kind) {
+    case 'resource': return { ...rec, remainingRewards: { ...rec.remainingRewards } };
+    case 'container': return { ...rec, contents: rec.contents.map((c) => ({ slot: c.slot, id: c.id, count: c.count })), items: rec.items.map((c) => ({ slot: c.slot, id: c.id, count: c.count })) };
+    case 'station': return { ...rec, state: fastClone(rec.state) };
+    default: return { ...rec };
+  }
+}
 function round3(n) { return Math.round(Number(n) * 1000) / 1000; }
-function distance(a, b) { return Math.hypot(Number(a.x) - b.x, Number(a.y) - b.y, Number(a.z) - b.z); }
+function distance(a, b) { const dx = Number(a.x) - b.x, dy = Number(a.y) - b.y, dz = Number(a.z) - b.z; return Math.sqrt(dx * dx + dy * dy + dz * dz); }
+
+// A Map that keeps a uniform-grid spatial index of its values. Catalogs are
+// read on every perception query, so scanning the whole island catalog per bot
+// per tick does not scale; the grid narrows a 32 m query to the nearby cells.
+// Subclassing Map keeps ordinary map semantics (set/delete/clear/size/values)
+// so tests or adapters that clear/repopulate a catalog stay correct.
+class CatalogMap extends Map {
+  constructor() { super(); this._grid = new Map(); }
+  _bucket(ix, iz) { return (ix + 1024) * 2048 + (iz + 1024); }
+  _index(key, info) {
+    if (!info || !Number.isFinite(info.x) || !Number.isFinite(info.z)) return;
+    const bk = this._bucket(Math.floor(info.x / INDEX_CELL), Math.floor(info.z / INDEX_CELL));
+    let arr = this._grid.get(bk);
+    if (!arr) { arr = []; this._grid.set(bk, arr); }
+    arr.push({ key, info });
+  }
+  _unindex(key, info) {
+    if (!info || !Number.isFinite(info.x) || !Number.isFinite(info.z)) return;
+    const bk = this._bucket(Math.floor(info.x / INDEX_CELL), Math.floor(info.z / INDEX_CELL));
+    const arr = this._grid.get(bk);
+    if (!arr) return;
+    for (let i = 0; i < arr.length; i++) if (arr[i].key === key) { arr.splice(i, 1); break; }
+    if (!arr.length) this._grid.delete(bk);
+  }
+  set(key, info) {
+    const had = super.has(key);
+    if (had) this._unindex(key, super.get(key));
+    super.set(key, info);
+    if (info !== undefined) this._index(key, info);
+    return this;
+  }
+  delete(key) {
+    const had = super.has(key);
+    if (had) this._unindex(key, super.get(key));
+    return super.delete(key);
+  }
+  clear() { super.clear(); this._grid.clear(); return this; }
+  // Candidate values whose grid cell intersects the query square. Callers
+  // still apply the exact radius test; order is not significant because every
+  // snapshot category is sorted by distance/key before it is returned.
+  near(x, z, radius) {
+    const out = [];
+    if (!(radius >= 0) || radius > INDEX_CELL * 4) {
+      for (const info of this.values()) out.push(info);
+      return out;
+    }
+    const x0 = Math.floor((x - radius) / INDEX_CELL), x1 = Math.floor((x + radius) / INDEX_CELL);
+    const z0 = Math.floor((z - radius) / INDEX_CELL), z1 = Math.floor((z + radius) / INDEX_CELL);
+    for (let ix = x0; ix <= x1; ix++) {
+      for (let iz = z0; iz <= z1; iz++) {
+        const arr = this._grid.get(this._bucket(ix, iz));
+        if (!arr) continue;
+        for (let i = 0; i < arr.length; i++) out.push(arr[i].info);
+      }
+    }
+    return out;
+  }
+}
 
 function relationOf(actor, other) {
   if (actor.id === other.id) return 'self';
@@ -48,14 +133,14 @@ function pointOf(raw) {
 class WorldView {
   constructor(room, options = {}) {
     this.room = room;
-    this.resourceCatalog = new Map();
-    this.treeCatalog = new Map();
+    this.resourceCatalog = new CatalogMap();
+    this.treeCatalog = new CatalogMap();
     // Wild hemp bushes are a provisioned raw-cloth source (farmed with E, no
     // tool). Only identity/location live here; alive state is world truth.
-    this.hempCatalog = new Map();
+    this.hempCatalog = new CatalogMap();
     // Wild berry bushes: identity/location only; each bush has six individual
     // berry slices regrowing on the shared BERRY_REGROW_MS clock in world.berries.
-    this.berryCatalog = new Map();
+    this.berryCatalog = new CatalogMap();
     this.occluders = [];
     this.memory = new Map();
     this.revision = 0;
@@ -255,7 +340,8 @@ class WorldView {
     const minY = finite(raw.minY) ? Number(raw.minY) : (finite(raw.base) ? Number(raw.base) : -Infinity);
     const maxY = finite(raw.maxY) ? Number(raw.maxY) : (finite(raw.top) ? Number(raw.top) : Infinity);
     if (!(maxY > minY)) return false;
-    this.occluders.push({ id: typeof raw.id === 'string' ? raw.id.slice(0, 64) : 'occluder-' + this.occluders.length, a: [Number(a[0]), Number(a[1])], b: [Number(b[0]), Number(b[1])], minY, maxY });
+    const ax = Number(a[0]), az = Number(a[1]), bx = Number(b[0]), bz = Number(b[1]);
+    this.occluders.push({ id: typeof raw.id === 'string' ? raw.id.slice(0, 64) : 'occluder-' + this.occluders.length, a: [ax, az], b: [bx, bz], ax, az, bx, bz, minY, maxY });
     return true;
   }
 
@@ -272,7 +358,8 @@ class WorldView {
     const alive = rec.alive !== false && health > 0;
     const type = RESOURCE_TYPES[rec.type] ? rec.type : info.type;
     const remainingRewards = {};
-    for (const [item, total] of Object.entries(RESOURCE_TYPES[type].rewards)) remainingRewards[item] = Math.floor(total * health / RESOURCE_NODE_HITS);
+    const rewards = RESOURCE_TYPES[type].rewards;
+    for (const item in rewards) remainingRewards[item] = Math.floor(rewards[item] * health / RESOURCE_NODE_HITS);
     return { key: 'resource:' + info.id, kind: 'resource', id: info.id, type,
       x: finite(rec.x) ? Number(rec.x) : info.x, y: finite(rec.y) ? Number(rec.y) : info.y, z: finite(rec.z) ? Number(rec.z) : info.z,
       radius: finite(rec.radius) ? Number(rec.radius) : info.radius, scale: finite(rec.scale) ? Number(rec.scale) : info.scale,
@@ -307,55 +394,122 @@ class WorldView {
     return exit >= 0 && enter <= 1 ? [Math.max(0, enter), Math.min(1, exit)] : null;
   }
 
-  _localRectBlock(eye, target, x, z, yaw, halfX, halfZ, base, top) {
-    const cs = Math.cos(yaw || 0), sn = Math.sin(yaw || 0);
-    const toLocal = (px, pz) => { const dx = px - x, dz = pz - z; return [dx * cs - dz * sn, dx * sn + dz * cs]; };
-    const o = toLocal(eye.x, eye.z), d = [(target.x - eye.x) * cs - (target.z - eye.z) * sn, (target.x - eye.x) * sn + (target.z - eye.z) * cs];
-    const hit = this._slab(o, d, [-halfX, -halfZ], [halfX, halfZ]);
-    if (!hit) return false;
-    const t = hit[0] > 0.0005 ? hit[0] : (hit[1] > 0.0005 ? 0.0005 : null);
+  // Allocation-free ray/axis-aligned-local-rectangle test used by the hot LOS
+  // path. `cs`/`sn` are the precomputed cos/sin of the rectangle yaw; the
+  // centre and half extents are passed numerically so a single wall/door
+  // check allocates nothing (the old helper built closures and arrays per
+  // wall per sight line).
+  _rectBlock(ex, ey, ez, tx, ty, tz, x, z, cs, sn, halfX, halfZ, base, top) {
+    const rx = tx - ex, rz = tz - ez;
+    const ox = (ex - x) * cs - (ez - z) * sn;
+    const oz = (ex - x) * sn + (ez - z) * cs;
+    const dx = rx * cs - rz * sn;
+    const dz = rx * sn + rz * cs;
+    let enter = 0, exit = 1;
+    if (Math.abs(dx) < 1e-12) { if (ox < -halfX || ox > halfX) return false; }
+    else {
+      let t1 = (-halfX - ox) / dx, t2 = (halfX - ox) / dx;
+      if (t1 > t2) { const swap = t1; t1 = t2; t2 = swap; }
+      if (t1 > enter) enter = t1;
+      if (t2 < exit) exit = t2;
+      if (enter > exit) return false;
+    }
+    if (Math.abs(dz) < 1e-12) { if (oz < -halfZ || oz > halfZ) return false; }
+    else {
+      let t1 = (-halfZ - oz) / dz, t2 = (halfZ - oz) / dz;
+      if (t1 > t2) { const swap = t1; t1 = t2; t2 = swap; }
+      if (t1 > enter) enter = t1;
+      if (t2 < exit) exit = t2;
+      if (enter > exit) return false;
+    }
+    if (!(exit >= 0 && enter <= 1)) return false;
+    const lo = enter > 0 ? enter : 0, hi = exit < 1 ? exit : 1;
+    const t = lo > 0.0005 ? lo : (hi > 0.0005 ? 0.0005 : null);
     if (t === null || t >= 0.9995) return false;
-    const y = eye.y + (target.y - eye.y) * t;
+    const y = ey + (ty - ey) * t;
     return y >= base - 0.02 && y <= top + 0.02;
   }
 
+  _localRectBlock(eye, target, x, z, yaw, halfX, halfZ, base, top) {
+    const cs = Math.cos(yaw || 0), sn = Math.sin(yaw || 0);
+    return this._rectBlock(eye.x, eye.y, eye.z, target.x, target.y, target.z, x, z, cs, sn, halfX, halfZ, base, top);
+  }
+
   _segmentOccluder(eye, target, o) {
-    const rx = target.x - eye.x, rz = target.z - eye.z, ex = o.b[0] - o.a[0], ez = o.b[1] - o.a[1];
-    const den = rx * ez - rz * ex;
+    return this._segmentOccluderNums(eye.x, eye.y, eye.z, target.x, target.y, target.z, o);
+  }
+
+  _segmentOccluderNums(ex, ey, ez, tx, ty, tz, o) {
+    const rx = tx - ex, rz = tz - ez, sx = o.bx - o.ax, sz = o.bz - o.az;
+    const den = rx * sz - rz * sx;
     if (Math.abs(den) < 1e-12) return false;
-    const qx = o.a[0] - eye.x, qz = o.a[1] - eye.z;
-    const t = (qx * ez - qz * ex) / den, u = (qx * rz - qz * rx) / den;
+    const qx = o.ax - ex, qz = o.az - ez;
+    const t = (qx * sz - qz * sx) / den, u = (qx * rz - qz * rx) / den;
     if (!(t > 0.0005 && t < 0.9995 && u >= 0 && u <= 1)) return false;
-    const y = eye.y + (target.y - eye.y) * t;
+    const y = ey + (ty - ey) * t;
     return y >= o.minY - 0.02 && y <= o.maxY + 0.02;
   }
 
-  _lineBlock(actor, target, ignoreOccluder = null) {
-    const eye = { x: actor.x, y: actor.y + ARROW_EYE_HEIGHT, z: actor.z };
-    const horizontal = Math.hypot(target.x - eye.x, target.z - eye.z);
+  // Precompute the opaque world geometry once per snapshot/query: only walls
+  // and closed door leaves can block sight, so filtering the whole built-base
+  // record list and all deployables per candidate ray was pure overhead.
+  _lineBlockPlan() {
+    if (!this.useWorldOccluders) return { walls: [], doors: [] };
+    const walls = [];
+    for (const rec of this.room.world.builds.values()) {
+      const d = rec && rec.d;
+      // Free-standing wall pieces are opaque. Doorways have their own
+      // deployable leaf below; windows are treated as opaque wall panes.
+      if (!d || (rec.type !== 'wall' && rec.type !== 'wall_window')) continue;
+      const mx = finite(d.mid ? d.mid[0] : d.cx) ? Number(d.mid ? d.mid[0] : d.cx) : Number(d.x);
+      const mz = finite(d.mid ? d.mid[1] : d.cz) ? Number(d.mid ? d.mid[1] : d.cz) : Number(d.z);
+      const yaw = Number(d.yaw) || 0;
+      walls.push({ uid: rec.uid, x: mx, z: mz, cs: Math.cos(yaw), sn: Math.sin(yaw),
+        halfX: finite(d.halfWidth) ? Number(d.halfWidth) : 1.5,
+        base: finite(d.base) ? Number(d.base) : Number(d.minY) || 0,
+        top: finite(d.top) ? Number(d.top) : Number(d.maxY) || (Number(d.base || 0) + 3) });
+    }
+    const doors = [];
+    for (const rec of this.room.world.deployables.values()) {
+      if (!rec || !isDoorType(rec.type) || !rec.data || rec.data.open) continue;
+      const d = rec.data;
+      const base = Number(d.base) || 0;
+      const yaw = Number(d.yaw) || 0;
+      doors.push({ uid: rec.uid, x: Number(d.x), z: Number(d.z), cs: Math.cos(yaw), sn: Math.sin(yaw),
+        halfX: finite(d.halfWidth) ? Number(d.halfWidth) : 0.62, base, top: base + 2.25 });
+    }
+    return { walls, doors };
+  }
+
+  _lineBlock(actor, target, ignoreOccluder = null, plan = null) {
+    const ex = actor.x, ey = actor.y + ARROW_EYE_HEIGHT, ez = actor.z;
+    const tx = target.x, ty = target.y, tz = target.z;
+    const horizontal = Math.hypot(tx - ex, tz - ez);
     if (horizontal > 0.05 && horizontal <= MAX_RANGE) {
       const n = Math.max(6, Math.min(180, Math.ceil(horizontal / 0.65)));
       for (let i = 1; i < n; i++) {
-        const t = i / n, x = eye.x + (target.x - eye.x) * t, z = eye.z + (target.z - eye.z) * t;
-        const y = eye.y + (target.y - eye.y) * t;
+        const t = i / n, x = ex + (tx - ex) * t, z = ez + (tz - ez) * t;
+        const y = ey + (ty - ey) * t;
         if (Number(this.heightAt(x, z)) > y + 0.08) return 'terrain';
       }
     }
-    for (const o of this.occluders) if (this._segmentOccluder(eye, target, o)) return 'occluder:' + o.id;
+    const occluders = this.occluders;
+    for (let i = 0; i < occluders.length; i++) {
+      const o = occluders[i];
+      if (this._segmentOccluderNums(ex, ey, ez, tx, ty, tz, o)) return 'occluder:' + o.id;
+    }
     if (this.useWorldOccluders) {
-      for (const rec of this.room.world.builds.values()) {
-        const d = rec && rec.d;
-        // Free-standing wall pieces are opaque. Doorways have their own
-        // deployable leaf below; windows are treated as opaque wall panes.
-        if (!d || (rec.type !== 'wall' && rec.type !== 'wall_window')) continue;
-        if (this._localRectBlock(eye, target, finite(d.mid ? d.mid[0] : d.cx) ? Number(d.mid ? d.mid[0] : d.cx) : Number(d.x),
-          finite(d.mid ? d.mid[1] : d.cz) ? Number(d.mid ? d.mid[1] : d.cz) : Number(d.z), Number(d.yaw) || 0,
-          finite(d.halfWidth) ? Number(d.halfWidth) : 1.5, 0.125, finite(d.base) ? Number(d.base) : Number(d.minY) || 0, finite(d.top) ? Number(d.top) : Number(d.maxY) || (Number(d.base || 0) + 3))) return 'wall:' + rec.uid;
+      if (!plan) plan = this._lineBlockPlan();
+      const walls = plan.walls;
+      for (let i = 0; i < walls.length; i++) {
+        const g = walls[i];
+        if (this._rectBlock(ex, ey, ez, tx, ty, tz, g.x, g.z, g.cs, g.sn, g.halfX, 0.125, g.base, g.top)) return 'wall:' + g.uid;
       }
-      for (const rec of this.room.world.deployables.values()) {
-        if (!rec || !isDoorType(rec.type) || !rec.data || rec.data.open) continue;
-        const d = rec.data;
-        if (ignoreOccluder !== 'door:' + rec.uid && this._localRectBlock(eye, target, Number(d.x), Number(d.z), Number(d.yaw) || 0, finite(d.halfWidth) ? Number(d.halfWidth) : 0.62, 0.12, Number(d.base) || 0, (Number(d.base) || 0) + 2.25)) return 'door:' + rec.uid;
+      const doors = plan.doors;
+      for (let i = 0; i < doors.length; i++) {
+        const g = doors[i];
+        if (ignoreOccluder === 'door:' + g.uid) continue;
+        if (this._rectBlock(ex, ey, ez, tx, ty, tz, g.x, g.z, g.cs, g.sn, g.halfX, 0.12, g.base, g.top)) return 'door:' + g.uid;
       }
     }
     return null;
@@ -364,10 +518,11 @@ class WorldView {
   observe(actorId, target, range, options = {}) {
     const actor = this.room.world.players.get(String(actorId));
     if (!actor) return { visible: false, reason: 'unknown_actor', distance: Infinity };
-    const dist = distance(actor, target);
+    const dx = Number(actor.x) - target.x, dy = Number(actor.y) - target.y, dz = Number(actor.z) - target.z;
+    const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
     if (dist > range + 1e-9) return { visible: false, reason: 'out_of_range', distance: dist };
     if (dist < 0.05) return { visible: true, distance: dist, occludedBy: null };
-    const blocked = this._lineBlock(actor, target, options.ignoreOccluder || null);
+    const blocked = this._lineBlock(actor, target, options.ignoreOccluder || null, options._plan || null);
     return blocked ? { visible: false, reason: 'occluded', occludedBy: blocked, distance: dist } : { visible: true, distance: dist, occludedBy: null };
   }
   lineOfSight(actorId, target) {
@@ -383,13 +538,13 @@ class WorldView {
     const contents = [];
     for (let i = 0; i < slots.length; i++) if (slots[i]) contents.push({ slot: i, id: slots[i].id, count: slots[i].count });
     return { key: 'container:' + rec.uid, kind: 'container', uid: rec.uid, type: rec.type, owner: rec.owner, x: Number(d.x), y: Number(d.base), z: Number(d.z),
-      contents, items: clone(contents), usedSlots: contents.length, capacity: slots.length,
+      contents, items: contents.map((c) => ({ slot: c.slot, id: c.id, count: c.count })), usedSlots: contents.length, capacity: slots.length,
       revision: finite(rec.updatedAt) ? Number(rec.updatedAt) : null };
   }
   _station(rec, actorId, now, dist) {
     const d = rec.data;
     return { key: 'station:' + rec.uid, kind: 'station', uid: rec.uid, type: rec.type, owner: rec.owner, x: Number(d.x), y: Number(d.base), z: Number(d.z),
-      state: rec.type === 'furnace' ? furnace.cloneFurnaceState(rec.state) : clone(rec.state || null) };
+      state: rec.type === 'furnace' ? furnace.cloneFurnaceState(rec.state) : fastClone(rec.state || null) };
   }
   _door(rec, actorId, now, dist) {
     const d = rec.data, lock = d.lock && typeof d.lock === 'object' ? d.lock : null;
@@ -402,9 +557,20 @@ class WorldView {
       x: Number(p.x), y: Number(p.y), z: Number(p.z), health: p.health, alive: p.alive !== false && p.health > 0, tool: p.tool || null };
   }
 
-  _finish(data, visible, now, dist, occludedBy) {
+  // Fresh records are built as owned plain objects and moved into the result
+  // in place (no JSON round-trip). Stale recalls are detached with fastClone so
+  // a caller mutating a returned stale record can never edit perception memory.
+  _finish(data, visible, now, dist, occludedBy, detach = false) {
     const observedAt = visible ? now : data.observedAt;
-    return { ...clone(data), distance: round3(dist), visible, stale: !visible, freshness: visible ? 'live' : 'stale', observedAt, ageMs: Math.max(0, now - observedAt), occludedBy: visible ? null : occludedBy };
+    const rec = detach ? fastClone(data) : data;
+    rec.distance = round3(dist);
+    rec.visible = visible;
+    rec.stale = !visible;
+    rec.freshness = visible ? 'live' : 'stale';
+    rec.observedAt = observedAt;
+    rec.ageMs = Math.max(0, now - observedAt);
+    rec.occludedBy = visible ? null : occludedBy;
+    return rec;
   }
 
   // Refresh perception for one actor and return a detached snapshot. Stale
@@ -414,100 +580,150 @@ class WorldView {
     if (!actor) return null;
     const now = Number(this.clock());
     const radius = options.radius === undefined ? this.perceptionRange : clampNum(options.radius, 0, MAX_RANGE, this.perceptionRange);
+    const r2 = radius * radius;
     const includeStale = options.includeStale === true;
+    const includeDepleted = !!options.includeDepleted, includeFelled = !!options.includeFelled;
+    const includeHemp = options.includeHemp !== false, includePickedHemp = !!options.includePickedHemp;
+    const includeBerries = options.includeBerries !== false, includeEmptyBerries = !!options.includeEmptyBerries;
+    const includeContainers = options.includeContainers !== false, includeStations = options.includeStations !== false, includeDoors = options.includeDoors !== false;
+    const includePlayers = options.includeSelf === true || options.includePlayers !== false;
+    const includeSelf = options.includeSelf === true, playersOnly = options.playersOnly || null;
+    const types = options.resourceTypes || options.types;
+    const typesList = types ? (Array.isArray(types) ? types : [types]) : null;
     const fresh = { resources: [], trees: [], hemp: [], berries: [], containers: [], stations: [], doors: [], players: [] };
+    const counts = { resources: 0, trees: 0, hemp: 0, berries: 0, containers: 0, stations: 0, doors: 0, players: 0 };
+    let staleCount = 0;
     let mem = this.memory.get(key);
     if (!mem) { mem = new Map(); this.memory.set(key, mem); }
-    const tryFresh = (category, data, targetPoint, ignoreOccluder = null) => {
+    const ax = actor.x, az = actor.z;
+    // One world-occluder plan and one reusable probe point/options object per
+    // refresh: no per-candidate wall/deployable scans or target allocations.
+    const plan = this._lineBlockPlan();
+    const probeTarget = { x: 0, y: 0, z: 0 };
+    const probeOptions = { ignoreOccluder: null, _plan: plan };
+    const tryFresh = (category, data, tx, ty, tz, ignoreOccluder = null) => {
       data.observedAt = now;
-      const seen = this.observe(key, targetPoint, radius, { ignoreOccluder });
+      probeTarget.x = tx; probeTarget.y = ty; probeTarget.z = tz;
+      if (ignoreOccluder !== null) probeOptions.ignoreOccluder = ignoreOccluder; else probeOptions.ignoreOccluder = null;
+      const seen = this.observe(key, probeTarget, radius, probeOptions);
       if (!seen.visible) return false;
       const rec = this._finish(data, true, now, seen.distance, null);
       fresh[category].push(rec);
-      mem.set(data.key, { category, observedAt: now, data: clone(rec) });
+      counts[category]++;
+      mem.set(data.key, { category, observedAt: now, data: memoryCopy(rec) });
       return true;
     };
-    for (const info of this.resourceCatalog.values()) {
-      if (Math.abs(info.x - actor.x) > radius || Math.abs(info.z - actor.z) > radius) continue;
+    let list = this.resourceCatalog.near(ax, az, radius);
+    for (let i = 0; i < list.length; i++) {
+      const info = list[i];
+      const dx = info.x - ax, dz = info.z - az;
+      if (dx * dx + dz * dz > r2) continue;
       const data = this.resourceState(info.id);
       if (!data) continue; // catalog identity without an authoritative world record is not a target
-      const types = options.resourceTypes || options.types;
-      if (types && !(Array.isArray(types) ? types : [types]).includes(data.type)) continue;
-      if (!options.includeDepleted && !data.alive) continue;
-      tryFresh('resources', data, { x: data.x, y: data.y + 0.45, z: data.z });
+      if (typesList && !typesList.includes(data.type)) continue;
+      if (!includeDepleted && !data.alive) continue;
+      tryFresh('resources', data, data.x, data.y + 0.45, data.z);
     }
-    for (const info of this.treeCatalog.values()) {
-      if (Math.abs(info.x - actor.x) > radius || Math.abs(info.z - actor.z) > radius) continue;
+    list = this.treeCatalog.near(ax, az, radius);
+    for (let i = 0; i < list.length; i++) {
+      const info = list[i];
+      const dx = info.x - ax, dz = info.z - az;
+      if (dx * dx + dz * dz > r2) continue;
       const data = this.treeState(info.index);
       if (!data) continue;
-      if (!options.includeFelled && !data.alive) continue;
-      tryFresh('trees', data, { x: data.x, y: data.y + 1, z: data.z });
+      if (!includeFelled && !data.alive) continue;
+      tryFresh('trees', data, data.x, data.y + 1, data.z);
     }
-    for (const info of this.hempCatalog.values()) {
-      if (Math.abs(info.x - actor.x) > radius || Math.abs(info.z - actor.z) > radius) continue;
-      if (options.includeHemp === false) continue;
-      const data = this.hempState(info.id);
-      if (!data) continue;
-      if (!options.includePickedHemp && !data.alive) continue;
-      tryFresh('hemp', data, { x: data.x, y: data.y + 0.6, z: data.z });
+    if (includeHemp) {
+      list = this.hempCatalog.near(ax, az, radius);
+      for (let i = 0; i < list.length; i++) {
+        const info = list[i];
+        const dx = info.x - ax, dz = info.z - az;
+        if (dx * dx + dz * dz > r2) continue;
+        const data = this.hempState(info.id);
+        if (!data) continue;
+        if (!includePickedHemp && !data.alive) continue;
+        tryFresh('hemp', data, data.x, data.y + 0.6, data.z);
+      }
     }
-    for (const info of this.berryCatalog.values()) {
-      if (Math.abs(info.x - actor.x) > radius || Math.abs(info.z - actor.z) > radius) continue;
-      if (options.includeBerries === false) continue;
-      const data = this.berryState(info.id);
-      if (!data) continue;
-      if (!options.includeEmptyBerries && !(data.ripe > 0)) continue;
-      tryFresh('berries', data, { x: data.x, y: data.y + 0.5, z: data.z });
+    if (includeBerries) {
+      list = this.berryCatalog.near(ax, az, radius);
+      for (let i = 0; i < list.length; i++) {
+        const info = list[i];
+        const dx = info.x - ax, dz = info.z - az;
+        if (dx * dx + dz * dz > r2) continue;
+        const data = this.berryState(info.id);
+        if (!data) continue;
+        if (!includeEmptyBerries && !(data.ripe > 0)) continue;
+        tryFresh('berries', data, data.x, data.y + 0.5, data.z);
+      }
     }
     for (const rec of this.room.world.deployables.values()) {
       const d = rec && rec.data;
       if (!d || !finite(d.x) || !finite(d.z)) continue;
+      const dx = Number(d.x) - ax, dz = Number(d.z) - az;
+      if (dx * dx + dz * dz > r2) continue;
       if (rec.type === 'chest' || rec.type === 'small_chest') {
-        if (options.includeContainers === false) continue;
-        tryFresh('containers', this._container(rec, key, now), { x: Number(d.x), y: Number(d.base) + 0.55, z: Number(d.z) });
+        if (!includeContainers) continue;
+        tryFresh('containers', this._container(rec, key, now), Number(d.x), Number(d.base) + 0.55, Number(d.z));
       } else if (rec.type === 'furnace') {
-        if (options.includeStations === false) continue;
-        tryFresh('stations', this._station(rec, key, now), { x: Number(d.x), y: Number(d.base) + 0.7, z: Number(d.z) });
+        if (!includeStations) continue;
+        tryFresh('stations', this._station(rec, key, now), Number(d.x), Number(d.base) + 0.7, Number(d.z));
       } else if (isDoorType(rec.type)) {
-        if (options.includeDoors === false) continue;
-        tryFresh('doors', this._door(rec, key, now), { x: Number(d.x), y: Number(d.base) + 1, z: Number(d.z) }, 'door:' + rec.uid);
+        if (!includeDoors) continue;
+        tryFresh('doors', this._door(rec, key, now), Number(d.x), Number(d.base) + 1, Number(d.z), 'door:' + rec.uid);
       }
     }
-    if (options.includeSelf === true || options.includePlayers !== false) {
+    if (includePlayers) {
       for (const p of this.room.world.players.values()) {
-        if (!options.includeSelf && p.id === actor.id) continue;
-        const data = this._player(p, actor, now);
-        if (options.playersOnly && !options.playersOnly.includes(p.id)) continue;
-        tryFresh('players', data, { x: Number(p.x), y: Number(p.y) + 1.1, z: Number(p.z) });
+        if (!includeSelf && p.id === actor.id) continue;
+        if (playersOnly && !playersOnly.includes(p.id)) continue;
+        const tx = Number(p.x), tz = Number(p.z);
+        const dx = tx - ax, dz = tz - az;
+        if (dx * dx + dz * dz > r2) continue;
+        tryFresh('players', this._player(p, actor, now), tx, Number(p.y) + 1.1, tz);
       }
+    }
+    for (let c = 0; c < CATEGORIES.length; c++) {
+      const category = CATEGORIES[c];
+      fresh[category].sort((a, b) => a.distance - b.distance || keyLess(String(a.key), String(b.key)));
     }
     // Add only remembered facts that were not freshly perceived this refresh.
-    const freshKeys = new Set();
-    for (const category of CATEGORIES) {
-      fresh[category].sort((a, b) => a.distance - b.distance || String(a.key).localeCompare(String(b.key)));
-      for (const e of fresh[category]) freshKeys.add(e.key);
+    if (includeStale) {
+      const freshKeys = new Set();
+      for (let c = 0; c < CATEGORIES.length; c++) for (const e of fresh[CATEGORIES[c]]) freshKeys.add(e.key);
+      for (const [mkey, rec] of mem) {
+        const age = now - rec.observedAt;
+        if (age > this.memoryMs) { mem.delete(mkey); continue; }
+        if (freshKeys.has(mkey)) continue;
+        const last = rec.data;
+        fresh[rec.category].push(this._finish(last, false, now, last.distance, last.occludedBy || 'not_visible', true));
+        staleCount++;
+      }
+      for (let c = 0; c < CATEGORIES.length; c++) {
+        const category = CATEGORIES[c];
+        fresh[category].sort((a, b) => Number(b.visible) - Number(a.visible) || a.distance - b.distance || keyLess(String(a.key), String(b.key)));
+      }
+    } else {
+      for (const [mkey, rec] of mem) if (now - rec.observedAt > this.memoryMs) mem.delete(mkey);
     }
-    for (const [mkey, rec] of [...mem.entries()]) {
-      const age = now - rec.observedAt;
-      if (age > this.memoryMs) { mem.delete(mkey); continue; }
-      if (!includeStale || freshKeys.has(mkey)) continue;
-      const last = rec.data;
-      fresh[rec.category].push(this._finish(last, false, now, last.distance, last.occludedBy || 'not_visible'));
-    }
-    if (includeStale) for (const category of CATEGORIES) fresh[category].sort((a, b) => Number(b.visible) - Number(a.visible) || a.distance - b.distance || String(a.key).localeCompare(String(b.key)));
     this.revision++;
     this.lastSnapshotAt = now;
     const players = fresh.players;
+    const enemies = [], allies = [];
+    for (let i = 0; i < players.length; i++) {
+      const p = players[i];
+      if (p.visible && p.alive) { if (p.relation === 'enemy') enemies.push(p); else if (p.relation === 'ally') allies.push(p); }
+    }
     return { ok: true, actorId: key, at: now, timestamp: new Date(now).toISOString(), radius, memoryMs: this.memoryMs, revision: this.revision,
       resources: fresh.resources, trees: fresh.trees, hemp: fresh.hemp, berries: fresh.berries, containers: fresh.containers, stations: fresh.stations, doors: fresh.doors, players,
-      enemies: players.filter((p) => p.visible && p.alive && p.relation === 'enemy'), allies: players.filter((p) => p.visible && p.alive && p.relation === 'ally'),
-      counts: Object.fromEntries(CATEGORIES.map((c) => [c, fresh[c].filter((e) => e.visible).length])), staleCount: CATEGORIES.reduce((n, c) => n + fresh[c].filter((e) => e.stale).length, 0) };
+      enemies, allies, counts, staleCount };
   }
 
   // Category conveniences refresh the same perception memory and return copies.
   _category(actorId, category, options) {
     const snap = this.snapshot(actorId, options || {});
-    return snap ? snap[category].map((e) => clone(e)) : null;
+    return snap ? snap[category].map((e) => fastClone(e)) : null;
   }
   nearbyResources(actorId, options = {}) { return this._category(actorId, 'resources', options); }
   nearbyTrees(actorId, options = {}) { return this._category(actorId, 'trees', options); }
@@ -515,7 +731,53 @@ class WorldView {
   stations(actorId, options = {}) { return this._category(actorId, 'stations', options); }
   doors(actorId, options = {}) { return this._category(actorId, 'doors', options); }
   nearbyPlayers(actorId, options = {}) { return this._category(actorId, 'players', options); }
-  enemies(actorId, options = {}) { return this._category(actorId, 'enemies', options); }
+  // Live hostile-player perception only. The old category convenience built a
+  // complete eight-category snapshot (every nearby resource/tree/hemp/berry,
+  // container, station and door, including terrain LOS and detached memory
+  // copies) just to filter `players` for enemies; the defence runtime asks for
+  // this on every living bot every 50 ms tick. Enemy scan now touches ONLY
+  // players: no catalog/deployable scans, no memory writes, no snapshot
+  // revision. Returned facts are identical (same fields, distance rounding,
+  // team relation, LOS/occlusion and sort order) and still fresh/detached.
+  // Full snapshot() remains the perception-memory refresh for knowledge.
+  enemies(actorId, options = {}) {
+    const key = String(actorId), actor = this.room.world.players.get(key);
+    if (!actor) return null;
+    if (options.includePlayers === false) return [];
+    // relationOf only reports 'enemy' when both sides have a real team; a
+    // neutral actor (or a room with no hostile team) has no enemies at all.
+    const a = actor.teamId && actor.teamId !== 'neutral' ? actor.teamId : null;
+    if (!a) return [];
+    const now = Number(this.clock());
+    const radius = options.radius === undefined ? this.perceptionRange : clampNum(options.radius, 0, MAX_RANGE, this.perceptionRange);
+    const r2 = radius * radius;
+    const playersOnly = options.playersOnly || null;
+    const out = [];
+    const ax = actor.x, az = actor.z;
+    const probeTarget = { x: 0, y: 0, z: 0 };
+    const probeOptions = { ignoreOccluder: null, _plan: null };
+    let plan = null;
+    for (const p of this.room.world.players.values()) {
+      if (p.id === actor.id) continue;
+      const b = p.teamId && p.teamId !== 'neutral' ? p.teamId : null;
+      if (!b || b === a) continue;
+      if (playersOnly && !playersOnly.includes(p.id)) continue;
+      if (p.alive === false || !(p.health > 0)) continue;
+      const tx = Number(p.x), ty = Number(p.y) + 1.1, tz = Number(p.z);
+      const hdx = tx - ax, hdz = tz - az, dy = ty - actor.y;
+      if (hdx * hdx + dy * dy + hdz * hdz > r2) continue;
+      if (!plan) { plan = this._lineBlockPlan(); probeOptions._plan = plan; }
+      probeTarget.x = tx; probeTarget.y = ty; probeTarget.z = tz;
+      const seen = this.observe(key, probeTarget, radius, probeOptions);
+      if (!seen.visible) continue;
+      const data = this._player(p, actor, now);
+      data.observedAt = now;
+      const rec = this._finish(data, true, now, seen.distance, null);
+      if (rec.alive && rec.relation === 'enemy') out.push(rec);
+    }
+    out.sort((x, y) => x.distance - y.distance || keyLess(String(x.key), String(y.key)));
+    return out;
+  }
 
   // Remembered facts only. recall() never refreshes: every returned entry is
   // marked remembered/stale with the timestamp of its last actual perception.
@@ -531,9 +793,11 @@ class WorldView {
       if (options.category && rec.category !== options.category) continue;
       // recall() does not refresh perception: preserve the remembered
       // timestamp but mark it as remembered rather than currently verified.
-      out.push({ ...clone(last), visible: false, stale: true, freshness: 'remembered', occludedBy: 'not_refreshed', ageMs: Math.max(0, age) });
+      const copy = fastClone(last);
+      copy.visible = false; copy.stale = true; copy.freshness = 'remembered'; copy.occludedBy = 'not_refreshed'; copy.ageMs = Math.max(0, age);
+      out.push(copy);
     }
-    return clone(out.sort((a, b) => a.observedAt - b.observedAt || String(a.key).localeCompare(String(b.key))));
+    return out.sort((a, b) => a.observedAt - b.observedAt || String(a.key).localeCompare(String(b.key)));
   }
 }
 

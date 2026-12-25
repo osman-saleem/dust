@@ -532,11 +532,14 @@ function opBuildHeldMaster(id) {
     holder.userData.foregrip = fg;
     const info = gunModels.info(id);
     holder.userData.muzzleLocal = info.sockets.muzzle.clone().multiplyScalar(0.25).applyAxisAngle(new THREE.Vector3(0, 1, 0), def.yaw).sub(grip);
-  } else if (id === 'axe' || id === 'pickaxe') {
-    const S = 0.34; raw = id === 'axe' ? buildAxeMesh(S) : buildPickaxeMesh(S);
+  } else if (id === 'axe' || id === 'pickaxe' || id === 'hammer') {
+    const S = 0.34;
+    raw = id === 'axe' ? buildAxeMesh(S) : id === 'pickaxe' ? buildPickaxeMesh(S) : buildHammerMesh(S);
     const gripParent = id === 'axe'
       ? new THREE.Vector3(0.330 * S * 0.858, -1.30 * S * 1.037, 0)
-      : new THREE.Vector3(0, -1.62 * S, 0);
+      : id === 'pickaxe' ? new THREE.Vector3(0, -1.62 * S, 0)
+      // Hammer haft/padded grip: hold the leather grip (raw y -1.68 * S) centred.
+      : new THREE.Vector3(0, -1.55 * S, 0);
     holder.add(raw); holder.updateMatrixWorld(true); raw.position.sub(gripParent); holder.userData.mesh = raw; kind = 'tool';
     holder.userData.gripLocal = gripParent.clone();
   } else if (id === 'stone_axe' || id === 'stone_pickaxe' || id === 'rock' || id === 'torch') {
@@ -580,8 +583,14 @@ function opBuildHeldMaster(id) {
   } else if (id === 'arrow') {
     raw = buildArrowMesh(0.70); raw.position.set(0, 0, -0.23); // pinch around the shaft just ahead of the fletching
     holder.add(raw); holder.updateMatrixWorld(true); holder.userData.mesh = raw; kind = 'arrow';
-  } else if (id === 'door' || id === 'ladder') {
-    raw = buildDroppedDeployable(id); raw.scale.multiplyScalar(id === 'door' ? 0.30 : 0.26); addRawAndGrip(null, true);
+  } else if (id === 'door' || id === 'metal_door' || id === 'armored_door' || id === 'ladder') {
+    raw = buildDroppedDeployable(id); raw.scale.multiplyScalar(id === 'ladder' ? 0.26 : 0.30); addRawAndGrip(null, true);
+  } else if (id === 'sleeping_bag' && typeof buildSleepingBagModel === 'function') {
+    // Deployables held like the chest/furnace: the real placed model at a
+    // compact hand-carried scale, gripped at its lower centre.
+    raw = buildSleepingBagModel({ ghost: false }).root; raw.scale.setScalar(0.24); addRawAndGrip(null, true);
+  } else if (id === 'tool_cupboard' && typeof buildToolCupboardModel === 'function') {
+    raw = buildToolCupboardModel({ ghost: false }).root; raw.scale.setScalar(0.18); addRawAndGrip(null, true);
   } else if (id === 'code_lock') {
     raw = buildCodeLockModel({ ghost: false }).root; raw.scale.multiplyScalar(0.20); addRawAndGrip(null, true);
   } else if (id === 'bandage' && typeof buildBandageMesh === 'function') {
@@ -1748,11 +1757,15 @@ function opWorldDefaultsAll() {
 
 // ---------------------------------------------------------------------------
 // Live-game world-model tuning: BlockyPlayer held items.
-// Primary/master renders every remote player with player-models.js BlockyPlayer
-// and supports axe, pickaxe, bow, rifle and uzi as visible hand-held props.
+// Every remote player is a player-models.js BlockyPlayer. Its native box tools,
+// bow and authored guns keep their existing props; every other item in the
+// canonical ITEMS table is held through the shared held-item builders above,
+// mounted on the same right-hand anchor. The editable world-item list is
+// derived live from ITEMS, so a newly added item automatically shows up in the
+// Pose Editor's WORLD AVATAR selector and in saved/exported overrides.
 // These per-item offsets apply to the actual item groups on those avatars.
 // ---------------------------------------------------------------------------
-const OP_BLOCKY_WORLD_IDS = ['axe', 'pickaxe', 'bow', 'rifle', 'uzi'];
+const OP_BLOCKY_WORLD_IDS = globalThis.DustRules.holdableItemIds(ITEMS);
 const OP_BLOCKY_CFG_DEFAULTS = Object.fromEntries(OP_BLOCKY_WORLD_IDS.map((id) => [id, { off: [0, 0, 0], rot: [0, 0, 0], scale: [1, 1, 1] }]));
 let OP_BLOCKY_CFG = opPoseClone(OP_BLOCKY_CFG_DEFAULTS);
 function opBlockyCfgClone(id) {
@@ -1817,7 +1830,25 @@ function opBlockyTuningResolve(id, state) {
   }
   return { off, rot, scale };
 }
-globalThis.DustWorldItemTuning = { resolve: opBlockyTuningResolve };
+// Build the real hand-held prop for a canonical item BlockyPlayer has no
+// native box model for (materials, consumables, deployables, hammer, ...).
+// Reuses the shared Stage-17b held-item masters and returns a fresh clone so
+// each avatar owns its own transforms/visibility. No placeholder is invented:
+// an item without a real shared model returns null and is simply not held.
+function opBlockyBuildHeldModel(id) {
+  if (!OP_BLOCKY_WORLD_IDS.includes(id)) return null;
+  let proto = null;
+  try { proto = opBuildHeldMaster(id); } catch (e) { proto = null; }
+  if (!proto) return null;
+  const holder = opCloneHeldGroup(proto);
+  // Cradle-carried props sit a little forward of the palm (anchor -Z is the
+  // camera-facing side with the right arm carrying) so the hand does not hide
+  // small models such as cloth/berries. Tuning offsets add on top of this base.
+  const raw = holder.userData.mesh;
+  if (raw) { raw.position.z -= 0.12; raw.position.y += 0.03; }
+  return holder;
+}
+globalThis.DustWorldItemTuning = { resolve: opBlockyTuningResolve, build: opBlockyBuildHeldModel };
 
 function opApplyPoseOverrides(raw) {
   if (!raw || typeof raw !== 'object') return false;
@@ -1895,7 +1926,7 @@ function opPoseTunerState(id) {
     viewPose: idKey ? { p: opViewRest(idKey).p.slice(), r: opViewRest(idKey).r.slice() } : null,
     parts: { view: opPoseClone((OP_PARTS.view && OP_PARTS.view[idKey]) || {}) },
     hasLocal: (() => { try { return !!localStorage.getItem(OP_POSE_STORAGE_KEY); } catch (e) { return false; } })(),
-    holdables: Object.keys(ITEMS).filter((k) => !ITEMS[k].wearSlot),
+    holdables: OP_BLOCKY_WORLD_IDS.slice(),
   };
 }
 function opWorldTunerState(id) {
@@ -1905,7 +1936,7 @@ function opWorldTunerState(id) {
     cfg: idKey ? opWorldCfgClone(idKey) : null,
     parts: { world: opPoseClone((OP_PARTS.world && OP_PARTS.world[idKey]) || {}) },
     hasLocal: (() => { try { return !!localStorage.getItem(OP_POSE_STORAGE_KEY); } catch (e) { return false; } })(),
-    holdables: Object.keys(ITEMS).filter((k) => !ITEMS[k].wearSlot),
+    holdables: OP_BLOCKY_WORLD_IDS.slice(),
   };
 }
 function opPoseSetViewPose(id, patch) {

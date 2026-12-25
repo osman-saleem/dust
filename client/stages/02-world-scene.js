@@ -70,12 +70,18 @@ moonLight.position.set(-120, -180, -60);
 scene.add(moonLight);
 
 // ---------------- Sky: sun, moon, stars, day/night cycle ----------------
-// One full day is DAY_LENGTH seconds of play time. timeOfDay runs 0..1 with
-// 0 = sunrise, 0.25 = noon, 0.5 = sunset, 0.75 = midnight. The sun rides a
-// circle through the zenith (any plane containing the up axis does, so a
-// single cos/sin pair gives it a real arc); the moon sits on the exact
-// opposite side, and a point-sphere of stars fades in once the sun is down.
-const DAY_LENGTH = 600; // seconds per full cycle: 5 min day + 5 min night
+// One full day is 60 minutes of play time: 45 minutes of daylight and 15
+// minutes of night, driven by the shared client/server clock in
+// shared/day-cycle.js. timeOfDay runs 0..1 with 0 = sunrise, 0.25 = noon,
+// 0.5 = sunset, 0.75 = midnight: the sun arc and therefore the sky/lighting
+// transition stay exactly as before, while the clock spends 2700 s in the
+// light half [0, 0.5) (rate 1/5400 per second) and 900 s in the dark half
+// [0.5, 1) (rate 1/1800 per second). The sun rides a circle through the zenith
+// (any plane containing the up axis does, so a single cos/sin pair gives it a
+// real arc); the moon sits on the exact opposite side, and a point-sphere of
+// stars fades in once the sun is down.
+const DAY_CYCLE = globalThis.DustDayCycle;
+const DAY_LENGTH = DAY_CYCLE ? DAY_CYCLE.DAY_LENGTH : 3600; // seconds per full cycle (45 min day + 15 min night)
 let timeOfDay = 0.30; // start in morning light
 // 0 = daylight, 1 = deep night. Viewmodels sample this same outside darkness
 // (tools/bow are in the world-lit camera rig; firearms use an overlay studio).
@@ -139,7 +145,10 @@ scene.add(stars);
 
 const sunDir = new THREE.Vector3();
 function updateSky(dt) {
-  timeOfDay = (timeOfDay + dt / DAY_LENGTH) % 1;
+  // Same piecewise-rate advance the authoritative Room uses: 45 min of light
+  // (timeOfDay 0..0.5) + 15 min of dark (0.5..1) = 60 min per full cycle.
+  if (DAY_CYCLE) timeOfDay = DAY_CYCLE.advanceTimeOfDay(timeOfDay, dt);
+  else timeOfDay = (timeOfDay + dt / DAY_LENGTH) % 1;
   const az = timeOfDay * Math.PI * 2;
   const el = Math.sin(az); // -1 nadir .. +1 zenith
   sunDir.set(Math.cos(az) * Math.cos(ORBIT_TILT), el, Math.cos(az) * Math.sin(ORBIT_TILT));

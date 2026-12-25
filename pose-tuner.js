@@ -254,8 +254,11 @@
       const s0 = tuner.state('rifle');
       ids = ITEM_ORDER.filter((id) => s0.holdables.includes(id));
       for (const id of s0.holdables) if (!ids.includes(id)) ids.push(id);
-      worldIds = tuner.worldHoldables() || ['axe', 'pickaxe', 'bow', 'rifle', 'uzi'];
       for (const id of ids) names[id] = { name: (I.items[id] && I.items[id].name) || id };
+      // The world-avatar list comes from the runtime's canonical derivation
+      // (every holdable ITEMS entry, including items added after this file was
+      // written). No hard-coded world item list lives in the editor.
+      syncWorldIds();
       const countEl = $('item-count'); if (countEl) countEl.textContent = ids.length + ' holdables';
       buildStaticSelectors();
       wireStaticControls();
@@ -275,12 +278,23 @@
 
   function buildStaticSelectors() {
     const itemSel = $('item-select');
+    if (isWorld()) syncWorldIds();
     const list = isWorld() ? worldIds : ids;
-    if (!list.includes(state.id)) state.id = isWorld() ? (worldIds[0] || 'axe') : 'rifle';
+    if (!list.includes(state.id)) state.id = isWorld() ? (worldIds[0] || ids[0] || 'axe') : 'rifle';
     itemSel.innerHTML = list.map((id) => `<option value="${escapeAttr(id)}">${escapeAttr(names[id].name)} — ${escapeAttr(id)}</option>`).join('');
     itemSel.value = state.id;
     const countEl = $('item-count');
-    if (countEl) countEl.textContent = isWorld() ? worldIds.length + ' world-held items' : ids.length + ' holdables';
+    if (countEl) countEl.textContent = isWorld() ? worldIds.length + ' world-model items' : ids.length + ' holdables';
+  }
+  // Refresh the WORLD AVATAR item list from the runtime. The game derives it
+  // from the canonical ITEMS table, so the editor shows every existing item and
+  // any item added later without a pose-tuner list edit.
+  function syncWorldIds() {
+    const live = tuner && typeof tuner.worldHoldables === 'function' ? tuner.worldHoldables() : null;
+    worldIds = Array.isArray(live) && live.length ? live.slice() : ids.slice();
+    for (const id of worldIds) {
+      if (!names[id]) names[id] = { name: (win.__island.items[id] && win.__island.items[id].name) || id };
+    }
   }
 
   function wireStaticControls() {
@@ -427,7 +441,7 @@
     }
     const note = $('mode-note');
     if (note) note.textContent = isWorld()
-      ? 'Tune how the actual BlockyPlayer world models hold and animate axe, pickaxe, bow, rifle and uzi — the model every remote player uses in game.'
+      ? 'Tune how the actual BlockyPlayer world models hold and animate every item in the ITEMS table — the model every remote player uses in game. New items appear here automatically.'
       : 'Edit how the item looks and animates in first person. Switch to WORLD AVATAR to tune the actual BlockyPlayer remote-player model.';
     const cui = $('world-camera-ui'); if (cui) cui.classList.toggle('hidden', !isWorld());
     if (!isWorld()) { stopWorldMove(); worldDrag = null; }
@@ -810,9 +824,11 @@
     if (!el || !current) return;
     const cfg = current.cfg || tuner.worldCfg(state.id) || {};
     const isBow = state.id === 'bow', isGun = state.id === 'rifle' || state.id === 'uzi';
-    const anchorText = isBow ? 'left-hand bow anchor (built-in BlockyPlayer)' : isGun ? 'upper-torso gun anchor (built-in BlockyPlayer)' : 'right-hand tool anchor (built-in BlockyPlayer)';
+    const toolLike = ['axe', 'pickaxe', 'hammer', 'stone_axe', 'stone_pickaxe', 'rock', 'torch'].includes(state.id);
+    const anchorText = isBow ? 'left-hand bow anchor (built-in BlockyPlayer)' : isGun ? 'upper-torso gun anchor (built-in BlockyPlayer)'
+      : toolLike ? 'right-hand tool anchor (BlockyPlayer)' : 'right-hand carry anchor (BlockyPlayer)';
     let h = `<div class="section-head"><span>WORLD HELD ITEM</span><small>BlockyPlayer · live remote-player model</small></div>`;
-    h += `<div class="hint-line">These are the actual world-player models in game: <code>player-models.js</code> <strong>BlockyPlayer</strong>. Live remote players display held props for axe, pickaxe, bow, rifle and uzi. Offsets below are applied to that real held item after its built-in arm/tool/bow/gun animation.</div>`;
+    h += `<div class="hint-line">These are the actual world-player models in game: <code>player-models.js</code> <strong>BlockyPlayer</strong>. Live remote players display held props for every item in the canonical <code>ITEMS</code> table, so newly added items show up here automatically. Offsets below are applied to that real held item after its built-in arm/tool/bow/gun animation.</div>`;
     h += `<div class="subnote">Base mount: <code>${anchorText}</code>. Drag the preview to orbit, right-drag to pan, wheel to zoom; or move freely with WASD / Q / E.</div>`;
     h += `<div class="field-label">ITEM POSITION OFFSET <small>metres · local to the held-item mount</small></div><div class="vec-grid">${vecHtml(cfg.off || [0, 0, 0], 'world-p', 0.001, 3, -0.6, 0.6)}</div>`;
     h += `<div class="field-label">ITEM ROTATION OFFSET <small>degrees · Euler XYZ · relative to built-in hold</small></div><div class="vec-grid">${vecHtml((cfg.rot || [0, 0, 0]).map(rad2deg), 'world-r', 0.5, 1, -180, 180)}</div>`;
@@ -837,6 +853,7 @@
   // Exposed for automated probes and curious users; the UI itself only uses DOM events.
   window.poseTuner = {
     state, get win() { return win; }, get tuner() { return tuner; }, get current() { return current; }, get ready() { return ready; },
+    get ids() { return ids.slice(); }, get worldIds() { return worldIds.slice(); },
     get worldCamera() { return worldCam.target ? { ...worldCam, target: worldCam.target.slice() } : { ...worldCam }; },
     renderNow, queueRender, exportJson,
   };

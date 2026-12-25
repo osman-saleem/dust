@@ -31,6 +31,13 @@ const workerKit = { tool: 'axe', items: [{ id: 'axe', count: 1 }, { id: 'pickaxe
 function standard(name, hits = 4) {
   const r = boot(name, { resources: [{ id: 'stone-101', type: 'stone', x: -4, z: 2, radius: 0.66 }] });
   r.spawnBot({ id: 'bot-worker', name: 'Worker', teamId: 'blue', position: [-10, 0, 0], loadout: workerKit });
+  // Task-4 sprint baseline: this blocked loop asserts the original exact
+  // walking-speed timing (247 ticks, maxStep <= 2.4*TICK, 0.1 m state steps).
+  // Pin this fixture's worker to exactly 20% hunger (at the threshold => walk
+  // at the configured 2.4 m/s). Sprinting bots are covered by
+  // dbg/bot_sprint_unit.js; the remaining worker_unit cases still run at the
+  // default 100% hunger and exercise worker actions while sprinting.
+  r.agents.get('bot-worker').player.hunger = 20;
   const steps = { name: 'Stone run', speed: 2.4, steps: [
     { type: 'equip', tool: 'pickaxe', label: 'Ready pickaxe' },
     { type: 'gather', resourceId: 'stone-101', hits, label: 'Mine stone' },

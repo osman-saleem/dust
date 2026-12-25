@@ -149,6 +149,11 @@ function tickRoom(room, ticks, stepMs = 50, each = null) {
       const c = humanAt(r, 'Detour Tester', sx, sz + 6, sx, sz);
       const spawn = commands.handleChatCommand(r, c, '/spawnbot Detourist', { target: [sx, sy, sz] });
       const rec = spawn.ok && r.agents.get(spawn.bot.id), p = rec.player;
+      // Task-4 sprint baseline: this long terrain detour asserts the original
+      // walking-speed bounds (max 0.32 m per 100 ms tick, arrival in <1400
+      // ticks). Pin this fixture's bot to exactly 20% hunger (at the threshold
+      // => walks at 3.2 m/s). Sprinting is covered by dbg/bot_sprint_unit.js.
+      p.hunger = 20;
       const walk = commands.handleChatCommand(r, c, '/walkto ' + spawn.bot.id + ' ' + gx + ' ' + gz);
       const wps = walk.ok ? walk.waypoints.map((q) => ({ x: q.x, z: q.z })) : [];
       let interiorClosest = Infinity, offTerrain = 0, maxStep = 0, prevX = p.x, prevZ = p.z, crossedInterior = false;

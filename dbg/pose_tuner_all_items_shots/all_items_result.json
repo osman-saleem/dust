@@ -1,0 +1,1616 @@
+{
+ "checks": [
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true
+ ],
+ "errors": [],
+ "rows": [
+  {
+   "id": "axe",
+   "ok": true,
+   "propName": "held-axe",
+   "meshes": 6,
+   "holder": {
+    "position": [
+     0,
+     0,
+     0
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ],
+    "visible": true
+   },
+   "selected": "axe",
+   "cfg": {
+    "off": [
+     0,
+     0,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "id": "rock",
+   "ok": true,
+   "propName": "held-rock",
+   "meshes": 4,
+   "holder": {
+    "position": [
+     0,
+     0,
+     0
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ],
+    "visible": true
+   },
+   "selected": "rock",
+   "cfg": {
+    "off": [
+     0,
+     0,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "id": "torch",
+   "ok": true,
+   "propName": "held-torch",
+   "meshes": 8,
+   "holder": {
+    "position": [
+     0,
+     0,
+     0
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ],
+    "visible": true
+   },
+   "selected": "torch",
+   "cfg": {
+    "off": [
+     0,
+     0,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "id": "stone_axe",
+   "ok": true,
+   "propName": "held-stone-axe",
+   "meshes": 7,
+   "holder": {
+    "position": [
+     0,
+     0,
+     0
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ],
+    "visible": true
+   },
+   "selected": "stone_axe",
+   "cfg": {
+    "off": [
+     0,
+     0,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "id": "stone_pickaxe",
+   "ok": true,
+   "propName": "held-stone-pickaxe",
+   "meshes": 7,
+   "holder": {
+    "position": [
+     0,
+     0,
+     0
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ],
+    "visible": true
+   },
+   "selected": "stone_pickaxe",
+   "cfg": {
+    "off": [
+     0,
+     0,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "id": "wood",
+   "ok": true,
+   "propName": "world-held-wood",
+   "meshes": 37,
+   "holder": {
+    "position": [
+     0,
+     0,
+     0
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ],
+    "visible": true
+   },
+   "selected": "wood",
+   "cfg": {
+    "off": [
+     0,
+     0,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "id": "build_plan",
+   "ok": true,
+   "propName": "world-held-build_plan",
+   "meshes": 13,
+   "holder": {
+    "position": [
+     0,
+     0,
+     0
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ],
+    "visible": true
+   },
+   "selected": "build_plan",
+   "cfg": {
+    "off": [
+     0,
+     0,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "id": "bow",
+   "ok": true,
+   "propName": "held-bow",
+   "meshes": 10,
+   "holder": {
+    "position": [
+     0,
+     0,
+     0
+    ],
+    "rotation": [
+     -0.37,
+     -0.48,
+     0.06
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ],
+    "visible": true
+   },
+   "selected": "bow",
+   "cfg": {
+    "off": [
+     0,
+     0,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "id": "arrow",
+   "ok": true,
+   "propName": "world-held-arrow",
+   "meshes": 10,
+   "holder": {
+    "position": [
+     0,
+     0,
+     0
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ],
+    "visible": true
+   },
+   "selected": "arrow",
+   "cfg": {
+    "off": [
+     0,
+     0,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "id": "pickaxe",
+   "ok": true,
+   "propName": "held-pickaxe",
+   "meshes": 6,
+   "holder": {
+    "position": [
+     0,
+     0,
+     0
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ],
+    "visible": true
+   },
+   "selected": "pickaxe",
+   "cfg": {
+    "off": [
+     0,
+     0,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "id": "hammer",
+   "ok": true,
+   "propName": "world-held-hammer",
+   "meshes": 11,
+   "holder": {
+    "position": [
+     0,
+     0,
+     0
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ],
+    "visible": true
+   },
+   "selected": "hammer",
+   "cfg": {
+    "off": [
+     0,
+     0,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "id": "door",
+   "ok": true,
+   "propName": "world-held-door",
+   "meshes": 15,
+   "holder": {
+    "position": [
+     0,
+     0,
+     0
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ],
+    "visible": true
+   },
+   "selected": "door",
+   "cfg": {
+    "off": [
+     0,
+     0,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "id": "metal_door",
+   "ok": true,
+   "propName": "world-held-metal_door",
+   "meshes": 46,
+   "holder": {
+    "position": [
+     0,
+     0,
+     0
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ],
+    "visible": true
+   },
+   "selected": "metal_door",
+   "cfg": {
+    "off": [
+     0,
+     0,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "id": "armored_door",
+   "ok": true,
+   "propName": "world-held-armored_door",
+   "meshes": 32,
+   "holder": {
+    "position": [
+     0,
+     0,
+     0
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ],
+    "visible": true
+   },
+   "selected": "armored_door",
+   "cfg": {
+    "off": [
+     0,
+     0,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "id": "ladder",
+   "ok": true,
+   "propName": "world-held-ladder",
+   "meshes": 14,
+   "holder": {
+    "position": [
+     0,
+     0,
+     0
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ],
+    "visible": true
+   },
+   "selected": "ladder",
+   "cfg": {
+    "off": [
+     0,
+     0,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "id": "furnace",
+   "ok": true,
+   "propName": "world-held-furnace",
+   "meshes": 37,
+   "holder": {
+    "position": [
+     0,
+     0,
+     0
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ],
+    "visible": true
+   },
+   "selected": "furnace",
+   "cfg": {
+    "off": [
+     0,
+     0,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "id": "chest",
+   "ok": true,
+   "propName": "world-held-chest",
+   "meshes": 57,
+   "holder": {
+    "position": [
+     0,
+     0,
+     0
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ],
+    "visible": true
+   },
+   "selected": "chest",
+   "cfg": {
+    "off": [
+     0,
+     0,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "id": "small_chest",
+   "ok": true,
+   "propName": "world-held-small_chest",
+   "meshes": 35,
+   "holder": {
+    "position": [
+     0,
+     0,
+     0
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ],
+    "visible": true
+   },
+   "selected": "small_chest",
+   "cfg": {
+    "off": [
+     0,
+     0,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "id": "code_lock",
+   "ok": true,
+   "propName": "world-held-code_lock",
+   "meshes": 11,
+   "holder": {
+    "position": [
+     0,
+     0,
+     0
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ],
+    "visible": true
+   },
+   "selected": "code_lock",
+   "cfg": {
+    "off": [
+     0,
+     0,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "id": "sleeping_bag",
+   "ok": true,
+   "propName": "world-held-sleeping_bag",
+   "meshes": 38,
+   "holder": {
+    "position": [
+     0,
+     0,
+     0
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ],
+    "visible": true
+   },
+   "selected": "sleeping_bag",
+   "cfg": {
+    "off": [
+     0,
+     0,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "id": "tool_cupboard",
+   "ok": true,
+   "propName": "world-held-tool_cupboard",
+   "meshes": 84,
+   "holder": {
+    "position": [
+     0,
+     0,
+     0
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ],
+    "visible": true
+   },
+   "selected": "tool_cupboard",
+   "cfg": {
+    "off": [
+     0,
+     0,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "id": "stone",
+   "ok": true,
+   "propName": "world-held-stone",
+   "meshes": 1,
+   "holder": {
+    "position": [
+     0,
+     0,
+     0
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ],
+    "visible": true
+   },
+   "selected": "stone",
+   "cfg": {
+    "off": [
+     0,
+     0,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "id": "metal_ore",
+   "ok": true,
+   "propName": "world-held-metal_ore",
+   "meshes": 1,
+   "holder": {
+    "position": [
+     0,
+     0,
+     0
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ],
+    "visible": true
+   },
+   "selected": "metal_ore",
+   "cfg": {
+    "off": [
+     0,
+     0,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "id": "high_quality_metal_ore",
+   "ok": true,
+   "propName": "world-held-high_quality_metal_ore",
+   "meshes": 1,
+   "holder": {
+    "position": [
+     0,
+     0,
+     0
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ],
+    "visible": true
+   },
+   "selected": "high_quality_metal_ore",
+   "cfg": {
+    "off": [
+     0,
+     0,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "id": "sulfur_ore",
+   "ok": true,
+   "propName": "world-held-sulfur_ore",
+   "meshes": 1,
+   "holder": {
+    "position": [
+     0,
+     0,
+     0
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ],
+    "visible": true
+   },
+   "selected": "sulfur_ore",
+   "cfg": {
+    "off": [
+     0,
+     0,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "id": "metal",
+   "ok": true,
+   "propName": "world-held-metal",
+   "meshes": 4,
+   "holder": {
+    "position": [
+     0,
+     0,
+     0
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ],
+    "visible": true
+   },
+   "selected": "metal",
+   "cfg": {
+    "off": [
+     0,
+     0,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "id": "high_quality_metal",
+   "ok": true,
+   "propName": "world-held-high_quality_metal",
+   "meshes": 3,
+   "holder": {
+    "position": [
+     0,
+     0,
+     0
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ],
+    "visible": true
+   },
+   "selected": "high_quality_metal",
+   "cfg": {
+    "off": [
+     0,
+     0,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "id": "sulfur",
+   "ok": true,
+   "propName": "world-held-sulfur",
+   "meshes": 3,
+   "holder": {
+    "position": [
+     0,
+     0,
+     0
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ],
+    "visible": true
+   },
+   "selected": "sulfur",
+   "cfg": {
+    "off": [
+     0,
+     0,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "id": "charcoal",
+   "ok": true,
+   "propName": "world-held-charcoal",
+   "meshes": 3,
+   "holder": {
+    "position": [
+     0,
+     0,
+     0
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ],
+    "visible": true
+   },
+   "selected": "charcoal",
+   "cfg": {
+    "off": [
+     0,
+     0,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "id": "gunpowder",
+   "ok": true,
+   "propName": "world-held-gunpowder",
+   "meshes": 3,
+   "holder": {
+    "position": [
+     0,
+     0,
+     0
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ],
+    "visible": true
+   },
+   "selected": "gunpowder",
+   "cfg": {
+    "off": [
+     0,
+     0,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "id": "cloth",
+   "ok": true,
+   "propName": "world-held-cloth",
+   "meshes": 4,
+   "holder": {
+    "position": [
+     0,
+     0,
+     0
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ],
+    "visible": true
+   },
+   "selected": "cloth",
+   "cfg": {
+    "off": [
+     0,
+     0,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "id": "bandage",
+   "ok": true,
+   "propName": "world-held-bandage",
+   "meshes": 8,
+   "holder": {
+    "position": [
+     0,
+     0,
+     0
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ],
+    "visible": true
+   },
+   "selected": "bandage",
+   "cfg": {
+    "off": [
+     0,
+     0,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "id": "c4",
+   "ok": true,
+   "propName": "world-held-c4",
+   "meshes": 18,
+   "holder": {
+    "position": [
+     0,
+     0,
+     0
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ],
+    "visible": true
+   },
+   "selected": "c4",
+   "cfg": {
+    "off": [
+     0,
+     0,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "id": "berries",
+   "ok": true,
+   "propName": "world-held-berries",
+   "meshes": 10,
+   "holder": {
+    "position": [
+     0,
+     0,
+     0
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ],
+    "visible": true
+   },
+   "selected": "berries",
+   "cfg": {
+    "off": [
+     0,
+     0,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "id": "rifle",
+   "ok": true,
+   "propName": "remote-held-rifle",
+   "meshes": 496,
+   "holder": {
+    "position": [
+     0,
+     0,
+     0
+    ],
+    "rotation": [
+     0,
+     1.5707963267948966,
+     0
+    ],
+    "scale": [
+     0.27,
+     0.27,
+     0.27
+    ],
+    "visible": true
+   },
+   "selected": "rifle",
+   "cfg": {
+    "off": [
+     0,
+     0,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "id": "uzi",
+   "ok": true,
+   "propName": "remote-held-uzi",
+   "meshes": 340,
+   "holder": {
+    "position": [
+     0,
+     0,
+     0
+    ],
+    "rotation": [
+     0,
+     -1.5707963267948966,
+     0
+    ],
+    "scale": [
+     0.27,
+     0.27,
+     0.27
+    ],
+    "visible": true
+   },
+   "selected": "uzi",
+   "cfg": {
+    "off": [
+     0,
+     0,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "id": "rifle_bullets",
+   "ok": true,
+   "propName": "world-held-rifle_bullets",
+   "meshes": 10,
+   "holder": {
+    "position": [
+     0,
+     0,
+     0
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ],
+    "visible": true
+   },
+   "selected": "rifle_bullets",
+   "cfg": {
+    "off": [
+     0,
+     0,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "id": "9mm_bullets",
+   "ok": true,
+   "propName": "world-held-9mm_bullets",
+   "meshes": 12,
+   "holder": {
+    "position": [
+     0,
+     0,
+     0
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ],
+    "visible": true
+   },
+   "selected": "9mm_bullets",
+   "cfg": {
+    "off": [
+     0,
+     0,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ]
+   }
+  }
+ ]
+}

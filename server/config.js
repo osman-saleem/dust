@@ -2,11 +2,15 @@
 // Shared server configuration and static-file MIME types.
 const path = require('path');
 const sharedRules = require('../shared/game-rules');
+const sharedDayCycle = require('../shared/day-cycle');
 
 const ROOT = path.resolve(__dirname, '..');
 const DEFAULT_PORT = 8021;
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
-const DAY_LENGTH = 600;
+// Full day/night cycle in real seconds (60 min: 45 min light + 15 min dark).
+// The shared day-cycle module owns the phase mapping and clock advance; config
+// re-exports the length so existing server consumers keep one source of truth.
+const DAY_LENGTH = sharedDayCycle.DAY_LENGTH;
 const CHOP_HITS = 20;
 const LOG_HITS = 10;
 const RESOURCE_HITS = 14;

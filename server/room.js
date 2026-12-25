@@ -12,6 +12,10 @@ const baseBlueprints = require('./base-blueprints');
 const terrain = require('../shared/terrain-height');
 const building = require('../shared/building-pieces');
 const gameRules = require('../shared/game-rules');
+// Shared day/night clock (60 min cycle: 45 min light, 15 min dark) and the
+// shared player->container reach + line-of-sight policy.
+const dayCycle = require('../shared/day-cycle');
+const containerAccess = require('../shared/container-access');
 const { isHostLocalAddress, localHostAddresses } = require('./operators');
 const { ROOT, DEFAULT_PORT, WS_GUID, DAY_LENGTH, CHOP_HITS, LOG_HITS, RESOURCE_HITS, ARROW_SPEED, ARROW_GRAVITY, ARROW_LEN, ARROW_EMBED, ARROW_MAX_AGE, ARROW_STEP_METERS, ARROW_EYE_HEIGHT, ARROW_DAMAGE_BODY, ARROW_DAMAGE_HEADSHOT, GUN_SPECS, BANDAGE_APPLY_MS, BANDAGE_HEAL, C4_FUSE_MS, BERRY_REGROW_MS, BERRY_HUNGER_RESTORE, BERRY_WATER_RESTORE, BACKPACK_LIFETIME_MS, BACKPACK_SLOTS, MAX_PLAYER_PROFILES, MAX_STACK, GIVE_MAX_STACK, CHEST_GRIDS, CHAT_MAX_LENGTH, CHAT_HISTORY_LIMIT, FURNACE_WOOD_CAPACITY, FURNACE_WOOD_PER_SECOND, FURNACE_CHARCOAL_PER_WOOD, FURNACE_SIM_STEP, FURNACE_ORE_KINDS, FURNACE_OUTPUT_KINDS, FURNACE_RECIPES, PLAYER_COLORS, MIME } = config;
 const { clampNum, vec3, vec4, cleanText, sanitizeHit, sanitizeRoom, sanitizePlayerToken, normalizeStack, sanitizeInventory, cloneStacks, zeroMap, normalizeChestState, cloneChestState } = util;
@@ -36,7 +40,7 @@ const BEACH_SPAWN_CANDIDATES = 48;
 function isChestType(type) { return Object.prototype.hasOwnProperty.call(CHEST_GRIDS, type); }
 const isDoorType = building.isDoorType;
 const { normalizeFurnaceState, cloneFurnaceState, furnaceOreCount, furnaceOutputFree, furnaceOutputCanAccept, addFurnaceOutput, takeFurnaceOre, furnaceSecondsOfFuel, simulateFurnace } = furnace;
-const { unitVec3, quatFromZTo, rotateY, quatMul, arrowPlayerZone, sweepArrowAgainstPlayers, simulateArrowOnServer, sweepGunRayAgainstPlayers } = combat;
+const { unitVec3, quatFromZTo, rotateY, quatMul, arrowPlayerZone, sweepArrowAgainstPlayers, simulateArrowOnServer, sweepGunRayAgainstPlayers, gunWorldObstruction } = combat;
 
 function cloneLock(lock) {
   if (!lock) return null;
@@ -610,6 +614,38 @@ class Room {
     }
     return true;
   }
+
+  // ---- Reusable player -> container (chest / furnace) access policy --------
+  // Authoritative reach + line-of-sight check shared with the browser
+  // crosshair guard (shared/container-access.js). `playerLike` is any body
+  // position at the feet: a human `c.player` or a bot's player record
+  // { x, y, z, alive?, health? }. Eyes sit ARROW_EYE_HEIGHT above the feet.
+  // The line from the eye to the container's centre must not cross a solid
+  // wall, a window's glass, a closed door leaf or a floor/foundation slab; an
+  // open doorway is a real opening and a window is not reachable through.
+  // Reach is measured from the eye to the nearest point of the container's
+  // volume (chest 4.6 m, furnace 5.5 m - the client crosshair reaches).
+  // Returns { ok, reason: null|'unknown_container'|'invalid_player'|'dead'|'invalid_position'|'too_far'|'occluded',
+  //           distance, reach, blocker, target, eye }.
+  // Bots additionally have a stricter "must be inside the walled room" rule in
+  // server/agents/interior.js; this helper is the common reach/LOS half.
+  containerAccess(playerLike, rec) {
+    if (!rec) return { ok: false, reason: 'unknown_container', distance: Infinity, reach: 0, blocker: null, target: null, eye: null };
+    if (!playerLike || playerLike.alive === false || (Number.isFinite(playerLike.health) && !(playerLike.health > 0))) {
+      return { ok: false, reason: 'dead', distance: Infinity, reach: 0, blocker: null, target: null, eye: null };
+    }
+    const px = Number(playerLike.x), py = Number(playerLike.y), pz = Number(playerLike.z);
+    if (![px, py, pz].every(Number.isFinite)) {
+      return { ok: false, reason: 'invalid_player', distance: Infinity, reach: 0, blocker: null, target: null, eye: null };
+    }
+    const eye = { x: px, y: py + ARROW_EYE_HEIGHT, z: pz };
+    return containerAccess.evaluateContainerAccess({
+      eye, container: rec,
+      builds: this.world.builds.values(), deployables: this.world.deployables.values(),
+    });
+  }
+  // Alias kept for callers that prefer the explicit name.
+  containerAccessFor(playerLike, rec) { return this.containerAccess(playerLike, rec); }
   _buildUpgradePoint(rec) {
     const d = rec.d || {};
     if (rec.type === 'foundation_sq' || rec.type === 'foundation_tri') {
@@ -789,13 +825,51 @@ class Room {
     }
     return { x: bx, y: baseY, z: bz, yaw: Number(d.yaw) || 0 };
   }
+  // Terrain truth for authoritative foundation placement: the same world
+  // height function the bots' world view uses (the deterministic island
+  // sampler in production; tests inject their own through enableWorldView).
+  _buildHeightAt() {
+    const wv = this.worldView;
+    return wv && typeof wv.heightAt === 'function' ? (x, z) => wv.heightAt(x, z) : (x, z) => terrain.sampleTerrain(x, z);
+  }
+  // Server-authoritative foundation placement for a human build:add request.
+  // The client descriptor is only a request. The room rebuilds the footprint
+  // from type/x/z/yaw, re-runs the SHARED player foundation rule
+  // (shared/building-pieces.js foundationTopRule: free local nominal, or a
+  // snapped same-level / +-1.5 m stepped join to an existing foundation under
+  // the slope / max-above-ground / not-buried terrain checks) and derives the
+  // stored record itself: server-built polygon, validated top and its own
+  // terrain-following skirt (lowest local ground - 0.6 m). Client geometry is
+  // never trusted or stored. Returns null for non-foundation pieces.
+  _foundationBuildDescriptor(d) {
+    const type = d && d.type;
+    if (type !== 'foundation_sq' && type !== 'foundation_tri') return null;
+    const { foundationPoly } = require('./agents/actions');
+    const finite = (v) => Number.isFinite(Number(v));
+    const x = Number(d.x != null ? d.x : d.cx), z = Number(d.z != null ? d.z : d.cz);
+    const yaw = finite(d.yaw) ? Number(d.yaw) : 0;
+    const top = Number(d.top != null ? d.top : d.maxY);
+    if (![x, z, yaw, top].every(Number.isFinite) || Math.abs(x) > 10000 || Math.abs(z) > 10000 || Math.abs(top) > 5000) return { ok: false, reason: 'invalid_placement' };
+    const poly = foundationPoly(type, x, z, yaw);
+    const rule = building.foundationTopRule(poly, x, z, top, this._buildHeightAt(), this.world.builds.values());
+    if (!rule.ok) {
+      return { ok: false, reason: rule.reason === 'no_terrain_support' ? 'no_terrain_support' : 'bad_ground_fit',
+        detail: rule.detail ? { ...rule.detail, mode: rule.mode || null } : { fit: rule.fit || null } };
+    }
+    const bottom = rule.fit.low - building.FOUNDATION_SINK;
+    // Authoritative geometry wins over every client field, while harmless
+    // extra/unknown descriptor fields are still kept for forward-compatible
+    // persistence (export -> restore -> export round trips).
+    return { ok: true, d: { ...d, type, x, z, cx: x, cz: z, yaw, poly, top: rule.top, bottom, minY: bottom, maxY: rule.top,
+      step: rule.step || 0, mode: rule.mode } };
+  }
   _validBuildPlacement(c, d) {
     const type = d.type;
     if (!building.isStructuralPiece(type)) return 'unsupported_piece';
     const finite = (v) => Number.isFinite(Number(v));
     const hasCenter = (finite(d.cx) && finite(d.cz)) || (finite(d.x) && finite(d.z)) || (Array.isArray(d.mid) && finite(d.mid[0]) && finite(d.mid[1]));
     if (!hasCenter) return 'invalid_placement';
-    if ((d.type === 'foundation_sq' || d.type === 'foundation_tri') && (!Array.isArray(d.poly) || d.poly.length < 3)) return 'invalid_placement';
+    // Foundation footprints are rebuilt server-side by _foundationBuildDescriptor.
     if (d.poly !== undefined && (!Array.isArray(d.poly) || d.poly.length < 3 || !d.poly.every((q) => Array.isArray(q) && finite(q[0]) && finite(q[1])))) return 'invalid_placement';
     for (const k of ['x', 'z', 'cx', 'cz', 'top', 'bottom', 'base', 'minY', 'maxY', 'yaw']) {
       if (d[k] !== undefined && !finite(d[k])) return 'invalid_placement';
@@ -826,6 +900,21 @@ class Room {
     if (!this.agents.remove(id, options)) return false;
     this.changed(true);
     return true;
+  }
+
+  // Operator-only team reassignment used to form a second ordinary bot group
+  // in the same room. It changes the bot's replicated team relation; all
+  // beliefs/intents are group state keyed by that team id.
+  setBotTeam(id, teamId) {
+    const rec = this.agents.get(String(id));
+    const team = typeof teamId === 'string' && /^[A-Za-z0-9_-]{1,24}$/.test(teamId) ? teamId : '';
+    if (!rec) return { ok: false, reason: 'unknown_bot' };
+    if (!team) return { ok: false, reason: 'bad_team' };
+    rec.player.teamId = team;
+    this.agents._broadcastState(rec.player);
+    this.agents.record('command:team', { botId: rec.id, teamId: team });
+    this.changed(true);
+    return { ok: true, botId: rec.id, name: rec.player.name, teamId: team };
   }
 
   // Death loot: every real inventory stack a bot carries becomes an ordinary
@@ -1224,8 +1313,29 @@ class Room {
     // The shooter may report where its ray met a wall/ground; it can only
     // shorten this shot's range, never name a player or add damage.
     const obstruction = Number(msg.blockedAt);
-    const maxRange = Number.isFinite(obstruction) ? Math.min(spec.range, Math.max(0, obstruction)) : spec.range;
-    const hit = sweepGunRayAgainstPlayers(this.world, actor.id, origin, dir, maxRange);
+    let maxRange = Number.isFinite(obstruction) ? Math.min(spec.range, Math.max(0, obstruction)) : spec.range;
+    // Bots have no client to measure world geometry, so the room traces the
+    // authoritative obstruction itself (walls, closed doors, registered
+    // occluders, terrain). A bot round can never travel through a real wall,
+    // and any client-style report is only an additional cap. Human shots keep
+    // their original client-reported obstruction behaviour.
+    let serverBlockedAt = null;
+    if (p.isBot) {
+      const serverObstruction = gunWorldObstruction(this, origin, dir, spec.range);
+      if (Number.isFinite(serverObstruction)) {
+        serverBlockedAt = Math.max(0, Math.min(spec.range, serverObstruction));
+        if (serverBlockedAt < maxRange) maxRange = serverBlockedAt;
+      }
+    }
+    const worldBlockedAt = serverBlockedAt !== null ? serverBlockedAt : (Number.isFinite(obstruction) ? maxRange : null);
+    // Bots do not friendly-fire their own team. Human shots keep the original
+    // every-body collision rule; a bot's round passes through same-team bodies
+    // so a squadmate crossing the line during a raid cannot be killed by a
+    // teammate. This is a hit-resolution exclusion only — aim, spread, ammo,
+    // cadence and enemy damage are unchanged.
+    const botTeam = p.isBot && p.teamId && p.teamId !== 'neutral' ? String(p.teamId) : null;
+    const ignoreFriendly = botTeam ? (target) => target.teamId && String(target.teamId) === botTeam : null;
+    const hit = sweepGunRayAgainstPlayers(this.world, actor.id, origin, dir, maxRange, ignoreFriendly);
     // Every accepted shot is replicated, including clean misses: observers
     // need the live shooter, muzzle flash, sound and white tracer. The end is
     // the authoritative player contact or the obstruction/range point.
@@ -1234,9 +1344,10 @@ class Room {
       hit: !!hit, hitPoint: hit ? hit.point : null,
       // A miss with a finite client-measured obstruction landed on world
       // geometry; a sky/range miss must not emit impact sparks mid-air.
-      worldHit: !hit && Number.isFinite(obstruction), at: now });
+      worldHit: !hit && worldBlockedAt !== null, blockedAt: worldBlockedAt, at: now });
     if (!hit) return { accepted: true, shotId: seq, hit: false };
     const target = hit.target, zone = hit.zone === 'headshot' ? 'headshot' : 'body';
+    const targetTeam = target.teamId && target.teamId !== 'neutral' ? String(target.teamId) : null;
     const requested = spec.damage[zone];
     const applied = Math.min(target.health, requested);
     target.health = Math.max(0, target.health - requested);
@@ -1248,7 +1359,17 @@ class Room {
       health: target.health, alive: target.alive, point: hit.point, dir, weapon, shotId: seq,
       serverHit: true, diedAt: target.diedAt || null,
     });
-    if (!target.alive && target.isBot) this.removeBot(target.id, { dropItems: true, cause: 'combat' });
+    // Combat telemetry + post-combat looting: the authoritative hit carries
+    // the real attacker/target/team ids and the lethal-bot event names the
+    // death drops that Room.dropBotLoot just created.
+    const killed = !target.alive;
+    this.agents.record('combat:hit', { attacker: actor.id, attackerTeam: botTeam, target: target.id, targetTeam, weapon, zone, damage: applied, health: target.health, alive: target.alive, killed });
+    if (killed && target.isBot) {
+      this.removeBot(target.id, { dropItems: true, cause: 'combat' });
+      const dropUids = [];
+      for (const d of this.world.drops.values()) if (d && d.owner === target.id && String(d.uid).startsWith(target.id + ':death-')) dropUids.push(d.uid);
+      this.agents.record('combat:bot_killed', { attacker: actor.id, attackerTeam: botTeam, victim: target.id, victimTeam: targetTeam, weapon, zone, dropUids });
+    }
     return { accepted: true, shotId: seq, hit: true, target: target.id, zone, damage: requested, applied, health: target.health, alive: target.alive };
   }
 
@@ -1685,6 +1806,17 @@ class Room {
         if (w.builds.has(uid)) return reject('duplicate');
         const why = this._validBuildPlacement(c, d);
         if (why) return reject(why);
+        // Authoritative foundation height/terrain legality (shared player rule):
+        // free local nominal, snapped same-level, or the +-1.5 m half-wall step
+        // at an existing foundation edge. A forged top/step/poly is refused with
+        // bad_ground_fit and nothing is charged or built; accepted foundations
+        // store the server-derived polygon, top and terrain skirt.
+        let storedD = d;
+        const foundationCheck = this._foundationBuildDescriptor(d);
+        if (foundationCheck) {
+          if (!foundationCheck.ok) return reject(foundationCheck.reason);
+          storedD = foundationCheck.d;
+        }
         // Tool Cupboard protection: new structural placements inside a 50 m
         // cupboard circle require authorization (no charge, no build on refusal).
         const placePoint = this._buildPlacementPoint(d);
@@ -1695,7 +1827,7 @@ class Room {
         if (!cost) return reject('unsupported_piece');
         if (!this._canAfford(pr, cost)) return reject('missing_materials');
         if (!this._consumeInventory(pr, cost)) return reject('missing_materials');
-        const rec = { uid, owner: c.id, nid, type: d.type, tier: building.DEFAULT_TIER, d };
+        const rec = { uid, owner: c.id, nid, type: d.type, tier: building.DEFAULT_TIER, d: storedD };
         w.builds.set(uid, rec);
         this.broadcast({ t: 'build:add', ...rec });
         this._sendInventory(c, 'build:add', { uid, cost });
@@ -1815,6 +1947,21 @@ class Room {
         // views converge on the room's copy and ordering).
         const rec = w.deployables.get(cleanText(msg.uid, 96, ''));
         if (!rec || !isChestType(rec.type)) return;
+        // Authoritative access gate: a live player must be within reach of
+        // the chest and have an unobstructed line from their eye to it (no
+        // wall, closed door leaf, window glass or floor slab in between). A
+        // whole-container write from a client that is far away, dead or behind
+        // a wall is refused without touching rec.state or broadcasting; the
+        // author alone gets the unchanged authoritative contents back so an
+        // optimistic client UI rolls its local edit back.
+        const access = this.containerAccess(c.player, rec);
+        if (!access.ok) {
+          try {
+            c.send({ t: 'container:rejected', op: 'chest:set', uid: rec.uid, reason: access.reason,
+              blocker: access.blocker || null, items: cloneStacks(rec.state.items) });
+          } catch (e) { /* client may be closing */ }
+          return;
+        }
         rec.state = normalizeChestState(rec.type, { items: msg.items });
         rec.updatedAt = Date.now(); rec.lastSetBy = c.id;
         this.broadcast({ t: 'chest:set', uid: rec.uid, items: cloneStacks(rec.state.items), by: c.id });
@@ -2031,6 +2178,19 @@ class Room {
       case 'furnace:set': {
         const rec = w.deployables.get(cleanText(msg.uid, 96, ''));
         if (!rec || rec.type !== 'furnace') return;
+        // Same authoritative access gate as chest:set: the writer must be a
+        // live player in reach with line of sight to the furnace. A refused
+        // write leaves the authoritative state and lastSetBy/lastSetSeq
+        // untouched, broadcasts nothing to other clients, and sends the
+        // unchanged state back only to its author for rollback.
+        const access = this.containerAccess(c.player, rec);
+        if (!access.ok) {
+          try {
+            c.send({ t: 'container:rejected', op: 'furnace:set', uid: rec.uid, reason: access.reason,
+              blocker: access.blocker || null, state: cloneFurnaceState(rec.state) });
+          } catch (e) { /* client may be closing */ }
+          return;
+        }
         rec.state = normalizeFurnaceState(msg.state); rec.lastTick = Date.now();
         rec.lastSetBy = c.id; rec.lastSetSeq = Math.max(0, Math.floor(clampNum(msg.seq, 0, 1e12, 0)));
         this.broadcast({ t: 'furnace:set', uid: rec.uid, state: cloneFurnaceState(rec.state), by: c.id,
@@ -2234,7 +2394,10 @@ class Room {
     const now = Date.now();
     const dt = clampNum((now - this.lastTick) / 1000, 0, 1, 0);
     this.lastTick = now;
-    this.world.timeOfDay = (this.world.timeOfDay + dt / DAY_LENGTH) % 1;
+    // Shared 60-minute cycle: the clock advances at 1/5400 per second through the
+    // 45-minute light half [0, 0.5) and 1/1800 per second through the 15-minute
+    // dark half [0.5, 1), so sunrise/noon/sunset/midnight stay at 0/0.25/0.5/0.75.
+    this.world.timeOfDay = dayCycle.advanceTimeOfDay(this.world.timeOfDay, dt);
     // Armed C4 fuses advance on the authoritative wall clock and fire even if
     // the thrower leaves. detonateC4 broadcasts its own explosion/removal.
     for (const rec of [...this.world.drops.values()]) {

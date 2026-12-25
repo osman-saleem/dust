@@ -53,10 +53,15 @@ function farWorld() {
   }
   for (let i = 0; i < 14; i++) {
     const a = i * Math.PI * 2 / 14 + 0.33, rad = 95 + (i % 4) * 8;
-    resources.push({ id: 'stone-' + (78000 + i), type: 'stone', x: Math.cos(a) * rad, y: FLAT, z: Math.sin(a) * rad, radius: 0.66, scale: 1 });
+    // Real metal nodes are needed too: every door gets a real code_lock
+    // (100 metal smelted from 100 metal_ore in the site furnace).
+    const type = i % 3 === 2 ? 'metal' : 'stone';
+    resources.push({ id: type + '-' + (78000 + i), type, x: Math.cos(a) * rad, y: FLAT, z: Math.sin(a) * rad, radius: 0.66, scale: 1 });
   }
-  for (let i = 0; i < 10; i++) {
-    const a = i * Math.PI * 2 / 10 + 0.52, rad = 96 + (i % 3) * 8;
+  // 16 wild hemp bushes: a 4-bot crew needs FOUR sleeping bags = 120 cloth =
+  // 12 plants (10 was only enough for the old single-bag demand).
+  for (let i = 0; i < 16; i++) {
+    const a = i * Math.PI * 2 / 16 + 0.52, rad = 96 + (i % 3) * 8;
     hemp.push({ id: 'hemp-' + (89000 + i), x: Math.cos(a) * rad, y: FLAT, z: Math.sin(a) * rad, radius: 0.5, scale: 1, yaw: 0, variant: i % 3 });
   }
   for (let i = 0; i < 12; i++) {
@@ -157,7 +162,8 @@ function aim(c, tx, tz) {
       r.world.builds.size === 0 && r.world.deployables.size === 0 && r.baseBlueprints.length === 0 && r.agents.bots.size === 4 &&
       bots.every((b) => inv(b) === 'rock:1,torch:1') &&
       site.ledger.required.crewSize === 4 && site.ledger.required.items.build_plan === 4 && site.ledger.required.items.stone_axe === 4 && site.ledger.required.items.stone_pickaxe === 4 &&
-      site.ledger.required.rawNeeds.wood === 4880 && site.ledger.required.rawNeeds.stone === 1000 && site.ledger.required.rawNeeds.cloth === 30,
+      site.ledger.required.items.sleeping_bag === 4 && site.ledger.required.items.code_lock === 1 && site.ledger.required.sleepingBags === 4 && site.ledger.required.codeLocks === 1 &&
+      site.ledger.required.rawNeeds.wood === 5047 && site.ledger.required.rawNeeds.stone === 1000 && site.ledger.required.rawNeeds.cloth === 120 && site.ledger.required.rawNeeds.metal_ore === 100,
       { res: res.ok, reason: res.reason, crewIds, cancelled, skipped: res.skipped, pre, emptyBefore, sources: site && site.sources, required: site && site.ledger.required, sizes: { t: r.worldView.treeCatalog.size, r: r.worldView.resourceCatalog.size, h: r.worldView.hempCatalog.size }, msg: res.message && res.message.slice(0, 500) });
 
     // A second request while every free ordinary bot is in this crew must refuse.
@@ -168,7 +174,7 @@ function aim(c, tx, tz) {
     // ---------------- W2: far streaming discovery + multi-builder build ----------
     const stream = makeStreamer(r, clientWorld);
     let exported = null, exportedAt = -1, restored = false;
-    let maxClaims = 0, maxBuilds = 0, maxDeploys = 0, botsWithOrders = new Set(), bootBeforeInstall = false, firstInstall = -1;
+    let maxClaims = 0, maxBuilds = 0, maxDeploys = 0, botsWithOrders = new Set(), bootBeforeInstall = false, firstInstall = -1, firstInstallInfo = null;
     let rr = r, siteId2 = siteId, stream2 = stream;
     let completedTick = -1, exportedParts = 0;
     const result = { at: 0 };
@@ -182,6 +188,12 @@ function aim(c, tx, tz) {
       if (firstInstall < 0 && st.ledger.parts && Object.values(st.ledger.parts).some((p) => p.state === 'installed')) {
         firstInstall = i;
         const bm = st.stats.bootstrap.byBot || {};
+        const firstPart = Object.values(st.ledger.parts).find((p) => p.state === 'installed');
+        const firstBuildRec = firstPart && firstPart.uid ? rr.world.builds.get(firstPart.uid) : null;
+        const ownerId = firstBuildRec && firstBuildRec.owner;
+        firstInstallInfo = { tick: i, owner: ownerId, ownerBootstrapped: !!(ownerId && bm[ownerId] && bm[ownerId].completedAt), ownerInventory: ownerId ? inv(rr.agents.get(ownerId)) : '',
+          bootstrappedAtInstall: st.crew.filter((id) => bm[id] && bm[id].completedAt).length,
+          totalAtInstall: { rockTreeHits: st.stats.bootstrap.rockTreeHits, rockStoneHits: st.stats.bootstrap.rockStoneHits } };
         bootBeforeInstall = st.crew.every((id) => bm[id] && bm[id].completedAt) && st.stats.bootstrap.rockTreeHits === 68 && st.stats.bootstrap.rockStoneHits === 24;
       }
       const installedNow = installedParts(st);
@@ -226,16 +238,31 @@ function aim(c, tx, tz) {
     const finalInv = crewRecs.map((b) => inv(b));
     const cup = [...rr.world.deployables.values()].find((d) => d.type === 'tool_cupboard');
     check('W2a the crew finds every resource from client-streamed world truth (empty room catalogs at start), explores outward, and builds the compact bunk to completion after a mid-build export/restore; no source list was ever pre-filled',
-      !!exported && !!stF && stF.status === 'complete' && snapF.progress.partsInstalled === 10 && snapF.progress.slotsInstalled === 5 && snapF.ledger.claims.length === 0 && rr.world.builds.size === 10 && rr.world.deployables.size === 5 && rr.worldView.treeCatalog.size > 0 && rr.worldView.resourceCatalog.size > 0 && rr.worldView.hempCatalog.size > 0 && r._scenerySync && r._scenerySync.syncs > 0 && r._scenerySync.added > 0 && rr._scenerySync && rr._scenerySync.syncs > 0 && stF.sources.trees.length === 0 && stF.sources.resources.length === 0 && stF.sources.hemp.length === 0 && stF.origin === 'groupbuild' && stF.ledger.required.crewSize === 4,
-      { completedTick, restored: restored && rr !== r, export: result.export, progress: snapF && snapF.progress, stats: snapF && snapF.stats, owners: { buildOwners, deployOwners }, catalog: { t: rr.worldView.treeCatalog.size, r: rr.worldView.resourceCatalog.size, h: rr.worldView.hempCatalog.size }, streamBefore: r._scenerySync, streamAfter: rr._scenerySync, lastError: stF && stF.ledger.lastError });
-    check('W2b all four crew members complete their own rock-only bootstrap (17 rock tree hits + 6 rock stone-node hits -> 425 wood + 214 stone) and craft/equip their own Stone Axe + Stone Pickaxe + build plan BEFORE any structural part is installed',
-      firstInstall >= 0 && bootBeforeInstall && stF && stF.crew.length === 4 && crewRecs.every((b) => b && /build_plan:1/.test(inv(b)) && /stone_axe:1/.test(inv(b)) && /stone_pickaxe:1/.test(inv(b)) && /rock:1/.test(inv(b)) && /torch:1/.test(inv(b))) &&
+      !!exported && !!stF && stF.status === 'complete' && snapF.progress.partsInstalled === 10 && snapF.progress.slotsInstalled === 8 && snapF.progress.slotsTotal === 8 && snapF.ledger.claims.length === 0 && rr.world.builds.size === 10 && rr.world.deployables.size === 8 && rr.worldView.treeCatalog.size > 0 && rr.worldView.resourceCatalog.size > 0 && rr.worldView.hempCatalog.size > 0 && r._scenerySync && r._scenerySync.syncs > 0 && r._scenerySync.added > 0 && rr._scenerySync && rr._scenerySync.syncs > 0 && stF.sources.trees.length === 0 && stF.sources.resources.length === 0 && stF.sources.hemp.length === 0 && stF.origin === 'groupbuild' && stF.ledger.required.crewSize === 4,
+      { completedTick, restored: restored && rr !== r, export: result.export, progress: snapF && snapF.progress, stats: snapF && snapF.stats, owners: { buildOwners, deployOwners }, catalog: { t: rr.worldView.treeCatalog.size, r: rr.worldView.resourceCatalog.size, h: rr.worldView.hempCatalog.size }, streamBefore: r._scenerySync, streamAfter: rr._scenerySync, lastError: stF && stF.ledger.lastError, failures: snapF && snapF.ledger.failures, nav: snapF && snapF.ledger.navigationBlocks, slots: snapF && snapF.ledger.slots, claims: snapF && snapF.ledger.claims, gaps: stF && stF.ledger.gapsByBot });
+    check('W2b all four crew members complete their own rock-only bootstrap (17 rock tree hits + 6 rock stone-node hits -> 425 wood + 214 stone) and craft/equip their own Stone Axe + Stone Pickaxe + build plan; the first structural piece is only ever installed by a member who ALREADY carries their OWN plan + both stone tools (per-member gating: equipped members may work while the rest catch up; dedicated mixed-phase proof lives in bootstrap_parallel_unit.js)',
+      firstInstall >= 0 && firstInstallInfo && firstInstallInfo.ownerBootstrapped && /build_plan:1/.test(firstInstallInfo.ownerInventory) && /stone_axe:1/.test(firstInstallInfo.ownerInventory) && /stone_pickaxe:1/.test(firstInstallInfo.ownerInventory) &&
+      firstInstallInfo.bootstrappedAtInstall >= 1 &&
+      stF && stF.crew.length === 4 && crewRecs.every((b) => b && /build_plan:1/.test(inv(b)) && /stone_axe:1/.test(inv(b)) && /stone_pickaxe:1/.test(inv(b)) && /rock:1/.test(inv(b)) && /torch:1/.test(inv(b))) &&
       stF.stats.bootstrap.rockTreeHits === 68 && stF.stats.bootstrap.rockStoneHits === 24 && stF.crew.every((id) => bm[id] && bm[id].rockTreeHits === 17 && bm[id].rockStoneHits === 6 && bm[id].completedAt && bm[id].toolsCrafted.slice().sort().join(',') === 'stone_axe,stone_pickaxe'),
-      { firstInstall, bootBeforeInstall, total: stF && stF.stats.bootstrap, bm, finalInv });
-    check('W2c the crew really works concurrently and the whole crew contributes: multiple live claims at once, every crew member claimed orders after the restore, and at least three crew members own final pieces/deployables (all owner ids and Tool Cupboard authorizations are crew-scoped)',
+      { firstInstall, firstInstallInfo, bootBeforeInstall, total: stF && stF.stats.bootstrap, bm, finalInv });
+    check('W2c the crew really works concurrently and the whole crew contributes: multiple live claims at once, every crew member claimed orders after the restore, and at least three crew members own final pieces/deployables (all owner ids and Tool Cupboard authorizations are crew-scoped); EVERY one of the four crew members owns exactly one real sleeping bag placed by themselves, and the door carries a real code lock using the site crew code with all four members really authorized',
       maxClaims >= 2 && botsWithOrders.size === 4 && buildOwners.length >= 2 && [...allOwners].every((id) => crewIds.includes(id)) && allOwners.size >= 3 && crewRecs.every((b) => b && b.inventory.some((s) => s && s.id === 'build_plan')) &&
       cup && Array.isArray(cup.authorized) && cup.authorized.length >= 1 && cup.authorized.every((id) => crewIds.includes(id)) && cup.authorized.includes(cup.owner),
       { maxClaims, botsWithOrders: [...botsWithOrders], buildOwners, deployOwners, allOwners: [...allOwners], authorized: cup && cup.authorized, stats: snapF && snapF.stats });
+    {
+      const bags = [...rr.world.deployables.values()].filter((d) => d.type === 'sleeping_bag');
+      const bagSlots = snapF.ledger.slots.filter((s) => s.type === 'sleeping_bag');
+      const eachOwned = crewIds.every((id) => bags.filter((b) => b.owner === id).length === 1) && new Set(bags.map((b) => b.owner)).size === 4;
+      const placedByAssignment = bagSlots.length === 4 && bagSlots.every((s) => bags.some((b) => b.uid === s.uid && b.owner === s.assignedBot && s.assignedBot === crewIds[s.bagIndex]));
+      const doorRec = [...rr.world.deployables.values()].find((d) => d.type === 'door');
+      const doorSlot = snapF.ledger.slots.find((s) => s.type === 'door');
+      const lock = doorRec && doorRec.data && doorRec.data.lock;
+      check('W2e per-member sleeping bags + mandatory door lock: the 4-bot compact crew ends with FOUR real sleeping bags (3 on the ground floor + 1 on the single-storey roof, all on the built base), each owned by its assigned crew member; the real door lock uses the site crew code, is authorized for all 4 living crew members and the ledger reports it installed/authorized',
+        bags.length === 4 && bagSlots.length === 4 && eachOwned && placedByAssignment && bags.every((b) => b.data && b.data.name === 'Sleeping Bag' && b.data.supportType && ['foundation_sq', 'floor_sq'].includes(b.data.supportType)) &&
+        doorRec && doorSlot && doorSlot.state === 'installed' && doorSlot.locked === true && lock && lock.locked === true && lock.code === snapF.lockCode && crewIds.every((id) => lock.authorized.includes(id)) && doorSlot.crewAuthorized === true && doorSlot.missingCrew.length === 0,
+        { bags: bags.map((b) => ({ uid: b.uid, owner: b.owner, x: b.data.x, z: b.data.z, base: b.data.base, support: b.data.supportType })), bagSlots: bagSlots.map((s) => ({ id: s.id, uid: s.uid, assignedBot: s.assignedBot, bagIndex: s.bagIndex, state: s.state })), lock, doorSlot, lockCode: snapF.lockCode });
+    }
     const statusCmd = commands.handleChatCommand(rr, addClient(rr), '/buildstatus ' + siteId2, {});
     const badOwner = commands.handleChatCommand(rr, addClient(rr), '/buildstatus nope', {});
     const outsiderSpawn = rr.spawnBot({ id: 'outsider-1', name: 'Outsider', teamId: 'red', position: [8, FLAT, 9], yaw: 0, loadout: { tool: 'rock', items: rules.starterInventory() } });
@@ -243,7 +270,7 @@ function aim(c, tx, tz) {
     const anyCrewBuild = [...rr.world.builds.values()][0];
     const crewBuildUsable = anyCrewBuild && (() => { const other = crewIds.find((id) => id !== anyCrewBuild.owner); return other ? !!rr.agents.actions._ownedBuild(rr.agents.get(other), anyCrewBuild.uid) : true; })();
     check('W2d /buildstatus reports the complete crew site (4-member crew incl. lead, 10/10 pieces, 5/5 deployables, completed bootstraps); /buildstatus bad id still refuses; crew mates share build hosts while a non-crew bot is refused',
-      statusCmd.ok && /Construction build-1 \[complete\]/.test(statusCmd.message) && /pieces 10\/10/.test(statusCmd.message) && /deployables 5\/5/.test(statusCmd.message) && /Crew \(4\):/.test(statusCmd.message) && /\[lead\]/.test(statusCmd.message) && /Bootstrap: all 4 crew members/.test(statusCmd.message) &&
+      statusCmd.ok && /Construction build-1 \[complete\]/.test(statusCmd.message) && /pieces 10\/10/.test(statusCmd.message) && /deployables 8\/8/.test(statusCmd.message) && /Crew \(4\):/.test(statusCmd.message) && /\[lead\]/.test(statusCmd.message) && /Bootstrap: all 4 crew members/.test(statusCmd.message) &&
       badOwner.ok === false && crewBuildUsable === true && nonCrew && anyCrewBuild && rr.agents.actions._ownedBuild(nonCrew, anyCrewBuild.uid) === null && rr.agents.constructions.sameCrew(crewIds[0], crewIds[1]) === true && rr.agents.constructions.sameCrew(crewIds[0], 'outsider-1') === false &&
       statusCmd.snapshot && statusCmd.snapshot.crew.length === 4 && statusCmd.snapshot.crewInfo.length === 4 && statusCmd.snapshot.crewInfo.every((ci) => ci.alive && ci.bootstrapped) && Object.keys(statusCmd.snapshot.ledger.carriedBy).length === 4,
       { status: statusCmd.message, badOwner: badOwner.ok, crewBuildUsable, nonCrew: !!nonCrew, owns: anyCrewBuild && anyCrewBuild.uid, record: anyCrewBuild && anyCrewBuild.owner, crew: crewIds });

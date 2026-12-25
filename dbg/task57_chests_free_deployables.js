@@ -28,6 +28,9 @@ function rectNear(a, b) { return !!a && !!b && ['left', 'right', 'top', 'bottom'
   const umsgs = [];
   const mkClient = (id) => ({ id, name: id, color: '#9dd8ff', player: { id, name: id, color: '#9dd8ff', ready: false }, send: (o) => { (id === 'u1' ? umsgs : umsgs).push(o); } });
   const u1 = mkClient('u1'); room.join(u1);
+  // chest:set is authorised by real reach + line of sight: this fixture writer
+  // stands beside u1:e1 (1.25, -2.5, base 3) on the open test ground.
+  u1.player.x = 0; u1.player.y = 3; u1.player.z = -0.9; u1.player.alive = true; u1.player.health = 100;
   const junk = Array.from({ length: 60 }, () => null);
   junk[0] = { id: 'wood', count: 99999 }; junk[1] = { id: 'bogus_item', count: 5 }; junk[2] = { id: 'rifle', count: 3 };
   junk[3] = { id: 'stone', count: 2.9 }; junk[4] = { id: 'axe', count: -4 }; junk[55] = { id: 'wood', count: 5 };
@@ -440,7 +443,11 @@ function rectNear(a, b) { return !!a && !!b && ['left', 'right', 'top', 'bottom'
   check('Tab closes the chest UI and the revealed inventory, removes body.chest-open, and returns to normal camera control', closed.open === false && closed.cls === false && closed.invCls === false && closed.body === false && closed.open === false, closed);
 
   // ---- small chest UI: 18 slots, 6x3, same inventory anchor ----
-  await ev(A, async ({ RA, s1 }) => { const I = __island; I.warp(RA.x + 0.05, RA.z + 0.74); await new Promise((r) => setTimeout(r, 350)); I.deploy.update(0); }, { RA, s1 });
+  // The small chests live inside room B, and openChest() now requires real
+  // reach + line of sight (the same policy as the crosshair/server): stand
+  // inside room B in front of them (the placement stance used above) rather
+  // than in room A. Noclip is on for this scripted stance; the walls are real.
+  await ev(A, async ({ RB }) => { const I = __island; I.warp(RB.x + 0.05, RB.z + 0.74); await new Promise((r) => setTimeout(r, 350)); I.deploy.update(0); }, { RB });
   // (The small chest is in room B; open its sidebar through the same public openChest path, then check its real DOM.)
   const smallOpen = await ev(A, () => { const I = __island; const rec = I.deploy.chests.find((c) => c.type === 'small_chest' && c.x > 0 && false) || I.deploy.chests.find((c) => c.type === 'small_chest'); const ok = I.deploy.openChest(rec); return { ok, recId: rec.id, openId: I.deploy.openChestId }; });
   await sleep(200);
@@ -451,6 +458,10 @@ function rectNear(a, b) { return !!a && !!b && ['left', 'right', 'top', 'bottom'
 
   // ================= multi-client live replication + late join =================
   // Re-open chest 1 on Alice (this also proves items persist across open/close locally).
+  // openChest() enforces real reach + line of sight: Alice was last standing in
+  // room B for the Small Chest UI, so walk (noclip scripted stance) back inside
+  // room A beside the large chest first.
+  await ev(A, async ({ RA }) => { const I = __island; I.warp(RA.x + 0.05, RA.z + 0.74); await new Promise((r) => setTimeout(r, 350)); I.deploy.update(0); }, { RA });
   const reopen = await ev(A, ({ c1 }) => { const I = __island; const rec = I.deploy.chests.find((c) => c.id === c1.id); const ok = I.deploy.openChest(rec); return { ok, openId: I.deploy.openChestId, items: rec.items.map((s) => s && { id: s.id, count: s.count }) }; }, { c1 });
   check('closing and reopening keeps the stored stacks; the chest sidebar re-renders them (slot 0 wood ×1000, slot 7 metal ore ×250, slot 20 stone ×50)', reopen.ok && reopen.openId === c1.id && reopen.items[0] && reopen.items[0].id === 'wood' && reopen.items[0].count === 1000 && reopen.items[7] && reopen.items[7].id === 'metal_ore' && reopen.items[7].count === 250 && reopen.items[20] && reopen.items[20].id === 'stone' && reopen.items[20].count === 50, { reopen });
 

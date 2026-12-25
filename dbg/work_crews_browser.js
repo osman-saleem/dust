@@ -97,12 +97,16 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
           if (az <= 0.45 && (baseY - h > 0.5 || baseY - h < -0.1)) { stepOk = false; break; }
         }
         if (!stepOk) continue;
-        let treeCnt = 0, hempCnt = 0, stoneCnt = 0;
+        let treeCnt = 0, hempCnt = 0, stoneCnt = 0, metalCnt = 0;
         for (let i = Math.floor((x - 64) / CELL); i <= Math.floor((x + 64) / CELL); i++) for (let j = Math.floor((z - 64) / CELL); j <= Math.floor((z + 64) / CELL); j++) {
           const arr = hash.get(pk(i, j)); if (!arr) continue;
-          for (const o of arr) { const dd = Math.hypot(o.x - x, o.z - z); if (dd > 64) continue; if (o.k === 't') treeCnt++; else if (o.k === 'h') hempCnt++; else if (o.k === 'r' && o.type === 'stone') stoneCnt++; }
+          for (const o of arr) { const dd = Math.hypot(o.x - x, o.z - z); if (dd > 64) continue; if (o.k === 't') treeCnt++; else if (o.k === 'h') hempCnt++; else if (o.k === 'r' && o.type === 'stone') stoneCnt++; else if (o.k === 'r' && o.type === 'metal') metalCnt++; }
         }
-        if (treeCnt < 14 || hempCnt < 4 || stoneCnt < 3) continue;
+        // The pad only needs a seed set of nearby sources (the crew discovers
+        // the rest by exploring): enough trees/stone, at least one real metal
+        // node for the mandatory code lock (100 metal ore -> 100 metal), and
+        // hemp to start the 120 cloth (4 bags) foraging.
+        if (treeCnt < 14 || hempCnt < 4 || stoneCnt < 3 || metalCnt < 1) continue;
         // Four clear crew spawn spots close to the usual +Z spawn side.
         const spots = [];
         for (const [dx, dz] of [[-1.35, 4.6], [1.35, 4.6], [-0.45, 5.4], [0.45, 5.4], [-1.0, 5.8], [1.0, 5.8], [0, 4.3]]) {
@@ -112,7 +116,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
           if (spots.length === 4) break;
         }
         if (spots.length < 4) continue;
-        out.push({ x, y: baseY, z, range: high - low, trees: treeCnt, hemp: hempCnt, stones: stoneCnt, spots, score: d + treeCnt * 0.15 - hempCnt * 0.35 + (high - low) * 10 });
+        out.push({ x, y: baseY, z, range: high - low, trees: treeCnt, hemp: hempCnt, stones: stoneCnt, metals: metalCnt, spots, score: d + treeCnt * 0.15 - hempCnt * 0.35 + (high - low) * 10 });
         if (out.length >= 500) break outer;
       }
       out.sort((a, b) => a.score - b.score);
@@ -121,7 +125,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       return picked;
     });
     check('real browser scene offers candidate open dry 1x2 compact pads with >=14 trees, >=4 wild hemp bushes and >=3 stone nodes in real-terrain range plus four clear crew spawn spots',
-      candidates.length > 0 && candidates[0].spots.length === 4, { count: candidates.length, first: candidates[0] && { x: candidates[0].x, z: candidates[0].z, trees: candidates[0].trees, hemp: candidates[0].hemp, stones: candidates[0].stones, spots: candidates[0].spots } });
+      candidates.length > 0 && candidates[0].spots.length === 4, { count: candidates.length, first: candidates[0] && { x: candidates[0].x, z: candidates[0].z, trees: candidates[0].trees, hemp: candidates[0].hemp, stones: candidates[0].stones, metals: candidates[0].metals, spots: candidates[0].spots } });
     if (!candidates.length) throw new Error('no real-terrain crew candidate pad');
     const cand = candidates[0];
 
@@ -141,15 +145,18 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const initSnap = site ? room.getConstructionSite(siteId) : null;
     check('typed `/groupbuild compact crew-browser` on real terrain creates ONE crew site for ALL four ordinary starter bots (owner+crew all four, no pre-filled sources, no pieces/deployables/materialisation yet)',
       created && site && site.origin === 'groupbuild' && site.temporary === false && site.crew.length === 4 && crewWanted.every((id) => site.crew.includes(id)) && site.owner === site.crew[0] && crewWanted.includes(site.owner) &&
-      initSnap && initSnap.progress.partsInstalled === 0 && initSnap.progress.slotsInstalled === 0 && initSnap.progress.partsTotal === 10 && initSnap.progress.slotsTotal === 5 &&
+      initSnap && initSnap.progress.partsInstalled === 0 && initSnap.progress.slotsInstalled === 0 && initSnap.progress.partsTotal === 10 && initSnap.progress.slotsTotal === 8 &&
       site.sources.trees.length === 0 && site.sources.resources.length === 0 && site.sources.hemp.length === 0 && room.world.builds.size === 0 && room.world.deployables.size === 0 && room.baseBlueprints.length === 0 && room.agents.bots.size === 4 &&
-      room.agents.constructions.get(siteId).ledger.required.crewSize === 4 && room.agents.constructions.get(siteId).ledger.required.rawNeeds.wood === 4880 &&
+      room.agents.constructions.get(siteId).ledger.required.crewSize === 4 && room.agents.constructions.get(siteId).ledger.required.rawNeeds.wood === 5047 && room.agents.constructions.get(siteId).ledger.required.rawNeeds.cloth === 120 && room.agents.constructions.get(siteId).ledger.required.rawNeeds.metal_ore === 100 && room.agents.constructions.get(siteId).ledger.required.sleepingBags === 4 && room.agents.constructions.get(siteId).ledger.required.codeLocks === 1 &&
       (room.chatLog || []).length > beforeChat, { created, site: site && { id: site.id, crew: site.crew, owner: site.owner, origin: site.origin, sources: site.sources }, initSnap: initSnap && { progress: initSnap.progress, required: initSnap.ledger.required && initSnap.ledger.required.rawNeeds }, reply: lastChat().slice(0, 500) });
     if (!siteId) throw new Error('groupbuild command did not create a site: ' + lastChat());
 
     const saw = {}; const botsWithOrders = new Set(); let maxClaims = 0, maxBuilds = 0, maxDeploys = 0;
     const t0 = Date.now(); let snap = null;
-    while (Date.now() - t0 < 900000) {
+    // A 4-bot compact crew now also mines + smelts 100 metal for the real code
+    // lock (300 s furnace burn) and places 4 bags; real-time completion is
+    // ~15-16 min on normal hardware, so allow 25 min rather than the old 15.
+    while (Date.now() - t0 < 1500000) {
       snap = room.getConstructionSite(siteId); if (!snap) break;
       if (snap.ledger.claims.length > maxClaims) maxClaims = snap.ledger.claims.length;
       for (const c of snap.ledger.claims) { saw[c.kind] = true; botsWithOrders.add(c.botId); }
@@ -167,14 +174,19 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const bm = (snapF.stats.bootstrap && snapF.stats.bootstrap.byBot) || {};
     const invs = crewWanted.map((id) => (room.agents.get(id) || { inventory: [] }).inventory.filter(Boolean).map((s) => s.id + ':' + s.count).sort().join(','));
     const cup = deploys.find((d) => d.type === 'tool_cupboard');
-    check('the real-time 4-bot crew completes the compact bunk (10/10 pieces, 5/5 deployables, zero claims): every member bootstrapped own stone tools+plan (68 rock tree hits, 24 rock stone-node hits), all four claimed orders concurrently, and multiple crew members own final pieces/deployables',
-      snapF && snapF.status === 'complete' && snapF.progress.partsInstalled === 10 && snapF.progress.slotsInstalled === 5 && snapF.ledger.claims.length === 0 && room.world.builds.size === 10 && room.world.deployables.size === 5 &&
+    check('the real-time 4-bot crew completes the compact bunk (10/10 pieces, 8/8 deployables: 4 real sleeping bags + door/small_chest/furnace/tool_cupboard, zero claims): every member bootstrapped own stone tools+plan (68 rock tree hits, 24 rock stone-node hits), all four claimed orders concurrently, multiple crew members own final pieces/deployables, each member owns exactly one bag, and the door has a real code lock authorized by all four crew members',
+      snapF && snapF.status === 'complete' && snapF.progress.partsInstalled === 10 && snapF.progress.slotsInstalled === 8 && snapF.ledger.claims.length === 0 && room.world.builds.size === 10 && room.world.deployables.size === 8 &&
       buildOwners.length >= 2 && allOwners.length >= 2 && allOwners.every((id) => site.crew.includes(id)) && maxClaims >= 2 && botsWithOrders.size === 4 &&
       snapF.stats.bootstrap && snapF.stats.bootstrap.rockTreeHits === 68 && snapF.stats.bootstrap.rockStoneHits === 24 && site.crew.every((id) => bm[id] && bm[id].rockTreeHits === 17 && bm[id].rockStoneHits === 6 && bm[id].completedAt) &&
       invs.every((s) => /build_plan:1/.test(s) && /stone_axe:1/.test(s) && /stone_pickaxe:1/.test(s) && /rock:1/.test(s) && /torch:1/.test(s) && !/wood:|stone:\d|cloth:/.test(s)) &&
-      saw.bootstrap_wood && saw.bootstrap_stone && saw.bootstrap_craft && saw.gather && saw.craft && saw.deliver && saw.install_part && saw.install_slot && saw.authorize_cupboard &&
-      cup && Array.isArray(cup.authorized) && cup.authorized.length >= 1 && cup.authorized.every((id) => site.crew.includes(id)),
-      { elapsedMs, status: snapF && snapF.status, progress: snapF && snapF.progress, maxClaims, botsWithOrders: [...botsWithOrders], buildOwners, deployOwners, allOwners, saw, bootstrap: snapF && snapF.stats.bootstrap, invs, authorized: cup && cup.authorized, lastError: snapF && snapF.ledger.lastError, failures: snapF && snapF.ledger.failures.slice(-4), elapsed: snapF && snapF.stats });
+      saw.bootstrap_wood && saw.bootstrap_stone && saw.bootstrap_craft && saw.gather && saw.craft && saw.smelt && saw.deliver && saw.install_part && saw.install_slot && saw.authorize_cupboard &&
+      cup && Array.isArray(cup.authorized) && cup.authorized.length >= 1 && cup.authorized.every((id) => site.crew.includes(id)) &&
+      (() => {
+        const bags = deploys.filter((d) => d.type === 'sleeping_bag'), door = deploys.find((d) => d.type === 'door'), lock = door && door.data && door.data.lock;
+        return bags.length === 4 && site.crew.every((id) => bags.filter((b) => b.owner === id).length === 1) && bags.every((b) => b.data && b.data.name === 'Sleeping Bag' && ['foundation_sq', 'floor_sq'].includes(b.data.supportType)) &&
+          door && lock && lock.locked === true && lock.code === site.lockCode && site.crew.every((id) => lock.authorized.includes(id)) && snapF.stats.locksInstalled === 1 && snapF.stats.lockReopens === 0;
+      })(),
+      { elapsedMs, status: snapF && snapF.status, progress: snapF && snapF.progress, maxClaims, botsWithOrders: [...botsWithOrders], buildOwners, deployOwners, allOwners, saw, bootstrap: snapF && snapF.stats.bootstrap, invs, authorized: cup && cup.authorized, lock: (() => { const d = deploys.find((x) => x.type === 'door'); return d && d.data && d.data.lock; })(), lockCode: site.lockCode, bags: deploys.filter((d) => d.type === 'sleeping_bag').map((b) => ({ uid: b.uid, owner: b.owner, x: b.data.x, z: b.data.z, base: b.data.base, support: b.data.supportType })), lastError: snapF && snapF.ledger.lastError, failures: snapF && snapF.ledger.failures.slice(-4), elapsed: snapF && snapF.stats });
 
     const streamSrv = room._scenerySync || null;
     const streamView = { trees: room.worldView.treeCatalog.size, resources: room.worldView.resourceCatalog.size, hemp: room.worldView.hempCatalog.size, berries: room.worldView.berryCatalog.size };
@@ -217,11 +229,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
           playerPos: { x: I.player.pos.x, z: I.player.pos.z } };
       });
     } catch (e) { errs.push('final evaluate: ' + e.message); }
-    const statusOk = /Construction build-1 \[complete\]/.test(statusText) && /pieces 10\/10/.test(statusText) && /deployables 5\/5/.test(statusText) && /Crew \(4\):/.test(statusText) && /\[lead\]/.test(statusText) && /Bootstrap: all 4 crew members/.test(statusText);
-    check('the browser client is streaming real scenery around the bots to the server as world truth (scenerySync messages + rows; server admitted trees/nodes/hemp); the real page renders all 10 pieces + 5 deployables + all 4 crew as remote bots with zero page errors; typed /buildstatus shows the complete 4-member crew',
+    const statusOk = /Construction build-1 \[complete\]/.test(statusText) && /pieces 10\/10/.test(statusText) && /deployables 8\/8/.test(statusText) && /Crew \(4\):/.test(statusText) && /\[lead\]/.test(statusText) && /Bootstrap: all 4 crew members/.test(statusText);
+    check('the browser client is streaming real scenery around the bots to the server as world truth (scenerySync messages + rows; server admitted trees/nodes/hemp); the real page renders all 10 pieces + 8 deployables (4 sleeping bags, locked door, chest, furnace, cupboard) + all 4 crew as remote bots with zero page errors; typed /buildstatus shows the complete 4-member crew',
       !!streamSrv && streamSrv.syncs > 0 && streamSrv.added > 0 && streamView.trees > 0 && streamView.resources > 0 && streamView.hemp > 0 &&
       finalPage && finalPage.scenery && finalPage.scenery.syncs > 0 && finalPage.scenery.rows > 0 && finalPage.scenery.bots.length >= 3 &&
-      finalPage.pieces === 10 && finalPage.placed.length === 5 && ['door', 'small_chest', 'furnace', 'sleeping_bag', 'tool_cupboard'].every((t) => finalPage.placed.some((d) => d.type === t)) &&
+      finalPage.pieces === 10 && finalPage.placed.length === 8 && finalPage.placed.filter((d) => d.type === 'sleeping_bag').length === 4 && ['door', 'small_chest', 'furnace', 'sleeping_bag', 'tool_cupboard'].every((t) => finalPage.placed.some((d) => d.type === t)) &&
       finalPage.badRefs.length === 0 && finalPage.unstable.length === 0 &&
       finalPage.bots.length === 4 && finalPage.bots.every((b) => b.alive !== false) && errs.length === 0 && statusOk,
       { streamSrv, streamView, finalPage, errs: errs.slice(0, 8), statusText, statusOk, deploysOnServer: deploys.map((d) => ({ type: d.type, owner: d.owner, uid: d.uid })), buildsOnServer: builds.map((b) => ({ type: b.type, owner: b.owner, uid: b.uid })) });

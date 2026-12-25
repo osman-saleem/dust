@@ -42,6 +42,7 @@ const FLOOR_T = 0.2;
 const FOUND_RISE = 0.3;
 const FOUND_SINK = 0.6;
 const FOUNDATION_DEPTH = 1.5; // deep enough for the small slopes a site accepts
+const FOUNDATION_STEP = pieces.FOUNDATION_STEP; // 1.5 m = WALL_H / 2: half-wall step between foundation levels
 const ST_W = 1.2;
 const LADDER_RISERS = 18;
 const ST_RISE = WALL_H / LADDER_RISERS;
@@ -807,6 +808,185 @@ function pointBoxDistance(px, pz, b) {
   return Math.hypot(Math.max(0, Math.abs(lx) - b.hx), Math.max(0, Math.abs(lz) - b.hz));
 }
 
+// ---- real placement footprints (client parity) ------------------------------
+// Mirrors client/stages/13-deployables.js (SLEEPING_BAG_SPEC / TOOL_CUPBOARD_SPEC
+// from the shared DEPLOYABLE_DIMS, CHEST_SPECS, FURNACE_WIDTH/HEIGHT and the
+// 1.42 x 0.09 door panel). The authoritative bot body/furniture clip checks use
+// these exact footprints and vertical bands, never a bounding radius or a
+// flattened |dy| test.
+const DEPLOY_SPECS = Object.freeze({
+  sleeping_bag: Object.freeze({ shape: 'box', width: gameRules.DEPLOYABLE_DIMS.sleeping_bag.width, depth: gameRules.DEPLOYABLE_DIMS.sleeping_bag.depth, height: gameRules.DEPLOYABLE_DIMS.sleeping_bag.height }),
+  tool_cupboard: Object.freeze({ shape: 'box', width: gameRules.DEPLOYABLE_DIMS.tool_cupboard.width, depth: gameRules.DEPLOYABLE_DIMS.tool_cupboard.depth, height: gameRules.DEPLOYABLE_DIMS.tool_cupboard.height }),
+  chest: Object.freeze({ shape: 'box', width: 1.50, depth: 0.84, height: 0.84 }),
+  small_chest: Object.freeze({ shape: 'box', width: 1.00, depth: 0.58, height: 0.56 }),
+  furnace: Object.freeze({ shape: 'circle', radius: 0.46, width: 1.00, depth: 0.92, height: 1.405 }),
+  door: Object.freeze({ shape: 'box', width: 1.42, depth: 0.09, height: 2.04, baseOffset: 0.03 }),
+  metal_door: Object.freeze({ shape: 'box', width: 1.42, depth: 0.09, height: 2.04, baseOffset: 0.03 }),
+  armored_door: Object.freeze({ shape: 'box', width: 1.42, depth: 0.09, height: 2.04, baseOffset: 0.03 }),
+});
+function deploySpec(type) { return DEPLOY_SPECS[type] || null; }
+function orientedFootprint(x, z, yaw, width, depth) {
+  const cs = Math.cos(yaw), sn = Math.sin(yaw), hx = width / 2, hz = depth / 2;
+  return [[-hx, -hz], [hx, -hz], [hx, hz], [-hx, hz]].map(([lx, lz]) => [x + lx * cs + lz * sn, z - lx * sn + lz * cs]);
+}
+function pointSegDistXZ(px, pz, ax, az, bx, bz) {
+  const dx = bx - ax, dz = bz - az, l2 = dx * dx + dz * dz;
+  let t = l2 > 1e-12 ? ((px - ax) * dx + (pz - az) * dz) / l2 : 0; t = Math.max(0, Math.min(1, t));
+  return Math.hypot(px - (ax + dx * t), pz - (az + dz * t));
+}
+// Circle (body / furnace collider) against an oriented footprint box.
+function circleHitsOrientedBox(cx, cz, r, box, margin = 0) {
+  const cs = Math.cos(box.yaw), sn = Math.sin(box.yaw), dx = cx - box.x, dz = cz - box.z;
+  const lx = dx * cs - dz * sn, lz = dx * sn + dz * cs;
+  const qx = Math.max(-box.hx, Math.min(box.hx, lx)), qz = Math.max(-box.hz, Math.min(box.hz, lz));
+  const ex = lx - qx, ez = lz - qz, rr = r + margin;
+  return ex * ex + ez * ez < rr * rr - 1e-5;
+}
+function circleOverlapsPoly(cx, cz, r, poly) {
+  if (!Array.isArray(poly) || poly.length < 3) return false;
+  if (pointInPoly(cx, cz, poly)) return true;
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i], b = poly[(i + 1) % poly.length];
+    if (pointSegDistXZ(cx, cz, a[0], a[1], b[0], b[1]) < r - 1e-5) return true;
+  }
+  return false;
+}
+// Client convex-polygon SAT (strict interpenetration; touching neighbours are
+// allowed). Used for furniture-vs-wall/tree polish and stair footprints.
+function convexPolysOverlap(A, B, eps = 1e-3) {
+  if (!Array.isArray(A) || !Array.isArray(B) || A.length < 3 || B.length < 3) return false;
+  let minPen = Infinity;
+  for (const poly of [A, B]) {
+    for (let k = 0; k < poly.length; k++) {
+      const a = poly[k], b = poly[(k + 1) % poly.length], ex = b[0] - a[0], ez = b[1] - a[1];
+      const nl = Math.hypot(ex, ez) || 1, nx = ez / nl, nz = -ex / nl;
+      let minA = Infinity, maxA = -Infinity, minB = Infinity, maxB = -Infinity;
+      for (const p of A) { const d = p[0] * nx + p[1] * nz; if (d < minA) minA = d; if (d > maxA) maxA = d; }
+      for (const p of B) { const d = p[0] * nx + p[1] * nz; if (d < minB) minB = d; if (d > maxB) maxB = d; }
+      if (maxA < minB - eps || maxB < minA - eps) return false;
+      minPen = Math.min(minPen, Math.min(maxA, maxB) - Math.max(minA, minB));
+    }
+  }
+  return minPen > eps;
+}
+// Monotone-chain convex hull (used as the stance-avoid polygon for L/U stairs,
+// whose real footprint is several rectangles).
+function convexHull(points) {
+  const pts = (Array.isArray(points) ? points : []).filter((p) => Array.isArray(p) && Number.isFinite(Number(p[0])) && Number.isFinite(Number(p[1]))).map((p) => [Number(p[0]), Number(p[1])]);
+  if (pts.length < 3) return pts.slice();
+  pts.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const lower = [];
+  for (const p of pts) { while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 1e-12) lower.pop(); lower.push(p); }
+  const upper = [];
+  for (let i = pts.length - 1; i >= 0; i--) { const p = pts[i]; while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 1e-12) upper.pop(); upper.push(p); }
+  lower.pop(); upper.pop();
+  return lower.concat(upper);
+}
+
+// ---- per-crew sleeping bag poses -------------------------------------------
+// The blueprint itself only reserves the one rest slot it was validated with.
+// A crew of N living bots needs N real sleeping bags, so ConstructionRuntime
+// asks for N - (reserved rest slots) extra poses. They are chosen from the same
+// blueprint geometry and obey the client's furniture rules: the whole 0.95 x 1.9
+// bag footprint must be supported by one foundation/floor/roof, it must not
+// clip walls/stairs/other furniture, and it must not overlap another bag or a
+// blueprint deployable. Priority: free ground-storey foundations/floors first
+// (closest to the tile centre), then single-storey roofs (placed from the
+// ground by the worker). Any remaining bags are placed on the ground outside
+// the footprint by ConstructionRuntime.
+function planCrewBagPoses(blueprint, count) {
+  const need = Math.max(0, Math.floor(Number(count) || 0));
+  const out = [];
+  if (!need || !blueprint || !Array.isArray(blueprint.parts) || !Array.isArray(blueprint.slots)) return out;
+  const bag = DEPLOY_SPECS.sleeping_bag;
+  const INSET = 0.012;
+  const occupied = [];
+  for (const s of blueprint.slots) {
+    if (!s || !s.required || !s.pose || !Array.isArray(s.accepts)) continue;
+    const t = s.accepts[0], sp = DEPLOY_SPECS[t];
+    if (t === 'door' || !sp) continue;
+    const base = Number(s.pose.base) || 0;
+    if (sp.shape === 'circle') occupied.push({ shape: 'circle', base, height: sp.height, x: Number(s.pose.x), z: Number(s.pose.z), r: sp.radius });
+    else occupied.push({ shape: 'box', base, height: sp.height, box: { x: Number(s.pose.x), z: Number(s.pose.z), yaw: Number(s.pose.yaw) || 0, hx: sp.width / 2, hz: sp.depth / 2 } });
+  }
+  const solids = [];
+  for (const p of blueprint.parts) {
+    if (!p || !p.d) continue;
+    const d = p.d;
+    let polys = null, band = null;
+    if (p.role === 'foundation') { polys = [d.poly]; band = [Number.isFinite(Number(d.bottom)) ? Number(d.bottom) : -FOUNDATION_DEPTH, Number(d.top) || 0]; }
+    else if (p.role === 'wall') { polys = [d.poly]; band = [Number(d.base) || 0, Number(d.top) || WALL_H]; }
+    else if (p.role === 'slab') { polys = [d.poly]; band = [(Number(d.top) || 0) - FLOOR_T, Number(d.top) || 0]; }
+    else if (p.role === 'stairs') { polys = Array.isArray(d.polys) && d.polys.length ? d.polys : null; band = [Number(d.base) || 0, Number.isFinite(Number(d.maxY)) ? Number(d.maxY) : (Number(d.base) || 0) + WALL_H]; }
+    if (polys && polys.every((q) => Array.isArray(q) && q.length >= 3)) solids.push({ polys, band });
+  }
+  const hosts = [];
+  for (const p of blueprint.parts) {
+    if (!p || !p.d || !Array.isArray(p.d.poly)) continue;
+    if (p.role === 'foundation') hosts.push({ part: p, rank: 0, top: Number(p.d.top) || 0, poly: p.d.poly });
+    else if (p.role === 'slab' && p.slabRole === 'floor') hosts.push({ part: p, rank: 1, top: Number(p.d.top) || 0, poly: p.d.poly });
+    // Only single-storey roofs: a ground-level bot can reach a top 3 m above
+    // its floor within the shared 8 m placement reach, and no stair route is
+    // needed. Taller roofs would be out of reach from below.
+    else if (p.role === 'slab' && p.slabRole === 'roof' && Number(p.d.top) <= WALL_H + 1e-9) hosts.push({ part: p, rank: 2, top: Number(p.d.top) || 0, poly: p.d.poly });
+  }
+  hosts.sort((a, b) => a.rank - b.rank || (a.part.nid || 0) - (b.part.nid || 0));
+  const fits = (x, z, yaw, host) => {
+    const full = orientedFootprint(x, z, yaw, bag.width, bag.depth);
+    for (const pt of full) if (!pointInPoly(pt[0], pt[1], host.poly)) return false;
+    const base = host.top, top = base + bag.height;
+    const inner = orientedFootprint(x, z, yaw, bag.width - 2 * INSET, bag.depth - 2 * INSET);
+    for (const s of solids) {
+      if (s.band[1] <= base + 0.002 || s.band[0] >= top - 0.002) continue;
+      for (const poly of s.polys) if (convexPolysOverlap(inner, poly)) return false;
+    }
+    const box = { x, z, yaw, hx: bag.width / 2, hz: bag.depth / 2 };
+    for (const o of occupied) {
+      if (o.base >= top - 0.002 || o.base + o.height <= base + 0.002) continue;
+      if (o.shape === 'box' && boxesOverlap(box, o.box, 0.04)) return false;
+      if (o.shape === 'circle' && circleHitsOrientedBox(o.x, o.z, o.r, box, 0.04)) return false;
+    }
+    return true;
+  };
+  const candidates = [];
+  for (const host of hosts) {
+    const xs = host.poly.map((q) => q[0]), zs = host.poly.map((q) => q[1]);
+    const minX = Math.min(...xs), maxX = Math.max(...xs), minZ = Math.min(...zs), maxZ = Math.max(...zs);
+    const centre = host.part.d.cx !== undefined ? [Number(host.part.d.cx), Number(host.part.d.cz)] : [Number(host.part.d.x) || 0, Number(host.part.d.z) || 0];
+    const hostList = [];
+    const hw = bag.width / 2, hd = bag.depth / 2, eps = 1e-6;
+    const step = 0.1;
+    for (let xi = Math.ceil((minX + hw) / step - eps); xi * step <= maxX - hw + eps; xi++) {
+      const x = Math.round(xi * step * 1000) / 1000;
+      for (let zi = Math.ceil((minZ + 0.1) / step - eps); zi * step <= maxZ - 0.1 + eps; zi++) {
+        const z = Math.round(zi * step * 1000) / 1000;
+        for (let yi = 0; yi < 4; yi++) {
+          const yaw = yi === 0 ? 0 : yi === 1 ? Math.PI / 2 : yi === 2 ? Math.PI : -Math.PI / 2;
+          if (!fits(x, z, yaw, host)) continue;
+          hostList.push({ x, z, yaw, hostPartId: host.part.id, base: host.top, roof: host.rank === 2,
+            _d: Math.hypot(x - centre[0], z - centre[1]) + Math.abs(yi - (yi === 3 ? 1 : yi)) * 0.02 });
+        }
+      }
+    }
+    hostList.sort((a, b) => a._d - b._d || a.x - b.x || a.z - b.z || a.yaw - b.yaw);
+    for (const h of hostList) candidates.push(h);
+  }
+  const chosen = [];
+  for (const c of candidates) {
+    if (chosen.length >= need) break;
+    const box = { x: c.x, z: c.z, yaw: c.yaw, hx: bag.width / 2, hz: bag.depth / 2 };
+    let bad = false;
+    for (const q of chosen) {
+      if (Math.abs(q.base - c.base) >= bag.height) continue;
+      if (boxesOverlap(box, { x: q.x, z: q.z, yaw: q.yaw, hx: bag.width / 2, hz: bag.depth / 2 }, 0.04)) { bad = true; break; }
+    }
+    if (bad) continue;
+    chosen.push({ x: c.x, z: c.z, yaw: c.yaw, base: c.base, hostPartId: c.hostPartId, roof: c.roof });
+  }
+  return chosen.map((q) => ({ pose: { x: q.x, z: q.z, base: q.base, yaw: q.yaw }, hostPartId: q.hostPartId, roof: q.roof }));
+}
+
 function generateCompactBlueprint(seed) {
   const parts = [], slots = [];
   const cells = [[0, 0], [1, 0]]; // tile A, tile B side by side along +X
@@ -1006,12 +1186,16 @@ function furnitureIssues(draft) {
   }
   const adj = new Map();
   const link = (a, b) => { if (!nodes.has(a) || !nodes.has(b)) return; if (!adj.has(a)) adj.set(a, []); if (!adj.has(b)) adj.set(b, []); adj.get(a).push(b); adj.get(b).push(a); };
+  const levelOf = typeof draft.levelOf === 'function' ? draft.levelOf : () => 0;
   for (let l = 0; l < N; l++) for (const key of A[l]) {
     const id = l + ':' + key; if (!nodes.has(id)) continue;
     const [c, r] = parseCellKey(key);
     for (const e of [1, 2]) { // only +x and +z to list each pair once
       const [dc, dr] = ROLE_DELTA[e], nk = cellKey(c + dc, r + dr);
       if (!inSet(A[l], c + dc, r + dr)) continue;
+      // A foundation level change is a 1.5 m step, not walkable floor: tiles
+      // on different levels are separate regions (a step wall seals the edge).
+      if (levelOf(c, r) !== levelOf(c + dc, r + dr)) continue;
       // A wall record may live on either side for a partition; find it.
       const w1 = draft.wallMap.get(l + '|' + cellKey(c, r) + '|' + e);
       const w2 = draft.wallMap.get(l + '|' + nk + '|' + (e + 2) % 4);
@@ -1027,12 +1211,23 @@ function furnitureIssues(draft) {
     if (!nodes.has(upper)) errors.push('stair upper exit tile is blocked or missing at storey ' + s.to);
     link(lower, upper);
   }
-  // All free interior nodes must form one component, and every exterior
-  // entrance must lead into it.
+  // Every free interior node must be reachable from an exterior doorway. On a
+  // flat layout this is the old "one connected component" rule; a stepped
+  // layout has one component per level-region and each needs its own exterior
+  // entrance, which is exactly what multi-source BFS enforces.
   const starts = [];
-  if (nodes.size) starts.push(nodes.values().next().value);
+  if (nodes.size) {
+    for (const w of draft.wallMap.values()) {
+      if (w.type !== 'wall_doorway') continue;
+      const boundary = w.part ? !!w.part.boundary : !!w.boundary;
+      if (!boundary || w.level >= N) continue;
+      const here = w.level + ':' + cellKey(w.cell[0], w.cell[1]);
+      if (nodes.has(here) && !starts.includes(here)) starts.push(here);
+    }
+    if (!starts.length) starts.push(nodes.values().next().value);
+  }
   if (!starts.length) return ['no reachable interior'];
-  const reachable = new Set([starts[0]]), queue = [starts[0]];
+  const reachable = new Set(starts), queue = starts.slice();
   while (queue.length) { const cur = queue.pop(); for (const nx of adj.get(cur) || []) if (!reachable.has(nx)) { reachable.add(nx); queue.push(nx); } }
   if (reachable.size !== nodes.size) errors.push('walkable area is disconnected (' + reachable.size + '/' + nodes.size + ' tiles reachable)');
   // Every real doorway must open onto reachable walking space. An exterior
@@ -1087,6 +1282,24 @@ function descriptorRefsOk(p, parts) {
   return true;
 }
 
+// Two footprints share a real boundary edge (not just a single corner): sample
+// an edge's midpoint and both endpoints and require two of them on the other
+// polygon's boundary. Used by stepped adjacency, validation and stability.
+function shareEdgeBoundary(a, b) {
+  if (!a || !b || a.length < 3 || b.length < 3) return false;
+  for (let k = 0; k < a.length; k++) {
+    const va = a[k], vb = a[(k + 1) % a.length];
+    let hits = 0;
+    for (const q of [[(va[0] + vb[0]) / 2, (va[1] + vb[1]) / 2], va, vb]) {
+      let dmin = Infinity;
+      for (let j = 0; j < b.length; j++) { const p = b[j], r = b[(j + 1) % b.length], ex = r[0] - p[0], ez = r[1] - p[1], l2 = ex * ex + ez * ez || 1; let t = ((q[0] - p[0]) * ex + (q[1] - p[1]) * ez) / l2; t = Math.max(0, Math.min(1, t)); dmin = Math.min(dmin, Math.hypot(q[0] - p[0] - t * ex, q[1] - p[1] - t * ez)); }
+      if (dmin <= 0.07) hits++;
+    }
+    if (hits >= 2) return true;
+  }
+  return false;
+}
+
 // Same resistor-network stability model as the client's structural stability
 // check. A blueprint must stand on its own, not merely pass inventory checks.
 function stabilityReport(blueprint) {
@@ -1099,25 +1312,11 @@ function stabilityReport(blueprint) {
     if (ref == null) continue; const j = indexByNid(parts, ref);
     if (j !== null) addEdge(i, j, Math.min(link[parts[i].type] || 1, link[parts[j].type] || 1));
   }
-  const shareEdge = (a, b) => {
-    if (!a || !b || a.length < 3 || b.length < 3) return false;
-    for (let k = 0; k < a.length; k++) {
-      const va = a[k], vb = a[(k + 1) % a.length];
-      // Count samples close to B, as the client does.
-      let hits = 0;
-      for (const q of [[(va[0] + vb[0]) / 2, (va[1] + vb[1]) / 2], va, vb]) {
-        let dmin = Infinity;
-        for (let j = 0; j < b.length; j++) { const p = b[j], r = b[(j + 1) % b.length], ex = r[0] - p[0], ez = r[1] - p[1], l2 = ex * ex + ez * ez || 1; let t = ((q[0] - p[0]) * ex + (q[1] - p[1]) * ez) / l2; t = Math.max(0, Math.min(1, t)); dmin = Math.min(dmin, Math.hypot(q[0] - p[0] - t * ex, q[1] - p[1] - t * ez)); }
-        if (dmin <= 0.07) hits++;
-      }
-      if (hits >= 2) return true;
-    }
-    return false;
-  };
-  // Client ties every two floor-family slabs sharing a real boundary edge.
+  // Client ties every two floor-family slabs sharing a real boundary edge (at
+  // the same height: stepped roofs on different foundations do not tie).
   for (let i = 0; i < n; i++) { const a = parts[i]; if (!FLOOR_TYPES.has(a.type) || !a.d.poly) continue;
     for (let j = i + 1; j < n; j++) { const b = parts[j]; if (!FLOOR_TYPES.has(b.type) || !b.d.poly) continue;
-      if (Math.abs(a.d.maxY - b.d.maxY) > 0.06) continue; if (shareEdge(a.d.poly, b.d.poly)) addEdge(i, j, Math.min(link[a.type] || 1, link[b.type] || 1) * 0.96);
+      if (Math.abs(a.d.maxY - b.d.maxY) > 0.06) continue; if (shareEdgeBoundary(a.d.poly, b.d.poly)) addEdge(i, j, Math.min(link[a.type] || 1, link[b.type] || 1) * 0.96);
     }
   }
   const V = new Float64Array(n); for (let i = 0; i < n; i++) V[i] = parts[i].type === 'foundation_sq' || parts[i].type === 'foundation_tri' ? 100 : 45;
@@ -1147,6 +1346,26 @@ function validateBlueprint(blueprint) {
   if (!Array.isArray(blueprint.parts) || !blueprint.parts.length || !Array.isArray(blueprint.slots)) return { ok: false, errors: ['parts/slots missing'], stats: null };
   if (blueprint.parts.length > MAX_PARTS) err('too many parts');
   const parts = blueprint.parts, slots = blueprint.slots;
+  // Optional half-wall step levels (`blueprint.levels.foundation`: part id ->
+  // integer k; foundation top = k * 1.5 m relative to the placement baseY).
+  // Absent = the original flat template (every tile level 0).
+  const levelMap = blueprint.levels && blueprint.levels.foundation && typeof blueprint.levels.foundation === 'object' ? blueprint.levels.foundation : null;
+  const stepped = !!levelMap;
+  const levelOfCell = (c, r) => {
+    if (!levelMap) return 0;
+    const k = Number(levelMap['foundation:' + cellId(c, r)]);
+    return Number.isFinite(k) ? k : 0;
+  };
+  const baseOfCell = (c, r) => levelOfCell(c, r) * FOUNDATION_STEP;
+  if (blueprint.levels !== undefined && !stepped) err('blueprint.levels must carry a foundation level map');
+  if (stepped) {
+    const fIds = parts.filter((p) => p && (p.type === 'foundation_sq' || p.type === 'foundation_tri')).map((p) => p.id);
+    for (const id of fIds) if (!Object.prototype.hasOwnProperty.call(levelMap, id)) err('foundation level missing for ' + id);
+    for (const id of Object.keys(levelMap)) if (!fIds.includes(id)) err('blueprint level names a non-foundation ' + id);
+    const ks = Object.values(levelMap).map(Number);
+    if (!ks.every((k) => Number.isInteger(k)) || !ks.length || Math.min(...ks) !== 0) err('foundation levels must be integers with minimum 0');
+    if (blueprint.levels.step !== undefined && !near(Number(blueprint.levels.step), FOUNDATION_STEP)) err('blueprint.levels.step must be ' + FOUNDATION_STEP);
+  }
   const idSet = new Set(), nidSet = new Set();
   for (let i = 0; i < parts.length; i++) {
     const p = parts[i];
@@ -1187,7 +1406,12 @@ function validateBlueprint(blueprint) {
       if (p.support !== null) err('foundation must not have a support for ' + p.id);
       if (!near(d.x, c * CELL) || !near(d.z, -(r + 0.5) * CELL) || !near(d.cx, d.x) || !near(d.cz, d.z) || !near(d.yaw, 0)) err('foundation transform mismatch for ' + p.id);
       if (!baseCheck(d.poly, foundationPoly('foundation_sq', d.x, d.z, 0))) err('foundation footprint mismatch for ' + p.id);
-      if (!near(d.top, 0) || !near(d.maxY, 0) || !near(d.bottom, d.minY) || !(d.bottom < d.top)) err('foundation heights bad for ' + p.id);
+      if (stepped && !Object.prototype.hasOwnProperty.call(levelMap, p.id)) err('foundation level missing for ' + p.id);
+      {
+        const fTop = stepped ? baseOfCell(c, r) : 0;
+        if (!near(d.top, fTop) || !near(d.maxY, fTop) || !near(d.bottom, d.minY) || !(d.bottom < d.top)) err('foundation heights bad for ' + p.id);
+        else if (stepped && !near(d.bottom, fTop - FOUNDATION_DEPTH)) err('stepped foundation skirt depth bad for ' + p.id);
+      }
       if (inSet(floors[0], c, r) || ([...slabs[0].values()].some((q) => q.grid.cell[0] === c && q.grid.cell[1] === r))) err('duplicate ground tile ' + c + ',' + r);
       addCell(floors[0], c, r); slabs[0].set(cellKey(c, r), p);
     } else if (FLOOR_TYPES.has(p.type)) {
@@ -1195,7 +1419,7 @@ function validateBlueprint(blueprint) {
       const l = p.storey;
       if (!near(d.x, c * CELL) || !near(d.z, -(r + 0.5) * CELL) || !near(d.cx, d.x) || !near(d.cz, d.z) || !near(d.yaw, 0)) err('slab transform mismatch for ' + p.id);
       if (!baseCheck(d.poly, foundationPoly('foundation_sq', d.x, d.z, 0))) err('slab footprint mismatch for ' + p.id);
-      if (!near(d.top, l * WALL_H) || !near(d.maxY, d.top) || !near(d.minY, d.top - FLOOR_T)) err('slab height bad for ' + p.id);
+      { const slabTop = baseOfCell(c, r) + l * WALL_H; if (!near(d.top, slabTop) || !near(d.maxY, d.top) || !near(d.minY, d.top - FLOOR_T)) err('slab height bad for ' + p.id); }
       if (l === 1) refsOk(p, 'foundation_sq', 'foundation');
       else { refsOk(p, undefined, 'wall_top_anchor'); if (!WALL_TYPES.has(byId.get(p.support.partId).type) || byId.get(p.support.partId).storey !== l - 1) err('slab anchor must be a wall of the storey below for ' + p.id); }
       if (p.role !== 'slab' || !['floor', 'roof'].includes(p.slabRole)) err('bad slabRole for ' + p.id);
@@ -1211,7 +1435,7 @@ function validateBlueprint(blueprint) {
       const sup = p.support; if (!sup || !byId.has(sup.partId) || sup.kind !== 'edge' || sup.edge !== e) { err('wall support wrong for ' + p.id); continue; }
       if (l === 0) { if (byId.get(sup.partId).type !== 'foundation_sq' || d.fid !== byId.get(sup.partId).nid || d.sup !== undefined) err('ground wall must be on its foundation for ' + p.id); }
       else { if (!FLOOR_TYPES.has(byId.get(sup.partId).type) || byId.get(sup.partId).storey !== l || d.sup !== byId.get(sup.partId).nid || d.fid !== undefined) err('upper wall must sit on its floor for ' + p.id); }
-      const base = l * WALL_H;
+      const base = baseOfCell(c, r) + l * WALL_H;
       // The host footprint must actually be this tile's edge at this level.
       const E = polyEdges(foundationPoly('foundation_sq', c * CELL, -(r + 0.5) * CELL, 0))[e];
       if (!near(d.cx, E.mid[0]) || !near(d.cz, E.mid[1]) || !near(d.yaw, E.wallYaw) || !near(d.base, base) || !near(d.top, base + WALL_H) || !near(d.minY, base) || !near(d.maxY, base + WALL_H)) err('wall transform/heights bad for ' + p.id);
@@ -1227,14 +1451,15 @@ function validateBlueprint(blueprint) {
       const hp = byId.get(sup.partId);
       if (l === 0 ? hp.type !== 'foundation_sq' : (hp.type !== 'floor_sq' || hp.storey !== l || hp.slabRole !== 'floor')) err('stair support is not its lower walking surface for ' + p.id);
       if (![0, Math.PI / 2, Math.PI, Math.PI * 1.5].some((q) => near(p.yaw, q, 1e-6)) || !near(d.yaw, p.yaw)) err('stair yaw must be a quarter turn for ' + p.id);
-      if (!near(d.base, l * WALL_H) || !near(d.maxY, (l + 1) * WALL_H) || !near(d.minY, d.base) || d.n !== LADDER_RISERS || !near(d.rise, ST_RISE) || !near(d.tread, ST_TREAD)) err('stair height parameters bad for ' + p.id);
+      const sBase = baseOfCell(c, r) + l * WALL_H;
+      if (!near(d.base, sBase) || !near(d.maxY, sBase + WALL_H) || !near(d.minY, d.base) || d.n !== LADDER_RISERS || !near(d.rise, ST_RISE) || !near(d.tread, ST_TREAD)) err('stair height parameters bad for ' + p.id);
       let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
       for (const poly of d.polys || []) for (const [x, z] of poly) { minX = Math.min(minX, x); maxX = Math.max(maxX, x); minZ = Math.min(minZ, z); maxZ = Math.max(maxZ, z); }
       const cx = c * CELL, cz = -(r + 0.5) * CELL;
       if (minX < cx - CELL / 2 - 1e-4 || maxX > cx + CELL / 2 + 1e-4 || minZ < cz - CELL / 2 - 1e-4 || maxZ > cz + CELL / 2 + 1e-4) err('stair footprint leaves its support tile for ' + p.id);
       if (!Array.isArray(d.treads) || d.treads.length !== LADDER_RISERS || !d.land) err('stair layout missing for ' + p.id);
-      if (!near(Math.max(...d.treads.map((t) => t.top)), (l + 1) * WALL_H, 1e-6)) err('stair top tread height bad for ' + p.id);
-      if (!near(d.land.top, l * WALL_H + WALL_H / 2, 1e-6)) err('stair landing height bad for ' + p.id);
+      if (!near(Math.max(...d.treads.map((t) => t.top)), sBase + WALL_H, 1e-6)) err('stair top tread height bad for ' + p.id);
+      if (!near(d.land.top, sBase + WALL_H / 2, 1e-6)) err('stair landing height bad for ' + p.id);
       stairs.push(p);
     } else err('unsupported part ' + p.type);
   }
@@ -1290,7 +1515,7 @@ function validateBlueprint(blueprint) {
       if (s.category === 'rest' && !s.accepts.every((t) => REST_KINDS.includes(t))) err('rest slot accepts only sleeping bags: ' + s.id);
       if (s.category === 'protection' && (!s.accepts.every((t) => PROTECTION_KINDS.includes(t)) || s.access.storey !== 0)) err('protection slot accepts only a ground-floor tool cupboard: ' + s.id);
       const [c, r] = s.access.cell, level = s.access.storey;
-      if (!inSet(floors[level], c, r) || host.storey !== level || !near(s.pose.x, c * CELL) || !near(s.pose.z, -(r + 0.5) * CELL) || !near(s.pose.base, level * WALL_H)) err('furniture pose is not on its floor tile for ' + s.id);
+      if (!inSet(floors[level], c, r) || host.storey !== level || !near(s.pose.x, c * CELL) || !near(s.pose.z, -(r + 0.5) * CELL) || !near(s.pose.base, baseOfCell(c, r) + level * WALL_H)) err('furniture pose is not on its floor tile for ' + s.id);
       const radius = Math.max(...s.accepts.map((k) => FURNITURE_RADIUS[k] || 0));
       if (!near(s.footprint.radius, radius)) err('furniture reserved radius is not the largest accepted footprint for ' + s.id);
       // Whole-tile reservation: the centre plus this radius stays on the slab.
@@ -1327,6 +1552,20 @@ function validateBlueprint(blueprint) {
       if (!own && !other && !neighborInside) { err('unsealed edge on storey ' + l + ' tile ' + c + ',' + r + ' edge ' + e); continue; }
       if (own && other) err('two wall pieces on one edge at storey ' + l + ' ' + c + ',' + r + ' edge ' + e);
       const w = own || other;
+      // A half-wall step between two ground tiles MUST be sealed by a full
+      // "step wall" hosted on the LOWER tile: it starts at the lower slab top
+      // and rises one full wall height (upper top + 1.5 m, i.e. >= +1.4 m above
+      // the upper floor). That keeps both rooms enclosed (the lower room's
+      // wall ring at the step edge starts at its own floor) and forbids a
+      // doorway straddling a 1.5 m step. Checked before the open-interior
+      // skip, so a removed/missing step wall is always rejected.
+      if (stepped && l === 0 && neighborInside && levelOfCell(c, r) !== levelOfCell(nc, nr)) {
+        const [lc, lr, le] = levelOfCell(c, r) < levelOfCell(nc, nr) ? [c, r, e] : [nc, nr, (e + 2) % 4];
+        const sw = walls[0].get(lc + ',' + lr + '|' + le);
+        const lowBase = baseOfCell(lc, lr), highBase = lowBase + FOUNDATION_STEP;
+        if (!sw) err('missing step wall between levels at ' + c + ',' + r + ' edge ' + e);
+        else if (sw.type === 'wall_doorway' || !near(sw.d.base, lowBase) || sw.d.top < highBase + 1.4 - 1e-6) err('step wall must start at the lower top and rise above the upper floor: ' + sw.id);
+      }
       if (!w) continue; // open interior edge: a doorwayless passage is intended
       if (!neighborInside && w.type !== 'wall_doorway' && own && !own.boundary) err('partition marks boundary wrong ' + w.id);
       if (!neighborInside && own && !own.boundary) err('exterior wall not marked boundary ' + w.id);
@@ -1336,6 +1575,18 @@ function validateBlueprint(blueprint) {
   }
   for (const s of required.filter((s) => s.accepts.includes('door'))) { const host = byId.get(s.pose.hostPartId); if (!host || host.type !== 'wall_doorway') err('required door host is not doorway: ' + s.id); }
   if (doorwayCount !== requiredTypes('door')) err('doorways and required doors do not match');
+  // Adjacent ground foundations (sharing an edge) may differ by at most ONE
+  // half-wall step (1.5 m), so every join is placeable by the snapped step
+  // rule; larger jumps need intermediate foundations.
+  if (stepped) {
+    const groundParts = parts.filter((p) => p && p.role === 'foundation');
+    for (let i = 0; i < groundParts.length; i++) for (let j = i + 1; j < groundParts.length; j++) {
+      if (!shareEdgeBoundary(groundParts[i].d.poly, groundParts[j].d.poly)) continue;
+      const ka = levelOfCell(groundParts[i].grid.cell[0], groundParts[i].grid.cell[1]);
+      const kb = levelOfCell(groundParts[j].grid.cell[0], groundParts[j].grid.cell[1]);
+      if (Math.abs(ka - kb) > 1) err('adjacent foundations step more than one half-wall level: ' + groundParts[i].id + ' / ' + groundParts[j].id);
+    }
+  }
 
   // Entrances metadata must name real outside door(s), and an airlock must
   // have both distinct doors around a real chamber.
@@ -1371,7 +1622,7 @@ function validateBlueprint(blueprint) {
   }
 
   // Route validation uses the public structural model.
-  const draft = { A, N, stairs: stairs.map((p) => ({ from: p.storey, to: p.toStorey, seat: p.grid.cell.slice(), n: (p.entryCell || []).slice(), exit: (p.exitCell || []).slice() })), wallMap: new Map(), slots };
+  const draft = { A, N, levelOf: levelOfCell, stairs: stairs.map((p) => ({ from: p.storey, to: p.toStorey, seat: p.grid.cell.slice(), n: (p.entryCell || []).slice(), exit: (p.exitCell || []).slice() })), wallMap: new Map(), slots };
   // Rebuild wallMap with host part ids so access checks can reject solid sides.
   for (let l = 0; l < N; l++) for (const [key, w] of walls[l].entries()) { const [c, r, e] = key.replace('|', ',').split(',').map(Number); const rec = { level: l, cell: [c, r], edge: e, type: w.type, part: w }; draft.wallMap.set(l + '|' + c + ',' + r + '|' + e, rec); }
   // A doorway missing its door is not an open passage. furnitureIssues only
@@ -1475,7 +1726,9 @@ function materializeBlueprint(blueprint, options = {}) {
   const builds = parts.map((p) => {
     const d = worldDescriptor(p, placement, baseY);
     const customBottom = options.foundationBottoms && Number(options.foundationBottoms[p.id]);
-    if (p.type === 'foundation_sq' && Number.isFinite(customBottom) && customBottom < baseY) { d.bottom = customBottom; d.minY = customBottom; }
+    // Per-foundation terrain skirt: each slab (flat or stepped) may extend
+    // down to its own lowest local ground - 0.6 m.
+    if (p.role === 'foundation' && Number.isFinite(customBottom) && customBottom < d.top) { d.bottom = customBottom; d.minY = customBottom; }
     return { uid: owner + ':b' + p.nid, owner, nid: p.nid, type: p.type, tier: pieces.DEFAULT_TIER, d, blueprintPartId: p.id };
   });
   const deployables = [], filled = {};
@@ -1507,20 +1760,567 @@ function materializeBlueprint(blueprint, options = {}) {
 
 // World-space positions the command needs to check before it mutates a room:
 // foundation footprint polygons and ground approach samples outside each door.
+// `top` on each foundation is its relative top (k*1.5; 0 for a flat blueprint)
+// and `top` on each approach sample is the relative doorway threshold
+// (host wall base): absolute height = placement baseY + top.
 function worldGeometry(blueprint, placement) {
-  const foundations = blueprint.parts.filter((p) => p.role === 'foundation').map((p) => ({ partId: p.id, poly: p.d.poly.map(([x, z]) => transformXZ(x, z, placement)) }));
+  const foundations = blueprint.parts.filter((p) => p.role === 'foundation').map((p) => ({ partId: p.id, poly: p.d.poly.map(([x, z]) => transformXZ(x, z, placement)), top: Number(p.d.top) || 0 }));
   const approach = [];
   for (const en of blueprint.entrances) {
     const slot = blueprint.slots.find((s) => s.id === en.outerSlotId), w = blueprint.parts.find((p) => p.id === slot.pose.hostPartId);
     const hostPart = w, nx = en.outsideNormal[0], nz = en.outsideNormal[1];
+    const threshold = Number(hostPart.d.base) || 0;
     // Pose is the door midpoint on the exterior wall. Sample a 2.4 m deep
     // landing across the doorway width, all just outside the threshold.
     for (let d = 0.15; d <= 2.4 + 1e-6; d += 0.25) for (const lateral of [-0.85, 0, 0.85]) {
       const lx = hostPart.d.cx + nx * d + (-nz) * lateral, lz = hostPart.d.cz + nz * d + nx * lateral;
-      approach.push({ entranceId: en.id, ...(() => { const p = transformXZ(lx, lz, placement); return { x: p[0], z: p[1] }; })() });
+      approach.push({ entranceId: en.id, top: threshold, ...(() => { const p = transformXZ(lx, lz, placement); return { x: p[0], z: p[1] }; })() });
     }
   }
   return { foundations, approach };
+}
+
+// ---- stepped foundations: half-wall (1.5 m) levels for base generation -------
+// A stepped blueprint is the flat generated template with each ground tile
+// assigned an integer level k: foundation top = k * 1.5 m (relative to the
+// placement's baseY at stamp time). Walls, roofs and every slot pose are
+// shifted by their tile's k; a "step wall" is added on every shared edge
+// between different levels, hosted on the LOWER tile so it starts at the lower
+// slab top and rises one full wall height (lower + 3 m = upper + 1.5 m, i.e.
+// >= 1.4 m above the upper floor: both rooms stay enclosed and the lower room
+// keeps its wall ring); and any level-region that would otherwise have no
+// exterior door gets one. `blueprint.levels = { step, foundation: {partId:k},
+// max }` marks the result. Flat blueprints carry no `levels` and are unchanged.
+
+function foundationLevelsOf(blueprint) {
+  if (!blueprint || !blueprint.levels || typeof blueprint.levels !== 'object') return null;
+  const map = blueprint.levels.foundation;
+  return map && typeof map === 'object' ? map : null;
+}
+
+// Shift a flat single-storey blueprint onto the given per-foundation levels.
+// Returns a new blueprint (input untouched) or null when the layout cannot be
+// represented as a stepped one (multi-storey, stairs, a wall/doorway straddling
+// a level edge, unknown geometry).
+function applySteppedLevels(blueprint, levels) {
+  const bp = clone(blueprint);
+  const S = FOUNDATION_STEP;
+  const byId = new Map(bp.parts.map((p) => [p.id, p]));
+  const levelOfPart = (p) => {
+    if (!p || !p.grid || !Array.isArray(p.grid.cell)) return null;
+    const k = levels['foundation:' + cellId(p.grid.cell[0], p.grid.cell[1])];
+    return Number.isFinite(k) ? k : null;
+  };
+  // 1. Shift every foundation, its ground-storey walls and its storey-1 roofs.
+  for (const p of bp.parts) {
+    if (!p || !p.grid || !Array.isArray(p.grid.cell)) return null;
+    const k = levelOfPart(p);
+    if (k === null) return null;
+    const base = k * S;
+    if (p.role === 'foundation') {
+      p.d.top = base; p.d.maxY = base; p.d.bottom = base - FOUNDATION_DEPTH; p.d.minY = p.d.bottom;
+    } else if (WALL_TYPES.has(p.type)) {
+      if (p.storey !== 0) return null; // stepped bases are single-storey layouts
+      p.d.base = base; p.d.top = base + WALL_H; p.d.minY = base; p.d.maxY = p.d.top;
+    } else if (FLOOR_TYPES.has(p.type)) {
+      if (p.storey !== 1) return null; // only the single-storey roof slabs
+      p.d.top = base + WALL_H; p.d.maxY = p.d.top; p.d.minY = p.d.top - FLOOR_T;
+    } else return null; // stairs etc. are not part of stepped single-storey bases
+  }
+  // 2. Step walls on every shared edge between different levels (lower side).
+  const newWalls = [];
+  const fparts = bp.parts.filter((p) => p.role === 'foundation');
+  for (const p of fparts) {
+    const c = p.grid.cell[0], r = p.grid.cell[1], k = levelOfPart(p), E = polyEdges(p.d.poly);
+    for (let e = 0; e < 4; e++) {
+      const [dc, dr] = NEXT_EDGE[e], nc = c + dc, nr = r + dr;
+      const nk = levels['foundation:' + cellId(nc, nr)];
+      if (!Number.isFinite(nk) || nk <= k) continue; // only the lower tile hosts the step wall
+      const id = `wall:0:${cellId(c, r)}:e${e}`;
+      const opposite = `wall:0:${cellId(nc, nr)}:e${(e + 2) % 4}`;
+      if (byId.has(id) || byId.has(opposite)) return null; // a doorway/partition may not straddle a step
+      const mid = E[e].mid, wy = E[e].wallYaw, base = k * S;
+      newWalls.push({ id, role: 'wall', type: 'wall', storey: 0, room: 'structure', grid: { cell: [c, r], edge: e },
+        support: { partId: p.id, kind: 'edge', edge: e }, boundary: false, partition: 'step', stepWall: true,
+        d: { type: 'wall', fid: p.nid, e, mid: mid.slice(), cx: mid[0], cz: mid[1], yaw: wy, base, top: base + WALL_H,
+          poly: edgeRect(mid, wy), minY: base, maxY: base + WALL_H } });
+    }
+  }
+  for (const w of newWalls) { w.nid = bp.parts.length + 1; bp.parts.push(w); byId.set(w.id, w); }
+  // 3. Slot poses onto their slab top: doors follow their host wall's base,
+  // furniture follows its host foundation/roof slab's level.
+  for (const s of bp.slots) {
+    if (!s || !s.pose || !s.pose.hostPartId) continue;
+    const host = byId.get(s.pose.hostPartId);
+    if (!host) return null;
+    if (host.role === 'wall') { s.pose.base = host.d.base; continue; }
+    const k = levelOfPart(host);
+    if (k === null) return null;
+    s.pose.base = (Number(s.pose.base) || 0) + k * S;
+  }
+  // 4. Metadata: levels, bounds, rules. (Cell sets, footprints, spaces, slot
+  // access cells and expansion ports keep their local coordinates.)
+  const ks = Object.values(levels).map(Number);
+  const maxK = Math.max(...ks);
+  bp.levels = { step: S, foundation: {}, max: maxK };
+  for (const p of fparts) bp.levels.foundation[p.id] = levels[p.id];
+  bp.stepped = true;
+  bp.bounds = { ...bp.bounds, minY: 0, maxY: bp.storeys * WALL_H + maxK * S };
+  bp.rules = { ...bp.rules, steppedLevels: true, stepHeight: S };
+  return bp;
+}
+
+// Re-seat the ground-floor furniture for a stepped layout. The flat generator
+// packs bags/chest/furnace/cupboard for one open room; once a base is split
+// into level-regions a tile that was fine in the open plan can end up alone in
+// a room with no free approach tile (or on the only tile that could host a
+// door). This deterministic backtracking places every required slot and as
+// many optional slots as fit on ground tiles so that, in every walk-region:
+//   - the region's existing exterior doorways open onto free tiles;
+//   - a region with no exterior door still has a free boundary-wall tile for
+//     ensureRegionEntrances to cut one into;
+//   - free tiles stay connected (walkable) and every furniture tile has a
+//     free, reachable orthogonal neighbour in its own region.
+// Original tiles are tried first, so layouts that already work are untouched.
+// Returns the same blueprint, or null when no valid arrangement exists.
+function arrangeSteppedFurniture(bp) {
+  const S = FOUNDATION_STEP;
+  const keyOf = (c, r) => c + ',' + r;
+  const levelOf = (c, r) => { const k = Number(bp.levels.foundation['foundation:' + cellId(c, r)]); return Number.isFinite(k) ? k : null; };
+  const fparts = bp.parts.filter((p) => p.role === 'foundation');
+  if (!fparts.length) return null;
+  const byCell = new Map(fparts.map((p) => [keyOf(p.grid.cell[0], p.grid.cell[1]), p]));
+  const cellList = fparts.map((p) => p.grid.cell.slice());
+  const idxOf = new Map(cellList.map((c, i) => [keyOf(c[0], c[1]), i]));
+  const edgeKey = (i, j) => Math.min(i, j) + '|' + Math.max(i, j);
+  const wallOn = new Map();       // edge between two ground tiles -> wall type
+  const boundaryWallCells = new Set();
+  const fixedDoorCells = new Set();
+  for (const p of bp.parts) {
+    if (!p || p.role !== 'wall' || p.storey !== 0 || !p.grid || !Array.isArray(p.grid.cell)) continue;
+    const c = p.grid.cell[0], r = p.grid.cell[1], k = keyOf(c, r);
+    if (p.boundary === true) {
+      if (p.type === 'wall_doorway') fixedDoorCells.add(k); else boundaryWallCells.add(k);
+      continue;
+    }
+    const delta = NEXT_EDGE[p.grid.edge]; if (!delta) continue;
+    const j = idxOf.get(keyOf(c + delta[0], r + delta[1])), i = idxOf.get(k);
+    if (i !== undefined && j !== undefined) wallOn.set(edgeKey(i, j), p.type);
+  }
+  const deltaList = Object.values(NEXT_EDGE);
+  // Walk graph: orthogonal same-level tiles with no solid wall between them
+  // (doorways are passable while open). Step edges are walled and excluded.
+  const walkNeighbors = (k) => {
+    const i = idxOf.get(k); if (i === undefined) return [];
+    const c = cellList[i][0], r = cellList[i][1], out = [];
+    for (const d of deltaList) {
+      const nk = keyOf(c + d[0], r + d[1]); const j = idxOf.get(nk);
+      if (j === undefined || levelOf(c + d[0], r + d[1]) !== levelOf(c, r)) continue;
+      const w = wallOn.get(edgeKey(i, j));
+      if (w && w !== 'wall_doorway') continue;
+      out.push(nk);
+    }
+    return out;
+  };
+  // Regions = connected components of the walk graph.
+  const regionOf = new Map(); let regionCount = 0;
+  for (const c of cellList) {
+    const k = keyOf(c[0], c[1]);
+    if (regionOf.has(k)) continue;
+    regionOf.set(k, regionCount);
+    const q = [k];
+    while (q.length) { const cur = q.pop(); for (const nk of walkNeighbors(cur)) if (!regionOf.has(nk)) { regionOf.set(nk, regionCount); q.push(nk); } }
+    regionCount++;
+  }
+  const regions = Array.from({ length: regionCount }, () => []);
+  for (const [k, rg] of regionOf) regions[rg].push(k);
+  // Ground furniture slots (doors and upper-storey slots are not ours to move).
+  const hostById = new Map(bp.parts.map((p) => [p.id, p]));
+  const slots = [];
+  for (const s of bp.slots) {
+    if (!s || !s.pose || !s.pose.hostPartId || !s.access || s.access.storey !== 0 || !Array.isArray(s.access.cell)) continue;
+    const host = hostById.get(s.pose.hostPartId);
+    if (!host || host.role !== 'foundation' || !host.grid || !Array.isArray(host.grid.cell)) continue;
+    slots.push(s);
+  }
+  if (slots.length > cellList.length - fixedDoorCells.size) return null;
+  const origCell = new Map(slots.map((s) => [s.id, keyOf(hostById.get(s.pose.hostPartId).grid.cell[0], hostById.get(s.pose.hostPartId).grid.cell[1])]));
+  const required = slots.filter((s) => s.required), optional = slots.filter((s) => !s.required);
+  const ordered = required.concat(optional);
+  // Every region needs at least one free tile, its fixed door tiles free, a
+  // free boundary tile when it has no fixed door, connected free tiles, and a
+  // free walk-neighbour for every placed furniture tile.
+  const feasible = (assign) => {
+    const occupied = assign;
+    for (const reg of regions) {
+      const free = [], fixed = [];
+      let cand = null;
+      for (const k of reg) {
+        if (fixedDoorCells.has(k)) fixed.push(k);
+        if (occupied.has(k)) continue;
+        free.push(k);
+        if (boundaryWallCells.has(k) && !fixedDoorCells.has(k)) cand = k;
+      }
+      if (!free.length) return false;
+      for (const k of fixed) if (occupied.has(k)) return false;
+      if (!fixed.length && cand === null) return false;
+      const freeSet = new Set(free);
+      const start = fixed.length ? fixed[0] : cand;
+      if (!freeSet.has(start)) return false;
+      const seen = new Set([start]), q = [start];
+      while (q.length) { const cur = q.pop(); for (const nk of walkNeighbors(cur)) if (freeSet.has(nk) && !seen.has(nk)) { seen.add(nk); q.push(nk); } }
+      if (seen.size !== free.length) return false;
+      for (const k of fixed) if (!seen.has(k)) return false;
+      for (const k of reg) if (occupied.has(k) && !walkNeighbors(k).some((nk) => seen.has(nk))) return false;
+    }
+    return true;
+  };
+  // Fast path: the generator's own placement already works for this split.
+  const current = new Map(); let currentOk = true;
+  for (const s of slots) { const k = origCell.get(s.id); if (!k || current.has(k)) { currentOk = false; break; } current.set(k, s.id); }
+  if (currentOk && feasible(current)) return bp;
+  const assign = new Map(); const dropped = [];
+  let nodes = 0; const MAX_NODES = 40000;
+  const place = (idx) => {
+    if (++nodes > MAX_NODES) return false;
+    if (idx >= ordered.length) return feasible(assign);
+    const slot = ordered[idx];
+    const orig = origCell.get(slot.id);
+    const cands = [];
+    if (orig && !assign.has(orig) && !fixedDoorCells.has(orig)) cands.push(orig);
+    for (const c of cellList) {
+      const k = keyOf(c[0], c[1]);
+      if (k === orig || assign.has(k) || fixedDoorCells.has(k)) continue;
+      cands.push(k);
+    }
+    for (const k of cands) {
+      assign.set(k, slot.id);
+      let ok = false;
+      if (feasible(assign)) ok = place(idx + 1);
+      if (ok) return true;
+      assign.delete(k);
+    }
+    // Optional spots are dropped rather than making the whole base unplaceable.
+    if (!slot.required) { dropped.push(slot.id); if (place(idx + 1)) return true; dropped.pop(); }
+    return false;
+  };
+  if (!place(0)) {
+    if (typeof globalThis !== 'undefined') globalThis.__dustSteppedArrange = { regions: regions.map((r) => r.join(' ')), required: required.map((s) => s.id), optional: optional.map((s) => s.id), fixedDoors: [...fixedDoorCells], boundary: [...boundaryWallCells], nodes };
+    return null;
+  }
+  for (const [k, id] of assign) {
+    const slot = slots.find((s) => s.id === id), host = byCell.get(k);
+    const [c, r] = k.split(',').map(Number);
+    slot.pose.hostPartId = host.id;
+    slot.pose.x = c * CELL; slot.pose.z = -(r + 0.5) * CELL; slot.pose.base = levelOf(c, r) * S;
+    slot.access = { storey: 0, cell: [c, r] };
+  }
+  if (dropped.length) bp.slots = bp.slots.filter((s) => !dropped.includes(s.id));
+  return bp;
+}
+
+// Every level-region must be reachable: a region with no exterior entrance
+// gets a real doorway cut into its best-facing plain boundary wall (closest
+// outside ground to the region's doorway threshold), with the matching door
+// slot + entrance metadata. Returns the same blueprint or null when a region
+// has no wall that can carry a door.
+function ensureRegionEntrances(blueprint, placement, heightAt, baseY) {
+  const bp = blueprint;
+  const S = FOUNDATION_STEP;
+  const keyOf = (c, r) => c + ',' + r;
+  const levelOf = (c, r) => { const k = Number(bp.levels.foundation['foundation:' + cellId(c, r)]); return Number.isFinite(k) ? k : null; };
+  const fparts = bp.parts.filter((p) => p.role === 'foundation');
+  const byCell = new Map(fparts.map((p) => [keyOf(p.grid.cell[0], p.grid.cell[1]), p]));
+  const regionOf = new Map(); let regionCount = 0;
+  for (const p of fparts) {
+    const startKey = keyOf(p.grid.cell[0], p.grid.cell[1]);
+    if (regionOf.has(startKey)) continue;
+    regionOf.set(startKey, regionCount);
+    const q = [p.grid.cell.slice()];
+    while (q.length) {
+      const [c, r] = q.pop(), k = levelOf(c, r);
+      for (const [dc, dr] of Object.values(NEXT_EDGE)) {
+        const nk = keyOf(c + dc, r + dr);
+        if (!byCell.has(nk) || regionOf.has(nk) || levelOf(c + dc, r + dr) !== k) continue;
+        regionOf.set(nk, regionCount); q.push([c + dc, r + dr]);
+      }
+    }
+    regionCount++;
+  }
+  const slotById = new Map(bp.slots.map((s) => [s.id, s]));
+  const covered = new Set();
+  for (const en of bp.entrances || []) {
+    const slot = en && slotById.get(en.outerSlotId);
+    const host = slot && bp.parts.find((p) => p.id === slot.pose.hostPartId);
+    if (host && host.grid && Array.isArray(host.grid.cell)) { const rg = regionOf.get(keyOf(host.grid.cell[0], host.grid.cell[1])); if (rg !== undefined) covered.add(rg); }
+  }
+  // A doorway cannot open onto a tile reserved for furniture (it would have no
+  // reachable inside tile): only cut a region door into a free tile when the
+  // region has one; otherwise fall back to any boundary wall.
+  const blockedCells = new Set();
+  for (const s of bp.slots) if (s && s.access && Array.isArray(s.access.cell)) blockedCells.add(keyOf(s.access.cell[0], s.access.cell[1]));
+  let added = 0;
+  for (let rg = 0; rg < regionCount; rg++) {
+    if (covered.has(rg)) continue;
+    const cells = [...regionOf.entries()].filter(([, v]) => v === rg).map(([k]) => k.split(',').map(Number));
+    let candidates = [];
+    for (const allowBlocked of [false, true]) {
+      candidates = [];
+      for (const [c, r] of cells) {
+        if (!allowBlocked && blockedCells.has(keyOf(c, r))) continue;
+        const topRel = levelOf(c, r) * S;
+        for (let e = 0; e < 4; e++) {
+          const [dc, dr] = NEXT_EDGE[e];
+          if (byCell.has(keyOf(c + dc, r + dr))) continue;
+          const wall = bp.parts.find((p) => p.role === 'wall' && p.storey === 0 && p.grid && p.grid.cell[0] === c && p.grid.cell[1] === r && p.grid.edge === e);
+          if (!wall || wall.boundary !== true || wall.type === 'wall_doorway') continue;
+          // Score against the same first two 3-sample rows outside the threshold
+          // that worldGeometry samples for the 0.55 m step-over check.
+          const outN = [dc, -dr]; let worst = 0, wet = false;
+          for (const d of [0.15, 0.40]) for (const lat of [-0.85, 0, 0.85]) {
+            const lx = wall.d.cx + outN[0] * d + (-outN[1]) * lat, lz = wall.d.cz + outN[1] * d + outN[0] * lat;
+            const [wx, wz] = transformXZ(lx, lz, placement);
+            const h = Number(heightAt(wx, wz));
+            if (!Number.isFinite(h) || h <= 0.2) { wet = true; continue; }
+            const rise = baseY + topRel - h;
+            const miss = rise > 0.54 ? rise - 0.54 : (rise < -0.12 ? -0.12 - rise : 0);
+            if (miss > worst) worst = miss;
+          }
+          if (wet) continue;
+          candidates.push({ wall, cell: [c, r], edge: e, outN, worst, window: wall.type === 'wall_window' ? 1 : 0 });
+        }
+      }
+      if (candidates.length) break;
+    }
+    if (!candidates.length) return null;
+    candidates.sort((a, b) => a.worst - b.worst || a.window - b.window || a.cell[1] - b.cell[1] || a.cell[0] - b.cell[0] || a.edge - b.edge);
+    const pick = candidates[0];
+    pick.wall.type = 'wall_doorway'; pick.wall.d.type = 'wall_doorway';
+    added++;
+    const eid = 'entrance-step-' + added, role = 'step_door_' + added, slotId = 'door-step-' + added;
+    bp.slots.push({ id: slotId, category: 'entrance', required: true, initial: 'installed', accepts: ['door'], role, entranceId: eid,
+      pose: { hostPartId: pick.wall.id, x: pick.wall.d.cx, z: pick.wall.d.cz, base: pick.wall.d.base, yaw: pick.wall.d.yaw }, footprint: { radius: FURNITURE_RADIUS.door }, access: null });
+    bp.entrances.push({ id: eid, kind: 'door', storey: 0, outerSlotId: slotId, innerSlotId: null, chamber: null, outsideNormal: [pick.outN[0], pick.outN[1]] });
+    bp.expansionPorts = (bp.expansionPorts || []).filter((port) => port.wallPartId !== pick.wall.id);
+  }
+  return bp;
+}
+
+// Try to fit a flat single-storey blueprint as a stepped base at `placement`.
+//  - per-foundation top = nominal (local terrain max + 0.3) rounded UP onto a
+//    shared lattice baseY + k*1.5, so every foundation is 0.3..1.5 m above its
+//    own terrain max (shared-level + max-above-ground hold by construction);
+//  - adjacent foundations differ by at most one 1.5 m step; any existing
+//    doorway/partition pins its two tiles to the same level;
+//  - every connected component has a free local-nominal anchor and the whole
+//    base is placeable in a player-legal order (foundationTopRule);
+//  - the returned blueprint is the stepped transform (step walls, per-level
+//    roofs/poses, entrance for every level-region) and validates.
+function planSteppedBlueprint(blueprint, placement, heightAt) {
+  if (!blueprint || !Array.isArray(blueprint.parts) || typeof heightAt !== 'function') return { ok: false, reason: 'not_steppable' };
+  if (Number(blueprint.storeys) !== 1) return { ok: false, reason: 'multi_storey_flat_only' };
+  if (foundationLevelsOf(blueprint)) return { ok: false, reason: 'already_stepped' };
+  const pl = { x: Number(placement && placement.x), z: Number(placement && placement.z), yaw: Number.isFinite(Number(placement && placement.yaw)) ? Number(placement.yaw) : 0 };
+  if (![pl.x, pl.z, pl.yaw].every(Number.isFinite)) return { ok: false, reason: 'bad_placement' };
+  const fparts = blueprint.parts.filter((p) => p && p.role === 'foundation');
+  if (fparts.length < 2) return { ok: false, reason: 'no_steppable_foundations' };
+  const fs = [];
+  for (const p of fparts) {
+    if (!p.d || !Array.isArray(p.d.poly) || !p.grid || !Array.isArray(p.grid.cell)) return { ok: false, reason: 'not_steppable' };
+    const poly = p.d.poly.map(([x, z]) => transformXZ(x, z, pl));
+    const fit = pieces.foundationTerrainFit(poly, heightAt);
+    if (!fit.ok) return { ok: false, reason: 'no_terrain_support' };
+    let cx = 0, cz = 0; for (const q of poly) { cx += q[0]; cz += q[1]; }
+    fs.push({ part: p, id: p.id, poly, fit, nominal: fit.nominal, high: fit.high, low: fit.low, slope: fit.slope, cx: cx / poly.length, cz: cz / poly.length });
+  }
+  const n = fs.length, S = FOUNDATION_STEP;
+  const idxByCell = new Map(fs.map((f, i) => [f.part.grid.cell[0] + ',' + f.part.grid.cell[1], i]));
+  const adj = Array.from({ length: n }, () => new Set());
+  for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+    if (shareEdgeBoundary(fs[i].poly, fs[j].poly)) { adj[i].add(j); adj[j].add(i); }
+  }
+  // Doorways / partitions between two ground tiles must stay at one level.
+  const sameLevel = [];
+  for (const p of blueprint.parts) {
+    if (!p || p.role !== 'wall' || p.storey !== 0 || p.boundary === true || !p.grid || !Array.isArray(p.grid.cell)) continue;
+    const delta = NEXT_EDGE[p.grid.edge]; if (!delta) continue;
+    const ia = idxByCell.get(p.grid.cell[0] + ',' + p.grid.cell[1]);
+    const ib = idxByCell.get((p.grid.cell[0] + delta[0]) + ',' + (p.grid.cell[1] + delta[1]));
+    if (ia !== undefined && ib !== undefined && ia !== ib) sameLevel.push([ia, ib]);
+  }
+  const comp = new Array(n).fill(-1); let comps = 0;
+  for (let i = 0; i < n; i++) if (comp[i] < 0) { comp[i] = comps; const q = [i]; while (q.length) { const u = q.pop(); for (const v of adj[u]) if (comp[v] < 0) { comp[v] = comps; q.push(v); } } comps++; }
+  // Candidate benchmarks + levels. baseY is the LOWEST foundation top (level
+  // 0). For each foundation its top is the unique lattice value baseY + m*1.5
+  // inside the player-legal band [local terrain max + 0.02, local terrain max
+  // + 1.5] (width 1.48 m < the 1.5 m step, so at most one m exists). At least
+  // one foundation must land exactly on its free local nominal (terrain max +
+  // 0.3): that is the anchor the build order starts from. The benchmark is
+  // enumerated as nominal_anchor - k*1.5, so every possible free anchor is
+  // tried; min m == 0 keeps baseY equal to an actual top (canonical form).
+  const seen = new Set(), candidates = [];
+  for (let i = 0; i < n; i++) for (let k = 0; k <= 10; k++) {
+    const baseY = fs[i].nominal - k * S;
+    const key = Math.round(baseY * 1e6);
+    if (seen.has(key)) continue; seen.add(key);
+    const ms = []; let ok = true, freeCount = 0, minM = Infinity, fill = 0;
+    for (let j = 0; j < n; j++) {
+      const m = Math.max(0, Math.ceil((fs[j].high + 0.02 - baseY) / S - 1e-9));
+      const top = baseY + m * S;
+      if (top > fs[j].high + 1.5 + 1e-9) { ok = false; break; }
+      if (Math.abs(top - fs[j].nominal) <= 1e-9) freeCount++;
+      if (m < minM) minM = m;
+      fill += top - fs[j].high;
+      ms.push(m);
+    }
+    if (!ok || !freeCount || minM !== 0) continue;
+    let adjOk = true;
+    for (let a = 0; a < n && adjOk; a++) for (const b of adj[a]) if (Math.abs(ms[a] - ms[b]) > 1) { adjOk = false; break; }
+    if (adjOk) for (const [a, b] of sameLevel) if (ms[a] !== ms[b]) { adjOk = false; break; }
+    if (!adjOk) continue;
+    const anchored = new Array(comps).fill(false);
+    for (let j = 0; j < n; j++) if (Math.abs(baseY + ms[j] * S - fs[j].nominal) <= 1e-9) anchored[comp[j]] = true;
+    if (!anchored.every(Boolean)) continue;
+    let slopeOk = true;
+    for (let j = 0; j < n; j++) {
+      const free = Math.abs(baseY + ms[j] * S - fs[j].nominal) <= 1e-9;
+      if (!free && fs[j].slope > pieces.FOUNDATION_MAX_SLOPE + 1e-9) { slopeOk = false; break; }
+    }
+    if (!slopeOk) continue;
+    candidates.push({ baseY, ms, freeCount, fill });
+  }
+  if (!candidates.length) return { ok: false, reason: 'no_stepped_level_assignment' };
+  // Most free local-nominal anchors first (least fill-in), then lowest total
+  // fill above local ground, then highest benchmark: deterministic.
+  candidates.sort((a, b) => b.freeCount - a.freeCount || a.fill - b.fill || b.baseY - a.baseY);
+  const failures = [];
+  for (const cand of candidates) {
+    const levels = {}, tops = {}, installed = [], order = [];
+    const pending = fs.map((f, j) => ({ ...f, level: cand.ms[j], top: cand.baseY + cand.ms[j] * S }));
+    for (const f of pending) { levels[f.id] = f.level; tops[f.id] = f.top; }
+    let blocked = false;
+    while (pending.length) {
+      let pick = -1, pickRule = null;
+      for (let k = 0; k < pending.length; k++) {
+        const f = pending[k];
+        const isFree = Math.abs(f.top - f.nominal) <= 1e-9;
+        if (!isFree && f.slope > pieces.FOUNDATION_MAX_SLOPE + 1e-9) continue;
+        const rule = pieces.foundationTopRule(f.poly, f.cx, f.cz, f.top, heightAt, installed);
+        if (!rule.ok) continue;
+        if (pick < 0) { pick = k; pickRule = rule; continue; }
+        const cur = pending[pick];
+        const cf = pickRule.mode === 'local' ? 0 : 1, ff = rule.mode === 'local' ? 0 : 1;
+        // Among equally legal anchors build LOWEST ground first: a builder on
+        // a lower slab can reach up/across to higher ones, but a builder left
+        // standing on a 1.5 m higher slab cannot walk down to the lower ground
+        // (no stairs in a stepped single-storey base).
+        if (ff < cf || (ff === cf && f.high < cur.high - 1e-9)) { pick = k; pickRule = rule; }
+      }
+      if (pick < 0) { blocked = true; break; }
+      const f = pending.splice(pick, 1)[0];
+      order.push(f.id);
+      installed.push({ uid: 'plan:' + f.id, type: f.part.type, d: { x: f.cx, z: f.cz, top: f.top } });
+    }
+    if (blocked) { failures.push({ baseY: cand.baseY, stage: 'order' }); continue; }
+    let stepped = applySteppedLevels(blueprint, levels);
+    if (!stepped) { failures.push({ baseY: cand.baseY, stage: 'transform' }); continue; }
+    stepped = arrangeSteppedFurniture(stepped);
+    if (!stepped) { failures.push({ baseY: cand.baseY, stage: 'furniture' }); continue; }
+    stepped = ensureRegionEntrances(stepped, pl, heightAt, cand.baseY);
+    if (!stepped) { failures.push({ baseY: cand.baseY, stage: 'region_doors' }); continue; }
+    // Every entrance (the template's doors + a door per level-region) must have
+    // a walkable approach: the first two 3-sample rows outside its threshold
+    // within the 0.55 m step-over. A candidate whose interior is valid but
+    // whose doors open onto a drop is skipped in favour of the next level
+    // assignment (or another yaw/seed).
+    {
+      const geoA = worldGeometry(stepped, pl);
+      const seenE = new Map(); let bad = null;
+      for (const p of geoA.approach) {
+        const idx = seenE.get(p.entranceId) || 0; seenE.set(p.entranceId, idx + 1);
+        if (idx >= 6) continue;
+        const h = Number(heightAt(p.x, p.z));
+        if (!Number.isFinite(h) || h <= 0.2) { bad = p.entranceId + ' wet'; break; }
+        const head = cand.baseY + (Number(p.top) || 0) - h;
+        if (head > 0.54 + 1e-9) { bad = p.entranceId + ' drop ' + head.toFixed(2); break; }
+        if (head < -0.12) { bad = p.entranceId + ' buried ' + head.toFixed(2); break; }
+      }
+      if (bad) { failures.push({ baseY: cand.baseY, stage: 'approach', bad }); continue; }
+    }
+    const v = validateBlueprint(stepped);
+    if (!v.ok) { failures.push({ baseY: cand.baseY, stage: 'validate', errors: v.errors.slice(0, 4) }); continue; }
+    return { ok: true, blueprint: stepped, baseY: cand.baseY, levels, tops, order,
+      freeCount: cand.freeCount, fill: cand.fill,
+      peak: Math.max(...fs.map((f) => f.high)), low: Math.min(...fs.map((f) => f.low)) };
+  }
+  return { ok: false, reason: 'no_placeable_stepped_plan', detail: { candidates: candidates.length, failures: failures.slice(0, 4) } };
+}
+
+// Resolve the placement benchmark (baseY = lowest foundation top) for an
+// already-stepped blueprint at world placement `placement`: try every
+// foundation as the free local-nominal anchor (baseY = nominal_i - relTop_i),
+// require a complete player-legal build order (foundationTopRule at each
+// absolute top baseY + relTop) and pick the way planSteppedBlueprint scores
+// plans (most free anchors, then least fill, then highest benchmark). Returns
+// { ok, baseY, levels, tops, order, peak, low, freeCount, fill, stepped }.
+function resolveSteppedLevel(blueprint, placement, heightAt, existingBuilds = []) {
+  if (typeof heightAt !== 'function') return { ok: false, reason: 'no_terrain_sampler' };
+  const levelMap = foundationLevelsOf(blueprint);
+  if (!levelMap) return { ok: false, reason: 'not_stepped' };
+  const pl = { x: Number(placement && placement.x), z: Number(placement && placement.z), yaw: Number.isFinite(Number(placement && placement.yaw)) ? Number(placement.yaw) : 0 };
+  if (![pl.x, pl.z, pl.yaw].every(Number.isFinite)) return { ok: false, reason: 'bad_placement' };
+  const S = FOUNDATION_STEP;
+  const fs = [];
+  for (const p of blueprint.parts) {
+    if (!p || p.role !== 'foundation') continue;
+    const k = Number(levelMap[p.id]);
+    if (!Number.isInteger(k) || k < 0) return { ok: false, reason: 'bad_foundation_levels' };
+    const poly = p.d.poly.map(([x, z]) => transformXZ(x, z, pl));
+    const fit = pieces.foundationTerrainFit(poly, heightAt);
+    if (!fit.ok) return { ok: false, reason: 'no_terrain_support', foundation: p.id };
+    let cx = 0, cz = 0; for (const q of poly) { cx += q[0]; cz += q[1]; }
+    fs.push({ id: p.id, part: p, type: p.type, poly, fit, level: k, relTop: k * S, cx: cx / poly.length, cz: cz / poly.length });
+  }
+  if (!fs.length) return { ok: false, reason: 'no_foundations' };
+  const peak = Math.max(...fs.map((f) => f.fit.high)), low = Math.min(...fs.map((f) => f.fit.low));
+  const baseYs = [];
+  for (const f of fs) { const b = f.fit.nominal - f.relTop; if (!baseYs.some((x) => Math.abs(x - b) <= 1e-9)) baseYs.push(b); }
+  const extra = [];
+  for (const b of existingBuilds || []) if (b && b.d && (b.type === 'foundation_sq' || b.type === 'foundation_tri')) extra.push(b);
+  const results = [];
+  for (const baseY of baseYs) {
+    const tops = {}, levels = {};
+    for (const f of fs) { levels[f.id] = f.level; tops[f.id] = baseY + f.relTop; }
+    const installed = extra.slice(), pending = fs.slice(), order = [];
+    let blocked = false;
+    while (pending.length) {
+      let pick = -1;
+      for (let k = 0; k < pending.length; k++) {
+        const f = pending[k], top = tops[f.id];
+        const rule = pieces.foundationTopRule(f.poly, f.cx, f.cz, top, heightAt, installed);
+        if (!rule.ok) continue;
+        if (pick < 0) { pick = k; continue; }
+        const cur = pending[pick];
+        const pf = Math.abs(top - f.fit.nominal) <= 1e-9 ? 0 : 1, cf = Math.abs(tops[cur.id] - cur.fit.nominal) <= 1e-9 ? 0 : 1;
+        // Lowest-ground legal anchors first (see planSteppedBlueprint): the
+        // builder stays on the lower ground and reaches up instead of being
+        // stranded on a higher slab it cannot walk down from.
+        if (pf < cf || (pf === cf && f.fit.high < cur.fit.high - 1e-9)) pick = k;
+      }
+      if (pick < 0) { blocked = true; break; }
+      const f = pending.splice(pick, 1)[0];
+      order.push(f.id);
+      installed.push({ uid: 'plan:' + f.id, type: f.type, d: { x: f.cx, z: f.cz, top: tops[f.id] } });
+    }
+    if (blocked) continue;
+    let freeCount = 0, fill = 0;
+    for (const f of fs) { const top = tops[f.id]; if (Math.abs(top - f.fit.nominal) <= 1e-9) freeCount++; fill += top - f.fit.high; }
+    results.push({ ok: true, baseY, levels, tops, order, freeCount, fill });
+  }
+  if (!results.length) return { ok: false, reason: 'foundations_not_stepped_placeable', baseY: baseYs[0], peak, low: Math.min(...fs.map((f) => f.fit.low)),
+    unplaceable: fs.map((f) => ({ partId: f.id, level: f.level, localHigh: +f.fit.high.toFixed(3), localLow: +f.fit.low.toFixed(3), slope: +f.fit.slope.toFixed(3), checks: null })) };
+  results.sort((a, b) => b.freeCount - a.freeCount || a.fill - b.fill || b.baseY - a.baseY);
+  return { ok: true, ...results[0], peak, low, stepped: true };
 }
 
 // Choose an orientation for the terrain-fit hut at the aimed threshold. A
@@ -1640,7 +2440,10 @@ module.exports = { BLUEPRINT_SCHEMA, BLUEPRINT_VERSION, LEGACY_BLUEPRINT_VERSION
   COMPACT_LAYOUT, COMPACT_POSES, COMPACT_ENTRY_STANCE, COMPACT_INTERIOR_STANCE,
   generateBlueprint, generateHutBlueprint, generateCompactBlueprint, fitSingleRoomHutToTerrain, validateBlueprint, validateBotBlueprint, isBotEligibleBlueprint, materializeBlueprint, worldGeometry, installedSummary, availableSlots, restoreInstall,
   deployBox, boxesOverlap, boxCorners, pointBoxDistance,
+  DEPLOY_SPECS, deploySpec, orientedFootprint, circleHitsOrientedBox, circleOverlapsPoly, convexPolysOverlap, convexHull, planCrewBagPoses,
   foundationPoly, polyEdges, edgeRect, stairsTopLayout, transformXZ, stabilityReport,
+  // Stepped-foundation base generation (half-wall 1.5 m levels).
+  FOUNDATION_STEP, shareEdgeBoundary, foundationLevelsOf, applySteppedLevels, arrangeSteppedFurniture, ensureRegionEntrances, planSteppedBlueprint, resolveSteppedLevel,
   // Descriptor builders shared with the authoritative construction actions and
   // ledger (pure target projection; no room mutation here).
   worldDescriptor, stairDescriptor,

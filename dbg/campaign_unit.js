@@ -13,6 +13,7 @@ const { Room } = require('../server/room');
 const terrain = require('../shared/terrain-height');
 const config = require('../server/config');
 const commands = require('../server/commands');
+const { countInventory } = require('../server/agents/actions');
 const checks = [];
 function check(name, ok, detail) { checks.push(!!ok); console.log((ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' | ' + (() => { try { return JSON.stringify(detail).slice(0, 6000); } catch (e) { return String(e); } })())); }
 const TX = 160, TZ = -160, TY = terrain.sampleTerrain(TX, TZ);
@@ -97,7 +98,7 @@ const billsLine = (snap) => snap ? snap.bills.map((b) => b.id + ':' + b.status).
     // Drive only the real Room clock; no commands/jobs are written from here.
     const realNow = Date.now, base = realNow(); let fake = base; Date.now = () => fake; r.lastTick = fake;
     for (const f of r.world.deployables.values()) if (f.type === 'furnace') f.lastTick = fake;
-    const phases = [], historySeen = []; const evidence = { blueReady: null, redReady: null, defenderArmed: null, defenderWorking: null, interrupt: null, combat: { blueShotsMax: 0, redShotsMax: 0, blueHitsMax: 0, redHitsMax: 0 } };
+    const phases = [], historySeen = []; const evidence = { blueReady: null, redReady: null, defenderArmed: null, defenderWorking: null, interrupt: null, kill: null, combat: { blueShotsMax: 0, redShotsMax: 0, blueHitsMax: 0, redHitsMax: 0 } };
     let endedTick = null;
     try {
       for (let i = 0; i < 12000; i++) {
@@ -140,6 +141,18 @@ const billsLine = (snap) => snap ? snap.bills.map((b) => b.id + ':' + b.status).
           const bs = r.tactics ? r.tactics.get(raiderId) : null, rs = r.tactics ? r.tactics.get(redId) : null;
           if (bs) { evidence.combat.blueShotsMax = Math.max(evidence.combat.blueShotsMax, bs.shots); evidence.combat.blueHitsMax = Math.max(evidence.combat.blueHitsMax, bs.hits); }
           if (rs) { evidence.combat.redShotsMax = Math.max(evidence.combat.redShotsMax, rs.shots); evidence.combat.redHitsMax = Math.max(evidence.combat.redHitsMax, rs.hits); }
+        }
+        // First tick after the lethal hit: Red Sentinel's whole inventory must
+        // already exist as real body drops, and the killer's loot run must be
+        // queued for the blue raider. Captured here because the 200-event ring
+        // may evict these by the end of the ~16-minute raid.
+        if (!evidence.kill && phases.includes('assault') && !r.world.players.has(redId) && r.agents.get(redId) === null) {
+          evidence.kill = {
+            tick: i,
+            dropsNow: [...r.world.drops.values()].filter((x) => x.owner === redId).map((x) => x.id + ':' + x.count).sort(),
+            events: r.agents.events.filter((e) => ['loot:kill', 'loot:assigned'].includes(e.type)).slice(-4).map((e) => ({ type: e.type, victim: e.victim || e.victimId, botId: e.botId, teamId: e.teamId, mode: e.mode, planned: e.planned && e.planned.length, priorRunId: e.priorRunId || null })),
+            redRemove: r.agents.events.filter((e) => e.type === 'remove' && e.botId === redId).slice(-1)[0] || null,
+          };
         }
         if (m.status !== 'active') { endedTick = i; break; }
       }
@@ -185,12 +198,19 @@ const billsLine = (snap) => snap ? snap.bills.map((b) => b.id + ':' + b.status).
     check('F2 /campaign status reports the completed autonomous campaign, both managers\' bills, and Red defence: Blue mission complete/complete; Blue bills both complete; Red produced bills complete; Red defence armed; message names the defender tool/defending state',
       st.ok === true && st.status === 'complete' && st.phase === 'complete' && /Blue mission complete\/complete/.test(st.message) && /blue-uzi-bill complete, blue-ammo-bill complete/.test(st.message) && /red-uzi-bill complete, red-ammo-bill complete/.test(st.message) && /Red defense armed/.test(st.message), st);
     const deathDrops = [...r.world.drops.values()].filter((x) => x.owner === redId);
-    const dropped = {}; for (const x of deathDrops) dropped[x.id] = (dropped[x.id] || 0) + x.count;
+    const killer = r.agents.get(raiderId);
+    const killerLoot = { uzi: killer ? countInventory(killer, 'uzi') : 0, ammo: killer ? countInventory(killer, '9mm_bullets') : 0, axe: killer ? countInventory(killer, 'axe') : 0, pickaxe: killer ? countInventory(killer, 'pickaxe') : 0, hqOre: killer ? countInventory(killer, 'high_quality_metal_ore') : 0, wood: killer ? countInventory(killer, 'wood') : 0 };
+    const kEv = evidence.kill || {};
+    const lootPlanned = kEv.events && kEv.events.find((e) => e.type === 'loot:assigned');
     const reserveBill = rm.bills.find((b) => b.id === 'red-reserve-bill');
-    check('R1 failure path: the lethal hit removes Red Sentinel but its whole inventory becomes physical world drops at its body (dropped uzi1 + 9mm_bullets + axe/pickaxe survive as real drops owned by the dead bot), its active Red BaseManager reserve job is failed/invalidated (bill failed, job reason removed, stats.jobsFailed1) and all job-board reservations are released',
-      deathDrops.length >= 4 && dropped.uzi === 1 && dropped['9mm_bullets'] >= 1 && dropped.axe === 1 && dropped.pickaxe === 1 && deathDrops.every((x) => x.count > 0 && x.sleeping === false) &&
-      reserveBill && reserveBill.status === 'failed' && reserveBill.gap === 'removed' && rm.stats.jobsFailed === 1 && r.agents.jobs.activeReservations().length === 0 && r.agents.events.some((e) => e.type === 'remove' && e.botId === redId && e.cause === 'combat' && e.dropped >= 4),
-      { deathDrops: deathDrops.map((x) => ({ uid: x.uid, owner: x.owner, id: x.id, count: x.count, pos: x.pos })), reserveBill, redStats: rm.stats, reservations: r.agents.jobs.activeReservations().length, removeEvents: r.agents.events.filter((e) => e.type === 'remove') });
+    check('R1 failure path: the fight removes Red Sentinel and its whole inventory becomes real body drops at the body (9mm4 + axe + pickaxe + uzi + high_quality_metal_ore1 + wood100, remove cause combat dropped 6); the Blue Raider — the armed registered fighter whose rounds had brought Red Sentinel down — auto-loots all six real drops before continuing (no red-owned drop left on the ground; the killer carries 2 uzi, 8 9mm, 2 axe, 2 pickaxe plus the ore/wood) instead of the drops surviving untouched; the active Red BaseManager reserve job is failed/invalidated (bill failed, job reason removed, stats.jobsFailed1) and all job-board reservations are released',
+      kEv.dropsNow && kEv.dropsNow.length === 6 && kEv.dropsNow.join(',') === '9mm_bullets:4,axe:1,high_quality_metal_ore:1,pickaxe:1,uzi:1,wood:100' &&
+      kEv.redRemove && kEv.redRemove.cause === 'combat' && kEv.redRemove.dropped === 6 &&
+      kEv.events && kEv.events.some((e) => e.type === 'loot:kill' && e.victim === redId && e.teamId === 'blue') &&
+      lootPlanned && lootPlanned.botId === raiderId && lootPlanned.planned === 6 &&
+      deathDrops.length === 0 && killerLoot.uzi === 2 && killerLoot.ammo === 8 && killerLoot.axe === 2 && killerLoot.pickaxe === 2 && killerLoot.hqOre === 2 && killerLoot.wood === 100 &&
+      reserveBill && reserveBill.status === 'failed' && reserveBill.gap === 'removed' && rm.stats.jobsFailed === 1 && r.agents.jobs.activeReservations().length === 0,
+      { kill: kEv, deathDrops: deathDrops.map((x) => ({ uid: x.uid, owner: x.owner, id: x.id, count: x.count })), killerLoot, killerInv: killer && killer.inventory.filter(Boolean).map((x) => x.id + ':' + x.count), reserveBill, redStats: rm.stats, reservations: r.agents.jobs.activeReservations().length, lootEvents: r.agents.events.filter((e) => String(e.type).startsWith('loot:')).map((e) => e.type + ':' + (e.botId || '') + ':' + (e.reason || e.mode || '')).slice(-10) });
 
     // Quick scouting model test: an unknown target is hidden until real movement finds it.
     {

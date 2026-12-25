@@ -43,6 +43,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     await page.bringToFront(); await page.mouse.click(640, 360); await sleep(320);
     await say('/spawnbot Walker'); await sleep(650);
     const bot = [...room.agents.bots.values()][0], p = bot.player;
+    // Task-4 sprint baseline: bots sprint at hunger >20%. This timed walk/tree
+    // spawn depends on the original walking pace (bot near the 170,-160 tree
+    // spot when the pine sync lands, and hunger/water below 100): pin hunger
+    // and water to exactly 20% (threshold => walks at base 3.2 m/s, normal
+    // 1/min drain). Sprinting is covered by dbg/bot_sprint_unit.js.
+    p.hunger = 20; p.water = 20;
     console.log('spawned', bot.id, [p.x, p.z]);
     await aim(180, -160);
     await say('/walkto'); await sleep(650);
@@ -64,13 +70,17 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const afterTree = { rev: room.navObstacles.revision, raw: room.navObstacles.rawCount, syncCount: await page.evaluate(() => __island.multiplayer.stats.navSyncCount), treesInClient: await page.evaluate(() => __island.trees.length) };
     const postSync = room.botWalkState(bot.id);
     console.log('after dynamic tree spawn', { sawUpdate, afterTree, state: { status: postSync.status, reason: postSync.reason, replans: postSync.replans, nodes: postSync.nodes, cost: postSync.cost, obstacleAware: postSync.obstacleAware, obstacleRevision: postSync.obstacleRevision, obsCircles: postSync.obstacleCircles }, pos: [p.x, p.z], newCircles: room.navObstacles.circles.filter((c) => Math.hypot(c.x - 170, c.z + 160) < 3) });
+    // Sample distance to every tree on the same 100 ms poll until the walk
+    // reports arrived. (The old nested per-tree loop kept sleeping 100 ms for
+    // every remaining tree after arrival — ~3 s of extra idle time — during
+    // which the normal 1/min idle drain pushed server water >0.05 below the
+    // last replicated remote snapshot, failing the unchanged freshness check.
+    // Same samples and 140-poll cap, but no post-arrival idle drift.)
     let minTreeDist = Infinity;
-    for (const t of treesNow) {
-      for (let i = 0; i < 140; i++) {
-        await sleep(100);
-        minTreeDist = Math.min(minTreeDist, Math.hypot(p.x - t.x, p.z - t.z));
-        const st = room.botWalkState(bot.id); if (st && st.status === 'arrived') break;
-      }
+    for (let i = 0; i < 140; i++) {
+      await sleep(100);
+      for (const t of treesNow) minTreeDist = Math.min(minTreeDist, Math.hypot(p.x - t.x, p.z - t.z));
+      const st = room.botWalkState(bot.id); if (st && st.status === 'arrived') break;
     }
     const st = room.botWalkState(bot.id);
     await sleep(1200);

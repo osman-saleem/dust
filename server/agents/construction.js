@@ -25,7 +25,7 @@ const config = require('../config');
 const terrain = require('../../shared/terrain-height');
 const blueprints = require('../base-blueprints');
 const { ProductionPlanner, hitsToYield } = require('./production');
-const { countInventory, deployRadius, BUILD_REACH, DOOR_REACH, FURNACE_REACH, polygonDistance } = require('./actions');
+const { countInventory, deployRadius, placeSelfClearance, placeStandoff, BUILD_REACH, DOOR_REACH, FURNACE_REACH, polygonDistance, foundationTopRule, foundationTerrainFit } = require('./actions');
 const { buildLayout } = require('./worker');
 
 const WALLS = new Set(['wall', 'wall_window', 'wall_doorway']);
@@ -44,6 +44,11 @@ const TOOL_TIER = { bootstrap: 'rock', wood: 'stone_axe', node: 'stone_pickaxe' 
 const TREE_WOOD = rules.TREE_WOOD_PER_HIT;
 const NODE_HITS = rules.RESOURCE_NODE_HITS;
 const APPROACH_REASONS = new Set(['no_approach', 'navigation_failed', 'navigation_lost', 'navigation_replaced', 'goal_blocked', 'goal_not_walkable', 'goal_level_missing', 'out_of_range', 'not_facing', 'blocked']);
+const LOCK_CODE_RE = /^\d{4}$/;
+// Extra bags that do not fit inside the blueprint (nor on a single-storey
+// roof) are bedrolls on dry ground around the base. This only happens for
+// very large crews (compact interior+roof holds 9 bags).
+const GROUND_BAG_RING = [1.15, 2.35, 3.55];
 
 const clone = (v) => JSON.parse(JSON.stringify(v));
 const near = (a, b, eps = 0.03) => Number.isFinite(Number(a)) && Number.isFinite(Number(b)) && Math.abs(Number(a) - Number(b)) <= eps;
@@ -52,6 +57,102 @@ const addCounts = (dst, src, sign = 1) => { for (const [id, n] of Object.entries
 const inventoryCounts = (rec) => { const out = {}; if (!rec || !Array.isArray(rec.inventory)) return out; for (const s of rec.inventory) if (s && rules.ITEMS[s.id] && s.count > 0) out[s.id] = (out[s.id] || 0) + s.count; return out; };
 const storageCounts = (rec) => { const out = {}; const items = rec && rec.state && Array.isArray(rec.state.items) ? rec.state.items : []; for (const s of items) if (s && s.id && s.count > 0) out[s.id] = (out[s.id] || 0) + s.count; return out; };
 const validTargetType = (slot) => Array.isArray(slot.accepts) && rules.ITEMS[slot.accepts[0]] ? slot.accepts[0] : null;
+
+// Stable 4-digit crew code for a site's door locks. Derived from the immutable
+// site id + blueprint seed so it survives export/restore without a secret
+// side-channel; every site gets its own code and every bot uses the real
+// lock_door / authorize_door actions with it.
+function crewLockCode(site) {
+  const text = 'dust-crew-lock|' + String(site && site.id || '') + '|' + String(site && site.blueprint && site.blueprint.seed || '');
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 16777619); }
+  h ^= h >>> 13; h = Math.imul(h, 0x5bd1e995); h ^= h >>> 15;
+  return String(1000 + ((h >>> 0) % 9000));
+}
+
+// Player-legal foundation levels for a blueprint placement.
+// FLAT blueprints (no blueprint.levels): original shared-level rule, unchanged:
+//  - every foundation is sampled with the client's terrainUnder();
+//  - baseY = max(local terrain max) + 0.3 (free placement of the highest tile);
+//  - every other foundation must then be placeable at that EXACT shared top
+//    under the player shared/snapped rule, expanding adjacency outward.
+// If the flat shared level is not placeable and the layout is a single-storey
+// one, a STEPPED plan is tried (base-blueprints.planSteppedBlueprint): per-
+// foundation half-wall (1.5 m) tops following the terrain, adjacent steps of
+// at most one level, step walls + a door per level-region. The stepped
+// blueprint is returned as `blueprint` (it carries blueprint.levels); the
+// caller must stamp THAT blueprint. `baseY` stays the level-0 benchmark.
+// STEPPED blueprints (already carrying levels) validate their own levels via
+// base-blueprints.resolveSteppedLevel (recovering the same baseY).
+// Returns { ok, baseY, peak, low, order, unplaceable?, stepped, levels?, tops?,
+//           blueprint?, geometry }. Commands' planner, fitBlueprintToSite and
+// ConstructionRuntime all call this so the blueprint level is achievable with
+// ordinary player foundation rules (never the old 4.5 m bot-only relief).
+function resolveBlueprintLevel(blueprint, placement, heightAt, existingBuilds = []) {
+  if (typeof heightAt !== 'function') return { ok: false, reason: 'no_terrain_sampler' };
+  const p = { x: Number(placement && placement.x), z: Number(placement && placement.z), yaw: Number.isFinite(Number(placement && placement.yaw)) ? Number(placement.yaw) : 0 };
+  if (![p.x, p.z, p.yaw].every(Number.isFinite)) return { ok: false, reason: 'bad_placement' };
+  // Already-stepped blueprint: verify its assigned levels at this site.
+  if (typeof blueprints.foundationLevelsOf === 'function' && blueprints.foundationLevelsOf(blueprint)) {
+    const r = blueprints.resolveSteppedLevel(blueprint, p, heightAt, existingBuilds);
+    if (!r.ok) return r;
+    return { ...r, mode: 'stepped', blueprint, geometry: blueprints.worldGeometry(blueprint, p) };
+  }
+  const geo = blueprints.worldGeometry(blueprint, p);
+  const fits = [];
+  for (const f of geo.foundations) {
+    const fit = foundationTerrainFit(f.poly, heightAt);
+    if (!fit.ok) return { ok: false, reason: 'no_terrain_support', foundation: f.partId };
+    let cx = 0, cz = 0; for (const q of f.poly) { cx += q[0]; cz += q[1]; }
+    cx /= f.poly.length; cz /= f.poly.length;
+    const part = blueprint.parts.find((x) => x.id === f.partId);
+    fits.push({ partId: f.partId, type: part ? part.type : 'foundation_sq', poly: f.poly, fit, cx, cz });
+  }
+  if (!fits.length) return { ok: false, reason: 'no_foundations' };
+  const peak = Math.max(...fits.map((f) => f.fit.high));
+  const low = Math.min(...fits.map((f) => f.fit.low));
+  const baseY = peak + 0.3;
+  const installed = [];
+  for (const b of existingBuilds || []) if (b && b.d && (b.type === 'foundation_sq' || b.type === 'foundation_tri')) installed.push(b);
+  const pending = fits.slice();
+  const order = [];
+  let flatOk = true;
+  while (pending.length) {
+    let pick = -1, pickRule = null;
+    for (let k = 0; k < pending.length; k++) {
+      const f = pending[k];
+      const rule = foundationTopRule(f.poly, f.cx, f.cz, baseY, heightAt, installed);
+      if (!rule.ok) continue;
+      if (pick < 0) { pick = k; pickRule = rule; continue; }
+      const cur = pending[pick];
+      const cf = pickRule.mode === 'local' ? 0 : 1, ff = rule.mode === 'local' ? 0 : 1;
+      if (ff < cf || (ff === cf && f.fit.high > cur.fit.high + 1e-9)) { pick = k; pickRule = rule; }
+    }
+    if (pick < 0) {
+      flatOk = false;
+      const unplaceable = pending.map((f) => {
+        const rule = foundationTopRule(f.poly, f.cx, f.cz, baseY, heightAt, installed);
+        return { partId: f.partId, localHigh: +f.fit.high.toFixed(3), localLow: +f.fit.low.toFixed(3), slope: +f.fit.slope.toFixed(3), checks: rule.detail && rule.detail.checks || null, nearSame: rule.detail && rule.detail.nearSame || null };
+      });
+      // Fallback: stepped half-wall levels for single-storey layouts. Flat
+      // sites never reach this branch, so their results stay byte-identical.
+      if (typeof blueprints.planSteppedBlueprint === 'function') {
+        const plan = blueprints.planSteppedBlueprint(blueprint, p, heightAt);
+        if (plan.ok) {
+          const steppedLevel = blueprints.resolveSteppedLevel(plan.blueprint, p, heightAt, existingBuilds);
+          if (steppedLevel.ok) {
+            return { ...steppedLevel, mode: 'stepped', blueprint: plan.blueprint, geometry: blueprints.worldGeometry(plan.blueprint, p) };
+          }
+        }
+      }
+      return { ok: false, reason: 'foundations_not_shared_level_placeable', baseY, peak, low, order, unplaceable };
+    }
+    const f = pending.splice(pick, 1)[0];
+    order.push(f.partId);
+    installed.push({ uid: 'plan:' + f.partId, type: f.type, d: { x: f.cx, z: f.cz, top: baseY } });
+  }
+  return { ok: true, mode: 'flat', stepped: false, baseY, peak, low, order, geometry: geo };
+}
 
 // Which carried tool does the main gathering phase use for a target class?
 // Stone tools (the crafted bootstrap tier) are preferred; metal tools are
@@ -85,15 +186,18 @@ function pointPolyDist(x, z, poly) {
   return best;
 }
 
-// Pure terrain fit for any generated single- or multi-storey target. This is
-// the SAME rule /basegen uses (planBlueprintSiteAtYaw / planBlueprintSite in
-// commands.js, which /buildrequest calls with live room obstacles):
-//  - one shared finished floor level, baseY = highest sampled ground + 0.3;
-//  - global sampled relief up to rules.FOUNDATION_MAX_RELIEF (4.5 m);
+// Pure terrain fit for any generated single- or multi-storey target.
+//  - the shared floor level is the PLAYER-LEGAL one (resolveBlueprintLevel):
+//    baseY = highest client-sampled local terrain max + 0.3, and every other
+//    foundation must be placeable at that top by the player shared/snapped
+//    rule (adjacent same-level foundation within 4.5 m, level - tr.max <= 1.5,
+//    tr.max <= level - 0.02, slope <= 0.9, level >= tr.min);
+//  - the dense sample grid still gates the site: global relief <=
+//    FOUNDATION_MAX_RELIEF and every sample dry/in bounds;
 //  - each foundation gets its own deep skirt down to localLow - 0.6 m;
-//  - every foundation footprint and every entrance approach is dry/in bounds,
-//    and every entrance's first two 3-sample rows are checked for the 0.55 m
-//    step-over (rise <= 0.54) and not being buried (rise >= -0.12).
+//  - every entrance approach is dry/in bounds, and every entrance's first two
+//    3-sample rows are checked for the 0.55 m step-over (rise <= 0.54) and not
+//    being buried (rise >= -0.12).
 // options.blockers (optional circles) additionally reject foundations or
 // approach samples they overlap, mirroring /basegen's obstacle preflight.
 function fitBlueprintToSite(blueprint, target, options = {}) {
@@ -106,7 +210,7 @@ function fitBlueprintToSite(blueprint, target, options = {}) {
   const rise = blueprints._internals.foundRise, maxRelief = rules.FOUNDATION_MAX_RELIEF;
   function tryYaw(yaw) {
     const placement = { x: tx, z: tz, yaw };
-    const geo = blueprints.worldGeometry(blueprint, placement);
+    let geo = blueprints.worldGeometry(blueprint, placement);
     let peak = -Infinity, low = Infinity;
     const foundationBottoms = {};
     for (const f of geo.foundations) {
@@ -129,8 +233,34 @@ function fitBlueprintToSite(blueprint, target, options = {}) {
         if (pointPolyDist(Number(b.x), Number(b.z), f.poly) < radius + 0.08) return { ok: false, reason: 'a tree or resource node is in the way of the foundations.' };
       }
     }
-    if (!Number.isFinite(peak) || peak - low > maxRelief + 1e-9) return { ok: false, reason: 'The ground is too steep for one shared floor level here (height range ' + (Number.isFinite(peak) ? (peak - low).toFixed(2) : '?') + ' m).' };
-    const baseY = peak + rise;
+    if (!Number.isFinite(peak)) return { ok: false, reason: 'The ground is too steep for one shared floor level here (height range ? m).' };
+    // Player parity: the shared top — or, for a single-storey layout whose
+    // shared level is not placeable, a stepped half-wall plan — must be
+    // achievable with the client's foundation height rule.
+    const densePeak = peak;
+    const flatLevel = resolveBlueprintLevel(blueprint, placement, sampler);
+    let level = flatLevel;
+    let bp = blueprint;
+    // Flat shared-level rule: keep the original global relief gate. A stepped
+    // plan deliberately spans more relief, so the gate does not apply to it.
+    if (level.ok && !level.stepped && peak - low > maxRelief + 1e-9) {
+      level = { ok: false, reason: 'foundations_not_shared_level_placeable', baseY: peak + 0.3, peak, low };
+    }
+    if (!level.ok) {
+      // resolveBlueprintLevel already tried the stepped plan for single-storey layouts.
+      const firstStuck = level.unplaceable && level.unplaceable[0];
+      return { ok: false, reason: level.reason === 'foundations_not_shared_level_placeable'
+        ? 'The shared floor level at ' + level.baseY.toFixed(2) + ' m is not placeable by the player foundation rule' + (firstStuck ? ' (foundation ' + firstStuck.partId + ': ground ' + firstStuck.localHigh + '..' + firstStuck.localLow + ' m, slope ' + firstStuck.slope + ')' : '') + '.'
+        : 'The terrain cannot support the player-legal foundation level (' + level.reason + ').' };
+    }
+    if (level.blueprint && level.blueprint !== blueprint) {
+      // Stepped plan: stamp the stepped blueprint; its extra doors add approach
+      // samples, so rebuild the world geometry and its foundation bottoms.
+      bp = level.blueprint;
+      geo = blueprints.worldGeometry(bp, placement);
+    }
+    const baseY = level.baseY;
+    peak = level.peak != null ? level.peak : peak;
     let maxRise = -Infinity;
     const seen = new Map();
     for (const p of geo.approach) {
@@ -139,7 +269,7 @@ function fitBlueprintToSite(blueprint, target, options = {}) {
       if (!Number.isFinite(h) || h <= 0.2) return { ok: false, reason: 'An entrance would open onto water or shore.' };
       const idx = seen.get(p.entranceId) || 0; seen.set(p.entranceId, idx + 1);
       if (idx < 6) {
-        const head = baseY - h;
+        const head = baseY + (Number(p.top) || 0) - h;
         if (head > maxRise) maxRise = head;
         if (head > 0.54 + 1e-9) return { ok: false, reason: 'A doorway opens onto ground too far below its threshold for the 0.55 m step-over.' };
         if (head < -0.12) return { ok: false, reason: 'A doorway is buried below higher ground.' };
@@ -150,7 +280,8 @@ function fitBlueprintToSite(blueprint, target, options = {}) {
       }
     }
     placement.baseY = baseY; placement.foundationBottoms = foundationBottoms;
-    return { ok: true, yaw, baseY, peak, low, maxRise, placement, geometry: geo };
+    return { ok: true, yaw, baseY, peak, low, densePeak, maxRise, order: level.order, placement, geometry: geo,
+      blueprint: bp, stepped: !!level.stepped, levels: level.levels || null, tops: level.tops || null };
   }
   let lastReason = 'no valid foundation site for this blueprint at that spot';
   const first = tryYaw(preferred); if (first.ok) return first; lastReason = first.reason;
@@ -168,13 +299,26 @@ function fitBlueprintToSite(blueprint, target, options = {}) {
 // build-cost tables. Pure computation; no world mutation and no item minting.
 // The bot economy is: rock + torch starter kit -> rock-only bootstrap
 // (420 wood + 200 stone) -> craft & equip Stone Axe + Stone Pickaxe -> main
-// gathering at the stone 75% yield -> craft/install the full package (old
-// required pieces + Sleeping Bag 30 cloth + Tool Cupboard 1000 wood).
+// gathering at the stone 75% yield -> craft/install the full package:
+//  - every required blueprint part and deployable;
+//  - ONE REAL SLEEPING BAG PER LIVING CREW MEMBER (max(crew, reserved rest
+//    slots), 30 cloth each; a single builder still needs one);
+//  - one real code_lock per required door (100 metal -> 100 metal_ore mined and
+//    smelted in the real furnace, plus the furnace fuel wood).
 function blueprintDemand(blueprint, crewSize = 1) {
   const crew = Math.max(1, Math.min(MAX_CREW, Math.floor(Number(crewSize) || 1)));
   const wanted = { build_plan: crew, stone_axe: crew, stone_pickaxe: crew };
   for (const part of blueprint.parts) for (const [item, n] of Object.entries(pieces.buildCost(part.type, 'wood') || {})) wanted[item] = (wanted[item] || 0) + n;
-  for (const slot of blueprint.slots) if (slot.required) { const t = validTargetType(slot); if (t) wanted[t] = (wanted[t] || 0) + 1; }
+  let reservedBags = 0, doorCount = 0;
+  for (const slot of blueprint.slots) {
+    if (!slot.required) continue;
+    const t = validTargetType(slot); if (!t) continue;
+    if (t === 'sleeping_bag') { reservedBags++; continue; }
+    if (t === 'door') doorCount++;
+    wanted[t] = (wanted[t] || 0) + 1;
+  }
+  if (reservedBags > 0) wanted.sleeping_bag = (wanted.sleeping_bag || 0) + Math.max(crew, reservedBags);
+  if (doorCount > 0) wanted.code_lock = (wanted.code_lock || 0) + doorCount;
   const plan = new ProductionPlanner({ stock: {} }).plan(wanted);
   const rawNeeds = { ...plan.rawNeeds };
   // Bootstrap stage (rock, 50% yield): enough wood for both stone tools plus
@@ -204,6 +348,7 @@ function blueprintDemand(blueprint, crewSize = 1) {
     cloth: { tool: null, need: clothNeed, hempPlants: Math.ceil(clothNeed / rules.HEMP_REWARD.count - 1e-9), perPlant: rules.HEMP_REWARD.count },
   };
   return { crewSize: crew, items: wanted, rawNeeds, operations: plan.operations, gaps: plan.gaps, ok: plan.ok,
+    sleepingBags: reservedBags > 0 ? Math.max(crew, reservedBags) : 0, codeLocks: doorCount, smelting: plan.furnace.slice(),
     tools: { ...TOOL_TIER }, bootstrap, harvest,
     estimatedNodeHits: { bootstrap: { tree: bootWoodHits, stone: bootStoneHits }, main: plan.estimatedNodeHits } };
 }
@@ -245,6 +390,15 @@ class ConstructionRuntime {
     for (const c of Object.values(site.ledger.claims || {})) if (c && c.key === key) return true;
     return false;
   }
+  // A physical gather target is exclusive regardless of which phase's order
+  // key names it: an equipped member's main gather and a bootstrapping
+  // member's rock-only gather must never chop the same tree or mine the same
+  // node concurrently (their keys differ, the world target does not).
+  _targetClaimed(site, target) {
+    if (!target) return false;
+    for (const c of Object.values(site.ledger.claims || {})) if (c && c.meta && c.meta.target === target) return true;
+    return false;
+  }
 
   _event(site, type, data = {}) {
     site.ledger.events.push({ type, at: Date.now(), ...data });
@@ -255,7 +409,95 @@ class ConstructionRuntime {
     site.ledger = { parts: {}, slots: {}, delivered: {}, carried: {}, stock: {}, claims: {}, gapsByBot: {}, navigationBlocks: {}, skipUntil: {},
       failures: [], events: [], required: null, remaining: null, lastError: null, reconciledAt: 0, removals: [], deliveredUid: null };
     for (const part of site.blueprint.parts) site.ledger.parts[part.id] = { state: 'planned', uid: null, type: part.type, role: part.role, storey: part.storey, everInstalled: false };
-    for (const slot of site.blueprint.slots) if (slot.required) { const t = validTargetType(slot); site.ledger.slots[slot.id] = { state: 'planned', uid: null, type: t, role: slot.role || slot.category || 'slot', everInstalled: false }; }
+    for (const def of this._slotDefs(site)) {
+      site.ledger.slots[def.id] = { state: 'planned', uid: null, type: def.type, role: def.role, everInstalled: false,
+        ...(def.bag ? { bagIndex: def.bagIndex, assignedBot: def.assignedBot } : {}),
+        ...(def.door ? { locked: false, crewAuthorized: false, missingCrew: [] } : {}) };
+    }
+  }
+
+  // Which living crew member owns the bag slot: its assigned bot while alive,
+  // otherwise the lead/first living member (a dead member must not deadlock the
+  // base). Already-installed bags stay counted under their crew owner.
+  _bagAssignee(site, def) {
+    const live = this._crewRecs(site);
+    if (!live.length) return def.assignedBot || site.owner;
+    if (live.some((r) => r.id === def.assignedBot)) return def.assignedBot;
+    return live[0].id;
+  }
+
+  // Required slot instances. The blueprint reserves its own rest slot(s); a
+  // crew of N living bots gets N bag instances (max(crew, reserved rest slots)),
+  // each assigned to one member in crew order. The first reserved bag keeps
+  // its exact blueprint pose; extra bags use deterministic free poses from
+  // base-blueprints.planCrewBagPoses (ground-floor foundations/floors first,
+  // then single-storey roofs), with a dry-ground ring as the last resort.
+  _slotDefs(site) {
+    const bp = site.blueprint, crew = this._crewIds(site);
+    const restSlots = bp.slots.filter((s) => s.required && validTargetType(s) === 'sleeping_bag');
+    const totalBags = restSlots.length ? Math.max(crew.length, restSlots.length) : 0;
+    const extras = totalBags > restSlots.length ? this._extraBagPoses(site, totalBags - restSlots.length) : [];
+    const bagDefs = [];
+    for (let i = 0; i < totalBags; i++) {
+      const assignedBot = crew[i % crew.length];
+      if (i < restSlots.length) {
+        const s = restSlots[i];
+        bagDefs.push({ id: s.id, type: 'sleeping_bag', role: s.role || 'rest', pose: { ...s.pose }, hostPartId: s.pose.hostPartId, bag: true, bagIndex: i, assignedBot, roof: false, ground: false, blueprintSlot: s });
+      } else {
+        const ex = extras[i - restSlots.length];
+        if (!ex) continue;
+        bagDefs.push({ id: restSlots[0].id + ':' + (i + 1), type: 'sleeping_bag', role: 'rest', pose: ex.world ? { x: 0, z: 0, base: 0, yaw: 0 } : ex.pose, world: ex.world || null,
+          hostPartId: ex.hostPartId || null, bag: true, bagIndex: i, assignedBot, roof: ex.roof === true, ground: ex.ground === true, blueprintSlot: null });
+      }
+    }
+    const defs = []; let bagsAdded = false;
+    for (const slot of bp.slots) {
+      if (!slot.required) continue;
+      const type = validTargetType(slot);
+      if (type === 'sleeping_bag') { if (!bagsAdded) { defs.push(...bagDefs); bagsAdded = true; } continue; }
+      defs.push({ id: slot.id, type, role: slot.role || slot.category || 'slot', pose: { ...slot.pose }, hostPartId: slot.pose.hostPartId, bag: false, door: type === 'door', blueprintSlot: slot });
+    }
+    if (!bagsAdded) defs.push(...bagDefs);
+    return defs;
+  }
+
+  _extraBagPoses(site, count) {
+    if (site._extraBags && site._extraBags.count === count) return site._extraBags.list;
+    let list = [];
+    try {
+      const planned = blueprints.planCrewBagPoses(site.blueprint, count);
+      list = planned.map((q) => ({ pose: q.pose, hostPartId: q.hostPartId, roof: q.roof === true, ground: false }));
+    } catch (e) { list = []; }
+    if (list.length < count) {
+      // Ground overflow around the footprint (only for very large crews: the
+      // compact interior + single-storey roofs hold nine bags).
+      const heightAt = this.runtime.worldView && this.runtime.worldView.heightAt;
+      if (typeof heightAt === 'function') {
+        const polys = site.blueprint.parts.filter((p) => p.role === 'foundation').map((p) => p.d.poly.map(([x, z]) => blueprints.transformXZ(x, z, site.placement)));
+        let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+        for (const poly of polys) for (const [x, z] of poly) { minX = Math.min(minX, x); maxX = Math.max(maxX, x); minZ = Math.min(minZ, z); maxZ = Math.max(maxZ, z); }
+        if (Number.isFinite(minX)) {
+          const candidates = [];
+          for (let x = minX - 0.2; x <= maxX + 0.2 + 1e-6; x += 1.3) candidates.push([Math.round(x * 1000) / 1000, Math.round((maxZ + 1.25) * 1000) / 1000], [Math.round(x * 1000) / 1000, Math.round((minZ - 1.25) * 1000) / 1000]);
+          for (const ring of GROUND_BAG_RING) {
+            for (let x = minX - ring; x <= maxX + ring + 1e-6; x += 1.3) candidates.push([Math.round(x * 1000) / 1000, Math.round((maxZ + ring + 0.35) * 1000) / 1000], [Math.round(x * 1000) / 1000, Math.round((minZ - ring - 0.35) * 1000) / 1000]);
+            for (let z = minZ + 0.4; z <= maxZ - 0.4 + 1e-6; z += 1.3) candidates.push([Math.round((minX - ring - 0.35) * 1000) / 1000, Math.round(z * 1000) / 1000], [Math.round((maxX + ring + 0.35) * 1000) / 1000, Math.round(z * 1000) / 1000]);
+          }
+          const lim = terrain.WORLD_SIZE / 2 - 2;
+          for (const [x, z] of candidates) {
+            if (list.length >= count) break;
+            if (Math.abs(x) > lim || Math.abs(z) > lim) continue;
+            if (polys.some((poly) => pointPolyDist(x, z, poly) < 0.45)) continue;
+            if (list.some((q) => q.world && Math.hypot(q.world.x - x, q.world.z - z) < 1.15)) continue;
+            const g = Number(heightAt(x, z));
+            if (!Number.isFinite(g) || g <= 0.2) continue;
+            list.push({ pose: { x: 0, z: 0, base: 0, yaw: 0 }, world: { x, z, base: g, yaw: 0 }, hostPartId: null, ground: true, roof: false });
+          }
+        }
+      }
+    }
+    site._extraBags = { count, list };
+    return list;
   }
 
   normalizeSources(raw, storedCatalog = null) {
@@ -313,6 +555,9 @@ class ConstructionRuntime {
     const p = options.placement || {};
     const placement = { x: Number(p.x), z: Number(p.z), yaw: Number.isFinite(Number(p.yaw)) ? Number(p.yaw) : 0, baseY: Number(p.baseY) };
     if (![placement.x, placement.z, placement.yaw, placement.baseY].every(Number.isFinite)) return { ok: false, reason: 'bad_placement' };
+    // Per-foundation terrain skirts from the fit are part of the site plan
+    // (absolute bottoms; a stepped base has a different skirt under each level).
+    if (p.foundationBottoms && typeof p.foundationBottoms === 'object') placement.foundationBottoms = clone(p.foundationBottoms);
     const owner = String(options.owner || '');
     const rec = r.get(owner);
     if (!rec) return { ok: false, reason: 'unknown_owner' };
@@ -329,6 +574,24 @@ class ConstructionRuntime {
       const c = r.get(id);
       if (!c) return { ok: false, reason: 'unknown_crew_member', botId: id };
       if (c.player.alive === false || !(c.player.health > 0)) return { ok: false, reason: 'dead_crew_member', botId: id };
+    }
+    const origin = typeof options.origin === 'string' && options.origin ? options.origin.slice(0, 32) : 'direct';
+    // Command-started sites (/buildrequest, /groupbuild) come from the older
+    // dense-grid planner in commands.js, whose baseY can sit a few decimetres
+    // above the client-sampled local terrain max. Re-resolve the PLAYER-LEGAL
+    // shared level here (same helper commands.js can call) so the first
+    // foundation is actually placeable under the player rules. Direct/probe
+    // sites keep the caller's explicit placement (so a deliberately illegal
+    // top is refused by the build action itself, never silently rewritten).
+    if (origin === 'buildrequest' || origin === 'groupbuild') {
+      const heightAt = this.runtime.worldView && this.runtime.worldView.heightAt;
+      const level = resolveBlueprintLevel(blueprint, placement, heightAt, [...room.world.builds.values()]);
+      if (!level.ok) return { ok: false, reason: level.reason || 'terrain_not_player_legal', detail: { placement, baseY: level.baseY, unplaceable: level.unplaceable || null } };
+      placement.baseY = level.baseY;
+      // A flat request that only fits as a stepped base is upgraded here: the
+      // site then builds the returned stepped blueprint (levels + step walls +
+      // one entrance per level-region) through the same real build actions.
+      if (level.blueprint && level.blueprint !== blueprint) blueprint = level.blueprint;
     }
     // A target may not be dropped on top of existing structures. Check only
     // footprint overlap with real builds; nothing is modified here.
@@ -360,10 +623,11 @@ class ConstructionRuntime {
       status: 'active', paused: false, speed: Math.max(0.5, Math.min(8, Number(options.speed) || 2.8)),
       // Provenance for inspection. Older saves may still say 'builddemo';
       // new sites are always 'buildrequest' (or direct/probe fixtures).
-      origin: typeof options.origin === 'string' && options.origin ? options.origin.slice(0, 32) : 'direct',
+      origin,
+      lockCode: crewLockCode({ id, blueprint }),
       temporary: options.temporary === true,
       requestedBy: typeof options.requestedBy === 'string' && options.requestedBy ? options.requestedBy.slice(0, 64) : null,
-      stats: { ordersStarted: 0, ordersDone: 0, ordersFailed: 0, gathers: 0, crafts: 0, smelts: 0, deliveries: 0, partsInstalled: 0, slotsInstalled: 0, removals: 0, reopened: 0, approachBlocks: 0, completedAt: null,
+      stats: { ordersStarted: 0, ordersDone: 0, ordersFailed: 0, gathers: 0, crafts: 0, smelts: 0, deliveries: 0, partsInstalled: 0, slotsInstalled: 0, removals: 0, reopened: 0, approachBlocks: 0, locksInstalled: 0, lockReopens: 0, completedAt: null,
         bootstrap: { rockTreeHits: 0, rockStoneHits: 0, toolsCrafted: [], toolsEquipped: [], completedAt: null } },
     };
     this._initLedger(site);
@@ -387,11 +651,13 @@ class ConstructionRuntime {
     if (STAIRS.has(t)) return near(a.cx, exp.cx) && near(a.cz, exp.cz) && near(a.base, exp.base, 0.015) && near(a.maxY, exp.maxY, 0.02) && angleDiff(a.yaw, exp.yaw) < 0.03;
     return false;
   }
-  _expectedSlot(site, slot) {
-    const [x, z] = blueprints.transformXZ(slot.pose.x, slot.pose.z, site.placement);
-    return { type: validTargetType(slot), x, z, base: slot.pose.base + site.placement.baseY, yaw: slot.pose.yaw + site.placement.yaw };
+  _expectedSlot(site, def) {
+    if (def.world) return { type: def.type, x: def.world.x, z: def.world.z, base: def.world.base, yaw: def.world.yaw };
+    const pose = def.pose || { x: 0, z: 0, base: 0, yaw: 0 };
+    const [x, z] = blueprints.transformXZ(pose.x, pose.z, site.placement);
+    return { type: def.type, x, z, base: (Number(pose.base) || 0) + site.placement.baseY, yaw: (Number(pose.yaw) || 0) + site.placement.yaw };
   }
-  _matchSlot(slot, exp, rec) {
+  _matchSlot(def, exp, rec) {
     if (!rec) return false;
     // Blueprint door slots accept the whole non-tiered door family; bots still
     // craft/install the historical Wood Door id `door` as the default.
@@ -440,19 +706,56 @@ class ConstructionRuntime {
 
     const deploys = [...world.deployables.values()].filter((d) => crewSet.has(d.owner));
     const usedD = new Set(), slots = {};
-    for (const slot of bp.slots) {
-      if (!slot.required) continue;
-      const exp = this._expectedSlot(site, slot), old = L.slots[slot.id] || { everInstalled: false };
+    const livingIds = crewRecs.map((r) => r.id);
+    for (const def of this._slotDefs(site)) {
+      const exp = this._expectedSlot(site, def), old = L.slots[def.id] || { everInstalled: false };
       let uid = null;
-      if (old.uid) { const d = world.deployables.get(old.uid); if (d && !usedD.has(d.uid) && crewSet.has(d.owner) && this._matchSlot(slot, exp, d)) uid = d.uid; }
-      if (!uid) for (const d of deploys) { if (usedD.has(d.uid)) continue; if (this._matchSlot(slot, exp, d)) { uid = d.uid; break; } }
+      if (old.uid) { const d = world.deployables.get(old.uid); if (d && !usedD.has(d.uid) && crewSet.has(d.owner) && this._matchSlot(def, exp, d)) uid = d.uid; }
+      if (!uid) for (const d of deploys) { if (usedD.has(d.uid)) continue; if (this._matchSlot(def, exp, d)) { uid = d.uid; break; } }
       if (uid) usedD.add(uid);
-      slots[slot.id] = { state: uid ? 'installed' : 'planned', uid, type: exp.type, role: slot.role || slot.category || 'slot', everInstalled: !!(uid || old.everInstalled) };
-      if (old.uid && !uid) {
-        site.stats.removals++; this._event(site, 'slot_missing', { slotId: slot.id, uid: old.uid });
-        this.runtime.record('construction:slot_missing', { siteId: site.id, slotId: slot.id, uid: old.uid });
+      const rec = uid ? world.deployables.get(uid) : null;
+      let state = uid ? 'installed' : 'planned';
+      const entry = { state, uid, type: exp.type, role: def.role, everInstalled: !!(uid || old.everInstalled) };
+      if (def.bag) { entry.bagIndex = def.bagIndex; entry.assignedBot = this._bagAssignee(site, def); entry.owner = rec ? rec.owner : null; }
+      if (def.door) {
+        // A door is complete only when it carries a real code lock set to the
+        // site's crew code. A door without one stays physically installed but
+        // the slot is 'unlocked', so the site is NOT complete and the lock
+        // order (real lock_door action + code_lock cost) reopens the work.
+        const lock = rec && rec.data && rec.data.lock;
+        const locked = !!(uid && lock && lock.locked === true && String(lock.code) === site.lockCode);
+        if (uid && !locked) state = 'unlocked';
+        entry.state = state;
+        entry.locked = locked;
+        if (locked) {
+          const auth = Array.isArray(lock.authorized) ? lock.authorized.slice() : [];
+          entry.lockAuthorized = auth;
+          entry.missingCrew = livingIds.filter((id) => !auth.includes(id));
+          entry.crewAuthorized = entry.missingCrew.length === 0;
+        } else { entry.lockAuthorized = []; entry.missingCrew = livingIds.slice(); entry.crewAuthorized = false; }
+        if (old.uid && uid) {
+          if (old.state === 'installed' && state === 'unlocked') {
+            site.stats.lockReopens = (site.stats.lockReopens || 0) + 1;
+            this._event(site, 'lock_missing', { slotId: def.id, uid, reason: !lock ? 'no_lock' : (!lock.locked ? 'unlocked' : 'wrong_code') });
+            this.runtime.record('construction:lock_missing', { siteId: site.id, slotId: def.id, uid });
+          } else if (old.state !== 'installed' && state === 'installed') {
+            site.stats.locksInstalled = (site.stats.locksInstalled || 0) + 1;
+            this._event(site, 'lock_installed', { slotId: def.id, uid });
+            this.runtime.record('construction:lock_installed', { siteId: site.id, slotId: def.id, uid, code: site.lockCode });
+          }
+          if (state === 'installed' && old.crewAuthorized === false && entry.crewAuthorized) {
+            const crewAuthorized = entry.lockAuthorized.filter((id) => livingIds.includes(id));
+            this._event(site, 'door_authorized', { slotId: def.id, uid, crewAuthorized });
+            this.runtime.record('construction:door_authorized', { siteId: site.id, slotId: def.id, uid, crewAuthorized });
+          }
+        }
       }
-      if (uid && !old.uid && old.everInstalled) this._event(site, 'slot_reinstalled', { slotId: slot.id, uid });
+      slots[def.id] = entry;
+      if (old.uid && !uid) {
+        site.stats.removals++; this._event(site, 'slot_missing', { slotId: def.id, uid: old.uid });
+        this.runtime.record('construction:slot_missing', { siteId: site.id, slotId: def.id, uid: old.uid });
+      }
+      if (uid && !old.uid && old.everInstalled) this._event(site, 'slot_reinstalled', { slotId: def.id, uid });
     }
     L.slots = slots;
 
@@ -481,7 +784,13 @@ class ConstructionRuntime {
   _allInstalled(site) {
     const L = site.ledger;
     for (const id of Object.keys(L.parts)) { const p = L.parts[id]; if (p.state !== 'installed' || !p.supported) return false; }
-    for (const id of Object.keys(L.slots)) if (L.slots[id].state !== 'installed') return false;
+    for (const id of Object.keys(L.slots)) {
+      const s = L.slots[id];
+      if (s.state !== 'installed') return false;
+      // Locked doors are only complete once every living crew member is on the
+      // real lock authorization list (through the real authorize_door action).
+      if (s.crewAuthorized === false) return false;
+    }
     return true;
   }
 
@@ -492,9 +801,17 @@ class ConstructionRuntime {
     // stone tools (bootstrap equipment, never deposited). Count the missing
     // kits per member; build_plan first so its craft operation is the first
     // dependency-free op for a fresh single-builder site.
-    const crew = options.empty ? [] : this._crewRecs(site);
+    // In a MIXED crew (some members already equipped, others still in their
+    // own rock -> stone bootstrap) the main-phase plan covers only the ready
+    // members: a bootstrapping member's carried wood/stone is earmarked for
+    // their own plan + tools, and their kit is produced by their own
+    // bootstrap orders, never demanded or crafted on their behalf.
+    const split = options.empty ? null : this._bootstrapSplit(site);
+    const mixed = !!(split && split.ready.length && split.booting.length);
+    const crew = options.empty ? [] : (mixed ? split.ready : split.crew);
     const lanes = options.empty ? 1 : Math.max(1, crew.length);
-    const planStock = options.empty ? 0 : ((L.stock && L.stock.build_plan) || 0);
+    const stock = options.empty ? null : this._mainStock(site, split);
+    const planStock = options.empty ? 0 : ((stock && stock.build_plan) || 0);
     const wantPlans = Math.max(options.forcePlan ? 1 : 0, lanes - planStock);
     if (wantPlans > 0) wanted.build_plan = wantPlans;
     for (const tool of BOOTSTRAP_TOOLS) {
@@ -505,10 +822,20 @@ class ConstructionRuntime {
       if (!options.empty && L.parts[part.id] && L.parts[part.id].state === 'installed') continue;
       for (const [item, n] of Object.entries(pieces.buildCost(part.type, 'wood') || {})) wanted[item] = (wanted[item] || 0) + n;
     }
-    for (const slot of bp.slots) {
-      if (!slot.required) continue;
-      if (!options.empty && L.slots[slot.id] && L.slots[slot.id].state === 'installed') continue;
-      const t = validTargetType(slot); if (t) wanted[t] = (wanted[t] || 0) + 1;
+    for (const def of this._slotDefs(site)) {
+      const l = L.slots[def.id];
+      if (def.door) {
+        if (!options.empty && l && l.state === 'installed') continue;
+        const rec = !options.empty && l && l.uid ? this.room.world.deployables.get(l.uid) : null;
+        const physicalDoor = !!(rec && pieces.isDoorType(rec.type));
+        if (options.empty || !physicalDoor) wanted[def.type] = (wanted[def.type] || 0) + 1;
+        // Real code_lock cost: needed whenever there is no lock hardware yet
+        // (a mounted-but-unlocked lock only needs its code set by lock_door).
+        if (options.empty || !(rec && rec.data && rec.data.lock)) wanted.code_lock = (wanted.code_lock || 0) + 1;
+        continue;
+      }
+      if (!options.empty && l && l.state === 'installed') continue;
+      wanted[def.type] = (wanted[def.type] || 0) + 1;
     }
     return wanted;
   }
@@ -516,7 +843,7 @@ class ConstructionRuntime {
     const wanted = this._wanted(site, {});
     const actor = rec || this.runtime.get(site.owner) || this._crewRecs(site)[0] || null;
     const tools = { wood: pickWoodTool(actor), node: pickNodeTool(actor) };
-    const planner = new ProductionPlanner({ stock: { ...site.ledger.stock }, tools });
+    const planner = new ProductionPlanner({ stock: this._mainStock(site), tools });
     const plan = planner.plan(wanted);
     site.ledger.remaining = { items: wanted, rawNeeds: { ...plan.rawNeeds }, operations: clone(plan.operations), gaps: clone(plan.gaps), ok: plan.ok,
       tools, estimatedNodeHits: clone(plan.estimatedNodeHits) };
@@ -655,43 +982,171 @@ class ConstructionRuntime {
     const kind = part.role === 'foundation' ? 0 : (part.role === 'wall' ? 1 : (part.role === 'slab' ? 2 : 3));
     return [part.storey || 0, kind];
   }
-  _tryInstallSlot(site, rec, slot, chests, now) {
-    const L = site.ledger, l = L.slots[slot.id];
+  _tryInstallSlot(site, rec, def, chests, now) {
+    const L = site.ledger, l = L.slots[def.id];
     if (!l || l.state === 'installed') return null;
-    const key = 'slot:' + slot.id;
+    // Every sleeping bag is placed by its assigned crew member; the blueprint's
+    // own rest slot is crew[0]'s bag, extras follow crew order.
+    if (def.bag && this._bagAssignee(site, def) !== rec.id) return null;
+    // A physically installed door with a missing/invalid lock is handled by the
+    // lock order, never by placing a second door.
+    if (def.door && l.uid) return null;
+    const key = 'slot:' + def.id;
     if ((L.skipUntil[key] || 0) > now) return null;
     if (this._hasClaimKey(site, key)) return null;
-    const host = L.parts[slot.pose.hostPartId];
-    if (!host || host.state !== 'installed' || !host.uid) return null;
-    const hostRec = this.room.world.builds.get(host.uid); if (!hostRec || !this._crewSet(site).has(hostRec.owner)) return null;
-    const type = validTargetType(slot);
-    const wp = this._expectedSlot(site, slot);
+    let hostRec = null;
+    if (!def.ground) {
+      const host = L.parts[def.hostPartId];
+      if (!host || host.state !== 'installed' || !host.uid) return null;
+      hostRec = this.room.world.builds.get(host.uid); if (!hostRec || !this._crewSet(site).has(hostRec.owner)) return null;
+    }
+    const type = def.type;
+    const wp = this._expectedSlot(site, def);
+    // Another living body standing on the real placement footprint: first ask
+    // that crew member to walk aside (ordinary body clearance, real goto).
+    const blocker = this.runtime.actions && typeof this.runtime.actions.placeBodyBlocker === 'function' ? this.runtime.actions.placeBodyBlocker(type, wp.x, wp.z, wp.base, wp.yaw, rec.id) : null;
+    if (blocker) return this._stepAsideDispatch(site, blocker.id, rec, def.id, now) || null;
     const withdraw = this._withdrawPlan(rec, { [type]: 1 }, chests);
     if (!withdraw) return null;
     const door = pieces.isDoorType(type);
     const radius = deployRadius(type);
     let tx, tz, point, reach, standoff, standY;
     if (door) {
-      if (hostRec.type !== 'wall_doorway') return null;
+      if (!hostRec || hostRec.type !== 'wall_doorway') return null;
       tx = Number(hostRec.d.cx); tz = Number(hostRec.d.cz);
       point = [tx, Number(hostRec.d.base) + 1, tz]; reach = DOOR_REACH; standoff = 1.7; standY = Number(hostRec.d.base);
+    } else if (def.ground) {
+      tx = wp.x; tz = wp.z; point = [tx, wp.base + 0.5, tz]; reach = FURNACE_REACH; standoff = placeStandoff(type); standY = wp.base;
     } else {
       if (!['foundation_sq', 'foundation_tri', 'floor_sq', 'floor_tri'].includes(hostRec.type)) return null;
       if (!near(hostRec.d.top, wp.base, 0.03)) return null;
-      tx = wp.x; tz = wp.z; point = [tx, Number(hostRec.d.top) + 0.5, tz]; reach = FURNACE_REACH; standoff = 1.6; standY = Number(hostRec.d.top);
+      // Ring standoff = exact body clearance for the real footprint plus the
+      // navigator's inward snap tolerance (sleeping bags need ~2.02 m; a 1.6 m
+      // ring clips their long-axis corners with a 0.59 m body).
+      tx = wp.x; tz = wp.z; point = [tx, Number(hostRec.d.top) + 0.5, tz]; reach = FURNACE_REACH; standoff = placeStandoff(type);
+      // Extra crew bags may sit on a single-storey roof: the bot places them
+      // from a ground stance within the shared 8 m reach (no stair route).
+      standY = def.roof ? undefined : Number(hostRec.d.top);
     }
-    const pf = this._preflight(rec, tx, tz, point, reach, standoff, standY, { minSelfDist: radius + 0.35, allowCloseFallback: true });
+    // minSelfDist matches the real placement body rule: the placer's centre
+    // must clear the piece's half-diagonal/circle + client body radius; the
+    // ring stance starts at 1.6 m (1.8 m for sleeping bags), clear of it.
+    const pf = this._preflight(rec, tx, tz, point, reach, standoff, standY, { minSelfDist: placeSelfClearance(type), allowCloseFallback: true });
     if (!pf.ok) {
       L.navigationBlocks[key] = { reason: pf.reason, blockedGates: pf.blockedGates || [], at: now };
       return null;
     }
     delete L.navigationBlocks[key];
-    const steps = [...withdraw.steps, { type: 'place', kind: type, hostUid: host.uid, x: wp.x, z: wp.z, yaw: wp.yaw, label: 'Install ' + type + ' (' + slot.id + ')' }];
-    return this._startOrder(site, rec, { kind: 'install_slot', key, label: 'Install ' + type + ' ' + slot.id, steps });
+    const place = { type: 'place', kind: type, x: wp.x, z: wp.z, yaw: wp.yaw, label: 'Install ' + type + ' (' + def.id + ')' };
+    if (hostRec) place.hostUid = hostRec.uid;
+    if (def.ground) place.base = wp.base;
+    if (def.roof) place.roof = true;
+    const steps = [...withdraw.steps, place];
+    return this._startOrder(site, rec, { kind: 'install_slot', key, label: 'Install ' + type + ' ' + def.id, steps });
+  }
+
+  // Real code-lock step for a physically installed but unlocked/lock-less door:
+  // the existing lock_door action consumes a real code_lock item when the door
+  // has no hardware; mounted hardware only needs its code set. A stale locked
+  // code is cleared with the existing unlock_door action first.
+  _tryLockSlot(site, rec, def, chests, now) {
+    const L = site.ledger, l = L.slots[def.id];
+    if (!def.door || !l || l.state !== 'unlocked' || !l.uid) return null;
+    const key = 'lock:' + def.id;
+    if ((L.skipUntil[key] || 0) > now) return null;
+    if (this._hasClaimKey(site, key)) return null;
+    const door = this.room.world.deployables.get(l.uid);
+    if (!door || !pieces.isDoorType(door.type) || !this._crewSet(site).has(door.owner)) return null;
+    const d = door.data || {};
+    const tx = Number(d.x), tz = Number(d.z), base = Number(d.base) || 0;
+    if (![tx, tz, base].every(Number.isFinite)) return null;
+    const pf = this._preflight(rec, tx, tz, [tx, base + 1, tz], DOOR_REACH, 1.7, base);
+    if (!pf.ok) { L.navigationBlocks[key] = { reason: pf.reason, blockedGates: pf.blockedGates || [], at: now }; return null; }
+    delete L.navigationBlocks[key];
+    const lock = d.lock, steps = [];
+    if (!lock) {
+      // A lock-less door needs one REAL code_lock item. Crafting it is real
+      // work: 100 metal smelted from real metal ore in the site furnace.
+      const withdraw = this._withdrawPlan(rec, { code_lock: 1 }, chests);
+      if (!withdraw) return null;
+      steps.push(...withdraw.steps);
+      steps.push({ type: 'action', action: 'lock_door', params: { uid: door.uid, code: site.lockCode }, label: 'Install code lock on ' + def.id });
+    } else if (!lock.locked) {
+      // Mounted hardware whose code was cleared: lock_door re-sets the crew code.
+      steps.push({ type: 'action', action: 'lock_door', params: { uid: door.uid, code: site.lockCode }, label: 'Set crew code on ' + def.id });
+    } else if (String(lock.code) !== site.lockCode) {
+      // Locked with a stale code: clear the old hardware code with the real
+      // unlock_door action, then set the crew code (no new item is minted).
+      steps.push({ type: 'action', action: 'unlock_door', params: { uid: door.uid }, label: 'Clear old code on ' + def.id });
+      steps.push({ type: 'action', action: 'lock_door', params: { uid: door.uid, code: site.lockCode }, label: 'Set crew code on ' + def.id });
+    } else return null;
+    return this._startOrder(site, rec, { kind: 'lock_door', key, label: 'Lock door ' + def.id, steps });
+  }
+
+  // Crew authorization at locked site doors: any living member not on a lock's
+  // authorized list walks to the door and enters the site's crew code through
+  // the real authorize_door action (ordinary player-equivalent rule; wrong
+  // code would still zap, ownership grants nothing for free).
+  _doorAuthDispatch(site, rec, now) {
+    const L = site.ledger;
+    for (const def of this._slotDefs(site)) {
+      if (!def.door) continue;
+      const l = L.slots[def.id];
+      if (!l || l.state !== 'installed' || !l.uid || l.crewAuthorized === true) continue;
+      const door = this.room.world.deployables.get(l.uid);
+      const lock = door && door.data && door.data.lock;
+      if (!lock || !lock.locked || String(lock.code) !== site.lockCode) continue;
+      if (Array.isArray(lock.authorized) && lock.authorized.includes(rec.id)) continue;
+      const key = 'doorauth:' + def.id + ':' + rec.id;
+      if ((L.skipUntil[key] || 0) > now) continue;
+      if (this._hasClaimKey(site, key)) continue;
+      const d = door.data || {};
+      const tx = Number(d.x), tz = Number(d.z), base = Number(d.base) || 0;
+      if (![tx, tz, base].every(Number.isFinite)) continue;
+      const pf = this._preflight(rec, tx, tz, [tx, base + 1, tz], DOOR_REACH, 1.7, base);
+      if (!pf.ok) { L.navigationBlocks[key] = { reason: pf.reason, blockedGates: pf.blockedGates || [], at: now }; continue; }
+      delete L.navigationBlocks[key];
+      const steps = [{ type: 'action', action: 'authorize_door', params: { uid: door.uid, code: site.lockCode }, label: 'Authorize at locked door ' + def.id }];
+      return this._startOrder(site, rec, { kind: 'authorize_door', key, label: 'Authorize at door ' + def.id, steps });
+    }
+    return null;
+  }
+
+  // Where a crew member steps aside to: on the dry doorway approach just
+  // outside the main entrance (the blueprint's entrance approach is already
+  // validated walkable).
+  _stepAsidePoint(site) {
+    const bp = site.blueprint, pl = site.placement;
+    const en = Array.isArray(bp.entrances) && bp.entrances.length ? bp.entrances[0] : null;
+    const slot = en && bp.slots.find((s) => s.id === en.outerSlotId);
+    const part = slot && bp.parts.find((p) => p.id === slot.pose.hostPartId);
+    const c = part ? blueprints.transformXZ(part.d.cx, part.d.cz, pl) : [pl.x, pl.z];
+    const n = en && Array.isArray(en.outsideNormal) ? en.outsideNormal : [0, 1];
+    const cs = Math.cos(pl.yaw), sn = Math.sin(pl.yaw);
+    const nx = n[0] * cs + n[1] * sn, nz = -n[0] * sn + n[1] * cs;
+    return { x: c[0] + nx * 2.25, z: c[1] + nz * 2.25 };
+  }
+
+  // A living crew member standing on a pending placement footprint is asked to
+  // walk out to the doorway approach first (real goto order; no teleport, no
+  // push-out). Non-crew players are never moved by a bot: the placement waits.
+  _stepAsideDispatch(site, blockerId, rec, slotId, now) {
+    if (!blockerId || blockerId === rec.id) return null;
+    if (!this._crewSet(site).has(blockerId)) return null;
+    const b = this.runtime.get(blockerId);
+    if (!b || b.player.alive === false || !(b.player.health > 0)) return null;
+    if (this.runtime.actions.isBusy(blockerId) || this.runtime.worker.isActive(blockerId)) return null;
+    if (this.runtime.defense && typeof this.runtime.defense.isEngaged === 'function' && this.runtime.defense.isEngaged(blockerId)) return null;
+    const key = 'aside:' + slotId + ':' + blockerId;
+    if ((site.ledger.skipUntil[key] || 0) > now) return null;
+    if (this._hasClaimKey(site, key)) return null;
+    const p = this._stepAsidePoint(site);
+    delete site.ledger.navigationBlocks[key];
+    return this._startOrder(site, b, { kind: 'step_aside', key, label: 'Step clear of a build spot', steps: [{ type: 'goto', x: p.x, z: p.z, label: 'Step clear of the build spot' }] });
   }
   _partBuildStep(site, part) {
     const L = site.ledger, exp = blueprints.worldDescriptor(part, site.placement, site.placement.baseY);
-    if (part.role === 'foundation') return { type: 'build', piece: part.type, x: exp.x, z: exp.z, yaw: exp.yaw, top: site.placement.baseY, label: 'Build foundation ' + part.id };
+    if (part.role === 'foundation') return { type: 'build', piece: part.type, x: exp.x, z: exp.z, yaw: exp.yaw, top: exp.top, label: 'Build foundation ' + part.id };
     const hs = part.support && L.parts[part.support.partId];
     if (!hs || hs.state !== 'installed' || !hs.uid) return null;
     if (part.role === 'wall') return { type: 'build', piece: part.type, hostUid: hs.uid, edge: part.d.e, label: 'Build ' + part.type + ' ' + part.id };
@@ -705,6 +1160,20 @@ class ConstructionRuntime {
     const key = 'part:' + part.id;
     if ((L.skipUntil[key] || 0) > now) return null;
     if (this._hasClaimKey(site, key)) return null;
+    // Foundation height parity: only attempt a foundation the PLAYER rule
+    // allows at its own blueprint top right now (`exp.top` = baseY +
+    // level*1.5 for a stepped base). Free local-nominal anchors go first;
+    // same-level / one-step neighbours unlock as their installed neighbour
+    // appears, so a not-yet-placeable tile is skipped (not failed) until a
+    // player-legal adjacent foundation exists.
+    if (part.role === 'foundation') {
+      const heightAt = this.runtime.worldView && this.runtime.worldView.heightAt;
+      if (typeof heightAt === 'function') {
+        const exp = blueprints.worldDescriptor(part, site.placement, site.placement.baseY);
+        const rule = foundationTopRule(exp.poly, exp.x, exp.z, exp.top, heightAt, [...this.room.world.builds.values()]);
+        if (!rule.ok) return null;
+      }
+    }
     if (part.support) { const hs = L.parts[part.support.partId]; if (!hs || hs.state !== 'installed' || !hs.uid) return null; }
     if (countInventory(rec, 'build_plan') < 1 && ((L.stock && L.stock.build_plan) || 0) < 1) return null;
     const step = this._partBuildStep(site, part); if (!step) return null;
@@ -780,7 +1249,7 @@ class ConstructionRuntime {
     const stoneNeed = missingTools.length * 100;
     return { missingTools, hasPlan, woodNeed, stoneNeed,
       woodShort: Math.max(0, woodNeed - (inv.wood || 0)), stoneShort: Math.max(0, stoneNeed - (inv.stone || 0)),
-      done: missingTools.length === 0 };
+      done: missingTools.length === 0 && hasPlan };
   }
   _bootStats(site, botId) {
     const B = site.stats.bootstrap || (site.stats.bootstrap = { rockTreeHits: 0, rockStoneHits: 0, toolsCrafted: [], toolsEquipped: [], completedAt: null, byBot: {} });
@@ -793,6 +1262,27 @@ class ConstructionRuntime {
   _allBootstrapped(site) {
     const crew = this._crewRecs(site);
     return crew.length > 0 && crew.every((r) => this._bootstrapInfo(r).done);
+  }
+  // Living crew split by their OWN bootstrap state. "Ready" means the member
+  // personally carries both stone tools and their build plan; no shared stock
+  // or another member's kit counts toward it.
+  _bootstrapSplit(site) {
+    const crew = this._crewRecs(site);
+    const ready = [], booting = [];
+    for (const r of crew) (this._bootstrapInfo(r).done ? ready : booting).push(r);
+    return { crew, ready, booting };
+  }
+  // Main-phase stock for the planner. A mixed crew only counts what is truly
+  // available to shared base work: physical site chest stock plus the carried
+  // inventories of ready members. A bootstrapping member's carried wood/stone
+  // is reserved for their own kit and must not mask a raw shortage (once they
+  // finish, their surplus joins this projection on the next tick).
+  _mainStock(site, split = null) {
+    const s = split || this._bootstrapSplit(site);
+    if (!(s.ready.length && s.booting.length)) return { ...site.ledger.stock };
+    const stock = { ...(site.ledger.delivered || {}) };
+    for (const r of s.ready) addCounts(stock, inventoryCounts(r));
+    return stock;
   }
   _noteBootstrapComplete(site, rec) {
     if (!this._bootstrapInfo(rec).done) return false;
@@ -814,11 +1304,14 @@ class ConstructionRuntime {
   // target it has actually perceived (knowledge) and must claim it before
   // walking over. The live world record is still re-checked here; a remembered
   // sighting never overrides current world truth.
-  _knowledgeGatherCandidate(rec, item) {
+  _knowledgeGatherCandidate(site, rec, item) {
     const k = this.runtime.knowledge, d = this.runtime.discovery, view = this.runtime.worldView;
     if (!k || !d || !view) return null;
     for (let tries = 0; tries < 8; tries++) {
-      const cand = d.pickAndClaim(rec, item);
+      // A memory candidate another crew order already owns (e.g. an equipped
+      // member's main gather vs a bootstrapper's rock gather) is skipped BEFORE
+      // claiming so the next-best candidate can be chosen.
+      const cand = d.pickAndClaim(rec, item, { skip: (c) => this._targetClaimed(site, c.key) });
       if (!cand) return null;
       let info = null;
       if (cand.kind === 'tree') info = view.treeState(Number(cand.index));
@@ -831,12 +1324,17 @@ class ConstructionRuntime {
     return null;
   }
 
-  _tryBootstrapGather(site, rec, kind, need, chestUid) {
+  // A bootstrapping member gathers ONLY the wood/stone their own build plan +
+  // stone tools need and keeps it in their own inventory (never deposited into
+  // the site chest while still bootstrapping: that would drain the materials
+  // they must craft with, and a locked base must not block their own kit).
+  _tryBootstrapGather(site, rec, kind, need) {
     const view = this.runtime.worldView, tool = TOOL_TIER.bootstrap;
     if (kind === 'wood') {
       for (const idx of site.sources.trees) {
         const info = view.treeState(idx);
         if (!info || !info.alive || !(info.health > 0)) continue;
+        if (this._targetClaimed(site, 'tree:' + idx)) continue;
         const total = rules.toolYieldTotal(tool, rules.TREE_WOOD_TOTAL);
         const done = rules.TREE_HITS - info.health, base = Math.floor(total * done / rules.TREE_HITS + 1e-9);
         let hits = 0, got = 0;
@@ -844,11 +1342,10 @@ class ConstructionRuntime {
         if (!(hits > 0)) continue;
         const steps = [{ type: 'equip', tool, label: 'Take rock' },
           { type: 'chopTree', treeIndex: idx, hits, label: 'Chop tree ' + idx + ' ×' + hits + ' with rock (bootstrap wood)' }];
-        if (chestUid) steps.push({ type: 'deposit', containerUid: chestUid, itemId: 'wood', label: 'Deliver gathered wood' });
-        const out = this._startOrder(site, rec, { kind: 'bootstrap_wood', key: 'bootstrap:wood:' + idx, label: 'Bootstrap wood (' + need + ' needed, rock)', steps, meta: { hits } });
+        const out = this._startOrder(site, rec, { kind: 'bootstrap_wood', key: 'bootstrap:wood:' + idx, label: 'Bootstrap wood (' + need + ' needed, rock)', steps, meta: { hits, target: 'tree:' + idx } });
         if (out && out.ok) return out;
       }
-      const kc = this._knowledgeGatherCandidate(rec, 'wood');
+      const kc = this._knowledgeGatherCandidate(site, rec, 'wood');
       if (kc) {
         const info = kc.info, idx = Number(info.index), total = rules.toolYieldTotal(tool, rules.TREE_WOOD_TOTAL);
         const done = rules.TREE_HITS - info.health, base = Math.floor(total * done / rules.TREE_HITS + 1e-9);
@@ -857,8 +1354,7 @@ class ConstructionRuntime {
         if (hits > 0) {
           const steps = [{ type: 'equip', tool, label: 'Take rock' },
             { type: 'chopTree', treeIndex: idx, hits, label: 'Chop discovered tree ' + idx + ' ×' + hits + ' with rock (bootstrap wood)' }];
-          if (chestUid) steps.push({ type: 'deposit', containerUid: chestUid, itemId: 'wood', label: 'Deliver gathered wood' });
-          const out = this._startOrder(site, rec, { kind: 'bootstrap_wood', key: 'bootstrap:wood:' + idx, label: 'Bootstrap wood (' + need + ' needed, rock)', steps, meta: { hits, targetKey: kc.cand.key, discovered: true } });
+          const out = this._startOrder(site, rec, { kind: 'bootstrap_wood', key: 'bootstrap:wood:' + idx, label: 'Bootstrap wood (' + need + ' needed, rock)', steps, meta: { hits, target: kc.cand.key, targetKey: kc.cand.key, discovered: true } });
           if (out && out.ok) return out;
         }
         this.runtime.knowledge.release(rec.id, kc.cand.key);
@@ -868,6 +1364,7 @@ class ConstructionRuntime {
     for (const id of site.sources.resources) {
       const info = view.resourceState(id);
       if (!info || !info.alive || !(info.health > 0)) continue;
+      if (this._targetClaimed(site, 'resource:' + id)) continue;
       const def = rules.RESOURCE_TYPES[info.type]; const rawTotal = def && def.rewards && def.rewards.stone; if (!(rawTotal > 0)) continue;
       const total = rules.toolYieldTotal(tool, rawTotal);
       const done = info.hitsTaken || 0, base = Math.floor(total * done / NODE_HITS + 1e-9);
@@ -876,11 +1373,10 @@ class ConstructionRuntime {
       if (!(hits > 0)) continue;
       const steps = [{ type: 'equip', tool, label: 'Take rock' },
         { type: 'gather', resourceId: id, hits, label: 'Mine ' + id + ' ×' + hits + ' with rock (bootstrap stone)' }];
-      if (chestUid) steps.push({ type: 'deposit', containerUid: chestUid, itemId: 'stone', label: 'Deliver gathered stone' });
-      const out = this._startOrder(site, rec, { kind: 'bootstrap_stone', key: 'bootstrap:stone:' + id, label: 'Bootstrap stone (' + need + ' needed, rock)', steps, meta: { hits } });
+      const out = this._startOrder(site, rec, { kind: 'bootstrap_stone', key: 'bootstrap:stone:' + id, label: 'Bootstrap stone (' + need + ' needed, rock)', steps, meta: { hits, target: 'resource:' + id } });
       if (out && out.ok) return out;
     }
-    const kc = this._knowledgeGatherCandidate(rec, 'stone');
+    const kc = this._knowledgeGatherCandidate(site, rec, 'stone');
     if (kc) {
       const info = kc.info, id = info.id, def = rules.RESOURCE_TYPES[info.type];
       const rawTotal = def && def.rewards && def.rewards.stone;
@@ -891,8 +1387,7 @@ class ConstructionRuntime {
         if (hits > 0) {
           const steps = [{ type: 'equip', tool, label: 'Take rock' },
             { type: 'gather', resourceId: id, hits, label: 'Mine discovered ' + id + ' ×' + hits + ' with rock (bootstrap stone)' }];
-          if (chestUid) steps.push({ type: 'deposit', containerUid: chestUid, itemId: 'stone', label: 'Deliver gathered stone' });
-          const out = this._startOrder(site, rec, { kind: 'bootstrap_stone', key: 'bootstrap:stone:' + id, label: 'Bootstrap stone (' + need + ' needed, rock)', steps, meta: { hits, targetKey: kc.cand.key, discovered: true } });
+          const out = this._startOrder(site, rec, { kind: 'bootstrap_stone', key: 'bootstrap:stone:' + id, label: 'Bootstrap stone (' + need + ' needed, rock)', steps, meta: { hits, target: kc.cand.key, targetKey: kc.cand.key, discovered: true } });
           if (out && out.ok) return out;
         }
       }
@@ -900,11 +1395,11 @@ class ConstructionRuntime {
     }
     return { ok: false, gap: 'search_for_stone' };
   }
-  _bootstrapDispatch(site, rec, now, chestUid) {
+  _bootstrapDispatch(site, rec, now) {
     const boot = this._bootstrapInfo(rec);
     if (boot.done) { this._noteBootstrapComplete(site, rec); return null; }
-    if (boot.woodShort > 0) return this._tryBootstrapGather(site, rec, 'wood', boot.woodShort, chestUid);
-    if (boot.stoneShort > 0) return this._tryBootstrapGather(site, rec, 'stone', boot.stoneShort, chestUid);
+    if (boot.woodShort > 0) return this._tryBootstrapGather(site, rec, 'wood', boot.woodShort);
+    if (boot.stoneShort > 0) return this._tryBootstrapGather(site, rec, 'stone', boot.stoneShort);
     if (!boot.hasPlan) {
       return this._startOrder(site, rec, { kind: 'bootstrap_craft', key: 'bootstrap:craft:build_plan', label: 'Craft build_plan (bootstrap)',
         steps: [{ type: 'action', action: 'craft', params: { recipeId: 'build_plan' }, label: 'Craft build_plan (bootstrap)' }], meta: { plan: true } });
@@ -943,6 +1438,7 @@ class ConstructionRuntime {
         for (const idx of site.sources.trees) {
           const info = this.runtime.worldView.treeState(idx);
           if (!info || !info.alive || !(info.health > 0)) continue;
+          if (this._targetClaimed(site, 'tree:' + idx)) continue;
           liveTrees.push(info);
         }
         liveTrees.sort((a, b) => (b.health >= rules.TREE_HITS ? 1 : 0) - (a.health >= rules.TREE_HITS ? 1 : 0));
@@ -958,12 +1454,12 @@ class ConstructionRuntime {
           const steps = [{ type: 'equip', tool, label: 'Take ' + tool },
             { type: 'chopTree', treeIndex: idx, hits, label: 'Chop tree ' + idx + ' ×' + hits + ' for wood (' + tool + ')' }];
           if (chestUid) steps.push({ type: 'deposit', containerUid: chestUid, itemId: 'wood', label: 'Deliver gathered wood' });
-          const out = this._startOrder(site, rec, { kind: 'gather', key: 'wood:tree:' + idx, label: 'Gather ' + need + ' wood', steps });
+          const out = this._startOrder(site, rec, { kind: 'gather', key: 'wood:tree:' + idx, label: 'Gather ' + need + ' wood', steps, meta: { target: 'tree:' + idx } });
           if (out && out.ok) return out;
         }
         // No supplied live tree: the target must come from what this bot (or
         // its team) actually perceived and claimed - never a world-map index.
-        const kc = this._knowledgeGatherCandidate(rec, 'wood');
+        const kc = this._knowledgeGatherCandidate(site, rec, 'wood');
         if (kc) {
           const info = kc.info, idx = Number(info.index), total = rules.toolYieldTotal(tool, rules.TREE_WOOD_TOTAL);
           const done = rules.TREE_HITS - info.health, base = Math.floor(total * done / rules.TREE_HITS + 1e-9);
@@ -973,7 +1469,7 @@ class ConstructionRuntime {
             const steps = [{ type: 'equip', tool, label: 'Take ' + tool },
               { type: 'chopTree', treeIndex: idx, hits, label: 'Chop discovered tree ' + idx + ' ×' + hits + ' for wood (' + tool + ')' }];
             if (chestUid) steps.push({ type: 'deposit', containerUid: chestUid, itemId: 'wood', label: 'Deliver gathered wood' });
-            const out = this._startOrder(site, rec, { kind: 'gather', key: 'wood:tree:' + idx, label: 'Gather ' + need + ' wood', steps, meta: { targetKey: kc.cand.key, discovered: true } });
+            const out = this._startOrder(site, rec, { kind: 'gather', key: 'wood:tree:' + idx, label: 'Gather ' + need + ' wood', steps, meta: { target: kc.cand.key, targetKey: kc.cand.key, discovered: true } });
             if (out && out.ok) return out;
           }
           this.runtime.knowledge.release(rec.id, kc.cand.key);
@@ -986,17 +1482,18 @@ class ConstructionRuntime {
         for (const hid of site.sources.hemp || []) {
           const info = typeof this.runtime.worldView.hempState === 'function' ? this.runtime.worldView.hempState(hid) : null;
           if (!info || !info.alive) continue;
+          if (this._targetClaimed(site, 'hemp:' + hid)) continue;
           const steps = [{ type: 'pickHemp', hempId: hid, label: 'Forage hemp ' + hid + ' (+' + rules.HEMP_REWARD.count + ' cloth)' }];
           if (chestUid) steps.push({ type: 'deposit', containerUid: chestUid, itemId: 'cloth', label: 'Deliver gathered cloth' });
-          const out = this._startOrder(site, rec, { kind: 'gather', key: 'cloth:hemp:' + hid, label: 'Gather ' + need + ' cloth', steps });
+          const out = this._startOrder(site, rec, { kind: 'gather', key: 'cloth:hemp:' + hid, label: 'Gather ' + need + ' cloth', steps, meta: { target: 'hemp:' + hid } });
           if (out && out.ok) return out;
         }
-        const kc = this._knowledgeGatherCandidate(rec, 'cloth');
+        const kc = this._knowledgeGatherCandidate(site, rec, 'cloth');
         if (kc) {
           const hid = kc.info.id;
           const steps = [{ type: 'pickHemp', hempId: hid, label: 'Forage discovered hemp ' + hid + ' (+' + rules.HEMP_REWARD.count + ' cloth)' }];
           if (chestUid) steps.push({ type: 'deposit', containerUid: chestUid, itemId: 'cloth', label: 'Deliver gathered cloth' });
-          const out = this._startOrder(site, rec, { kind: 'gather', key: 'cloth:hemp:' + hid, label: 'Gather ' + need + ' cloth', steps, meta: { targetKey: kc.cand.key, discovered: true } });
+          const out = this._startOrder(site, rec, { kind: 'gather', key: 'cloth:hemp:' + hid, label: 'Gather ' + need + ' cloth', steps, meta: { target: kc.cand.key, targetKey: kc.cand.key, discovered: true } });
           if (out && out.ok) return out;
           this.runtime.knowledge.release(rec.id, kc.cand.key);
         }
@@ -1006,6 +1503,7 @@ class ConstructionRuntime {
       for (const id of site.sources.resources) {
         const info = this.runtime.worldView.resourceState(id);
         if (!info || !info.alive || !(info.health > 0)) continue;
+        if (this._targetClaimed(site, 'resource:' + id)) continue;
         const def = rules.RESOURCE_TYPES[info.type]; const rawTotal = def && def.rewards && def.rewards[item]; if (!(rawTotal > 0)) continue;
         const total = rules.toolYieldTotal(tool, rawTotal);
         const done = info.hitsTaken || 0, base = Math.floor(total * done / NODE_HITS + 1e-9);
@@ -1015,10 +1513,10 @@ class ConstructionRuntime {
         const steps = [{ type: 'equip', tool, label: 'Take ' + tool },
           { type: 'gather', resourceId: id, hits, label: 'Mine ' + id + ' ×' + hits + ' for ' + item + ' (' + tool + ')' }];
         if (chestUid) steps.push({ type: 'deposit', containerUid: chestUid, itemId: item, label: 'Deliver gathered ' + item });
-        const out = this._startOrder(site, rec, { kind: 'gather', key: item + ':' + id, label: 'Gather ' + need + ' ' + item, steps });
+        const out = this._startOrder(site, rec, { kind: 'gather', key: item + ':' + id, label: 'Gather ' + need + ' ' + item, steps, meta: { target: 'resource:' + id } });
         if (out && out.ok) return out;
       }
-      const kc = this._knowledgeGatherCandidate(rec, item);
+      const kc = this._knowledgeGatherCandidate(site, rec, item);
       if (kc) {
         const info = kc.info, id = info.id, def = rules.RESOURCE_TYPES[info.type];
         const rawTotal = def && def.rewards && def.rewards[item];
@@ -1030,7 +1528,7 @@ class ConstructionRuntime {
             const steps = [{ type: 'equip', tool, label: 'Take ' + tool },
               { type: 'gather', resourceId: id, hits, label: 'Mine discovered ' + id + ' ×' + hits + ' for ' + item + ' (' + tool + ')' }];
             if (chestUid) steps.push({ type: 'deposit', containerUid: chestUid, itemId: item, label: 'Deliver gathered ' + item });
-            const out = this._startOrder(site, rec, { kind: 'gather', key: item + ':' + id, label: 'Gather ' + need + ' ' + item, steps, meta: { targetKey: kc.cand.key, discovered: true } });
+            const out = this._startOrder(site, rec, { kind: 'gather', key: item + ':' + id, label: 'Gather ' + need + ' ' + item, steps, meta: { target: kc.cand.key, targetKey: kc.cand.key, discovered: true } });
             if (out && out.ok) return out;
           }
         }
@@ -1051,35 +1549,65 @@ class ConstructionRuntime {
     const L = site.ledger, bp = site.blueprint, now = Date.now();
     const plan = this._plan(site, rec);
     const chests = this._siteChests(site), chestUid = chests.length ? chests[0].uid : null;
-    const requiredSlots = bp.slots.filter((s) => s.required);
-    const storageSlots = requiredSlots.filter((s) => CHESTS.has(validTargetType(s)));
-    const furnaceSlots = requiredSlots.filter((s) => validTargetType(s) === 'furnace');
+    const slotDefs = this._slotDefs(site);
+    const storageSlots = slotDefs.filter((d) => CHESTS.has(d.type));
+    const furnaceSlots = slotDefs.filter((d) => d.type === 'furnace');
     // Remaining required deployables: the Tool Cupboard first (so building
-    // authorization is established early), then the Sleeping Bag, other
-    // deployables, and finally doors.
-    const restRank = (slot) => { const t = validTargetType(slot); return t === 'tool_cupboard' ? 0 : t === 'sleeping_bag' ? 1 : pieces.isDoorType(t) ? 3 : 2; };
-    const restSlots = requiredSlots.filter((s) => !CHESTS.has(validTargetType(s)) && validTargetType(s) !== 'furnace').sort((a, b) => restRank(a) - restRank(b));
+    // authorization is established early), then the crew's sleeping bags (in
+    // crew order: each assigned member places their own), other deployables,
+    // and finally doors.
+    const restRank = (def) => { const t = def.type; return t === 'tool_cupboard' ? 0 : t === 'sleeping_bag' ? 1 : def.door ? 3 : 2; };
+    const restSlots = slotDefs.filter((d) => !CHESTS.has(d.type) && d.type !== 'furnace').sort((a, b) => restRank(a) - restRank(b) || (a.bag ? a.bagIndex : 0) - (b.bag ? b.bagIndex : 0));
     const partsSorted = bp.parts.slice().sort((a, b) => { const ka = this._partSortKey(a), kb = this._partSortKey(b); return ka[0] - kb[0] || ka[1] - kb[1] || (a.nid || 0) - (b.nid || 0); });
     const partIndex = new Map(bp.parts.map((p, i) => [p.id, i]));
     const partRank = (p) => { const k = this._partSortKey(p); return k[0] * 10 + k[1]; };
 
     // Priority 0: rock-only stone-tool bootstrap and Tool Cupboard
     // self-authorization both precede every build/place order.
-    const bootOrder = this._bootstrapDispatch(site, rec, now, chestUid);
+    const bootOrder = this._bootstrapDispatch(site, rec, now);
     if (bootOrder) return bootOrder;
-    // A crew waits for every living member to finish their own rock -> stone
-    // tool bootstrap before any shared base work. This keeps the aggregate
-    // stock plan honest while each member gathers their own starter materials.
-    if (!this._allBootstrapped(site)) return { ok: false, gap: 'crew_bootstrapping' };
+    // Each member's OWN bootstrap is the only gate: a member who personally
+    // carries their build plan + both stone tools keeps doing real site work
+    // while the remaining crew members finish their own rock -> stone
+    // bootstrap. Bootstrapping members never reach here (their own
+    // _bootstrapDispatch above returns an order), and the main-phase planner
+    // excludes their kit/reserved materials, so nothing is crafted for them.
     const authOrder = this._authDispatch(site, rec);
     if (authOrder) return authOrder;
+    // A locked site door requires every living crew member on its real
+    // authorization list; each member walks over and uses authorize_door with
+    // the site's crew code (ordinary player-equivalent rule) before other work.
+    const doorAuthOrder = this._doorAuthDispatch(site, rec, now);
+    if (doorAuthOrder) return doorAuthOrder;
 
     // Priority 1: bootstrap the site when no target chest is installed yet.
     // foundation host of the storage slot first, then any foundation, then the
     // reusable build plan, then the storage chest item and its install.
     if (!chestUid) {
-      const storageHostId = storageSlots.length ? storageSlots[0].pose.hostPartId : null;
-      const foundationFirst = bp.parts.filter((p) => p.role === 'foundation' && L.parts[p.id].state !== 'installed').sort((a, b) => (a.id === storageHostId ? -1 : 0) - (b.id === storageHostId ? -1 : 0) || partRank(a) - partRank(b));
+      const storageHostId = storageSlots.length ? storageSlots[0].hostPartId : null;
+      // Player foundation order: local-nominal (free-legal) anchors first, then
+      // tiles that are legal beside an installed neighbour at the same top or
+      // one 1.5 m step away; illegal tiles go last (and _tryInstallPart skips
+      // them without failing).
+      const hAt = this.runtime.worldView && this.runtime.worldView.heightAt;
+      const fInfo = (p) => {
+        if (typeof hAt !== 'function') return { ok: true, free: true, high: 0 };
+        const ex = blueprints.worldDescriptor(p, site.placement, site.placement.baseY);
+        const rule = foundationTopRule(ex.poly, ex.x, ex.z, ex.top, hAt, [...this.room.world.builds.values()]);
+        return { ok: rule.ok, free: rule.mode === 'local', high: rule.fit && rule.fit.high || 0 };
+      };
+      const foundationFirst = bp.parts.filter((p) => p.role === 'foundation' && L.parts[p.id].state !== 'installed').sort((a, b) => {
+        const ia = fInfo(a), ib = fInfo(b);
+        if (ia.ok !== ib.ok) return ia.ok ? -1 : 1;
+        if (ia.free !== ib.free) return ia.free ? -1 : 1;
+        // Lowest legal ground first: a builder standing on the lower ground can
+        // reach up to a foundation one 1.5 m step higher, but a builder left on
+        // a higher slab cannot walk down to the lower ground in a stepped base.
+        const hi = (ia.high - ib.high) || 0; if (Math.abs(hi) > 1e-9) return hi;
+        if (a.id === storageHostId && b.id !== storageHostId) return -1;
+        if (b.id === storageHostId && a.id !== storageHostId) return 1;
+        return partRank(a) - partRank(b);
+      });
       for (const part of foundationFirst) { const r = this._tryInstallPart(site, rec, part, chests, now); if (r) return r; }
       // If a foundation exists, finish crafting the storage item as soon as its recipe is ready.
       if (bp.parts.some((p) => p.role === 'foundation' && L.parts[p.id].state === 'installed')) {
@@ -1130,15 +1658,25 @@ class ConstructionRuntime {
     // a navigation block and this loop simply tries the following piece.
     for (const part of partsSorted) { const r = this._tryInstallPart(site, rec, part, chests, now); if (r) return r; }
 
+    // Priority 5.5: every installed door must carry a real code lock. A door
+    // without one is 'unlocked' in the ledger, not complete: run the real
+    // lock_door action (withdrawing/crafting a real code_lock item when the
+    // door has no hardware). This runs before new door placements so each
+    // door is secured as soon as it exists.
+    for (const def of slotDefs) {
+      if (!def.door) continue;
+      const r = this._tryLockSlot(site, rec, def, chests, now); if (r) return r;
+    }
+
     // Priority 6: remaining required deployables. The Tool Cupboard comes
     // first (then the builder self-authorizes before any later placement);
     // doors stay last and are not installed while another non-door target
     // deployable is still missing (so the doorway stays open while the bag and
     // cupboard are carried in).
-    const pendingNonDoor = restSlots.some((s) => !pieces.isDoorType(validTargetType(s)) && L.slots[s.id].state !== 'installed');
-    for (const slot of restSlots) {
-      if (pieces.isDoorType(validTargetType(slot)) && pendingNonDoor) continue;
-      const r = this._tryInstallSlot(site, rec, slot, chests, now); if (r) return r;
+    const pendingNonDoor = restSlots.some((d) => !d.door && L.slots[d.id].state !== 'installed');
+    for (const def of restSlots) {
+      if (def.door && pendingNonDoor) continue;
+      const r = this._tryInstallSlot(site, rec, def, chests, now); if (r) return r;
     }
 
     // Priority 7: run the next ready recipe/smelt operation from the planner.
@@ -1188,7 +1726,8 @@ class ConstructionRuntime {
       if (complete) continue; // final order finishing its recovery
       if (site.status === 'complete') {
         site.status = site.paused ? 'paused' : 'active'; site.stats.reopened++; site.updatedAt = Date.now();
-        this._event(site, 'reopened', { missingParts: Object.values(site.ledger.parts).filter((p) => p.state !== 'installed').length, missingSlots: Object.values(site.ledger.slots).filter((s) => s.state !== 'installed').length });
+        const missingSlotsNow = Object.values(site.ledger.slots).filter((s) => s.state !== 'installed' || s.crewAuthorized === false).length;
+        this._event(site, 'reopened', { missingParts: Object.values(site.ledger.parts).filter((p) => p.state !== 'installed').length, missingSlots: missingSlotsNow });
         this.runtime.record('construction:reopened', { siteId: site.id, missingParts: Object.values(site.ledger.parts).filter((p) => p.state !== 'installed').map((p) => p.uid || p.type) });
       }
       if (site.status !== 'active' || site.paused) continue;
@@ -1244,7 +1783,9 @@ class ConstructionRuntime {
     const site = this.get(siteId); if (!site) return null;
     const L = site.ledger, board = this.runtime.jobs;
     const parts = Object.entries(L.parts).map(([id, p]) => ({ id, type: p.type, role: p.role, storey: p.storey, state: p.state, uid: p.uid, supported: p.supported !== false }));
-    const slots = Object.entries(L.slots).map(([id, s]) => ({ id, type: s.type, role: s.role, state: s.state, uid: s.uid }));
+    const slots = Object.entries(L.slots).map(([id, s]) => ({ id, type: s.type, role: s.role, state: s.state, uid: s.uid,
+      ...(s.bagIndex !== undefined ? { bagIndex: s.bagIndex, assignedBot: s.assignedBot, owner: s.owner === undefined ? null : s.owner } : {}),
+      ...(s.locked !== undefined ? { locked: s.locked, crewAuthorized: s.crewAuthorized, lockAuthorized: s.lockAuthorized, missingCrew: s.missingCrew } : {}) }));
     const claims = Object.values(L.claims).map((c) => ({ ...c, jobStatus: (() => { const j = board.get(c.id); return j ? j.status : 'missing'; })() }));
     const crewIds = this._crewIds(site);
     const crewInfo = crewIds.map((id) => {
@@ -1255,7 +1796,7 @@ class ConstructionRuntime {
         bootstrapped: !!(boot && boot.done), missingTools: boot ? boot.missingTools : BOOTSTRAP_TOOLS.slice(),
         carried, claims: claims.filter((c) => c.botId === id).map((c) => ({ id: c.id, kind: c.kind, key: c.key, label: c.label })) };
     });
-    return clone({ id: site.id, name: site.name, status: site.status, paused: site.paused, legacy: !!site.legacy, blueprintVersion: site.blueprint.version,
+    return clone({ id: site.id, name: site.name, status: site.status, paused: site.paused, legacy: !!site.legacy, blueprintVersion: site.blueprint.version, lockCode: site.lockCode,
       bootstrap: site.stats.bootstrap || null,
       owner: site.owner, crew: crewIds, crewInfo, origin: site.origin || 'direct', temporary: !!site.temporary, requestedBy: site.requestedBy || null, style: site.blueprint.style, seed: site.blueprint.seed, title: site.blueprint.title,
       placement: site.placement, sources: site.sources, createdAt: site.createdAt, updatedAt: site.updatedAt, stats: site.stats,
@@ -1284,13 +1825,19 @@ class ConstructionRuntime {
     if (claim) text += 'Current work order: ' + claim + '. ';
     else if (s.ledger.lastError) text += 'Waiting: ' + (s.ledger.lastError.gap || s.ledger.lastError.reason || '') + '. ';
     const boot = s.bootstrap;
-    if (boot && !boot.completedAt) text += ' Bootstrap: rock-only gathering until Stone Axe + Stone Pickaxe are crafted and equipped (rock tree hits ' + boot.rockTreeHits + ', rock stone hits ' + boot.rockStoneHits + '). ';
+    const bootWaiting = (s.crewInfo || []).filter((c) => c.alive && !c.bootstrapped).map((c) => c.id);
+    const bootWorking = (s.crewInfo || []).filter((c) => c.alive && c.bootstrapped).map((c) => c.id);
+    if (boot && !boot.completedAt && s.crew && s.crew.length > 1 && bootWaiting.length && bootWorking.length) {
+      text += ' Bootstrap: ' + bootWorking.join(', ') + ' already equipped and working; ' + bootWaiting.join(', ') + ' still rock-only gathering for their own Stone Axe + Stone Pickaxe + build plan (rock tree hits ' + boot.rockTreeHits + ', rock stone hits ' + boot.rockStoneHits + '). ';
+    } else if (boot && !boot.completedAt) text += ' Bootstrap: rock-only gathering until Stone Axe + Stone Pickaxe are crafted and equipped (rock tree hits ' + boot.rockTreeHits + ', rock stone hits ' + boot.rockStoneHits + '). ';
     else if (boot && s.crew && s.crew.length > 1) text += ' Bootstrap: all ' + s.crew.length + ' crew members crafted + equipped Stone Axe + Stone Pickaxe (total rock tree hits ' + boot.rockTreeHits + ', rock stone hits ' + boot.rockStoneHits + '). ';
     if (raw && s.status !== 'complete') text += 'Raw still to gather: ' + raw + '. ';
     if (ops && s.status !== 'complete') text += 'Production: ' + ops + '. ';
     const missing = s.ledger.parts.filter((p) => p.state !== 'installed').length;
-    if (s.status === 'complete') text += 'All target pieces and required deployables (including the Sleeping Bag and Tool Cupboard) are installed.';
+    if (s.status === 'complete') text += 'All target pieces and required deployables (including one Sleeping Bag per crew member, the Tool Cupboard and a real code-locked door authorized by the whole living crew) are installed.';
     else if (!claim && missing) text += 'Remaining parts: ' + missing + '.';
+    else if (!claim && s.ledger.slots.some((q) => q.state === 'unlocked')) text += 'A door is still waiting for its real code lock.';
+    else if (!claim && s.ledger.slots.some((q) => q.locked && q.missingCrew && q.missingCrew.length)) text += 'Waiting for crew door authorization.';
     if (s.stats.reopened) text += ' Reopened after removal ' + s.stats.reopened + ' time(s).';
     return { text, snapshot: s };
   }
@@ -1298,7 +1845,7 @@ class ConstructionRuntime {
   exportState() {
     return [...this.sites.values()].map((s) => ({ id: s.id, name: s.name, owner: s.owner, crew: this._crewIds(s).slice(), origin: s.origin || 'direct', temporary: !!s.temporary, requestedBy: s.requestedBy || null, legacy: !!s.legacy, blueprint: clone(s.blueprint), placement: { ...s.placement }, sources: clone(s.sources),
       sourceCatalog: clone({ trees: (s.sourceCatalog && s.sourceCatalog.trees) || [], resources: (s.sourceCatalog && s.sourceCatalog.resources) || [], hemp: (s.sourceCatalog && s.sourceCatalog.hemp) || [] }),
-      createdAt: s.createdAt, updatedAt: s.updatedAt, status: s.status, paused: s.paused, speed: s.speed, stats: clone(s.stats) }));
+      lockCode: s.lockCode, createdAt: s.createdAt, updatedAt: s.updatedAt, status: s.status, paused: s.paused, speed: s.speed, stats: clone(s.stats) }));
   }
   restoreState(raw) {
     this.reset();
@@ -1309,6 +1856,7 @@ class ConstructionRuntime {
       if (!bp || !blueprints.validateBlueprint(bp).ok) continue;
       const p = r.placement || {}; const placement = { x: Number(p.x), z: Number(p.z), yaw: Number(p.yaw) || 0, baseY: Number(p.baseY) };
       if (![placement.x, placement.z, placement.yaw, placement.baseY].every(Number.isFinite)) continue;
+      if (p.foundationBottoms && typeof p.foundationBottoms === 'object') placement.foundationBottoms = clone(p.foundationBottoms);
       const owner = typeof r.owner === 'string' && this.runtime.get(r.owner) ? r.owner : null;
       let crew = Array.isArray(r.crew) ? [...new Set(r.crew.map((id) => String(id)).filter((id) => !!this.runtime.get(id)))] : [];
       if (owner && !crew.includes(owner)) crew.unshift(owner);
@@ -1324,9 +1872,10 @@ class ConstructionRuntime {
       const eligible = blueprints.isBotEligibleBlueprint(bp);
       const legacy = !eligible;
       const savedStats = r.stats && typeof r.stats === 'object' ? r.stats : {};
-      const stats = { ordersStarted: 0, ordersDone: 0, ordersFailed: 0, gathers: 0, crafts: 0, smelts: 0, deliveries: 0, partsInstalled: 0, slotsInstalled: 0, removals: 0, reopened: 0, approachBlocks: 0, completedAt: null,
+      const stats = { ordersStarted: 0, ordersDone: 0, ordersFailed: 0, gathers: 0, crafts: 0, smelts: 0, deliveries: 0, partsInstalled: 0, slotsInstalled: 0, removals: 0, reopened: 0, approachBlocks: 0, locksInstalled: 0, lockReopens: 0, completedAt: null,
         ...savedStats, bootstrap: { rockTreeHits: 0, rockStoneHits: 0, toolsCrafted: [], toolsEquipped: [], completedAt: null, ...(savedStats.bootstrap && typeof savedStats.bootstrap === 'object' ? savedStats.bootstrap : {}) } };
       const site = { id, name: String(r.name || id).slice(0, 80), owner: owner || crew[0] || String(r.owner || ''), crew, blueprint: bp, placement,
+        lockCode: LOCK_CODE_RE.test(String(r.lockCode || '')) ? String(r.lockCode) : crewLockCode({ id, blueprint: bp }),
         sources: this.normalizeSources(r.sources, sourceCatalog), sourceCatalog, createdAt: Number(r.createdAt) || Date.now(), updatedAt: Number(r.updatedAt) || Date.now(),
         legacy,
         status: legacy ? 'legacy' : (r.status === 'complete' ? 'complete' : (r.paused ? 'paused' : 'active')),
@@ -1348,4 +1897,4 @@ class ConstructionRuntime {
   }
 }
 
-module.exports = { ConstructionRuntime, fitBlueprintToSite, blueprintDemand, pointInPoly, MAX_CREW };
+module.exports = { ConstructionRuntime, fitBlueprintToSite, resolveBlueprintLevel, crewLockCode, blueprintDemand, pointInPoly, MAX_CREW };

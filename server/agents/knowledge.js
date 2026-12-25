@@ -55,6 +55,7 @@ class KnowledgeRuntime {
 
   reset() {
     this.perBot.clear(); this.perGroup.clear(); this.claims.clear(); this.failures.clear();
+    this._lastPruneAt = null;
     this.stats = { observations: 0, callouts: 0, claims: 0, claimDenied: 0, depleted: 0, gone: 0, failures: 0, expired: 0 };
   }
 
@@ -81,17 +82,21 @@ class KnowledgeRuntime {
   observe(botId, options = {}) {
     const id = String(botId), bot = this.runtime.get(id);
     if (!bot || !this.room.worldView || bot.player.alive === false || !(bot.player.health > 0)) return null;
-    const snap = this.room.worldView.snapshot(id, { radius: options.radius });
+    // Knowledge only reads scenery/structure facts; skip the players scan (and
+    // its LOS) that nothing below consumes. WorldView.snapshot remains the
+    // full perception-memory refresh for direct callers.
+    const snap = this.room.worldView.snapshot(id, { radius: options.radius, includePlayers: false });
     if (!snap) return null;
     const now = Number(this.clock()), store = this._botStore(id);
     const team = teamOf(bot), group = team ? this._groupStore(team) : null;
+    const failStore = this._failureStore(id);
     const counts = { resource: 0, tree: 0, hemp: 0, berry: 0, structure: 0 };
     const put = (rec) => {
       rec.observedAt = now; rec.source = 'perception';
       this._put(store, rec, now);
-      if (group) { this._put(group, { ...clone(rec), source: 'callout', reportedBy: id }, now); this.stats.callouts++; }
+      if (group) { this._put(group, { ...rec, source: 'callout', reportedBy: id }, now); this.stats.callouts++; }
       counts[rec.kind]++;
-      this._failureStore(id).delete(rec.key);
+      failStore.delete(rec.key);
     };
     for (const e of snap.resources || []) if (e.visible === true) put({ key: e.key, kind: 'resource', id: e.id, type: e.type, x: Number(e.x), y: Number(e.y), z: Number(e.z), health: Number(e.health), hitsTaken: Number(e.hitsTaken) || 0, alive: !!e.alive });
     for (const e of snap.trees || []) if (e.visible === true) put({ key: e.key, kind: 'tree', index: e.index, id: e.id, x: Number(e.x), y: Number(e.y), z: Number(e.z), health: Number(e.health), state: e.state, species: e.species, alive: !!e.alive });
@@ -108,10 +113,18 @@ class KnowledgeRuntime {
   _put(store, rec, now) {
     const existing = store.get(rec.key);
     if (existing && Number(existing.observedAt) > now) return;
-    store.set(rec.key, clone(rec));
+    // Callers hand us owned flat records (perception builds each one fresh and
+    // the group copy is a fresh spread), so the store can own the object
+    // directly: no JSON round-trip or extra copy per visible entity.
+    store.set(rec.key, rec);
   }
 
   _pruneExpired(now) {
+    // Pruning every per-bot/group store on every observation is O(bots x
+    // records) for a 15-minute TTL; once per simulated second is plenty and
+    // recall/claim/failure checks already enforce their own windows exactly.
+    if (this._lastPruneAt !== null && now >= this._lastPruneAt && now - this._lastPruneAt < 1000) return;
+    this._lastPruneAt = now;
     for (const store of this.perBot.values()) for (const [k, r] of store) if (now - Number(r.observedAt) > RECORD_TTL_MS) { store.delete(k); this.stats.expired++; }
     for (const store of this.perGroup.values()) for (const [k, r] of store) if (now - Number(r.observedAt) > RECORD_TTL_MS) store.delete(k);
     for (const [k, c] of this.claims) if (!(c.until > now)) this.claims.delete(k);
@@ -119,15 +132,16 @@ class KnowledgeRuntime {
   }
 
   // ---- recall / candidate selection -----------------------------------------
-  recall(botId, options = {}) {
-    const id = String(botId), bot = this.runtime.get(id), now = Number(this.clock());
+  // Shared recall filter used by recall() and candidates(): returns raw
+  // references + ages, no copies. Callers decide how to detach the output.
+  _recallEntries(id, bot, now, options) {
     const maxAge = finite(options.maxAgeMs) ? Number(options.maxAgeMs) : TARGET_MAX_AGE_MS;
     const team = bot ? teamOf(bot) : null;
     const merged = new Map();
     const take = (store) => { if (!store) return; for (const [k, r] of store) { const p = merged.get(k); if (!p || Number(r.observedAt) > Number(p.observedAt)) merged.set(k, r); } };
     take(this.perBot.get(id));
     if (team && options.includeGroup !== false) take(this.perGroup.get(team));
-    const out = [];
+    const out = [], failures = this.failures.get(id);
     for (const r of merged.values()) {
       const age = now - Number(r.observedAt);
       if (!(age <= maxAge)) continue;
@@ -139,18 +153,28 @@ class KnowledgeRuntime {
       if (r.kind === 'berry' && !(r.ripe > 0)) continue;
       const claim = this.claims.get(r.key);
       if (claim && claim.until > now && claim.botId !== id) continue;
-      const fail = this.failures.get(id) && this.failures.get(id).get(r.key);
+      const fail = failures && failures.get(r.key);
       if (fail && fail.until > now) continue;
-      out.push({ ...clone(r), ageMs: age, stale: age > (options.freshMs === undefined ? 30000 : options.freshMs) });
+      out.push({ r, age });
     }
+    return out;
+  }
+
+  recall(botId, options = {}) {
+    const id = String(botId), bot = this.runtime.get(id), now = Number(this.clock());
+    const entries = this._recallEntries(id, bot, now, options);
+    const freshMs = options.freshMs === undefined ? 30000 : options.freshMs;
+    const out = new Array(entries.length);
+    for (let i = 0; i < entries.length; i++) { const e = entries[i]; out[i] = { ...e.r, ageMs: e.age, stale: e.age > freshMs }; }
     return out;
   }
 
   candidates(botId, item, options = {}) {
     const id = String(botId), bot = this.runtime.get(id), now = Number(this.clock());
     const maxAge = finite(options.maxAgeMs) ? Number(options.maxAgeMs) : TARGET_MAX_AGE_MS;
-    let list = this.recall(id, { item, maxAgeMs: maxAge, includeGroup: options.includeGroup });
-    if (!bot || !list.length) return [];
+    if (!bot) return [];
+    let list = this._recallEntries(id, bot, now, { item, maxAgeMs: maxAge, includeGroup: options.includeGroup });
+    if (!list.length) return [];
     const p = bot.player, own = this.perBot.get(id) || new Map(), seed = options.seed === undefined ? this.runtime.knowledgeSeed || 0 : options.seed;
     const valueFn = typeof options.value === 'function' ? options.value : () => 1;
     const costFn = typeof options.cost === 'function' ? options.cost : null;
@@ -158,20 +182,22 @@ class KnowledgeRuntime {
     // (straight-line pre-sort); utility then ranks those using real route cost.
     if (costFn) {
       const p0 = bot.player;
-      list.sort((a, b) => Math.hypot(a.x - p0.x, a.z - p0.z) - Math.hypot(b.x - p0.x, b.z - p0.z));
+      for (let i = 0; i < list.length; i++) { const r = list[i].r; list[i].straight = Math.hypot(r.x - p0.x, r.z - p0.z); }
+      list.sort((a, b) => a.straight - b.straight);
       list = list.slice(0, Math.max(1, Math.min(64, Math.floor(Number(options.limit) || 12))));
     }
     const out = [];
-    for (const r of list) {
-      const straight = Math.hypot(r.x - p.x, r.z - p.z);
+    for (let i = 0; i < list.length; i++) {
+      const entry = list[i], r = entry.r, ageMs = entry.age;
+      const straight = entry.straight !== undefined ? entry.straight : Math.hypot(r.x - p.x, r.z - p.z);
       const cost = costFn ? Number(costFn(r)) : straight;
       if (!Number.isFinite(cost)) continue;
-      const freshness = Math.max(0, 1 - r.ageMs / Math.max(1, maxAge));
+      const freshness = Math.max(0, 1 - ageMs / Math.max(1, maxAge));
       const familiar = own.has(r.key) ? 1 : 0;
       const jitter = hashText(id + '|' + r.key + '|' + seed);
       const quantity = r.kind === 'resource' ? Math.max(1, Number(r.health) || 1) : r.kind === 'tree' ? Math.max(1, Number(r.health) || 1) : r.kind === 'berry' ? Math.max(1, Number(r.ripe) || 1) : 4;
       const utility = Number(valueFn(r)) * quantity * (0.75 + 0.5 * freshness + 0.2 * familiar) * (0.9 + 0.2 * jitter) / (8 + cost);
-      out.push({ ...clone(r), distance: straight, pathCost: cost, utility: Math.round(utility * 1000) / 1000 });
+      out.push({ ...r, ageMs, stale: ageMs > 30000, distance: straight, pathCost: cost, utility: Math.round(utility * 1000) / 1000 });
     }
     out.sort((a, b) => b.utility - a.utility || a.pathCost - b.pathCost || String(a.key).localeCompare(String(b.key)));
     return out;

@@ -76,6 +76,15 @@
     rifle_bullets: { name: 'Rifle Bullets', stack: 128 },
     '9mm_bullets': { name: '9mm Bullets', stack: 128 },
   };
+  // Canonical list of hand-holdable items, derived live from ITEMS so every
+  // existing item and any future addition is included automatically. Clothing
+  // entries (if they ever live in ITEMS) are worn, not held. Both pose-tuner
+  // lists (first-person and world avatar), the BlockyPlayer held props and the
+  // pose override export use this instead of a hard-coded id list.
+  function holdableItemIds(items = ITEMS) {
+    const table = items && typeof items === 'object' ? items : ITEMS;
+    return Object.keys(table).filter((id) => table[id] && !table[id].wearSlot);
+  }
 
   const CRAFT_DEFAULT_TIME_MS = 5000;
   const CRAFT_CATEGORIES = [
@@ -178,6 +187,29 @@
     return Number.isFinite(i) && i >= 0 && i % 10 === 0;
   }
   const SURVIVAL_RATES = Object.freeze({ normalPerMinute: 1, sprintPerMinute: 10 });
+  // ---- Locomotion: the owner client's Shift+forward sprint ---------------
+  // client/stages/01-foundation.js: WALK_SPEED = 3.64, RUN_SPEED = WALK_SPEED
+  // * 1.6 = 5.824 m/s; client/stages/06-player-input-physics.js switches to it
+  // only while sprinting. Bot controllers keep their own base walking pace and
+  // use this same +60% multiplier while sprinting. The player has no stamina
+  // pool and no extra sprint cost beyond the existing SURVIVAL_RATES: hunger
+  // and water drain at sprintPerMinute while the sprint flag is on.
+  // The owner rule for bots is "sprint when hunger is above 20%": strictly
+  // greater than SPRINT_HUNGER_PERCENT, so at or below 20 they walk.
+  const SPRINT_SPEED_MULTIPLIER = 1.6;
+  const SPRINT_HUNGER_PERCENT = 20;
+  function canSprint(hunger) {
+    const h = Number(hunger);
+    return Number.isFinite(h) && h > SPRINT_HUNGER_PERCENT;
+  }
+  // Effective walking/sprinting speed for a base pace and current hunger.
+  // Non-positive or non-finite base paces stay 0 (a stopped controller never
+  // starts moving just because the bot is well fed).
+  function sprintSpeed(baseSpeed, hunger) {
+    const b = Number(baseSpeed);
+    if (!Number.isFinite(b) || b <= 0) return 0;
+    return canSprint(hunger) ? b * SPRINT_SPEED_MULTIPLIER : b;
+  }
   // ---- One shared tool table (tiers, targets, yield and timing in one place) ----
   // yield: fraction of the matching metal-tool baseline total (axe/pickaxe =
   // 100%, stone tier = 75%, rock = 50%). interval: seconds between swing
@@ -288,10 +320,11 @@
   };
 
   return {
-    MAX_STACK, GIVE_MAX_STACK, GRAVITY, ITEMS, CRAFT_DEFAULT_TIME_MS, CRAFT_CATEGORIES, CRAFT_RECIPES, FOUNDATION_MAX_RELIEF,
+    MAX_STACK, GIVE_MAX_STACK, GRAVITY, ITEMS, holdableItemIds, CRAFT_DEFAULT_TIME_MS, CRAFT_CATEGORIES, CRAFT_RECIPES, FOUNDATION_MAX_RELIEF,
     RESOURCE_NODE_HITS, RESOURCE_TYPES, TREE_WOOD_TOTAL, TREE_WOOD_PER_HIT,
     LOG_WOOD_PER_HIT, TREE_HITS, LOG_HITS, LOG_WOOD_TOTAL, HEMP_REWARD, BANDAGE_APPLY_MS, BANDAGE_HEAL, C4_FUSE_MS,
-    BERRY_REGROW_MS, BERRY_EAT_MS, BERRY_HUNGER_RESTORE, BERRY_WATER_RESTORE, BERRY_SLICES_PER_BUSH, berryBushBearsFruit, SURVIVAL_POLICY, SURVIVAL_RATES, SWING_CFG, TOOL_ATTACKS, TOOL_ATTACK_REACH, TOOL_ATTACK_INTERVAL_MS, GUN_SPECS,
+    BERRY_REGROW_MS, BERRY_EAT_MS, BERRY_HUNGER_RESTORE, BERRY_WATER_RESTORE, BERRY_SLICES_PER_BUSH, berryBushBearsFruit, SURVIVAL_POLICY, SURVIVAL_RATES,
+    SPRINT_SPEED_MULTIPLIER, SPRINT_HUNGER_PERCENT, canSprint, sprintSpeed, SWING_CFG, TOOL_ATTACKS, TOOL_ATTACK_REACH, TOOL_ATTACK_INTERVAL_MS, GUN_SPECS,
     TOOL_TABLE, toolDef, toolCanHarvest, toolSwingInterval, toolYieldTotal, toolYieldForHit,
     STARTER_KIT, STARTER_KIT_REVISION, STARTER_HOTBAR_START, starterInventory,
     TORCH_LIGHT_RADIUS, SLEEPING_BAG_COOLDOWN_MS, SLEEPING_BAG_RADIUS, SLEEPING_BAG_NAME_MAX,

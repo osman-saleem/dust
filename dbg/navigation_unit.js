@@ -17,6 +17,17 @@ const segDist = (a, b, c, d) => Math.min(distPointSeg(a, c, d), distPointSeg(b, 
 const roomCleanup = [];
 function makeRoom(name) {
   const r = new Room(name); clearInterval(r.timer); roomCleanup.push(r);
+  // Task-4 sprint baseline: bots sprint at hunger >20%. These cases assert the
+  // original walking-speed bounds (steps > 100, maxStep <= speed*dt, exact
+  // 2.4 m/s walk broadcasts), so pin this probe's test bots to exactly 20%
+  // hunger (at the threshold => walk at base pace). Sprint is covered by
+  // dbg/bot_sprint_unit.js.
+  const spawnBot = r.spawnBot.bind(r);
+  r.spawnBot = (options = {}) => {
+    const bot = spawnBot(options);
+    if (bot) { const rec = r.agents.get(bot.id); if (rec) rec.player.hunger = 20; }
+    return bot;
+  };
   const id = 'pnavview' + roomCleanup.length;
   const c = { id, name: 'Observer', color: '#4f8fc0', guestId: id, remoteAddress: '127.0.0.1', guestName: 'Observer', guestColor: '#4f8fc0', tokenRequested: '', requestedName: '', sent: [], room: null,
     send(m) { this.sent.push(m); } };

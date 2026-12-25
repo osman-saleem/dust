@@ -131,6 +131,17 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   });
   check('set up foundation plus an adjacent observer foundation', setup.main && setup.obs, setup);
   if (!setup.main || !setup.obs) { console.log('SETUP FAILED'); await browser.close(); process.exit(1); }
+  // The observer foundation may be on any adjacent edge that the terrain
+  // permits (the shared height rule can refuse some neighbours). Build the
+  // aim offsets in the observer's frame: fwd points at the main foundation's
+  // centre and right is the observer's screen-right edge. The test wall sits
+  // on that right edge so it clips the near-wall aim without ever standing
+  // between the observer and the furniture spots being tested.
+  const _fdx = setup.main.x - setup.obs.x, _fdz = setup.main.z - setup.obs.z, _fl = Math.hypot(_fdx, _fdz) || 1;
+  const _fwd = { x: _fdx / _fl, z: _fdz / _fl };
+  const _right = { x: -_fwd.z, z: _fwd.x };
+  const _off = (r, f) => ({ x: setup.main.x + _right.x * r + _fwd.x * f, z: setup.main.z + _right.z * r + _fwd.z * f });
+  const _wallEdge = _right.x > 0.9 ? 1 : (_right.x < -0.9 ? 3 : (_right.z > 0.9 ? 2 : 0));
   // Free aim: preview sits exactly on the aimed floor point, with no lattice
   // snap, and R turns the intended placement angle in 90-degree steps.
   const aimFurnace = (tx, ty, tz) => ev(async ({ tx, ty, tz }) => {
@@ -144,7 +155,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   }, { tx, ty, tz });
   const pressR = async () => { await page.keyboard.press('KeyR'); await sleep(130); await ev(() => __island.deploy.update(0)); };
   const topY = setup.main.top + 0.012;
-  const freeTarget = { x: setup.main.x + 0.37, z: setup.main.z - 0.23 };
+  const freeTarget = _off(0.37, 0.23);
   const pFree0 = await aimFurnace(freeTarget.x, topY, freeTarget.z);
   check('preview sits freely at the aimed floor point (no third-of-tile lattice snap)', pFree0 && pFree0.type === 'furnace' && pFree0.valid && Math.abs(pFree0.x - freeTarget.x) < 0.035 && Math.abs(pFree0.z - freeTarget.z) < 0.035 && pFree0.free === true && pFree0.snapped === false && pFree0.shape === 'circle' && pFree0.supportType === 'foundation_sq' && pFree0.base === setup.main.top && pFree0.width === 1 && pFree0.radius === 0.46 && pFree0.ghostVisible, pFree0);
   const yaw0 = pFree0 && pFree0.yaw;
@@ -178,18 +189,20 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   // A real wall on the right edge of the main foundation: aim near that wall
   // (fully on the slab, but the 1 m body would cut into the wall).
-  const wallRes = await ev((fid) => { const isl = window.__island; const r = isl.build.placeAt('wall', { type: 'wall', fid, e: 1 }); return { ok: r.ok, type: r.piece && r.piece.type, id: r.piece && r.piece.id }; }, setup.main.id);
-  const wallPrev = await aimFurnace(setup.main.x + 0.99, topY, setup.main.z + 0.62);
-  const atWall = await aimFurnace(setup.main.x + 1.5, setup.main.top + 1.2, setup.main.z + 0.62);
+  const wallRes = await ev((fid, edge) => { const isl = window.__island; const r = isl.build.placeAt('wall', { type: 'wall', fid, e: edge }); return { ok: r.ok, type: r.piece && r.piece.type, id: r.piece && r.piece.id }; }, setup.main.id, _wallEdge);
+  const nearWall = _off(0.99, -0.62), wallCentre = _off(1.5, -0.62);
+  const wallPrev = await aimFurnace(nearWall.x, topY, nearWall.z);
+  const atWall = await aimFurnace(wallCentre.x, setup.main.top + 1.2, wallCentre.z);
   const wallPlace = await ev(() => { const isl = window.__island; const n = isl.deploy.furnaces.length; const s = isl.inventory.slots[29].count; const ok = isl.deploy.place(); return { ok, n, n2: isl.deploy.furnaces.length, s, s2: isl.inventory.slots[29].count }; });
   check('furnace previews reject a spot whose footprint would clip a wall, and aiming at the wall itself places nothing', wallRes.ok && wallPrev && wallPrev.valid === false && wallPrev.reason === 'blocked' && atWall === null && wallPlace.ok === false && wallPlace.n2 === wallPlace.n && wallPlace.s2 === wallPlace.s, { wallRes, wallPrev, atWall, wallPlace });
 
   // The rejection is specific: another free spot on the same foundation is valid.
-  const secondPrev = await aimFurnace(setup.main.x - 0.62, topY, setup.main.z + 0.74);
+  const secondTarget = _off(-0.62, -0.74);
+  const secondPrev = await aimFurnace(secondTarget.x, topY, secondTarget.z);
   const secondPlace = await ev(() => { const isl = window.__island; const before = isl.deploy.furnaces.length; const ok = isl.deploy.place(); const f = isl.deploy.furnaces[isl.deploy.furnaces.length - 1]; return { ok, before, after: isl.deploy.furnaces.length, rec: f && { id: f.id, x: f.x, z: f.z, base: f.base, supportType: f.supportType } }; });
   check('a second valid free-aim spot on the same foundation still accepts a furnace after the rejected attempts', secondPrev && secondPrev.valid === true && secondPlace.ok && secondPlace.after === secondPlace.before + 1 && Math.abs(secondPlace.rec.x - secondPrev.x) < 1e-9 && Math.abs(secondPlace.rec.z - secondPrev.z) < 1e-9 && secondPlace.rec.supportType === 'foundation_sq', { secondPrev, secondPlace });
   const twoFurnacePos = await ev(() => window.__island.deploy.furnaces.map((f) => ({ x: +f.x.toFixed(3), z: +f.z.toFixed(3), base: +f.base.toFixed(3), support: f.supportType, width: f.width, yaw: +f.yaw.toFixed(3) })));
-  check('the two placed furnaces stand at two arbitrary non-lattice aim points, both on the main foundation top', twoFurnacePos.length === 2 && twoFurnacePos.every((p) => p.width === 1 && p.base === +setup.main.top.toFixed(3) && p.support === 'foundation_sq') && twoFurnacePos.some((p) => Math.abs(p.x - setup.main.x - 0.37) < 0.04) && twoFurnacePos.some((p) => Math.abs(p.x - setup.main.x + 0.62) < 0.04), twoFurnacePos);
+  check('the two placed furnaces stand at two arbitrary non-lattice aim points, both on the main foundation top', twoFurnacePos.length === 2 && twoFurnacePos.every((p) => p.width === 1 && p.base === +setup.main.top.toFixed(3) && p.support === 'foundation_sq') && twoFurnacePos.some((p) => Math.abs(p.x - freeTarget.x) < 0.04 && Math.abs(p.z - freeTarget.z) < 0.04) && twoFurnacePos.some((p) => Math.abs(p.x - secondTarget.x) < 0.04 && Math.abs(p.z - secondTarget.z) < 0.04), twoFurnacePos);
   if (process.env.SHOT) {
     await ev(async ({ mx, my, mz }) => { const isl = window.__island; isl.inventory.setLocked(true); const eye = isl.camera.position; const dx = mx - eye.x, dz = mz - eye.z; isl.setYaw(Math.atan2(-dx, -dz)); isl.setPitch(Math.atan2((my + 0.55) - eye.y, Math.hypot(dx, dz))); document.getElementById('overlay').style.display = 'none'; await new Promise((r) => setTimeout(r, 350)); }, { mx: setup.main.x, my: setup.main.top, mz: setup.main.z });
     await page.screenshot({ path: path.join(__dirname, 'task3_free_furnaces.png') });

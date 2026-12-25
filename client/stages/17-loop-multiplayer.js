@@ -1526,6 +1526,29 @@ function createGameMultiplayer() {
     buildFeedback('Pickup rejected: ' + String(msg.reason || 'server said no').replace(/_/g, ' ') + '.');
     return true;
   }
+  // The room refused a chest:set / furnace:set because the authoritative player
+  // was out of reach or had no line of sight to the container (wall, closed
+  // door, window glass or floor slab in between; or the player was dead). The
+  // server state never changed: roll this client's optimistic container edit
+  // back to the authoritative contents, close the panel (the player can no
+  // longer legitimately edit it) and tell them. Nothing is re-sent.
+  function applyContainerRejected(msg) {
+    if (!msg || !msg.uid) return false;
+    S.lastContainerReject = { op: msg.op || null, uid: msg.uid, reason: msg.reason || 'rejected', blocker: msg.blocker || null, at: performance.now() };
+    const rec = findDeployByNet(msg.uid);
+    if (rec) {
+      if (msg.op === 'chest:set' && Array.isArray(msg.items) && (rec.type === 'chest' || rec.type === 'small_chest')) {
+        applyChestState(rec, { items: msg.items });
+        if (chestOpenRec === rec) closeChest(true);
+      } else if (msg.op === 'furnace:set' && msg.state && rec.type === 'furnace') {
+        applyFurnaceState(rec, msg.state);
+        if (furnaceOpenRec === rec) closeFurnace(true);
+      }
+    }
+    const why = msg.reason === 'too_far' ? 'too far away' : msg.reason === 'occluded' ? 'no clear line of sight' : String(msg.reason || 'server said no').replace(/_/g, ' ');
+    buildFeedback('Container access denied: ' + why + '.');
+    return !!rec;
+  }
   function applyCupboardSet(msg) {
     if (!msg || !msg.uid) return;
     if (typeof applyRemoteCupboardSet === 'function') { try { applyRemoteCupboardSet(msg); } catch (e) { /* ignore */ } }
@@ -1614,6 +1637,7 @@ function createGameMultiplayer() {
       case 'build:rejected': applyBuildRejected(msg); break;
       case 'build:upgrade:rejected': applyBuildUpgradeRejected(msg); break;
       case 'deploy:rejected': applyDeployRejected(msg); break;
+      case 'container:rejected': applyContainerRejected(msg); break;
       case 'deploy:pickup:rejected': applyDeployPickupRejected(msg); break;
       case 'deploy:add': applyRemoteDeployAdd(msg, false); break;
       case 'deploy:remove': applyRemoteDeployRemove(msg.uid); break;
@@ -1825,11 +1849,15 @@ function createGameMultiplayer() {
   }
   function publishFurnace(rec) {
     if (!client.online || !rec || rec.type !== 'furnace') return;
+    // Same reach + line-of-sight gate the room applies: never optimistically
+    // mutate/stream a furnace write from outside its accessible volume.
+    if (typeof containerAccessOk === 'function' && !containerAccessOk(rec)) { enforceOpenContainerAccess(); return; }
     rec.localEditSeq = ++S.furnaceSeq;
     client.op('furnace:set', { uid: rec.netUid || ownUid('e', rec.id), state: furnaceStateOf(rec), seq: rec.localEditSeq });
   }
   function publishChest(rec) {
     if (!client.online || !rec || (rec.type !== 'chest' && rec.type !== 'small_chest')) return false;
+    if (typeof containerAccessOk === 'function' && !containerAccessOk(rec)) { enforceOpenContainerAccess(); return false; }
     return client.op('chest:set', { uid: rec.netUid || ownUid('e', rec.id), items: rec.items.map((s) => s ? { id: s.id, count: s.count } : null) });
   }
   function publishDropAdd(rec) {
@@ -2101,7 +2129,7 @@ function createGameMultiplayer() {
     // /spawnbot needs a real world-space look-ray hit. screenToGround's normal
     // build-aim fallback would invent a point when looking at the sky, so use
     // strict mode: no hit simply sends no target and the server explains why.
-    if (/^\/(?:spawnbot|spawnnode|spawntree|spawnhemp|tactics|basegen|base|mission|campaign|walkto|buildrequest|groupbuild|buildstatus|explore)(?:\s|$)/i.test(raw.trim())) {
+    if (/^\/(?:spawnbot|spawnnode|spawntree|spawnhemp|tactics|basegen|base|mission|campaign|walkto|buildrequest|groupbuild|teambuild|buildstatus|explore)(?:\s|$)/i.test(raw.trim())) {
       // /walkto aims at the surface really under the crosshair (real building
       // meshes first: a ground-floor slab inside a roofed hut, a stair tread,
       // or open ground); the other commands keep the strict height-field hit.
@@ -2110,11 +2138,11 @@ function createGameMultiplayer() {
         : screenToGround(window.innerWidth / 2, window.innerHeight / 2, { strict: true });
       if (hit) payload.target = [+hit.x.toFixed(4), +hit.y.toFixed(4), +hit.z.toFixed(4)];
     }
-    if (/^\/(?:work|buildrequest|groupbuild|buildstatus|explore)(?:\s|$)/i.test(raw.trim())) {
+    if (/^\/(?:work|buildrequest|groupbuild|teambuild|buildstatus|explore)(?:\s|$)/i.test(raw.trim())) {
       const hit = screenToGround(window.innerWidth / 2, window.innerHeight / 2, { strict: true });
       if (hit) {
         payload.target = [+hit.x.toFixed(4), +hit.y.toFixed(4), +hit.z.toFixed(4)];
-        const buildRequestScene = /^\/(?:buildrequest|groupbuild|buildstatus|explore)(?:\s|$)/i.test(raw.trim());
+        const buildRequestScene = /^\/(?:buildrequest|groupbuild|teambuild|buildstatus|explore)(?:\s|$)/i.test(raw.trim());
         const resourceRadius = buildRequestScene ? 56 : 22, treeRadius = buildRequestScene ? 64 : 42;
         // The rendered deterministic scenery is the catalog source for a
         // construction request/status refresh. Only nearby physical identities/
@@ -2242,7 +2270,7 @@ function createGameMultiplayer() {
     get remoteArrows() { return [...S.remoteArrows.values()]; },
     get botTasks() { return [...S.tasks.values()].map((t) => JSON.parse(JSON.stringify(t))); },
     get scenerySync() { return { ...S.sceneryStats, radius: SCENERY_SYNC_RADIUS, bots: [...S.sceneryLast.entries()].map(([id, v]) => ({ id, ...v })), totals: { trees: trees.length, resources: resourceNodes.length, hemp: (typeof hempBushes !== 'undefined' ? hempBushes.length : 0), berries: (typeof berryBushes !== 'undefined' ? berryBushes.length : 0) } }; },
-    get stats() { return { localDropUpdates: S.localDropUpdates, lastSendAt: S.lastSendAt, status: client.status, navSync: S.navSyncLast ? { ...S.navSyncLast } : null, navSyncCount: S.navSyncCount, navSyncStats: { ...S.navStats, dirty: !!S.navDirty, catalogSig: S.navCatalogSig, colliders: colliders.length }, lastBuildReject: S.lastBuildReject || null, lastUpgradeReject: S.lastUpgradeReject || null, lastDeployReject: S.lastDeployReject || null, lastPickupReject: S.lastPickupReject || null, lastBagReject: S.lastBagReject || null, lastCupboardReject: S.lastCupboardReject || null, lastInventorySet: S.lastInventorySet || null, lastBuildTierEvent: lastBuildTierEvent ? { ...lastBuildTierEvent } : null }; },
+    get stats() { return { localDropUpdates: S.localDropUpdates, lastContainerReject: S.lastContainerReject || null, lastSendAt: S.lastSendAt, status: client.status, navSync: S.navSyncLast ? { ...S.navSyncLast } : null, navSyncCount: S.navSyncCount, navSyncStats: { ...S.navStats, dirty: !!S.navDirty, catalogSig: S.navCatalogSig, colliders: colliders.length }, lastBuildReject: S.lastBuildReject || null, lastUpgradeReject: S.lastUpgradeReject || null, lastDeployReject: S.lastDeployReject || null, lastPickupReject: S.lastPickupReject || null, lastBagReject: S.lastBagReject || null, lastCupboardReject: S.lastCupboardReject || null, lastInventorySet: S.lastInventorySet || null, lastBuildTierEvent: lastBuildTierEvent ? { ...lastBuildTierEvent } : null }; },
     get chat() { return { open: chatOpen, messages: chatMessages.map((m) => ({ ...m })), input: chatInputEl ? chatInputEl.value : '' }; },
     client,
     update,
@@ -2281,7 +2309,7 @@ if (DUST_QUALITY.lowEnd) applyLowEndMaterialDowngrade();
 animate();
 
 // Debug hook for browser console inspection.
-window.__island = { scene, camera, renderer, terrain, water, sampleTerrain, groundAt, playerGroundAt, cabin, floorRegions, addItem, items: ITEMS, itemModels: ITEM_MODELS, player: { pos, vel }, keys, get walkSpeed() { return WALK_SPEED; }, get runSpeed() { return RUN_SPEED; }, get airMove() { return AIR_MOVE; }, get airControl() { return AIR_CONTROL; }, get jumpVelocity() { return JUMP_VELOCITY; }, get jumpHeight() { return JUMP_HEIGHT; }, get wallTopMargin() { return WALL_TOP_MARGIN; }, setYaw: (v) => { yaw = v; headYaw = v; }, setPitch: (v) => { pitch = v; }, get yaw() { return yaw; }, get headYaw() { return headYaw; }, get altHeld() { return altHeld; }, get optionsOpen() { return optionsOpen; }, get started() { return started; }, warp: (x, z) => { pos.set(x, groundAt(x, z), z); vel.set(0, 0, 0); onGround = true; }, tick: updatePlayer, get onGround() { return onGround; }, get landPause() { return landPause; }, colliderCount: colliders.length, colliders, treeCount, trees, CHOP_HITS, TREE_WOOD_PER_HIT, RESOURCE_NODE_HITS, resourceNodes, resourceTypes: RESOURCE_TYPES, get sparkStats() { return { ...SPARK_STATS, active: sparks.length }; }, get swingState() { const pose = swingT >= 0 && swingTool && SWING_ANIM[swingTool] ? swingPose(swingTool, THREE.MathUtils.clamp(swingT, 0, 1)) : null; return { t: swingT, tool: swingTool, cooldown: swingCooldown, primaryHeld, pose }; }, swing: startSwing, pickaxeHit, chopHit, get swingCfg() { return Object.fromEntries(Object.entries(SWING_CFG).map(([k, v]) => [k, { ...v }])); }, rules: globalThis.DustRules, swingPoseAt: (tool, u) => swingPose(tool, u), get swingAnimKeys() { return SWING_ANIM; }, get swinging() { return swingT >= 0; }, get vm() { return vmId; }, get vmGroup() { return vmGroup; }, get vmBowRest() { return { p: VM_BOW_REST.p.slice(), r: VM_BOW_REST.r.slice() }; }, get vmBowAim() { return { p: VM_BOW_AIM.p.slice(), r: VM_BOW_AIM.r.slice() }; }, get vmSway() { return { phase: VM_SWAY.phase, blend: VM_SWAY.blend, sprintMix: VM_SWAY.sprintMix, rate: VM_SWAY.rate, offset: { ...VM_SWAY.offset } }; }, get sprintingNow() { return playerSprinting; }, get bow() { return { drawTime: BOW.drawTime, chambered: BOW.chambered, magazineSize: BOW.magazineSize, drawing: BOW.drawing, drawT: BOW.drawT, drawProgress: BOW.drawing ? BOW.drawT / BOW.drawTime : 0, ready: BOW.ready, rmbHeld: BOW.rmbHeld, shots: BOW.shots, ammo: countArrows(), returnT: BOW.returnT, returnTime: BOW.returnTime }; }, get bowArrowView() { return vmBowArrow; }, get bowTipNdc() { return bowTipNdcNow(); }, get arrowProjectiles() { return flyingArrows; }, get arrowSpeed() { return ARROW_SPEED; }, bowStart: startBowDraw, bowRelease: releaseBowDraw, bowFire: tryFireBow, get vmLookSway() { return { yawVel: VM_LOOK.yawVel, pitchVel: VM_LOOK.pitchVel, rawYawVel: VM_LOOK.rawYawVel, rawPitchVel: VM_LOOK.rawPitchVel, targetX: VM_LOOK.targetX, targetY: VM_LOOK.targetY, x: VM_LOOK.x, y: VM_LOOK.y, maxX: VM_LOOK.maxX, maxY: VM_LOOK.maxY, ref: VM_LOOK.ref, velTau: VM_LOOK.velTau, offsetTau: VM_LOOK.offsetTau }; }, treeDebug, treePositions, treeBillboards, get treeSpCounts() { return SPECIES.map((s) => s.trees.length); }, species: SPECIES.map((s) => ({ id: s.id, trunkColor: s.trunkColor, canopyColor: s.canopyColor })), boulderCount, boulderPositions, logCount, branchCount, logPositions, branchPositions, woodDiag, setDayTime: (t) => { timeOfDay = ((t % 1) + 1) % 1; if (MP && MP.online) MP.setClock(timeOfDay); }, dayLength: DAY_LENGTH, get timeOfDay() { return timeOfDay; }, chat: { get open() { return chatOpen; }, get messages() { return chatMessages; }, get input() { return chatInputEl.value; }, openChat, closeChat, sendChatMessage }, inventory: { slots: inv, dropped, defaults: () => makeDefaultInventory(), get open() { return invOpen; }, get selected() { return selected; }, get target() { return target; }, toggle: toggleInventory, selectHotbar, throwItem, tryPickup, setLocked: (v) => { locked = v; syncOverlay(); } }, build: buildAPI, deploy: deployAPI, furnace: deployAPI, foliage: foliageAPI, treeModels: treeModelAPI, buildModels: buildModelsAPI, shortGrass: shortGrassAPI, grass: shortGrassAPI, multiplayer: MP, damagePlayer, respawnPlayer, get vitals() { return vitalsSnapshot(); }, get bloodStats() { return { ...BLOOD_STATS, active: bloodDrops.length, config: BLOOD_CONFIG }; }, get arrowHitStats() { return { ...ARROW_HIT_STATS }; }, spawnBloodSplatter, get billboardDist() { return BILLBOARD_DIST; }, backpacks: backpackAPI, corpses: corpseAPI, buildingShards: buildingShardsAPI, guns: gunAPI, GUN_VIEW_POSES, gunViewCamera, gunViewScene, get vmGunPose() { return isGunViewId(vmId) ? { id: vmId, reference: GUN_VIEW_POSES[vmId].reference, rest: GUN_VIEW_POSES[vmId].rest, position: vmGroup.position.toArray(), rotation: vmGroup.rotation.toArray().slice(0, 3), quaternion: vmGroup.quaternion.toArray(), groupScale: vmGroup.scale.toArray(), modelScale: GUN_VIEW_POSES[vmId].scale, cameraFov: gunViewCamera.fov, overlayPass: vmGroup.parent === gunViewCamera, children: vmMesh ? vmMesh.children.length : 0 } : null; } };
+window.__island = { scene, camera, renderer, terrain, water, sampleTerrain, groundAt, playerGroundAt, cabin, floorRegions, addItem, items: ITEMS, itemModels: ITEM_MODELS, player: { pos, vel }, keys, get walkSpeed() { return WALK_SPEED; }, get runSpeed() { return RUN_SPEED; }, get airMove() { return AIR_MOVE; }, get airControl() { return AIR_CONTROL; }, get jumpVelocity() { return JUMP_VELOCITY; }, get jumpHeight() { return JUMP_HEIGHT; }, get wallTopMargin() { return WALL_TOP_MARGIN; }, setYaw: (v) => { yaw = v; headYaw = v; }, setPitch: (v) => { pitch = v; }, get yaw() { return yaw; }, get headYaw() { return headYaw; }, get altHeld() { return altHeld; }, get optionsOpen() { return optionsOpen; }, get started() { return started; }, warp: (x, z) => { pos.set(x, groundAt(x, z), z); vel.set(0, 0, 0); onGround = true; }, tick: updatePlayer, get onGround() { return onGround; }, get landPause() { return landPause; }, colliderCount: colliders.length, colliders, treeCount, trees, CHOP_HITS, TREE_WOOD_PER_HIT, RESOURCE_NODE_HITS, resourceNodes, resourceTypes: RESOURCE_TYPES, get sparkStats() { return { ...SPARK_STATS, active: sparks.length }; }, get swingState() { const pose = swingT >= 0 && swingTool && SWING_ANIM[swingTool] ? swingPose(swingTool, THREE.MathUtils.clamp(swingT, 0, 1)) : null; return { t: swingT, tool: swingTool, cooldown: swingCooldown, primaryHeld, pose }; }, swing: startSwing, pickaxeHit, chopHit, get swingCfg() { return Object.fromEntries(Object.entries(SWING_CFG).map(([k, v]) => [k, { ...v }])); }, rules: globalThis.DustRules, swingPoseAt: (tool, u) => swingPose(tool, u), get swingAnimKeys() { return SWING_ANIM; }, get swinging() { return swingT >= 0; }, get vm() { return vmId; }, get vmGroup() { return vmGroup; }, get vmBowRest() { return { p: VM_BOW_REST.p.slice(), r: VM_BOW_REST.r.slice() }; }, get vmBowAim() { return { p: VM_BOW_AIM.p.slice(), r: VM_BOW_AIM.r.slice() }; }, get vmSway() { return { phase: VM_SWAY.phase, blend: VM_SWAY.blend, sprintMix: VM_SWAY.sprintMix, rate: VM_SWAY.rate, offset: { ...VM_SWAY.offset } }; }, get sprintingNow() { return playerSprinting; }, get bow() { return { drawTime: BOW.drawTime, chambered: BOW.chambered, magazineSize: BOW.magazineSize, drawing: BOW.drawing, drawT: BOW.drawT, drawProgress: BOW.drawing ? BOW.drawT / BOW.drawTime : 0, ready: BOW.ready, rmbHeld: BOW.rmbHeld, shots: BOW.shots, ammo: countArrows(), returnT: BOW.returnT, returnTime: BOW.returnTime }; }, get bowArrowView() { return vmBowArrow; }, get bowTipNdc() { return bowTipNdcNow(); }, get arrowProjectiles() { return flyingArrows; }, get arrowSpeed() { return ARROW_SPEED; }, bowStart: startBowDraw, bowRelease: releaseBowDraw, bowFire: tryFireBow, get vmLookSway() { return { yawVel: VM_LOOK.yawVel, pitchVel: VM_LOOK.pitchVel, rawYawVel: VM_LOOK.rawYawVel, rawPitchVel: VM_LOOK.rawPitchVel, targetX: VM_LOOK.targetX, targetY: VM_LOOK.targetY, x: VM_LOOK.x, y: VM_LOOK.y, maxX: VM_LOOK.maxX, maxY: VM_LOOK.maxY, ref: VM_LOOK.ref, velTau: VM_LOOK.velTau, offsetTau: VM_LOOK.offsetTau }; }, treeDebug, treePositions, treeBillboards, get treeSpCounts() { return SPECIES.map((s) => s.trees.length); }, species: SPECIES.map((s) => ({ id: s.id, trunkColor: s.trunkColor, canopyColor: s.canopyColor })), boulderCount, boulderPositions, logCount, branchCount, logPositions, branchPositions, woodDiag, setDayTime: (t) => { timeOfDay = ((t % 1) + 1) % 1; if (MP && MP.online) MP.setClock(timeOfDay); }, dayLength: DAY_LENGTH, get daytime() { return typeof DustDayCycle !== 'undefined' ? DustDayCycle.isDaytime(timeOfDay) : timeOfDay < 0.5; }, get timeOfDay() { return timeOfDay; }, chat: { get open() { return chatOpen; }, get messages() { return chatMessages; }, get input() { return chatInputEl.value; }, openChat, closeChat, sendChatMessage }, inventory: { slots: inv, dropped, defaults: () => makeDefaultInventory(), get open() { return invOpen; }, get selected() { return selected; }, get target() { return target; }, toggle: toggleInventory, selectHotbar, throwItem, tryPickup, setLocked: (v) => { locked = v; syncOverlay(); } }, build: buildAPI, deploy: deployAPI, furnace: deployAPI, foliage: foliageAPI, treeModels: treeModelAPI, buildModels: buildModelsAPI, shortGrass: shortGrassAPI, grass: shortGrassAPI, multiplayer: MP, damagePlayer, respawnPlayer, get vitals() { return vitalsSnapshot(); }, get bloodStats() { return { ...BLOOD_STATS, active: bloodDrops.length, config: BLOOD_CONFIG }; }, get arrowHitStats() { return { ...ARROW_HIT_STATS }; }, spawnBloodSplatter, get billboardDist() { return BILLBOARD_DIST; }, backpacks: backpackAPI, corpses: corpseAPI, buildingShards: buildingShardsAPI, guns: gunAPI, GUN_VIEW_POSES, gunViewCamera, gunViewScene, get vmGunPose() { return isGunViewId(vmId) ? { id: vmId, reference: GUN_VIEW_POSES[vmId].reference, rest: GUN_VIEW_POSES[vmId].rest, position: vmGroup.position.toArray(), rotation: vmGroup.rotation.toArray().slice(0, 3), quaternion: vmGroup.quaternion.toArray(), groupScale: vmGroup.scale.toArray(), modelScale: GUN_VIEW_POSES[vmId].scale, cameraFov: gunViewCamera.fov, overlayPass: vmGroup.parent === gunViewCamera, children: vmMesh ? vmMesh.children.length : 0 } : null; } };
 
 window.__island.upgrade = upgradeAPI;
 window.__island.quality = DUST_QUALITY;

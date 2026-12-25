@@ -23,6 +23,20 @@ const dust = require('../server.js');
 const persistence = require('../server/persistence');
 const { Room } = require('../server/room');
 const { CHOP_HITS, LOG_HITS, RESOURCE_HITS } = require('../server/config');
+const sharedBp = require('../shared/building-pieces');
+const terrainLib = require('../shared/terrain-height');
+
+// Authoritative build:add validates every foundation top against the real
+// terrain under its footprint (client terrainUnder sample set): free placement
+// top = local high + 0.3, skirt = local low - 0.6. These fixtures build on the
+// real island, so derive the player-legal descriptor instead of a forged top.
+function legalFoundation(x, z, yaw, extra = {}) {
+  const cs = Math.cos(yaw || 0), sn = Math.sin(yaw || 0), h = 1.5;
+  const poly = [[-h, -h], [h, -h], [h, h], [-h, h]].map(([lx, lz]) => [x + lx * cs + lz * sn, z - lx * sn + lz * cs]);
+  const fit = sharedBp.foundationTerrainFit(poly, terrainLib.sampleTerrain);
+  const top = fit.high + sharedBp.FOUNDATION_RISE, bottom = fit.low - sharedBp.FOUNDATION_SINK;
+  return { type: 'foundation_sq', x, z, cx: x, cz: z, yaw: yaw || 0, top, bottom, minY: bottom, maxY: top, poly, ...extra };
+}
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'dust-persistence-unit-'));
 const checks = [];
@@ -221,14 +235,16 @@ function fakeClient(room, opts = {}) {
     room.onClientMessage(c1, { t: 'op', op: 'log:gone', i: 10 });
     for (let i = 0; i < 2; i++) room.onClientMessage(c1, { t: 'op', op: 'resource:hit', id: 'stone-1' });
     for (let i = 0; i < RESOURCE_HITS; i++) room.onClientMessage(c1, { t: 'op', op: 'resource:hit', id: 'metal-2' });
-    const poly5 = [[3.39, 4.6], [6.61, 5.05], [6.05, 7.75], [2.95, 7.15]];
-    room.onClientMessage(c1, { t: 'op', op: 'build:add', nid: 1, d: { type: 'foundation_sq', x: 5, z: 6, cx: 5, cz: 6, yaw: 0.25, e: 0, top: 1, bottom: 0.5, minY: 0.5, maxY: 1, poly: poly5, futureBuildField: { nested: ['keep', 1] } } });
-    room.onClientMessage(c1, { t: 'op', op: 'build:add', nid: 2, d: { type: 'wall', fid: 1, sup: 1, e: 1, extra: 'wall-extra', mid: [5, 6], cx: 5, cz: 6, yaw: 0.25, base: 1, top: 4, minY: 1, maxY: 4, poly: [[3.5, 5.0], [6.5, 5.0], [6.5, 5.25], [3.5, 5.25]] } });
+    // Player-legal foundation (real terrain nominal top): the room rebuilds the
+    // footprint/top authoritatively while preserving injected unknown fields.
+    const fAlice = legalFoundation(5, 6, 0.25, { e: 0, futureBuildField: { nested: ['keep', 1] } });
+    room.onClientMessage(c1, { t: 'op', op: 'build:add', nid: 1, d: fAlice });
+    room.onClientMessage(c1, { t: 'op', op: 'build:add', nid: 2, d: { type: 'wall', fid: 1, sup: 1, e: 1, extra: 'wall-extra', mid: [5, 6], cx: 5, cz: 6, yaw: 0.25, base: fAlice.top, top: fAlice.top + 3, minY: fAlice.top, maxY: fAlice.top + 3, poly: [[3.5, 5.0], [6.5, 5.0], [6.5, 5.25], [3.5, 5.25]] } });
     // Bob is a fresh null-inventory profile: give him the real plan+Wood cost
     // for this authoritative placement, then restore his profile to null.
     const bobProfile = room.profiles.get('UNIT_TOKEN_BOB_000002'); bobProfile.inventory = new Array(30).fill(null);
     bobProfile.inventory[0] = { id: 'build_plan', count: 1 }; bobProfile.inventory[1] = { id: 'wood', count: 400 };
-    room.onClientMessage(c2, { t: 'op', op: 'build:add', nid: 1, d: { type: 'foundation_sq', x: 11, z: 6, cx: 11, cz: 6, yaw: 0, top: 0.3, bottom: -0.5, minY: -0.5, maxY: 0.3, poly: [[9.5, 4.5], [12.5, 4.5], [12.5, 7.5], [9.5, 7.5]] } });
+    room.onClientMessage(c2, { t: 'op', op: 'build:add', nid: 1, d: legalFoundation(11, 6, 0) });
     room.onClientMessage(c2, { t: 'op', op: 'player:loadout', inventory: [], selected: 0 });
     room.onClientMessage(c1, { t: 'op', op: 'deploy:add', nid: 1, type: 'door', data: { hostNid: 1, x: 5, z: 6, base: 0.5, yaw: 0, open: true, futureDoorField: { a: 1 } } });
     const doorUid = c1.id + ':e1', furnaceUid = c1.id + ':e2';
@@ -243,7 +259,13 @@ function fakeClient(room, opts = {}) {
     const chestUid = c1.id + ':e3';
     room.onClientMessage(c1, { t: 'op', op: 'deploy:add', nid: 3, type: 'chest', data: { hostNid: 1, x: 5.5, z: 6.5, base: 0.5, yaw: 0.3, supportType: 'floor' },
       state: { items: [{ id: 'wood', count: 777.7 }, { id: 'nope', count: 9 }, null, { id: '9mm_bullets', count: 500 }] } });
+    // The chest write is authorised by real reach + line of sight (no bypass):
+    // stand in front of the open-ground chest near (5.5, 6.5) for this edit,
+    // then return Alice to her own saved spot (1.25, 2.5, -3.75) afterwards so
+    // the persisted position assertions below stay unchanged.
+    room.onClientMessage(c1, { t: 'op', op: 'player:state', state: { x: 5.5, y: 1.0, z: 8.6, yaw: 0, headYaw: 0, pitch: -0.4, health: 72, alive: true } });
     room.onClientMessage(c1, { t: 'op', op: 'chest:set', uid: chestUid, items: [{ id: 'stone', count: 12 }, { id: 'wood', count: 77 }, null, { id: '9mm_bullets', count: 500 }] });
+    room.onClientMessage(c1, { t: 'op', op: 'player:state', state: { x: 1.25, y: 2.5, z: -3.75, yaw: 0.5, headYaw: 0.6, pitch: -0.25, health: 72, alive: true, tool: 'bow', onGround: true, moving: false, sprinting: false, speed: 0 } });
     room.onClientMessage(c1, { t: 'op', op: 'drop:add', uid: c1.id + ':d1', id: 'stone', count: 3, pos: [2, 3, 4], quat: [0, 0, 0, 1], sleeping: true });
     room.onClientMessage(c1, { t: 'op', op: 'drop:add', uid: c1.id + ':d2', id: 'wood', count: 5, pos: [1, 2, 3], quat: [0, 0, 0, 1], sleeping: false, futureDropField: 'keep' });
     room.onClientMessage(c1, { t: 'op', op: 'arrow:launch', uid: c1.id + ':a1', dropUid: c1.id + ':d3' });
@@ -417,7 +439,7 @@ function fakeClient(room, opts = {}) {
     const joinOperator = w.you.operator === true;
     conn.op('player:state', { state: { x: 22.5, y: 7.5, z: -14.25, yaw: 2.2, headYaw: 2.3, pitch: 0.15, health: 55, alive: true, tool: 'rifle', onGround: true } });
     conn.op('player:loadout', { inventory: [{ id: 'wood', count: 223 }, null, { id: 'rifle', count: 1 }, { id: 'build_plan', count: 1 }], selected: 1, guns: { magazines: { rifle: 3, uzi: 17 } }, bow: { chambered: 0 } });
-    conn.op('build:add', { nid: 1, d: { type: 'foundation_sq', x: 3, z: 4, cx: 3, cz: 4, yaw: 0, e: 0, top: 0, bottom: -0.5, minY: -0.5, maxY: 0, poly: [[1.5, 2.5], [4.5, 2.5], [4.5, 5.5], [1.5, 5.5]], wsExtra: true } });
+    conn.op('build:add', { nid: 1, d: legalFoundation(3, 4, 0, { e: 0, wsExtra: true }) });
     conn.op('deploy:add', { nid: 1, type: 'furnace', data: { hostNid: 1, x: 3, z: 4, base: 0, top: 1, yaw: 0 },
       state: { on: true, fuel: { id: 'wood', count: 20 }, ore: [{ id: 'metal_ore', count: 2 }, null], output: [null, null, null], burnedWood: 0, burnTime: 0, charcoalProgress: 0, smeltProgress: { metal_ore: 0, sulfur_ore: 0, high_quality_metal_ore: 0 }, produced: { metal: 0, high_quality_metal: 0, sulfur: 0, charcoal: 0 }, blocked: false, stopReason: null } });
     conn.op('tree:hit', { i: 77 });
@@ -519,7 +541,7 @@ function fakeClient(room, opts = {}) {
     const conn5 = await wsConnect(p4, `room=${roomName}&name=Survivor`);
     const w5 = await conn5.waitType('welcome');
     conn5.op('player:loadout', { inventory: [{ id: 'wood', count: 400 }, { id: 'build_plan', count: 1 }], selected: 0 });
-    conn5.op('build:add', { nid: 1, d: { type: 'foundation_sq', x: 1, z: 1, cx: 1, cz: 1, yaw: 0, top: 0.3, bottom: -0.5, minY: -0.5, maxY: 0.3, poly: [[-0.5, -0.5], [2.5, -0.5], [2.5, 2.5], [-0.5, 2.5]] } });
+    conn5.op('build:add', { nid: 1, d: legalFoundation(1, 1, 0) });
     await sleep(100);
     await s4.dustShutdown();
     check('C9 a corrupt state file is ignored (fresh world, no crash) and replaced by a valid atomic snapshot on the next save',
@@ -570,7 +592,7 @@ function fakeClient(room, opts = {}) {
     const cliConn = await wsConnect(cliPort, `room=${cliRoom}&name=Grace&player=UNIT_CLI_TOKEN_GRACE_1`);
     const wCli = await cliConn.waitType('welcome');
     cliConn.op('player:loadout', { inventory: [{ id: 'build_plan', count: 1 }, { id: 'wood', count: 500 }], selected: 0 });
-    cliConn.op('build:add', { nid: 3, d: { type: 'foundation_sq', x: 9, z: 9, cx: 9, cz: 9, yaw: 0, top: 0.3, bottom: -0.5, minY: -0.5, maxY: 0.3, poly: [[7.5, 7.5], [10.5, 7.5], [10.5, 10.5], [7.5, 10.5]] } });
+    cliConn.op('build:add', { nid: 3, d: legalFoundation(9, 9, 0) });
     cliConn.op('clock:set', { timeOfDay: 0.77 });
     cliConn.op('chat:send', { text: 'said before SIGINT' });
     await sleep(120);
@@ -594,7 +616,7 @@ function fakeClient(room, opts = {}) {
     const wCrash = await crashConn.waitType('welcome');
     crashConn.op('player:state', { state: { x: 4.5, y: 6.5, z: 7.5, yaw: 0.1, headYaw: 0.1, pitch: 0, health: 80, alive: true, tool: 'axe' } });
     crashConn.op('player:loadout', { inventory: [{ id: 'wood', count: 241 }, { id: 'build_plan', count: 1 }], selected: 0, guns: { magazines: { rifle: 16, uzi: 30 } }, bow: { chambered: 1 } });
-    crashConn.op('build:add', { nid: 1, d: { type: 'foundation_sq', x: -4, z: 2, cx: -4, cz: 2, yaw: 0, top: 0.3, bottom: -0.5, minY: -0.5, maxY: 0.3, poly: [[-5.5, 0.5], [-2.5, 0.5], [-2.5, 3.5], [-5.5, 3.5]] } });
+    crashConn.op('build:add', { nid: 1, d: legalFoundation(-4, 2, 0) });
     crashConn.op('deploy:add', { nid: 1, type: 'door', data: { hostNid: 1, x: -4, z: 2, base: 0, yaw: 0, open: false } });
     crashConn.op('lock:place', { uid: wCrash.id + ':e1', side: 1 });
     crashConn.op('lock:code', { uid: wCrash.id + ':e1', code: '1357' });

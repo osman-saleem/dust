@@ -11,18 +11,23 @@
 function candidatesFor(type, aim) {
   const out = [];
   const reach2 = (BUILD_REACH + 0.5) * (BUILD_REACH + 0.5);
-  const push = (slot, snap) => {
+  const push = (slot, snap, meta) => {
     const v = validateSlot(slot);
-    out.push({ slot, d: v.d, ok: v.ok, reason: v.reason, snap: !!snap });
+    out.push({ slot, d: v.d, ok: v.ok, reason: v.reason, snap: !!snap, ...(meta || {}) });
   };
   const near = (x, z) => (x - aim.x) * (x - aim.x) + (z - aim.z) * (z - aim.z) <= reach2;
 
   if (type === 'foundation_sq' || type === 'foundation_tri') {
-    // Edge-flush join: near an existing foundation, offer the mirrored centre
-    // that shares each edge, at the yaw that lays one of the joiner's edges
-    // along it. Solving the yaw per edge (rather than copying the neighbour's)
-    // lets a square join a triangle edge and vice versa.
-    const snaps = [];
+    // Edge-flush join sockets: near an existing foundation, offer the mirrored
+    // centre that shares each edge, at the yaw that lays one of the joiner's
+    // edges along it. Solving the yaw per edge (rather than copying the
+    // neighbour's) lets a square join a triangle edge and vice versa.
+    // Each socket offers THREE levels at the same XZ/yaw: the same-level join
+    // (step 0) and the two half-wall (1.5 m) stepped joins: one step UP (+1)
+    // or one step DOWN (-1) from the neighbour's top. Stage 12's look pass
+    // uses the gaze to choose between them; every variant goes through the
+    // same shared height/terrain legality as any other foundation.
+    const sockets = [];
     for (const f of BUILD.pieces) {
       if (f.type !== 'foundation_sq' && f.type !== 'foundation_tri') continue;
       const edges = polyEdges(foundationPoly(f.type, f.x, f.z, f.yaw));
@@ -39,12 +44,23 @@ function candidatesFor(type, aim) {
         const r = type === 'foundation_sq' ? BUILD_CELL / 2 : TRI_R / 2;
         const cx = M[0] + N[0] * r, cz = M[1] + N[1] * r;
         const dd = (cx - aim.x) * (cx - aim.x) + (cz - aim.z) * (cz - aim.z);
-        if (dd <= SNAP_JOIN2)
-          snaps.push({ slot: { type, x: cx, z: cz, yaw: snapYaw(type, target, f.yaw), snapTo: f.id }, dist: dd });
+        if (dd <= SNAP_JOIN2) {
+          sockets.push({ f, e, M, cx, cz, yaw: snapYaw(type, target, f.yaw), dist: dd, top: f.maxY });
+        }
       }
     }
-    snaps.sort((a, b) => a.dist - b.dist);
-    for (const sn of snaps) push(sn.slot, true);
+    sockets.sort((a, b) => a.dist - b.dist);
+    const meta = (s, step) => ({
+      step,
+      socketKey: s.f.id + ':' + s.e,
+      socketTop: s.top, snapX: s.M[0], snapZ: s.M[1], socketX: s.cx, socketZ: s.cz,
+      aimBased: true, socketRank: s.dist,
+    });
+    for (const s of sockets) {
+      for (const step of [0, 1, -1]) {
+        push({ type, x: s.cx, z: s.cz, yaw: s.yaw, snapTo: s.f.id, step }, true, meta(s, step));
+      }
+    }
     // Free placement: the preview follows the aim, rotated with the view so a
     // triangle always points away from the player and a square stays aligned.
     const v = viewYaw();
@@ -211,6 +227,29 @@ function rayFloorSlabEntry(o, dir, poly, bottomY, topY) {
 }
 
 const _lookO = new THREE.Vector3(), _lookD = new THREE.Vector3();
+
+// ---- stepped foundation gaze rule ------------------------------------------
+// The snap point of a foundation socket is its shared edge midpoint at the
+// neighbour's top T. The view ray's height is evaluated at the snap point's
+// depth along the camera's horizontal forward direction; its offset from T
+// selects which of the three levels at that same XZ socket is offered:
+//   ray >= +GAZE above T -> looking up   -> +1 half-wall step (T + 1.5 m)
+//   ray <= -GAZE below T -> looking down -> -1 half-wall step (T - 1.5 m)
+//   otherwise            -> looking level -> same-level edge-flush join (T)
+// GAZE = 1.2 m = 80% of the 1.5 m step, so aiming at the ground inside the
+// tile, at the edge or at the neighbour's top keeps the same-level join; the
+// stepped join needs a deliberate raise/lower of the reticle. One step max per
+// placement, and a stepped join only ever attaches to an existing foundation.
+// All three levels still go through the shared legality rule: an illegal
+// stepped level is shown red with its clear rejection reason.
+const FOUNDATION_GAZE = FOUNDATION_STEP * 0.8;
+const FOUNDATION_RAY_SIDE = { foundation_sq: 1.4, foundation_tri: 1.0 };
+function foundationGazeStep(rayY, top) {
+  const delta = rayY - top;
+  if (delta >= FOUNDATION_GAZE) return 1;
+  if (delta <= -FOUNDATION_GAZE) return -1;
+  return 0;
+}
 
 // ---- gaze-only placement outline -------------------------------------
 // The outline is chosen from the current piece and the direction the camera
@@ -418,19 +457,99 @@ function lookCandidatesFor(type, aim) {
     return valid.length ? valid : out;
   }
 
-  // Foundations: existing aim-anchored candidates, but keep only spots in
-  // front of the camera. Stable valid-first ordering preserves the edge-snap
-  // priority candidatesFor already computed.
+  // ---- Foundations: gaze-chosen level at the aimed edge-flush socket --------
+  // Every existing foundation edge gives a socket at the same XZ/yaw for all
+  // three levels: same-level (0), +1 half-wall step (+1.5 m) and -1 half-wall
+  // step (-1.5 m). A socket is aimed either by the ground aim point (the
+  // original, aim-anchored rule) or purely by the view ray: the ray's
+  // horizontal line passes over the socket tile while the reticle is still on
+  // the socket's vertical column (up to the top step + gaze). Looking higher
+  // than that is a free/sky placement, not a socket aim.
+  const fl = Math.hypot(_lookD.x, _lookD.z);
+  const rayHoriz = fl > 1e-6 ? { fx: _lookD.x / fl, fz: _lookD.z / fl, slope: _lookD.y / fl } : null;
+  const rayAt = (sx, sz) => {
+    if (!rayHoriz) return null;
+    const depth = (sx - o.x) * rayHoriz.fx + (sz - o.z) * rayHoriz.fz;
+    if (depth <= 0.15) return null;
+    const lateral = Math.abs((sx - o.x) * rayHoriz.fz - (sz - o.z) * rayHoriz.fx);
+    return { depth, lateral, y: o.y + rayHoriz.slope * depth };
+  };
+  const sockets = [];
+  for (const f of BUILD.pieces) {
+    if (f.type !== 'foundation_sq' && f.type !== 'foundation_tri') continue;
+    const edges = polyEdges(foundationPoly(f.type, f.x, f.z, f.yaw));
+    for (let e = 0; e < edges.length; e++) {
+      const N = edges[e].n, M = edges[e].mid;
+      const target = Math.atan2(-N[1], -N[0]);
+      const r = type === 'foundation_sq' ? BUILD_CELL / 2 : TRI_R / 2;
+      const cx = M[0] + N[0] * r, cz = M[1] + N[1] * r;
+      const aimDist = (cx - aim.x) * (cx - aim.x) + (cz - aim.z) * (cz - aim.z);
+      const aimBased = aimDist <= SNAP_JOIN2;
+      // Ray aiming is judged at the SNAP POINT depth (the shared edge midpoint):
+      // the horizontal ray must pass over the socket tile, and the reticle must
+      // sit on the socket's vertical column at the snap point, from 1.2 m below
+      // the top (look-down) to 1.2 m above the top step (look-up). Judging the
+      // vertical band at the socket centre instead used to drop valid down-step
+      // looks: a downward ray keeps falling over the 1.5 m from the edge to the
+      // centre, so "look down at the snap point" could fall below the band.
+      const ra = rayAt(cx, cz), rs = rayAt(M[0], M[1]);
+      const rayBased = !!(rayHoriz && ra && rs && ra.depth > 0.4 && rs.depth > 0.15 && ra.lateral <= (FOUNDATION_RAY_SIDE[type] || 1.2) &&
+        rs.y >= f.maxY - FOUNDATION_STEP - FOUNDATION_GAZE && rs.y <= f.maxY + FOUNDATION_STEP + FOUNDATION_GAZE);
+      if (!aimBased && !rayBased) continue;
+      // Keep only sockets in front of the camera (existing rule).
+      if ((cx - o.x) * _lookD.x + (cz - o.z) * _lookD.z <= 0) continue;
+      const gaze = rs ? foundationGazeStep(rs.y, f.maxY) : 0;
+      const rank = aimBased ? aimDist : 1e6 + rs.depth + ra.lateral * 0.5;
+      sockets.push({ f, e, M, cx, cz, yaw: snapYaw(type, target, f.yaw), top: f.maxY, aimDist, aimBased, rayBased, ra, rs, gaze, rank });
+    }
+  }
+  // Primary socket: nearest ground-aim socket, else nearest along the ray.
+  // Its gaze-preferred level is the outline even when the terrain refuses it,
+  // so a look-up/look-down on unsuitable ground shows the stepped ghost red
+  // with its clear reason; the same-level join stays next in the list.
+  let primaryKey = null, primaryRank = Infinity;
+  for (const s of sockets) { if (s.rank < primaryRank) { primaryRank = s.rank; primaryKey = s.f.id + ':' + s.e; } }
+  for (const s of sockets) {
+    const key = s.f.id + ':' + s.e, isPrimary = key === primaryKey;
+    for (const step of [0, 1, -1]) {
+      const slot = { type, x: s.cx, z: s.cz, yaw: s.yaw, snapTo: s.f.id, step };
+      const v = validateSlot(slot);
+      if (!v) continue;
+      const c = { slot, d: v.d, ok: v.ok, reason: v.reason, snap: true, step,
+        socketKey: key, socketTop: s.top, snapX: s.M[0], snapZ: s.M[1], socketX: s.cx, socketZ: s.cz };
+      markReach(c);
+      c._found = { key, isPrimary, gaze: s.gaze, preferred: step === s.gaze,
+        gazeRank: step === s.gaze ? 0 : (step === 0 ? 1 : 2), socketRank: s.rank, lateral: s.ra ? s.ra.lateral : 0, ray: !s.aimBased };
+      out.push(c);
+    }
+  }
+  // Free placement candidates (the aim-anchored free slot) stay available too.
   for (const c of candidatesFor(type, aim)) {
+    if (c.socketKey) continue; // sockets were rebuilt above with their gaze context
     const d = c.d || {};
     const px = d.cx != null ? d.cx : c.slot.x, pz = d.cz != null ? d.cz : c.slot.z;
     if (px == null || pz == null) continue;
     if ((px - o.x) * _lookD.x + (pz - o.z) * _lookD.z <= 0) continue;
     out.push(markReach(c));
   }
-  out.sort((a, b) => (a.ok ? 0 : 1) - (b.ok ? 0 : 1));
-  const valid = out.filter((c) => c.ok);
-  return valid.length ? valid : out;
+  const chosen = (c) => !!(c._found && c._found.isPrimary && c._found.preferred && (c.ok || c.reason !== 'too far'));
+  out.sort((a, b) => {
+    // 1. The gaze-selected level at the primary aimed socket is the outline.
+    const ca = chosen(a) ? 0 : 1, cb = chosen(b) ? 0 : 1;
+    if (ca !== cb) return ca - cb;
+    // 2. Valid placements outrank blocked ones; an edge join outranks free.
+    const va = a.ok ? 0 : 1, vb = b.ok ? 0 : 1; if (va !== vb) return va - vb;
+    const sa = a.snap ? 0 : 1, sb = b.snap ? 0 : 1; if (sa !== sb) return sa - sb;
+    if (sa === 0) {
+      if (a._found.isPrimary !== b._found.isPrimary) return a._found.isPrimary ? -1 : 1;
+      if (a._found.ray !== b._found.ray) return a._found.ray ? 1 : -1;
+      if (a._found.socketRank !== b._found.socketRank) return a._found.socketRank - b._found.socketRank;
+      if (a._found.gazeRank !== b._found.gazeRank) return a._found.gazeRank - b._found.gazeRank;
+      return (a._found.lateral - b._found.lateral) || (a.step - b.step);
+    }
+    return 0;
+  });
+  return out;
 }
 
 // ---- aim point (screen centre, ground-marched) ----------------------
@@ -1044,6 +1163,12 @@ const buildAPI = {
     const aim = new THREE.Vector3(x, groundAt(x, z), z);
     return candidatesFor(BUILD.piece || 'foundation_sq', aim);
   },
+  // Stepped-foundation gaze helpers for probes/tools: look at the snap edge
+  // with `setYaw`/`setPitch` then read `build.candidates[0]` (it carries
+  // `step` -1/0/+1, `socketKey`, `socketTop`, `snapX/Z`, `socketX/Z`). These
+  // expose the same rule the ghost uses; they do not change any state.
+  gazeStep: (rayY, top) => foundationGazeStep(Number(rayY), Number(top)),
+  stepConstants: () => ({ step: FOUNDATION_STEP, gaze: FOUNDATION_GAZE, raySide: FOUNDATION_RAY_SIDE, wallHeight: WALL_H }),
 };
 
 // ============================================================================

@@ -22,6 +22,9 @@ const { ConstructionRuntime } = require('./construction');
 const { KnowledgeRuntime } = require('./knowledge');
 const { DiscoveryRuntime } = require('./discovery');
 const { DefenseRuntime } = require('./defense');
+const { StrategyRuntime } = require('./strategy');
+const { IdleRecoveryRuntime } = require('./idle');
+const { moveSpeed } = require('../hunger');
 const rules = require('../../shared/game-rules');
 const { PLAYER_COLORS, BACKPACK_SLOTS, ARROW_SPEED, ARROW_GRAVITY, ARROW_EYE_HEIGHT } = config;
 
@@ -133,6 +136,8 @@ class AgentRuntime {
     this.knowledge = new KnowledgeRuntime(this); // Slice C limited knowledge (per bot + per team)
     this.discovery = new DiscoveryRuntime(this); // Slice C exploration, utility work choice, survival pre-emption
     this.defense = new DefenseRuntime(this); // Slice D universal threat perception + tool-only early defence
+    this.strategy = new StrategyRuntime(this); // Slice E group beliefs, scouting, strategy, adaptive raids
+    this.idle = new IdleRecoveryRuntime(this); // post-task fallback: walk home when no controller has work
     this.knowledgeSeed = 0;
     this.baseManagers = new Map();
     this.tactics = null; // opt-in Phase 6 tactical runtime
@@ -220,6 +225,8 @@ class AgentRuntime {
     const dropped = options && options.dropItems && typeof this.room.dropBotLoot === 'function' ? this.room.dropBotLoot(rec) : [];
     if (this.tactics) this.tactics.fighters.delete(id);
     if (this.worker && this.worker.isActive(id)) this.worker.cancel(id, 'removed');
+    if (this.worker) { this.worker.active.delete(id); if (this.worker.parked) this.worker.parked.delete(id); }
+    if (this.idle) this.idle.states.delete(id);
     if (this.actions.isBusy(id)) this.actions.cancel(id, 'removed');
     if (this.navigation) this.navigation.cancel(id, 'removed');
     if (this.terrainWalker) this.terrainWalker.cancel(id, 'removed');
@@ -332,6 +339,10 @@ class AgentRuntime {
     // the first chance to observe a finished job (marking its bill complete)
     // before a Phase 7 controller may start the next script on that worker.
     for (const manager of this.baseManagers.values()) manager.tick();
+    // Slice E: group perception/beliefs and the strategy layer run after the
+    // managers and before mission phase machines, so an adaptive raid can
+    // replan into the same tick and a mission can still advance afterwards.
+    if (this.strategy) this.strategy.tick();
     // Phase 7 campaigns evaluate real stock and advance their current phase
     // before the bots below run the scripts/orders they just started.
     if (this.missions) this.missions.tick(now, elapsed);
@@ -357,7 +368,7 @@ class AgentRuntime {
       }
       if (!p.alive || !(p.health > 0)) {
         if (this.worker) this.worker.tickBot(rec, elapsed);
-        if (p.moving || p.speed) { p.moving = false; p.speed = 0; this._broadcastState(p); }
+        if (p.moving || p.speed || p.sprinting) { p.moving = false; p.speed = 0; p.sprinting = false; this._broadcastState(p); }
         continue;
       }
       // Physical gravity owns the vertical body for every controller. While
@@ -369,7 +380,7 @@ class AgentRuntime {
       if (this.defense) this.defense.observe(rec, now);
       if (this.tactics) this.tactics.observe(rec, now);
       if (!p.onGround) {
-        if (p.moving || p.speed) { p.moving = false; p.speed = 0; this._broadcastState(p); }
+        if (p.moving || p.speed || p.sprinting) { p.moving = false; p.speed = 0; p.sprinting = false; this._broadcastState(p); }
         continue;
       }
       if (this.actions.isBusy(rec.id)) continue;
@@ -378,6 +389,10 @@ class AgentRuntime {
         // controllers observe that result or submit the next action/move.
         // Legacy arena probes stay on the original priority chain below.
         if (this.activities.tickBot(rec, now, elapsed)) continue;
+        // No controller owns this bot right now (task complete / no next
+        // order): walk it home using the ordinary worker + navigator instead
+        // of leaving it standing wherever the last task ended.
+        if (this.idle && this.idle.tickBot(rec, now)) continue;
       } else {
         if (this.defense && this.defense.tickBot(rec, now, elapsed)) continue;
         if (this.tactics && this.tactics.tickBot(rec, now, elapsed)) continue;
@@ -392,7 +407,12 @@ class AgentRuntime {
       }
       const route = rec.route;
       if (!route || !route.points.length || !(route.speed > 0)) continue;
-      let remaining = Math.max(0, elapsed) * route.speed;
+      // Hunger-gated sprinting on authored fixed routes too: route.speed is the
+      // base walking pace, multiplied by the player's 1.6x sprint factor while
+      // a living bot's hunger is strictly above 20%. The replicated flag drives
+      // the same sprint survival drain and avatar sprint pose as other movers.
+      const move = moveSpeed(route.speed, p);
+      let remaining = Math.max(0, elapsed) * move.speed;
       if (!(remaining > 0)) continue;
       const wasMoving = !!p.moving;
       let moved = false;
@@ -424,8 +444,8 @@ class AgentRuntime {
       const stillWalking = route.loop ? moved : !(last && atEnd);
       if (heading !== null) { p.yaw = heading; p.headYaw = heading; p.pitch = 0; }
       p.moving = !!stillWalking && moved;
-      p.speed = p.moving ? route.speed : 0;
-      p.sprinting = false; p.onGround = true;
+      p.speed = p.moving ? move.speed : 0;
+      p.sprinting = !!p.moving && move.sprinting; p.onGround = true;
       if (moved || wasMoving !== p.moving) this._broadcastState(p);
     }
   }
@@ -445,7 +465,8 @@ class AgentRuntime {
       });
     }
     return { nextBotSeq: this.nextBotSeq, bots, constructions: this.constructions ? this.constructions.exportState() : [],
-      knowledge: this.knowledge ? this.knowledge.exportState() : null, discovery: this.discovery ? this.discovery.exportState() : null };
+      knowledge: this.knowledge ? this.knowledge.exportState() : null, discovery: this.discovery ? this.discovery.exportState() : null,
+      strategy: this.strategy ? this.strategy.exportState() : null };
   }
 
   restoreState(raw) {
@@ -463,6 +484,8 @@ class AgentRuntime {
     if (this.knowledge) this.knowledge.reset();
     if (this.discovery) this.discovery.reset();
     if (this.defense) this.defense.reset();
+    if (this.strategy) this.strategy.reset();
+    if (this.idle) this.idle.reset();
     this.baseManagers.clear();
     if (this.missions) this.missions.reset();
     if (this.terrainWalker) this.terrainWalker.reset();
@@ -500,6 +523,7 @@ class AgentRuntime {
     this._restoreWorldViewCatalogs();
     if (this.knowledge) this.knowledge.restoreState(saved.knowledge);
     if (this.discovery) this.discovery.restoreState(saved.discovery);
+    if (this.strategy) this.strategy.restoreState(saved.strategy);
     return true;
   }
 

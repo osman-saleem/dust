@@ -13,6 +13,7 @@
 //     door never rebuilds polygons.
 // Adding/removing an authored wall updates the affected directed links only.
 
+const { moveSpeed } = require('../hunger');
 const EPS = 1e-7;
 const near = (a, b, e = 1e-6) => Math.abs(a - b) <= e;
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -603,13 +604,13 @@ class NavigationRuntime {
     if (!state) return false;
     this.paths.delete(String(botId));
     state.status = 'cancelled'; state.reason = reason;
-    if (rec) { rec.player.moving = false; rec.player.speed = 0; this.room.agents._broadcastState(rec.player); }
+    if (rec) { rec.player.moving = false; rec.player.speed = 0; rec.player.sprinting = false; this.room.agents._broadcastState(rec.player); }
     this.room.agents.record('nav:cancelled', { botId: String(botId), reason });
     return true;
   }
 
   _stop(rec, state, status) {
-    state.status = status; rec.player.moving = false; rec.player.speed = 0;
+    state.status = status; rec.player.moving = false; rec.player.speed = 0; rec.player.sprinting = false;
     this.room.agents._broadcastState(rec.player);
   }
 
@@ -632,7 +633,12 @@ class NavigationRuntime {
       state.path = { polygonIds: path.polygonIds.slice(), cost: path.cost, corners: path.corners };
       this.room.agents.record('nav:replanned', { botId: id, revision: this.mesh.revision, corners: path.corners, cost: path.cost });
     }
-    let remaining = Math.max(0, dt) * state.speed;
+    // Same hunger-gated player sprint rule as the shared TerrainWalker: the
+    // configured `speed` is the base walking pace, and a living bot above 20%
+    // hunger moves at the player's 1.6x sprint multiplier and replicates
+    // `sprinting` (sprint survival drain + avatar sprint pose).
+    const move = moveSpeed(state.speed, p);
+    let remaining = Math.max(0, dt) * move.speed;
     if (!(remaining > 0)) return true;
     let moved = false, guards = 0;
     while (remaining > 1e-9 && state.index < state.waypoints.length && guards++ < 48) {
@@ -645,7 +651,7 @@ class NavigationRuntime {
       const ax = actual.x - p.x, az = actual.z - p.z, ad = Math.hypot(ax, az);
       if (actual.blocked && ad < 1e-6) { this.stats.blockedSteps++; break; }
       p.x = actual.x; p.z = actual.z; p.y = this.mesh.heightAt(p.x, p.z);
-      const hd = Math.atan2(-ax, -az); p.yaw = hd; p.headYaw = hd; p.pitch = 0; p.moving = true; p.speed = state.speed; p.onGround = true; p.sprinting = false;
+      const hd = Math.atan2(-ax, -az); p.yaw = hd; p.headYaw = hd; p.pitch = 0; p.moving = true; p.speed = move.speed; p.onGround = true; p.sprinting = move.sprinting;
       moved = true; remaining -= ad || step;
       if (Math.hypot(wp.x - p.x, wp.z - p.z) < 0.035) state.index++;
       if (ad < 1e-7) break;
@@ -658,7 +664,7 @@ class NavigationRuntime {
       return true;
     }
     if (moved) this.room.agents._broadcastState(p);
-    else if (!p.moving) { p.moving = false; p.speed = 0; }
+    else if (!p.moving) { p.moving = false; p.speed = 0; p.sprinting = false; }
     return true;
   }
 }

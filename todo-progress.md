@@ -2579,3 +2579,464 @@ Worktree `.qwen/worktrees/bot-work-crews`, stacked on `feature/bot-slice-d` (`b3
 - **Real-Edge `node dbg/work_crews_browser.js` → 4/4 ALL PASS**, exit 0 after the fix (ephemeral server, real terrain, real client): fresh 4-bot crew completed the compact bunk 10/10 + 5/5, all bootstrapped, all claimed orders, multiple owners, scenery stream active, full rendered build, zero page errors, typed `/buildstatus` complete. Log `.qwen/scratch/crew_unstick_browser.log`.
 - **Required browser suite re-run on isolated port 8171** (`DUST_STATE_FILE=.qwen/crew-unstick-required-state.json`, `BASE_URL=http://localhost:8171`): `task1_hq_metal` **14/14**, `task2_item_models` **37/37**, `task3_furnace` **72/72**, `task13_multiplayer` **40/40** = **163/163**, all exit 0, zero FAIL lines; own server stopped, port 8171 confirmed closed. Log `.qwen/scratch/crew_unstick_required.log`. Owner's 8021 server/state untouched throughout this run.
 - **Not rerun:** the old `construction_b_browser.js` etc. remain un-rerun as in the base D.5 entry; no client/visual change in this fix. Replay obstacles were reconstructed from the snapshot's world rows rather than the owner's exact live `navObstacles` catalog; the actual live process was not restarted to load the patch (the live run resolved naturally at TTL expiry and completed at 17:46:31).
+
+## 2026-12-24 - Bot Slice E + owner hardening/perf (owner trial, branch `feature/bot-slice-e`)
+
+Commits on `feature/bot-slice-e` on top of merged master `e898731`:
+`b9a22ac` perf (WorldView/Knowledge/Discovery/Defense/benchmark), `29e6a59`
+defence callout fix, `01299cc` construction parity (per-bot bags, door code
+locks, player foundation/body rules), `049aaa3` Slice E + docs/integration,
+plus the ledger commit after this entry. Worktrees/branches were not merged to
+master or pushed by this task; owner trial is on the feature branch.
+
+**Slice E (`server/agents/strategy.js`, runtime/commands/room/client/tests):**
+- Explicit bot teams form groups: `/team <botId> <teamId>`, `/teambuild
+  <teamId> ...`, `/groupbuild ... team:<id>`; `/strategy auto <teamId> on|off`
+  is opt-in (off by default). Deterministic `aggression`/`caution`/`patience`
+  character values weight decisions. `/strategy status|auto|scout|raid|decide|
+  standdown` are operator-only private replies; `/strategy status` reports
+  character, base, members, intents, alert, belief bases (confidence/age/
+  parts/locked doors/defenders/loot), last decision risk/threshold/expected
+  value/reason, armory gaps and raid phase.
+- `StrategyRuntime` beliefs come only from living members' own WorldView LOS
+  (bounded rotating observers) with timestamps and confidence: enemy base
+  position/parts/tiers, door lock/open state, visible containers + actual
+  contents, visible defender tools/positions, encounters/relationships and
+  `attackedUs` counts. No map read/unseen enemy state. Beliefs, character,
+  base registration, intents and history are exported in `Room.exportState()`
+  and restored; trips/claims/active mission controllers are derived and reset.
+- Scouting is a real `WorkerRunner goto` via the shared layered mover to a
+  rotating side of a believed base / remembered target / seeded dry ring.
+  Trips can complete, time out, fail or be detected by an enemy with real LOS;
+  partial facts persist and failures back off. Auto scout intents finish early
+  on adequate fresh intel; stale/low-confidence beliefs trigger targeted
+  scouting. Decisions cover security (`alert`), growth (no own base chest),
+  prepare/construction (armory missing), scout, raid and wait, with explicit
+  refusal reasons.
+- Readiness reuses `BaseManager`/`ProductionPlanner` against the group's own
+  real chest/furnace and perceived knowledge sources (new sightings merged):
+  per raider `uzi` + `9mm_bullets`, plus `c4` when no unlocked door is known.
+  One C4 is queued as the real 2000 gunpowder via 50-count chunked BaseManager
+  bills + dependencies. No raid launches until real chest readiness passes;
+  otherwise a `prepare` intent reports missing items. `BaseManager` gather jobs
+  choose the best carried tool (Rock/crafted Stone/metal if given).
+- Raids run through existing `MissionController` phases with real withdraw/
+  equip, shared-mover travel, C4 breach, gunfire, death, loot and deposit under
+  a strategy supervisor: open unlocked door preferred; destroyed planned wall
+  replaced with another observed wall; no remaining entry aborts; new
+  defenders/strength above accepted risk aborts + orders retreat; assault
+  enters the opened base via real goto stances; loot list refreshed from the
+  actual container at loot time. Raid history records launch reason, phase
+  changes, replans/aborts and completion. Failed/aborted raids add cooldown.
+- Home defence: real `lastHitBy/lastHitAt` damage evidence or owned construction
+  part removal raises a timed group alert/security intent, marks attacker team
+  hostile, arms idle members from carried weapon or by real withdraw/equip from
+  group chest and registers them in `TacticalRuntime`; tool-only members use
+  DefenceRuntime. Alert extends while engaged, stands down on clear, and auto
+  decisions resume (retaliation weighted by hostile belief).
+
+**Owner hardening (`01299cc`):**
+- Per-bot bags: a crew of N gets `max(N, reserved rest slots)` real bags (30
+  cloth each), each assigned to a distinct crew member who physically places
+  and owns it; extra poses from `planCrewBagPoses` (ground-floor, then roof,
+  then dry-ground ring fallback). Blueprint template/validation stays the same.
+  Single builder still needs one.
+- Every required door gets a real code lock: `blueprintDemand` adds
+  `code_lock` per door (100 metal = 100 metal_ore + real fuel/smelt);
+  `_tryLockSlot` withdraws the real code_lock item and runs `lock_door` with
+  deterministic `crewLockCode(site)`; `_allInstalled` requires door locked with
+  site code and all living crew authorized via real `authorize_door` actions.
+  Human-cleared authorization reopens and is re-earned; removed/replaced doors
+  and legacy unlocked saves re-lock the same UID. Commands/help text updated;
+  `/buildrequest` now needs a known metal node.
+- Foundation height parity: client-exact 9-sample `terrainUnder` +
+  `foundationTopRule` (free = local max+0.3; shared only beside same-level
+  foundation within 4.5 m, ground max <= level-0.02, slope <=0.9, level-ground
+  max <=1.5, level>=local min). `resolveBlueprintLevel` returns player-legal
+  baseY + adjacency order; bot planning (`playerLegal:true` on planBlueprintSite
+  for buildrequest/groupbuild/teambuild; `/basegen` sandbox keeps old dense
+  4.5 m relief + deep skirts) and createSite/action both enforce it at wind-up
+  and impact. No bot-only high-foundation shortcut.
+- Body parity: real footprint polys + vertical bands vs every living player/bot
+  (including placer) for foundations/walls/floors/stairs; deployables use real
+  furniture specs/client clip intervals incl. placer, oriented overlap and
+  collider clip; old after-the-fact push-out removed. Worker stances use the
+  exact standoff; deployable placement may issue a real `step_aside` goto.
+
+**Performance (`b9a22ac`, `29e6a59`, lead `isEngaged` tweak):**
+- `WorldView.enemies()` no longer builds full 8-category snapshot every bot
+  every 50 ms: players-only live LOS scan (same relation/rounding/order), frozen
+  empty result when no hostile; snapshots use grid indexes for all 4 catalogs,
+  precomputed occluders, allocation-free line tests and no hot-path JSON clones.
+  Knowledge/Discovery avoid double clones + cache exact route costs, stagger
+  perception (~1 Hz per bot); defence no-enemy path zero allocation; team
+  alert ping-pong and replayed `lastHitBy` after forget fixed; `isEngaged` reads
+  live tactical state without cloning.
+- `node --expose-gc dbg/bot_perf_unit.js --scenario=all` final: work 10-bot
+  crew **0.677 ms/tick mean, p95 2.182 ms, p99 4.323 ms, 756 KB/tick** (before
+  **20.641 ms, p95 48.243, 13.6 MB/tick**, ~30x); idle 10 bots **0.248 ms mean,
+  p95 0.798** (before 18.262 ms); combat 10 blue vs 4 red **1.642 ms mean, p95
+  1.734 ms** (before 25.19/45.166); clean vs profiled state digests match all
+  scenarios; work/idle/combat checks PASS (7/7/6). Remaining max ~259 ms is a
+  one-time new-NavWorld local-graph build spike (baseline ~325 ms), not
+  steady-state lag.
+
+**Verification on the final branch tree (all commands from
+`.qwen/worktrees/bot-slice-e`):**
+- `node dbg/slice_e_unit.js` -> **ALL PASS 21/21**: opt-in/team/auto; LOS-only
+  belief; real scout trip + detection/partial; auto scout->prepare->raid with
+  physical uzi/ammo withdraw, defender death and loot deposit; locked base
+  prepare refusal with 2000 gunpowder C4 bills; readiness launch after real
+  stock; destroyed-wall replan; replanned C4 breach + actual-container loot;
+  risk abort/retreat; home alert + real arm-from-chest + stand down; fresh-room
+  restore; `/strategy` help/status/refusal; `/teambuild` + team-filter crews.
+- `node dbg/slice_e_browser.js` -> **ALL PASS 3/3** (in-process ephemeral
+  server + real Edge, two player-legal compact bases on real-terrain pads at
+  1416,552/528, typed `/strategy auto blue on`, real-time adaptive raid to
+  complete + defender dead + loot deposited, typed `/strategy status blue` in
+  real chat DOM, client renders 20 pieces/10 deployables/4 bots, zero page
+  errors).
+- `node dbg/bot_build_parity_unit.js` -> **46/46**; `construction_b_unit`
+  **25/25**; `work_crews_unit` **11/11** (4-bot compact: 10/10 pieces, 8/8
+  deployables incl. 4 assigned/owned bags, locked door authorized by all 4);
+  `base_blueprints_unit` **43/43**; `slice_c_unit` 19/19; `slice_d_unit`
+  15/15; `building_tiers_unit` 38/38; `actions_unit` 61/61; `worker_unit`
+  31/31.
+- **Full unit sweep 57/57 `dbg/*_unit.js` exit 0, zero FAIL lines** (includes
+  `slice_e_unit` 21/21, `bot_build_parity_unit` 46/46, `bot_perf_unit` BENCH
+  COMPLETE, `construction_b_unit` 25/25, `work_crews_unit` 11/11; log
+  `.qwen/agent-integration/runs/slice-e-final.log`).
+- **Required real-Edge suite** on own isolated 8021 server/state: `task1_hq_metal`
+  **14/14**, `task2_item_models` **37/37**, `task3_furnace` **72/72**,
+  `task13_multiplayer` **40/40** = **163/163**, exit 0, zero FAIL lines, server
+  stopped/port free. Also `task62_berries` **14/14**.
+- **Real-Edge `node dbg/work_crews_browser.js` -> 4/4 ALL PASS** on the final
+  tree after raising its real-time wait budget from 15 to 25 min (the new real
+  300 s metal smelt + 100 ore gather takes the 4-bot crew ~16-17 min; the old
+  15 min budget expired at 6/8 slots just before completion). Final run: 10/10
+  pieces, 8/8 deployables (4 bags each owned by assigned member, locked door
+  authorized by all 4), real smelt/craft/install/step_aside events, browser
+  rendered full build + 4 boots, `/buildstatus` complete, zero page errors.
+- **Not rerun / boundaries:** old single-builder `construction_b_browser.js` and
+  old `dbg/construction_b_unit` browser paths not rerun (unit 25/25); owner's
+  live 8021 state was never touched. >9-bot compact bag ground-ring fallback
+  and dead-member bag reassignment are logic-covered only; legacy pre-lock saves
+  re-lock via the restored unlocked-fixture path (no old live save). Step-aside
+  covers deployables only; occupied structural footprints are refused/retried.
+  One-time NavWorld local-graph build spike remains (~259 ms) on first complex
+  path after world rebuild.
+
+---
+
+## 2026-12-24 — owner trial follow-up: enemy direction + scout recovery, parallel crew bootstrap, hunger sprint, all-item world models (`7bd4347`)
+
+**What the live state showed first:** both 4-bot teams (`1` and `2`) had finished
+their compact bases at `58.3,278.1` and `-109.8,134.5` (221 m apart) with auto
+on, but were deadlocked: team 1's nearest free `bot-4` (`16,192`) and team 2's
+nearest free `bot-7` (`-8,176`) were 28.8 m apart, inside the 32 m LOS range.
+Both auto loops launched that pair every ~5 s, each was `scout_detected` by
+the other in 0.25–0.5 s, both aborted the 3-trip intent and retried the same
+exposed pair. Totals: 80/79 scout trips, 40/41 detections, zero base beliefs,
+zero raids, zero armory bills. Owner asked for a coarse direction hint to the
+closest enemy base, plus the three listed fixes. All work stayed on
+`feature/bot-slice-e`; **not merged to master/pushed master** (owner trial).
+
+**Changes (`7bd4347`):**
+- `server/agents/strategy.js`: owner-authorized `_closestEnemyBaseHint` — only a
+  45° compass sector (`N…NW`, north=-Z, east=+X), target team and timestamp to
+  the closest enemy structure cluster; no x/z/distance/contents/lock state.
+  Auto scouting (no belief) sweeps five rays inside that sector on rings
+  200/280/380/500/660/860 m; partial contact switches instantly to the close
+  observation orbit; auto scouts press on when detected (recorded once as
+  `scout_detected pressOn:true`), while operator `/strategy scout` keeps
+  abort-on-detection. Confidence threshold now 0.5; auto intent yields to a
+  freshly known base immediately; timeout 100 s. Decision/history/status expose
+  the coarse direction. Same-team damage is ignored as an invasion alert.
+- `server/combat.js` + `server/room.js`: **bot projectiles cannot friendly-fire
+  their own team** — bot gunshots pass a same-team predicate to
+  `sweepGunRayAgainstPlayers`, bot-owned arrows skip same-team bodies; raw
+  sweeps and human shots/arrows keep the original every-body rule. This was a
+  real raid bug exposed by the new timing (blue-2's uzi killed blue-1 in the
+  Slice E browser fixture); new `dbg/bot_friendly_fire_unit.js` **4/4**.
+- `server/agents/construction.js` + `discovery.js`: removed the all-crew
+  `_allBootstrapped` gate. Each member's own kit (plan + both stone tools) is
+  the only gate; mixed crews plan only for ready members, exclude
+  bootstrappers' reserved carried materials from planner stock, keep bootstrap
+  materials in the member's own inventory (no deposit while bootstrapping),
+  prevent cross-phase double-claiming of the same tree/node/hemp, and never
+  hand out another member's kit. `/buildstatus` reports mixed state.
+  `dbg/bootstrap_parallel_unit.js` **10/10**; `work_crews_unit` W2b updated to
+  the correct per-member invariant.
+- `shared/game-rules.js` + new `server/hunger.js` + `terrain-navigation.js` /
+  `navigation.js` / `runtime.js` / `worker.js`: bots sprint at the player's
+  **1.6x** pace while **hunger > 20%** (strict; at ≤20 walk the controller's
+  base pace), on every server locomotion path; `player.sprinting` drives the
+  existing 10/min (vs 1/min) hunger/water drain, clears on stop/arrival/cancel/
+  fail/death, no stamina or starvation added. `/navstatus` now says
+  `is sprinting` and documents the rate. `dbg/bot_sprint_unit.js` **29/29**;
+  7 existing unit probes pin walking-baseline fixture bots to hunger 20.
+- `client/stages/17b-operator.js`, `player-models.js`, `pose-tuner.js`:
+  WORLD AVATAR item list derives from `DustRules.holdableItemIds(ITEMS)` (all
+  **38** non-clothing canonical items; no hard-coded five); BlockyPlayer lazily
+  mounts real shared held models for every item (new real builder branches for
+  Hammer, Metal/Armored Door, Sleeping Bag, Tool Cupboard), and pose-tuner
+  refreshes its world list from the runtime so future items auto-appear.
+  `dbg/pose_tuner_world_list_unit.js` **23/23**, `pose_tuner_all_items_probe`
+  **13/13** (isolated server 8137; evidence under
+  `dbg/pose_tuner_all_items_shots/`), `pose_tuner_delete_world_probe` **37/37**,
+  `operator_pose_tuner_probe` **19/19**; `pose_tuner_keyframes_probe` **32/33**
+  with the single pre-existing first-person-only gap for the 4 deployables
+  (metal_door, armored_door, sleeping_bag, tool_cupboard) left un-narrowed and
+  documented in README.
+
+**Verification on final tree (`7bd4347` + this ledger):**
+- `node dbg/slice_e_unit.js` -> **ALL PASS 24/24**: E9a closest-of-three enemy
+  base = green/N, no coords/distance keys, status text; E9b live-like 221 m
+  two-team deadlock regression (4 scattered bots/team, bot-4/bot-7 29 m apart,
+  NW/SE hints, detections with pressOn, both walk 60+ m, both orbit real bases
+  to conf ≥0.5, both reach `prepare`); E9c friendly fire never raises a bogus
+  security alert. Plus all prior 21.
+- `node dbg/bot_friendly_fire_unit.js` **4/4**; tactics_* 10 probes, breach_*,
+  slice_e all green.
+- `node dbg/bootstrap_parallel_unit.js` **10/10**; `work_crews_unit` **11/11**;
+  `construction_b_unit` **25/25**; `bot_build_parity_unit` **46/46**;
+  `building_tiers_unit` **38/38**; `slice_c_unit` 19/19; `slice_d_unit` 15/15;
+  `crew_unstick_unit` 6/6.
+- `node dbg/bot_sprint_unit.js` **29/29**; walking-baseline pins in
+  activity_slice/agents/nav_interior/nav_obstacles/navigation/terrain_navigation/
+  worker unit probes only; no assertion weakened.
+- `node dbg/pose_tuner_world_list_unit.js` **23/23**; browser probes as above.
+- **Full `dbg/*_unit.js` sweep: 61/61 exit 0, zero `FAIL` lines**
+  (`.qwen/agent-integration/runs/owner-followup-final-sweep.log`).
+- **Required real-Edge suite on updated tree**, isolated 8021 server with
+  `DUST_STATE_FILE=.qwen/verify-required/round2/state.json` (owner `.dust`
+  untouched; port free; server stopped by PID): `task1_hq_metal` **14/14**,
+  `task2_item_models` **37/37**, `task3_furnace` **72/72**,
+  `task13_multiplayer` **40/40** = **163/163**, and `slice_e_browser.js`
+  **3/3** (both raiders alive / 2 living members, real raid complete, defender
+  dead, loot physically deposited, typed `/strategy status blue` in chat DOM,
+  20 pieces/10 deployables rendered, zero page errors). Logs:
+  `.qwen/verify-required/round2/SUMMARY.md` and `*.log`.
+- Sprint-affected browser probes: `agents_browser` **17/17** (walking pin +
+  repaired pre-existing starter-kit Rifle grant and current lethal-auto-removal
+  assertions), `nav_obstacles_browser` **LIVE_BROWSER_OK true** (walking pin +
+  removed post-arrival idle drift in its tree-distance sampling),
+  `navigation_browser` **8/8** (walking pin), `nav_interior_browser`
+  **LIVE_BROWSER_OK true** (tower walking pin + canonical townhouse slot count
+  derived instead of hardcoded 4). Not caused by this work / left untouched:
+  `worker_browser` 3/8 and `work_chat_browser` 1/5 fail on old hardcoded
+  resource positions; `task4_sprint.js` expects old player speeds (5/6 stale).
+- Live snapshot replay offline through real `Room.restoreState` + real terrain
+  (copy of owner state at 22:00:49, never written): both teams had no base
+  beliefs before; new hints NW/SE; one press-on detection each; team 2 reached
+  `prepare` at ~25–30 s and team 1 at ~80 s; both created real armories from
+  their own chests/furnace. No live server was started against owner state.
+- **Boundary:** locked bases still require the real strike package, and C4
+  remains the pre-existing deliberately expensive 2,000-gunpowder bill (at the
+  current gunpowder recipe 20 sulfur + 30 charcoal each, that is 40,000 sulfur
+  + 60,000 charcoal), so auto groups will enter `prepare` and may stay there;
+  economy/gunpowder recipe was not changed here. Exact enemy coordinates still
+  require real LOS; only the coarse direction is cheated. Old single-builder
+  probes/owner live state were not rerun/touched.
+
+## 2026-12-25 — owner follow-up round 2: items 1–9 on `feature/bot-slice-e`
+
+Owner asked for 9 changes after the Slice E trial. Worktree
+`.qwen/worktrees/bot-slice-e`, branch `feature/bot-slice-e`, not merged to
+master (owner-trial workflow). Owner `.dust/state.json` was never used for
+tests; owner live server on 8021 (PID 58300) was never probed, stopped or
+restarted. All test servers used isolated alt ports + own `DUST_STATE_FILE`
+and were stopped.
+
+- **Commits.** `fc87341` — owner's updated
+  `assets/operator/operator_grip_overrides.json` (item 6; pushed separately
+  before follow-up code). `ba549b1` — items 1–5 and 7–9, all new probes,
+  browser evidence screenshots and README sections (66 files). This ledger
+  entry is the follow-up docs commit.
+
+### What landed
+
+1. **Two-sided code locks.** `door.lockModel` remains the primary face;
+   `door.lockModelBack` is the mirrored outward-facing duplicate on the other
+   face and `door.lockModels` holds both. One authoritative `door.lock` drives
+   both keypads/lights/zap; E/hold-E/keypad use either side.
+2. **No container access through walls.** New `shared/container-access.js` is
+   one policy for the browser and server: eye→container reach plus line of
+   sight against real wall/doorway/window/door-leaf/floor geometry. Client
+   crosshair/open/transfer guards roll back optimistic edits and auto-close on
+   lost LOS; server `chest:set`/`furnace:set` reject dead/far/occluded clients
+   with `container:rejected` and never mutate state. Open doorway is a real
+   opening; closed door, glass, solid walls and storey slabs block. Probes:
+   `container_access_unit` 47/47, `container_access_browser` 21/21 (2 real
+   Edge clients; screenshots `world_chest_*`, `world_furnace_*`).
+3. **45-minute day + 15-minute night.** New `shared/day-cycle.js`: clock rate
+   is `1/5400` per second through `timeOfDay ∈ [0,0.5)` (2700 s = 45 min light)
+   and `1/1800` per second through `[0.5,1)` (900 s = 15 min dark), full cycle
+   3600 s. Sunrise/noon/sunset/midnight landmarks and sky visuals are unchanged;
+   `/day`=0.25, `/night`=0.75. Probes: `day_cycle_unit` 15/15, `task2_day` 5/5,
+   `task69_day_night_commands` 12/12.
+4. **Idle bots go home.** New `server/agents/idle.js`: after all work
+   controllers, a bot with no task/action/walk/fight has a low-priority
+   WorkerRunner `return home` goto (own strategy base chest → completed site
+   chest → nearest own-team chest), through real doors/nav; `idle:return_home`
+   / `idle:home_arrived` / `idle:at_home`. Real work/armament/raids/combat
+   pre-empt it; active construction crews, mission squads, arming defenders,
+   breach orders, autonomous explorers and fixed routes are skipped so batch
+   observers and teammates' placement spots are not disturbed.
+   `idle_home_unit` 9/9; `bootstrap_parallel_unit` 10/10 (real regression
+   caught and fixed: home walk of a crew member crossed a teammate's pending
+   sleeping-bag placement); `worker_priority_pickup_unit` 6/6.
+5. **Bots enter their base before using a chest/furnace.** New
+   `server/agents/interior.js` derives a walled room from real walls; for an
+   enclosed room a bot must stand on that room's floor inside the ring. The
+   WorkerRunner approach rejects outside/doorway stances (old in-reach shortcut
+   disabled for an outdoor stance); authoritative action start AND impact
+   reject deposits, withdrawals, furnace load/unload/operate and wait with
+   `must_enter_base`. Doorway wall stays part of the ring whether the leaf is
+   open or closed; stepped step-walls hosted on the lower tile count for the
+   upper room. Open-yard containers keep the old behaviour. Probes:
+   `container_interior_unit` 12/12; existing container/crew/construction
+   probes remain green (`multi_container` 6/6, `cross_container` 4/4,
+   `work_crews` 11/11, `construction_b` 25/25, `worker` 31/31,
+   `activity_slice` 7/7, `agents` 28/28, `slice_e` 24/24).
+6. **Grip overrides pushed** — `fc87341` (version 2, 38 first-person poses).
+7. **Foundations step one half-wall height.** Shared rules in
+   `shared/building-pieces.js`: `FOUNDATION_STEP = 1.5 = WALL_HEIGHT/2`; square
+   and triangle sockets offer level / +1.5 / −1.5 at the same edge-flush
+   XZ/yaw. Real gaze rule at snap-point depth: ray ≥ +1.2 m above neighbour top
+   → +1, ≤ −1.2 m → −1, else level. Terrain legality is unchanged/stricter:
+   local terrain support, slope ≤ 0.9, top − local max ≤ 1.5, not buried,
+   shared-level ground-max parity. Server `build:add` authoritatively rebuilds
+   the poly and validates every foundation (top/step/mode/bottom derived,
+   `bad_ground_fit` rejection, no cost). Stepped walls on a mixed-level edge
+   are hosted on the lower tile (`base=lower top .. top=lower+3`).
+   `stepped_foundations_unit` 59/59; real-Edge `stepped_foundations_browser`
+   17/17 (2 clients; level/up/down gaze, +1.5 and −1.5 placed, illegal +1.5
+   refused client+server, forged top/poly rejected, real `/basegen` on slope;
+   screenshots `dbg/stepped_*.png`).
+8. **Stepped base generation.** Stepped blueprint representation
+   `blueprint.levels={step:1.5, foundation:{partId:k}, max}` with parts shifted
+   to `k*1.5` relative to `placement.baseY`; terrain-following integer levels,
+   adjacent diff ≤ 1 step, step walls on every mixed-level edge, furniture
+   re-seated per region, an exterior doorway per level region, region-aware
+   routes/furniture/step-over validation, world geometry/materialize/
+   ConstructionRuntime/ledger/restore support. `/basegen`, `/buildrequest`,
+   `/basegroup` fit flat first → stepped if flat is not player-legal → legacy
+   shared-floor fallback for steep sandbox `/basegen` only. Moderate slopes get
+   stepped bases; multi-storey `townhouse`/`tower` and `compact` remain
+   flat-only. `stepped_foundations_unit` 59/59, `stepped_foundations_browser`
+   17/17, `base_blueprints_unit` 43/43, `bot_build_parity_unit` 46/46,
+   `construction_b_unit` 25/25, `building_tiers_unit` 38/38,
+   `base_game_prereqs_unit` 106/106.
+   **E2E gap (explicit):** new `stepped_construction_e2e_unit` **5/5** proves a
+   real rock+torch starter bot, via real `createConstructionSite` work orders,
+   real bootstrap/Wood costs and real build actions, builds **all 9 stepped
+   foundations across both tops** (10.419/11.919 m) on the rounded hill.
+   Full-site completion (33 pieces + 6 deployables) is **NOT achieved /
+   unverified**: after 9 foundations + 3 walls the builder ends at terrain
+   height (11.0) inside the raised upper-slab footprint (top 11.919) and
+   `withdraw` / `craft door` / remaining `install_part` orders fail
+   `start_blocked (phase approach)` for 38k ticks (`e2e.log`, `e2e6.log`,
+   lead trace). The trace shows it leaving the upper slab through the doorway
+   (11.92→11.57), then a terrain/local path back under the upper slab to
+   y=11.0. A lead experiment blocking terrain/local under-slab nodes in
+   `nav-world.js` did not change the path and was fully reverted. Root cause is
+   stepped-base worker/nav routing and/or install order (no internal stairs,
+   chest on the lower region); **not fixed**. README states this plainly.
+9. **Bots arm every teammate, fight other teams, loot kills, resume work.**
+   New `server/agents/armament.js` + `loot.js` + integration in `strategy.js`,
+   `tactics.js`, `server/combat.js`, `room.js` gun-fire block.
+   - After base complete (own chest+furnace and construction site complete when
+     site-owned; sandbox bases accepted), armament is the next auto goal before
+     scouting/raid prep. Target per unarmed member: 1 uzi + 4×9mm. Chest stock
+     is withdrawn and equipped by ordinary WorkerRunner scripts; missing stock
+     is produced through a dedicated `strategy-armament-<team>` BaseManager
+     ledger (only uzi/9mm bills, real recipes/furnace/knowledge sources), one
+     incremental chunk bill per item at a time (1 uzi, or one 4-round 9mm batch
+     beyond live stock), so the first uzi arms as soon as its own materials
+     land. No items minted. Stalls are visible/revived; automatic
+     scout/prepare is pre-empted when armament makes progress.
+   - Every armed member is registered with TacticalRuntime (team squad, order
+     attack). Armed gatherers/builders swap to the carried gun on a visible
+     hostile bot or damage, fire through `botFireGun` (real magazine/reserve/
+     cadence), and restore the work tool/resume the interrupted run afterward.
+   - Server bot gunfire is now blocked by opaque walls/windows, closed door
+     leaves (open passes), static occluders and terrain; humans keep original
+     `blockedAt` semantics. `worldHit`/`blockedAt` recorded.
+   - On a gun kill (or armed-fighter arrow/tool fallback), the killer/nearby
+     armed teammate walks to real death drops using the new first-class
+     `pickup` WorkerRunner step + real pickup action; inventory capacities are
+     respected (partial leftovers stay on ground), the interrupted original
+     run is parked by `worker.startPriority` and resumed on the same step
+     afterward. Events `combat:bot_killed`, `loot:*`, `armament:*`,
+     `tactic:combat_equip`, `tactic:tool_restored`; `/strategy status` shows
+     `Armament: a/b armed ...`, `Combat: ...`.
+   - `dbg/bot_team_combat_unit.js` **27/27** (base gating; withdraw/equip
+     conservation; incremental real craft; wall/closed-door/open-door/terrain
+     obstruction + human semantics; full gather→interrupt→shoot→enemy
+     auto-arms and wounds attacker 100→80→kill→real drop pickup→resume same
+     gather run→team stays armed; partial full-backpack loot; stall→revive
+     pre-empting scout; restart mid-armament). `slice_e_unit` 24/24;
+     `campaign_unit` 13/13; `breach_tactics_unit` 8/8; `tactics_unit` 15/15;
+     `mission_unit` 13/13. Fixture expectation changes are explicit and
+     documented (slice_e extra stock because armament consumes guns before
+     raid prep; campaign R1 now verifies kill→loot instead of untouched drops;
+     breach_tactics enemy moved to clear LOS; agents/ff/breach fixtures give
+     flat heightAt so real terrain obstruction does not swallow synthetic
+     shots). No assertion removed or weakened.
+   - **Gun economy caveat (unchanged recipes):** per member 1 uzi = 200 metal
+     + 10 HQM and 4×9mm = 5 gunpowder + 10 metal; with real furnace rates
+     (~20 min single-furnace burn/member) a 4-member empty-chest team needs
+     ≈78 min of furnace burn, ≈63 min with the owner's existing 8×9mm each;
+     armament is incremental but may take a long time to complete. C4/gunpowder
+     economy remains as before. Owner snapshot replay (copy of 23:11 save,
+     fresh clock; never live state): idle `return_home` runs started for far
+     members, active team-3 build crew undisturbed, both auto teams entered
+     `armament` and ran real gather/deliver jobs; no guns had landed after
+     7 simulated minutes (expected given the cost above). No fights were
+     observed in that short replay window.
+
+### Verification summary (frozen tree)
+
+- **Unit sweep.** Verifier final full sequential sweep on the frozen tree:
+  **69/69 probes PASS, all exit 0, zero FAIL lines** (run 3,
+  00:00:06–00:03:35, `.qwen/verify-required/verifier/sweep-final.log`,
+  `sweep-final-summary.txt`; SHA-256 of construction.js, base-blueprints.js,
+  client `12-building-aim-ui.js`, stepped_foundations_unit.js and
+  stepped_construction_e2e_unit.js identical before/after). Earlier full runs
+  1–2 were 68/68 before the 69th probe (`stepped_construction_e2e_unit`,
+  added 23:58) existed; it passed **5/5**
+  (`.qwen/verify-required/building-test/stepped_construction_e2e_unit.log`).
+  After the only later source edit (client `12-building-aim-ui.js` snap-point
+  gaze band fix, 23:55:45), verifier re-ran `stepped_foundations_unit`
+  **59/59**, `base_blueprints_unit` **43/43**, `nav_interior_unit` **21/21**.
+  So all **69** current `dbg/*_unit.js` files are green on the frozen tree.
+  Lead probes on frozen tree: `container_interior_unit` 12/12,
+  `idle_home_unit` 9/9, `worker_priority_pickup_unit` 6/6,
+  `bot_team_combat_unit` 27/27, `slice_e_unit` 24/24.
+- **Required real-Edge suite, final run on fresh isolated server :8138**
+  (own state `.qwen/verify-required/lead-final/state.json`; started after
+  freeze; stopped afterwards): `task1_hq_metal` **14/14**,
+  `task2_item_models` **37/37**, `task3_furnace` **72/72**,
+  `task13_multiplayer` **40/40** = **163/163**, every exit 0, zero page errors.
+  Required fixture changes: `task3_furnace` builds its aim offsets in the
+  observer's frame so the test wall sits on the observer's right edge (new
+  terrain-aware observer placement may be on the east side); `task13` moves
+  both clients beside the furnace (inside the foundation, clear reach/LOS)
+  before operating it because container writes are now authoritative reach/
+  LOS gated. No assertion weakened.
+- **Other real-Edge probes (isolated servers/own state, never owner 8021):**
+  `code_lock_both_sides_browser` **19/19** (3 clients; screenshots
+  `world_lock_*`), `container_access_browser` **21/21** (screenshots
+  `world_chest_*`/`world_furnace_*`), `stepped_foundations_browser` **17/17**
+  (screenshots `stepped_*`), `task2_day` **5/5**,
+  `task69_day_night_commands` **12/12**, `task35_code_lock` **40/40**,
+  `task57_chests_free_deployables` **47/47**.
+- **Pre-existing/unverified boundaries.** Full-site stepped bot construction
+  blocked as above. Pose-tuner keyframes probe remains 32/33 (pre-existing
+  first-person gap for 4 deployables; world models for all 38 items fine).
+  Old single-builder `work_crews_browser` not re-run this round; unit probes
+  and the E2E hooks cover crew/bootstrap/construction. Earlier known stale
+  probes (`worker_browser`, `work_chat_browser`, `task4_sprint`) were not
+  re-run/changed. Multi-storey/compact bases stay flat-only. Gun/C4 economy
+  costs unchanged (see item 9 caveat). Branch not merged to master.

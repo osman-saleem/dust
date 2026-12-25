@@ -1,6 +1,6 @@
 # Dust living bots: post-navigation integration plan
 
-**Status:** Slice A landed on `master` (`e55804c`, 2026-12-22); its temporary commands were removed after review. Slice B, its retrofit + [`BASE_GAME_PREREQUISITES_HANDOFF.md`](../BASE_GAME_PREREQUISITES_HANDOFF.md), the harvest world-truth fix and **Slice C** are merged to `master` (through `2bc4e28`). **Slice D is implemented for owner trial** on `feature/bot-slice-d`: universal threat perception, authoritative tool melee, tool-only early defence and armed auto-defence through the existing TacticalRuntime, plus self-directed chest hauling and the owner's 1-in-10 berry bushes. **Slice D.5 (work crews + island resource discovery, owner-requested before E)** is implemented for owner trial on `feature/bot-work-crews`, stacked on `feature/bot-slice-d`. Slices E–F remain proposed.
+**Status:** Slice A landed on `master` (`e55804c`, 2026-12-22); its temporary commands were removed after review. Slice B, its retrofit + [`BASE_GAME_PREREQUISITES_HANDOFF.md`](../BASE_GAME_PREREQUISITES_HANDOFF.md), the harvest world-truth fix, **Slice C**, **Slice D**, and **Slice D.5 (work crews + island resource discovery)** are merged to `master` (through `e898731`). **Slice E (scouting, group beliefs/strategy, adaptive raids and home defence)** is implemented for owner trial on `feature/bot-slice-e` on top of that master; its implementation state is below. Slice F remains proposed.
 **Baseline:** `f242914` (2026-12-22), after terrain/building navigation, physical bot
 collision, door traversal and bot gravity landed  
 **Read with:** [`README.md`](../README.md), [`server/README.md`](../server/README.md), and
@@ -698,6 +698,70 @@ without scripts naming targets or sources, scout, prepare and attack an enemy
 base, or choose not to when unready. Their observers can identify why the raid
 started, which facts it relied on and why it changed or aborted. Existing
 `/campaign` and `/mission` remain regression fixtures, not the only proof.
+
+**Implementation state (owner trial, 2026-12-24, branch `feature/bot-slice-e`):**
+`server/agents/strategy.js` adds `StrategyRuntime` (`room.agents.strategy`). A
+group is a non-neutral bot `teamId`; `/team`, `/teambuild` and
+`/groupbuild ... team:<id>` let two ordinary groups exist in one room, and
+`/strategy auto <teamId> on|off` opts a group into automatic decisions
+(off by default). Deterministic `aggression`/`caution`/`patience` character
+values weight risk/value decisions. `StrategyRuntime` samples only living
+members' own `WorldView` line-of-sight (rotating a bounded observer subset)
+to merge timestamps/confidence for enemy base positions, visible structure
+types/tiers, door lock/open state, visible container contents, defender tools
+and positions. Exact base locations, parts, lock states and container contents
+still come only from a living member's own line of sight; that knowledge is
+shared only with the same team. **Owner-authorized exception (2026-12-24):**
+every group also knows the general direction to the closest enemy base — a
+coarse 45-degree compass sector derived from enemy-owned world structures,
+never coordinates, distance or contents. Auto scouting uses that sector to
+sweep outward until a real member sees the base. Beliefs, character, own base,
+intents and history persist through `Room.exportState()`; active trips,
+workers and mission controllers are derived and reset on restore.
+
+Scouting is a real shared-mover `WorkerRunner goto` trip to a rotating side of
+a believed base / remembered target / the hinted compass sector / a seeded
+dry ring, observing en route and on arrival. When no belief exists, auto scouts
+try rings outward along five rays inside the hinted sector; partial contact
+ends the outbound sweep and switches to a close observation orbit around the
+seen parts. Automatic scouts **press on when detected** (the detection is
+still recorded and visible in history/status) instead of cancelling the trip
+and retrying the same exposed pair forever; operator-ordered scouts keep the
+abort-on-detection rule. Trips still complete, fail or time out with real
+partial facts and backoff. A fresh adequate belief (confidence at least 0.5)
+ends an automatic scout intent immediately; stale/low-confidence beliefs
+trigger targeted scouting. Every decision records kind, target, risk,
+threshold, expected value, confidence and refusal reasons; scouting decisions
+also record the coarse compass direction and target team.
+
+Readiness uses the existing `BaseManager`/`ProductionPlanner` ledger against
+the group's own real chest/furnace and perceived sources: `uzi` + `9mm_bullets`
+per raider, plus `c4` (real 2000 gunpowder queued as chunked bills) when no
+unlocked door is known. No raid launches until `manager.readiness(package)`
+passes on real chest slots; otherwise a `prepare` intent reports the missing
+items. `BaseManager` gather jobs now pick the best tool a worker actually
+carries (Rock or crafted Stone tools), not a sandbox-granted metal tool.
+
+Raids run through the existing `MissionController` phases with real
+withdrawals, navigation, C4, gunfire, death and deposits under a strategy
+supervisor: fresh beliefs choose an open door or breach wall, a destroyed
+planned wall is replaced from other observed walls, no remaining entry aborts,
+new defenders/strength above the accepted risk aborts/retreats, the assault
+uses the shared mover to enter the opened base, and the loot list is
+refreshed from the actual container at looting time. Home defence raises a
+timed `security` alert from real damage evidence or owned-part removal, marks
+the attacker team hostile, arms idle members from carried weapons or by real
+withdrawal from the group's own chest, registers them in `TacticalRuntime`,
+and stands down when the threat is gone. Bot projectiles never friendly-fire
+their own team (bot gunshots and bot-owned arrows skip same-team bodies at hit
+resolution; human friendly fire is unchanged), and same-team damage is ignored
+as an enemy home-invasion signal (it never raises the alert or marks our own
+team hostile). `/strategy status` reports beliefs, the coarse enemy direction,
+intents, decisions, armory gaps and raid phase; `/strategy scout|raid|decide|
+standdown` are operator-only controls. Boundaries: no global planner/LLM,
+group home site still operator-aimed, C4 is deliberately expensive, exact
+enemy base coordinates still require real LOS (only the coarse direction is
+granted), and persistent factions/traits/richer history remain Slice F.
 
 ### Slice F — Organic variety and living-world hardening
 

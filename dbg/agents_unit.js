@@ -33,7 +33,27 @@ function place(c, x, y, z, tool = '') {
   return c.player;
 }
 const rooms = [];
-function makeRoom(name) { const r = new Room(name); rooms.push(r); return r; }
+function makeRoom(name) {
+  const r = new Room(name); rooms.push(r);
+  // Bot gunfire now traces authoritative world obstruction (walls, closed
+  // doors, terrain). This probe places its synthetic gunner/target actors on
+  // a y=0 plane, so give the room that same flat ground truth instead of the
+  // default island terrain (which is ~160 m high around the origin and would
+  // correctly swallow every shot as a terrain hit).
+  r.enableWorldView({ heightAt: () => 0, resources: [], trees: [], hemp: [], berries: [] });
+  // Task-4 sprint baseline: bots sprint at hunger >20%. These cases assert the
+  // original walking-speed bounds (fixed-route 0.1 m steps, speed 2, 80 state
+  // broadcasts, 5.1 m restored step) so pin this probe's test bots to exactly
+  // 20% hunger (at the threshold => walk at base pace). Sprint is covered by
+  // dbg/bot_sprint_unit.js.
+  const spawnBot = r.spawnBot.bind(r);
+  r.spawnBot = (options = {}) => {
+    const bot = spawnBot(options);
+    if (bot) { const rec = r.agents.get(bot.id); if (rec) rec.player.hunger = 20; }
+    return bot;
+  };
+  return r;
+}
 function stopClock(r) { clearInterval(r.timer); }
 const messages = (c, type) => c.sent.filter((m) => m.t === type);
 

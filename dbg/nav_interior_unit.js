@@ -64,7 +64,22 @@ const { pointInPoly, blockerDist, buildPieceGeometry, _constants: NWC } = navWor
 const checks = [];
 function check(name, ok, detail) { checks.push(!!ok); console.log((ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' | ' + (() => { try { return JSON.stringify(detail).slice(0, 6000); } catch (e) { return String(detail); } })())); }
 const rooms = [];
-function mk(name) { const r = new Room(name); clearInterval(r.timer); rooms.push(r); return r; }
+function mk(name) {
+  const r = new Room(name); clearInterval(r.timer); rooms.push(r);
+  // Task-4 sprint baseline: bots sprint at hunger >20%. These layered-hut /
+  // staircase cases assert the original walking-speed bounds (max 0.32-0.33 m
+  // per 100 ms tick, max stair dy 0.55, walking tick counts), so pin this
+  // probe's test bots to exactly 20% hunger (at the threshold => walk at base
+  // pace). Sprinting bots through doors/stairs are covered by the dedicated
+  // dbg/bot_sprint_unit.js probe and the unpinned work-crew/strategy probes.
+  const spawnBot = r.spawnBot.bind(r);
+  r.spawnBot = (options = {}) => {
+    const bot = spawnBot(options);
+    if (bot) { const rec = r.agents.get(bot.id); if (rec) rec.player.hunger = 20; }
+    return bot;
+  };
+  return r;
+}
 let hn = 0;
 function human(room, name, px, pz, aimx, aimz) {
   const id = 'pint' + String(++hn).padStart(4, '0');
@@ -455,21 +470,35 @@ function samplePath(wps, fn) {
       if (walk2.ok) ticks2 = tickRoom(r2, 300, 100, (i) => {
         const s2 = r2.botWalkState(rec2.id);
         if (i === 8 && !added) {
-          const wx = -223.3, wz = -131.3, yaw = Math.atan2(5.3, 2.5), g0 = terrain.sampleTerrain(wx, wz);
-          const b0 = g0 - 0.3, top = b0 + 3.4;
-          // Authoritative build:add now needs the plan + Wood cost in the real
-          // profile inventory. A standalone foundation is a valid support-less
-          // manifest piece and blocks the outdoor approach like the old wall.
-          if (c2.profile) { c2.profile.inventory = new Array(30).fill(null); c2.profile.inventory[0] = { id: 'build_plan', count: 1 }; c2.profile.inventory[1] = { id: 'wood', count: 500 }; }
-          const d = { type: 'foundation_sq', x: wx, z: wz, cx: wx, cz: wz, yaw, bottom: b0, top, minY: b0, maxY: top, poly: boxPts(wx, wz, yaw, 1.5, 1.5) };
+          const wx = -223.3, wz = -131.3, yaw = Math.atan2(5.3, 2.5);
+          // Authoritative build:add now validates foundation tops against the
+          // real terrain and charges the Wood cost from the real profile
+          // inventory. Build a PLAYER-LEGAL blocking piece instead of the old
+          // forged high pillar: a real foundation at its local terrain nominal
+          // (client terrainUnder sample set: max + 0.3, skirt = min - 0.6) plus
+          // a real wall on its route-facing edge, rising 3 m above the slab.
+          if (c2.profile) { c2.profile.inventory = new Array(30).fill(null); c2.profile.inventory[0] = { id: 'build_plan', count: 1 }; c2.profile.inventory[1] = { id: 'wood', count: 900 }; }
+          const sharedBp = require('../shared/building-pieces');
+          const fpoly = boxPts(wx, wz, yaw, 1.5, 1.5);
+          const ffit = sharedBp.foundationTerrainFit(fpoly, terrain.sampleTerrain);
+          const top = ffit.high + sharedBp.FOUNDATION_RISE, bottom = ffit.low - sharedBp.FOUNDATION_SINK;
+          const d = { type: 'foundation_sq', x: wx, z: wz, cx: wx, cz: wz, yaw, bottom, top, minY: bottom, maxY: top, poly: fpoly };
           r2.handleOp(c2, { op: 'build:add', nid: 900, d });
-          added = true;
+          const fRec = r2.world.builds.get(c2.id + ':b900');
+          // Wall on the foundation edge that faces the outdoor route (east side:
+          // for boxPts' winding that is edge 3, the local +Z face).
+          const E = require('../server/base-blueprints').polyEdges(fpoly)[3];
+          const wcs = Math.cos(E.wallYaw), wsn = Math.sin(E.wallYaw);
+          const wpoly = [[-1.5, -0.125], [1.5, -0.125], [1.5, 0.125], [-1.5, 0.125]].map(([lx, lz]) => [E.mid[0] + lx * wcs + lz * wsn, E.mid[1] - lx * wsn + lz * wcs]);
+          const wd = { type: 'wall', fid: 900, e: 3, mid: E.mid.slice(), cx: E.mid[0], cz: E.mid[1], yaw: E.wallYaw, base: top, top: top + sharedBp.WALL_HEIGHT, minY: top, maxY: top + sharedBp.WALL_HEIGHT, poly: wpoly };
+          r2.handleOp(c2, { op: 'build:add', nid: 901, d: wd });
+          added = !!fRec && r2.world.builds.has(c2.id + ':b901') && Math.abs(fRec.d.top - top) < 1e-6;
         }
         return s2.status === 'arrived' || s2.status === 'failed' ? false : true;
       });
       const st2 = r2.botWalkState(rec2.id);
-      const addedOk = walk2.ok === true && added && st2 && st2.status === 'arrived' && st2.replans === 1 && Math.abs(p2.y - o2.baseY) < 1e-6 && r2.world.builds.size === 7 &&
-        r2.agents.events.some((e) => e.type === 'nav:terrain_replanned' && e.reason === 'structure_changed') && r2.getNavWorld().stats.pieces >= 10;
+      const addedOk = walk2.ok === true && added && st2 && st2.status === 'arrived' && st2.replans === 1 && Math.abs(p2.y - o2.baseY) < 1e-6 && r2.world.builds.size === 8 &&
+        r2.agents.events.some((e) => e.type === 'nav:terrain_replanned' && e.reason === 'structure_changed') && r2.getNavWorld().stats.pieces >= 11;
       check('I8 live structure revision replans an active walk from its real current position: (a) removing the (already open) door mid-walk bumps the NavWorld revision -> nav:terrain_replanned structure_changed, the gate list is rebuilt empty and the bot still arrives; (b) adding a new standalone wall across the outdoor approach through a real build:add mid-walk bumps the revision -> replans around the wall and arrives at the same hut floor height',
         removedOk && addedOk,
         { removedOk, a: { walk: walk.ok, removed, ticksUsed, st: st && { status: st.status, reason: st.reason, replans: st.replans, gates: st.gates && st.gates.length } }, addedOk, b: { walk: walk2.ok, added, ticks2, st: st2 && { status: st2.status, reason: st2.reason, replans: st2.replans }, builds: r2.world.builds.size, goal: st2 && st2.goal } });

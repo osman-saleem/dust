@@ -4,7 +4,11 @@ const flat = () => 0, r = new Room('breach_tactics'); clearInterval(r.timer); r.
 r.enableWorldView({ heightAt: flat, perceptionRange: 40 });
 r.world.builds.set('red:wall', { uid: 'red:wall', owner: 'red', nid: 1, type: 'wall', tier: 'stone', d: { type: 'wall', mid: [2.4, 0], base: 0, top: 3, yaw: Math.PI / 2 } });
 r.spawnBot({ id: 'bot-b1', name: 'Breacher', teamId: 'blue', position: [0, 0, 0], loadout: { tool: 'rifle', items: [{ id: 'rifle', count: 1 }, { id: 'c4', count: 1 }] } });
-r.spawnBot({ id: 'bot-enemy', name: 'Raider', teamId: 'red', position: [6, 0, 0], loadout: { tool: 'rifle', items: [{ id: 'rifle', count: 1 }] } });
+// The raider stands off to the side with a clear line of fire on the breacher:
+// bot gunfire now traces authoritative world obstruction, so an enemy directly
+// behind the wall being breached would (correctly) have its rounds stopped by
+// that wall instead of damaging the breacher.
+r.spawnBot({ id: 'bot-enemy', name: 'Raider', teamId: 'red', position: [6, 0, 6], loadout: { tool: 'rifle', items: [{ id: 'rifle', count: 1 }] } });
 const t = r.enableTactics({ reactionMs: 150, aimErrorDeg: 0, forgetMs: 1000, retreatHealth: 0 }); t.register('bot-b1', { weapon: 'rifle', squadId: 'blue', reactionMs: 150, aimErrorDeg: 0 });
 const rec = r.agents.get('bot-b1'), p = rec.player; let ok = true; let lastDetail = null; const ck = (n, c, d) => { console.log((c ? 'PASS ' : 'FAIL ') + n + (!c && d ? ' ' + JSON.stringify(d) : '')); ok = ok && !!c; };
 (async () => { try {

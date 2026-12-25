@@ -158,7 +158,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await sleep(1150);
   const t2 = await ev(B, () => window.__island.timeOfDay);
   const tA = await ev(A, () => window.__island.timeOfDay);
-  check('setDayTime propagates to the other client, whose clock keeps advancing', t1 > 0.718 && t1 < 0.735 && t2 > t1 + 0.0008 && Math.abs(t2 - tA) < 0.035, { t1, t2, tA });
+  // 0.72 is in the dark half, which runs at 1/1800 per second (15-minute night
+  // in the 60-minute cycle): ~1.15 s of wall time adds ~0.00064, not the old
+  // uniform 1/600 (~0.0019).
+  check('setDayTime propagates to the other client, whose clock keeps advancing at the night-half rate (~1/1800 per second)', t1 > 0.718 && t1 < 0.735 && t2 > t1 + 0.00035 && t2 < t1 + 0.0016 && Math.abs(t2 - tA) < 0.035, { t1, t2, tA });
 
   // ---------- shared resource node ----------
   await front(A, 250);
@@ -293,6 +296,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       const hits = rc.intersectObjects(isl.build.pieces.map((q) => q.group), true).slice(0, 6).map((h) => { let own = h.object, pp = null; while (own) { pp = isl.build.pieces.find((q) => q.group === own) || null; if (pp) break; own = own.parent; } return { d: +h.distance.toFixed(2), y: +h.point.y.toFixed(2), type: pp && pp.type, lod: !!h.object.userData.buildLod, detail: !!h.object.userData.buildDetail, mesh: h.object.isMesh }; });
       return { pv, ok, error: 'no furnace', vm: isl.vm, inv29: inv[29], placed: D.placed.length, dep, pos: [isl.player.pos.x, isl.player.pos.y, isl.player.pos.z], sel: isl.inventory.selected, pieces: isl.build.pieces.map((q) => ({ id: q.id, type: q.type })), hits, stats: isl.multiplayer.stats.lastInventorySet };
     }
+    // Furnace control is reach + line-of-sight gated on both client and
+    // server. Step onto the main foundation beside the furnace (on the open
+    // side, clear of its 0.46 m collider and the walls) before editing it; the
+    // aim/placement above still happened from the adjacent observer slab.
+    isl.warp(dep.main.x, dep.main.z + 1.05); await sleep(450); isl.tick(0.001);
     f.fuel.id = 'wood'; f.fuel.count = 600; f.ore[0] = { id: 'sulfur_ore', count: 100 }; f.ore[1] = null; f.output[0] = null; f.output[1] = null; f.output[2] = null;
     D.toggleFurnace(f, true); D.tickFurnace(f, 12);
     return { pv, ok, f: { id: f.id, x: f.x, z: f.z, base: f.base, yaw: f.yaw, width: f.width, height: f.height, on: f.on, fuel: f.fuel.count, ore: f.ore.map((s) => s && { ...s }), output: f.output.map((s) => s && { ...s }), net: f.netUid } };
@@ -306,7 +314,15 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await sleep(1300);
   const furnB2 = await ev(B, () => { const f = window.__mpFurn; return { on: f.on, fuel: f.fuel.count, output: f.output.map((s) => s && { ...s }), flame: f.model.parts.flameGroup.visible, light: f.model.parts.light.intensity }; });
   check('the server keeps smelting in real time while the furnace owner is in the background', furnB2.on === true && furnB2.fuel < fuelBefore - 0.2 && furnB2.fuel > fuelBefore - 1.5 && furnB2.flame === true && furnB2.output.some((s) => s && s.id === 'sulfur' && s.count >= 9) && furnB2.output.some((s) => s && s.id === 'charcoal' && s.count >= 6), { fuelBefore, furnB2 });
-  const offB = await ev(B, () => { const isl = window.__island, f = window.__mpFurn; isl.deploy.toggleFurnace(f, false); return { on: f.on, fuel: f.fuel.count }; });
+  // The other player also has to be beside the furnace (real reach/LOS) to
+  // turn it off under the authoritative container access rule.
+  const offB = await ev(B, async () => {
+    const isl = window.__island, f = window.__mpFurn, sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    // B has its own local dep state only for what it rendered; step beside the
+    // replicated furnace itself (same open side as A) before toggling it.
+    isl.warp(f.x, f.z + 1.05); await sleep(450); isl.tick(0.001);
+    isl.deploy.toggleFurnace(f, false); return { on: f.on, fuel: f.fuel.count };
+  });
   await front(A, 650);
   const offA = await ev(A, () => { const isl = window.__island, f = isl.deploy.furnaces[0]; return f ? { on: f.on, fuel: f.fuel.count, flame: f.model.parts.flameGroup.visible, light: f.model.parts.light.intensity } : null; });
   check('turning the furnace off from the other client stops it and extinguishes the flame on both', offB.on === false && offA && offA.on === false && offA.flame === false && offA.light === 0 && near(offB.fuel, offA.fuel, 0.5), { offB, offA });

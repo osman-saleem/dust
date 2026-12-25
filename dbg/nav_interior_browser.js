@@ -18,6 +18,7 @@
 const { createDustServer } = require('../server.js');
 const terrain = require('../shared/terrain-height.js');
 const { pointInPoly } = require('../server/agents/nav-world');
+const blueprints = require('../server/base-blueprints');
 const puppeteer = require('../dbg/virtual_input.js');
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -32,6 +33,11 @@ const near = (a, b, eps) => Number.isFinite(a) && Number.isFinite(b) && Math.abs
     await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
     browser = await puppeteer.launch({ executablePath: EDGE, headless: 'shell', args: ['--no-sandbox', '--enable-unsafe-swiftshader', '--disable-dev-shm-usage'] });
     const port = server.address().port;
+    // The townhouse blueprint's required deployable count now includes the
+    // per-member sleeping bags / protection added with bot construction parity
+    // (it was hard-coded as 4 here). Derive it from the same generator the
+    // server's /basegen uses so this probe tracks the canonical blueprint.
+    const TOWN_DEPLOYS = blueprints.generateBlueprint({ style: 'townhouse', seed: 'townhouse7' }).slots.filter((s) => s.required).length;
 
     async function openRoom(tag, who) {
       const page = await browser.newPage(); await page.setViewport({ width: 1280, height: 720 });
@@ -144,7 +150,7 @@ const near = (a, b, eps) => Number.isFinite(a) && Number.isFinite(b) && Math.abs
       await page.evaluate(async () => { const I = __island; I.warp(-221, -128); I.tick(0.01); I.multiplayer.syncNow(); await new Promise((r) => setTimeout(r, 280)); });
       await aimAt(page, -221, -134);
       await say(page, '/basegen townhouse townhouse7');
-      const made = await waitFor(() => room.baseBlueprints.length === 1 && room.world.builds.size === 71 && room.world.deployables.size === 4, 15000);
+      const made = await waitFor(() => room.baseBlueprints.length === 1 && room.world.builds.size === 71 && room.world.deployables.size === TOWN_DEPLOYS, 15000);
       await sleep(900);
       const base = room.baseBlueprints[0].origin.baseY;
       const stairs = room.baseBlueprints[0].blueprint.parts.find((q) => q.role === 'stairs');
@@ -193,6 +199,14 @@ const near = (a, b, eps) => Number.isFinite(a) && Number.isFinite(b) && Math.abs
       await say(page, '/spawnbot Walker');
       const spawned = await waitFor(() => room.agents.bots.size === 1, 8000);
       const bot = [...room.agents.bots.values()][0], p = bot ? bot.player : null;
+      // Task-4 sprint baseline: bots sprint at hunger >20%. This rotated
+      // tower flow is the stair walk that asserts the original walking
+      // vertical-step bound (maxDy < 0.6 per 100 ms poll and >=6 elevated
+      // samples), so pin this Walker to exactly 20% hunger (threshold => walks
+      // at base 3.2 m/s). The hut/townhouse/gravity flows keep default 100%
+      // hunger and exercise doors/floors while sprinting; dedicated sprint
+      // coverage is in dbg/bot_sprint_unit.js.
+      p.hunger = 20;
       await say(page, '/walkto ' + bot.id + ' ' + gx.toFixed(3) + ' ' + gz.toFixed(3) + ' 2');
       const started = await waitFor(() => { const st = room.botWalkState(bot.id); return !!st && (st.status === 'following' || st.status === 'failed'); }, 6000);
       const st0 = room.botWalkState(bot.id);
@@ -231,7 +245,7 @@ const near = (a, b, eps) => Number.isFinite(a) && Number.isFinite(b) && Math.abs
       await page.evaluate(async () => { const I = __island; I.warp(-221, -128); I.tick(0.01); I.multiplayer.syncNow(); await new Promise((r) => setTimeout(r, 280)); });
       await aimAt(page, -221, -134);
       await say(page, '/basegen townhouse townhouse7');
-      const made = await waitFor(() => room.baseBlueprints.length === 1 && room.world.builds.size === 71 && room.world.deployables.size === 4, 15000);
+      const made = await waitFor(() => room.baseBlueprints.length === 1 && room.world.builds.size === 71 && room.world.deployables.size === TOWN_DEPLOYS, 15000);
       await sleep(900);
       const install = room.baseBlueprints[0], base = install.origin.baseY;
       const part = install.blueprint.parts.find((q) => q.slabRole === 'floor' && q.storey === 1);
