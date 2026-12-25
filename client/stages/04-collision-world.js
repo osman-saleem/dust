@@ -686,13 +686,62 @@ let mutePhysicsRegistration = 0;
 // single cell of their centre. Large landmark chunks (rock formations) may
 // span several cells; they carry gridHalfX/gridHalfZ and are registered in
 // every cell their footprint touches. removeCollider() undoes exactly that.
+//
+// Convex-polygon colliders (t:5 triangle foundations/floors) carry `poly` but
+// no `x`/`z`. Bucketing them by c.x/c.z would compute NaN and file them in a
+// cell that nearbyColliders() never visits, so the triangle's sides silently
+// stopped blocking the player. Derive the centre from the polygon centroid
+// (and its bounding-box half extents, so a polygon touching several cells is
+// registered in all of them); colliders that already carry a finite x/z keep
+// their historical single-cell bucketing unless they declare grid extents.
+// Name is collision-grid specific: stage 13 has its own colliderFootprint()
+// (a furniture footprint polygon), and a shared global name would shadow this
+// helper in the browser's global lexical environment.
+function colliderGridFootprint(c) {
+  if (!c || typeof c !== 'object') return null;
+  let x = Number(c.x), z = Number(c.z);
+  const xyOk = Number.isFinite(x) && Number.isFinite(z);
+  let halfX = c.gridHalfX !== undefined ? Number(c.gridHalfX) : undefined;
+  let halfZ = c.gridHalfZ !== undefined ? Number(c.gridHalfZ) : undefined;
+  if (!xyOk || halfX === undefined || halfZ === undefined) {
+    const raw = Array.isArray(c.poly) ? c.poly
+      : (Array.isArray(c.levels) && c.levels[0] && Array.isArray(c.levels[0].poly) ? c.levels[0].poly : null);
+    if (raw && raw.length) {
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity, sx = 0, sz = 0, n = 0;
+      for (const p of raw) {
+        const px = Number(p && p[0]), pz = Number(p && p[1]);
+        if (!Number.isFinite(px) || !Number.isFinite(pz)) continue;
+        sx += px; sz += pz; n++;
+        if (px < minX) minX = px; if (px > maxX) maxX = px;
+        if (pz < minZ) minZ = pz; if (pz > maxZ) maxZ = pz;
+      }
+      if (n) {
+        // Prefer an explicit finite x/z when present; otherwise the centroid.
+        if (!xyOk) { x = sx / n; z = sz / n; }
+        if (halfX === undefined) halfX = Math.max(Math.abs(minX - x), Math.abs(maxX - x));
+        if (halfZ === undefined) halfZ = Math.max(Math.abs(minZ - z), Math.abs(maxZ - z));
+      }
+    }
+  }
+  if (!Number.isFinite(x) || !Number.isFinite(z)) return null;
+  if (halfX !== undefined && !Number.isFinite(halfX)) halfX = undefined;
+  if (halfZ !== undefined && !Number.isFinite(halfZ)) halfZ = undefined;
+  return { x, z, halfX, halfZ };
+}
 function colliderGridCells(c) {
-  const k0 = Math.floor((c.z + COFF) / CELL) * GW + Math.floor((c.x + COFF) / CELL);
-  if (c.gridHalfX === undefined || c.gridHalfZ === undefined) return [k0];
-  const x0 = Math.max(0, Math.floor((c.x - c.gridHalfX + COFF) / CELL));
-  const x1 = Math.min(GW - 1, Math.floor((c.x + c.gridHalfX + COFF) / CELL));
-  const z0 = Math.max(0, Math.floor((c.z - c.gridHalfZ + COFF) / CELL));
-  const z1 = Math.min(GW - 1, Math.floor((c.z + c.gridHalfZ + COFF) / CELL));
+  const fp = colliderGridFootprint(c);
+  // Never poison the grid with NaN: a malformed collider falls back to cell 0.
+  if (!fp) return [0];
+  const col = Math.max(0, Math.min(GW - 1, Math.floor((fp.x + COFF) / CELL)));
+  const row = Math.max(0, Math.min(GW - 1, Math.floor((fp.z + COFF) / CELL)));
+  const k0 = row * GW + col;
+  // Single-cell collider (no declared/derived extents): bucket at its centre
+  // exactly as before.
+  if (fp.halfX === undefined || fp.halfZ === undefined || !(fp.halfX > 0) || !(fp.halfZ > 0)) return [k0];
+  const x0 = Math.max(0, Math.floor((fp.x - fp.halfX + COFF) / CELL));
+  const x1 = Math.min(GW - 1, Math.floor((fp.x + fp.halfX + COFF) / CELL));
+  const z0 = Math.max(0, Math.floor((fp.z - fp.halfZ + COFF) / CELL));
+  const z1 = Math.min(GW - 1, Math.floor((fp.z + fp.halfZ + COFF) / CELL));
   const keys = [];
   for (let iz = z0; iz <= z1; iz++) for (let ix = x0; ix <= x1; ix++) keys.push(iz * GW + ix);
   return keys.length ? keys : [k0];
@@ -708,7 +757,9 @@ function addCollider(c) {
 function removeCollider(c) {
   const idx = colliders.indexOf(c);
   if (idx >= 0) colliders.splice(idx, 1);
-  const keys = c._gridCells || [Math.floor((c.z + COFF) / CELL) * GW + Math.floor((c.x + COFF) / CELL)];
+  // Recompute with the same centroid/extent helper when no multi-cell list was
+  // cached: a polygon collider without x/z must still be removable.
+  const keys = c._gridCells || colliderGridCells(c);
   for (const k of keys) {
     const cell = cells[k];
     if (cell) { const j = cell.indexOf(c); if (j >= 0) cell.splice(j, 1); }
@@ -719,8 +770,9 @@ function removeCollider(c) {
 function addFloor(f) { if (!mutePhysicsRegistration) floorRegions.push(f); }
 function removeFloor(f) { const i = floorRegions.indexOf(f); if (i >= 0) floorRegions.splice(i, 1); }
 for (const c of colliders) {
-  const k = Math.floor((c.z + COFF) / CELL) * GW + Math.floor((c.x + COFF) / CELL);
-  (cells[k] || (cells[k] = [])).push(c);
+  const keys = colliderGridCells(c);
+  for (const k of keys) (cells[k] || (cells[k] = [])).push(c);
+  if (keys.length > 1) c._gridCells = keys;
 }
 
 function nearbyColliders(x, z) {

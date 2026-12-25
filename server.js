@@ -55,6 +55,18 @@ if (require.main === module) {
       console.error('Shutdown failed:', err); process.exit(1);
     });
   };
+  // Operator `/stopserver` reaches this CLI handler through the room callback
+  // installed by server/app.js. It waits a short, bounded moment so the private
+  // system reply is delivered first, then takes the exact same graceful
+  // shutdown path as SIGINT/SIGTERM (synchronous final flush, WS/HTTP close,
+  // exit 0). Without this installation rooms answer "shutdown unavailable".
+  server.dustRequestShutdown = (info = {}) => {
+    if (shuttingDown) return { ok: true, scheduled: true, alreadyShuttingDown: true };
+    const raw = Number(info && info.delayMs);
+    const delayMs = Number.isFinite(raw) ? Math.max(0, Math.min(2000, raw)) : 250;
+    setTimeout(() => shutdown('STOP_SERVER'), delayMs);
+    return { ok: true, scheduled: true, delayMs };
+  };
   process.on('SIGINT', () => shutdown('SIGINT'));
   process.on('SIGTERM', () => shutdown('SIGTERM'));
   if (process.platform === 'win32') process.on('SIGBREAK', () => shutdown('SIGBREAK'));

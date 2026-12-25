@@ -20,11 +20,88 @@ const CROUCH_SPEED = 1.75;
 const operatorEyeHeight = () => EYE_HEIGHT - (EYE_HEIGHT - CROUCH_EYE_HEIGHT) * playerCrouchBlend;
 // Seconds of jump cooldown left after landing from a jump or a fall.
 let landPause = 0;
+// ---- Fall damage (owner rule; formula/constants shared in game-rules.js) ----
+// A fall of up to 3 m (one 3 m wall height) is safe; 15 m (five wall heights)
+// is lethal; between them damage interpolates linearly through the shared
+// fallDamageForDrop() helper (6 m = 25, 9 m = 50, 12 m = 75, never over 100).
+// "Drop" is the real vertical distance from the height at which the body last
+// left the ground (jump takeoff or walking off a ledge) to the ground it lands
+// on. A normal flat jump rises ~2.5 m and lands back at takeoff height, so its
+// drop is 0; stepping/sliding down walkable slopes stays grounded. The landed
+// drop is applied through damagePlayer(damage, 'fall'), so HUD, death message,
+// corpse/backpack, respawn and player:state sync are the normal ones.
+const FALL_DAMAGE = globalThis.DustRules.FALL_DAMAGE;
+const fallDamageForDrop = globalThis.DustRules.fallDamageForDrop;
+let fallTracking = null; // { fromY, peakY, startedAt } while airborne; null while grounded
+let lastFall = null;     // most recent landing: { drop, fromY, peakY, toY, damage, applied, killed, at, ... }
+const FALL_STATS = { landings: 0, damagingFalls: 0, totalDamage: 0 };
+function beginFallTracking(startY) {
+  if (fallTracking) return fallTracking;
+  fallTracking = { fromY: startY, peakY: startY, startedAt: performance.now() };
+  return fallTracking;
+}
+function resetFallTracking() { fallTracking = null; }
+function fallSnapshot() {
+  return {
+    active: !!fallTracking,
+    fromY: fallTracking ? fallTracking.fromY : null,
+    peakY: fallTracking ? fallTracking.peakY : null,
+    currentY: pos.y,
+    last: lastFall ? { ...lastFall } : null,
+    stats: { ...FALL_STATS },
+    config: { ...FALL_DAMAGE, damageForDrop: fallDamageForDrop },
+  };
+}
+// Called on the frame the feet reach the ground; `landingY` is the resolved
+// feet height. Non-damaging landings are recorded too for diagnostics.
+function resolveFall(landingY) {
+  if (!fallTracking) return null;
+  const t = fallTracking;
+  resetFallTracking();
+  const drop = Math.max(0, t.fromY - landingY);
+  const damage = fallDamageForDrop(drop);
+  const rec = { drop, fromY: t.fromY, peakY: Math.max(t.peakY, landingY), toY: landingY, damage, applied: 0, killed: false, healthBefore: health, healthAfter: health, at: performance.now() };
+  FALL_STATS.landings++;
+  if (damage > 0 && !playerDead) {
+    const res = damagePlayer(damage, 'fall');
+    rec.applied = res && res.applied ? res.applied : 0;
+    rec.killed = !!(res && res.dead);
+    rec.healthAfter = health;
+    if (rec.applied > 0) { FALL_STATS.damagingFalls++; FALL_STATS.totalDamage += rec.applied; }
+  }
+  lastFall = rec;
+  return rec;
+}
+// Deterministic diagnostics hook: lift the live player `height` metres above
+// the real ground at (x,z) (default: current position), clear velocity and run
+// the ordinary updatePlayer() physics in fixed steps until landing. It goes
+// through the exact tracking/landing/damagePlayer path a real fall uses.
+function simulateFallDrop(height, options = {}) {
+  if (playerDead) return { ok: false, reason: 'dead' };
+  const h = Number(height);
+  if (!Number.isFinite(h) || h < 0) return { ok: false, reason: 'invalid_height' };
+  const px = Number.isFinite(Number(options.x)) ? Number(options.x) : pos.x;
+  const pz = Number.isFinite(Number(options.z)) ? Number(options.z) : pos.z;
+  const step = Number(options.step) > 0 ? Number(options.step) : 1 / 60;
+  const maxSteps = Math.max(1, Math.min(20000, Math.floor(Number(options.maxSteps) || 2400)));
+  // Highest standable surface at (px,pz) below the requested release height.
+  const ground = playerGroundAt(px, pz, sampleTerrain(px, pz) + h + 20);
+  pos.set(px, ground + h, pz);
+  vel.set(0, 0, 0);
+  onGround = false; landPause = 0;
+  resetFallTracking();
+  beginFallTracking(pos.y);
+  let steps = 0;
+  while (!onGround && !playerDead && steps < maxSteps) { updatePlayer(step); steps++; }
+  return { ok: true, landed: onGround, steps, height: h, ground, fall: lastFall ? { ...lastFall } : null,
+    health, alive: !playerDead, dead: playerDead, deathCause: deathCause || null, fallState: fallSnapshot() };
+}
 // ---- Player vitals ----
 // Health is live gameplay state: damagePlayer() lowers it, the HUD reflects the
 // change immediately, and reaching zero enters the death/respawn flow. Hunger
-// and water are deliberately fixed at 100 for now (no decay or consumable
-// mechanic controls either one yet).
+// and water are live 0..100 mechanics owned by 17g-survival.js: they drain on
+// game time, berries restore both, and zero hunger or water drains 1 health per
+// second in total until death (owner rule, shared zeroNeedDrain helper).
 const MAX_HEALTH = 100;
 const MAX_HUNGER = 100;
 const MAX_WATER = 100;
@@ -268,6 +345,7 @@ function updatePlayer(dt) {
   // A dead player stays where they fell: no input, gravity or ladder motion
   // until respawnPlayer() restores them at the island spawn point.
   if (playerDead) {
+    resetFallTracking(); // a corpse never "lands" and takes fall damage
     vel.set(0, 0, 0);
     playerSprinting = false;
     playerCrouching = false;
@@ -288,7 +366,9 @@ function updatePlayer(dt) {
   }
 
   // /noclip: collision-free inspection flight, no gravity/ladder/terrain snap.
-  if (noclipEnabled) { updateNoclipMovement(dt, fwd, strafe); return; }
+  // Flying is not falling: forget any drop in progress; when noclip is turned
+  // off mid-air, the generic airborne start below measures the fall from there.
+  if (noclipEnabled) { resetFallTracking(); updateNoclipMovement(dt, fwd, strafe); return; }
 
   // ---- Deployed-ladder zone: zero gravity, heavy drag, slow 3D WASD ------
   // Gravity is skipped and sprint ignored. WASD drives a slow target velocity
@@ -304,6 +384,7 @@ function updatePlayer(dt) {
   playerCrouching = wantCrouch;
   playerCrouchBlend += ((wantCrouch ? 1 : 0) - playerCrouchBlend) * (1 - Math.exp(-dt * 14));
   if (ladderRig) {
+    resetFallTracking(); // ladder climbing/launching is not a free fall
     playerSprinting = false;
     const dir = ladderMoveDirection(fwd, strafe);
     const tx = dir ? dir.x * LADDER_MOVE_SPEED : 0;
@@ -367,6 +448,13 @@ function updatePlayer(dt) {
   }
   ladderLaunch = false; ladderJumpTicks = 0; // outside the zone, ordinary gravity/movement owns the exact exit velocity
   ladderJumpLatch = !!keys['Space']; // entering with Space already held must not auto-push
+  // Fall tracking follows the real airborne state. Grounded frames never track;
+  // the first airborne frame without a recorded takeoff (leaving a ladder,
+  // noclip off, initial spawn, restored mid-air position) starts the drop from
+  // the current feet height. A jump or a walked-off ledge records its takeoff
+  // height explicitly at the transition below.
+  if (onGround) resetFallTracking();
+  else if (!fallTracking) beginFallTracking(pos.y);
 
   // Sprinting only applies while moving straight forward; any strafe or
   // backward input drops to walk speed.
@@ -452,6 +540,7 @@ function updatePlayer(dt) {
   resolveCollisions();
 
   if (keys['Space'] && onGround && landPause <= 0) {
+    beginFallTracking(pos.y); // takeoff height: a flat jump lands back here (drop 0)
     vel.y = JUMP_VELOCITY;
     onGround = false;
   }
@@ -459,6 +548,7 @@ function updatePlayer(dt) {
   if (!onGround) vel.y -= GRAVITY * dt;
   const oldFeetY = pos.y;
   pos.y += vel.y * dt;
+  if (fallTracking && pos.y > fallTracking.peakY) fallTracking.peakY = pos.y;
 
   // Vertical ceiling collision: a rising head stops at the underside of any
   // floor slab, stair tread or landing overhead instead of passing through it.
@@ -505,6 +595,7 @@ function updatePlayer(dt) {
         }
       }
     } else if (pos.y - ground > SNAP_DIST) {
+      beginFallTracking(pos.y); // takeoff height = the ledge we just walked off
       onGround = false; // walked off a ledge
     } else {
       pos.y = ground;
@@ -515,6 +606,8 @@ function updatePlayer(dt) {
     vel.y = 0;
     onGround = true;
     landPause = 0.4; // no second jump for 0.4 s after landing
+    // Real landed drop -> shared linear formula -> normal damage/death path.
+    resolveFall(pos.y);
   }
 
   // Snap-back: while the release tween is running, ease the head from where

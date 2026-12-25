@@ -8,7 +8,9 @@
 //   - there is no stamina pool and no extra sprint cost: the only cost is the
 //     existing SURVIVAL_RATES sprint drain of hunger and water (10/min instead
 //     of 1/min) while the replicated `sprinting` flag is on;
-//   - there is no invented starvation damage, so sprinting can never kill a bot.
+//   - zero-need exposure is the shared owner rule (hunger or water at 0 costs
+//     1 hp/s total, shared/game-rules zeroNeedDrain); sprinting itself never
+//     deals damage, but a bot already out of a need can still die over time.
 // Bots apply this at the moment a movement controller advances the body: the
 // controller's configured `speed` stays its base walking pace, and each tick
 // the effective pace and `player.sprinting` flag are derived from real hunger.

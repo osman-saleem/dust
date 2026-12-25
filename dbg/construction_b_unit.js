@@ -318,7 +318,7 @@ function addTownhouseTrees(r, site, count) {
 
         // B6c: a human clears the Tool Cupboard authorized list; the builder
         // must notice, self-authorize at the cupboard again, then rebuild a
-        // removed wall inside the 50 m protection radius.
+        // removed wall inside the 30 m protection radius.
         {
           const cupRec0 = r.world.deployables.get(snap.ledger.slots.find((q) => q.type === 'tool_cupboard').uid);
           const w3 = finalHut.ledger.parts.filter((q) => q.type === 'wall')[2];
@@ -333,7 +333,7 @@ function addTownhouseTrees(r, site, count) {
             step(r, env);
           }
           const afterReauth = r.getConstructionSite(siteId), newW3 = afterReauth.ledger.parts.find((q) => q.id === w3.id);
-          check('B6c if a human clears the Tool Cupboard authorized list, the builder re-runs its self-authorization (authorize_cupboard order) before rebuilding a removed wall inside the 50 m radius; the wall is rebuilt with a new UID and the builder is authorized again',
+          check('B6c if a human clears the Tool Cupboard authorized list, the builder re-runs its self-authorization (authorize_cupboard order) before rebuilding a removed wall inside the 30 m radius; the wall is rebuilt with a new UID and the builder is authorized again',
             sawAuthOrder && re3 >= 0 && afterReauth.status === 'complete' && newW3.state === 'installed' && newW3.uid && newW3.uid !== w3.uid && cupRec0.authorized.includes(bot.id) && r.world.builds.size === 10 && afterReauth.stats.ordersFailed === 0,
             { sawAuthOrder, re3, newW3, authorized: cupRec0.authorized, stats: afterReauth.stats, failures: afterReauth.ledger.failures.slice(-3) });
         }
@@ -570,9 +570,11 @@ function addTownhouseTrees(r, site, count) {
         const roofs = floorTops.filter((b) => b.d.top >= s.fit.placement.baseY + 6 - 1e-6);
         const floors = floorTops.filter((b) => b.d.top >= s.fit.placement.baseY + 3 - 1e-6 && b.d.top < s.fit.placement.baseY + 6 - 1e-6);
         const validator = blueprints.validateBlueprint(bp);
-        check('B8 a complete two-storey generated townhouse (seed b-townhouse) is built from the ordinary Rock+Torch starter kit through the same real actions (rock bootstrap -> crafted stone tools -> full package): 71/71 target pieces including 24 slab/roof records, upper-storey walls (base >= baseY+3), a real U/L staircase with treads and all 6 required deployables incl. Sleeping Bag + Tool Cupboard are installed with exact owned UIDs',
-          completeTick >= 0 && snap.status === 'complete' && snap.progress.partsInstalled === 71 && snap.progress.slotsInstalled === 6 && snap.progress.slotsTotal === 6 && actuals.length === 71 && actuals.every((b) => b.owner === bT.id) && sameCounts(byType, bpTypes) && upperWalls.length >= 10 && floors.length >= 10 && roofs.length >= 8 &&
-          snap.ledger.slots.map((s) => s.type).sort().join(',') === 'chest,door,door,furnace,sleeping_bag,tool_cupboard' && snap.stats.bootstrap.completedAt && snap.stats.bootstrap.rockTreeHits === 17 && snap.stats.bootstrap.rockStoneHits === 6,
+        check('B8 a complete two-storey generated townhouse (seed b-townhouse) is built from the ordinary Rock+Torch starter kit through the same real actions (rock bootstrap -> crafted stone tools -> full package): 83/83 target pieces including 24 slab/roof records, 12 roof-edge half_wall parapets (1.5 m), upper-storey walls (base >= baseY+3), a real U/L staircase with treads and all 7 required deployables incl. 2 furnaces + Sleeping Bag + Tool Cupboard are installed with exact owned UIDs',
+          completeTick >= 0 && snap.status === 'complete' && snap.progress.partsInstalled === 83 && snap.progress.slotsInstalled === 7 && snap.progress.slotsTotal === 7 && actuals.length === 83 && actuals.every((b) => b.owner === bT.id) && sameCounts(byType, bpTypes) && byType.half_wall === 12 && byType.furnace === undefined && upperWalls.length >= 10 && floors.length >= 10 && roofs.length >= 8 &&
+          actuals.filter((b) => b.type === 'half_wall').every((b) => Math.abs(b.d.top - b.d.base - 1.5) < 1e-9 && b.d.base >= s.fit.placement.baseY + 5.99) &&
+          [...rT.world.deployables.values()].filter((d) => d.type === 'furnace').length === 2 &&
+          snap.ledger.slots.map((s) => s.type).sort().join(',') === 'chest,door,door,furnace,furnace,sleeping_bag,tool_cupboard' && snap.stats.bootstrap.completedAt && snap.stats.bootstrap.rockTreeHits === 17 && snap.stats.bootstrap.rockStoneHits === 6,
           { completeTick, progress: snap.progress, stats: snap.stats, byType, bpTypes, upperWalls: upperWalls.length, floors: floors.length, roofs: roofs.length, stairs: stairRecs.map((q) => q.type), validator: validator.ok, failures: snap.ledger.failures.slice(-8), lastError: snap.ledger.lastError, inv: invString(bT) });
         check('B8b the built townhouse contains real upper storeys, stairs and roofs in world records and ledger: floors at baseY+3, roofs at baseY+6, 18-tread U/L stairs with landing/flight data, every ledger part matched to a real build; every order accounted for (bounded recovered approach retries) and no materializeBlueprint calls',
           validator.ok && snap.stats.ordersFailed <= 5 && snap.stats.ordersDone + snap.stats.ordersFailed === snap.stats.ordersStarted && snap.stats.smelts >= 1 && snap.stats.crafts >= 5 && stairRecs.length === bpTypes.u_stairs + (bpTypes.l_stairs || 0) + (bpTypes.stairs || 0) && stairRecs.every((q) => Array.isArray(q.d.treads) && q.d.treads.length === 18 && q.d.land && Array.isArray(q.d.flights)) &&

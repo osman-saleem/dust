@@ -9,6 +9,7 @@ const {
   TIERS, PIECES, normalizeTier, isStructuralPiece, isStructuralTier, tierIndex,
   buildCost, upgradeCost, buildC4Hits, isDoorType, DOOR_TYPES, doorC4Hits,
   detailBuilderKey, lodBuilderKey, BUILD_LOD_DISTANCE,
+  isWallType, pieceHeight, WALL_TYPES, HALF_WALL_HEIGHT,
   WALL_HEIGHT, FOUNDATION_STEP, FOUNDATION_RISE, FOUNDATION_SINK, FOUNDATION_MAX_SLOPE,
   FOUNDATION_MAX_ABOVE_GROUND, foundationTerrainFit, foundationSnapReason,
 } = globalThis.DustBuildingPieces;
@@ -370,6 +371,10 @@ const PIECE_ICONS = {
     '<path d="M14 12 H34 V42 H14 Z"/>' +
     '<path d="M14 12 L19 8 H39 L34 12"/>' +
     '<path d="M39 8 V38 L34 42"/>',
+  half_wall:
+    '<path d="M11 28 H37 V43 H11 Z"/>' +
+    '<path d="M9 25 H39"/>' +
+    '<path d="M11 36 H37"/>',
   wall_window:
     '<path d="M13 9 H35 V43 H13 Z"/>' +
     '<path d="M19 19 H29 V31 H19 Z"/>',
@@ -707,6 +712,7 @@ function computePlacement(slot) {
   // next storey stacks straight up), an edge of a floor slab, or an edge of a
   // foundation — and never land free: every wall placement must find one.
   if (IS_WALL(t)) {
+    const wallH = pieceHeight(t); // 3 m walls; 1.5 m Half Wall
     const sup = slot.sup != null ? pieceById(slot.sup) : null;
     if (slot.sup != null && (!sup || !sup.d)) return null;
     if (sup && IS_WALL(sup.type)) {
@@ -716,7 +722,7 @@ function computePlacement(slot) {
       d.cx = sup.d.cx; d.cz = sup.d.cz;
       d.yaw = sup.d.yaw;
       d.base = sup.maxY;
-      d.top = d.base + WALL_H;
+      d.top = d.base + wallH;
       d.poly = edgeRect(sup.d.mid[0], sup.d.mid[1], d.yaw);
       d.minY = d.base; d.maxY = d.top;
       return d;
@@ -733,7 +739,7 @@ function computePlacement(slot) {
       d.cx = E.mid[0]; d.cz = E.mid[1];
       d.yaw = E.wallYaw;
       d.base = sup.maxY;
-      d.top = d.base + WALL_H;
+      d.top = d.base + wallH;
       d.poly = edgeRect(E.mid[0], E.mid[1], d.yaw);
       d.minY = d.base; d.maxY = d.top;
       return d;
@@ -748,7 +754,7 @@ function computePlacement(slot) {
     d.cx = E.mid[0]; d.cz = E.mid[1];
     d.yaw = E.wallYaw;
     d.base = f.maxY;
-    d.top = d.base + WALL_H;
+    d.top = d.base + wallH;
     d.poly = edgeRect(E.mid[0], E.mid[1], d.yaw);
     d.minY = d.base; d.maxY = d.top;
     return d;
@@ -826,7 +832,9 @@ function computePlacement(slot) {
 
 // Reject a placement that overlaps another piece, a tree, a boulder, the
 // cabin, or the player. Returns a reason string, or null when clear.
-const IS_WALL = (t) => t === 'wall' || t === 'wall_window' || t === 'wall_doorway';
+// Wall-family pieces share placement/collision/stability rules; the Half Wall
+// is a wall at half height (pieceHeight(t) = 1.5) and stacks with full walls.
+const IS_WALL = (t) => isWallType(t);
 const IS_FLOOR = (t) => t === 'floor_sq' || t === 'floor_tri';
 const IS_FOUND = (t) => t === 'foundation_sq' || t === 'foundation_tri';
 // Tops an L/U piece can seat on: the walking surface of a square foundation
@@ -999,7 +1007,7 @@ function validateSlot(slot) {
   if (!d) return { ok: false, reason: 'blocked', d: null };
   if (d.bad) return { ok: false, reason: d.bad, d };
   // Tool Cupboard protection: a structural piece whose placement centre lies
-  // inside a covering 50 m cupboard circle requires the current stable player
+  // inside a covering 30 m cupboard circle requires the current stable player
   // id on that cupboard's authorization list. The room enforces the same check
   // on build:add / build:upgrade from this same centre point, from the deploy
   // stage's shared helper (stage 13 is loaded after this function is defined).

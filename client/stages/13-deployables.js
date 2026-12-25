@@ -1155,7 +1155,7 @@ function furnitureSupportReason(spec, x, z, footprint, poly) {
 
 // ---- Tool Cupboard protection helpers (client-side pre-check) --------------
 // The server is authoritative for every one of these rules; the client mirrors
-// the exact same 50 m / 100 m / stable-player-id model so the placement ghost
+// the exact same 30 m / 60 m / stable-player-id model so the placement ghost
 // turns red before an action is sent and the rejection copy matches the room.
 function sleepingBagOwnerId(rec) { return rec ? (rec.netOwner || rec.owner || 'local') : 'local'; }
 function isAuthorizedAtCupboard(rec, playerId = currentPlayerIdentity()) {
@@ -1180,14 +1180,14 @@ function cupboardAt(x, z) {
   return list.length ? list[0].rec : null;
 }
 // True when (x,z) is unprotected or the player is authorized to a covering
-// cupboard (overlapping cupboards are impossible by the 100 m spacing rule).
+// cupboard (overlapping cupboards are impossible by the 60 m spacing rule).
 function cupboardAllowsAt(x, z, playerId = currentPlayerIdentity()) {
   const list = coveringCupboardsAt(x, z);
   if (!list.length) return true;
   return list.some(({ rec }) => isAuthorizedAtCupboard(rec, playerId));
 }
-// A new cupboard cannot have its 50 m circle intersect an existing one: centre
-// distance must be at least 100 m. Returns the conflicting cupboard or null.
+// A new cupboard cannot have its 30 m circle intersect an existing one: centre
+// distance must be at least 60 m. Returns the conflicting cupboard or null.
 function cupboardSpacingConflict(x, z) {
   for (const rec of DEPLOY.placed) {
     if (!rec || rec.type !== 'tool_cupboard') continue;
@@ -1309,7 +1309,7 @@ function sleepingBagGroundCandidateAt(x, z, baseYaw, rotQ = 0, aimDistance = nul
 }
 
 // Apply the Tool Cupboard rules to any deployable candidate (doors, ladders,
-// furniture, code locks, bags and cupboards alike): a new cupboard needs 100 m
+// furniture, code locks, bags and cupboards alike): a new cupboard needs 60 m
 // clearance from every other cupboard, and every other placement inside a
 // covering cupboard needs the current stable player id on its authorization
 // list. Returns the same candidate object with valid/reason updated.
@@ -1395,7 +1395,7 @@ function deployCandidateFor(kind, ray) {
   // The lock query sweeps a Raycaster against door meshes (the other
   // candidate solvers only need the underlying Ray).
   else if (kind === 'code_lock') cand = codeLockCandidateForRay(_deployRay);
-  // Tool Cupboard authorization + 100 m cupboard spacing apply to every kind.
+// Tool Cupboard authorization + 60 m cupboard spacing apply to every kind.
   return applyDeployCandidateGate(cand, kind);
 }
 
@@ -1875,56 +1875,63 @@ function renderFurnaceUI() {
   }
 }
 
-function startFurnaceDrag(rec, kind, index, el) {
+function startFurnaceDrag(rec, kind, index, el, e, split) {
   const stack = kind === 'fuel' ? rec.fuel : kind === 'ore' ? rec.ore[index] : rec.output[index];
   if (!stack || stack.count <= 0) return;
-  drag = { furnace: rec, kind, index };
-  el.classList.add('drag-src');
-  ghostEl.style.backgroundImage = 'url("' + ITEMS[stack.id].iconUrl + '")';
-  ghostEl.style.display = 'block';
+  beginStackDrag({ furnace: rec, kind, index }, el, e, !!split);
 }
 
+// `src` is the drag descriptor `{ furnace, kind, index }`, optionally carrying
+// a middle-click split half (`src.split`/`src.carried`). With a carried half
+// only that half moves; the furnace slot keeps its floor(n/2) remainder and
+// the drag-end restore returns any overflow/cancel to the same slot.
 function withdrawFurnaceStack(src, invIndex) {
   const rec = src.furnace, kind = src.kind, index = src.index;
   if (!rec || rec.type !== 'furnace' || !Number.isInteger(invIndex) || invIndex < 0 || invIndex >= inv.length) return false;
   if (!containerAccessOk(rec)) { enforceOpenContainerAccess(); return false; }
+  const carried = src.split && src.carried ? src.carried : null;
   let stack;
-  if (kind === 'fuel') stack = rec.fuel;
+  if (carried) stack = carried;
+  else if (kind === 'fuel') stack = rec.fuel;
   else if (kind === 'ore') stack = rec.ore[index];
   else if (kind === 'output') stack = rec.output[index];
   if (!stack || stack.count <= 0) return false;
-  const dst = inv[invIndex], max = ITEMS[stack.id].stack || 1;
+  const dst = inv[invIndex], max = stackMaxFor(stack.id);
   if (dst && dst.id !== stack.id) return false;
   const room = dst ? Math.max(0, max - dst.count) : max;
   // Fuel burns continuously, so its stack may have a partial unit left from
   // the fuel currently being consumed. Only whole wood units can move into
   // the player's normal (integer-count) inventory stacks; the partial burning
   // unit stays in the firebox until burnt or the player leaves it behind.
-  const take = kind === 'fuel' ? Math.min(Math.floor(stack.count + 1e-9), room) : Math.min(stack.count, room);
+  const available = kind === 'fuel' ? Math.floor(stack.count + 1e-9) : stack.count;
+  const take = Math.min(available, room);
   if (take <= 0) return false;
   if (dst) dst.count += take; else inv[invIndex] = { id: stack.id, count: take };
   stack.count -= take;
-  if (kind === 'fuel') {
-    // Taking the stack takes every whole unit; a leftover sub-unit of the
-    // currently burning log cannot be placed in inventory, so finish that
-    // partial unit instead of leaving an invisible fraction in the firebox.
-    if (stack.count < 1 - 1e-9) stack.count = 0;
+  if (!carried) {
+    if (kind === 'fuel') {
+      // Taking the stack takes every whole unit; a leftover sub-unit of the
+      // currently burning log cannot be placed in inventory, so finish that
+      // partial unit instead of leaving an invisible fraction in the firebox.
+      if (stack.count < 1 - 1e-9) stack.count = 0;
+      if (stack.count <= 0 && rec.on) { rec.fuel.count = 0; rec.on = false; }
+    }
+    else if (stack.count <= 0) { if (kind === 'ore') rec.ore[index] = null; else rec.output[index] = null; }
   }
-  else if (stack.count <= 0) { if (kind === 'ore') rec.ore[index] = null; else rec.output[index] = null; }
-  if (rec.fuel.count <= 0 && rec.on) { rec.fuel.count = 0; rec.on = false; }
+  syncHeldAfterTransfer(invIndex);
   renderSlots(); renderFurnaceUI();
   if (MP && !applyingRemote) MP.publishFurnace(rec);
   return true;
 }
 
-function depositInventorySlotToFurnace(srcSlot, fEl) {
-  const rec = furnaceOpenRec;
-  const item = inv[srcSlot];
-  if (!rec || !item || !furnaceOpen) return false;
+// Shared deposit core: `item` is either the inventory stack at srcSlot (normal
+// drag / shift-click) or the carried half of a middle-click split (`carried`),
+// which is not part of inv. Returns false when the target slot rejects it.
+function depositInventoryStackToFurnace(srcSlot, rec, item, kind, index, carried) {
+  if (!rec || !item || item.count <= 0 || !furnaceOpen) return false;
   if (!containerAccessOk(rec)) { enforceOpenContainerAccess(); return false; }
-  const kind = fEl.dataset.furnaceSlot, index = Number(fEl.dataset.index);
   if (!furnaceSlotAccepts(kind, item.id)) return false; // wrong fuel/ore or any deposit to output
-  let dst, take;
+  let take;
   if (kind === 'fuel') {
     if (item.id !== 'wood') return false;
     take = Math.min(item.count, Math.floor(MAX_STACK - rec.fuel.count + 1e-9));
@@ -1932,17 +1939,89 @@ function depositInventorySlotToFurnace(srcSlot, fEl) {
     rec.fuel.count += take; rec.fuel.id = 'wood';
   } else if (kind === 'ore' && index >= 0 && index < rec.ore.length) {
     if (!isFurnaceOre(item.id)) return false;
-    dst = rec.ore[index];
+    const dst = rec.ore[index];
     if (dst && dst.id !== item.id) return false; // deposit into the other ore slot instead
-    take = Math.min(item.count, dst ? MAX_STACK - dst.count : MAX_STACK);
+    take = Math.min(item.count, dst ? Math.max(0, MAX_STACK - dst.count) : MAX_STACK);
     if (take <= 0) return false;
-    if (!dst) { dst = rec.ore[index] = { id: item.id, count: 0 }; }
-    dst.count += take;
+    if (!dst) rec.ore[index] = { id: item.id, count: 0 };
+    rec.ore[index].count += take;
   } else return false;
-  item.count -= take; if (item.count <= 0) inv[srcSlot] = null;
+  item.count -= take;
+  if (!carried) {
+    if (item.count <= 0) inv[srcSlot] = null;
+    syncHeldAfterTransfer(srcSlot);
+  }
   renderSlots(); renderFurnaceUI();
   if (MP && !applyingRemote) MP.publishFurnace(rec);
   return true;
+}
+
+function depositInventorySlotToFurnace(srcSlot, fEl, carried) {
+  const rec = furnaceOpenRec;
+  const item = carried || inv[srcSlot];
+  if (!rec || !item || !furnaceOpen) return false;
+  const kind = fEl.dataset.furnaceSlot, index = Number(fEl.dataset.index);
+  return depositInventoryStackToFurnace(srcSlot, rec, item, kind, index, carried || null);
+}
+
+// Shift-click while the furnace is open: wood fills the firebox and ore fills
+// a matching ore stack first and then an empty ore slot; output slots are
+// never deposit targets. Any remainder stays in the clicked inventory slot.
+function autoTransferInventoryToFurnace(srcSlot) {
+  const rec = furnaceOpenRec, item = inv[srcSlot];
+  if (!rec || rec.type !== 'furnace' || !item || item.count <= 0 || !furnaceOpen) return 0;
+  if (!containerAccessOk(rec)) { enforceOpenContainerAccess(); return 0; }
+  let moved = 0;
+  if (item.id === 'wood') {
+    const before = item.count;
+    if (depositInventoryStackToFurnace(srcSlot, rec, item, 'fuel', 0, null)) moved += before - item.count;
+    return moved;
+  }
+  if (!isFurnaceOre(item.id)) return 0;
+  while (item.count > 0) {
+    // Matching ore stack with room first, then an empty ore slot; repeat so an
+    // oversized /give stack can span both slots without touching output.
+    let idx = -1;
+    for (let i = 0; i < rec.ore.length; i++) {
+      const s = rec.ore[i];
+      if (s && s.id === item.id && s.count < MAX_STACK) { idx = i; break; }
+    }
+    if (idx < 0) idx = rec.ore.findIndex((s) => !s);
+    if (idx < 0) break;
+    const before = item.count;
+    if (!depositInventoryStackToFurnace(srcSlot, rec, item, 'ore', idx, null)) break;
+    moved += before - item.count;
+  }
+  return moved;
+}
+
+// Shift-click a furnace stack to take it straight into the inventory. Works
+// for fuel, ore and finished output alike; only whole wood units can leave the
+// firebox and the partial burning unit is finished like a normal withdrawal.
+function autoTransferFurnaceStackToInventory(rec, kind, index) {
+  if (!rec || rec.type !== 'furnace' || !furnaceOpen || furnaceOpenRec !== rec) return 0;
+  if (!containerAccessOk(rec)) { enforceOpenContainerAccess(); return 0; }
+  let stack;
+  if (kind === 'fuel') stack = rec.fuel;
+  else if (kind === 'ore') stack = rec.ore[index];
+  else if (kind === 'output') stack = rec.output[index];
+  else return 0;
+  if (!stack || stack.count <= 0) return 0;
+  const available = kind === 'fuel' ? Math.floor(stack.count + 1e-9) : stack.count;
+  if (available <= 0) return 0;
+  const take = Math.min(available, inventoryRoomFor(stack.id));
+  if (take <= 0) return 0;
+  addItemAndSyncHeld(stack.id, take);
+  stack.count -= take;
+  if (kind === 'fuel') {
+    if (stack.count < 1 - 1e-9) stack.count = 0;
+    if (stack.count <= 0 && rec.on) { rec.fuel.count = 0; rec.on = false; }
+  } else if (stack.count <= 0) {
+    if (kind === 'ore') rec.ore[index] = null; else rec.output[index] = null;
+  }
+  renderSlots(); renderFurnaceUI();
+  if (MP && !applyingRemote) MP.publishFurnace(rec);
+  return take;
 }
 
 function collectFurnaceOutputs(rec) {
@@ -1967,12 +2046,14 @@ function collectFurnaceOutputs(rec) {
 
 for (const el of furnaceSlotEls) {
   el.addEventListener('mousedown', (e) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 && e.button !== 1) return;
     e.preventDefault();
     const f = furnaceOpenRec; if (!f || !furnaceOpen) return;
     const kind = el.dataset.furnaceSlot, index = Number(el.dataset.index);
     const stack = kind === 'fuel' ? f.fuel : kind === 'ore' ? f.ore[index] : f.output[index];
-    if (stack && stack.count > 0) startFurnaceDrag(f, kind, index, el);
+    if (!stack || stack.count <= 0) return;
+    if (e.button === 0 && e.shiftKey) { autoTransferFurnaceStackToInventory(f, kind, index); return; }
+    if (stack && stack.count > 0) startFurnaceDrag(f, kind, index, el, e, e.button === 1);
   });
 }
 furnaceToggleBtn.addEventListener('click', () => {
@@ -2262,14 +2343,12 @@ function buildChestGrid(rec) {
     const cnt = document.createElement('span'); cnt.className = 'chest-count';
     el.appendChild(cnt);
     el.addEventListener('mousedown', (e) => {
-      if (e.button !== 0 || !chestOpen || chestOpenRec !== rec) return;
+      if ((e.button !== 0 && e.button !== 1) || !chestOpen || chestOpenRec !== rec) return;
       e.preventDefault();
       const stack = rec.items[i];
       if (!stack || stack.count <= 0) return;
-      drag = { chest: rec, slot: i };
-      el.classList.add('drag-src');
-      ghostEl.style.backgroundImage = 'url("' + ITEMS[stack.id].iconUrl + '")';
-      ghostEl.style.display = 'block';
+      if (e.button === 0 && e.shiftKey) { autoTransferChestStackToInventory(rec, i); return; }
+      beginStackDrag({ chest: rec, slot: i }, el, e, e.button === 1);
     });
     chestGridEl.appendChild(el); chestSlotEls.push(el);
   }
@@ -2329,43 +2408,69 @@ function withdrawChestStack(src, invIndex) {
   if (!rec || !isChestKind(rec.type) || !DEPLOY.placed.includes(rec) || !chestOpen || chestOpenRec !== rec) return false;
   if (!containerAccessOk(rec)) { enforceOpenContainerAccess(); return false; }
   if (!Number.isInteger(invIndex) || invIndex < 0 || invIndex >= inv.length) return false;
-  const stack = rec.items[src.slot]; if (!stack || stack.count <= 0) return false;
-  const dst = inv[invIndex], max = ITEMS[stack.id].stack || 1;
+  // For a middle-click split only the carried half moves; the chest slot keeps
+  // its floor(n/2) remainder and the drag-end restore returns overflow/cancel.
+  const carried = src.split && src.carried ? src.carried : null;
+  const stack = carried || rec.items[src.slot]; if (!stack || stack.count <= 0) return false;
+  const dst = inv[invIndex], max = stackMaxFor(stack.id);
   if (dst && dst.id !== stack.id) return false;
   const room = dst ? Math.max(0, max - dst.count) : max;
   const take = Math.min(stack.count, room);
   if (take <= 0) return false;
   if (dst) dst.count += take; else inv[invIndex] = { id: stack.id, count: take };
   stack.count -= take;
-  if (stack.count <= 0) rec.items[src.slot] = null;
+  if (!carried && stack.count <= 0) rec.items[src.slot] = null;
+  syncHeldAfterTransfer(invIndex);
   renderSlots(); renderChestUI();
   publishChestItems(rec);
   return true;
 }
-function depositInventorySlotToChest(srcSlot, chestIndex) {
-  const rec = chestOpenRec, item = inv[srcSlot];
+function depositInventorySlotToChest(srcSlot, chestIndex, carried) {
+  const rec = chestOpenRec, item = carried || inv[srcSlot];
   if (!rec || !item || !chestOpen || !isChestKind(rec.type)) return false;
   if (!containerAccessOk(rec)) { enforceOpenContainerAccess(); return false; }
   if (!Number.isInteger(chestIndex) || chestIndex < 0 || chestIndex >= rec.items.length) return false;
-  const dst = rec.items[chestIndex], max = ITEMS[item.id].stack || 1;
+  const dst = rec.items[chestIndex], max = stackMaxFor(item.id);
   if (dst && dst.id !== item.id) return false;
   const room = dst ? Math.max(0, max - dst.count) : max;
   const move = Math.min(item.count, room);
   if (move <= 0) return false;
   if (dst) dst.count += move; else rec.items[chestIndex] = { id: item.id, count: move };
-  item.count -= move; if (item.count <= 0) inv[srcSlot] = null;
+  item.count -= move;
+  if (!carried) {
+    if (item.count <= 0) inv[srcSlot] = null;
+    syncHeldAfterTransfer(srcSlot);
+  }
   renderSlots(); renderChestUI();
   publishChestItems(rec);
   return true;
 }
-function moveChestStack(rec, from, to) {
-  if (!rec || !isChestKind(rec.type) || !Number.isInteger(from) || !Number.isInteger(to) || from === to) return false;
+function moveChestStack(rec, from, to, carried) {
+  if (!rec || !isChestKind(rec.type) || !Number.isInteger(from) || !Number.isInteger(to)) return false;
   if (!containerAccessOk(rec)) { enforceOpenContainerAccess(); return false; }
   if (from < 0 || to < 0 || from >= rec.items.length || to >= rec.items.length) return false;
+  if (carried) {
+    // Middle-click split inside the same chest: only the carried half moves,
+    // and only into an empty or same-item slot. The drag-end restore puts any
+    // leftover (or a cancelled/rejected drop) back into the source slot.
+    if (from === to || !carried || carried.count <= 0) return false;
+    const dst = rec.items[to];
+    if (dst && dst.id !== carried.id) return false;
+    const max = stackMaxFor(carried.id);
+    const room = dst ? Math.max(0, max - dst.count) : max;
+    const move = Math.min(carried.count, room);
+    if (move <= 0) return false;
+    if (dst) dst.count += move; else rec.items[to] = { id: carried.id, count: move };
+    carried.count -= move;
+    if (chestOpenRec === rec) renderChestUI();
+    publishChestItems(rec);
+    return true;
+  }
+  if (from === to) return false;
   const a = rec.items[from], b = rec.items[to];
   if (!a || a.count <= 0) return false;
   if (b && b.id === a.id) {
-    const max = ITEMS[a.id].stack || 1, room = Math.max(0, max - b.count), move = Math.min(a.count, room);
+    const max = stackMaxFor(a.id), room = Math.max(0, max - b.count), move = Math.min(a.count, room);
     if (move <= 0) return false;
     b.count += move; a.count -= move; if (a.count <= 0) rec.items[from] = null;
   } else {
@@ -2374,6 +2479,41 @@ function moveChestStack(rec, from, to) {
   if (chestOpenRec === rec) renderChestUI();
   publishChestItems(rec);
   return true;
+}
+// Shift-click while a chest is open: the clicked inventory stack fills the
+// chest's matching stacks first and then its empty slots; any remainder stays
+// in the inventory. Works for both chest (48) and small chest (18).
+function autoTransferInventoryToChest(srcSlot) {
+  const rec = chestOpenRec, item = inv[srcSlot];
+  if (!rec || !item || item.count <= 0 || !chestOpen || !isChestKind(rec.type)) return 0;
+  if (!containerAccessOk(rec)) { enforceOpenContainerAccess(); return 0; }
+  const before = item.count;
+  const left = addStackToSlotList(rec.items, item.id, before);
+  const moved = before - left;
+  if (moved <= 0) return 0;
+  item.count -= moved;
+  if (item.count <= 0) inv[srcSlot] = null;
+  syncHeldAfterTransfer(srcSlot);
+  renderSlots(); renderChestUI();
+  publishChestItems(rec);
+  return moved;
+}
+// Shift-click a chest stack: move as much as fits straight into the inventory
+// (existing addItem order: matching stacks first, then empty slots).
+function autoTransferChestStackToInventory(rec, index) {
+  if (!rec || !isChestKind(rec.type) || !chestOpen || chestOpenRec !== rec || !DEPLOY.placed.includes(rec)) return 0;
+  if (!containerAccessOk(rec)) { enforceOpenContainerAccess(); return 0; }
+  if (!Number.isInteger(index) || index < 0 || index >= rec.items.length) return 0;
+  const stack = rec.items[index];
+  if (!stack || stack.count <= 0) return 0;
+  const move = Math.min(stack.count, inventoryRoomFor(stack.id));
+  if (move <= 0) return 0;
+  addItemAndSyncHeld(stack.id, move);
+  stack.count -= move;
+  if (stack.count <= 0) rec.items[index] = null;
+  renderSlots(); renderChestUI();
+  publishChestItems(rec);
+  return move;
 }
 // R rotates the intended placement angle of chests and furnaces by 90 degrees.
 // It lives on the real keydown path so probes and players use the same gesture.

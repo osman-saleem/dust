@@ -1,6 +1,7 @@
 'use strict';
 // Server-authoritative projectile collision: standing player volumes, swept segments, quaternion helpers.
 const { ARROW_SPEED, ARROW_GRAVITY, ARROW_LEN, ARROW_EMBED, ARROW_MAX_AGE, ARROW_STEP_METERS, ARROW_EYE_HEIGHT, ARROW_DAMAGE_BODY, ARROW_DAMAGE_HEADSHOT } = require('./config');
+const pieces = require('../shared/building-pieces');
 
 function unitVec3(v, fallback = [0, 0, -1]) {
   const len = Math.hypot(v[0], v[1], v[2]);
@@ -152,8 +153,9 @@ function sweepGunRayAgainstPlayers(world, attackerId, origin, dir, range, ignore
 // world geometry and reports that distance as `blockedAt`; the room only caps
 // range with it. Bots have no client, so the room traces the same kind of ray
 // itself against the authoritative world: terrain height, opaque structural
-// wall pieces (wall / wall_window, exactly the pieces world-view treats as
-// opaque), closed door deployable leaves, and any registered static scenery
+// wall pieces (wall / wall_window / half_wall, exactly the pieces world-view
+// treats as opaque; the height band means rounds pass over a half wall),
+// closed door deployable leaves, and any registered static scenery
 // occluders. A doorway frame without a closed leaf is open, and an opened door
 // lets rounds through, matching visibility rules. Returns the distance along
 // `dir` to the first obstruction in metres, or Infinity for a clear shot.
@@ -201,13 +203,15 @@ function gunWorldObstruction(room, origin, dir, range, options = {}) {
   // Doorway frames are pass-through openings owned by their door deployable.
   for (const rec of world.builds.values()) {
     const d = rec && rec.d;
-    if (!d || (rec.type !== 'wall' && rec.type !== 'wall_window')) continue;
+    // Opaque wall family: full walls, window walls and half walls (solid to
+    // their cap); doorway frames are pass-through openings.
+    if (!d || !pieces.isWallType(rec.type) || rec.type === 'wall_doorway') continue;
     const mx = Number.isFinite(Number(d.mid ? d.mid[0] : d.cx)) ? Number(d.mid ? d.mid[0] : d.cx) : Number(d.x);
     const mz = Number.isFinite(Number(d.mid ? d.mid[1] : d.cz)) ? Number(d.mid ? d.mid[1] : d.cz) : Number(d.z);
     if (!Number.isFinite(mx) || !Number.isFinite(mz)) continue;
     const yaw = Number(d.yaw) || 0;
     const base = Number.isFinite(Number(d.base)) ? Number(d.base) : (Number(d.minY) || 0);
-    const top = Number.isFinite(Number(d.top)) ? Number(d.top) : (Number.isFinite(Number(d.maxY)) ? Number(d.maxY) : base + 3);
+    const top = Number.isFinite(Number(d.top)) ? Number(d.top) : (Number.isFinite(Number(d.maxY)) ? Number(d.maxY) : base + pieces.pieceHeight(rec.type));
     if (!(top > base)) continue;
     const halfX = Number.isFinite(Number(d.halfWidth)) ? Number(d.halfWidth) : 1.5;
     const t = rayGunSlabEntry(origin, dir, mx, mz, Math.cos(yaw), Math.sin(yaw), halfX, 0.125, base, top, cap());

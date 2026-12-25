@@ -53,8 +53,9 @@ const systems = (c) => chats(c).filter((m) => m.system === true);
     // /help is private system feedback and not a public chat line.
     r.handleOp(alice, { op: 'chat:send', text: '/help' });
     const help = systems(alice)[0];
-    check('/help returns a private server-authored help line naming /spawnbot and /help, without spamming other players or chat history',
+    check('/help returns a private server-authored help line naming /spawnbot, /team_create, /stopserver and /help, without spamming other players or chat history',
       !!help && help.name === 'Dust' && help.from === 'server' && help.color === '#8fd5ff' && help.text.includes('/spawnbot [name]') && help.text.includes('/help') &&
+      help.text.includes('/team_create [size] [name]') && help.text.includes('/stopserver') &&
       r.agents.bots.size === 0 && r.chatLog.length === 0 && chats(bob).length === 0, { help, bob: bob.sent, log: r.chatLog });
     alice.sent.length = 0;
     r.handleOp(alice, { op: 'chat:send', text: 'hello everyone' });
@@ -165,6 +166,25 @@ const systems = (c) => chats(c).filter((m) => m.system === true);
     aimAt(alice, buried);
     const buriedResult = commands.handleChatCommand(r, alice, '/spawnbot Buried', { target: buried });
     check('the reported click must match the structural standing surface; aiming underneath it is refused', buriedResult.ok === false && /Aim at solid ground/.test(buriedResult.reason) && r.agents.bots.size === 4, buriedResult);
+
+    // /team_create through the real chat op: perpendicular line, requested
+    // team, starter kit, one broadcast system line, no slash echo.
+    aimAt(alice, target); alice.sent.length = 0; bob.sent.length = 0;
+    r.handleOp(alice, { op: 'chat:send', text: '/team_create 2 Red', target });
+    const teamRecs = ['bot-5', 'bot-6'].map((id) => r.agents.get(id));
+    const headYaw = alice.player.headYaw, rvx = Math.cos(headYaw), rvz = -Math.sin(headYaw), halfGap = commands.TEAM_LINE_SPACING / 2;
+    const teamSys = systems(alice)[0], teamSysBob = systems(bob)[0];
+    check('/team_create 2 Red through the real chat op spawns two ordinary starter bots in a line perpendicular to the view, both on team Red, and broadcasts one Dust system line',
+      r.agents.bots.size === 6 && teamRecs.every((rec) => rec && rec.player.teamId === 'Red' && rec.player.tool === 'rock' && rec.player.alive === true && rec._extra.spawnedBy === alice.id &&
+        rec.player.name.startsWith('Red ') && rec.inventory.filter(Boolean).map((s) => s.id).sort().join(',') === 'rock,torch') &&
+      teamRecs[0].player.name === 'Red 1' && teamRecs[1].player.name === 'Red 2' &&
+      near(teamRecs[0].player.x, target[0] - rvx * halfGap, 1e-9) && near(teamRecs[0].player.z, target[2] - rvz * halfGap, 1e-9) &&
+      near(teamRecs[1].player.x, target[0] + rvx * halfGap, 1e-9) && near(teamRecs[1].player.z, target[2] + rvz * halfGap, 1e-9) &&
+      !!teamSys && teamSys === teamSysBob && teamSys.system && teamSys.text.includes('Created team "Red" with 2 bots') &&
+      teamSys.text.includes('Red 1 (bot-5)') && teamSys.text.includes('Red 2 (bot-6)') &&
+      r.chatLog[r.chatLog.length - 1].text === teamSys.text && !r.chatLog.some((m) => m.text.includes('/team_create 2 Red')),
+      { teamRecs: teamRecs.map((x) => x && { id: x.id, name: x.player.name, teamId: x.player.teamId, x: x.player.x, z: x.player.z }), target, teamSys, teamSysBob });
+    alice.sent.length = 0; bob.sent.length = 0;
 
     // Cap and persistence facts.
     const capRoom = makeRoom('chat_commands_cap');

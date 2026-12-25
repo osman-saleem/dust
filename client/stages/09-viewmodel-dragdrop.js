@@ -748,18 +748,339 @@ function selectHotbar(i) {
 // Initial hotbar selection is performed by stage 17 after build-mode handlers
 // (defined in a later stage) are available; see boot/deferred initialization.
 
-// ---- Drag & drop ----
-let drag = null; // { slot }
+// ---- Drag & drop, stack merge/split and shared stack-transfer helpers ------
+// Inventory, chest, backpack and furnace stacks all follow the same rules:
+//  * left-drag merges matching stacks (any leftover stays in the source slot
+//    when the target fills) and otherwise moves/swaps as before;
+//  * middle-drag splits the stack: the source keeps floor(n/2), the drag
+//    carries ceil(n/2); only an empty or same-item destination accepts the
+//    carried half, overflow returns to the source and dropping outside cancels;
+//  * shift-click while a container is open auto-transfers without dragging.
+let drag = null; // { slot } | { furnace, kind, index } | { backpack, slot } | { chest, slot } (+ split, carried)
 let dragOverEl = null;
 
-function startDrag(slot) {
-  drag = { slot };
-  slotEls[slot].classList.add('drag-src');
-  ghostEl.style.backgroundImage = 'url("' + ITEMS[inv[slot].id].iconUrl + '")';
+function stackMaxFor(id) { const def = ITEMS[id]; return (def && def.stack) || 1; }
+
+// Adds up to `count` units of `id` to a fixed slot list: existing matching
+// stacks first, then empty slots. Returns the leftover that did not fit.
+function addStackToSlotList(slots, id, count) {
+  let left = count;
+  const max = stackMaxFor(id);
+  for (let i = 0; i < slots.length && left > 0; i++) {
+    const s = slots[i];
+    if (s && s.id === id && s.count > 0 && s.count < max) {
+      const add = Math.min(left, max - s.count);
+      s.count += add; left -= add;
+    }
+  }
+  for (let i = 0; i < slots.length && left > 0; i++) {
+    if (slots[i]) continue;
+    const add = Math.min(left, max);
+    slots[i] = { id, count: add }; left -= add;
+  }
+  return left;
+}
+
+// Auto-place into the real inventory (matching stacks first, then hotbar-first
+// empty slots via the existing addItem) and re-equip the held item if that
+// filled or changed the selected hotbar slot.
+function addItemAndSyncHeld(id, count) {
+  const heldSlot = HOTBAR_START + selected;
+  const before = inv[heldSlot] || null;
+  addItem(id, count);
+  if ((inv[heldSlot] || null) !== before) selectHotbar(selected);
+}
+
+// The selected hotbar slot is the source of truth for the held model. Any
+// container transfer that touched it must re-run the normal equip path so the
+// viewmodel can never keep showing an item that left the slot.
+function syncHeldAfterTransfer(invIndex) {
+  if (Number.isInteger(invIndex) && invIndex >= HOTBAR_START && invIndex - HOTBAR_START === selected) selectHotbar(selected);
+}
+
+// The stack a drag descriptor points at (null once the source slot was
+// emptied by a split or a withdrawal).
+function dragSourceStack(src) {
+  if (!src) return null;
+  if (src.furnace) {
+    if (src.kind === 'fuel') return src.furnace.fuel;
+    if (src.kind === 'ore') return src.furnace.ore[src.index] || null;
+    if (src.kind === 'output') return src.furnace.output[src.index] || null;
+    return null;
+  }
+  const slots = src.chest ? src.chest.items : src.backpack ? src.backpack.items : inv;
+  return slots[src.slot] || null;
+}
+function setDragSourceStack(src, stack) {
+  if (src.furnace) {
+    if (src.kind === 'fuel') {
+      if (stack) src.furnace.fuel = stack;
+      else src.furnace.fuel = { id: 'wood', count: 0 };
+    } else if (src.kind === 'ore') src.furnace.ore[src.index] = stack || null;
+    else if (src.kind === 'output') src.furnace.output[src.index] = stack || null;
+    return;
+  }
+  const slots = src.chest ? src.chest.items : src.backpack ? src.backpack.items : inv;
+  slots[src.slot] = stack || null;
+}
+
+// Re-render whichever UI owns this drag source (and the held item when the
+// source is the selected hotbar slot).
+function renderTransferUIs(src) {
+  if (src && src.chest) {
+    // Always repaint the inventory too: when a panel is closing (cancel), its
+    // own renderer returns early because the panel is already marked closed.
+    renderSlots();
+    if (typeof renderChestUI === 'function') renderChestUI();
+    return;
+  }
+  if (src && src.backpack) {
+    renderSlots();
+    if (typeof renderBackpackUI === 'function') renderBackpackUI();
+    return;
+  }
+  if (src && src.furnace) {
+    renderSlots();
+    if (typeof renderFurnaceUI === 'function') renderFurnaceUI();
+    return;
+  }
+  if (src && src.slot !== undefined && src.slot >= HOTBAR_START && src.slot - HOTBAR_START === selected) selectHotbar(selected);
+  else renderSlots();
+}
+
+function publishDragSource(src) {
+  if (!src || typeof MP === 'undefined' || !MP || applyingRemote) return;
+  if (src.furnace) { if (typeof MP.publishFurnace === 'function') MP.publishFurnace(src.furnace); }
+  else if (src.chest) { if (typeof publishChestItems === 'function') publishChestItems(src.chest); }
+  else if (src.backpack) { if (typeof publishBackpackItems === 'function') publishBackpackItems(src.backpack); }
+}
+
+// Show the picked-up drag ghost at the pointer immediately on mousedown,
+// before any mousemove; the mousemove handler then keeps it under the cursor.
+function positionDragGhost(e) {
+  const x = e && Number.isFinite(e.clientX) ? e.clientX : (Number.isFinite(mouse.x) ? mouse.x : 0);
+  const y = e && Number.isFinite(e.clientY) ? e.clientY : (Number.isFinite(mouse.y) ? mouse.y : 0);
+  ghostEl.style.left = x + 'px';
+  ghostEl.style.top = y + 'px';
+}
+function showDragGhost(id, e) {
+  ghostEl.style.backgroundImage = 'url("' + ITEMS[id].iconUrl + '")';
+  positionDragGhost(e);
   ghostEl.style.display = 'block';
 }
 
-function endDragVisuals() {
+// Middle-click: cut the stack in half and carry the upper half. The source
+// keeps floor(n/2) (or its whole-unit equivalent in a burning firebox); the
+// carried half lives on the drag descriptor (`carried`) until it is dropped.
+function beginSplitDrag(src, e) {
+  const stack = dragSourceStack(src);
+  if (!stack || stack.count <= 0) return false;
+  const fuel = !!(src.furnace && src.kind === 'fuel');
+  const burning = !!(src.furnace && src.furnace.on);
+  const whole = fuel ? Math.floor(stack.count + 1e-9) : stack.count;
+  if (whole <= 0) return false;
+  const carry = Math.ceil(whole / 2);
+  const keep = whole - carry;
+  const id = stack.id;
+  src.fuelWasOn = false;
+  if (fuel) {
+    const rec = src.furnace;
+    stack.count = Math.max(0, stack.count - carry);
+    if (stack.count < 1 - 1e-9) stack.count = 0;
+    // Taking every whole log out leaves the firebox empty; remember whether it
+    // was burning so a cancelled/overflowing split can restore the lit state.
+    if (stack.count <= 0 && rec.on) { src.fuelWasOn = true; rec.on = false; }
+  } else {
+    stack.count = keep;
+    if (keep <= 0) setDragSourceStack(src, null);
+  }
+  src.split = true;
+  src.splitInitial = carry;
+  src.carried = { id, count: carry };
+  // A burning furnace is advanced by authoritative server ticks every 50 ms.
+  // Without publishing the split base, those ticks would overwrite the local
+  // source with the server's still-unsplit stack mid-drag (which would then
+  // duplicate the carried half when it is restored). Publish the split state
+  // now when the furnace is on; a cancel/overflow re-publishes the restored
+  // stack in restoreSplitCarry. An idle furnace sends no ticks, so its split
+  // stays local until the drop is final (nothing is published mid-drag).
+  src.splitPublished = false;
+  renderTransferUIs(src);
+  showDragGhost(id, e);
+  if (src.furnace && burning && typeof publishDragSource === 'function') {
+    src.splitPublished = true;
+    publishDragSource(src);
+  }
+  return true;
+}
+
+// Put whatever is left of the carried half back into its source slot. Runs at
+// the end of every drop (including cancel/overflow). When part of a container
+// source already moved (and was published), publish the restored source again
+// so the server converges on the exact same counts.
+function restoreSplitCarry(src) {
+  if (!src || !src.split) return 0;
+  const carried = src.carried;
+  src.split = false;
+  const amount = carried && carried.count > 0 ? carried.count : 0;
+  if (carried) carried.count = 0;
+  if (amount > 0) {
+    const id = carried.id;
+    if (src.furnace && src.kind === 'fuel') {
+      const rec = src.furnace;
+      if (!rec.fuel) rec.fuel = { id, count: 0 };
+      if (rec.fuel.id !== id) { rec.fuel.id = id; rec.fuel.count = 0; }
+      rec.fuel.count += amount;
+      if (src.fuelWasOn && !rec.on) { rec.on = true; rec.fuel.id = 'wood'; }
+    } else {
+      const cur = dragSourceStack(src);
+      if (cur && cur.id === id) cur.count += amount;
+      else if (!cur) setDragSourceStack(src, { id, count: amount });
+      else if (!src.furnace && !src.chest && !src.backpack) addItem(id, amount);
+      else if (src.chest) addStackToSlotList(src.chest.items, id, amount);
+      else if (src.backpack) addStackToSlotList(src.backpack.items, id, amount);
+      else {
+        // Furnace ore/output slot was reused while dragging: put the half in a
+        // free furnace slot of the same kind rather than losing it.
+        const list = src.kind === 'ore' ? src.furnace.ore : src.furnace.output;
+        const free = list.findIndex((s) => !s);
+        if (free >= 0) list[free] = { id, count: amount };
+      }
+    }
+  }
+  delete src.fuelWasOn;
+  renderTransferUIs(src);
+  const moved = Math.max(0, (src.splitInitial || 0) - amount);
+  if (moved > 0 || src.splitPublished) publishDragSource(src);
+  delete src.splitPublished;
+  return amount;
+}
+
+// Common entry point for every drag source (inventory, furnace, chest and
+// backpack slots): register the drag, highlight the source and paint the ghost
+// at the click point immediately.
+function beginStackDrag(src, el, e, split) {
+  const stack = dragSourceStack(src);
+  if (!stack || stack.count <= 0) return false;
+  drag = src;
+  if (el) el.classList.add('drag-src');
+  if (split) {
+    if (beginSplitDrag(src, e)) return true;
+    drag = null;
+    if (el) el.classList.remove('drag-src');
+    return false;
+  }
+  showDragGhost(stack.id, e);
+  return true;
+}
+
+function startDrag(slot, e) {
+  const stack = inv[slot];
+  if (!stack || stack.count <= 0) return;
+  beginStackDrag({ slot }, slotEls[slot], e, false);
+}
+
+// Inventory slot mousedown: shift-click while a container is open auto-
+// transfers the stack; middle-drag splits it; left-drag merges/moves/swaps.
+function handleInventorySlotMouseDown(slot, e) {
+  const containerOpen = !!(chestOpen || furnaceOpen || backpackOpen);
+  if (e.button === 0 && e.shiftKey && containerOpen) {
+    if (inv[slot]) autoTransferInventorySlot(slot);
+    return;
+  }
+  // Selecting a hotbar slot is unchanged for normal clicks (including empty
+  // slots) so the held item follows the selected slot exactly as before.
+  if (slot >= HOTBAR_START && e.button === 0) selectHotbar(slot - HOTBAR_START);
+  if (!inv[slot]) return;
+  if (!(invOpen || containerOpen)) return;
+  if (e.button === 1) beginStackDrag({ slot }, slotEls[slot], e, true);
+  else if (e.button === 0) beginStackDrag({ slot }, slotEls[slot], e, false);
+}
+
+// Shift-click auto-transfer target: the open container decides where the
+// clicked inventory stack goes (chest/backpack storage, furnace fuel/ore).
+function autoTransferInventorySlot(srcSlot) {
+  if (!Number.isInteger(srcSlot) || srcSlot < 0 || srcSlot >= inv.length || !inv[srcSlot]) return 0;
+  if (chestOpen) return autoTransferInventoryToChest(srcSlot);
+  if (furnaceOpen) return autoTransferInventoryToFurnace(srcSlot);
+  if (backpackOpen) return autoTransferInventoryToBackpack(srcSlot);
+  return 0;
+}
+
+// Inventory -> inventory drop. `carried` is non-null only for a middle-click
+// split: then only that half may move/merge into an empty or same-item slot
+// (anything else is ignored and the mouseup finally block returns the half to
+// its source). A normal left-drag merges same-item stacks while keeping any
+// leftover in the source slot, otherwise swaps/moves as before. A full same-
+// item target is a no-op — matching stacks never swap.
+function dropInventoryOnInventorySlot(srcSlot, j, carried) {
+  if (!Number.isInteger(j) || j < 0 || j >= inv.length) return false;
+  if (carried) {
+    if (j === srcSlot) {
+      // Dropping the half back on its own slot simply recombines the stack.
+      if (!inv[j]) inv[j] = { id: carried.id, count: carried.count };
+      else if (inv[j].id === carried.id) inv[j].count += carried.count;
+      else if (carried.count > 0) addItem(carried.id, carried.count);
+      carried.count = 0;
+    } else {
+      const dst = inv[j];
+      if (!dst || dst.id === carried.id) {
+        const max = stackMaxFor(carried.id);
+        const room = dst ? Math.max(0, max - dst.count) : max;
+        const move = Math.min(carried.count, room);
+        if (move > 0) {
+          if (dst) dst.count += move; else inv[j] = { id: carried.id, count: move };
+          carried.count -= move;
+        }
+      }
+      // A different occupied item is not a valid split destination: leave it
+      // untouched and let restoreSplitCarry return the carried half.
+    }
+    if (srcSlot === HOTBAR_START + selected || j === HOTBAR_START + selected) selectHotbar(selected);
+    else renderSlots();
+    return true;
+  }
+  const srcStack = inv[srcSlot];
+  if (!srcStack || j === srcSlot) return false;
+  // Clothing is an equipment item, not a held tool: keep it out of the six
+  // hotbar slots so selecting a slot can never leave empty invisible hands.
+  const srcDef = ITEMS[srcStack.id];
+  if (j >= HOTBAR_START && srcDef && srcDef.wearSlot) return false;
+  const dstStack = inv[j];
+  if (dstStack && dstStack.id === srcStack.id) {
+    // Same-item merge: top up the target and keep any leftover in the source
+    // slot. A full target is a no-op (matching stacks never swap).
+    const room = Math.max(0, stackMaxFor(srcStack.id) - dstStack.count);
+    const move = Math.min(srcStack.count, room);
+    if (move > 0) {
+      dstStack.count += move;
+      srcStack.count -= move;
+      if (srcStack.count <= 0) inv[srcSlot] = null;
+      if (srcSlot === HOTBAR_START + selected || j === HOTBAR_START + selected) selectHotbar(selected);
+      else renderSlots();
+    }
+    return true;
+  }
+  const tmp = inv[j];
+  inv[j] = inv[srcSlot];
+  inv[srcSlot] = tmp;
+  // The selected hotbar slot is the source of truth for the held item. A drag
+  // can replace it with a different stack (upper→selected slot) or move the
+  // held stack away (selected→upper/another hotbar). Re-select the same hotbar
+  // index through the normal equip path so the viewmodel shows the slot's NEW
+  // item, or nothing when it became empty. This is deliberately not done for
+  // swaps that leave the selected slot alone.
+  if (srcSlot === HOTBAR_START + selected || j === HOTBAR_START + selected) selectHotbar(selected);
+  else renderSlots();
+  return true;
+}
+
+// Clears every drag highlight/ghost. Called by mouseup with keepCarry=true
+// (the drop logic below consumes/restores the carried half itself) and by
+// every cancel path (panel close, death/reset, access loss) with no argument,
+// where a middle-click split's carried half must be returned to its source so
+// closing a container mid-drag can never lose it.
+function endDragVisuals(keepCarry) {
   for (const el of slotEls) el.classList.remove('drag-src', 'drag-over');
   for (const el of document.querySelectorAll('.equip-slot')) el.classList.remove('drag-over', 'accepts', 'reject');
   for (const el of document.querySelectorAll('.furnace-slot')) el.classList.remove('drag-src', 'drag-over', 'accepts', 'reject');
@@ -767,6 +1088,7 @@ function endDragVisuals() {
   for (const el of document.querySelectorAll('.chest-slot')) el.classList.remove('drag-src', 'drag-over');
   ghostEl.style.display = 'none';
   dragOverEl = null;
+  if (!keepCarry && drag && drag.split) restoreSplitCarry(drag);
 }
 
 document.addEventListener('mousemove', (e) => {
@@ -787,7 +1109,7 @@ document.addEventListener('mousemove', (e) => {
       // While carrying an inventory item over the furnace, hint which slots
       // accept it. Output slots are take-only and always reject deposits.
       if (fEl && !drag.furnace) {
-        const src = inv[drag.slot];
+        const src = drag.carried || inv[drag.slot];
         for (const fs of document.querySelectorAll('.furnace-slot')) {
           const ok = src && furnaceSlotAccepts(fs.dataset.furnaceSlot, src.id);
           fs.classList.toggle('accepts', !!ok); fs.classList.toggle('reject', !ok);
@@ -797,7 +1119,7 @@ document.addEventListener('mousemove', (e) => {
   }
   if (drag && !drag.furnace && !drag.backpack && !drag.chest) {
     for (const q of document.querySelectorAll('.equip-slot')) {
-      const src = inv[drag.slot];
+      const src = drag.carried || inv[drag.slot];
       const wearable = !!(src && ITEMS[src.id] && ITEMS[src.id].wearSlot === q.dataset.equipSlot);
       q.classList.toggle('accepts', eEl === q && wearable);
       q.classList.toggle('reject', eEl === q && !wearable);
@@ -814,67 +1136,59 @@ document.addEventListener('mouseup', (e) => {
   const cEl = under && under.closest ? under.closest('[data-chest-slot]') : null;
   const eEl = under && under.closest ? under.closest('[data-equip-slot]') : null;
   const el = under && under.closest ? under.closest('[data-slot]') : null;
-  endDragVisuals();
+  endDragVisuals(true);
   drag = null;
-  if (src.furnace) {
-    // Dragging out of a furnace: fuel/ore stacks return to inventory, and
-    // finished output stacks are collected the same way. A furnace slot can
-    // never be dropped into another furnace slot (no input shuffling).
-    if (el) withdrawFurnaceStack(src, Number(el.dataset.slot));
-    return;
-  }
-  if (src.backpack) {
-    if (el) withdrawBackpackToInventory(src.backpack, src.slot, Number(el.dataset.slot));
-    return;
-  }
-  if (src.chest) {
-    // Chest stacks return to the inventory (merge with the same item or move
-    // into an empty slot) and can also be rearranged inside the same grid.
-    if (el) withdrawChestStack(src, Number(el.dataset.slot));
-    else if (cEl && chestOpen && chestOpenRec === src.chest) moveChestStack(src.chest, src.slot, Number(cEl.dataset.chestSlot));
-    return;
-  }
-  const srcSlot = src.slot;
-  if (fEl) {
-    depositInventorySlotToFurnace(srcSlot, fEl);
-    return;
-  }
-  if (bEl && backpackOpen && backpackOpenRec) {
-    depositInventorySlotToBackpack(srcSlot, backpackOpenRec, Number(bEl.dataset.backpackSlot));
-    return;
-  }
-  if (cEl && chestOpen && chestOpenRec) {
-    depositInventorySlotToChest(srcSlot, Number(cEl.dataset.chestSlot));
-    return;
-  }
-  if (eEl) {
-    const srcItem = inv[srcSlot];
-    if (srcItem && ITEMS[srcItem.id] && ITEMS[srcItem.id].wearSlot === eEl.dataset.equipSlot) {
-      equipOperatorItemFromSlot(srcSlot);
+  try {
+    if (src.furnace) {
+      // Dragging out of a furnace: fuel/ore stacks return to inventory, and
+      // finished output stacks are collected the same way. A furnace slot can
+      // never be dropped into another furnace slot (no input shuffling).
+      if (el) withdrawFurnaceStack(src, Number(el.dataset.slot));
+      return;
     }
-    return;
-  }
-  if (el) {
-    const j = Number(el.dataset.slot);
-    if (j !== srcSlot && inv[j] !== undefined) {
-      // Clothing is an equipment item, not a held tool: keep it out of the six
-      // hotbar slots so selecting a slot can never leave empty invisible hands.
-      const srcDef = inv[srcSlot] && ITEMS[inv[srcSlot].id];
-      if (j >= HOTBAR_START && srcDef && srcDef.wearSlot) return;
-      const tmp = inv[j];
-      inv[j] = inv[srcSlot];
-      inv[srcSlot] = tmp;
-      // The selected hotbar slot is the source of truth for the held item.
-      // A drag can replace it with a different stack (upper→selected slot) or
-      // move the held stack away (selected→upper/another hotbar). Re-select
-      // the same hotbar index through the normal equip path so the viewmodel
-      // shows the slot's NEW item, or nothing when it became empty. This is
-      // deliberately not done for swaps that leave the selected slot alone.
-      if (srcSlot === HOTBAR_START + selected || j === HOTBAR_START + selected) selectHotbar(selected);
-      else renderSlots();
+    if (src.backpack) {
+      if (el) withdrawBackpackToInventory(src.backpack, src.slot, Number(el.dataset.slot), src);
+      return;
     }
-  } else {
-    throwItem(srcSlot);
+    if (src.chest) {
+      // Chest stacks return to the inventory (merge with the same item or move
+      // into an empty slot) and can also be rearranged inside the same grid.
+      if (el) withdrawChestStack(src, Number(el.dataset.slot));
+      else if (cEl && chestOpen && chestOpenRec === src.chest) moveChestStack(src.chest, src.slot, Number(cEl.dataset.chestSlot), src.carried || null);
+      return;
+    }
+    const srcSlot = src.slot;
+    const carried = src.split ? src.carried : null;
+    if (fEl) {
+      depositInventorySlotToFurnace(srcSlot, fEl, carried);
+      return;
+    }
+    if (bEl && backpackOpen && backpackOpenRec) {
+      depositInventorySlotToBackpack(srcSlot, backpackOpenRec, Number(bEl.dataset.backpackSlot), carried);
+      return;
+    }
+    if (cEl && chestOpen && chestOpenRec) {
+      depositInventorySlotToChest(srcSlot, Number(cEl.dataset.chestSlot), carried);
+      return;
+    }
+    if (eEl) {
+      // A split half cannot be equipped; the finally block restores it.
+      if (src.split) return;
+      const srcItem = inv[srcSlot];
+      if (srcItem && ITEMS[srcItem.id] && ITEMS[srcItem.id].wearSlot === eEl.dataset.equipSlot) {
+        equipOperatorItemFromSlot(srcSlot);
+      }
+      return;
+    }
+    if (el) {
+      dropInventoryOnInventorySlot(srcSlot, Number(el.dataset.slot), carried);
+      return;
+    }
+    // Dropped outside every panel: a split half is cancelled (restored by the
+    // finally block); a normal drag throws the whole stack into the world.
+    if (!src.split && inv[srcSlot]) throwItem(srcSlot);
+  } finally {
+    if (src.split) restoreSplitCarry(src);
   }
 });
 

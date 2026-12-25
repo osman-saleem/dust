@@ -24,6 +24,9 @@
 //   wall_window   solid below the 1.0 m sill, above 2.2 m and beside the 1.2 m
 //                 window; the glass pane in the opening is transparent but
 //                 still a barrier, so a player cannot reach through a window.
+//   half_wall     a wall at half height (1.5 m): solid from its base to its top,
+//                 so it blocks reach below the cap but a chest beyond it can
+//                 still be reached over the top.
 //   floors/foundations  the horizontal slab itself blocks eye->target across
 //                 storeys (ground below a raised floor cannot open a chest on
 //                 top of it, and a floor above cannot reach down through it).
@@ -72,7 +75,9 @@
     small_chest: Object.freeze({ type: 'small_chest', reach: CHEST_REACH, targetHeight: 0.34, shape: 'box', width: 1.0, depth: 0.58, height: 0.56 }),
     furnace: Object.freeze({ type: 'furnace', reach: FURNACE_REACH, targetHeight: 0.64, shape: 'cylinder', radius: 0.5, height: 1.405 }),
   });
-  const WALL_TYPES = Object.freeze(['wall', 'wall_window', 'wall_doorway']);
+  const WALL_TYPES = Object.freeze(building && Array.isArray(building.WALL_TYPES) ? building.WALL_TYPES.slice() : ['wall', 'wall_window', 'wall_doorway', 'half_wall']);
+  // Half Wall module height, shared from the building manifest (1.5 m fallback).
+  const HALF_WALL_HEIGHT = building && building.HALF_WALL_HEIGHT > 0 ? building.HALF_WALL_HEIGHT : 1.5;
   const SLAB_TYPES = Object.freeze(['foundation_sq', 'foundation_tri', 'floor_sq', 'floor_tri']);
   const DOOR_TYPES = Object.freeze(building && Array.isArray(building.DOOR_TYPES) ? building.DOOR_TYPES.slice() : ['door', 'metal_door', 'armored_door']);
   const DOOR_TYPE_SET = new Set(DOOR_TYPES);
@@ -118,6 +123,12 @@
     const half = WALL_SPAN / 2, ht = WALL_THICKNESS / 2;
     const topY = Math.max(top, base + 0.01);
     if (type === 'wall') return [{ x0: -half, x1: half, z0: -ht, z1: ht, y0: base, y1: topY }];
+    if (type === 'half_wall') {
+      // A wall cut at half height: solid to its cap, open air above it. Clamp
+      // to the shared half-wall height even if a record carried a full top.
+      const capY = Math.min(topY, base + HALF_WALL_HEIGHT);
+      return [{ x0: -half, x1: half, z0: -ht, z1: ht, y0: base, y1: capY }];
+    }
     if (type === 'wall_doorway') {
       const openL = -DOOR_OPENING_WIDTH / 2, openR = DOOR_OPENING_WIDTH / 2;
       const lintelBottom = base + DOOR_OPENING_HEIGHT;
@@ -157,7 +168,7 @@
         let base = num(d.base, num(d.minY, NaN));
         if (!Number.isFinite(base)) base = 0;
         let top = num(d.top, num(d.maxY, NaN));
-        if (!Number.isFinite(top)) top = base + WALL_HEIGHT;
+        if (!Number.isFinite(top)) top = base + (building && typeof building.pieceHeight === 'function' ? building.pieceHeight(type) : WALL_HEIGHT);
         if (!Number.isFinite(cx) || !Number.isFinite(cz)) continue;
         blockers.push({
           label: type, kind: 'oriented', cx, cz, yaw: num(d.yaw, 0),

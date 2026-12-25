@@ -15,6 +15,11 @@ const interior = require('./interior');
 
 const CHESTS = new Set(['chest', 'small_chest']);
 const IDLE_GRACE_MS = 700;       // let managers/construction assign next work first
+// Strategy-auto self-directed work starts only after the team member has been
+// genuinely idle for a moment (and after any real job it just finished), so a
+// short gap between armament and the raid that follows is never filled by a
+// foraging trip that would pull the bot away.
+const AUTO_IDLE_GRACE_MS = 3000;
 const HOME_RETRY_MS = 9000;      // a failed/unreachable home is retried later
 const AT_HOME_RADIUS = 3.6;      // inside the room and near the home chest
 const OPEN_HOME_RADIUS = 2.0;
@@ -27,9 +32,9 @@ class IdleRecoveryRuntime {
     this.runtime = runtime;
     this.room = runtime.room;
     this.states = new Map();
-    this.stats = { homeReturnsStarted: 0, homeReturnsDone: 0, homeReturnsFailed: 0, atHome: 0 };
+    this.stats = { homeReturnsStarted: 0, homeReturnsDone: 0, homeReturnsFailed: 0, atHome: 0, autoWorks: 0 };
   }
-  reset() { this.states.clear(); this.stats = { homeReturnsStarted: 0, homeReturnsDone: 0, homeReturnsFailed: 0, atHome: 0 }; }
+  reset() { this.states.clear(); this.stats = { homeReturnsStarted: 0, homeReturnsDone: 0, homeReturnsFailed: 0, atHome: 0, autoWorks: 0 }; }
 
   _team(rec) {
     const t = rec && rec.player && rec.player.teamId;
@@ -84,6 +89,52 @@ class IdleRecoveryRuntime {
       if (st && (st.order === 'breach' || st.pausedWorker)) return true;
     }
     return false;
+  }
+  // Strategy auto: a team whose enabled strategy group has auto ON wants its
+  // otherwise idle members doing real self-directed work (food first, then
+  // wood/stone/cloth) instead of standing at base. The scout and any pending
+  // home-defence arming run keep their own bot; everyone else who is not owned
+  // by a construction/raid/defence controller is handed to Discovery, whose
+  // low-priority runs any real job can pre-empt.
+  // Hostile contact close to home (fresh belief of an enemy base or defender
+  // within 40 m, or a live group alert): auto-idle must not send members off
+  // to forage/gather where they would lose observation and readiness. Those
+  // members keep the ordinary home/hold fallback; armament, scouting and
+  // defence own the situation.
+  _closeContact(group, now) {
+    if (group.alert) return true;
+    const base = group.home || group.base || null;
+    if (!base || !Number.isFinite(Number(base.x)) || !Number.isFinite(Number(base.z))) return false;
+    const bx = Number(base.x), bz = Number(base.z), R = 40;
+    for (const belief of Object.values(group.beliefs || {})) {
+      if (!belief) continue;
+      for (const b of Array.isArray(belief.bases) ? belief.bases : []) {
+        if (!b || now - Number(b.observedAt || 0) > 90000) continue;
+        if (Math.hypot(Number(b.x) - bx, Number(b.z) - bz) <= R) return true;
+      }
+      for (const d of Object.values(belief.defenders || {})) {
+        if (!d || now - Number(d.observedAt || 0) > 45000) continue;
+        if (Math.hypot(Number(d.x) - bx, Number(d.z) - bz) <= R) return true;
+      }
+    }
+    return false;
+  }
+  _autoGroupFor(rec, now) {
+    const team = this._team(rec);
+    if (!team) return null;
+    const strategy = this.runtime.strategy;
+    const group = strategy && strategy.groups ? strategy.groups.get(team) : null;
+    if (!group || !group.enabled || !group.auto) return null;
+    // Team armament is the group's first post-base goal: until every living
+    // member is really armed the team still needs its people on the armory /
+    // gather work, so low-priority foraging must not pull them away.
+    const arm = group.armament;
+    if (!arm || !arm.complete) return null;
+    if (this._closeContact(group, now === undefined ? Date.now() : now)) return null;
+    const trip = strategy.trips && typeof strategy.trips.get === 'function' ? strategy.trips.get(team) : null;
+    if (trip && trip.botId === rec.id) return null;
+    if (strategy.pendingDefenders && typeof strategy.pendingDefenders.has === 'function' && strategy.pendingDefenders.has(rec.id)) return null;
+    return group;
   }
   // Pick the bot's home in priority order: own strategy base chest, a completed
   // construction site's chest (or site centre), another own-team chest, then
@@ -171,10 +222,65 @@ class IdleRecoveryRuntime {
   tickBot(rec, now) {
     const p = rec.player, id = rec.id;
     if (!p || p.alive === false || !(p.health > 0)) { this.states.delete(id); return false; }
+    // A low-need survival episode (eat / forage / travel for real food) owns
+    // the bot even between actions; never start a home walk or auto job on top
+    // of it. Ordinary idle recovery resumes as soon as it finishes.
+    if (this.runtime.discovery && this.runtime.discovery.survival && this.runtime.discovery.survival.has(id)) { this.states.delete(id); return false; }
     // Authored fixed routes and autonomous exploration own themselves.
     if (rec.route && Array.isArray(rec.route.points) && rec.route.points.length && rec.route.speed > 0) { this.states.delete(id); return false; }
     if (this.runtime.discovery && this.runtime.discovery.autonomous && this.runtime.discovery.autonomous.has(id)) { this.states.delete(id); return false; }
     if (this._ownedByBatchController(rec)) { this.states.delete(id); return false; }
+    // Strategy auto: hand an otherwise idle team member to Discovery for real
+    // self-directed work (food first when low/out of reserve, otherwise
+    // wood/stone/cloth gathering, hauling surplus to the base chest). Every
+    // run is low-priority WorkerRunner work, so construction, armament, raids
+    // and scouts pre-empt it. Non-auto teams never enter this branch and keep
+    // the original walk-home fallback below unchanged.
+    const autoGroup = this._autoGroupFor(rec, now);
+    if (autoGroup && this.runtime.discovery && typeof this.runtime.discovery.tickAutoIdle === 'function') {
+      // Only after a real idle beat: a freshly finished non-auto job (armament,
+      // mission, construction, scouting run) or a freshly idle bot waits
+      // AUTO_IDLE_GRACE_MS before self-directed work starts.
+      const isAutoTask = (t) => !!t && /^(discover |explore |haul to chest)/.test(t.name || '');
+      const lastTask = this.room.botTask(id);
+      let ast = this.states.get(id);
+      if (lastTask && !isAutoTask(lastTask) && ['done', 'failed', 'cancelled'].includes(lastTask.status)) {
+        const endedAt = Number(lastTask.endedAt) || Number(lastTask.updatedAt) || now;
+        if (now - endedAt < AUTO_IDLE_GRACE_MS) {
+          this.states.set(id, { status: 'auto_idle', homeKey: 'auto', homeKind: 'auto', autoSince: endedAt });
+          return false;
+        }
+        if (!ast || (ast.status !== 'auto_work' && ast.status !== 'auto_wait')) {
+          const since = ast && ast.autoSince !== undefined ? ast.autoSince : endedAt;
+          if (!ast || ast.autoSince === undefined) { this.states.set(id, { status: 'auto_idle', homeKey: 'auto', homeKind: 'auto', autoSince: since }); return false; }
+        }
+      }
+      if (!ast || (ast.status !== 'auto_work' && ast.status !== 'auto_wait')) {
+        if (!ast || ast.status !== 'auto_idle' || ast.autoSince === undefined) {
+          this.states.set(id, { status: 'auto_idle', homeKey: 'auto', homeKind: 'auto', autoSince: now });
+          return false;
+        }
+        if (now - ast.autoSince < AUTO_IDLE_GRACE_MS) return false;
+      }
+      const res = this.runtime.discovery.tickAutoIdle(rec, now, { group: autoGroup });
+      if (res && res.status === 'started') {
+        const prev = this.states.get(id);
+        if (!prev || prev.status !== 'auto_work' || prev.runId !== res.runId || prev.kind !== res.kind) {
+          this.stats.autoWorks = (this.stats.autoWorks || 0) + 1;
+          this._record(rec, 'idle:auto_work', { kind: res.kind, item: res.item || null, runId: res.runId || null });
+        }
+        this.states.set(id, { status: 'auto_work', homeKey: 'auto', homeKind: 'auto', kind: res.kind, item: res.item || null, runId: res.runId || null, startedAt: now });
+        return true;
+      }
+      if (res && res.status === 'pending') {
+        // Waiting on a short search backoff or a food/eat action: stay on
+        // self-directed duty rather than starting a home walk.
+        this.states.set(id, { status: 'auto_wait', homeKey: 'auto', homeKind: 'auto', reason: res.reason || null, at: now });
+        return false;
+      }
+      // status 'none': no known self-directed work at all -> fall through to
+      // the ordinary home fallback.
+    }
     const home = this._homeFor(rec);
     if (!home) { this.states.delete(id); return false; }
     let st = this.states.get(id);
@@ -233,7 +339,8 @@ class IdleRecoveryRuntime {
     const st = this.states.get(String(botId));
     if (!st) return null;
     return { status: st.status, homeKind: st.homeKind || null, homeKey: st.homeKey || null, runId: st.runId || null,
-      atHomeSince: st.atHomeSince || null, retryAt: st.retryAt || null, reason: st.reason || null };
+      atHomeSince: st.atHomeSince || null, retryAt: st.retryAt || null, reason: st.reason || null,
+      ...(st.status === 'auto_work' || st.status === 'auto_wait' ? { autoKind: st.kind || null, autoItem: st.item || null } : {}) };
   }
   snapshot() { return { stats: { ...this.stats }, bots: [...this.states.entries()].map(([botId, s]) => ({ botId, ...this.describe(botId) })) }; }
 }

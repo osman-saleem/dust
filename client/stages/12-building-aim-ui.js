@@ -642,11 +642,12 @@ function buildRadial() {
     const w = document.createElement('div');
     w.className = 'wedge';
     w.dataset.idx = String(k);
-    // 0 at top, clockwise. The box centre lands at atan2 angle (36k - 90)°,
+    // 0 at top, clockwise. The box centre lands at atan2 angle (step*k - 90)°,
     // which is exactly what radialWedge() maps a free cursor onto. The icon
     // counter-rotates to stay upright; the selection plate keeps the wedge's
     // rotated frame so it flares outward like a ring sector.
-    const ang = k * 36;
+    // One evenly spaced wedge per manifest piece (11 at present, so 360/11°).
+    const ang = k * (360 / BUILD_PIECES.length);
     w.innerHTML =
       '<div class="plate"></div>' +
       '<span class="ic" style="transform:rotate(' + (-ang) + 'deg)">' + pieceIcon(p.id) + '</span>' +
@@ -671,8 +672,8 @@ function updateHubUI() {
 
 // The highlighted wedge is the one under the free mouse cursor: while the menu
 // is up the pointer lock is released, so raw client coordinates map straight
-// onto the ten 36 degree sectors around the screen centre.
-function radialWedge(count = 10) {
+// onto the evenly spaced sectors around the screen centre.
+function radialWedge(count = BUILD_PIECES.length || 10) {
   const cx = window.innerWidth / 2, cy = window.innerHeight / 2;
   const dx = mouse.x - cx, dy = mouse.y - cy;
   // The cursor always opens in the middle of the hub; the hub itself selects
@@ -849,7 +850,7 @@ function closeUpgradeRadial(relock = true) {
   if (radialFxEl) { radialFxEl.style.display = 'none'; radialFxEl.innerHTML = ''; }
   if (radialCursorEl) radialCursorEl.style.display = 'none';
   document.body.classList.remove('radial-open');
-  // Put the ten-wedge build-piece wheel DOM back for build mode.
+  // Put the full build-piece wheel DOM back for build mode.
   buildRadial();
   if (relock && !locked) requestLock();
 }

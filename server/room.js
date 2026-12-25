@@ -418,7 +418,7 @@ class Room {
   }
 
   // ---- Tool Cupboard protection + build authorization -----------------------
-  // Each Tool Cupboard is a 50 m protection circle. A placement/pickup target
+  // Each Tool Cupboard is a 30 m protection circle. A placement/pickup target
   // inside a covering cupboard requires the acting player's stable id in that
   // cupboard's `authorized` list (ownership never implies authorization).
   _pointInPoly(x, z, poly) {
@@ -435,7 +435,7 @@ class Room {
   _cupboardAuthorized(rec, playerId) {
     return !!(rec && Array.isArray(rec.authorized) && rec.authorized.includes(playerId));
   }
-  // Every Tool Cupboard whose 50 m circle covers (x,z), nearest first.
+  // Every Tool Cupboard whose 30 m circle covers (x,z), nearest first.
   _coveringCupboards(x, z) {
     const out = [];
     for (const rec of this.world.deployables.values()) {
@@ -457,7 +457,7 @@ class Room {
     for (const rec of covering) if (this._cupboardAuthorized(rec, playerId)) return null;
     return 'cupboard_unauthorized';
   }
-  // Two 50 m protection circles intersect when centres are closer than 100 m;
+  // Two 30 m protection circles intersect when centres are closer than 60 m;
   // footprint overlap is strictly implied by that distance.
   _cupboardSpacingConflict(x, z) {
     for (const rec of this.world.deployables.values()) {
@@ -585,7 +585,7 @@ class Room {
     let y0 = Number.isFinite(Number(d.minY)) ? Number(d.minY) : Number(d.bottom);
     let y1 = Number.isFinite(Number(d.maxY)) ? Number(d.maxY) : Number(d.top);
     if (!Number.isFinite(y0)) y0 = Number.isFinite(Number(d.base)) ? Number(d.base) : 0;
-    if (!Number.isFinite(y1)) y1 = Number.isFinite(Number(d.base)) ? Number(d.base) + 3 : y0 + 3;
+    if (!Number.isFinite(y1)) y1 = Number.isFinite(Number(d.base)) ? Number(d.base) + building.pieceHeight(rec.type) : y0 + 3;
     if (y1 < y0) { const t = y0; y0 = y1; y1 = t; }
     return { minX, maxX, minZ, maxZ, minY: y0 - 0.05, maxY: y1 + 0.05 };
   }
@@ -651,7 +651,9 @@ class Room {
     if (rec.type === 'foundation_sq' || rec.type === 'foundation_tri') {
       return [Number(d.cx != null ? d.cx : d.x) || 0, (Number(d.top) + Number(d.bottom)) / 2, Number(d.cz != null ? d.cz : d.z) || 0];
     }
-    if (rec.type === 'wall' || rec.type === 'wall_window' || rec.type === 'wall_doorway') {
+    // Wall family (including the half-height Half Wall) uses the midpoint and
+    // real base..top band for the hammer upgrade reach point.
+    if (building.isWallType(rec.type)) {
       return [Number(d.cx != null ? d.cx : (Array.isArray(d.mid) ? d.mid[0] : 0)) || 0, (Number(d.base) + Number(d.top)) / 2, Number(d.cz != null ? d.cz : (Array.isArray(d.mid) ? d.mid[1] : 0)) || 0];
     }
     if (rec.type === 'floor_sq' || rec.type === 'floor_tri') {
@@ -1817,7 +1819,7 @@ class Room {
           if (!foundationCheck.ok) return reject(foundationCheck.reason);
           storedD = foundationCheck.d;
         }
-        // Tool Cupboard protection: new structural placements inside a 50 m
+        // Tool Cupboard protection: new structural placements inside a 30 m
         // cupboard circle require authorization (no charge, no build on refusal).
         const placePoint = this._buildPlacementPoint(d);
         const placeGate = placePoint ? this._cupboardGate(c.id, placePoint[0], placePoint[1]) : null;
@@ -1863,7 +1865,7 @@ class Room {
         const eye = [p.x, p.y + ARROW_EYE_HEIGHT, p.z];
         if (Math.hypot(point[0] - eye[0], point[1] - eye[1], point[2] - eye[2]) > BUILD_UPGRADE_REACH + 0.5) return reject('too_far');
         if (!this._lineOfSightToBuild(p, uid, point)) return reject('no_line_of_sight');
-        // Same 50 m protection for hammer upgrades inside a covering cupboard.
+        // Same 30 m protection for hammer upgrades inside a covering cupboard.
         const upgradeGate = this._cupboardGate(c.id, point[0], point[2]);
         if (upgradeGate) return reject(upgradeGate);
         const cost = building.upgradeCost(rec.type, tier);

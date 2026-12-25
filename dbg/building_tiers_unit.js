@@ -19,7 +19,7 @@ function check(name, ok, detail) {
 }
 const clone = (v) => JSON.parse(JSON.stringify(v));
 const flat = () => 5;
-const MULT = { foundation_sq: 1, foundation_tri: 0.5, wall: 1, wall_window: 0.5, wall_doorway: 0.5, floor_sq: 0.5, floor_tri: 0.25, stairs: 0.5, l_stairs: 0.5, u_stairs: 0.5 };
+const MULT = { foundation_sq: 1, foundation_tri: 0.5, wall: 1, wall_window: 0.5, wall_doorway: 0.5, floor_sq: 0.5, floor_tri: 0.25, stairs: 0.5, l_stairs: 0.5, u_stairs: 0.5, half_wall: 1 };
 const BASE = { wood: { wood: 200 }, stone: { stone: 300 }, metal: { metal: 200 }, high_quality_metal: { high_quality_metal: 20 } };
 
 function mk(name) {
@@ -57,18 +57,19 @@ const placeInv = () => { const inv = new Array(30).fill(null); slot(inv, 'build_
 
 // ---------------- 1. Manifest completeness / costs / thresholds ----------------
 {
-  check('manifest: 10 structural ids x 4 tiers in fixed order, every tier descriptor complete',
-    P.PIECES.length === 10 && P.TIERS.map((t) => t.id).join(',') === 'wood,stone,metal,high_quality_metal' &&
+  check('manifest: 11 structural ids x 4 tiers in fixed order (half_wall appended as the 11th, wall-like at half height), every tier descriptor complete',
+    P.PIECES.length === 11 && P.PIECES[10].id === 'half_wall' && P.TIERS.map((t) => t.id).join(',') === 'wood,stone,metal,high_quality_metal' &&
     P.TIERS.every((t) => t.name && t.baseCost > 0 && t.resource && t.palette && Number.isInteger(t.c4Hits)) &&
     P.PIECES.every((p) => p.id && p.name && p.desc && p.shape && p.builder && p.lod) &&
-    P.pieceDef('wall').shape === 'wall' && P.pieceDef('wall_window').shape === 'wall' && P.pieceDef('wall_doorway').shape === 'wall');
+    P.pieceDef('wall').shape === 'wall' && P.pieceDef('wall_window').shape === 'wall' && P.pieceDef('wall_doorway').shape === 'wall' &&
+    P.pieceDef('half_wall').shape === 'wall' && P.pieceDef('half_wall').name === 'Half Wall' && P.pieceDef('half_wall').height === 1.5);
   const detail = new Set(), lod = new Set();
   let allKeys = true;
   for (const p of P.PIECES) for (const t of P.TIERS) {
     if (!P.detailBuilderKey(p.id, t.id) || !P.lodBuilderKey(p.id)) allKeys = false;
     detail.add(P.detailBuilderKey(p.id, t.id)); lod.add(P.lodBuilderKey(p.id));
   }
-  check('distinct high-detail builder key for all 40 piece/tier combos; one shared LOD key per piece', allKeys && detail.size === 40 && lod.size === 10, { detail: detail.size, lod: lod.size });
+  check('distinct high-detail builder key for all 44 piece/tier combos; one shared LOD key per piece', allKeys && detail.size === 44 && lod.size === 11, { detail: detail.size, lod: lod.size });
   let costsOk = true; const costRows = {};
   for (const p of P.PIECES) {
     if (P.pieceMultiplier(p.id) !== MULT[p.id]) costsOk = false;
@@ -83,11 +84,13 @@ const placeInv = () => { const inv = new Array(30).fill(null); slot(inv, 'build_
       if (JSON.stringify(P.upgradeCost(p.id, t.id)) !== JSON.stringify(got)) costsOk = false;
     }
   }
-  check('all 40 costs are integer-correct: Wood 200/100/50, Stone 300/150/75, Metal 200/100/50, HQM 20/10/5', costsOk &&
+  check('all 44 costs are integer-correct: Wood 200/100/50, Stone 300/150/75, Metal 200/100/50, HQM 20/10/5; Half Wall costs exactly the Wall cost at every tier (1x multiplier)', costsOk &&
     P.buildCost('foundation_sq', 'wood').wood === 200 && P.buildCost('wall', 'wood').wood === 200 && P.buildCost('foundation_tri', 'wood').wood === 100 &&
     P.buildCost('floor_tri', 'wood').wood === 50 && P.buildCost('floor_tri', 'stone').stone === 75 && P.buildCost('floor_tri', 'metal').metal === 50 &&
     P.buildCost('floor_tri', 'high_quality_metal').high_quality_metal === 5 && P.buildCost('u_stairs', 'stone').stone === 150 &&
-    P.buildCost('wall', 'metal').metal === 200 && P.buildCost('wall', 'high_quality_metal').high_quality_metal === 20, costRows);
+    P.buildCost('wall', 'metal').metal === 200 && P.buildCost('wall', 'high_quality_metal').high_quality_metal === 20 &&
+    ['wood', 'stone', 'metal', 'high_quality_metal'].every((t) => JSON.stringify(P.buildCost('half_wall', t)) === JSON.stringify(P.buildCost('wall', t))) &&
+    P.buildCost('half_wall', 'wood').wood === 200 && P.buildCost('half_wall', 'stone').stone === 300 && P.buildCost('half_wall', 'metal').metal === 200 && P.buildCost('half_wall', 'high_quality_metal').high_quality_metal === 20, costRows);
   check('unspecified/future piece defaults to 0.5x multiplier and integer cost (base*0.5)', P.pieceMultiplier('future_piece') === 0.5 && P.pieceMultiplier('unknown') === 0.5 &&
     P.buildCost('future_piece', 'wood').wood === 100 && P.buildCost('future_piece', 'stone').stone === 150 && P.buildCost('future_piece', 'high_quality_metal').high_quality_metal === 10 &&
     P.buildCost('wall', 'not_a_tier') === null && P.validateManifest().length === 0);
@@ -96,7 +99,7 @@ const placeInv = () => { const inv = new Array(30).fill(null); slot(inv, 'build_
     P.isDoorType('door') && P.isDoorType('metal_door') && P.isDoorType('armored_door') && !P.isDoorType('wall') &&
     P.doorC4Hits('door') === 1 && P.doorC4Hits('metal_door') === 1 && P.doorC4Hits('armored_door') === 2);
   check('old BUILD_COSTS / global C4 constants retired; all piece metadata lives in the manifest',
-    rules.BUILD_COSTS === undefined && rules.C4_BUILD_DAMAGE === undefined && rules.C4_DOOR_DAMAGE === undefined && P.PIECES.length === 10 && P.DEFAULT_PIECE_MULTIPLIER === 0.5);
+    rules.BUILD_COSTS === undefined && rules.C4_BUILD_DAMAGE === undefined && rules.C4_DOOR_DAMAGE === undefined && P.PIECES.length === 11 && P.DEFAULT_PIECE_MULTIPLIER === 0.5);
   check('manifest validator catches a malformed future row (missing LOD, non-integer derived cost)',
     P.validateManifest([{ id: 'bad_row', multiplier: 0.33, shape: 'bad_row' }]).length >= 2 && P.validateManifest([{ id: 'new_row', multiplier: 0.5, shape: 'new_row', lod: 'new_row' }]).length === 0);
 }
@@ -108,7 +111,7 @@ const placeInv = () => { const inv = new Array(30).fill(null); slot(inv, 'build_
   check('hammer: reusable stack-1 tool item, 100-wood Construction recipe, default 5 s, no durability field, never consumed by upgrade',
     rules.ITEMS.hammer && rules.ITEMS.hammer.name === 'Hammer' && rules.ITEMS.hammer.stack === 1 && rules.ITEMS.hammer.durability === undefined &&
     hammer && hammer.category === 'construction' && hammer.outId === 'hammer' && hammer.outCount === 1 && hammer.cost.wood === 100 && Object.keys(hammer.cost).length === 1 && hammer.timeMs === 5000 &&
-    rules.CRAFT_RECIPES.length === 25 && rules.CRAFT_RECIPES.filter((r) => r.outId === 'hammer').length === 1);
+    rules.CRAFT_RECIPES.length === 27 && rules.CRAFT_RECIPES.filter((r) => r.outId === 'hammer').length === 1);
   const d = rec('door'), md = rec('metal_door'), ad = rec('armored_door');
   check('door family: Wood Door door=300 wood, Metal Door=250 metal, Armored Door=25 HQM; Construction tab, outCount 1, default time',
     rules.ITEMS.door.name === 'Wood Door' && rules.ITEMS.metal_door.name === 'Metal Door' && rules.ITEMS.armored_door.name === 'Armored Door' &&
@@ -124,7 +127,7 @@ const placeInv = () => { const inv = new Array(30).fill(null); slot(inv, 'build_
   const r = mk('tiers_place');
   const c = addClient(r, placeInv());
   const types = P.PIECES.map((p) => p.id);
-  const nidOf = { foundation_sq: 1, foundation_tri: 2, wall: 3, wall_window: 4, wall_doorway: 5, floor_sq: 6, floor_tri: 7, stairs: 8, l_stairs: 9, u_stairs: 10 };
+  const nidOf = { foundation_sq: 1, foundation_tri: 2, wall: 3, wall_window: 4, wall_doorway: 5, floor_sq: 6, floor_tri: 7, stairs: 8, l_stairs: 9, u_stairs: 10, half_wall: 11 };
   let allOk = true; const before = invCount(c.profile.inventory, 'wood'); let spent = 0;
   for (const type of types) {
     const host = (type === 'foundation_sq' || type === 'foundation_tri') ? null : (type === 'floor_tri' ? 2 : 1);
@@ -134,8 +137,8 @@ const placeInv = () => { const inv = new Array(30).fill(null); slot(inv, 'build_
     spent += cost; 
   }
   check('human build:add accepts every manifest piece, charges the shared Wood cost atomically, tags tier=wood, keeps the reusable plan',
-    allOk && r.world.builds.size === 10 && spent === 1150 && invCount(c.profile.inventory, 'build_plan') === 1 && invCount(c.profile.inventory, 'wood') === before - 1150 &&
-    r._msg['build:add'] === 10 && c.sent.filter((m) => m.t === 'inventory:set' && m.reason === 'build:add').length === 10 &&
+    allOk && r.world.builds.size === 11 && spent === 1350 && invCount(c.profile.inventory, 'build_plan') === 1 && invCount(c.profile.inventory, 'wood') === before - 1350 &&
+    r._msg['build:add'] === 11 && c.sent.filter((m) => m.t === 'inventory:set' && m.reason === 'build:add').length === 11 &&
     [...r.world.builds.values()].every((b) => b.tier === 'wood'), { spent, inv: c.profile.inventory.filter(Boolean), msg: r._msg });
   check('bot build cost uses the same shared table for every piece (_buildMissing parity) and the compact bot blueprint demand includes the mandatory items, stone-tool bootstrap, real cloth and the mandatory code_lock (100 metal from 100 metal_ore + 167 fuel wood, real smelt)',
     P.PIECES.every((p) => {

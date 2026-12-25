@@ -24,6 +24,8 @@ const { ITEMS, SWING_CFG, RESOURCE_TYPES, RESOURCE_NODE_HITS, TREE_WOOD_TOTAL, T
   TOOL_ATTACKS, TOOL_ATTACK_REACH, TOOL_ATTACK_INTERVAL_MS,
   toolCanHarvest, toolSwingInterval, toolYieldForHit } = rules;
 const isDoorType = pieces.isDoorType;
+const isWallType = pieces.isWallType;
+const pieceHeight = pieces.pieceHeight;
 const { ARROW_EYE_HEIGHT, BACKPACK_SLOTS, MAX_STACK, FURNACE_WOOD_CAPACITY,
   FURNACE_ORE_KINDS, CHEST_GRIDS, GUN_SPECS } = config;
 
@@ -911,7 +913,9 @@ class ActionRuntime {
     return null;
   }
   _buildBodyConflict(piece, geo) {
-    if (piece === 'wall' || piece === 'wall_window' || piece === 'wall_doorway') return this._bodyConflict([geo.descriptor.poly], geo.base, geo.top);
+    // Wall family (wall / window / doorway / half_wall): the real wall band is
+    // base..top, so a 1.5 m Half Wall only conflicts with bodies in that band.
+    if (isWallType(piece)) return this._bodyConflict([geo.descriptor.poly], geo.base, geo.top);
     if (piece === 'floor_sq' || piece === 'floor_tri') return this._bodyConflict([geo.poly], geo.top - FLOOR_T, geo.top);
     return this._bodyConflict(geo.descriptor.polys || [geo.descriptor.poly], geo.descriptor.base, geo.descriptor.maxY);
   }
@@ -923,10 +927,29 @@ class ActionRuntime {
     if (piece === 'foundation_sq' || piece === 'foundation_tri') {
       return { yaw, poly: foundationPoly(piece, Number(params.x), Number(params.z), yaw) };
     }
-    if (piece === 'wall' || piece === 'wall_window' || piece === 'wall_doorway') {
+    if (isWallType(piece)) {
+      const h = pieceHeight(piece); // 3 m full wall; 1.5 m Half Wall
+      // Stacking on an existing wall/half-wall top: same midpoint and yaw as
+      // the host wall, base at its top, no edge socket. This is the server
+      // mirror of client computePlacement's `sup && IS_WALL(sup.type)` branch.
+      if (isWallType(host.type)) {
+        if (params.edge !== undefined && params.edge !== null) return { error: 'bad_edge' };
+        const hd = host.d;
+        const mid = Array.isArray(hd.mid) && hd.mid.length >= 2 ? [Number(hd.mid[0]), Number(hd.mid[1])]
+          : [Number(hd.cx != null ? hd.cx : hd.x), Number(hd.cz != null ? hd.cz : hd.z)];
+        if (!mid.every(Number.isFinite)) return { error: 'bad_position' };
+        const yaw = finite(hd.yaw) ? Number(hd.yaw) : 0;
+        const base = Number(hd.top), top = base + h;
+        if (!finite(base) || !(top > base)) return { error: 'invalid_support' };
+        const descriptor = { type: piece, sup: host.nid, mid, cx: mid[0], cz: mid[1], yaw,
+          base, top, poly: edgeRect(mid, yaw), minY: base, maxY: top };
+        return { stacked: true, edge: null, E: null, base, top, descriptor };
+      }
+      // Edge host: a foundation or a floor/roof slab contributes the edge socket.
+      if (!['foundation_sq', 'foundation_tri', 'floor_sq', 'floor_tri'].includes(host.type)) return { error: 'invalid_support' };
       const edge = Number(params.edge), E = polyEdges(host.d.poly)[edge];
       if (!Number.isInteger(edge) || !E) return { error: 'bad_edge' };
-      const base = host.d.top, top = base + WALL_H;
+      const base = host.d.top, top = base + h;
       const descriptor = { type: piece, e: edge, mid: E.mid.slice(), cx: E.mid[0], cz: E.mid[1], yaw: E.wallYaw,
         base, top, poly: edgeRect(E.mid, E.wallYaw), minY: base, maxY: top };
       if (host.type === 'foundation_sq' || host.type === 'foundation_tri') descriptor.fid = host.nid; else descriptor.sup = host.nid;
@@ -935,10 +958,10 @@ class ActionRuntime {
     if (piece === 'floor_sq' || piece === 'floor_tri') {
       const x = Number(params.x), z = Number(params.z);
       if (!finite(x) || !finite(z)) return { error: 'bad_position' };
-      const anchorWall = host.type === 'wall' || host.type === 'wall_window' || host.type === 'wall_doorway';
+      const anchorWall = isWallType(host.type);
       const lower = host.type === 'foundation_sq' || host.type === 'foundation_tri' || host.type === 'floor_sq' || host.type === 'floor_tri';
       if (!anchorWall && !lower) return { error: 'invalid_support' };
-      const top = anchorWall ? host.d.top : host.d.top + WALL_H;
+      const top = anchorWall ? host.d.top : host.d.top + pieceHeight(host.type);
       const poly = foundationPoly(piece === 'floor_sq' ? 'foundation_sq' : 'foundation_tri', x, z, yaw);
       const descriptor = { type: piece, x, z, cx: x, cz: z, yaw, top, minY: top - FLOOR_T, maxY: top, poly };
       if (anchorWall) descriptor.snapFloor = host.nid; else descriptor.fid = host.nid;
@@ -1019,9 +1042,10 @@ class ActionRuntime {
     const geo = this._buildGeometry(piece, host, act.params, p);
     if (geo.error) return { ok: false, reason: geo.error };
     let point;
-    if (piece === 'wall' || piece === 'wall_window' || piece === 'wall_doorway') {
-      point = [geo.E.mid[0], host.d.top - 1, geo.E.mid[1]];
-      if (this._edgeOccupied(rec, host, geo)) return { ok: false, reason: 'edge_occupied' };
+    if (isWallType(piece)) {
+      point = geo.stacked ? [geo.descriptor.mid[0], geo.base - 1, geo.descriptor.mid[1]]
+        : [geo.E.mid[0], host.d.top - 1, geo.E.mid[1]];
+      if (!geo.stacked && this._edgeOccupied(rec, host, geo)) return { ok: false, reason: 'edge_occupied' };
     } else if (piece === 'floor_sq' || piece === 'floor_tri') {
       point = [geo.x, geo.top - 0.2, geo.z];
       for (const b of w.builds.values()) {
@@ -1041,7 +1065,7 @@ class ActionRuntime {
     const bgate = typeof this.room._cupboardGate === 'function' ? this.room._cupboardGate(rec.id, point[0], point[2]) : null;
     if (bgate) return { ok: false, reason: bgate };
     act.data = { piece, foundation: false, hostUid: host.uid, hostNid: host.nid, hostType: host.type, ...geo, point };
-    return { ok: true, windupMs: piece === 'wall' || piece === 'wall_window' || piece === 'wall_doorway' ? 600 : 600, durationMs: 600 };
+    return { ok: true, windupMs: 600, durationMs: 600 };
   }
 
   _impactBuild(rec, act) {
@@ -1080,10 +1104,10 @@ class ActionRuntime {
     const host = w.builds.get(d.hostUid);
     if (!host || host.nid !== d.hostNid || !this._sameBuildCrew(rec.id, host.owner)) return { ok: false, reason: 'unknown_host' };
     let geoNow = null;
-    if (piece === 'wall' || piece === 'wall_window' || piece === 'wall_doorway') {
+    if (isWallType(piece)) {
       const geo = this._buildGeometry(piece, host, act.params, p);
       if (geo.error) return { ok: false, reason: geo.error };
-      if (this._edgeOccupied(rec, host, geo)) return { ok: false, reason: 'edge_occupied' };
+      if (!geo.stacked && this._edgeOccupied(rec, host, geo)) return { ok: false, reason: 'edge_occupied' };
       d.descriptor = geo.descriptor;
       geoNow = geo;
     } else if (piece === 'floor_sq' || piece === 'floor_tri') {
@@ -1181,7 +1205,7 @@ class ActionRuntime {
       if (!polys.length) continue;
       let bmin, bmax;
       if (b.type === 'foundation_sq' || b.type === 'foundation_tri') { bmin = Number(bd.bottom) || Number(bd.minY); bmax = Number(bd.top); }
-      else if (b.type === 'wall' || b.type === 'wall_window' || b.type === 'wall_doorway') { bmin = Number(bd.base); bmax = Number(bd.top); }
+      else if (isWallType(b.type)) { bmin = Number(bd.base); bmax = Number(bd.top); }
       else if (b.type === 'floor_sq' || b.type === 'floor_tri') { bmax = Number(bd.top) !== undefined && Number.isFinite(Number(bd.top)) ? Number(bd.top) : Number(bd.maxY); bmin = Number.isFinite(Number(bd.minY)) ? Number(bd.minY) : bmax - 0.2; }
       else { bmin = Number(bd.base); bmax = Number.isFinite(Number(bd.maxY)) ? Number(bd.maxY) : bmin + 3; }
       if (!Number.isFinite(bmin) || !Number.isFinite(bmax)) continue;
@@ -1240,7 +1264,7 @@ class ActionRuntime {
       hostNid = host.nid; hostType = host.type;
     }
     if (type === 'tool_cupboard') {
-      // Same foundation/floor-only + 100 m spacing rules as the human op.
+  // Same foundation/floor-only + 60 m spacing rules as the human op.
       if (!host || !['foundation_sq', 'foundation_tri', 'floor_sq', 'floor_tri'].includes(host.type)) return { ok: false, reason: 'not_on_foundation' };
       if (typeof this.room._validCupboardPlacement === 'function') {
         const valid = this.room._validCupboardPlacement({ x, z, yaw, base });

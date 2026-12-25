@@ -296,21 +296,21 @@ function floorSq(nid, cx, cz, top, fid) {
   // Floor placement accepted too (floor_sq needs fid owner; top 8.3).
   r.handleOp(a, { t: 'op', op: 'deploy:add', nid: 2, type: 'tool_cupboard', data: { hostNid: 1, x: 120, z: 0, base: 5.3, yaw: 0, supportType: 'foundation_sq' } });
   const cup2 = r.world.deployables.get(a.id + ':e2');
-  check('first cupboard at x=120 is >= 100 m away so accepted', !!cup2 && cup2.type === 'tool_cupboard', a.sent.slice(-2));
-  // Overlap: second cupboard within 100 m rejected.
+  check('first cupboard at x=120 is >= 60 m away so accepted', !!cup2 && cup2.type === 'tool_cupboard', a.sent.slice(-2));
+  // Overlap: second cupboard within 60 m rejected.
   a.sent.length = 0;
   r.handleOp(a, { t: 'op', op: 'deploy:add', nid: 3, type: 'tool_cupboard', data: { hostNid: 1, x: 0.2, z: 2.4, base: 5.3, yaw: 0, supportType: 'foundation_sq' } });
-  check('second cupboard within 100 m rejected (cupboard_too_close) with no record', last(a, 'deploy:rejected') && last(a, 'deploy:rejected').reason === 'cupboard_too_close' && !r.world.deployables.has(a.id + ':e3'), a.sent.slice(-2));
+  check('second cupboard within 60 m rejected (cupboard_too_close) with no record', last(a, 'deploy:rejected') && last(a, 'deploy:rejected').reason === 'cupboard_too_close' && !r.world.deployables.has(a.id + ':e3'), a.sent.slice(-2));
 
   // --- Build gate ---
   const bWoodBefore = invCount(b.profile.inventory, 'wood');
   b.sent.length = 0;
   r.handleOp(b, { t: 'op', op: 'build:add', nid: 10, d: foundation(10, 10, 10) });
-  check('unauthorized build:add inside 50 m rejected with NO charge and NO build', last(b, 'build:rejected') && last(b, 'build:rejected').reason === 'cupboard_unauthorized' &&
+  check('unauthorized build:add inside 30 m rejected with NO charge and NO build', last(b, 'build:rejected') && last(b, 'build:rejected').reason === 'cupboard_unauthorized' &&
     !r.world.builds.has(b.id + ':b10') && invCount(b.profile.inventory, 'wood') === bWoodBefore, b.sent.slice(-2));
   b.sent.length = 0;
   r.handleOp(b, { t: 'op', op: 'build:add', nid: 11, d: foundation(11, 80, 80) });
-  check('build outside every 50 m radius allowed for an unauthorized player', r.world.builds.has(b.id + ':b11'), b.sent.slice(-2));
+  check('build outside every 30 m radius allowed for an unauthorized player', r.world.builds.has(b.id + ':b11'), b.sent.slice(-2));
   // Build:upgrade gated (unauthorized player hammer-upgrades the owner's wall inside the radius).
   r.handleOp(a, { t: 'op', op: 'build:add', nid: 4, d: { type: 'wall', x: 0, z: 0.5, cx: 0, cz: 0.5, yaw: 0, base: 5.3, top: 8.3, minY: 5.3, maxY: 8.3, fid: 1 } });
   const wall = r.world.builds.get(a.id + ':b4');
@@ -396,7 +396,7 @@ function floorSq(nid, cx, cz, top, fid) {
   // Give c ownership of a fresh chest by placing it outside the cupboard radius with c.
   const cInv = c.profile.inventory;
   r.handleOp(c, { t: 'op', op: 'deploy:add', nid: 1, type: 'chest', data: { hostNid: null, x: 200, z: 200, base: 5.3, yaw: 0 } });
-  // Server accepts legacy deploy:add (only cupboard has support strictness) -> c owns it, outside 50 m.
+  // Server accepts legacy deploy:add (only cupboard has support strictness) -> c owns it, outside 30 m.
   const cChest = r.world.deployables.get(c.id + ':e1');
   check('ordinary chest placed outside cupboard radius via legacy deploy:add is owned by placer', !!cChest && cChest.owner === c.id);
   // Too far.

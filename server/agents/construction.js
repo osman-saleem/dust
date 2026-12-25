@@ -22,13 +22,18 @@
 const rules = require('../../shared/game-rules');
 const pieces = require('../../shared/building-pieces');
 const config = require('../config');
+const furnace = require('../furnace');
 const terrain = require('../../shared/terrain-height');
 const blueprints = require('../base-blueprints');
 const { ProductionPlanner, hitsToYield } = require('./production');
 const { countInventory, deployRadius, placeSelfClearance, placeStandoff, BUILD_REACH, DOOR_REACH, FURNACE_REACH, polygonDistance, foundationTopRule, foundationTerrainFit } = require('./actions');
 const { buildLayout } = require('./worker');
 
-const WALLS = new Set(['wall', 'wall_window', 'wall_doorway']);
+// Full walls + the 1.5 m Half Wall railing family: both are wall-like build
+// pieces whose ledger match uses cx/cz/base/top/yaw. (Only full walls carry
+// doorways, windows or stair anchors; those checks use FULL_WALLS.)
+const WALLS = new Set(pieces.WALL_TYPES || ['wall', 'wall_window', 'wall_doorway', 'half_wall']);
+const FULL_WALLS = new Set(['wall', 'wall_window', 'wall_doorway']);
 const STAIRS = new Set(['stairs', 'l_stairs', 'u_stairs']);
 const CHESTS = new Set(['chest', 'small_chest']);
 // Tools, the starter torch and the reusable build plan never get deposited:
@@ -979,7 +984,10 @@ class ConstructionRuntime {
 
   // ---- dispatch: one concrete order from live state ------------------------
   _partSortKey(part) {
-    const kind = part.role === 'foundation' ? 0 : (part.role === 'wall' ? 1 : (part.role === 'slab' ? 2 : 3));
+    // 0 foundations, 1 full walls, 2 slabs/roofs, 3 stairs, 4 half-wall roof
+    // parapets (after their roof-slab host), so a storey's parapets are the
+    // last pieces raised on it.
+    const kind = part.role === 'foundation' ? 0 : (part.role === 'wall' ? 1 : (part.role === 'slab' ? 2 : (part.role === 'half_wall' ? 4 : 3)));
     return [part.storey || 0, kind];
   }
   _tryInstallSlot(site, rec, def, chests, now) {
@@ -1150,6 +1158,17 @@ class ConstructionRuntime {
     const hs = part.support && L.parts[part.support.partId];
     if (!hs || hs.state !== 'installed' || !hs.uid) return null;
     if (part.role === 'wall') return { type: 'build', piece: part.type, hostUid: hs.uid, edge: part.d.e, label: 'Build ' + part.type + ' ' + part.id };
+    if (part.role === 'half_wall') {
+      // Half Wall parapets are edge-hosted on a roof slab. The world build
+      // record drops blueprint-only fields, so pass `roof: true` explicitly:
+      // the worker then stands on the walking storey below the roof and
+      // reaches the 1.5 m railing from there (ActionRuntime geometry is the
+      // same edge-hosted wall family: base = slab top, top = base + 1.5 m).
+      const hostPart = site.blueprint.parts.find((p) => p.id === part.support.partId);
+      const step = { type: 'build', piece: part.type, hostUid: hs.uid, edge: part.d.e, label: 'Build ' + part.type + ' ' + part.id };
+      if (hostPart && hostPart.role === 'slab' && hostPart.slabRole === 'roof') step.roof = true;
+      return step;
+    }
     if (part.role === 'slab') return { type: 'build', piece: part.type, hostUid: hs.uid, x: exp.x, z: exp.z, yaw: exp.yaw, label: 'Build ' + (part.slabRole || 'slab') + ' ' + part.id };
     if (part.role === 'stairs') return { type: 'build', piece: part.type, hostUid: hs.uid, yaw: exp.yaw, label: 'Build ' + part.type + ' ' + part.id };
     return null;
@@ -1218,20 +1237,51 @@ class ConstructionRuntime {
   }
   _trySmeltOp(site, rec, op, chestUid, chests) {
     const furnaceUid = this._furnaceUid(site); if (!furnaceUid || !chestUid) return null;
+    const kiln = this.room.world.deployables.get(furnaceUid); if (!kiln || kiln.type !== 'furnace') return null;
     const key = 'smelt:' + op.input + ':' + op.output;
     if (this._hasClaimKey(site, key)) return null;
-    const fuel = Math.ceil(Number(op.fuelWood) - 1e-9);
-    const withdraw = this._withdrawPlan(rec, { [op.input]: op.batches, wood: fuel }, chests);
+    // The previous burn may have just deposited its whole output in the same
+    // tick that created the downstream craft order. Do not start a second
+    // 5-minute burn for metal that is already sitting in the site chest.
+    const haveOutput = (chests || []).reduce((n, c) => n + ((c && c.counts && Number(c.counts[op.output])) || 0), 0);
+    if (haveOutput >= (Number(op.outputCount) || 1)) return null;
+    // Dual-slot smelting: the plan may need more ore than one slot holds (e.g.
+    // two doors -> two code locks -> 200 metal_ore). One burn can fill BOTH
+    // real ore slots (MAX_STACK each); every load step names its physical slot
+    // explicitly so the worker never piles everything into slot 0. When the
+    // full amount cannot fit right now, smelt the chunk that does fit and let
+    // the next plan iteration cover the remainder from live delivered stock.
+    const opCount = Math.max(0, Math.floor(Number(op.batches) || 0));
+    if (!(opCount > 0)) return null;
+    let runCount = opCount, loads = null, fuel = 0;
+    let charcoalProduced = Number(op.charcoalProduced) || 0;
+    const perItemBurn = Number(op.burnSeconds) / opCount;
+    const whole = furnace.planFurnaceOreLoads(kiln.state, op.input, opCount);
+    if (whole.ok) {
+      loads = whole.loads; fuel = Math.ceil(Number(op.fuelWood) - 1e-9);
+    } else {
+      const cap = furnace.furnaceOreLoadCapacity(kiln.state, op.input);
+      if (!(cap > 0)) return null;
+      runCount = Math.min(opCount, cap);
+      const chunk = furnace.planFurnaceOreLoads(kiln.state, op.input, runCount);
+      if (!chunk.ok) return null;
+      loads = chunk.loads;
+      const runWood = perItemBurn * runCount * config.FURNACE_WOOD_PER_SECOND;
+      fuel = Math.ceil(runWood - 1e-9);
+      charcoalProduced = Math.floor(runWood * config.FURNACE_CHARCOAL_PER_WOOD + 1e-9);
+    }
+    const withdraw = this._withdrawPlan(rec, { [op.input]: runCount, wood: fuel }, chests);
     if (!withdraw) return null;
-    const timeout = Math.max(30000, Math.ceil(Number(op.burnSeconds) * 1000) + 30000);
+    const timeout = Math.max(30000, Math.ceil(perItemBurn * runCount * 1000) + 30000);
     const steps = [...withdraw.steps,
-      { type: 'loadFurnace', furnaceUid, itemId: 'wood', count: fuel, label: 'Fuel furnace (' + fuel + ' wood)' },
-      { type: 'loadFurnace', furnaceUid, itemId: op.input, count: op.batches, label: 'Load ' + op.batches + ' ' + op.input },
+      { type: 'loadFurnace', furnaceUid, itemId: 'wood', count: fuel, label: 'Fuel furnace (' + fuel + ' wood)' }];
+    for (const load of loads) steps.push({ type: 'loadFurnace', furnaceUid, itemId: op.input, count: load.count, slot: load.slot, label: 'Load ' + load.count + ' ' + op.input + ' (ore slot ' + (load.slot + 1) + ')' });
+    steps.push(
       { type: 'operateFurnace', furnaceUid, on: true, label: 'Light furnace' },
-      { type: 'waitFurnace', furnaceUid, itemId: op.output, count: op.outputCount, timeoutMs: timeout, label: 'Wait for ' + op.outputCount + ' ' + op.output },
+      { type: 'waitFurnace', furnaceUid, itemId: op.output, count: runCount, timeoutMs: timeout, label: 'Wait for ' + runCount + ' ' + op.output },
       { type: 'unloadFurnace', furnaceUid, label: 'Unload furnace' },
-      { type: 'deposit', containerUid: chestUid, itemId: op.output, count: op.outputCount, label: 'Deliver ' + op.outputCount + ' ' + op.output }];
-    if (op.charcoalProduced > 0) steps.push({ type: 'deposit', containerUid: chestUid, itemId: 'charcoal', count: op.charcoalProduced, label: 'Deliver charcoal ' + op.charcoalProduced });
+      { type: 'deposit', containerUid: chestUid, itemId: op.output, count: runCount, label: 'Deliver ' + runCount + ' ' + op.output });
+    if (charcoalProduced > 0) steps.push({ type: 'deposit', containerUid: chestUid, itemId: 'charcoal', count: charcoalProduced, label: 'Deliver charcoal ' + charcoalProduced });
     return this._startOrder(site, rec, { kind: 'smelt', key, label: 'Smelt ' + op.output, steps });
   }
   // ---- Slice B retrofit: rock-only bootstrap then stone-tool main gathering -
@@ -1539,7 +1589,10 @@ class ConstructionRuntime {
     return { ok: false, gap: 'no_raw_need' };
   }
   _deliverSteps(site, rec, chestUid) {
-    const ids = Object.keys(inventoryCounts(rec)).filter((id) => !KEEP_CARRIED.has(id) && countInventory(rec, id) > 0);
+    // Survival-foraged food is the bot's own reserve, not construction stock:
+    // depositing berries made a low-need meal race the deposit step and fail
+    // with insufficient_items, idling a whole crew member during a build.
+    const ids = Object.keys(inventoryCounts(rec)).filter((id) => !KEEP_CARRIED.has(id) && !(rules.ITEMS[id] && rules.ITEMS[id].food) && countInventory(rec, id) > 0);
     if (!ids.length) return null;
     const steps = ids.map((id) => ({ type: 'deposit', containerUid: chestUid, itemId: id, label: 'Deliver carried ' + id + ' to the site chest' }));
     return steps;

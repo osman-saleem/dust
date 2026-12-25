@@ -64,6 +64,21 @@ function createDustServer(options = {}) {
     if (room) return room;
     const saved = persistence ? persistence.getRoom(roomName) : null;
     room = new Room(roomName, { onChange: (urgent) => { if (persistence) persistence.markDirty(urgent); } });
+    // Operator `/stopserver` callback chain: the room asks its owning server to
+    // schedule the real graceful shutdown. The CLI in server.js installs
+    // server.dustRequestShutdown; embeds/tests without one get a clear
+    // "unavailable" result and nothing exits.
+    room.requestServerShutdown = (info) => {
+      if (typeof server.dustRequestShutdown !== 'function') return { ok: false, reason: 'shutdown_unavailable' };
+      try {
+        const res = server.dustRequestShutdown({ ...(info && typeof info === 'object' ? info : {}), room: roomName });
+        return res && typeof res === 'object' ? res : { ok: true };
+      } catch (e) { return { ok: false, reason: 'shutdown_failed', error: e && e.message }; }
+    };
+    // True only once the CLI/embedder installed a live graceful-shutdown
+    // handler; `/stopserver` uses this to answer "unavailable" without a
+    // misleading "shutting down" line or any process exit.
+    room.hasServerShutdown = () => typeof server.dustRequestShutdown === 'function';
     if (saved) {
       try { room.restoreState(saved); }
       catch (e) { console.error('[persistence] could not restore room "' + roomName + '":', e && e.message); }
@@ -96,6 +111,9 @@ function createDustServer(options = {}) {
   server.dustPersistence = persistence;
   server.dustStateFile = persistence ? persistence.file : null;
   server.dustSave = () => (persistence ? persistence.flush() : false);
+  // Installed by the server.js CLI once its graceful shutdown() is ready. Null
+  // here so `/stopserver` in an embed/test never terminates the process.
+  server.dustRequestShutdown = null;
 
   const originalClose = server.close.bind(server);
   // Every existing close path (tests, embedders, wrappers) saves first. Active

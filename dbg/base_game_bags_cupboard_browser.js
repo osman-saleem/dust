@@ -1032,7 +1032,7 @@ async function installHelpers(p) {
       !!cup1.collider && cup1.collider.active === true && cup1.collider.inColliders === true && cup1.collider.t === 4 && Math.abs(cup1.collider.y0 - f1.top) < 1e-6 && Math.abs(cup1.collider.y1 - (f1.top + 1.68)) < 1e-6 && bCupOk && bCup && bCup.owner === aId && bCup.authorized.length === 0,
       cup1 && { mesh: cup1.mesh, spec: cup1.spec, sorted: cupSz, collider: cup1.collider, bCup, bCupOk });
 
-    // Second cupboard within 100 m (on F2) → preview invalid reason + place false; raw op → server cupboard_too_close.
+    // Second cupboard within 60 m (on F2, ~24 m away) → preview invalid reason + place false; raw op → server cupboard_too_close.
     const cup2aim = await ev(A, async ({ f2 }) => {
       const I = __island;
       const stand = [f2.x, f2.z + 2.7];
@@ -1049,7 +1049,7 @@ async function installHelpers(p) {
     await rawOp(A, 'deploy:add', { nid: 9002, type: 'tool_cupboard', data: { hostNid: f2.id, x: f2.x, z: f2.z, base: +f2.top.toFixed(4), yaw: 0, supportType: 'foundation_sq' } });
     await sleep(450);
     const cup2srv = await ev(A, () => ({ n: __island.cupboards.all.length, inv: window.__pb.cnt('tool_cupboard'), reject: __island.multiplayer.stats.lastDeployReject, chat: __island.multiplayer.chat.messages.slice(-3).map((m) => m.text) }));
-    check("second Tool Cupboard on F2 (~24 m away, <100 m): preview is invalid ('too close to another Tool Cupboard'), deploy.place() is false with no record/item consumed; raw deploy:add is rejected by the server as cupboard_too_close",
+    check("second Tool Cupboard on F2 (~24 m away, <60 m min separation): preview is invalid ('too close to another Tool Cupboard'), deploy.place() is false with no record/item consumed; raw deploy:add is rejected by the server as cupboard_too_close",
       !!cup2aim.pv && cup2aim.pv.valid === false && cup2aim.pv.reason === 'too close to another Tool Cupboard' && cup2aim.ghost === true && cup2aim.ghostKind === 'tool_cupboard' && cup2aim.ok === false &&
       cup2aim.before.n === 1 && cup2aim.after.n === 1 && cup2aim.before.inv === 1 && cup2aim.after.inv === 1 &&
       cup2srv.n === 1 && cup2srv.inv === 1 && cup2srv.reject && cup2srv.reject.reason === 'cupboard_too_close' && cup2srv.chat.some((t) => /Placement rejected: cupboard too close/.test(t)),
@@ -1120,7 +1120,7 @@ async function installHelpers(p) {
     const chestX = chestRes.placed[0] && chestRes.placed[0].ok ? chestRes.placed[0] : null;
     const chestY = chestRes.placed[1] && chestRes.placed[1].ok ? chestRes.placed[1] : null;
     const bChestSeen = (chestX && chestY) ? await waitFor(B.page, (uids) => uids.every((u) => __island.deploy.chests.some((c) => c.netUid === u)), [chestX.uid, chestY.uid], 6000) : false;
-    check('while A is authorized, two Chests are placed on F2 at z+0.65 / z-0.65 (authorized placement allowed inside the 50 m radius): ownership A, B sees both, chest stack 2->0',
+    check('while A is authorized, two Chests are placed on F2 at z+0.65 / z-0.65 (~24 m from C1, inside the 30 m radius; authorized placement allowed): ownership A, B sees both, chest stack 2->0',
       chestX && chestY && chestRes.pv.every((p) => p && p.valid && p.type === 'chest' && p.supportType === 'foundation_sq') && chestRes.chestCount === 2 && chestRes.invAfter === 0 && bChestSeen, chestRes);
     // Put items into Y via server-authoritative chest:set; then verify both pages see the contents.
     if (chestY) {
@@ -1254,7 +1254,7 @@ async function installHelpers(p) {
       clearAfter.chatCount === chatNBeforeClear, { clearAfter, clearAfterB, radClearOpen, hov1, chatNBeforeClear });
 
     // ==================== 10. build gate while A unauthorized ================
-    // Find a clean foundation candidate inside 50 m whose ONLY block (unauthorized) is the cupboard gate.
+    // Find a clean foundation candidate inside 30 m whose ONLY block (unauthorized) is the cupboard gate.
     const gateScan = await ev(A, ({ f1, f2, aId }) => {
       const I = __island, B = I.build, rec = I.cupboards.all[0];
       const orig = rec.authorized.slice();
@@ -1288,7 +1288,7 @@ async function installHelpers(p) {
         return { v: { ok: v.ok, reason: v.reason }, r: { ok: r.ok, reason: r.reason || null }, before, after: { pieces: B.pieces.length, wood: window.__pb.cnt('wood') }, dist: +Math.hypot(cand.x - f1.x, cand.z - f1.z).toFixed(1) };
       }, { cand: gateCand, f1 });
     }
-    check('after Clear, A is unauthorized inside the 50 m radius: build.validate + build.placeAt for a clean new foundation inside the radius are refused with reason \'requires Tool Cupboard authorization\', no piece added, no wood charged',
+    check('after Clear, A is unauthorized inside the 30 m radius: build.validate + build.placeAt for a clean new foundation (6-14 m from C1) inside the radius are refused with reason \'requires Tool Cupboard authorization\', no piece added, no wood charged',
       !!gateCand && gateScan.restoredAuth.length === 0 && !!gateA && gateA.v.ok === false && gateA.v.reason === 'requires Tool Cupboard authorization' && gateA.r.ok === false && gateA.r.reason === 'requires Tool Cupboard authorization' &&
       gateA.before.pieces === gateA.after.pieces && gateA.before.wood === gateA.after.wood && gateA.dist >= 6 && gateA.dist <= 14, { gateCand, gateScan, gateA });
 

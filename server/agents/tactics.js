@@ -293,8 +293,9 @@ class TacticalRuntime {
   }
   _startMove(st, rec, goal) {
     if (this._shared()) {
-      const policy = st.order === 'retreat' || st.status === 'retreating' ? 'leave-open' : 'close';
-      const res = this.runtime.activities.requestMove(rec, goal, { speed: 3.2, doorPolicy: policy });
+      // Every tactical move (including retreat/evade) closes the door behind
+      // the bot; no tactical state leaves a base door open (owner feedback).
+      const res = this.runtime.activities.requestMove(rec, goal, { speed: 3.2, doorPolicy: 'close' });
       if (!res.ok) return false;
       st.goal = res.goal ? { x: res.goal.x, z: res.goal.z } : { x: goal.x, z: goal.z }; st.orderedNav = true; return true;
     }

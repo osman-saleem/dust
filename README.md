@@ -3,6 +3,20 @@
 Dust is a Three.js island survival and building game. It now runs as a shared
 multiplayer world over WebSockets.
 
+> **Owner feedback round (2026-12-25, owner-trial branch `feature/owner-feedback-round`):**
+> fifteen follow-up fixes are implemented and verified on the branch, awaiting
+> owner trial: bots close doors and eat/forage real food, fill both furnace ore
+> slots, build more furnaces and never a 2×1 base for teams of 3+, idle bots
+> take real work under strategy auto, the Tool Cupboard protection radius is
+> **30 m** (60 m spacing), a new **Half Wall** building block exists for all
+> four tiers with LODs and appears in generated bases, triangle foundation
+> sides block the player, zero hunger/water drains 1 health/s, fall damage is
+> height-based, `/team_create` and `/stopserver` exist, chat scrolls,
+> Bow/Arrow recipes and crafting categories are updated, and inventory
+> drag/drop supports stack merging, middle-click half-splits, shift-click
+> transfers and click-positioned ghosts. See the final README section
+> “Owner feedback round (2026-12-25)” for details and probe evidence.
+
 > **Plan for bots after navigation:** [`docs/living-bot-plan.md`](docs/living-bot-plan.md)
 > — what to reuse, what must change, and the ordered slices for shared movement,
 > physical blueprint construction, discovery and survival, universal combat,
@@ -15,8 +29,8 @@ multiplayer world over WebSockets.
 > Pickaxe, a full real-model inventory icon audit, Sleeping Bags (death-screen
 > respawn list, 5-minute cooldown + 100 m propagation, server-authoritative
 > random beach respawn, hold-E Rename/Give, Hammer pickup), Tool Cupboard
-> (foundation/floor only, 50 m build-authorization protection, hold-E
-> Authorize/Deauthorize + Clear, 100 m no-overlap, never pickable) and Hammer
+> (foundation/floor only, 30 m build-authorization protection, hold-E
+> Authorize/Deauthorize + Clear, 60 m no-overlap, never pickable) and Hammer
 > pickup of every other owned deployable are in place. Slice A/B are retrofitted:
 > ordinary builders start with Rock + Torch, bootstrap Stone Axe + Stone
 > Pickaxe, build a ≥1×2 target (default `compact` 1×2 bunk) and must physically
@@ -135,7 +149,7 @@ the invariants the probes pin down:
   placement/ghost/collision/replication/save path; owned by its placer's stable
   player id. Model is a rolled olive bedroll (0.95 × 1.9 × 0.26 m); low
   walk-over silhouette (no blocking collider); the Tool Cupboard is the only
-  deployable that blocks a bag's placement via the 50 m rule.
+deployable that blocks a bag's placement via the 30 m rule.
 - **Death screen:** the bottom strip lists **all sleeping bags owned by the
   dying player and only theirs** (name, `Available`, or `Cooldown m:ss` with a
   live countdown; on-cooldown buttons disabled). `#respawn-btn` (“RESPAWN AT
@@ -177,8 +191,8 @@ the invariants the probes pin down:
   whole 1.15 × 0.70 m footprint at the reported base height; bare ground is
   rejected `not_on_foundation`). Height 1.68 m with a matching solid collider.
   Born owned by the placer, **nobody is authorized at placement** (client
-  `authorized` lists are ignored). Two cupboards must stay ≥ **100 m** apart
-  (50 m protection circles must not intersect) — a second placement is
+`authorized` lists are ignored). Two cupboards must stay ≥ **60 m** apart
+(30 m protection circles must not intersect; 2 × 30 m) — a second placement is
   rejected `cupboard_too_close`. The Tool Cupboard can never be picked up.
 - **Authorization:** a persisted, server-owned list of stable player ids
   (`rec.authorized`). Any player may authorize themselves with **E** on the
@@ -190,7 +204,7 @@ the invariants the probes pin down:
      it anyway is refused privately (`not_authorized`) and the server enforces
      that only a currently authorized player can clear. `cupboard:set`
      broadcasts the sanitized list to everyone.
-- **50 m protection gate (server-authoritative):** `build:add`,
+- **30 m protection gate (server-authoritative):** `build:add`,
   `build:upgrade`, every `deploy:add` kind (doors, ladders, furniture, bags,
   cupboards) and `deploy:pickup` are rejected `cupboard_unauthorized` when the
   placement/pickup target lies inside a covering cupboard's radius and the
@@ -321,6 +335,7 @@ back to gameplay as with ordinary chat):
 ```text
 /spawnbot              spawn a standing bot named Scout
 /spawnbot Nova Prime   spawn a bot with a custom display name
+/team_create [size] [name]   spawn [size] bots in a line on the aimed dry ground (default 4) and assign every one to team [name] (default Squad; name is one 1-24 char token of letters, digits, _ or -)
 /work                  beside an ore node, spawn a Miner with a visible job
 /work Rigin            same, with a custom bot name
 /help                  list the available commands
@@ -333,6 +348,7 @@ back to gameplay as with ordinary chat):
 /groupbuild [compact|shed|lodge|townhouse|tower|auto] [seed]   make ALL free ordinary starter bots one work crew and build a base where you look (no nearby resources required; they explore, find and bootstrap)
 /team <botId> <teamId>                               reassign an existing bot to a 1-24 character team id (two ordinary groups in one room)
 /teambuild <teamId> [compact|shed|lodge|townhouse|tower|auto] [seed]   same as /groupbuild, limited to ordinary starter bots on that team
+/stopserver                                         save world state cleanly through the same flush path as Ctrl+C/SIGTERM, then shut the server down (operators only)
 /strategy [status [teamId]]                        show Slice E group beliefs, base evidence, intents, decision reasons, team armament, armory bills, registered fighters, kills/loot and raid phase
 /strategy auto <teamId> on|off                     enable/disable automatic scouting, strategy and adaptive raids for that team
 /strategy scout <teamId> [targetTeamId] [trips]    order real LOS scouting trips (default 3)
@@ -354,7 +370,7 @@ back to gameplay as with ordinary chat):
 
 ### Base blueprints (`/basegen`)
 
-Aim at dry open ground, press **T**, type `/basegen [style] [seed]`, and press **Enter**. Generation is terrain-first: seeded normal layouts (`auto`, `shed`, `lodge`, `townhouse`, `tower`) are tried first and can rotate toward uphill ground, use deep per-foundation terraced stone skirts on a slope, and slide their anchor along your aim away from you when the full footprint would otherwise spawn through you. The reply reports any slide. If no shared-floor layout fits within those limits, it falls back to a real one-foundation `hut` with a terrain-following top/plinth and an uphill-facing door when needed; its furnace and small chest now sit fully inside with a clear center entry lane. It refuses only when even that one foundation/entry cannot fit (water, bounds, buried doorway, live obstruction or world limits), and places everything or nothing. Normal bases keep sealed walls, real doors/airlocks, supported multi-storey stairs with open stairwells, furnace/chest/door requirements and optional furniture spots validated when full. Everything is ordinary replicated/persistent world state. Blueprint data, terrain rules, future `expandbase` hooks and tests are in [docs/base-blueprints.md](docs/base-blueprints.md). This branch does not add bot construction planning/actions or an expansion command.
+Aim at dry open ground, press **T**, type `/basegen [style] [seed]`, and press **Enter**. Generation is terrain-first: seeded normal layouts (`auto`, `shed`, `lodge`, `townhouse`, `tower`) are tried first and can rotate toward uphill ground, use deep per-foundation terraced stone skirts on a slope, and slide their anchor along your aim away from you when the full footprint would otherwise spawn through you. The reply reports any slide. Normal generated bases now require **at least two ground-floor furnaces** (scaled with the crew the base is for: 2 for 1–3, 3 for 4–7, 4 for 8–11, 5 for 12–15, 6 for 16, clamped by real tile packing) and place a ring of **1.5 m Half Wall parapets** on the outer edges of the top roof; the /basegen sandbox still permits the explicit 1×2 `compact` bunk (one furnace, no half walls) and the sandbox-only `hut`. On a bot build request a team of **3 or more** never gets the 2×1 compact bunk: explicit `compact` is refused and auto/downgrade chains drop compact, so the crew must fit a larger generated base or the command refuses honestly (aim at a larger open dry patch). Normal bases keep sealed walls, real doors/airlocks, supported multi-storey stairs with open stairwells, furnace/chest/door requirements and optional furniture spots validated when full. Everything is ordinary replicated/persistent world state. Blueprint data, terrain rules, future `expandbase` hooks and tests are in [docs/base-blueprints.md](docs/base-blueprints.md).
 
 ### Bot showcase commands (`/tactics`, `/base`, `/mission`, `/campaign`)
 
@@ -1143,12 +1159,27 @@ overlap.
   integrated exact −1,−1,−10 per-minute deltas and clamp0. Updated
   `node dbg/task19_vitals.js` to expect draining near-full hunger/water while
   retaining all health/death assertions: PASS 28/28. `node
-  dbg/task62_berries.js` again PASS 14/14. Not added: starvation/dehydration
-  damage or separate thirst drinking. (The later owner-requested berry change
+  dbg/task62_berries.js` again PASS 14/14. (The later owner-requested berry change
   below does add +5 water restoration per berry, exactly equal to its +5 hunger.)
+- **Zero-need exposure (owner feedback item 8):** when hunger and/or water reaches
+  0, health drains at **1 point per second total** (both at 0 is still 1/s, not
+  2/s) until death; health clamps at 0 and never goes negative. A single empty
+  need reports `starvation` or `dehydration`, both empty reports `exposure`,
+  with clear death-screen messages. Bots use the same shared zero-need helpers
+  server-side; a bot that starves dies, drops its carried loot and leaves the
+  roster. Respawn restores all three vitals to 100. Humans remain
+  client-authoritative for vitals (like the existing hunger/water decay); bots
+  are server-authoritative.
+- **Fall damage (owner feedback item 9):** damage is based on the real vertical
+  drop from takeoff height to landing height, not impact speed. Falling one
+  wall height (**3 m**) or less does **0** damage; falling five wall heights
+  (**15 m**) or more deals **100** (lethal); damage interpolates linearly
+  between them — 6 m = 25, 9 m = 50, 12 m = 75. Flat jumps and ordinary steps
+  do no damage. The shared formula is `DustRules.fallDamageForDrop(meters)`;
+  lethal landings use the normal death/respawn/sync path with cause `fall`.
 
-The HUD provides the live damage/death/respawn path. Arrow hits use it too
-(see below); fall damage remains a separate backlog item.
+The HUD provides the live damage/death/respawn path. Arrow hits and falls use it
+too (see below). Bots still have gravity but no bot fall damage.
 
 ## Arrow combat
 
@@ -2246,24 +2277,38 @@ ingredient chips (missing ingredients tinted pale red), and its per-item time.
 | Category | Recipe | Cost | Output | Time |
 |---|---|---|---|---|
 | Items | Furnace | 200 stone + 100 wood | 1 furnace | 5 s |
+| Items | Sleeping Bag | 30 cloth | 1 sleeping bag | 5 s |
+| Items | Chest | 250 wood | 1 chest | 5 s |
+| Items | Small Chest | 100 wood | 1 small chest | 5 s |
 | Tools | Axe | 100 wood + 75 metal | 1 axe | 5 s |
 | Tools | Pickaxe | 100 wood + 125 metal | 1 pickaxe | 5 s |
+| Tools | Rock | 10 stone | 1 rock | 5 s |
+| Tools | Torch | 10 wood + 5 cloth | 1 torch | 5 s |
+| Tools | Stone Axe | 200 wood + 100 stone | 1 stone axe | 5 s |
+| Tools | Stone Pickaxe | 200 wood + 100 stone | 1 stone pickaxe | 5 s |
 | Construction | Building Plan | 20 wood | 1 plan | 5 s |
+| Construction | Hammer | 100 wood | 1 hammer | 5 s |
 | Construction | Ladder | 300 wood | 1 ladder | 5 s |
 | Construction | Code Lock | 100 metal | 1 code lock | 5 s |
+| Construction | Wood Door | 300 wood | 1 wood door | 5 s |
+| Construction | Metal Door | 250 metal | 1 metal door | 5 s |
+| Construction | Armored Door | 25 high-quality metal | 1 armored door | 5 s |
+| Construction | Tool Cupboard | 1000 wood | 1 tool cupboard | 5 s |
 | Ammo | Gunpowder | 20 sulfur + 30 charcoal | 1 gunpowder | 5 s |
 | Ammo | 9mm | 5 gunpowder + 10 metal | **4** × 9mm bullets | 5 s |
 | Ammo | Rifle Ammo | 5 gunpowder + 10 metal | **3** × rifle bullets | 5 s |
+| Ammo | Arrow | 25 wood + 10 stone | **2** × arrows | 5 s |
 | Weapons | Rifle | 475 metal + 5 high-quality metal | 1 rifle | 5 s |
 | Weapons | Uzi | 200 metal + 10 high-quality metal | 1 Uzi | 5 s |
+| Weapons | Bow | 200 wood + 50 cloth | 1 bow | 5 s |
 | Medical | Bandage | 5 cloth | 1 bandage | 5 s |
 | Weapons | C4 | 2000 gunpowder | 1 C4 | 5 s |
 
-Clothing and Miscellaneous are present, selectable categories with
-nothing craftable yet (an unobtrusive empty-state line is shown). Gunpowder is
-a new stackable inventory item (`ITEMS.gunpowder`, 1000 cap) with a drawn
-powder-heap PNG icon because it has no authored 3D model; ammo yields use the
-existing physical 9mm/Rifle bullet item stacks (128 cap).
+The shared `CRAFT_RECIPES` table has **27 recipes**. Furnace, Chest, Small Chest
+and Sleeping Bag live under **Items**; Bow is under **Weapons** and Arrow under
+**Ammo**. Clothing and Miscellaneous remain selectable categories with nothing
+craftable yet (an unobtrusive empty-state line is shown). Ammo yields use the
+existing physical 9mm/Rifle/Arrow item stacks (128/128/1000 caps).
 
 - **Queue rules.** Clicking an affordable recipe consumes its exact listed
   inventory ingredients immediately and appends one job per click to a FIFO
@@ -2332,8 +2377,13 @@ prop, held viewmodel, ground drop and icon render.
   `Small Chest`, zero-radius plain squares `rgba(225,228,228,.20)`, no extra
   labels/buttons). Real drag/drop transfers stacks between inventory and
   chest, merges matching items up to their stack caps, refuses different
-  occupied items, and allows chest↔chest rearrangement/swap. Right-click is
-  not required: drag the stack. **Tab/E** close it to camera control;
+  occupied items, and allows chest↔chest rearrangement/swap. Left-dragging a
+  stack onto a non-full same-item stack merges them (overflow stays in the
+  source); middle-click dragging carries half the stack (`ceil(n/2)`, source
+  keeps `floor(n/2)`); Shift-click auto-transfers a stack between inventory and
+  an open chest/small chest/furnace/backpack as far as it fits; the picked-up
+  ghost appears under the cursor on mouse-down before any movement. **Tab/E**
+  close it to camera control;
   **Esc** closes it and opens OPTIONS like every other core UI. The lid lifts
   locally while open. The inventory rectangles/title/hotbar are pixel
   identical before and during chest UI, and chest panels are responsive.
@@ -6626,3 +6676,279 @@ The owner's updated `assets/operator/operator_grip_overrides.json` (version 2,
 committed on its own as **`fc87341`** (`chore(operator): update grip overrides
 from owner tuning`) and pushed to `origin/feature/bot-slice-e` before the other
 follow-up work, so it is independently reviewable.
+
+## Owner feedback round (2026-12-25, `feature/owner-feedback-round`)
+
+Fifteen follow-up items from the owner. The branch is for **owner trial**; the
+primary checkout was not modified. Earlier sections above describe the history
+at the time they were written, so where they say "no starvation damage",
+"fall damage backlog", "50 m cupboard" or "10 build pieces", this section and
+the live shared tables are authoritative.
+
+### 1. Bots close doors behind them
+
+Every normal, defensive and retreat/evade movement now uses `doorPolicy: close`.
+Previously a route that found a door **already open** marked the gate done and
+walked through without closing it; now the walker adopts that door with a real
+lease, crosses, and closes it behind itself. Cancelling/failing or replanning
+while holding an open door starts a real close action (or hands the open door
+to a queued waiter, which adopts/closes it). A bot that dies/despawns cannot
+act, so an open door with no waiter may remain open — the only unavoidable
+case. A locked door the bot is not authorized for cannot be closed by it.
+New events: `nav:door_adopted_open`, `nav:door_close_handoff`,
+`nav:terrain_start_recovered` (bots in a doorway threshold recover to a nearby
+same-level graph node instead of freezing). Probes: `owner_feedback_bots_unit`
+A1–A6, `idle_home_unit`, `nav_interior_unit`, `work_crews_unit`,
+`construction_b_unit`.
+
+### 2. Bots use both furnace ore slots
+
+`server/furnace.js` now has pure dual-slot loading helpers
+(`planFurnaceOreLoads`, `furnaceOreLoadCapacity`, `furnaceOreSlotCaps`). A
+BaseManager bill or construction smelt emits explicit `loadFurnace` steps with
+`slot: 0` / `slot: 1` and splits one ore load across both real slots (e.g. 200
+metal ore → 100 + 100); it never mixes different ores in one slot and tops up
+a matching existing stack. Smelt capacity is `2 × MAX_STACK` (2000) per run;
+oversized plans smelt the chunk that fits and the next plan iteration covers
+the remainder. A second burn is not started when the previous burn's output is
+already sitting in the chest. Verified physically including both slots loaded,
+simultaneous smelting, output/charcoal and a real 200-ore bill in
+`owner_feedback_bots_unit` F1–F3, updated `smelt_bill_unit`/`raid_package_unit`.
+
+### 3. More furnaces; no 2×1 base for teams of 3+
+
+- Every generated multi-tile blueprint requires **at least two ground-floor
+  furnaces** on distinct tiles; the target scales with the team the base is
+  for: **2** for sizes 1–3, **3** for 4–7, **4** for 8–11, **5** for 12–15,
+  **6** for 16 (clamped by the chosen footprint's real whole-tile packing
+  capacity). Compact remains the explicit 1×2, 10-piece, 1-furnace, 5-required
+  -slot minimum for solo/duo teams only; the sandbox hut is unchanged.
+- `/buildrequest` uses the living bots on the assigned builder's team;
+  `/groupbuild` uses the crew count; `/teambuild` / `team:<id>` uses
+  `max(crew count, living bots on that team)`. For team size **>= 3** explicit
+  `compact` is refused, compact is removed from the auto/downgrade chains, and
+  if no larger generated base fits the aimed terrain the command fails honestly
+  instead of silently creating a 2×1. `/basegen` sandbox may still place
+  `compact` (it is not a bot build).
+- 4-bot `/groupbuild shed` therefore selects a 42-piece 3×3 shed with 3
+  furnaces and 12 roof-edge half-wall parapets; `owner_feedback_basegen_unit`
+  covers compact refusal, auto selection, teambuild and no-fit paths. The exact
+  reported case `/team_create 6 4` then `/teambuild 4 tower` is pinned too: it
+  now selects the generated tower (115 pieces, 3 required furnaces, 12 half-wall
+  parapets, crew 6), never the old compact 2×1 downgrade. The old code had no
+  team-size input and its tower chain was `tower → townhouse → lodge → compact`,
+  so a failed larger fit silently fell all the way back to a 2×1 bunk.
+
+### 4. Bots gather food
+
+Discovery's survival state machine now handles working bots as well as idle
+ones. At `min(hunger, water) <= 35` (and not in combat/defence) a bot safely
+interrupts its worker order, eats carried berries, and if it lacks enough food
+goes to a **known ripe berry bush** (claimed from its own/team knowledge) or
+walks a real search around its current position, picks real slices through the
+authoritative `pick_berry` action, eats via the authoritative `eat` action
+until `>= 60`, then resumes the **same** interrupted order. It picks/eats a
+bounded number of trips (6) with a 45 s travel timeout and 15 s retry cooldown;
+targets are only temporarily failed on preemption, never marked gone. A world
+with no real berry bushes keeps the old behavior. Verified in
+`owner_feedback_bots_unit` S1–S3 and 17/17 overall, plus updated `slice_c_unit`.
+
+### 5. Tool Cupboard protection radius = 30 m
+
+`TOOL_CUPBOARD_RADIUS` is **30 m**; the minimum spacing between two cupboards
+is **60 m** (`TOOL_CUPBOARD_MIN_SEPARATION`, two 30 m circles touching). The
+same shared constants drive client previews, hold-E radial readouts, the
+authoritative `_cupboardGate` on `build:add`/`build:upgrade`/every
+`deploy:add`/`deploy:pickup`, tests and docs. Sleeping-bag cooldown propagation
+remains 100 m.
+
+### 6. Half Wall building block (all tiers, LODs, base generation)
+
+- `shared/building-pieces.js` appends the 11th structural piece
+  **`half_wall` / "Half Wall"**: shape/builder wall-like, **1.5 m** tall
+  (`HALF_WALL_HEIGHT`), **1× wall cost** per tier — Wood 200, Stone 300,
+  Metal 200, HQM 20 — C4 hits 1/2/4/8. It is the 11th build-radial wedge.
+- Full high-detail visuals exist for all four tiers (wood boards/rails/brace,
+  stone masonry + capstones, riveted metal plates/strap, HQM panels + gold trim)
+  plus a shared far-LOD slab (`3.0 × 1.5 × 0.25 m` at base+0.75) swapping at the
+  existing 40 m `BUILD_LOD_DISTANCE`. Tier/detail/LOD keys:
+  `half_wall|<tier>` and `half_wall|lod`.
+- Placement snaps to foundation/floor edges and stacks on wall or half-wall
+  tops: half-on-half, wall-on-half, half-on-wall and wall-on-wall heights are
+  computed from `pieceHeight`. It blocks bodies to 1.5 m (solid to cap in
+  nav/combat/container reach), has a walkable cap, the same stability contract
+  (`link .95 / load .050`), costs/upgrades/C4 like a wall, and is built by both
+  human and authoritative bot action paths (roof-hosted parapets use
+  `roof: true` so the builder stands on the storey below). Half walls do not
+  enclose a room for interior-container purposes and do not count as full walls
+  for doorways/windows/stair anchors.
+- **Base generation:** every generated normal base gets a ring of **12–20
+  roof-edge half-wall parapets** on outer edges of the top roof (validation,
+  stability, materialisation, stepped plans and bot build orders all include
+  them). Compact and sandbox hut have no half walls. Stepped plans shift
+  parapets with their roof. `dbg/owner_feedback_building_unit.js` 43/43,
+  `building_tiers_unit` 38/38, `base_blueprints_unit` 48/48,
+  `stepped_foundations_unit` 59/59, `owner_feedback_basegen_unit` **10/10**
+  (including the exact 6-bot `/teambuild 4 tower` regression).
+  Real-Edge screenshots inspected and kept as tracked evidence:
+  `dbg/owner_feedback_half_wall_radial.png`,
+  `dbg/owner_feedback_half_wall_tiers.png`.
+
+### 7. Triangle foundation sides now have hitboxes
+
+Root cause: the client registered triangle polygon colliders as `t: 5` without
+`x/z`, so `colliderGridCells`/`addCollider` bucketed them at a `NaN` cell and
+`nearbyColliders` never returned them. Triangle foundation and triangle floor
+colliders now carry their centroid `x/z`; the collision grid additionally
+derives a polygon centroid + bounding half-extents as a robust fallback, and
+removal uses the same multi-cell footprint. The camera/body now collides with
+all three sides while the top remains walkable. Verified for all 3 sides of
+both triangle foundation and triangle floor in
+`owner_feedback_building_unit.js` plus the real Edge frame
+`dbg/owner_feedback_triangle_foundation.png`.
+
+### 8. Zero hunger/water drains health 1/s
+
+See “Health, water, and hunger” above. Shared helpers:
+`zeroNeedActive`, `zeroNeedDeathCause`, `zeroNeedDrain`,
+`zeroNeedExposureSeconds`, `ZERO_NEED_DRAIN_PER_SECOND = 1`. Client survival and
+server bots use the same formula; death messages are `You starved.`,
+`You died of thirst.`, `Hunger and thirst claimed you.`; respawn resets all
+state. Probes: `owner_feedback_survival_unit.js` 31/31 (including real client
+17g VM, real AgentRuntime/Room bots, exact 100 s death boundary, loot drops)
+and alt-port `owner_feedback_survival_browser.js` 18/18; `task63_survival_rates`
+12/12.
+
+### 9. Fall damage
+
+See “Health, water, and hunger” above. `FALL_DAMAGE_SAFE_HEIGHT = 3`,
+`FALL_DAMAGE_LETHAL_HEIGHT = 15`, `FALL_DAMAGE_MAX = 100`,
+`fallDamageForDrop(drop)` (linear 100·(drop−3)/12, clamped 0..100, 100 at
+>=15 m). Client physics records takeoff height on jump/walk-off and applies
+damage at landing through `damagePlayer(damage, 'fall')`; normal flat jumps
+produce drop 0. Real-Edge physics drops 3/6/9/12/15/60 m verified in
+`owner_feedback_survival_browser.js` (0/25/50/75/100/100 damage; lethal fall
+replicates to observers); debug hook `__island.survival.fall`.
+
+### 10. Idle bots under strategy auto take real work
+
+Once a team's armament is complete and there is no close hostile contact /
+active scout / defence / mission / construction / tactical ownership, an idle
+strategy-auto member waits a 3 s grace and then takes low-priority, pre-emptible
+Discovery work: **food first** (eat/forage until needs >= 60 and reserve >= 2),
+else gather wood/stone/cloth from known targets and haul surplus to the team
+chest. Real worker orders always pre-empt the fallback; pre-empted auto work is
+not marked gone and resumes afterwards. Non-auto idle home recovery is
+unchanged. `owner_feedback_bots_unit` A1–A6, `idle_home_unit` 9/9,
+`slice_e_unit` 24/24, `work_crews_unit` 11/11.
+
+### 11. `/team_create [size] [name]`
+
+Operator-only (like every slash command). Defaults: size **4**, team
+**Squad**; size is a whole number 1–64 limited by remaining bot slots (64
+total); name uses the same single-token `^[A-Za-z0-9_-]{1,24}$` rule as
+`/team` (letters, digits, underscore or hyphen; no spaces). `/team_create 3 Red`
+spawns 3 bots on team `Red`; `/team_create 5` spawns 5 on team `Squad`.
+Bots spawn in a line along the horizontal right vector, centred on the aimed
+dry ground, **1.4 m** apart, each an ordinary Rock + Torch starter bot named
+`<name> 1..N` with `teamId = [name]`, facing the placer. Every line slot is
+checked inside the island on dry ground before any bot is created; any failure
+rolls back already-created bots (all-or-nothing). The client attaches the
+centre-screen look-ray target for `/team_create`. Unit + real-Edge probe:
+`owner_feedback_commands_unit.js` 25/25, `owner_feedback_commands_browser.js`
+16/16 (`/team_create 3 Red` replicated to a second page).
+
+### 12. Chat scrolling
+
+`#chat.open` and its `#chat-log` accept pointer input; wheel over the open log
+scrolls the log (deltaY, line/page deltas converted) with `preventDefault` and
+no camera/build-wheel leak. New messages auto-scroll only when the reader is
+already at the bottom; otherwise their scroll position is preserved. While
+chat is open, **PageUp/PageDown/Home/End** scroll the log. T/Escape/Enter/Tab
+behaviour is unchanged. Verified with real wheel events and screenshots in
+`owner_feedback_commands_browser.js` 16/16.
+
+### 13. Bow/Arrow recipes and crafting categories
+
+`CRAFT_RECIPES` (27 total): **Bow** = 200 wood + 50 cloth → 1 Bow (Weapons);
+**Arrow** = 25 wood + 10 stone → **2** Arrows (Ammo); **Furnace, Chest, Small
+Chest** (and Sleeping Bag) are in **Items**. The crafting UI renders categories
+and cards from the shared tables, so no parallel UI table exists. The crafting
+table above is updated; `owner_feedback_commands_browser.js` exercises the real
+Q menu in Items/Weapons/Ammo/Construction.
+
+### 14. Inventory drag/drop improvements
+
+Implemented in stage 09's shared transfer toolkit and used by inventory, chest,
+small chest, furnace and backpack:
+
+- **Stack merge:** left-dragging a non-full stack onto a non-full same-item
+  stack combines up to the stack cap; leftover stays in the source (or in the
+  container stack when dragging out). A full same-item target is a no-op;
+  different-item swap behaviour is unchanged.
+- **Middle-click half-split:** middle-dragging carries `ceil(n/2)` while the
+  source immediately keeps `floor(n/2)` (so a 1-item stack carries 1 and
+  leaves 0). Works inventory↔inventory, inventory↔chest, chest→chest,
+  inventory→furnace fuel/ore and inventory↔backpack. Overflow returns to the
+  source; dropping on a different occupied item or outside cancels and restores
+  the carried half; closing the container / dying also restores it losslessly.
+  Burning-furnace splits publish the reduced base at mouse-down so server ticks
+  cannot duplicate the carried half; cancel restores the split base and ON
+  state.
+- **Shift-click auto-transfer:** with a chest, small chest, furnace or backpack
+  open, Shift-click an inventory stack to fill matching stacks then empty slots
+  in the open container (wood→fuel; ore→matching ore stack then free ore slot;
+  never into output slots). Shift-click a container stack to transfer into the
+  inventory (matching stacks then hotbar-first empty slots). Remainder stays at
+  the source. Shift-click never starts a drag or changes the selected hotbar
+  unless the selected slot's stack actually moved.
+- **Ghost at mouse-down:** all drag sources set the ghost's `left/top` from the
+  click coordinates before any mousemove, so the picked-up icon appears under
+  the cursor immediately.
+- Verification: serverless VM probe `owner_feedback_inventory_unit.js` 63/63
+  and real-Edge probe `owner_feedback_inventory_browser.js` 73/73 (requires
+  `BASE_URL` to an alt-port server, deliberately refuses to default to 8021).
+  Existing `task66_hotbar_swap` 10/10, `task57_chests_free_deployables` 47/47,
+  `task16_furnace_tab` 14/14. (Older `task9_inventory` has two pre-existing CSS
+  colour-token expectation failures; `task26_death_backpack` has four stale
+  legacy-kit fixture expectations — neither is caused by transfer behaviour.)
+
+### 15. Safely stopping the server
+
+**Killing the Node process abruptly is not safe.** Ctrl+C / SIGINT / SIGTERM
+(and Windows SIGBREAK) already call the graceful path in `server.js`:
+`server.dustShutdown()` synchronously flushes the complete world state, closes
+WebSockets/HTTP and flushes room stashes. A forced kill (`taskkill /F`,
+TerminateProcess, power loss) skips that and can lose state written since the
+last snapshot (500 ms debounce / 15 s autosave).
+
+The new operator-only **`/stopserver`** sends a private confirmation, waits a
+bounded 250 ms so the reply is delivered, then invokes that exact same
+`dustShutdown` path and exits cleanly. In a plain `Room`/`app` with no CLI
+shutdown handler it refuses honestly (`shutdown_unavailable`) and stops
+nothing. The real CLI probe in `owner_feedback_commands_unit.js` starts a child
+server with a huge debounce/autosave interval, changes the clock, runs
+`/stopserver`, and confirms the reply, clean exit 0 and a flushed state file.
+
+### Verification for the round
+
+- New probes: `owner_feedback_bots_unit.js` 17/17, `owner_feedback_building_unit.js`
+  43/43, `owner_feedback_basegen_unit.js` 10/10, `owner_feedback_survival_unit.js`
+  31/31, `owner_feedback_commands_unit.js` 25/25,
+  `owner_feedback_inventory_unit.js` 63/63.
+- Alt-port real-Edge probes: `owner_feedback_commands_browser.js` 16/16,
+  `owner_feedback_survival_browser.js` 18/18,
+  `owner_feedback_inventory_browser.js` 73/73, plus the building screenshots
+  above. Command evidence kept as `dbg/owner_feedback_chat_scrolled.png` and
+  `dbg/owner_feedback_crafting_items.png`. Port 8021 and the owner's live state
+  were never touched.
+- Required browser suite (`task1_hq_metal`, `task2_item_models`, `task3_furnace`,
+  `task13_multiplayer`) was **not run** on 8021 because the owner's live server
+  occupied the shared slot; the builder/owner should run it on the trial
+  branch. Known stale probes not updated: `building_tiers_browser.js`,
+  `task8_building_models.js`, `task8_radial_hold.js`,
+  `task23_radial_cursor_repeat.js` still hardcode 10 wedges/40 build combos;
+  `task57_crafting_queue.js` passes catalog/category/queue checks (26/27) but
+  one legacy furnace non-modal Space/close step is stale; `task65_commands` is
+  24/24 with its stale operator fixture fixed; some older browser probes assume
+  the old 20-stack legacy kit.

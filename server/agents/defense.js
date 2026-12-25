@@ -216,7 +216,10 @@ class DefenseRuntime {
   }
   _move(rec, goal) {
     if (!this.runtime.activities || !this.runtime.activities.enabled) return false;
-    const res = this.runtime.activities.requestMove(rec, goal, { speed: 3.4, doorPolicy: 'leave-open' });
+    // Close doors behind defensive moves too (owner feedback: bots left doors
+    // open). A fast combat/evade move still closes the door on the way through;
+    // interrupting it mid-door hands the close to the next waiter (walker).
+    const res = this.runtime.activities.requestMove(rec, goal, { speed: 3.4, doorPolicy: 'close' });
     return !!(res && res.ok);
   }
   _attack(rec, s, target, now) {

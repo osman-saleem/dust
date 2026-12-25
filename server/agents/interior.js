@@ -1,4 +1,5 @@
 'use strict';
+const building = require('../../shared/building-pieces');
 // Container interior access for bots.
 //
 // A chest or furnace placed inside a walled room must be used from inside that
@@ -46,7 +47,11 @@ function levelWalls(room, base) {
   const world = room && room.world;
   if (!world || !world.builds || !finite(base)) return out;
   for (const rec of world.builds.values()) {
-    if (!rec || rec.type !== 'wall' && rec.type !== 'wall_window' && rec.type !== 'wall_doorway') continue;
+    if (!rec || !building.isWallType(rec.type)) continue;
+    // A Half Wall is waist-high (1.5 m): it blocks movement/LOS below its cap
+    // but does not enclose a room. Eye height and reach pass over it, so it
+    // never turns an open balcony/pen into a sealed interior for bots.
+    if (rec.type === 'half_wall') continue;
     const w = wallBarrier(rec);
     if (!w) continue;
     // Walls that enclose this body: they begin at (or just below) the floor
