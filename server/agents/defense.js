@@ -26,6 +26,7 @@ const DEFAULTS = {
 };
 
 function clone(v) { return v === undefined ? undefined : JSON.parse(JSON.stringify(v)); }
+const NO_ENEMIES = Object.freeze([]);
 
 class DefenseRuntime {
   constructor(runtime) {
@@ -36,10 +37,14 @@ class DefenseRuntime {
     this.states = new Map(); // botId -> active defence state (tool-only bots)
     this.alerts = new Map(); // teamId -> Map<targetPlayerId, {targetId,x,y,z,at,until,by}>
     this.sightings = new Map(); // botId -> last-seen visible hostiles (awareness only; no auto aggression)
+    // botId -> newest attacker hit timestamp already turned into a threat.
+    // Survives defence-state forget/end so an old lastHitBy/lastHitAt pair is
+    // not re-processed as a brand new attack after the state is cleared.
+    this.handledHits = new Map();
     this.stats = { observed: 0, threats: 0, alerts: 0, preempts: 0, toolAttacks: 0, toolHits: 0, evades: 0, approaches: 0, coverMoves: 0, resumes: 0, autoArmed: 0 };
   }
   reset() {
-    this.states.clear(); this.alerts.clear(); this.sightings.clear();
+    this.states.clear(); this.alerts.clear(); this.sightings.clear(); this.handledHits.clear();
     this.stats = { observed: 0, threats: 0, alerts: 0, preempts: 0, toolAttacks: 0, toolHits: 0, evades: 0, approaches: 0, coverMoves: 0, resumes: 0, autoArmed: 0 };
   }
   _team(rec) { const t = rec && rec.player && rec.player.teamId; return t && t !== 'neutral' ? String(t) : null; }
@@ -63,14 +68,18 @@ class DefenseRuntime {
     const team = this._team(rec); if (!team) return null;
     const m = this.alerts.get(team); if (!m) return null;
     let best = null;
-    for (const a of m.values()) {
-      if (a.until <= now || a.by === rec.id || a.targetId === rec.id) continue;
+    for (const [key, a] of m) {
+      // Drop expired alert entries while scanning so abandoned threats do not
+      // accumulate forever in the per-team table.
+      if (a.until <= now) { m.delete(key); continue; }
+      if (a.by === rec.id || a.targetId === rec.id) continue;
       const t = this.room.world.players.get(a.targetId);
       if (!t || t.alive === false || !(t.health > 0)) continue;
       const d = Math.hypot(a.x - rec.player.x, a.z - rec.player.z);
       if (d > this.config.assistRange) continue;
       if (!best || d < best.distance) best = { ...a, distance: d };
     }
+    if (!m.size) this.alerts.delete(team);
     return best;
   }
   _tryAutoArm(rec, threat, now) {
@@ -102,25 +111,45 @@ class DefenseRuntime {
     this.stats.observed++;
     if (this.runtime.tactics && this.runtime.tactics.fighters.has(id)) return;
     let s = this.states.get(id) || null;
-    const enemies = this.runtime.worldView ? this.runtime.worldView.enemies(id, { radius: this.config.sightRange }) : [];
-    const visibleEnemies = enemies.filter((e) => e.visible && e.alive).sort((a, b) => a.distance - b.distance);
-    this.sightings.set(id, { at: now, enemies: visibleEnemies.slice(0, 6).map((e) => ({ id: e.id, x: e.x, y: e.y, z: e.z, distance: e.distance, health: e.health })) });
+    const enemies = this.runtime.worldView ? this.runtime.worldView.enemies(id, { radius: this.config.sightRange }) : NO_ENEMIES;
+    // Steady state is "no hostile visible": avoid allocating a filtered/sorted
+    // copy and a new sightings row every 50 ms for every living bot. The
+    // sighting timestamp still advances exactly as before.
+    let visibleEnemies = NO_ENEMIES;
+    if (enemies.length) {
+      visibleEnemies = [];
+      for (let i = 0; i < enemies.length; i++) { const e = enemies[i]; if (e.visible && e.alive) visibleEnemies.push(e); }
+      if (visibleEnemies.length > 1) visibleEnemies.sort((a, b) => a.distance - b.distance);
+    }
+    if (visibleEnemies.length) {
+      this.sightings.set(id, { at: now, enemies: visibleEnemies.slice(0, 6).map((e) => ({ id: e.id, x: e.x, y: e.y, z: e.z, distance: e.distance, health: e.health })) });
+    } else {
+      const prev = this.sightings.get(id);
+      if (prev && prev.enemies.length === 0) prev.at = now;
+      else this.sightings.set(id, { at: now, enemies: [] });
+    }
     const seen = visibleEnemies[0] || null;
     // Awareness is not aggression: merely seeing a hostile team member does
     // not abandon work. A NEW threat exists only after real damage taken or a
     // trusted team callout; an already-engaged defender continues on sight.
+    // Provenance of the current threat: 'sight' (personal line of sight),
+    // 'hit' (real damage metadata) or 'callout' (trusted team alert). Only
+    // sight/damage may publish a team alert (see _recordAlert below).
     let threat = (seen && s && s.active) ? { id: seen.id, x: seen.x, y: seen.y, z: seen.z } : null;
-    if (p.lastHitBy && p.lastHitAt && p.lastHitBy !== id && p.lastHitAt > ((s && s.lastHitAt) || 0)) {
+    let threatSource = threat ? 'sight' : null;
+    const handledHitAt = Math.max((s && s.lastHitAt) || 0, this.handledHits.get(id) || 0);
+    if (p.lastHitBy && p.lastHitAt && p.lastHitBy !== id && p.lastHitAt > handledHitAt) {
       const attacker = this.room.world.players.get(String(p.lastHitBy));
       if (attacker && attacker.alive !== false && attacker.health > 0) {
-        if (!threat) threat = { id: attacker.id, x: attacker.x, y: attacker.y, z: attacker.z };
+        if (!threat) { threat = { id: attacker.id, x: attacker.x, y: attacker.y, z: attacker.z }; threatSource = 'hit'; }
         if (!s) s = this._newState(id);
         s.lastHitAt = p.lastHitAt; s.lastSeen = { x: attacker.x, y: attacker.y, z: attacker.z }; s.lastSeenAt = now;
+        this.handledHits.set(id, p.lastHitAt);
       }
     }
     if (!threat) {
       const a = this._freshTeamAlert(rec, now);
-      if (a) threat = { id: a.targetId, x: a.x, y: a.y, z: a.z, callout: true };
+      if (a) { threat = { id: a.targetId, x: a.x, y: a.y, z: a.z, callout: true }; threatSource = 'callout'; }
     }
     if (threat) {
       const fresh = !s || !s.active || s.threatId !== String(threat.id);
@@ -131,7 +160,16 @@ class DefenseRuntime {
         this.stats.threats++;
         this.runtime.record('defense:threat', { botId: id, threatId: s.threatId, callout: !!threat.callout, fromHit: p.lastHitBy === s.threatId });
       } else { s.lastThreatAt = Math.max(s.lastThreatAt || 0, now); s.lastSeen = { x: threat.x, y: threat.y, z: threat.z }; s.lastSeenAt = now; }
-      this._recordAlert(rec, threat, now);
+      // Only a bot that was actually hit or personally sees the attacker
+      // publishes/extends the team alert. An ally acting on a heard callout
+      // must not re-record it: with two alerted allies each would overwrite the
+      // single per-team alert entry with itself every tick (by:A -> by:B ->
+      // by:A), keeping both in active defence forever after the attacker
+      // leaves line of sight and never resuming their interrupted work.
+      // A callout-heard threat still refreshes the listener's own contact
+      // memory below, so it stays engaged while the caller's alert TTL is
+      // live and then forgets it after forgetMs.
+      if (threatSource !== 'callout') this._recordAlert(rec, threat, now);
       if (this._tryAutoArm(rec, threat, now)) { this.states.delete(id); return; }
       if (fresh) this._preempt(rec, s, now);
       this.states.set(id, s);
@@ -207,8 +245,13 @@ class DefenseRuntime {
       if (a && a.id === s.actionId && a.status === 'done') { this.stats.toolHits++; s.lastAttackAt = now; }
       s.actionId = null;
     }
-    const enemies = this.runtime.worldView.enemies(rec.id, { radius: this.config.sightRange }).filter((e) => e.visible && e.alive).sort((a, b) => a.distance - b.distance);
-    let target = enemies[0] || null;
+    const rawEnemies = this.runtime.worldView.enemies(rec.id, { radius: this.config.sightRange });
+    let target = null;
+    for (let i = 0; i < rawEnemies.length; i++) {
+      const e = rawEnemies[i];
+      if (!e.visible || !e.alive) continue;
+      if (!target || e.distance < target.distance) target = e;
+    }
     if (!target && s.threatId) {
       // A real human attacker is usually neutral in the team relation model;
       // once they have actually hit this bot they are still a visible threat.
