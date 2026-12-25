@@ -243,6 +243,107 @@ function deployRadius(type) {
   return 0.25;
 }
 
+// ---- player-parity body + foundation rules ---------------------------------
+// Client constants (client/stages/01-foundation.js PLAYER_RADIUS/HEIGHT,
+// 10-building-placement.js MAX_SLOPE/MAX_ABOVE_GROUND, 13-deployables.js
+// furniturePlayerClipReason). One shared set of constants for build, place and
+// the construction ledger/worker; no separate bot-only rule table.
+const BODY_RADIUS = 0.6;           // structural conflict circle (client PLAYER_RADIUS)
+const BODY_HEIGHT = 1.8;           // client PLAYER_HEIGHT
+const FURNITURE_BODY_RADIUS = 0.59; // client furniturePlayerClipReason (PLAYER_RADIUS - 0.01)
+const MAX_ABOVE_GROUND = 1.5;      // client MAX_ABOVE_GROUND (snapped/shared foundations)
+const MAX_FOUNDATION_SLOPE = 0.9;  // client MAX_SLOPE (shared level only)
+const NEAR_FOUNDATION_RANGE = 1.5 * BUILD_CELL; // client nearFoundation radius (4.5 m)
+const FOUNDATION_LEVEL_EPS = 0.005;
+
+// The client's terrainUnder(): footprint vertices + centroid + edge midpoints,
+// with slope from 0.5 m central differences. This is the exact sample set the
+// player's computePlacement() uses to decide a foundation's top, NOT a dense
+// internal grid.
+function foundationTerrainFit(poly, heightAt) {
+  if (typeof heightAt !== 'function' || !Array.isArray(poly) || poly.length < 3) return { ok: false };
+  const sample = (x, z) => Number(heightAt(x, z));
+  let high = -Infinity, low = Infinity, slope = 0, cx = 0, cz = 0;
+  for (const p of poly) { cx += p[0]; cz += p[1]; }
+  cx /= poly.length; cz /= poly.length;
+  const pts = poly.map((p) => [p[0], p[1]]); pts.push([cx, cz]);
+  for (let k = 0; k < poly.length; k++) { const a = poly[k], b = poly[(k + 1) % poly.length]; pts.push([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]); }
+  const e = 0.5;
+  for (const [x, z] of pts) {
+    const h = sample(x, z);
+    if (!Number.isFinite(h)) return { ok: false };
+    if (h > high) high = h; if (h < low) low = h;
+    const gx = (sample(x + e, z) - sample(x - e, z)) / (2 * e);
+    const gz = (sample(x, z + e) - sample(x, z - e)) / (2 * e);
+    const s = Math.hypot(gx, gz);
+    if (Number.isFinite(s) && s > slope) slope = s;
+  }
+  if (!Number.isFinite(high) || !Number.isFinite(low)) return { ok: false };
+  return { ok: true, high, low, slope, nominal: high + FOUND_RISE };
+}
+
+// Player foundation top rule for a requested shared blueprint top:
+//  1. free placement: top = local terrain max + 0.3 (0.3 m rise);
+//  2. snapped/shared level beside an existing same-level foundation within
+//     1.5*BUILD_CELL (4.5 m) when the ground is no higher than level-0.02,
+//     the local slope is <= 0.9, top - localMax <= MAX_ABOVE_GROUND (1.5) and
+//     the top is not below the footprint's lowest ground.
+// Anything else is the old looser bot-only "shared top up to relief 4.5" rule.
+function foundationTopRule(poly, x, z, requested, heightAt, builds) {
+  const request = Number(requested);
+  const fit = foundationTerrainFit(poly, heightAt);
+  if (!fit.ok) return { ok: false, reason: 'no_terrain_support', fit };
+  if (!Number.isFinite(request)) return { ok: false, reason: 'bad_position', fit };
+  const localNominal = fit.nominal;
+  if (Math.abs(request - localNominal) <= FOUNDATION_LEVEL_EPS) return { ok: true, mode: 'local', top: request, localNominal, fit, nearSame: null };
+  let nearSame = null;
+  for (const b of builds || []) {
+    if (!b || !b.d || (b.type !== 'foundation_sq' && b.type !== 'foundation_tri')) continue;
+    if (![b.d.x, b.d.z, b.d.top].every((v) => Number.isFinite(Number(v)))) continue;
+    if (Math.hypot(Number(b.d.x) - x, Number(b.d.z) - z) > NEAR_FOUNDATION_RANGE + 1e-9) continue;
+    if (Math.abs(Number(b.d.top) - request) > FOUNDATION_LEVEL_EPS) continue;
+    nearSame = b; break;
+  }
+  const checks = {
+    nearSame: !!nearSame,
+    sharedLevel: !!nearSame && fit.high <= request - 0.02 + 1e-9,
+    slope: fit.slope <= MAX_FOUNDATION_SLOPE + 1e-9,
+    maxAboveGround: request - fit.high <= MAX_ABOVE_GROUND + 1e-9,
+    aboveLowest: request >= fit.low - 1e-6,
+  };
+  if (Object.values(checks).every(Boolean)) return { ok: true, mode: 'shared', top: request, localNominal, fit, nearSame: nearSame.uid || null, checks };
+  return { ok: false, reason: 'bad_ground_fit', fit, detail: {
+    expected: localNominal, got: request, localHigh: fit.high, localLow: fit.low, localSlope: fit.slope,
+    reliefAboveLocalMax: request - fit.high, maxAboveGround: MAX_ABOVE_GROUND, maxSlope: MAX_FOUNDATION_SLOPE,
+    nearSame: nearSame ? (nearSame.uid || true) : null, checks,
+  } };
+}
+
+// A living body's vertical band against a piece [minY, maxY]. Feet up to 10 cm
+// above the top still count as "on" the piece (standing on its footprint);
+// floors overhead do not conflict with a body standing below them.
+function bodyVerticalOverlap(feetY, minY, maxY) {
+  const y = Number(feetY) || 0;
+  return y < maxY + 0.1 && y + BODY_HEIGHT > minY + 0.02;
+}
+function bodyHitsPolys(x, z, polys, r) {
+  for (const poly of polys || []) { if (!Array.isArray(poly) || poly.length < 3) continue; if (polygonDistance(x, z, poly) < r - 1e-6) return true; }
+  return false;
+}
+// Minimum centre distance from a placement target at which the placer's own
+// body is guaranteed clear of the real footprint (box half-diagonal or circle
+// radius + client body radius + a small planning buffer). Ring stances start
+// at or beyond this value; deeper placement uses the exact footprint test.
+function placeSelfClearance(type) {
+  const spec = blueprints.deploySpec(type);
+  if (!spec) return 1.0;
+  const body = FURNITURE_BODY_RADIUS + 0.04;
+  return spec.shape === 'circle' ? spec.radius + body : Math.hypot(spec.width / 2, spec.depth / 2) + body;
+}
+// Ring standoff for a placement approach: clearance plus the navigator's
+// 0.28 m inward goal-snap tolerance, so a snapped stance is still clear.
+function placeStandoff(type) { return placeSelfClearance(type) + 0.33; }
+
 class ActionRuntime {
   constructor(room, runtime) {
     this.room = room;
@@ -844,21 +945,25 @@ class ActionRuntime {
     return missing;
   }
 
-  // Terrain truth under a foundation footprint, sampled exactly like /basegen
-  // (blueprint polygon vertices plus a 0.4 m grid inside or within 3 cm of the
-  // footprint boundary). Returns both the highest and lowest ground sample.
-  _terrainFit(poly) {
-    const sample = this.runtime.worldView && this.runtime.worldView.heightAt;
-    if (typeof sample !== 'function' || !Array.isArray(poly) || poly.length < 3) return { ok: false };
-    const xs = poly.map((p) => p[0]), zs = poly.map((p) => p[1]);
-    const minX = Math.min(...xs), maxX = Math.max(...xs), minZ = Math.min(...zs), maxZ = Math.max(...zs);
-    const points = poly.slice();
-    for (let x = minX; x <= maxX + 1e-6; x += 0.4) for (let z = minZ; z <= maxZ + 1e-6; z += 0.4) {
-      if (pointInPoly(x, z, poly) || polygonDistance(x, z, poly) < 0.03) points.push([x, z]);
+  _heightAt() { return this.runtime.worldView && this.runtime.worldView.heightAt; }
+  // Player-rule terrain truth under a foundation footprint (client terrainUnder).
+  _terrainFit(poly) { return foundationTerrainFit(poly, this._heightAt()); }
+  // First living body whose real footprint/vertical band overlaps the piece.
+  _bodyConflict(polys, minY, maxY) {
+    const list = Array.isArray(polys) && polys.length && Array.isArray(polys[0]) && typeof polys[0][0] === 'number' ? [polys] : (polys || []);
+    for (const q of this.room.world.players.values()) {
+      if (!q || q.alive === false) continue;
+      const qx = Number(q.x), qz = Number(q.z);
+      if (!Number.isFinite(qx) || !Number.isFinite(qz)) continue;
+      if (!bodyVerticalOverlap(q.y, minY, maxY)) continue;
+      if (bodyHitsPolys(qx, qz, list, BODY_RADIUS)) return q;
     }
-    let high = -Infinity, low = Infinity;
-    for (const [x, z] of points) { const h = Number(sample(x, z)); if (!Number.isFinite(h)) return { ok: false }; if (h > high) high = h; if (h < low) low = h; }
-    return Number.isFinite(high) && Number.isFinite(low) ? { ok: true, high, low } : { ok: false };
+    return null;
+  }
+  _buildBodyConflict(piece, geo) {
+    if (piece === 'wall' || piece === 'wall_window' || piece === 'wall_doorway') return this._bodyConflict([geo.descriptor.poly], geo.base, geo.top);
+    if (piece === 'floor_sq' || piece === 'floor_tri') return this._bodyConflict([geo.poly], geo.top - FLOOR_T, geo.top);
+    return this._bodyConflict(geo.descriptor.polys || [geo.descriptor.poly], geo.descriptor.base, geo.descriptor.maxY);
   }
 
   // Geometry the client/navigator already understands, mirrored exactly from
@@ -911,24 +1016,34 @@ class ActionRuntime {
       const x = Number(act.params.x), z = Number(act.params.z), yaw = finite(act.params.yaw) ? Number(act.params.yaw) : 0;
       if (!finite(x) || !finite(z)) return { ok: false, reason: 'bad_position' };
       const poly = foundationPoly(piece, x, z, yaw);
-      let top = p.y + FOUND_RISE, bottom = p.y - FOUND_SINK;
+      const heightAt = this._heightAt();
+      let top, bottom;
+      let topRule = 'player';
       // Blueprint construction passes the shared finished-floor top. It must
-      // satisfy the SAME rule /basegen uses for a shared-level base: never
-      // below this foundation's local highest ground + 0.3 m, and within
-      // FOUNDATION_MAX_RELIEF of the local lowest ground under its footprint.
-      // The foundation then gets its own deep terrain-following skirt down to
-      // local lowest ground - 0.6 m (so downhill cells are not refused with
-      // bad_ground_fit and do not float).
+      // satisfy the PLAYER rule (client computePlacement):
+      //  - free placement: local terrain max + 0.3;
+      //  - shared/snapped top: only beside an existing same-level foundation
+      //    within 4.5 m, ground max <= level-0.02, slope <= 0.9,
+      //    level - terrain max <= 1.5 (MAX_ABOVE_GROUND) and level >= local min.
+      // The foundation keeps its own deep terrain-following skirt down to
+      // local lowest ground - 0.6 m.
       if (act.params.top !== undefined) {
         const requested = Number(act.params.top);
         if (!finite(requested)) return { ok: false, reason: 'bad_position' };
-        const fit = this._terrainFit(poly);
-        if (!fit.ok) return { ok: false, reason: 'no_terrain_support' };
-        const localNominal = fit.high + FOUND_RISE, relief = requested - FOUND_RISE - fit.low;
-        if (requested < localNominal - 0.06 || relief > rules.FOUNDATION_MAX_RELIEF + 0.06) {
-          return { ok: false, reason: 'bad_ground_fit', detail: { expected: localNominal, got: requested, localHigh: fit.high, localLow: fit.low, relief, maxRelief: rules.FOUNDATION_MAX_RELIEF } };
+        const rule = foundationTopRule(poly, x, z, requested, heightAt, w.builds.values());
+        if (!rule.ok) {
+          if (rule.reason === 'no_terrain_support') return { ok: false, reason: 'no_terrain_support' };
+          return { ok: false, reason: 'bad_ground_fit', detail: rule.detail || { fit: rule.fit } };
         }
-        top = requested; bottom = fit.low - FOUND_SINK;
+        top = rule.top; bottom = rule.fit.low - FOUND_SINK;
+      } else {
+        // Free-aimed foundation (BaseManager build orders / direct action): a
+        // grounded bot follows the same player local-terrain rule. Synthetic
+        // fixtures that place a bot at a non-terrain height (unit probes) keep
+        // the aim-height fallback used by build orders with a supplied aim.
+        const fit = foundationTerrainFit(poly, heightAt);
+        if (fit.ok && Math.abs((Number(p.y) || 0) - fit.high) <= 1.2) { top = fit.nominal; bottom = fit.low - FOUND_SINK; }
+        else { top = p.y + FOUND_RISE; bottom = p.y - FOUND_SINK; topRule = 'synthetic'; }
       }
       const point = [x, top, z];
       const near = this._nearTarget(rec, point, BUILD_REACH);
@@ -937,18 +1052,16 @@ class ActionRuntime {
         const bp = b.d && b.d.poly;
         if (bp && polysOverlap(poly, bp)) return { ok: false, reason: 'overlaps_build' };
       }
-      // A foundation may not rise through a living body (including the
-      // builder's own feet); the worker runner walks out to a clear stance.
-      for (const q of w.players.values()) {
-        if (!q || q.alive === false) continue;
-        if (Math.abs((Number(q.y) || 0) - top) > 2) continue;
-        if (polygonDistance(Number(q.x) || 0, Number(q.z) || 0, poly) < 0.28) return { ok: false, reason: 'overlaps_entity' };
-      }
+      // A foundation may not rise through or under ANY living body (including
+      // the builder's own feet / a bot standing at the same level): real
+      // footprint polygon vs the player body circle, all bodies, no |dy|<2
+      // shortcut. The worker runner walks to a clear stance before building.
+      { const bh = this._bodyConflict([poly], bottom, top); if (bh) return { ok: false, reason: 'overlaps_entity', detail: { by: bh.id || null } }; }
       // Tool Cupboard protection: a covering cupboard requires this bot's
       // stable id in its authorized list (same check as human build:add).
       const fgate = typeof this.room._cupboardGate === 'function' ? this.room._cupboardGate(rec.id, x, z) : null;
       if (fgate) return { ok: false, reason: fgate };
-      act.data = { piece, x, z, yaw, poly, foundation: true, top, bottom };
+      act.data = { piece, x, z, yaw, poly, foundation: true, top, bottom, topRule };
       return { ok: true, windupMs: 650, durationMs: 650 };
     }
     const host = this._ownedBuild(rec, act.params.hostUid !== undefined ? act.params.hostUid : act.params.hostNid);
@@ -970,6 +1083,9 @@ class ActionRuntime {
         if ((b.type === 'stairs' || b.type === 'l_stairs' || b.type === 'u_stairs') && b.d && Math.abs(Number(b.d.base) - Number(host.d.top)) < 0.01 && Array.isArray(b.d.polys) && Array.isArray(b.d.polys[0]) && Array.isArray(geo.descriptor.polys[0]) && polysOverlap(geo.descriptor.polys[0], b.d.polys[0])) return { ok: false, reason: 'overlaps_build' };
       }
     }
+    // No wall/floor/stairs may spawn through ANY living bot/player (including
+    // the builder): real footprint polygons/boxes + real body vertical bands.
+    { const bh = this._buildBodyConflict(piece, geo); if (bh) return { ok: false, reason: 'overlaps_entity', detail: { by: bh.id || null } }; }
     const near = this._nearTarget(rec, point, BUILD_REACH);
     if (near) return { ok: false, reason: near };
     const bgate = typeof this.room._cupboardGate === 'function' ? this.room._cupboardGate(rec.id, point[0], point[2]) : null;
@@ -994,11 +1110,13 @@ class ActionRuntime {
     // time in which a host can be destroyed or another builder can take the spot.
     if (d.foundation) {
       for (const b of w.builds.values()) if (b.d && Array.isArray(b.d.poly) && polysOverlap(d.poly, b.d.poly)) return { ok: false, reason: 'overlaps_build' };
-      for (const q of w.players.values()) {
-        if (!q || q.alive === false) continue;
-        if (Math.abs((Number(q.y) || 0) - d.top) > 2) continue;
-        if (polygonDistance(Number(q.x) || 0, Number(q.z) || 0, d.poly) < 0.28) return { ok: false, reason: 'overlaps_entity' };
+      // A shared/snapped top is only legal while its same-level neighbour is
+      // still there (the wind-up is real time): re-run the player rule.
+      if (d.topRule !== 'synthetic') {
+        const rule = foundationTopRule(d.poly, d.x, d.z, d.top, this._heightAt(), w.builds.values());
+        if (!rule.ok) return { ok: false, reason: rule.reason === 'no_terrain_support' ? 'no_terrain_support' : 'bad_ground_fit', detail: rule.detail || { fit: rule.fit } };
       }
+      { const bh = this._bodyConflict([d.poly], d.bottom, d.top); if (bh) return { ok: false, reason: 'overlaps_entity', detail: { by: bh.id || null } }; }
       for (const [id, n] of Object.entries(cost)) if (!removeInventory(rec, id, n)) return { ok: false, reason: 'missing_materials' };
       const top = d.top, bottom = d.bottom;
       const nid = rec.nextBuildNid++;
@@ -1011,22 +1129,27 @@ class ActionRuntime {
     }
     const host = w.builds.get(d.hostUid);
     if (!host || host.nid !== d.hostNid || !this._sameBuildCrew(rec.id, host.owner)) return { ok: false, reason: 'unknown_host' };
+    let geoNow = null;
     if (piece === 'wall' || piece === 'wall_window' || piece === 'wall_doorway') {
       const geo = this._buildGeometry(piece, host, act.params, p);
       if (geo.error) return { ok: false, reason: geo.error };
       if (this._edgeOccupied(rec, host, geo)) return { ok: false, reason: 'edge_occupied' };
       d.descriptor = geo.descriptor;
+      geoNow = geo;
     } else if (piece === 'floor_sq' || piece === 'floor_tri') {
       const geo = this._buildGeometry(piece, host, act.params, p);
       if (geo.error) return { ok: false, reason: geo.error };
       for (const b of w.builds.values()) if ((b.type === 'floor_sq' || b.type === 'floor_tri') && b.d && Math.abs(Number(b.d.top) - geo.top) < 0.01 && Array.isArray(b.d.poly) && polysOverlap(geo.poly, b.d.poly)) return { ok: false, reason: 'overlaps_build' };
       d.descriptor = geo.descriptor;
+      geoNow = geo;
     } else if (piece === 'stairs' || piece === 'l_stairs' || piece === 'u_stairs') {
       const geo = this._buildGeometry(piece, host, act.params, p);
       if (geo.error) return { ok: false, reason: geo.error };
       for (const b of w.builds.values()) if ((b.type === 'stairs' || b.type === 'l_stairs' || b.type === 'u_stairs') && b.d && Math.abs(Number(b.d.base) - Number(host.d.top)) < 0.01 && Array.isArray(b.d.polys) && Array.isArray(geo.descriptor.polys) && polysOverlap(geo.descriptor.polys[0], b.d.polys[0])) return { ok: false, reason: 'overlaps_build' };
       d.descriptor = geo.descriptor;
+      geoNow = geo;
     }
+    if (geoNow) { const bh = this._buildBodyConflict(piece, geoNow); if (bh) return { ok: false, reason: 'overlaps_entity', detail: { by: bh.id || null } }; }
     for (const [id, n] of Object.entries(cost)) if (!removeInventory(rec, id, n)) return { ok: false, reason: 'missing_materials' };
     const nid = rec.nextBuildNid++;
     const descriptor = JSON.parse(JSON.stringify(d.descriptor));
@@ -1040,6 +1163,88 @@ class ActionRuntime {
     return { ok: true, result };
   }
 
+  _placeSpec(type) { return blueprints.deploySpec(type) || { shape: 'box', width: 1, depth: 1, height: 1 }; }
+
+  // First living body (other than ignoreId) whose real footprint/vertical band
+  // overlaps a placement candidate. Used by construction to ask a crew member
+  // who is standing on a pending placement spot to step aside first.
+  placeBodyBlocker(type, x, z, base, yaw, ignoreId = null) {
+    const spec = this._placeSpec(type);
+    const y0 = base + (Number(spec.baseOffset) || 0), top = y0 + spec.height;
+    const box = spec.shape === 'box' ? { x, z, yaw, hx: spec.width / 2, hz: spec.depth / 2 } : null;
+    const rBody = FURNITURE_BODY_RADIUS;
+    for (const q of this.room.world.players.values()) {
+      if (!q || q.alive === false || q.id === ignoreId) continue;
+      const qx = Number(q.x), qz = Number(q.z); if (!Number.isFinite(qx) || !Number.isFinite(qz)) continue;
+      const py = Number(q.y) || 0;
+      if (py >= top - 0.01 || py + BODY_HEIGHT <= y0 + 0.01) continue;
+      if (spec.shape === 'circle') { if (Math.hypot(qx - x, qz - z) < spec.radius + rBody - 0.002) return { id: q.id || null }; }
+      else if (blueprints.circleHitsOrientedBox(qx, qz, rBody, box)) return { id: q.id || null };
+    }
+    return null;
+  }
+
+  // Real-footprint solid conflict for a deployable placement. Mirrors the
+  // client's furniturePlayerClipReason / furnitureColliderClipReason plus the
+  // oriented deployable-vs-deployable rules:
+  //  - ALL living bodies (including the placer itself) vs the furniture volume;
+  //  - existing deployables by their real footprints/vertical bands;
+  //  - walls/stairs/foundations/other furniture colliders by the 12 mm-inset
+  //    real footprint and vertical band (a slab under the piece only touches).
+  // Doors live inside their doorway wall, so their structure clip is skipped;
+  // their real 1.42 x 0.09 x 2.04 panel still blocks living bodies.
+  _placeSolidConflict(type, x, z, base, yaw, ignoreDeployUid = null) {
+    const spec = this._placeSpec(type), w = this.room.world;
+    const doorLike = isDoorType(type);
+    const y0 = base + (Number(spec.baseOffset) || 0), top = y0 + spec.height;
+    const box = spec.shape === 'box' ? { x, z, yaw, hx: spec.width / 2, hz: spec.depth / 2 } : null;
+    const rBody = FURNITURE_BODY_RADIUS;
+    for (const q of w.players.values()) {
+      if (!q || q.alive === false) continue;
+      const qx = Number(q.x), qz = Number(q.z); if (!Number.isFinite(qx) || !Number.isFinite(qz)) continue;
+      const py = Number(q.y) || 0;
+      if (py >= top - 0.01 || py + BODY_HEIGHT <= y0 + 0.01) continue;
+      if (spec.shape === 'circle') { if (Math.hypot(qx - x, qz - z) < spec.radius + rBody - 0.002) return { reason: 'overlaps_entity', by: q.id || null }; }
+      else if (blueprints.circleHitsOrientedBox(qx, qz, rBody, box)) return { reason: 'overlaps_entity', by: q.id || null };
+    }
+    if (doorLike) return null;
+    for (const other of w.deployables.values()) {
+      if (!other || other.uid === ignoreDeployUid || other.type === 'ladder') continue;
+      const osp = this._placeSpec(other.type), od = other.data || {};
+      const ob = Number(od.base) || 0, oy0 = ob + (Number(osp.baseOffset) || 0), otop = oy0 + osp.height;
+      if (oy0 >= top - 0.002 || otop <= y0 + 0.002) continue;
+      const ox = Number(od.x) || 0, oz = Number(od.z) || 0, oyaw = Number(od.yaw) || 0;
+      if (spec.shape === 'circle' && osp.shape === 'circle') {
+        if (Math.hypot(ox - x, oz - z) < spec.radius + osp.radius - 0.002) return { reason: 'overlaps_deployable', by: other.uid };
+      } else if (spec.shape === 'circle') {
+        if (blueprints.circleHitsOrientedBox(x, z, spec.radius, { x: ox, z: oz, yaw: oyaw, hx: osp.width / 2, hz: osp.depth / 2 })) return { reason: 'overlaps_deployable', by: other.uid };
+      } else if (osp.shape === 'circle') {
+        if (blueprints.circleHitsOrientedBox(ox, oz, osp.radius, box)) return { reason: 'overlaps_deployable', by: other.uid };
+      } else if (blueprints.boxesOverlap(box, { x: ox, z: oz, yaw: oyaw, hx: osp.width / 2, hz: osp.depth / 2 }, 0.03)) return { reason: 'overlaps_deployable', by: other.uid };
+    }
+    const INSET = 0.012;
+    const innerFp = box ? blueprints.orientedFootprint(x, z, yaw, Math.max(0.05, spec.width - 2 * INSET), Math.max(0.05, spec.depth - 2 * INSET)) : null;
+    const cr = spec.shape === 'circle' ? Math.max(0.05, spec.radius - INSET) : 0;
+    for (const b of w.builds.values()) {
+      if (!b || !b.d) continue;
+      const bd = b.d, polys = Array.isArray(bd.polys) && bd.polys.length ? bd.polys : (Array.isArray(bd.poly) ? [bd.poly] : []);
+      if (!polys.length) continue;
+      let bmin, bmax;
+      if (b.type === 'foundation_sq' || b.type === 'foundation_tri') { bmin = Number(bd.bottom) || Number(bd.minY); bmax = Number(bd.top); }
+      else if (b.type === 'wall' || b.type === 'wall_window' || b.type === 'wall_doorway') { bmin = Number(bd.base); bmax = Number(bd.top); }
+      else if (b.type === 'floor_sq' || b.type === 'floor_tri') { bmax = Number(bd.top) !== undefined && Number.isFinite(Number(bd.top)) ? Number(bd.top) : Number(bd.maxY); bmin = Number.isFinite(Number(bd.minY)) ? Number(bd.minY) : bmax - 0.2; }
+      else { bmin = Number(bd.base); bmax = Number.isFinite(Number(bd.maxY)) ? Number(bd.maxY) : bmin + 3; }
+      if (!Number.isFinite(bmin) || !Number.isFinite(bmax)) continue;
+      if (bmax <= y0 + 0.002 || bmin >= top - 0.002) continue;
+      for (const poly of polys) {
+        if (!Array.isArray(poly) || poly.length < 3) continue;
+        if (spec.shape === 'circle') { if (blueprints.circleOverlapsPoly(x, z, cr, poly)) return { reason: 'overlaps_build', by: b.uid }; }
+        else if (blueprints.convexPolysOverlap(innerFp, poly)) return { reason: 'overlaps_build', by: b.uid };
+      }
+    }
+    return null;
+  }
+
   _preparePlace(rec, act) {
     const type = act.params.type || act.params.item;
     if (!['chest', 'small_chest', 'furnace', 'sleeping_bag', 'tool_cupboard'].includes(type) && !isDoorType(type)) return { ok: false, reason: 'unsupported_deployable' };
@@ -1049,6 +1254,7 @@ class ActionRuntime {
     const rawHost = act.params.hostUid !== undefined ? act.params.hostUid : act.params.hostNid;
     const host = rawHost !== undefined && rawHost !== null && rawHost !== '' ? this._ownedBuild(rec, rawHost) : null;
     let x, z, yaw, base, hostNid = null, hostType = 'ground';
+    const spec = this._placeSpec(type);
     if (door) {
       if (!host) return { ok: false, reason: 'unknown_host' };
       if (host.type !== 'wall_doorway') return { ok: false, reason: 'invalid_support' };
@@ -1069,8 +1275,18 @@ class ActionRuntime {
       if (!['foundation_sq', 'foundation_tri', 'floor_sq', 'floor_tri'].includes(host.type)) return { ok: false, reason: 'invalid_support' };
       x = Number(act.params.x); z = Number(act.params.z); yaw = finite(act.params.yaw) ? Number(act.params.yaw) : 0; base = host.d.top;
       if (!finite(x) || !finite(z) || !Array.isArray(host.d.poly) || !pointInPoly(x, z, host.d.poly)) return { ok: false, reason: 'outside_support' };
-      const r = deployRadius(type);
-      for (const [vx, vz] of host.d.poly) if (Math.hypot(x - vx, z - vz) < r) return { ok: false, reason: 'overhangs_support' };
+      // Player furnitureSupportReason: every real footprint corner must sit on
+      // the supporting slab (circle colliders wholly inside it).
+      if (spec.shape === 'circle') {
+        for (let k = 0; k < host.d.poly.length; k++) {
+          const a = host.d.poly[k], b = host.d.poly[(k + 1) % host.d.poly.length];
+          const dx = b[0] - a[0], dz = b[1] - a[1], l2 = dx * dx + dz * dz;
+          let t = l2 > 1e-12 ? ((x - a[0]) * dx + (z - a[1]) * dz) / l2 : 0; t = Math.max(0, Math.min(1, t));
+          if (Math.hypot(x - (a[0] + dx * t), z - (a[1] + dz * t)) < spec.radius - 0.002) return { ok: false, reason: 'overhangs_support' };
+        }
+      } else {
+        for (const [vx, vz] of blueprints.orientedFootprint(x, z, yaw, spec.width, spec.depth)) if (!pointInPoly(vx, vz, host.d.poly)) return { ok: false, reason: 'overhangs_support' };
+      }
       hostNid = host.nid; hostType = host.type;
     }
     if (type === 'tool_cupboard') {
@@ -1082,29 +1298,11 @@ class ActionRuntime {
       }
       if (typeof this.room._cupboardSpacingConflict === 'function' && this.room._cupboardSpacingConflict(x, z)) return { ok: false, reason: 'cupboard_too_close' };
     }
-    // Keep furniture/bag/cupboard clear of already placed deployables and
-    // other bodies on the same level by their bounding radius.
-    if (!door) {
-      const r = deployRadius(type);
-      for (const other of w.deployables.values()) {
-        if (isDoorType(other.type) || other.type === 'ladder') continue;
-        const od = other.data || {};
-        if (Math.abs((Number(od.base) || 0) - base) >= 2) continue;
-        // Oriented footprints: the Sleeping Bag (0.95 x 1.9) and Tool Cupboard
-        // (1.15 x 0.70) use the shared DEPLOYABLE_DIMS; small chest/furnace/
-        // chest keep their existing reserved boxes. A circle check would
-        // reject valid side-by-side compact-bunk poses (bag beside cupboard).
-        if (blueprints.boxesOverlap(blueprints.deployBox(type, x, z, yaw), blueprints.deployBox(other.type, Number(od.x) || 0, Number(od.z) || 0, Number(od.yaw) || 0), 0.03)) return { ok: false, reason: 'overlaps_deployable' };
-      }
-      for (const q of w.players.values()) {
-        // The placer's own body never blocks its placement preview (the
-        // worker runner also walks to a clear ring before placing). Other
-        // bodies still overlap-block as before.
-        if (!q.alive || q.id === rec.id) continue;
-        const dx = x - q.x, dz = z - q.z, min = r + 0.28;
-        if (Math.abs(q.y - base) < 2 && dx * dx + dz * dz < min * min) return { ok: false, reason: 'overlaps_entity' };
-      }
-    }
+    // Real footprints and vertical bands: living bodies (the placer included),
+    // other deployables and structural colliders. No self-exemption, no
+    // |dy|<2 shortcut, no after-the-fact push-out.
+    const solid = this._placeSolidConflict(type, x, z, base, yaw);
+    if (solid) return { ok: false, reason: solid.reason, detail: { by: solid.by || null } };
     // Tool Cupboard protection: exactly the same covering-cupboard check as the
     // human deploy:add/build:add ops (no owner bypass for bots).
     const gate = typeof this.room._cupboardGate === 'function' ? this.room._cupboardGate(rec.id, x, z) : null;
@@ -1133,6 +1331,11 @@ class ActionRuntime {
       }
       if (typeof this.room._cupboardSpacingConflict === 'function' && this.room._cupboardSpacingConflict(d.x, d.z)) return { ok: false, reason: 'cupboard_too_close' };
     }
+    // Revalidate live bodies + colliders at impact; the wind-up is real time in
+    // which a bot can walk into the footprint. The placement is refused, never
+    // resolved by pushing the placer out afterwards.
+    const solid = this._placeSolidConflict(d.type, d.x, d.z, d.base, d.yaw);
+    if (solid) return { ok: false, reason: solid.reason, detail: { by: solid.by || null } };
     const nid = rec.nextDeployNid++;
     const uid = `${rec.id}:e${nid}`;
     let data, state;
@@ -1153,20 +1356,6 @@ class ActionRuntime {
       ...(d.type === 'furnace' ? { state: furnace.cloneFurnaceState(deployRec.state) } : {}),
       ...(deployRec.state && (d.type === 'chest' || d.type === 'small_chest') ? { state: { items: cloneStacks(deployRec.state.items) } } : {}),
       ...(d.type === 'tool_cupboard' ? { authorized: [] } : {}) });
-    // Close-range placement fallback: the placer may have stood within the
-    // new piece's clearance area (WorkerRunner could not plan a clear ring
-    // stance from a doorway node). Now that the real solid exists, push only
-    // the placer's body out with the same resolver the walker uses, so it is
-    // never left standing inside a freshly placed door or furniture item.
-    if (typeof this.room.getNavWorld === 'function') {
-      const nw = this.room.getNavWorld();
-      if (nw && typeof nw.resolveBody === 'function') {
-        const q = rec.player, pushed = nw.resolveBody(q.x, q.z, q.y, { radius: 0.25 });
-        if (pushed && pushed.hit && (Math.abs(pushed.x - q.x) > 1e-6 || Math.abs(pushed.z - q.z) > 1e-6)) {
-          q.x = pushed.x; q.z = pushed.z; this._broadcastState(rec);
-        }
-      }
-    }
     return { ok: true, result: { uid, nid, type: d.type, hostUid: d.hostUid, data: { ...deployRec.data }, base: d.base } };
   }
 
@@ -1518,4 +1707,7 @@ module.exports = {
   storageCount, storageCapacity, storageAdd, storageRemove, storageClone,
   foundationPoly, polyEdges, edgeRect, pointInPoly, polysOverlap, polygonDistance,
   deployRadius, CHOP_REACH, CONTAINER_REACH, FURNACE_REACH, BUILD_REACH, DOOR_REACH,
+  foundationTerrainFit, foundationTopRule, bodyVerticalOverlap, bodyHitsPolys,
+  placeSelfClearance, placeStandoff,
+  BODY_RADIUS, BODY_HEIGHT, FURNITURE_BODY_RADIUS, MAX_ABOVE_GROUND, MAX_FOUNDATION_SLOPE, NEAR_FOUNDATION_RANGE,
 };

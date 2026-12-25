@@ -137,7 +137,7 @@ const placeInv = () => { const inv = new Array(30).fill(null); slot(inv, 'build_
     allOk && r.world.builds.size === 10 && spent === 1150 && invCount(c.profile.inventory, 'build_plan') === 1 && invCount(c.profile.inventory, 'wood') === before - 1150 &&
     r._msg['build:add'] === 10 && c.sent.filter((m) => m.t === 'inventory:set' && m.reason === 'build:add').length === 10 &&
     [...r.world.builds.values()].every((b) => b.tier === 'wood'), { spent, inv: c.profile.inventory.filter(Boolean), msg: r._msg });
-  check('bot build cost uses the same shared table for every piece (_buildMissing parity) and the compact bot blueprint demand includes the new mandatory items, stone-tool bootstrap and real cloth',
+  check('bot build cost uses the same shared table for every piece (_buildMissing parity) and the compact bot blueprint demand includes the mandatory items, stone-tool bootstrap, real cloth and the mandatory code_lock (100 metal from 100 metal_ore + 167 fuel wood, real smelt)',
     P.PIECES.every((p) => {
       const rec = { inventory: new Array(30).fill(null) };
       const miss = r.agents.actions._buildMissing(rec, p.id);
@@ -146,10 +146,10 @@ const placeInv = () => { const inv = new Array(30).fill(null); slot(inv, 'build_
       const bp = blueprints.generateBlueprint({ style: 'compact', seed: 'b-hut' });
       const d = blueprintDemand(bp);
       const outs = d.operations.filter((o) => o.kind === 'craft').map((o) => o.output);
-      return d.ok && d.rawNeeds.wood === 3620 && d.rawNeeds.stone === 400 && d.rawNeeds.cloth === 30 && d.rawNeeds.metal_ore === undefined && d.operations.every((o) => o.kind !== 'smelt') &&
-        ['build_plan', 'stone_axe', 'stone_pickaxe', 'door', 'small_chest', 'furnace', 'sleeping_bag', 'tool_cupboard'].every((x) => outs.includes(x)) &&
+      return d.ok && d.rawNeeds.wood === 3787 && d.rawNeeds.stone === 400 && d.rawNeeds.cloth === 30 && d.rawNeeds.metal_ore === 100 && d.sleepingBags === 1 && d.codeLocks === 1 && d.operations.some((o) => o.kind === 'smelt' && o.output === 'metal') &&
+        ['build_plan', 'stone_axe', 'stone_pickaxe', 'door', 'small_chest', 'furnace', 'sleeping_bag', 'tool_cupboard', 'code_lock'].every((x) => outs.includes(x)) &&
         d.bootstrap.wood.hits === 17 && d.bootstrap.wood.harvested === 425 && d.bootstrap.stone.hits === 6 && d.bootstrap.stone.harvested === 214 &&
-        d.harvest.wood.tool === 'stone_axe' && d.harvest.wood.need === 3195 && d.harvest.wood.hits === 86 && d.harvest.stone.tool === 'stone_pickaxe' && d.harvest.stone.hits === 4 &&
+        d.harvest.wood.tool === 'stone_axe' && d.harvest.wood.need === 3362 && d.harvest.wood.hits === 90 && d.harvest.stone.tool === 'stone_pickaxe' && d.harvest.stone.hits === 4 &&
         d.harvest.cloth.hempPlants === 3 && d.harvest.cloth.need === 30;
     })(), c.profile.inventory.filter(Boolean));
   // Insufficient resources: no world change and no charge.

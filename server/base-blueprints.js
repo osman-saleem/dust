@@ -807,6 +807,185 @@ function pointBoxDistance(px, pz, b) {
   return Math.hypot(Math.max(0, Math.abs(lx) - b.hx), Math.max(0, Math.abs(lz) - b.hz));
 }
 
+// ---- real placement footprints (client parity) ------------------------------
+// Mirrors client/stages/13-deployables.js (SLEEPING_BAG_SPEC / TOOL_CUPBOARD_SPEC
+// from the shared DEPLOYABLE_DIMS, CHEST_SPECS, FURNACE_WIDTH/HEIGHT and the
+// 1.42 x 0.09 door panel). The authoritative bot body/furniture clip checks use
+// these exact footprints and vertical bands, never a bounding radius or a
+// flattened |dy| test.
+const DEPLOY_SPECS = Object.freeze({
+  sleeping_bag: Object.freeze({ shape: 'box', width: gameRules.DEPLOYABLE_DIMS.sleeping_bag.width, depth: gameRules.DEPLOYABLE_DIMS.sleeping_bag.depth, height: gameRules.DEPLOYABLE_DIMS.sleeping_bag.height }),
+  tool_cupboard: Object.freeze({ shape: 'box', width: gameRules.DEPLOYABLE_DIMS.tool_cupboard.width, depth: gameRules.DEPLOYABLE_DIMS.tool_cupboard.depth, height: gameRules.DEPLOYABLE_DIMS.tool_cupboard.height }),
+  chest: Object.freeze({ shape: 'box', width: 1.50, depth: 0.84, height: 0.84 }),
+  small_chest: Object.freeze({ shape: 'box', width: 1.00, depth: 0.58, height: 0.56 }),
+  furnace: Object.freeze({ shape: 'circle', radius: 0.46, width: 1.00, depth: 0.92, height: 1.405 }),
+  door: Object.freeze({ shape: 'box', width: 1.42, depth: 0.09, height: 2.04, baseOffset: 0.03 }),
+  metal_door: Object.freeze({ shape: 'box', width: 1.42, depth: 0.09, height: 2.04, baseOffset: 0.03 }),
+  armored_door: Object.freeze({ shape: 'box', width: 1.42, depth: 0.09, height: 2.04, baseOffset: 0.03 }),
+});
+function deploySpec(type) { return DEPLOY_SPECS[type] || null; }
+function orientedFootprint(x, z, yaw, width, depth) {
+  const cs = Math.cos(yaw), sn = Math.sin(yaw), hx = width / 2, hz = depth / 2;
+  return [[-hx, -hz], [hx, -hz], [hx, hz], [-hx, hz]].map(([lx, lz]) => [x + lx * cs + lz * sn, z - lx * sn + lz * cs]);
+}
+function pointSegDistXZ(px, pz, ax, az, bx, bz) {
+  const dx = bx - ax, dz = bz - az, l2 = dx * dx + dz * dz;
+  let t = l2 > 1e-12 ? ((px - ax) * dx + (pz - az) * dz) / l2 : 0; t = Math.max(0, Math.min(1, t));
+  return Math.hypot(px - (ax + dx * t), pz - (az + dz * t));
+}
+// Circle (body / furnace collider) against an oriented footprint box.
+function circleHitsOrientedBox(cx, cz, r, box, margin = 0) {
+  const cs = Math.cos(box.yaw), sn = Math.sin(box.yaw), dx = cx - box.x, dz = cz - box.z;
+  const lx = dx * cs - dz * sn, lz = dx * sn + dz * cs;
+  const qx = Math.max(-box.hx, Math.min(box.hx, lx)), qz = Math.max(-box.hz, Math.min(box.hz, lz));
+  const ex = lx - qx, ez = lz - qz, rr = r + margin;
+  return ex * ex + ez * ez < rr * rr - 1e-5;
+}
+function circleOverlapsPoly(cx, cz, r, poly) {
+  if (!Array.isArray(poly) || poly.length < 3) return false;
+  if (pointInPoly(cx, cz, poly)) return true;
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i], b = poly[(i + 1) % poly.length];
+    if (pointSegDistXZ(cx, cz, a[0], a[1], b[0], b[1]) < r - 1e-5) return true;
+  }
+  return false;
+}
+// Client convex-polygon SAT (strict interpenetration; touching neighbours are
+// allowed). Used for furniture-vs-wall/tree polish and stair footprints.
+function convexPolysOverlap(A, B, eps = 1e-3) {
+  if (!Array.isArray(A) || !Array.isArray(B) || A.length < 3 || B.length < 3) return false;
+  let minPen = Infinity;
+  for (const poly of [A, B]) {
+    for (let k = 0; k < poly.length; k++) {
+      const a = poly[k], b = poly[(k + 1) % poly.length], ex = b[0] - a[0], ez = b[1] - a[1];
+      const nl = Math.hypot(ex, ez) || 1, nx = ez / nl, nz = -ex / nl;
+      let minA = Infinity, maxA = -Infinity, minB = Infinity, maxB = -Infinity;
+      for (const p of A) { const d = p[0] * nx + p[1] * nz; if (d < minA) minA = d; if (d > maxA) maxA = d; }
+      for (const p of B) { const d = p[0] * nx + p[1] * nz; if (d < minB) minB = d; if (d > maxB) maxB = d; }
+      if (maxA < minB - eps || maxB < minA - eps) return false;
+      minPen = Math.min(minPen, Math.min(maxA, maxB) - Math.max(minA, minB));
+    }
+  }
+  return minPen > eps;
+}
+// Monotone-chain convex hull (used as the stance-avoid polygon for L/U stairs,
+// whose real footprint is several rectangles).
+function convexHull(points) {
+  const pts = (Array.isArray(points) ? points : []).filter((p) => Array.isArray(p) && Number.isFinite(Number(p[0])) && Number.isFinite(Number(p[1]))).map((p) => [Number(p[0]), Number(p[1])]);
+  if (pts.length < 3) return pts.slice();
+  pts.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const lower = [];
+  for (const p of pts) { while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 1e-12) lower.pop(); lower.push(p); }
+  const upper = [];
+  for (let i = pts.length - 1; i >= 0; i--) { const p = pts[i]; while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 1e-12) upper.pop(); upper.push(p); }
+  lower.pop(); upper.pop();
+  return lower.concat(upper);
+}
+
+// ---- per-crew sleeping bag poses -------------------------------------------
+// The blueprint itself only reserves the one rest slot it was validated with.
+// A crew of N living bots needs N real sleeping bags, so ConstructionRuntime
+// asks for N - (reserved rest slots) extra poses. They are chosen from the same
+// blueprint geometry and obey the client's furniture rules: the whole 0.95 x 1.9
+// bag footprint must be supported by one foundation/floor/roof, it must not
+// clip walls/stairs/other furniture, and it must not overlap another bag or a
+// blueprint deployable. Priority: free ground-storey foundations/floors first
+// (closest to the tile centre), then single-storey roofs (placed from the
+// ground by the worker). Any remaining bags are placed on the ground outside
+// the footprint by ConstructionRuntime.
+function planCrewBagPoses(blueprint, count) {
+  const need = Math.max(0, Math.floor(Number(count) || 0));
+  const out = [];
+  if (!need || !blueprint || !Array.isArray(blueprint.parts) || !Array.isArray(blueprint.slots)) return out;
+  const bag = DEPLOY_SPECS.sleeping_bag;
+  const INSET = 0.012;
+  const occupied = [];
+  for (const s of blueprint.slots) {
+    if (!s || !s.required || !s.pose || !Array.isArray(s.accepts)) continue;
+    const t = s.accepts[0], sp = DEPLOY_SPECS[t];
+    if (t === 'door' || !sp) continue;
+    const base = Number(s.pose.base) || 0;
+    if (sp.shape === 'circle') occupied.push({ shape: 'circle', base, height: sp.height, x: Number(s.pose.x), z: Number(s.pose.z), r: sp.radius });
+    else occupied.push({ shape: 'box', base, height: sp.height, box: { x: Number(s.pose.x), z: Number(s.pose.z), yaw: Number(s.pose.yaw) || 0, hx: sp.width / 2, hz: sp.depth / 2 } });
+  }
+  const solids = [];
+  for (const p of blueprint.parts) {
+    if (!p || !p.d) continue;
+    const d = p.d;
+    let polys = null, band = null;
+    if (p.role === 'foundation') { polys = [d.poly]; band = [Number.isFinite(Number(d.bottom)) ? Number(d.bottom) : -FOUNDATION_DEPTH, Number(d.top) || 0]; }
+    else if (p.role === 'wall') { polys = [d.poly]; band = [Number(d.base) || 0, Number(d.top) || WALL_H]; }
+    else if (p.role === 'slab') { polys = [d.poly]; band = [(Number(d.top) || 0) - FLOOR_T, Number(d.top) || 0]; }
+    else if (p.role === 'stairs') { polys = Array.isArray(d.polys) && d.polys.length ? d.polys : null; band = [Number(d.base) || 0, Number.isFinite(Number(d.maxY)) ? Number(d.maxY) : (Number(d.base) || 0) + WALL_H]; }
+    if (polys && polys.every((q) => Array.isArray(q) && q.length >= 3)) solids.push({ polys, band });
+  }
+  const hosts = [];
+  for (const p of blueprint.parts) {
+    if (!p || !p.d || !Array.isArray(p.d.poly)) continue;
+    if (p.role === 'foundation') hosts.push({ part: p, rank: 0, top: Number(p.d.top) || 0, poly: p.d.poly });
+    else if (p.role === 'slab' && p.slabRole === 'floor') hosts.push({ part: p, rank: 1, top: Number(p.d.top) || 0, poly: p.d.poly });
+    // Only single-storey roofs: a ground-level bot can reach a top 3 m above
+    // its floor within the shared 8 m placement reach, and no stair route is
+    // needed. Taller roofs would be out of reach from below.
+    else if (p.role === 'slab' && p.slabRole === 'roof' && Number(p.d.top) <= WALL_H + 1e-9) hosts.push({ part: p, rank: 2, top: Number(p.d.top) || 0, poly: p.d.poly });
+  }
+  hosts.sort((a, b) => a.rank - b.rank || (a.part.nid || 0) - (b.part.nid || 0));
+  const fits = (x, z, yaw, host) => {
+    const full = orientedFootprint(x, z, yaw, bag.width, bag.depth);
+    for (const pt of full) if (!pointInPoly(pt[0], pt[1], host.poly)) return false;
+    const base = host.top, top = base + bag.height;
+    const inner = orientedFootprint(x, z, yaw, bag.width - 2 * INSET, bag.depth - 2 * INSET);
+    for (const s of solids) {
+      if (s.band[1] <= base + 0.002 || s.band[0] >= top - 0.002) continue;
+      for (const poly of s.polys) if (convexPolysOverlap(inner, poly)) return false;
+    }
+    const box = { x, z, yaw, hx: bag.width / 2, hz: bag.depth / 2 };
+    for (const o of occupied) {
+      if (o.base >= top - 0.002 || o.base + o.height <= base + 0.002) continue;
+      if (o.shape === 'box' && boxesOverlap(box, o.box, 0.04)) return false;
+      if (o.shape === 'circle' && circleHitsOrientedBox(o.x, o.z, o.r, box, 0.04)) return false;
+    }
+    return true;
+  };
+  const candidates = [];
+  for (const host of hosts) {
+    const xs = host.poly.map((q) => q[0]), zs = host.poly.map((q) => q[1]);
+    const minX = Math.min(...xs), maxX = Math.max(...xs), minZ = Math.min(...zs), maxZ = Math.max(...zs);
+    const centre = host.part.d.cx !== undefined ? [Number(host.part.d.cx), Number(host.part.d.cz)] : [Number(host.part.d.x) || 0, Number(host.part.d.z) || 0];
+    const hostList = [];
+    const hw = bag.width / 2, hd = bag.depth / 2, eps = 1e-6;
+    const step = 0.1;
+    for (let xi = Math.ceil((minX + hw) / step - eps); xi * step <= maxX - hw + eps; xi++) {
+      const x = Math.round(xi * step * 1000) / 1000;
+      for (let zi = Math.ceil((minZ + 0.1) / step - eps); zi * step <= maxZ - 0.1 + eps; zi++) {
+        const z = Math.round(zi * step * 1000) / 1000;
+        for (let yi = 0; yi < 4; yi++) {
+          const yaw = yi === 0 ? 0 : yi === 1 ? Math.PI / 2 : yi === 2 ? Math.PI : -Math.PI / 2;
+          if (!fits(x, z, yaw, host)) continue;
+          hostList.push({ x, z, yaw, hostPartId: host.part.id, base: host.top, roof: host.rank === 2,
+            _d: Math.hypot(x - centre[0], z - centre[1]) + Math.abs(yi - (yi === 3 ? 1 : yi)) * 0.02 });
+        }
+      }
+    }
+    hostList.sort((a, b) => a._d - b._d || a.x - b.x || a.z - b.z || a.yaw - b.yaw);
+    for (const h of hostList) candidates.push(h);
+  }
+  const chosen = [];
+  for (const c of candidates) {
+    if (chosen.length >= need) break;
+    const box = { x: c.x, z: c.z, yaw: c.yaw, hx: bag.width / 2, hz: bag.depth / 2 };
+    let bad = false;
+    for (const q of chosen) {
+      if (Math.abs(q.base - c.base) >= bag.height) continue;
+      if (boxesOverlap(box, { x: q.x, z: q.z, yaw: q.yaw, hx: bag.width / 2, hz: bag.depth / 2 }, 0.04)) { bad = true; break; }
+    }
+    if (bad) continue;
+    chosen.push({ x: c.x, z: c.z, yaw: c.yaw, base: c.base, hostPartId: c.hostPartId, roof: c.roof });
+  }
+  return chosen.map((q) => ({ pose: { x: q.x, z: q.z, base: q.base, yaw: q.yaw }, hostPartId: q.hostPartId, roof: q.roof }));
+}
+
 function generateCompactBlueprint(seed) {
   const parts = [], slots = [];
   const cells = [[0, 0], [1, 0]]; // tile A, tile B side by side along +X
@@ -1640,6 +1819,7 @@ module.exports = { BLUEPRINT_SCHEMA, BLUEPRINT_VERSION, LEGACY_BLUEPRINT_VERSION
   COMPACT_LAYOUT, COMPACT_POSES, COMPACT_ENTRY_STANCE, COMPACT_INTERIOR_STANCE,
   generateBlueprint, generateHutBlueprint, generateCompactBlueprint, fitSingleRoomHutToTerrain, validateBlueprint, validateBotBlueprint, isBotEligibleBlueprint, materializeBlueprint, worldGeometry, installedSummary, availableSlots, restoreInstall,
   deployBox, boxesOverlap, boxCorners, pointBoxDistance,
+  DEPLOY_SPECS, deploySpec, orientedFootprint, circleHitsOrientedBox, circleOverlapsPoly, convexPolysOverlap, convexHull, planCrewBagPoses,
   foundationPoly, polyEdges, edgeRect, stairsTopLayout, transformXZ, stabilityReport,
   // Descriptor builders shared with the authoritative construction actions and
   // ledger (pure target projection; no room mutation here).

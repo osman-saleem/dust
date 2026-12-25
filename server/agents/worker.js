@@ -11,7 +11,7 @@
 const rules = require('../../shared/game-rules');
 const pieces = require('../../shared/building-pieces');
 const { cleanText, clampNum } = require('../util');
-const { countInventory, deployRadius, CHOP_REACH, CONTAINER_REACH, DOOR_REACH, FURNACE_REACH, BUILD_REACH, polyEdges, edgeRect, foundationPoly, polygonDistance } = require('./actions');
+const { countInventory, deployRadius, placeSelfClearance, placeStandoff, CHOP_REACH, CONTAINER_REACH, DOOR_REACH, FURNACE_REACH, BUILD_REACH, polyEdges, edgeRect, foundationPoly, polygonDistance } = require('./actions');
 const blueprints = require('../base-blueprints');
 
 const { ITEMS, toolCanHarvest } = rules;
@@ -19,6 +19,9 @@ const isDoorType = pieces.isDoorType;
 const MAX_STEPS = 64;
 const MAX_REPEATS = 1000;
 const DEFAULT_SPEED = 2.4;
+// The builder's own body must stay clear of the piece it is about to build:
+// client PLAYER_RADIUS is 0.6 m, plus a small planning buffer.
+const BUILD_STANCE_MARGIN = 0.65;
 const ACTION_STEP_TYPES = new Set(['equip', 'gather', 'craft', 'deposit', 'withdraw', 'pickup', 'build', 'place', 'load_furnace', 'operate_furnace', 'unload_furnace', 'lock_door', 'authorize_door', 'unlock_door', 'open_door']);
 const STEP_TYPES = new Set(['goto', 'equip', 'gather', 'chopTree', 'pickHemp', 'pickBerry', 'eat', 'authorizeCupboard', 'withdraw', 'deposit', 'openDoor', 'plantC4', 'loadFurnace', 'operateFurnace', 'unloadFurnace', 'waitFurnace', 'build', 'place', 'action']);
 const xzOf = (raw) => {
@@ -152,6 +155,10 @@ function normalizeSteps(raw) {
       else if (typeof src.hostUid === 'string' && src.hostUid) step.hostUid = src.hostUid;
       else if (kind !== 'sleeping_bag') return { ok: false, reason: 'bad_host_step', index: i };
       if (src.base !== undefined) { const b = Number(src.base); if (!Number.isFinite(b)) return { ok: false, reason: 'bad_place_position', index: i }; step.base = b; }
+      // Roof-placed furniture (extra crew sleeping bags on a single-storey
+      // roof): the worker walks to a ground-level stance within the shared 8 m
+      // placement reach instead of trying to stand on the roof.
+      if (src.roof === true) step.roof = true;
     } else {
       const action = src.action || src.name;
       if (typeof action !== 'string' || !ACTION_STEP_TYPES.has(action)) return { ok: false, reason: 'bad_action_step', index: i };
@@ -177,7 +184,7 @@ function buildLayout(step, host, p) {
     const params = { piece: step.piece, x: step.x, z: step.z, yaw: step.yaw };
     if (fitted) params.top = top;
     return { tx: step.x, tz: step.z, point: [step.x, fitted ? top : top + 0.3, step.z], standY: top, params,
-      avoidPoly: foundationPoly(step.piece, step.x, step.z, step.yaw), avoidMargin: 0.3 };
+      avoidPoly: foundationPoly(step.piece, step.x, step.z, step.yaw), avoidMargin: BUILD_STANCE_MARGIN };
   }
   if (!host || !host.d || !Array.isArray(host.d.poly)) return null;
   const wall = step.piece === 'wall' || step.piece === 'wall_window' || step.piece === 'wall_doorway';
@@ -189,7 +196,7 @@ function buildLayout(step, host, p) {
         params: { piece: step.piece, hostUid: host.uid, edge: step.edge },
         // A builder already standing on this future wall line must step to a
         // clear stance first; otherwise the wall would be built through it.
-        avoidPoly: descriptor.poly, avoidMargin: 0.3 };
+        avoidPoly: descriptor.poly, avoidMargin: BUILD_STANCE_MARGIN };
   }
   if (slab) {
     const anchorWall = host.type === 'wall' || host.type === 'wall_window' || host.type === 'wall_doorway';
@@ -201,9 +208,14 @@ function buildLayout(step, host, p) {
   }
   if (step.piece === 'stairs' || step.piece === 'l_stairs' || step.piece === 'u_stairs') {
     const descriptor = blueprints.stairDescriptor(step.piece, { ...host.d, maxY: host.d.top }, step.yaw, host.nid);
+    // L/U stairs cover several rectangles (two flights + landing); the stance
+    // must stay clear of the whole real footprint, so avoid its convex hull.
+    const pts = [];
+    for (const poly of Array.isArray(descriptor.polys) && descriptor.polys.length ? descriptor.polys : [descriptor.poly]) for (const q of poly || []) pts.push(q);
+    const hull = blueprints.convexHull(pts);
     return { tx: descriptor.cx, tz: descriptor.cz, point: [descriptor.cx, Number(host.d.top) + 1, descriptor.cz], standY: Number(host.d.top),
       params: { piece: step.piece, hostUid: host.uid, yaw: step.yaw },
-      avoidPoly: Array.isArray(descriptor.polys) && descriptor.polys[0] ? descriptor.polys[0] : null, avoidMargin: 0.3 };
+      avoidPoly: hull.length >= 3 ? hull : (Array.isArray(descriptor.polys) && descriptor.polys[0] ? descriptor.polys[0] : null), avoidMargin: BUILD_STANCE_MARGIN };
   }
   return null;
 }
@@ -875,17 +887,21 @@ class WorkerRunner {
     let point, standY;
     if (door) { point = [Number(host.d.cx), Number(host.d.base) + 1, Number(host.d.cz)]; standY = Number(host.d.base); }
     else if (groundBag) { standY = groundY; point = [step.x, standY + 0.5, step.z]; }
-    else { point = [step.x, Number(host.d.top) + 0.5, step.z]; standY = Number(host.d.top); }
-    const radius = deployRadius(step.kind);
-    const minSelfDist = radius + 0.35;
-    const ap = this._approach(ctx, rec, step, step.x, step.z, point, door ? DOOR_REACH : FURNACE_REACH, door ? 1.7 : 1.6, ctx.run.speed, dt, standY, { minSelfDist, fallbackInReach: true });
+    else { point = [step.x, Number(host.d.top) + 0.5, step.z]; standY = step.roof === true ? undefined : Number(host.d.top); }
+    // The worker's own body is solid for placement too (client body radius
+    // 0.59-0.6 m). A clear ring stance starts at 1.6 m; anything closer than
+    // this must walk out first instead of relying on a push-out afterwards.
+    const minSelfDist = placeSelfClearance(step.kind);
+    // Ring standoff = exact body clearance for the real footprint (a 1.6 m
+    // ring clips a sleeping bag's long-axis corners with a 0.59 m body) plus
+    // the navigator's 0.28 m inward snap tolerance.
+    const standoff = placeStandoff(step.kind);
+    const ap = this._approach(ctx, rec, step, step.x, step.z, point, door ? DOOR_REACH : FURNACE_REACH, standoff, ctx.run.speed, dt, standY, { minSelfDist, fallbackInReach: true });
     if (ap.failed || ap.wait) return true;
-    // Close-range fallback: if no clear ring stance was navigable (or a snapped
-    // goal is still close), place from the current in-reach position; the
-    // authoritative impact pushes the placer's body out of the new solid.
-    if (Math.hypot(rec.player.x - step.x, rec.player.z - step.z) < minSelfDist - 1e-3) {
-      if (!ctx.navStarted) { ctx.navStarted = true; ctx.atTarget = true; }
-    }
+    // Close-range fallback: if no clear ring stance is navigable but the bot
+    // is already in action reach and its body is clear of the footprint, the
+    // real place action may run from here. It is never pushed out afterwards:
+    // an overlapping body makes ActionRuntime refuse the placement.
     if (!ctx.aimed) { this.room.botAimAt(rec.id, point); ctx.aimed = true; }
     const params = { type: step.kind, x: step.x, z: step.z, yaw: step.yaw };
     if (host) params.hostUid = host.uid;
@@ -934,6 +950,25 @@ class WorkerRunner {
     const res = this._startAction(ctx, rec, step.action, step.params);
     if (!res.ok) return this._failStep(ctx, rec, step, res.reason || 'action_failed', res.detail);
     return true;
+  }
+
+  // Walk/aim at a real door leaf and run a door action step (lock_door,
+  // authorize_door, unlock_door, open_door). ActionRuntime still enforces
+  // reach, facing, the real code/code_lock item cost and the ordinary
+  // authorization rules; the worker only positions and aims the bot.
+  _tickDoorAction(ctx, rec, step, dt) {
+    const params = step.params || {};
+    const uid = params.uid || params.doorUid || params.containerUid;
+    const door = this.room.world.deployables.get(String(uid || ''));
+    if (!door || !isDoorType(door.type)) return this._failStep(ctx, rec, step, 'unknown_door');
+    const d = door.data || {}, point = [Number(d.x), Number(d.base) + 1, Number(d.z)];
+    const ap = this._approach(ctx, rec, step, Number(d.x), Number(d.z), point, DOOR_REACH, 1.7, ctx.run.speed, dt, Number(d.base));
+    if (ap.failed || ap.wait) return true;
+    if (!ctx.aimed) { this.room.botAimAt(rec.id, point); ctx.aimed = true; }
+    const res = this._startAction(ctx, rec, step.action, params);
+    if (res.ok) return true;
+    const reason = res.reason === 'locked' && step.action === 'open_door' ? 'door_locked' : (res.reason || 'action_failed');
+    return this._failStep(ctx, rec, step, reason, res.detail);
   }
 
   _reconcileCanceled(ctx, step, act) {
@@ -1006,7 +1041,10 @@ class WorkerRunner {
     if (step.type === 'waitFurnace') return this._tickWaitFurnace(ctx, rec, step, dt);
     if (step.type === 'build') return this._tickBuild(ctx, rec, step, dt);
     if (step.type === 'place') return this._tickPlace(ctx, rec, step, dt);
-    if (step.type === 'action') return this._tickActionStep(ctx, rec, step);
+    if (step.type === 'action') {
+      if (['lock_door', 'authorize_door', 'unlock_door', 'open_door'].includes(step.action)) return this._tickDoorAction(ctx, rec, step, dt);
+      return this._tickActionStep(ctx, rec, step);
+    }
     return this._failStep(ctx, rec, step, 'bad_step');
   }
 
