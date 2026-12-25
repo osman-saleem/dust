@@ -2998,15 +2998,19 @@ and were stopped.
 
 ### Verification summary (frozen tree)
 
-- **Unit sweep.** Verifier full sequential sweep on the 23:52–23:56 snapshot:
-  **68/68 probes exit 0, zero FAIL** (`.qwen/verify-required/verifier/
-  sweep-final.log`, `sweep-final-summary.txt`). After the only later source
-  edit (client `12-building-aim-ui.js` snap-point gaze band fix, 23:55:45),
-  verifier re-ran `stepped_foundations_unit` **59/59**,
-  `base_blueprints_unit` **43/43**, `nav_interior_unit` **21/21**. The new
-  `stepped_construction_e2e_unit` (added 23:58) passed **5/5**
-  (`.qwen/verify-required/building-test/stepped_construction_e2e_unit.log`),
-  so all **69** current `dbg/*_unit.js` files are green on the frozen tree.
+- **Unit sweep.** Verifier final full sequential sweep on the frozen tree:
+  **69/69 probes PASS, all exit 0, zero FAIL lines** (run 3,
+  00:00:06–00:03:35, `.qwen/verify-required/verifier/sweep-final.log`,
+  `sweep-final-summary.txt`; SHA-256 of construction.js, base-blueprints.js,
+  client `12-building-aim-ui.js`, stepped_foundations_unit.js and
+  stepped_construction_e2e_unit.js identical before/after). Earlier full runs
+  1–2 were 68/68 before the 69th probe (`stepped_construction_e2e_unit`,
+  added 23:58) existed; it passed **5/5**
+  (`.qwen/verify-required/building-test/stepped_construction_e2e_unit.log`).
+  After the only later source edit (client `12-building-aim-ui.js` snap-point
+  gaze band fix, 23:55:45), verifier re-ran `stepped_foundations_unit`
+  **59/59**, `base_blueprints_unit` **43/43**, `nav_interior_unit` **21/21**.
+  So all **69** current `dbg/*_unit.js` files are green on the frozen tree.
   Lead probes on frozen tree: `container_interior_unit` 12/12,
   `idle_home_unit` 9/9, `worker_priority_pickup_unit` 6/6,
   `bot_team_combat_unit` 27/27, `slice_e_unit` 24/24.
