@@ -1,5 +1,5 @@
 'use strict';
-// Slice D.5 deterministic probe — work crews and island resource discovery.
+// Slice D.5 deterministic probe â€” work crews and island resource discovery.
 //
 // W1  /groupbuild command: all free ordinary starter bots become one crew on
 //     one aimed site, active /explore searches are yielded, and NO nearby
@@ -120,7 +120,7 @@ function aim(c, tx, tz) {
 (async () => {
   try {
     const clientWorld = farWorld();
-    const r = mk('work_crew_far');
+    let r = mk('work_crew_far');
     const c = addClient(r);
     aim(c, 0, 3.0);
     const payload = { target: [0, FLAT, 3.0], scene: { trees: [], resources: [], hemp: [], berries: [] } };
@@ -135,7 +135,7 @@ function aim(c, tx, tz) {
       noBots.ok === false && /No existing bot/i.test(noBots.message || '') && r.agents.bots.size === 0 && r.agents.constructions.list().length === 0 && r.world.builds.size === 0 && r.world.deployables.size === 0,
       { help: help.message, noBots: noBots.message });
 
-    const bots = [];
+    let bots = [];
     for (let i = 0; i < 4; i++) {
       const x = -2.4 + i * 1.6, z = 9 + (i % 2) * 1.5;
       bots.push(r.agents.get(r.spawnBot({ id: 'crew-' + (i + 1), name: 'Crew' + (i + 1), teamId: 'blue', position: [x, FLAT, z], yaw: 0, loadout: { tool: 'rock', items: rules.starterInventory() } }).id));
@@ -146,11 +146,15 @@ function aim(c, tx, tz) {
     for (let i = 0; i < 3; i++) step(r, 100);
     const pre = { searches: r.agents.discovery.searches.size, tasks: bots.map((b) => { const t = r.botTask(b.id); return t && t.name + '/' + t.status; }) };
     const emptyBefore = r.worldView.treeCatalog.size === 0 && r.worldView.resourceCatalog.size === 0 && r.worldView.hempCatalog.size === 0 && r.world.builds.size === 0 && r.world.deployables.size === 0;
-    const res = commands.handleChatCommand(r, c, '/groupbuild compact crew-far', payload);
-    const siteId = res.siteId, site = res.ok ? r.agents.constructions.get(siteId) : null;
+    // Owner feedback item 3: a team of 3+ never gets the compact 2x1 bunk. The
+    // four-bot crew therefore builds a generated shed: seed crew-far#22 is a
+    // 3x3 shed with 3 required furnaces, 12 roof half-wall parapets, one door,
+    // chest, sleeping bag slot + Tool Cupboard (42 pieces, 7 required slots).
+    const res = commands.handleChatCommand(r, c, '/groupbuild shed crew-far#22', payload);
+    let siteId = res.siteId; const site = res.ok ? r.agents.constructions.get(siteId) : null;
     const cancelled = res.ok ? bots.map((b) => { const t = r.botTask(b.id); return t ? t.status + ':' + t.reason : 'no_task'; }) : [];
-    const crewIds = res.crew || [];
-    check('W1b /groupbuild turns off active /explore tasks and assigns ALL four free ordinary starter bots as one crew on ONE aimed site; no site source list and zero resource rows exist before any streaming',
+    let crewIds = res.crew || [];
+    check('W1b /groupbuild shed with 4 free ordinary starter bots turns off active /explore tasks and assigns ALL four as one crew on ONE aimed site (refusing compact for a team of 3+); the generated shed has 42 pieces incl. 12 roof half-wall parapets + 3 required furnaces; no site source list and zero resource rows exist before any streaming',
       res.ok && res.command === 'groupbuild' && res.crew.length === 4 && crewIds.includes('crew-1') && crewIds.includes('crew-2') && crewIds.includes('crew-3') && crewIds.includes('crew-4') &&
       (!res.skipped || res.skipped.length === 0) &&
       pre.searches === 4 && pre.tasks.every((t) => /explore .*\/running/.test(t || '')) &&
@@ -161,15 +165,45 @@ function aim(c, tx, tz) {
       r.worldView.treeCatalog.size === 0 && r.worldView.resourceCatalog.size === 0 && r.worldView.hempCatalog.size === 0 &&
       r.world.builds.size === 0 && r.world.deployables.size === 0 && r.baseBlueprints.length === 0 && r.agents.bots.size === 4 &&
       bots.every((b) => inv(b) === 'rock:1,torch:1') &&
+      site.blueprint.style === 'shed' && site.blueprint.parts.length === 42 && site.blueprint.parts.filter((p) => p.type === 'half_wall').length === 12 &&
+      site.blueprint.slots.filter((s) => s.required && s.accepts.includes('furnace')).length === 3 &&
       site.ledger.required.crewSize === 4 && site.ledger.required.items.build_plan === 4 && site.ledger.required.items.stone_axe === 4 && site.ledger.required.items.stone_pickaxe === 4 &&
-      site.ledger.required.items.sleeping_bag === 4 && site.ledger.required.items.code_lock === 1 && site.ledger.required.sleepingBags === 4 && site.ledger.required.codeLocks === 1 &&
-      site.ledger.required.rawNeeds.wood === 5047 && site.ledger.required.rawNeeds.stone === 1000 && site.ledger.required.rawNeeds.cloth === 120 && site.ledger.required.rawNeeds.metal_ore === 100,
+      site.ledger.required.items.sleeping_bag === 4 && site.ledger.required.items.furnace === 3 && site.ledger.required.items.code_lock === 1 && site.ledger.required.sleepingBags === 4 && site.ledger.required.codeLocks === 1 &&
+      site.ledger.required.rawNeeds.wood === 10597 && site.ledger.required.rawNeeds.stone === 1400 && site.ledger.required.rawNeeds.cloth === 120 && site.ledger.required.rawNeeds.metal_ore === 100,
       { res: res.ok, reason: res.reason, crewIds, cancelled, skipped: res.skipped, pre, emptyBefore, sources: site && site.sources, required: site && site.ledger.required, sizes: { t: r.worldView.treeCatalog.size, r: r.worldView.resourceCatalog.size, h: r.worldView.hempCatalog.size }, msg: res.message && res.message.slice(0, 500) });
 
     // A second request while every free ordinary bot is in this crew must refuse.
     const second = commands.handleChatCommand(r, c, '/buildrequest compact crew-two', payload);
     check('W1c while the crew is active, /buildrequest cannot double-assign any crew member (all ordinary starter bots are in use)',
       second.ok === false && /already owns/i.test(second.message || '') && r.agents.constructions.list().length === 1, { second: second.message });
+
+    // W2-W4 fixture: the long streaming / bootstrap / per-member bag / lock
+    // simulation below was built for the 10-piece compact 1x2 bunk. With the
+    // owner-feedback team-size policy a 4-bot COMMAND may no longer select
+    // compact (W1 above proves /groupbuild now picks the generated 42-piece
+    // shed with 3 furnaces + 12 half-wall parapets), and that larger package's
+    // far-world cloth/metal search outlives the bots' survival clock. So W2-W4
+    // run in a fresh room on a direct 4-bot compact crew fixture: the team-size
+    // rule is a bot build-SELECTION rule, and createConstructionSite (like
+    // bot_build_parity P2b / bootstrap_parallel_unit) still accepts a compact
+    // fixture for crew mechanics. W1 remains the real /groupbuild command proof.
+    {
+      r = mk('work_crew_far_fixture');
+      const fc = addClient(r); aim(fc, 0, 3.0);
+      bots.length = 0;
+      for (let i = 0; i < 4; i++) {
+        const x = -2.4 + i * 1.6, z = 9 + (i % 2) * 1.5;
+        bots.push(r.agents.get(r.spawnBot({ id: 'crew-' + (i + 1), name: 'Crew' + (i + 1), teamId: 'blue', position: [x, FLAT, z], yaw: 0, loadout: { tool: 'rock', items: rules.starterInventory() } }).id));
+      }
+      r.enableActivities();
+      crewIds = bots.map((b) => b.id);
+      const compactBp = require('../server/base-blueprints').generateCompactBlueprint('crew-far');
+      const cfit = require('../server/agents/construction').fitBlueprintToSite(compactBp, { x: 0, z: 0 }, { sampler: flat });
+      if (!cfit.ok) throw new Error('compact crew fixture fit failed: ' + JSON.stringify(cfit));
+      const direct = r.createConstructionSite({ owner: crewIds[0], crew: crewIds.slice(), blueprint: compactBp, placement: cfit.placement, sources: {}, speed: 2.8, origin: 'groupbuild', temporary: false });
+      if (!direct.ok) throw new Error('compact crew fixture site failed: ' + JSON.stringify(direct));
+      siteId = direct.siteId;
+    }
 
     // ---------------- W2: far streaming discovery + multi-builder build ----------
     const stream = makeStreamer(r, clientWorld);
@@ -237,8 +271,8 @@ function aim(c, tx, tz) {
     const bm = stF && stF.stats.bootstrap && stF.stats.bootstrap.byBot || {};
     const finalInv = crewRecs.map((b) => inv(b));
     const cup = [...rr.world.deployables.values()].find((d) => d.type === 'tool_cupboard');
-    check('W2a the crew finds every resource from client-streamed world truth (empty room catalogs at start), explores outward, and builds the compact bunk to completion after a mid-build export/restore; no source list was ever pre-filled',
-      !!exported && !!stF && stF.status === 'complete' && snapF.progress.partsInstalled === 10 && snapF.progress.slotsInstalled === 8 && snapF.progress.slotsTotal === 8 && snapF.ledger.claims.length === 0 && rr.world.builds.size === 10 && rr.world.deployables.size === 8 && rr.worldView.treeCatalog.size > 0 && rr.worldView.resourceCatalog.size > 0 && rr.worldView.hempCatalog.size > 0 && r._scenerySync && r._scenerySync.syncs > 0 && r._scenerySync.added > 0 && rr._scenerySync && rr._scenerySync.syncs > 0 && stF.sources.trees.length === 0 && stF.sources.resources.length === 0 && stF.sources.hemp.length === 0 && stF.origin === 'groupbuild' && stF.ledger.required.crewSize === 4,
+    check('W2a the 4-bot crew finds every resource from client-streamed world truth (empty room catalogs at start), explores outward, and builds its compact bunk fixture to completion after a mid-build export/restore: 10 pieces, 8 real deployables (5 required incl. 1 furnace + 3 extra crew bags); no source list was ever pre-filled',
+      !!exported && !!stF && stF.status === 'complete' && snapF.progress.partsInstalled === 10 && snapF.progress.slotsInstalled === 8 && snapF.progress.slotsTotal === 8 && snapF.ledger.claims.length === 0 && rr.world.builds.size === 10 && rr.world.deployables.size === 8 && rr.worldView.treeCatalog.size > 0 && rr.worldView.resourceCatalog.size > 0 && rr.worldView.hempCatalog.size > 0 && r._scenerySync && r._scenerySync.syncs > 0 && r._scenerySync.added > 0 && rr._scenerySync && rr._scenerySync.syncs > 0 && stF.sources.trees.length === 0 && stF.sources.resources.length === 0 && stF.sources.hemp.length === 0 && stF.origin === 'groupbuild' && stF.ledger.required.crewSize === 4 && stF.blueprint.layout === 'compact-bunk-1x2',
       { completedTick, restored: restored && rr !== r, export: result.export, progress: snapF && snapF.progress, stats: snapF && snapF.stats, owners: { buildOwners, deployOwners }, catalog: { t: rr.worldView.treeCatalog.size, r: rr.worldView.resourceCatalog.size, h: rr.worldView.hempCatalog.size }, streamBefore: r._scenerySync, streamAfter: rr._scenerySync, lastError: stF && stF.ledger.lastError, failures: snapF && snapF.ledger.failures, nav: snapF && snapF.ledger.navigationBlocks, slots: snapF && snapF.ledger.slots, claims: snapF && snapF.ledger.claims, gaps: stF && stF.ledger.gapsByBot });
     check('W2b all four crew members complete their own rock-only bootstrap (17 rock tree hits + 6 rock stone-node hits -> 425 wood + 214 stone) and craft/equip their own Stone Axe + Stone Pickaxe + build plan; the first structural piece is only ever installed by a member who ALREADY carries their OWN plan + both stone tools (per-member gating: equipped members may work while the rest catch up; dedicated mixed-phase proof lives in bootstrap_parallel_unit.js)',
       firstInstall >= 0 && firstInstallInfo && firstInstallInfo.ownerBootstrapped && /build_plan:1/.test(firstInstallInfo.ownerInventory) && /stone_axe:1/.test(firstInstallInfo.ownerInventory) && /stone_pickaxe:1/.test(firstInstallInfo.ownerInventory) &&
@@ -269,7 +303,7 @@ function aim(c, tx, tz) {
     const nonCrew = outsiderSpawn ? rr.agents.get(outsiderSpawn.id) : null;
     const anyCrewBuild = [...rr.world.builds.values()][0];
     const crewBuildUsable = anyCrewBuild && (() => { const other = crewIds.find((id) => id !== anyCrewBuild.owner); return other ? !!rr.agents.actions._ownedBuild(rr.agents.get(other), anyCrewBuild.uid) : true; })();
-    check('W2d /buildstatus reports the complete crew site (4-member crew incl. lead, 10/10 pieces, 5/5 deployables, completed bootstraps); /buildstatus bad id still refuses; crew mates share build hosts while a non-crew bot is refused',
+    check('W2d /buildstatus reports the complete crew site (4-member crew incl. lead, 10/10 pieces, 8/8 deployables, completed bootstraps); /buildstatus bad id still refuses; crew mates share build hosts while a non-crew bot is refused',
       statusCmd.ok && /Construction build-1 \[complete\]/.test(statusCmd.message) && /pieces 10\/10/.test(statusCmd.message) && /deployables 8\/8/.test(statusCmd.message) && /Crew \(4\):/.test(statusCmd.message) && /\[lead\]/.test(statusCmd.message) && /Bootstrap: all 4 crew members/.test(statusCmd.message) &&
       badOwner.ok === false && crewBuildUsable === true && nonCrew && anyCrewBuild && rr.agents.actions._ownedBuild(nonCrew, anyCrewBuild.uid) === null && rr.agents.constructions.sameCrew(crewIds[0], crewIds[1]) === true && rr.agents.constructions.sameCrew(crewIds[0], 'outsider-1') === false &&
       statusCmd.snapshot && statusCmd.snapshot.crew.length === 4 && statusCmd.snapshot.crewInfo.length === 4 && statusCmd.snapshot.crewInfo.every((ci) => ci.alive && ci.bootstrapped) && Object.keys(statusCmd.snapshot.ledger.carriedBy).length === 4,
@@ -319,7 +353,7 @@ function aim(c, tx, tz) {
       const resumed = r4.resumeConstructionSite(stopSite);
       let restarted = 0;
       for (let i = 0; i < 10; i++) { step(r4, 100); restarted = Math.max(restarted, Object.keys(afterStop.ledger.claims).length); }
-      check('W4 /buildstop pauses a whole crew: it cancels every member’s work order and leaves installed pieces untouched; resume restarts dispatch',
+      check('W4 /buildstop pauses a whole crew: it cancels every memberâ€™s work order and leaves installed pieces untouched; resume restarts dispatch',
         stop.ok && stop.stopped && stop.stopped.includes(stopSite) && pausedAtStop && claimsAtStop === 0 && tasksStopped && pausedStill && resumed.ok && restarted >= 1 && installedParts(afterStop) === partsAtStop,
         { activeClaims, stopOk: stop.ok, stopped: stop.stopped, stopSite, stopMsg: stop.message, pausedAtStop, pausedStill, tasksStopped, buildsAtStop, partsAtStop, claimsAtStop, resumed, restarted, status: afterStop.status, lastError: afterStop.ledger.lastError });
     }

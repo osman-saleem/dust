@@ -370,14 +370,13 @@ function buildBackpackSlots() {
     el.setAttribute('aria-label', 'Backpack slot ' + (i + 1));
     const count = document.createElement('span'); count.className = 'bp-count'; el.appendChild(count);
     el.addEventListener('mousedown', (e) => {
-      if (e.button !== 0 || !backpackOpen || !backpackOpenRec) return;
+      if ((e.button !== 0 && e.button !== 1) || !backpackOpen || !backpackOpenRec) return;
       e.preventDefault();
-      const stack = backpackOpenRec.items[i];
+      const rec = backpackOpenRec;
+      const stack = rec.items[i];
       if (!stack || stack.count <= 0) return;
-      drag = { backpack: backpackOpenRec, slot: i };
-      el.classList.add('drag-src');
-      ghostEl.style.backgroundImage = 'url("' + ITEMS[stack.id].iconUrl + '")';
-      ghostEl.style.display = 'block';
+      if (e.button === 0 && e.shiftKey) { autoTransferBackpackStackToInventory(rec, i); return; }
+      beginStackDrag({ backpack: rec, slot: i }, el, e, e.button === 1);
     });
     backpackGridEl.appendChild(el); backpackSlotEls.push(el);
   }
@@ -446,36 +445,77 @@ function closeBackpack(relock = true) {
   syncOverlay();
 }
 
-function withdrawBackpackToInventory(rec, bpIndex, invIndex) {
+function withdrawBackpackToInventory(rec, bpIndex, invIndex, dragSrc) {
   if (!rec || !backpacks.includes(rec) || !Number.isInteger(bpIndex) || bpIndex < 0 || bpIndex >= BACKPACK_SLOTS) return false;
   if (!Number.isInteger(invIndex) || invIndex < 0 || invIndex >= inv.length) return false;
-  const stack = rec.items[bpIndex]; if (!stack || stack.count <= 0) return false;
-  const dst = inv[invIndex], max = ITEMS[stack.id].stack || 1;
+  // For a middle-click split only the carried half moves; the backpack slot
+  // keeps its floor(n/2) remainder and the drag-end restore returns overflow.
+  const carried = dragSrc && dragSrc.split && dragSrc.carried ? dragSrc.carried : null;
+  const stack = carried || rec.items[bpIndex]; if (!stack || stack.count <= 0) return false;
+  const dst = inv[invIndex], max = stackMaxFor(stack.id);
   if (dst && dst.id !== stack.id) return false;
   const room = dst ? Math.max(0, max - dst.count) : max;
   const take = Math.min(stack.count, room);
   if (take <= 0) return false;
   if (dst) dst.count += take; else inv[invIndex] = { id: stack.id, count: take };
   stack.count -= take;
-  if (stack.count <= 0) rec.items[bpIndex] = null;
+  if (!carried && stack.count <= 0) rec.items[bpIndex] = null;
+  syncHeldAfterTransfer(invIndex);
   renderSlots(); renderBackpackUI();
   publishBackpackItems(rec);
   return true;
 }
 
-function depositInventorySlotToBackpack(srcSlot, rec, bpIndex) {
+function depositInventorySlotToBackpack(srcSlot, rec, bpIndex, carried) {
   if (!rec || !backpacks.includes(rec) || !Number.isInteger(bpIndex) || bpIndex < 0 || bpIndex >= BACKPACK_SLOTS) return false;
-  const item = inv[srcSlot]; if (!item || item.count <= 0) return false;
-  const dst = rec.items[bpIndex], max = ITEMS[item.id].stack || 1;
+  const item = carried || inv[srcSlot]; if (!item || item.count <= 0) return false;
+  const dst = rec.items[bpIndex], max = stackMaxFor(item.id);
   if (dst && dst.id !== item.id) return false;
   const room = dst ? Math.max(0, max - dst.count) : max;
   const move = Math.min(item.count, room);
   if (move <= 0) return false;
   if (dst) dst.count += move; else rec.items[bpIndex] = { id: item.id, count: move };
-  item.count -= move; if (item.count <= 0) inv[srcSlot] = null;
+  item.count -= move;
+  if (!carried) {
+    if (item.count <= 0) inv[srcSlot] = null;
+    syncHeldAfterTransfer(srcSlot);
+  }
   renderSlots(); renderBackpackUI();
   publishBackpackItems(rec);
   return true;
+}
+
+// Shift-click while a loot backpack is open: inventory stack -> matching
+// backpack stacks first, then empty slots; any remainder stays in the hand.
+function autoTransferInventoryToBackpack(srcSlot) {
+  const rec = backpackOpenRec, item = inv[srcSlot];
+  if (!rec || !backpacks.includes(rec) || !item || item.count <= 0 || !backpackOpen) return 0;
+  const before = item.count;
+  const left = addStackToSlotList(rec.items, item.id, before);
+  const moved = before - left;
+  if (moved <= 0) return 0;
+  item.count -= moved;
+  if (item.count <= 0) inv[srcSlot] = null;
+  syncHeldAfterTransfer(srcSlot);
+  renderSlots(); renderBackpackUI();
+  publishBackpackItems(rec);
+  return moved;
+}
+// Shift-click a backpack stack: move as much as fits straight into the
+// inventory (matching stacks first, then hotbar-first empty slots via addItem).
+function autoTransferBackpackStackToInventory(rec, index) {
+  if (!rec || !backpacks.includes(rec) || !backpackOpen || backpackOpenRec !== rec) return 0;
+  if (!Number.isInteger(index) || index < 0 || index >= rec.items.length) return 0;
+  const stack = rec.items[index];
+  if (!stack || stack.count <= 0) return 0;
+  const move = Math.min(stack.count, inventoryRoomFor(stack.id));
+  if (move <= 0) return 0;
+  addItemAndSyncHeld(stack.id, move);
+  stack.count -= move;
+  if (stack.count <= 0) rec.items[index] = null;
+  renderSlots(); renderBackpackUI();
+  publishBackpackItems(rec);
+  return move;
 }
 
 function takeAllBackpackItems(rec = backpackOpenRec) {

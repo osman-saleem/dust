@@ -33,6 +33,6 @@ try {
   p = new ProductionPlanner().plan({ stone_axe: 1, stone_pickaxe: 1 });
   check('stone tool bootstrap recipes expand to 400 raw wood + 200 raw stone; at stone-tier estimates the bootstrap itself still needs 17 rock tree hits / 6 rock node hits (passed by construction)',
     p.ok && p.rawNeeds.wood === 400 && p.rawNeeds.stone === 200 && p.operations.filter((o) => o.kind === 'craft').length === 2 && p.operations.some((o) => o.output === 'stone_axe') && p.operations.some((o) => o.output === 'stone_pickaxe'), p);
-  check('planning is pure and does not mutate shared rules or execute world changes', p.operations.length === 2 && rules.CRAFT_RECIPES.length === 25 && rules.ITEMS.c4.stack === 1000 && Object.keys(rules.ITEMS).length === 38, { recipes: rules.CRAFT_RECIPES.length, items: Object.keys(rules.ITEMS).length });
+  check('planning is pure and does not mutate shared rules or execute world changes', p.operations.length === 2 && rules.CRAFT_RECIPES.length === 27 && rules.ITEMS.c4.stack === 1000 && Object.keys(rules.ITEMS).length === 38, { recipes: rules.CRAFT_RECIPES.length, items: Object.keys(rules.ITEMS).length });
 } catch (e) { check('probe completed without exception', false, e.stack || e); }
 const failed = checks.filter((c) => !c).length; console.log((failed ? failed + ' FAILURES ' : 'ALL PASS ') + (checks.length - failed) + '/' + checks.length); process.exit(failed ? 1 : 0);

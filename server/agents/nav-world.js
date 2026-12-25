@@ -179,9 +179,11 @@ function buildPieceGeometry(rec) {
     return { surfaces, solids, bbox };
   }
 
-  if (t === 'wall' || t === 'wall_window' || t === 'wall_doorway') {
+  if (pieces.isWallType(t)) {
     const base = firstNum(d.base, d.minY); if (base === null) return null;
-    const top = firstNum(d.top, d.maxY, base + WALL_H);
+    // A Half Wall is a wall at half height: its solid band and walkable cap
+    // use the record's real top (base + 1.5 m); fall back to the manifest height.
+    const top = firstNum(d.top, d.maxY, base + pieces.pieceHeight(t));
     let mid = Array.isArray(d.mid) && d.mid.length >= 2 ? [Number(d.mid[0]), Number(d.mid[1])] : null;
     if (!mid || !mid.every(Number.isFinite)) { const cx = firstNum(d.cx, d.x), cz = firstNum(d.cz, d.z); if (cx === null || cz === null) return null; mid = [cx, cz]; }
     const yaw = num(d.yaw, 0), cs = Math.cos(yaw), sn = Math.sin(yaw);
@@ -191,7 +193,7 @@ function buildPieceGeometry(rec) {
       const s = makeSolidPoly(polyFromBox(wx, wz, yaw, hx, WALL_T / 2), y0, y1, 'wall');
       if (s) { solids.push(s); grow(s.bbox); }
     };
-    if (t === 'wall') seg(0, CELL / 2, base, top);
+    if (t === 'wall' || t === 'half_wall') seg(0, CELL / 2, base, top);
     else if (t === 'wall_doorway') {
       const side = (CELL - DOOR_W) / 2, sc = DOOR_W / 2 + side / 2;
       seg(-sc, side / 2, base, top); seg(sc, side / 2, base, top); seg(0, DOOR_W / 2, base + DOOR_H, top);

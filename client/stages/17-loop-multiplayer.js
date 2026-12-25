@@ -543,14 +543,18 @@ function createGameMultiplayer() {
     if (!cands.length) return null;
     if (cands.length === 1) return cands[0].id;
     const d = child || {};
-    const isWall = /^wall/.test(child.type);
+    // Wall family includes the half-height Half Wall (id half_wall): resolve
+    // its foundation/floor/wall hosts with the same real-geometry scoring as
+    // the full wall pieces, and allow a floor slab anchored on a half wall top.
+    const isWallType = (t) => /^wall/.test(t) || t === 'half_wall';
+    const isWall = isWallType(child.type);
     const isFloor = child.type === 'floor_sq' || child.type === 'floor_tri';
     const isStairs = /stairs$/.test(child.type);
     const floorBase = ['foundation_sq', 'foundation_tri', 'floor_sq', 'floor_tri'];
     const score = (p) => {
       const pd = p.d || {};
       if (field === 'snapFloor') {
-        if (!/^wall/.test(p.type) || !isFloor) return null;
+        if (!isWallType(p.type) || !isFloor) return null;
         if (Math.abs((Number(pd.top) || 0) - (Number(d.top) || 0)) > 0.2) return null;
         const mx = Number(pd.mid ? pd.mid[0] : pd.cx), mz = Number(pd.mid ? pd.mid[1] : pd.cz);
         return Math.hypot(mx - Number(d.cx != null ? d.cx : d.x), mz - Number(d.cz != null ? d.cz : d.z));
@@ -2129,7 +2133,7 @@ function createGameMultiplayer() {
     // /spawnbot needs a real world-space look-ray hit. screenToGround's normal
     // build-aim fallback would invent a point when looking at the sky, so use
     // strict mode: no hit simply sends no target and the server explains why.
-    if (/^\/(?:spawnbot|spawnnode|spawntree|spawnhemp|tactics|basegen|base|mission|campaign|walkto|buildrequest|groupbuild|teambuild|buildstatus|explore)(?:\s|$)/i.test(raw.trim())) {
+    if (/^\/(?:spawnbot|team_create|spawnnode|spawntree|spawnhemp|tactics|basegen|base|mission|campaign|walkto|buildrequest|groupbuild|teambuild|buildstatus|explore)(?:\s|$)/i.test(raw.trim())) {
       // /walkto aims at the surface really under the crosshair (real building
       // meshes first: a ground-floor slab inside a roofed hut, a stair tread,
       // or open ground); the other commands keep the strict height-field hit.

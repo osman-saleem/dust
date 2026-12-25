@@ -13,6 +13,7 @@
 const rules = require('../../shared/game-rules');
 const pieces = require('../../shared/building-pieces');
 const config = require('../config');
+const furnace = require('../furnace');
 const { cleanText } = require('../util');
 const { countInventory } = require('./actions');
 const { JobBoard } = require('./jobs');
@@ -288,9 +289,11 @@ class BaseManager {
     for (const op of plan.operations) {
       if (op.kind === 'smelt') {
         const count = op.batches, fuelWood = Math.ceil(op.fuelWood - 1e-9);
-        if (count > rules.MAX_STACK || fuelWood > config.FURNACE_WOOD_CAPACITY) return { blocked: 'smelt_too_large' };
+        // Both real ore slots may be filled: up to MAX_STACK per slot. The
+        // worker splits the load across slot 0 and slot 1 explicitly at dispatch.
+        if (count > rules.MAX_STACK * 2 || fuelWood > config.FURNACE_WOOD_CAPACITY) return { blocked: 'smelt_too_large' };
         ops.push({ kind: 'smelt', input: op.input, output: op.output, count, fuelWood, burnSeconds: op.burnSeconds, charcoalProduced: op.charcoalProduced });
-        steps += 9; smeltCharcoal += op.charcoalProduced;
+        steps += 10; smeltCharcoal += op.charcoalProduced;
       } else {
         ops.push({ kind: 'craft', recipeId: op.recipeId, batches: op.batches, output: op.output, outputCount: op.outputCount, cost: { ...op.cost } });
         steps += Object.keys(op.cost).length + op.batches + 1;
@@ -571,12 +574,22 @@ class BaseManager {
           }
           if (left > 0) steps.push({ type: 'withdraw', containerUid, itemId, count: left, label: 'Take ' + left + ' ' + itemId });
         };
+        let abortReason = null;
         for (const op of job.params.ops) {
           if (op.kind === 'smelt') {
+            // Real dual-slot loading: every ore load names its physical slot.
+            // With both slots usable the batch is split across slot 0 and 1 so
+            // the whole furnace is used (one stack per slot, up to 200 ore).
+            const kiln = furnaceUid ? this.room.world.deployables.get(furnaceUid) : null;
+            if (!kiln || kiln.type !== 'furnace') { abortReason = 'unknown_furnace'; break; }
+            const orePlan = furnace.planFurnaceOreLoads(kiln.state, op.input, op.count);
+            if (!orePlan.ok) { abortReason = orePlan.reason === 'no_space' ? 'furnace_ore_capacity' : (orePlan.reason || 'furnace_load_plan'); break; }
             takeFrom(op.input, op.count);
             takeFrom('wood', op.fuelWood);
             steps.push({ type: 'loadFurnace', furnaceUid, itemId: 'wood', count: op.fuelWood, label: 'Fuel furnace' });
-            steps.push({ type: 'loadFurnace', furnaceUid, itemId: op.input, count: op.count, label: 'Load ' + op.count + ' ' + op.input });
+            for (const load of orePlan.loads) {
+              steps.push({ type: 'loadFurnace', furnaceUid, itemId: op.input, count: load.count, slot: load.slot, label: 'Load ' + load.count + ' ' + op.input + ' (ore slot ' + (load.slot + 1) + ')' });
+            }
             steps.push({ type: 'operateFurnace', furnaceUid, on: true, label: 'Light furnace' });
             steps.push({ type: 'waitFurnace', furnaceUid, itemId: op.output, count: op.count, timeoutMs: Math.max(30000, Math.ceil(op.burnSeconds * 1000) + 30000), label: 'Wait for ' + op.output });
             steps.push({ type: 'unloadFurnace', furnaceUid, label: 'Unload furnace' });
@@ -595,6 +608,7 @@ class BaseManager {
             steps.push({ type: 'deposit', containerUid, itemId: op.output, count: op.outputCount, label: 'Store ' + op.output });
           }
         }
+        if (abortReason) { this._jobFailed(job, abortReason, null); continue; }
         const started = this.room.botRunScript(worker, { name: this.plan.name + ' · ' + job.id, speed: this.plan.speed, steps });
         if (!started.ok) { this._jobFailed(job, started.reason || 'worker_start_failed', null); continue; }
         if (this.board.start(job.id, worker, started.runId)) this.room.agents.record('manager:job_started', { manager: this.id, jobId: job.id, workerId: worker, runId: started.runId });

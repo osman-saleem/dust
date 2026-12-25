@@ -1,4 +1,4 @@
-﻿'use strict';
+'use strict';
 // Slice C deterministic probe: limited knowledge, exploration, utility choice,
 // survival pre-emption/eating, and a no-source ordinary builder.
 // Run from repository root: node dbg/slice_c_unit.js
@@ -193,13 +193,40 @@ function addClient(r) {
         started.ok && sawInterrupt && sawEat && sawResume && task && task.id === started.runId && task.status !== 'failed' && rec.player.hunger > 30 && rec.player.water > 50 &&
         count(rec, 'berries') === 0 && d.stats.preempts === 1 && d.stats.berriesEaten === 6 && d.stats.resumed === 1 && tree && tree.health < 20,
         { started, sawInterrupt, sawEat, sawResume, hunger: rec.player.hunger, water: rec.player.water, berries: count(rec, 'berries'), stats: d.stats, task: task && { id: task.id, status: task.status, reason: task.reason }, tree });
-      // No food: low needs alone must NOT abandon the work (no invented starvation damage either).
-      const r2 = mk('slicec_no_food', { trees: [{ index: 5, x: 4, y: FLAT, z: 0, radius: 0.8, species: 1 }] });
-      r2.enableActivities(); r2.spawnBot({ id: 'bot-nf', name: 'NoFood', teamId: 'blue', position: [0, FLAT, 0], yaw: 0, loadout: { tool: 'stone_axe', items: [{ id: 'stone_axe', count: 1 }] } });
-      const nf = r2.agents.get('bot-nf'); nf.player.hunger = 20; nf.player.water = 20;
-      r2.botRunScript('bot-nf', [{ type: 'chopTree', treeIndex: 5, hits: 10 }]);
-      for (let i = 0; i < 30; i++) step(r2, 100);
-      check('without carried food the bot does not abandon its work or invent food; there is no private starvation damage', r2.botTask('bot-nf').status === 'running' && r2.agents.discovery.stats.preempts === 0 && r2.agents.discovery.stats.berriesEaten === 0 && r2.botTask('bot-nf').status !== 'failed', r2.botTask('bot-nf'));
+      // Low needs with NO carried food (owner items 4 + 8, supersedes the old
+      // "never abandon work for an unknown meal" rule): the bot pre-empts its
+      // worker run at a safe point, picks REAL berries from real bushes with
+      // the authoritative pick_berry action, eats them through the
+      // authoritative eat action until hysteresis (need >= lowNeedExit 60),
+      // then resumes the SAME interrupted run and finishes the work. It never
+      // reaches zero hunger/water, so the zero-need health drain never fires.
+      const r2 = mk('slicec_no_carried_food', { trees: [{ index: 5, x: 4, y: FLAT, z: 0, radius: 0.8, species: 1 }],
+        berries: [{ id: 'berry-10', x: 2, y: FLAT, z: 1, radius: 0.6, scale: 1, yaw: 0 }, { id: 'berry-20', x: -2, y: FLAT, z: 1, radius: 0.6, scale: 1, yaw: 0 }] });
+      r2.enableActivities();
+      r2.spawnBot({ id: 'bot-nf', name: 'NoFood', teamId: 'blue', position: [0, FLAT, 0], yaw: 0, loadout: { tool: 'stone_axe', items: [{ id: 'stone_axe', count: 1 }] } });
+      const nf = r2.agents.get('bot-nf'), d2 = r2.agents.discovery;
+      nf.player.hunger = 20; nf.player.water = 20;
+      const nfRun = r2.botRunScript('bot-nf', [{ type: 'chopTree', treeIndex: 5, hits: 10 }]);
+      let nfInterrupted = false, nfResumed = false, nfMinHealth = 100, nfMinNeed = 20, nfNeedAfter = 0, nfPicked = 0;
+      for (let i = 0; i < 1200; i++) {
+        step(r2, 100);
+        const t = r2.botTask('bot-nf');
+        nfMinHealth = Math.min(nfMinHealth, nf.player.health);
+        nfMinNeed = Math.min(nfMinNeed, Math.min(nf.player.hunger, nf.player.water));
+        nfPicked = Math.max(nfPicked, d2.stats.survivalBerriesPicked || 0);
+        if (t && t.id === nfRun.runId && t.status === 'interrupted') nfInterrupted = true;
+        if (nfInterrupted && t && t.id === nfRun.runId && (t.status === 'running' || t.status === 'done')) nfResumed = true;
+        if (nfResumed && !d2.survival.has('bot-nf')) nfNeedAfter = Math.max(nfNeedAfter, Math.min(nf.player.hunger, nf.player.water));
+        if (nfResumed && t && t.status === 'done') break;
+      }
+      const nfTask = r2.botTask('bot-nf'), nfTree = r2.world.trees.get(5);
+      const nfSlices = (r2.world.berries.get('berry-10').picked ? Object.keys(r2.world.berries.get('berry-10').picked).length : 0) + (r2.world.berries.get('berry-20').picked ? Object.keys(r2.world.berries.get('berry-20').picked).length : 0);
+      check('without carried food a low-need builder no longer ignores its needs: it pre-empts the worker run, picks real berries from real bushes (authoritative pick_berry), eats them via the authoritative eat action back to >= 60 hysteresis, then resumes and completes the SAME interrupted run; hunger/water never hit zero, health stays 100 and no food is invented',
+        nfRun.ok && nfInterrupted && nfResumed && nfTask && nfTask.id === nfRun.runId && nfTask.status === 'done' && nfTask.reason == null &&
+        d2.stats.preempts === 1 && d2.stats.survivalForages >= 2 && nfPicked >= 6 && nfSlices === nfPicked && d2.stats.berriesEaten >= 6 && d2.stats.resumed === 1 &&
+        nfNeedAfter >= 60 && nfMinNeed > 0 && nfMinHealth === 100 && nf.player.alive !== false && nf.player.health === 100 &&
+        nfTree && nfTree.health < 20 && nf.player.hunger >= 60 && nf.player.water >= 60,
+        { run: nfRun, nfTask: nfTask && [nfTask.id, nfTask.status, nfTask.reason], nfInterrupted, nfResumed, nfPicked, nfSlices, nfMinHealth, nfMinNeed, nfNeedAfter, stats: d2.stats, hunger: nf.player.hunger, water: nf.player.water, berries: count(nf, 'berries'), tree: nfTree && nfTree.health, survival: d2.survival.get('bot-nf') || null });
     }
 
     // ---------------- 6. /explore and /knowledge: the ordinary in-game way to start/inspect ---------

@@ -510,15 +510,18 @@
       font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color: #f4f1e8;
     }
     #chat.visible { display: flex; }
-    #chat.open { z-index: 30; }
+    /* While open the chat owns wheel/pointer input inside its own box so the
+       log can scroll and the world camera/build wheel never fires from it. */
+    #chat.open { z-index: 30; pointer-events: auto; }
     #options.open ~ #chat, #inv-upper.open ~ #chat, #furnace-ui.open ~ #chat, #backpack-ui.open ~ #chat { display: none; }
     #chat-log {
       display: flex; flex-direction: column; gap: 4px; align-self: flex-start;
       max-width: 100%; max-height: 190px; overflow-y: auto; box-sizing: border-box;
       scrollbar-width: thin; scrollbar-color: rgba(255,210,127,.35) transparent;
+      overscroll-behavior: contain;
     }
     #chat-log:empty { display: none; }
-    #chat.open #chat-log { padding: 9px 11px; border-radius: 12px 12px 4px 4px;
+    #chat.open #chat-log { pointer-events: auto; padding: 9px 11px; border-radius: 12px 12px 4px 4px;
       background: rgba(9,16,23,.56); border: 1px solid rgba(255,255,255,.09);
       backdrop-filter: blur(4px); }
     .chat-line {

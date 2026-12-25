@@ -536,6 +536,131 @@ class TerrainWalker {
     return reserved;
   }
 
+  // ---- open-door close-behind adoption ------------------------------------
+  // NavWorld only emits gates for CLOSED doors (or an open door another bot
+  // already holds a lease on). A door a human or an earlier walk left open is
+  // simply absent from the plan, so a bot used to cross it and walk on,
+  // leaving it open for good. Mirror nav-world's closed-door geometry here:
+  // for every open door the planned polyline really crosses, insert a near
+  // waypoint 0.55 m before the crossing and a clear waypoint 0.55 m after it,
+  // and register an adopt gate. At the near point the walker takes the same
+  // per-door lease (no open action needed - the door already is open), walks
+  // through, and closes it from the far side exactly like a door it opened.
+  _openDoorGates(world, waypoints, existingGates, botId, reservedDoorUids) {
+    if (!world || !Array.isArray(world.doors) || !world.doors.length || !Array.isArray(waypoints) || waypoints.length < 2) return null;
+    const DOOR_HALF_W = 0.75, CLOSE_MARGIN = 0.55, LAT_EPS = DOOR_HALF_W + 0.05, LEVEL_EPS = 0.6;
+    const have = new Set((existingGates || []).map((g) => g.uid));
+    const reserved = reservedDoorUids ? new Set(Array.from(reservedDoorUids, String)) : null;
+    const found = [];
+    for (const d of world.doors) {
+      if (!d || !d.open || have.has(d.uid)) continue;
+      // Another bot's open-door lease already made nav-world emit a gate for
+      // this door (reserved): never duplicate it.
+      if (reserved && reserved.has(d.uid)) continue;
+      const sn = Math.sin(d.yaw), cs = Math.cos(d.yaw);
+      const side = (pt) => (pt.x - d.x) * sn + (pt.z - d.z) * cs;
+      let crossIdx = -1, crossX = 0, crossY = 0, crossZ = 0;
+      for (let k = 1; k < waypoints.length; k++) {
+        const a = waypoints[k - 1], b = waypoints[k];
+        const s0 = side(a), s1 = side(b);
+        if (Math.abs(s0) < 1e-9 || (s0 < 0) === (s1 < 0)) continue;
+        const t = s0 / (s0 - s1);
+        const cx = a.x + (b.x - a.x) * t, cz = a.z + (b.z - a.z) * t;
+        const lat = (cx - d.x) * cs - (cz - d.z) * sn;
+        const yy = a.y + (b.y - a.y) * t;
+        if (Math.abs(lat) > LAT_EPS || Math.abs(yy - Number(d.base || 0)) > LEVEL_EPS) continue;
+        crossIdx = k; crossX = cx; crossY = yy; crossZ = cz; break;
+      }
+      if (crossIdx < 0) continue;
+      const a = waypoints[crossIdx - 1], b = waypoints[crossIdx];
+      const segLen = Math.hypot(b.x - a.x, b.z - a.z);
+      if (!(segLen > 1e-6)) continue;
+      const ux = (b.x - a.x) / segLen, uz = (b.z - a.z) / segLen, uy = (b.y - a.y) / segLen;
+      const s0 = side(a), s1 = side(b);
+      const t = s0 / (s0 - s1);
+      const before = Math.min(CLOSE_MARGIN, segLen * t), after = Math.min(CLOSE_MARGIN, segLen * (1 - t));
+      found.push({ door: d, crossIdx,
+        nearPt: { x: crossX - ux * before, y: crossY - uy * before, z: crossZ - uz * before },
+        clearPt: { x: crossX + ux * after, y: crossY + uy * after, z: crossZ + uz * after } });
+    }
+    if (!found.length) return null;
+    // Rebuild the waypoint list with the near/clear points inserted before the
+    // waypoint after each crossing; remap existing closed-door gate indices.
+    const insertByCross = new Map(found.map((f) => [f.crossIdx, f]));
+    const out = [], oldToNew = new Array(waypoints.length);
+    for (let i = 0; i < waypoints.length; i++) {
+      const f = insertByCross.get(i);
+      if (f) {
+        f.nearIndex = out.length; out.push({ ...f.nearPt });
+        f.clearIndex = out.length; out.push({ ...f.clearPt });
+      }
+      oldToNew[i] = out.length; out.push(waypoints[i]);
+    }
+    const remap = (idx) => (Number.isInteger(idx) && oldToNew[idx] !== undefined ? oldToNew[idx] : idx);
+    const gates = (existingGates || []).map((g) => ({ ...g, nearIndex: remap(g.nearIndex), clearIndex: remap(g.clearIndex) }));
+    for (const f of found) gates.push({ uid: f.door.uid, x: f.door.x, z: f.door.z, base: f.door.base, yaw: f.door.yaw,
+      nearIndex: f.nearIndex, clearIndex: f.clearIndex, stage: 'pending', adoptedOpen: true });
+    gates.sort((a, b) => a.nearIndex - b.nearIndex);
+    return { waypoints: out, gates };
+  }
+
+  // Gates this walker opened (or adopted) that are still physically open and
+  // still covered by a lease held by this bot. An aborted or re-planned walk
+  // must close these instead of abandoning an open door.
+  _carriedOpenGates(rec, state) {
+    const id = rec.id, out = [];
+    for (const gate of state.gates || []) {
+      if (gate.stage !== 'open' && gate.stage !== 'opening') continue;
+      const lease = this.doorLeases.get(gate.uid);
+      if (!lease || lease.botId !== id) continue;
+      const d = this.room.world.deployables.get(gate.uid);
+      if (!d || !isDoorType(d.type) || !d.data.open) continue;
+      out.push(gate);
+    }
+    return out;
+  }
+  // Can this bot run the authoritative close action from where it stands?
+  _nearDoor(rec, gate) {
+    const d = this.room.world.deployables.get(gate.uid);
+    if (!d || !d.data) return false;
+    const p = rec.player;
+    return Math.hypot(Number(d.data.x) - p.x, (Number(d.data.base) || 0) + 1 - (p.y + 1.7), Number(d.data.z) - p.z) <= 4.0 - 0.04;
+  }
+  // An aborted (cancel/fail) or re-planning walker that still owns an open
+  // door must not simply drop it. If a waiter is queued on that door the lease
+  // is handed over: the waiter adopts the ALREADY-OPEN door and closes it
+  // behind itself. Otherwise, if the bot is in reach, start the real close
+  // action and keep the walker state alive until it completes (tickBot
+  // reconciles it like any other door action, then finalizes the abort).
+  _beginAbortClose(rec, state, reason, status = 'failed', extra = {}) {
+    const id = rec.id, open = this._carriedOpenGates(rec, state);
+    if (!open.length || reason === 'removed' || reason === 'dead') return false;
+    const gate = open[0];
+    const waiters = (this.doorWaiters.get(gate.uid) || []).filter((q) => q !== id);
+    if (waiters.length) {
+      this.runtime.record('nav:door_close_handoff', { botId: id, uid: gate.uid, waiter: waiters[0], reason });
+      return false;
+    }
+    if (this.runtime.actions.isBusy(id) || !this._nearDoor(rec, gate)) return false;
+    state.abortAfterClose = true; state.abortStatus = status; state.abortReason = reason; state.abortExtra = extra || {};
+    if (!this._beginDoorAction(rec, state, gate, 'close')) { state.abortAfterClose = false; state.abortReason = null; state.abortExtra = null; return false; }
+    return true;
+  }
+  // The deferred close action has finished (or was skipped): now finish the
+  // abort that was waiting on it, exactly once.
+  _finalizeAbort(rec, state) {
+    const id = rec.id, p = rec.player, status = state.abortStatus || 'cancelled';
+    this._releaseBotLeases(id, status === 'failed' ? 'walk_failed' : (state.abortReason || 'cancelled'));
+    this.paths.delete(id);
+    state.abortAfterClose = false; state.phase = status === 'failed' ? 'failed' : 'cancelled';
+    state.status = status; state.reason = state.abortReason || state.reason || status; state.endedAt = Date.now();
+    this.lastResults.set(id, state);
+    if (status === 'failed') this.stats.failed++; else this.stats.cancelled++;
+    p.moving = false; p.speed = 0; p.sprinting = false; p.onGround = true;
+    this.runtime._broadcastState(p);
+    this.runtime.record(status === 'failed' ? 'nav:terrain_failed' : 'nav:terrain_cancelled', { botId: id, reason: state.reason, ...(state.abortExtra || {}) });
+  }
+
   walk(botId, goal, options = {}) {
     const rec = this.runtime.get(botId), id = String(botId), g = pointOf(goal);
     const fail = (reason, extra = {}) => {
@@ -564,16 +689,23 @@ class TerrainWalker {
       reservedDoorUids: this._reservedDoorsFor(id) };
     const path = world ? world.findPath({ x: p.x, y: p.y, z: p.z }, goalSpec, planOptions) : nav.findPath({ x: p.x, z: p.z }, goal, { ...options, overlay });
     if (!path.ok) return fail(path.reason, { expanded: path.expanded, ...(path.doorUid ? { doorUid: path.doorUid } : {}) });
+    // NAV-WORLD-DOOR-ADOPT: open doors crossed by the route are wrapped with a
+    // close-behind gate too (see _openDoorGates).
+    let waypoints = path.waypoints;
+    let gates = path.gates || [];
+    if (world && planOptions.autoDoors !== false) {
+      const wrapped = this._openDoorGates(world, waypoints, gates, id, planOptions.reservedDoorUids);
+      if (wrapped) { waypoints = wrapped.waypoints; gates = wrapped.gates; }
+    }
     const speed = clampNum(Number(options.speed) || this.room.agents.defaultNavSpeed || 3.2, 0.1, 12);
     const prev = this.paths.get(id);
     if (prev) { prev.status = 'cancelled'; prev.reason = 'retargeted'; this.lastResults.set(id, prev); }
     this._releaseBotLeases(id, 'retargeted');
     const catalogRevision = this.room.navObstacles ? this.room.navObstacles.revision : 0;
     const goalState = path.goal ? { ...path.goal } : { x: g.x, z: g.z };
-    const gates = path.gates || [];
     const doorPolicy = options.doorPolicy === 'leave-open' ? 'leave-open' : 'close';
     const doorLeaseTtlMs = Math.max(500, Math.min(30000, Number(options.doorLeaseTtlMs) || 5000));
-    const state = { botId: id, goal: goalState, requestedGoal: goalSpec, speed, waypoints: path.waypoints, index: 1, status: 'following',
+    const state = { botId: id, goal: goalState, requestedGoal: goalSpec, speed, waypoints, index: 1, status: 'following',
       startedAt: Date.now(), cost: path.cost, nodes: path.nodes, rawNodes: path.rawNodes, expanded: path.expanded || 0, planMs: path.planMs || 0, gridStep: path.gridStep || nav.step,
       obstacleAware: !!overlay, obstacleCircles: overlay ? overlay.count : 0, obstacleRevision: overlay ? overlay.revision : 0, overlayBuildMs: overlay ? overlay.buildMs : 0,
       catalogRevision, replans: 0,
@@ -585,18 +717,22 @@ class TerrainWalker {
     this.runtime.record('nav:terrain_started', { botId: id, destination: state.goal, waypoints: path.nodes, rawNodes: path.rawNodes, cost: Math.round(path.cost * 100) / 100, expanded: state.expanded, planMs: state.planMs,
       obstacleAware: state.obstacleAware, obstacleCircles: state.obstacleCircles, obstacleRevision: state.obstacleRevision,
       structureAware: state.structureAware, structureRevision: state.structureRevision, localNodes: state.localNodes, gates: gates.length });
-    return { ok: true, botId: id, status: 'following', goal: state.goal, speed, waypoints: path.waypoints.map((q) => ({ ...q })), cost: path.cost, nodes: path.nodes, rawNodes: path.rawNodes, expanded: state.expanded, planMs: state.planMs,
+    return { ok: true, botId: id, status: 'following', goal: state.goal, speed, waypoints: waypoints.map((q) => ({ ...q })), cost: path.cost, nodes: path.nodes, rawNodes: path.rawNodes, expanded: state.expanded, planMs: state.planMs,
       obstacleAware: state.obstacleAware, obstacleCircles: state.obstacleCircles, obstacleRevision: state.obstacleRevision, overlayBuildMs: state.overlayBuildMs,
       structureAware: state.structureAware, structureRevision: state.structureRevision, localNodes: state.localNodes, localWaypoints: state.localWaypoints,
       gates: gates.map((q) => ({ ...q })), doorPolicy, doorLeaseTtlMs };
   }
   cancel(botId, reason = 'cancelled') {
     const id = String(botId), state = this.paths.get(id);
+    // If this bot holds a door it opened/adopted and has not closed yet, do
+    // not abandon it open: start the real close action (or hand the open door
+    // to a queued waiter) before the walk goes away. See _beginAbortClose.
+    const rec = this.runtime.get(id);
+    if (state && rec && this._beginAbortClose(rec, state, reason, 'cancelled')) return true;
     this._releaseBotLeases(id, reason);
     if (!state) return false;
     this.paths.delete(id);
     state.status = 'cancelled'; state.reason = reason; this.lastResults.set(id, state); this.stats.cancelled++;
-    const rec = this.runtime.get(id);
     if (rec) { rec.player.moving = false; rec.player.speed = 0; rec.player.sprinting = false; this.runtime._broadcastState(rec.player); }
     this.runtime.record('nav:terrain_cancelled', { botId: id, reason });
     return true;
@@ -607,12 +743,62 @@ class TerrainWalker {
   // (piece placed/removed, door opened/closed/locked).
   _planFrom(p, state, overlay, world, nav) {
     const goal = state.requestedGoal || state.goal;
-    if (world) return world.findPath({ x: p.x, y: p.y, z: p.z }, goal, { overlay, botId: state.botId, autoDoors: state.autoDoors !== false,
-      reservedDoorUids: this._reservedDoorsFor(state.botId) });
+    if (world) {
+      const opts = { overlay, botId: state.botId, autoDoors: state.autoDoors !== false, reservedDoorUids: this._reservedDoorsFor(state.botId) };
+      let res = world.findPath({ x: p.x, y: p.y, z: p.z }, goal, opts);
+      // Recovery: a body can sit a few centimetres off the layered graph while
+      // crossing a doorway (e.g. pushed down a foundation/doorway step). A
+      // re-plan from that exact spot then fails start_blocked and the walk
+      // would freeze in the doorway. Retry from the nearest real same-level
+      // standing node (real graph node) so the walk can route out again.
+      if (!res.ok && (res.reason === 'start_blocked' || res.reason === 'start_not_walkable')) {
+        const tries = [];
+        try {
+          if (typeof world.nearestFreeLocalPoint === 'function') {
+            const esc = world.nearestFreeLocalPoint({ x: p.x, y: p.y, z: p.z }, { overlay, botId: state.botId, maxRadius: 3 });
+            if (esc) tries.push({ x: esc.x, y: esc.y, z: esc.z });
+          }
+        } catch (e) { /* optional recovery */ }
+        try {
+          // nearestFreeLocalPoint only answers with an obstacle overlay; for a
+          // plain doorway step fall back to the nearest real same-level graph
+          // node directly.
+          if (typeof world._getContext === 'function' && world._getContext.length >= 1) {
+            const ctx = world._getContext(state.botId, state.autoDoors !== false);
+            const near = [];
+            for (const nd of ctx.nodes) {
+              const dy = Math.abs(nd.y - p.y); if (dy > 0.6) continue;
+              const d = Math.hypot(nd.x - p.x, nd.z - p.z); if (d > 3) continue;
+              near.push({ x: nd.x, y: nd.y, z: nd.z, d });
+            }
+            near.sort((a, b) => a.d - b.d);
+            for (const t of near.slice(0, 8)) tries.push({ x: t.x, y: t.y, z: t.z });
+          }
+        } catch (e) { /* optional recovery */ }
+        for (const t of tries) {
+          if (![t.x, t.y, t.z].every(Number.isFinite)) continue;
+          const retry = world.findPath({ x: t.x, y: t.y, z: t.z }, goal, opts);
+          if (retry.ok) {
+            retry.recoveredStart = { from: [p.x, p.y, p.z], at: [t.x, t.y, t.z] };
+            this.runtime.record('nav:terrain_start_recovered', { botId: state.botId, cause: res.reason, from: [Math.round(p.x * 100) / 100, Math.round(p.y * 100) / 100, Math.round(p.z * 100) / 100], at: [Math.round(t.x * 100) / 100, Math.round(t.y * 100) / 100, Math.round(t.z * 100) / 100] });
+            res = retry;
+            break;
+          }
+        }
+      }
+      return res;
+    }
     return nav.findPath({ x: p.x, z: p.z }, state.goal, { overlay });
   }
   _failWalk(rec, state, reason, extra = {}) {
     const id = rec.id, p = rec.player;
+    // A failed walk that still owns an open door tries the same close-behind
+    // handoff as cancel before cleaning up. The failure is recorded when the
+    // deferred close finishes (_finalizeAbort).
+    if (this._beginAbortClose(rec, state, reason, 'failed', extra)) {
+      p.moving = false; p.speed = 0; p.sprinting = false;
+      return;
+    }
     this._releaseBotLeases(id, 'walk_failed');
     if (state.gateWaitUid) { this._leaveDoorQueue(id, state.gateWaitUid); state.gateWaitUid = null; }
     this.paths.delete(id);
@@ -624,15 +810,39 @@ class TerrainWalker {
   _replan(rec, state, cause, extra = {}) {
     const p = rec.player, nav = this.navigatorFor();
     const overlay = this._overlay(), world = this._world();
+    // A re-plan must not drop a door this bot opened/adopted and has not yet
+    // closed. Keep that lease and carry the open gate into the new plan: if
+    // the new route still crosses the door, the open-door wrap (or the pending
+    // gate's already-open adoption) closes it after crossing; otherwise append
+    // it with zero indices so the state machine closes it right from here.
+    const carried = this._carriedOpenGates(rec, state);
+    const carriedUids = new Set(carried.map((g) => g.uid));
     if (state.gateWaitUid) { this._leaveDoorQueue(rec.id, state.gateWaitUid); state.gateWaitUid = null; }
-    this._releaseBotLeases(rec.id, 'replanned');
+    if (carriedUids.size) {
+      this._leaveDoorQueue(rec.id);
+      for (const uid of [...this.doorLeases.keys()]) {
+        const lease = this.doorLeases.get(uid);
+        if (lease && lease.botId === rec.id && !carriedUids.has(uid)) this._releaseDoorLease(uid, rec.id, lease.token, 'replanned');
+      }
+    } else this._releaseBotLeases(rec.id, 'replanned');
     const next = this._planFrom(p, state, overlay, world, nav);
     if (!next.ok) {
       this._failWalk(rec, state, 'replan_' + next.reason, { cause, catalogRevision: state.catalogRevision, ...(next.doorUid ? { doorUid: next.doorUid } : {}), ...extra });
       return false;
     }
-    const gates = next.gates || [];
-    state.waypoints = next.waypoints; state.index = 1; state.cost = next.cost; state.nodes = next.nodes; state.rawNodes = next.rawNodes;
+    let waypoints = next.waypoints, gates = next.gates || [];
+    if (world) {
+      const wrapped = this._openDoorGates(world, waypoints, gates, rec.id, this._reservedDoorsFor(rec.id));
+      if (wrapped) { waypoints = wrapped.waypoints; gates = wrapped.gates; }
+    }
+    for (const cg of carried) {
+      if (gates.some((g) => g.uid === cg.uid)) continue;
+      // The new route no longer crosses this door: close it from where we
+      // stand before walking on.
+      gates.push({ ...cg, nearIndex: 0, clearIndex: 0, stage: 'open', adoptedOpen: true });
+    }
+    gates.sort((a, b) => a.nearIndex - b.nearIndex);
+    state.waypoints = waypoints; state.index = 1; state.cost = next.cost; state.nodes = next.nodes; state.rawNodes = next.rawNodes;
     state.expanded = next.expanded || 0; state.planMs = next.planMs || 0; state.replans = (state.replans || 0) + 1;
     state.obstacleAware = !!overlay; state.obstacleCircles = overlay ? overlay.count : 0; state.obstacleRevision = overlay ? overlay.revision : 0; state.overlayBuildMs = overlay ? overlay.buildMs : 0;
     state.catalogRevision = this.room.navObstacles ? this.room.navObstacles.revision : 0;
@@ -657,6 +867,10 @@ class TerrainWalker {
       if (kind === 'open') { this._failWalk(rec, state, 'door_' + res.reason, { doorUid: gate.uid, cause: 'door_action' }); }
       else {
         gate.stage = 'done';
+        // The close could not start (e.g. locked / out of range): never keep
+        // holding the door lease, or every other bot would queue behind a
+        // bot that is no longer closing it.
+        this._releaseDoorLease(gate.uid, id, null, 'close_' + (res.reason || 'failed'));
         this.runtime.record('nav:door_close_skipped', { botId: id, uid: gate.uid, reason: res.reason,
           x: Math.round(p.x * 100) / 100, y: Math.round(p.y * 100) / 100, z: Math.round(p.z * 100) / 100,
           gateX: gate.x, gateZ: gate.z, gateBase: gate.base, dist: Math.round(Math.hypot(gate.x - p.x, (gate.base || 0) + 1 - (p.y + 1.7), gate.z - p.z) * 100) / 100,
@@ -794,7 +1008,18 @@ class TerrainWalker {
         if (!doorRec || !isDoorType(doorRec.type)) { this._replan(rec, state, 'door_changed', { doorUid: gate.uid }); return false; }
         const holder = this._doorLeaseLive(gate.uid);
         if (holder && holder.botId !== id) return this._waitForGate(rec, state, gate);
-        if (doorRec.data.open) { gate.stage = 'done'; state.gateWaitUid = null; continue; } // opened by someone else meanwhile
+        if (doorRec.data.open) {
+          // Already open (a human, an earlier walk, a failed/aborted close, or
+          // someone else's leave-open): do NOT just mark it done and walk on.
+          // Adopt the open door with our own close lease and close it behind
+          // us at the clear point, exactly like a door we opened ourselves.
+          if (!this._grantGate(rec, state, gate)) return this._waitForGate(rec, state, gate);
+          gate.stage = 'open'; gate.adoptedOpen = true;
+          state.doorsAdopted = (state.doorsAdopted || 0) + 1;
+          state.lastDoorUid = gate.uid;
+          this.runtime.record('nav:door_adopted_open', { botId: id, uid: gate.uid });
+          continue;
+        }
         if (!this._grantGate(rec, state, gate)) return this._waitForGate(rec, state, gate);
         this._beginDoorAction(rec, state, gate, 'open');
         return false;
@@ -852,6 +1077,9 @@ class TerrainWalker {
     if (state.phase === 'await_door') {
       this._handleDoorWait(rec, state);
       if (!this.paths.has(id)) return true;
+      // A cancelled/failed walk that was only still alive to close a door it
+      // owned now finishes its abort (stats/events/lease cleanup) and stops.
+      if (state.abortAfterClose) { this._finalizeAbort(rec, state); return true; }
     }
     if (state.phase === 'queued_door') state.doorQueueMs = (state.doorQueueMs || 0) + Math.max(0, dt) * 1000;
     // Dynamic world pieces (trees/nodes/logs/rocks) and constructed structures

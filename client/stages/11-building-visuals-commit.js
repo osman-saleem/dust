@@ -49,7 +49,9 @@ function buildPieceInto(d, group, colliders, floors, ghost) {
         const c = Object.assign({ t: 4, x: d.cx, z: d.cz, cs: Math.cos(d.yaw), sn: Math.sin(d.yaw), hx: BUILD_CELL / 2, hz: BUILD_CELL / 2 }, sideCol);
         addCollider(c); colliders.push(c);
       } else {
-        const c = Object.assign({ t: 5, poly: d.poly }, sideCol);
+        // Carry the triangle centroid as x/z too: the collider grid uses it
+        // (and falls back to the polygon centroid) so the three sides block.
+        const c = Object.assign({ t: 5, poly: d.poly, x: d.x, z: d.z }, sideCol);
         addCollider(c); colliders.push(c);
       }
     }
@@ -111,12 +113,12 @@ function buildPieceInto(d, group, colliders, floors, ghost) {
     return;
   }
 
-  if (t === 'wall' || t === 'wall_window' || t === 'wall_doorway') {
+  if (IS_WALL(t)) {
     const yaw = d.yaw, cs = Math.cos(yaw), sn = Math.sin(yaw);
     const [mx, mz] = d.mid;
-    const base = d.base, top = d.base + WALL_H;
+    const base = d.base, H = pieceHeight(t), top = d.base + H;
     const segs = [];
-    if (t === 'wall') {
+    if (t === 'wall' || t === 'half_wall') {
       segs.push({ lx: 0, y0: base, y1: top, hx: BUILD_CELL / 2, hz: WALL_T / 2, mat: buildMatPlank });
     } else if (t === 'wall_doorway') {
       const side = (BUILD_CELL - DOOR_W) / 2, sc = DOOR_W / 2 + side / 2;
@@ -159,7 +161,19 @@ function buildPieceInto(d, group, colliders, floors, ghost) {
       const zc = 0.129, zf = 0.132;
       for (const side of [1, -1]) {
         const z = side * zc;
-        if (t === 'wall') {
+        if (t === 'half_wall') {
+          // Waist-high board panel: alternating planks between a heavy sill
+          // rail, a mid rail and a capped top rail, with a diagonal brace.
+          bdBoardPanel(det, -1.474, 1.474, 0.14, 1.36, z, boardMats, 6);
+          bdBox(det, 3.0, 0.18, 0.018, 0, 0.105, side * zf, buildMatTimber);
+          bdBox(det, 3.0, 0.12, 0.018, 0, 0.76, side * 0.1315, buildMatTimberL);
+          bdBox(det, 3.0, 0.17, 0.018, 0, 1.405, side * zf, buildMatTimber);
+          const ang = Math.atan2(0.96, 2.3), L = Math.hypot(2.3, 0.96);
+          bdBox(det, L, 0.095, 0.016, 0, 0.76, side * 0.131, buildMatTimberL, 0, 0, side > 0 ? ang : -ang);
+          const dy = Math.sin(ang) * L / 2 * 0.92, dx = Math.cos(ang) * L / 2 * 0.92;
+          for (const sgn of [-1, 1]) bdRivet(det, sgn * dx, 0.76 + side * sgn * dy, side * 0.139, 0.036, 0.036, 0.011, buildMatIronD);
+          for (const sx of [-1, 1]) bdRivet(det, sx * 1.36, 1.41, side * 0.139, 0.032, 0.032, 0.011, buildMatBrassD);
+        } else if (t === 'wall') {
           bdBoardPanel(det, -1.474, 1.474, 0.14, 2.88, z, boardMats, 6);
           bdBox(det, 3.0, 0.18, 0.018, 0, 2.895, side * zf, buildMatTimber);
           bdBox(det, 3.0, 0.18, 0.018, 0, 0.105, side * zf, buildMatTimber);
@@ -231,7 +245,7 @@ function buildPieceInto(d, group, colliders, floors, ghost) {
         const c = { t: 4, x: d.cx, z: d.cz, cs: Math.cos(d.yaw), sn: Math.sin(d.yaw), hx: BUILD_CELL / 2, hz: BUILD_CELL / 2, ...slabCol };
         addCollider(c); colliders.push(c);
       } else {
-        const c = { t: 5, poly: d.poly, ...slabCol };
+        const c = { t: 5, poly: d.poly, x: d.x, z: d.z, ...slabCol };
         addCollider(c); colliders.push(c);
       }
     }
@@ -549,10 +563,10 @@ function buildStoneHighVisual(d, group) {
     }
     return;
   }
-  if (t === 'wall' || t === 'wall_window' || t === 'wall_doorway') {
+  if (IS_WALL(t)) {
     const yaw = d.yaw, cs = Math.cos(yaw), sn = Math.sin(yaw), base = d.base;
-    const [mx, mz] = d.mid;
-    if (t === 'wall') box(buildMatStone, BUILD_CELL, WALL_H, WALL_T, mx, base + WALL_H / 2, mz, yaw);
+    const [mx, mz] = d.mid, H = pieceHeight(t);
+    if (t === 'wall' || t === 'half_wall') box(buildMatStone, BUILD_CELL, H, WALL_T, mx, base + H / 2, mz, yaw);
     else if (t === 'wall_doorway') {
       const side = (BUILD_CELL - DOOR_W) / 2, sc = DOOR_W / 2 + side / 2;
       for (const lx of [-sc, sc]) box(buildMatStone, side, WALL_H, WALL_T, mx + lx * cs, base + WALL_H / 2, mz - lx * sn, yaw);
@@ -569,12 +583,14 @@ function buildStoneHighVisual(d, group) {
       const z = side * 0.143;
       const regions = [];
       if (t === 'wall') regions.push([-1.47, 1.47, 0.05, 2.93, 5, 4]);
+      else if (t === 'half_wall') regions.push([-1.47, 1.47, 0.05, H - 0.07, 3, 4]);
       else if (t === 'wall_doorway') regions.push([-1.47, -0.79, 0.05, 2.93, 5, 1], [0.79, 1.47, 0.05, 2.93, 5, 1], [-0.75, 0.75, 2.26, 2.93, 1, 2]);
       else regions.push([-1.47, -0.64, 0.05, 2.93, 5, 1], [0.64, 1.47, 0.05, 2.93, 5, 1], [-0.60, 0.60, 0.05, 1.0, 2, 1], [-0.60, 0.60, 2.22, 2.93, 1, 1]);
       for (const [x0, x1, y0, y1, rows, cols] of regions)
         tierBrickPanel(det, x0, x1, y0, y1, z, rows, cols, 0.028, [buildMatBlockL, buildMatBlock, buildMatBlockD], 0.038);
       // Stone capstones on top and a dark plinth course along the base.
       if (t === 'wall') { bdBox(det, 3.0, 0.12, 0.05, 0, 2.94, z, buildMatBlockD); bdBox(det, 3.0, 0.14, 0.05, 0, 0.07, z, buildMatBlockD); }
+      if (t === 'half_wall') { bdBox(det, 3.0, 0.12, 0.05, 0, H - 0.06, z, buildMatBlockD); bdBox(det, 3.0, 0.14, 0.05, 0, 0.07, z, buildMatBlockD); }
       if (t === 'wall_window') {
         tierPanelFrame(det, -0.63, 0.63, 0.98, 2.23, side * 0.15, 0.12, buildMatBlockL);
         bdBox(det, 1.5, 0.11, 0.14, 0, 0.965, z, buildMatBlockD);
@@ -587,7 +603,7 @@ function buildStoneHighVisual(d, group) {
         bdBox(det, 0.5, 0.2, 0.16, 0, 2.35, side * 0.15, buildMatBlockD);
       }
     }
-    bdBox(det, 3.02, 0.045, WALL_T + 0.06, 0, 2.985, 0, buildMatBlockD);
+    bdBox(det, 3.02, 0.045, WALL_T + 0.06, 0, H - 0.015, 0, buildMatBlockD);
     return;
   }
   if (t === 'floor_sq' || t === 'floor_tri') {
@@ -743,9 +759,9 @@ function buildMetalHighVisual(d, group) {
     }
     return;
   }
-  if (t === 'wall' || t === 'wall_window' || t === 'wall_doorway') {
-    const yaw = d.yaw, cs = Math.cos(yaw), sn = Math.sin(yaw), base = d.base, [mx, mz] = d.mid;
-    if (t === 'wall') box(buildMatSteelD, BUILD_CELL, WALL_H, WALL_T, mx, base + WALL_H / 2, mz, yaw);
+  if (IS_WALL(t)) {
+    const yaw = d.yaw, cs = Math.cos(yaw), sn = Math.sin(yaw), base = d.base, [mx, mz] = d.mid, H = pieceHeight(t);
+    if (t === 'wall' || t === 'half_wall') box(buildMatSteelD, BUILD_CELL, H, WALL_T, mx, base + H / 2, mz, yaw);
     else if (t === 'wall_doorway') {
       const side = (BUILD_CELL - DOOR_W) / 2, sc = DOOR_W / 2 + side / 2;
       for (const lx of [-sc, sc]) box(buildMatSteelD, side, WALL_H, WALL_T, mx + lx * cs, base + WALL_H / 2, mz - lx * sn, yaw);
@@ -769,10 +785,16 @@ function buildMetalHighVisual(d, group) {
         }
       };
       if (t === 'wall') plate(-1.45, 1.45, 0.15, 2.85, 3, 2);
+      else if (t === 'half_wall') plate(-1.45, 1.45, 0.15, H - 0.15, 2, 2);
       else if (t === 'wall_window') { plate(-1.45, -0.66, 0.15, 2.85, 3, 1); plate(0.66, 1.45, 0.15, 2.85, 3, 1); plate(-0.61, 0.61, 0.15, 0.95, 1, 1); plate(-0.61, 0.61, 2.25, 2.85, 1, 1); }
       else { plate(-1.45, -0.81, 0.15, 2.85, 3, 1); plate(0.81, 1.45, 0.15, 2.85, 3, 1); plate(-0.78, 0.78, 2.3, 2.85, 1, 2); }
-      bdBox(det, 3.0, 0.14, 0.05, 0, 0.07, z, buildMatSteelTrim); bdBox(det, 3.0, 0.14, 0.05, 0, 2.93, z, buildMatSteelTrim);
-      for (const rx of [-1.15, -0.38, 0.38, 1.15]) { bdRivet(det, rx, 0.07, z + side * 0.036, 0.052, 0.052, 0.03, buildMatSteelD); bdRivet(det, rx, 2.93, z + side * 0.036, 0.052, 0.052, 0.03, buildMatSteelD); }
+      bdBox(det, 3.0, 0.14, 0.05, 0, 0.07, z, buildMatSteelTrim); bdBox(det, 3.0, 0.14, 0.05, 0, H - 0.07, z, buildMatSteelTrim);
+      for (const rx of [-1.15, -0.38, 0.38, 1.15]) { bdRivet(det, rx, 0.07, z + side * 0.036, 0.052, 0.052, 0.03, buildMatSteelD); bdRivet(det, rx, H - 0.07, z + side * 0.036, 0.052, 0.052, 0.03, buildMatSteelD); }
+      if (t === 'half_wall') {
+        // Mid strap rail across the riveted plates ties the half-height panel.
+        bdBox(det, 3.0, 0.11, 0.06, 0, H * 0.5, z, buildMatSteelTrim);
+        for (const rx of [-1.15, -0.38, 0.38, 1.15]) bdRivet(det, rx, H * 0.5, z + side * 0.04, 0.05, 0.05, 0.03, buildMatSteelD);
+      }
       if (t === 'wall_window') tierPanelFrame(det, -0.66, 0.66, 0.96, 2.26, z + side * 0.035, 0.13, buildMatSteelTrim);
       if (t === 'wall_doorway') {
         bdBox(det, 0.17, 2.14, 0.07, -0.82, 1.07, z, buildMatSteelTrim); bdBox(det, 0.17, 2.14, 0.07, 0.82, 1.07, z, buildMatSteelTrim);
@@ -780,7 +802,7 @@ function buildMetalHighVisual(d, group) {
         for (const sx of [-1, 1]) for (const sy of [0.2, 1.05, 1.95]) bdRivet(det, sx * 0.82, sy, z + side * 0.046, 0.055, 0.055, 0.03, buildMatSteelD);
       }
     }
-    bdBox(det, 3.04, 0.08, WALL_T + 0.06, 0, 2.985, 0, buildMatSteelTrim);
+    bdBox(det, 3.04, 0.08, WALL_T + 0.06, 0, H - 0.015, 0, buildMatSteelTrim);
     return;
   }
   if (t === 'floor_sq' || t === 'floor_tri') {
@@ -935,9 +957,9 @@ function buildHqHighVisual(d, group) {
     }
     return;
   }
-  if (t === 'wall' || t === 'wall_window' || t === 'wall_doorway') {
-    const yaw = d.yaw, cs = Math.cos(yaw), sn = Math.sin(yaw), base = d.base, [mx, mz] = d.mid;
-    if (t === 'wall') box(buildMatHqD, BUILD_CELL, WALL_H, WALL_T, mx, base + WALL_H / 2, mz, yaw);
+  if (IS_WALL(t)) {
+    const yaw = d.yaw, cs = Math.cos(yaw), sn = Math.sin(yaw), base = d.base, [mx, mz] = d.mid, H = pieceHeight(t);
+    if (t === 'wall' || t === 'half_wall') box(buildMatHqD, BUILD_CELL, H, WALL_T, mx, base + H / 2, mz, yaw);
     else if (t === 'wall_doorway') {
       const side = (BUILD_CELL - DOOR_W) / 2, sc = DOOR_W / 2 + side / 2;
       for (const lx of [-sc, sc]) box(buildMatHqD, side, WALL_H, WALL_T, mx + lx * cs, base + WALL_H / 2, mz - lx * sn, yaw);
@@ -963,9 +985,10 @@ function buildHqHighVisual(d, group) {
         for (const sx of [-1, 1]) for (const sy of [-1, 1]) bdRivet(det, mx0 + sx * ((x1 - x0) / 2 - 0.055), my + sy * ((y1 - y0) / 2 - 0.055), z + side * 0.02, 0.05, 0.05, 0.03, buildMatHqGold);
       };
       if (t === 'wall') panel(-1.46, 1.46, 0.12, 2.9);
+      else if (t === 'half_wall') panel(-1.46, 1.46, 0.12, H - 0.1);
       else if (t === 'wall_window') { panel(-1.46, -0.64, 0.12, 2.9); panel(0.64, 1.46, 0.12, 2.9); panel(-0.6, 0.6, 0.12, 0.98); panel(-0.6, 0.6, 2.24, 2.9); }
       else { panel(-1.46, -0.79, 0.12, 2.9); panel(0.79, 1.46, 0.12, 2.9); panel(-0.75, 0.75, 2.27, 2.9); }
-      bdBox(det, 3.02, 0.075, 0.055, 0, 0.085, z, buildMatHqGold); bdBox(det, 3.02, 0.075, 0.055, 0, 2.93, z, buildMatHqGold);
+      bdBox(det, 3.02, 0.075, 0.055, 0, 0.085, z, buildMatHqGold); bdBox(det, 3.02, 0.075, 0.055, 0, H - 0.07, z, buildMatHqGold);
       if (t === 'wall_window') frame(det, -0.64, 0.64, 0.96, 2.26, z + side * 0.03, buildMatHqGold, 0.08);
       if (t === 'wall_doorway') {
         bdBox(det, 0.16, 2.12, 0.07, -0.82, 1.06, z, buildMatHqL); bdBox(det, 0.16, 2.12, 0.07, 0.82, 1.06, z, buildMatHqL);
@@ -973,9 +996,9 @@ function buildHqHighVisual(d, group) {
         bdBox(det, 1.55, 0.04, 0.08, 0, 2.2, z + side * 0.02, buildMatHqGold);
       }
     }
-    bdBox(det, 3.04, 0.095, WALL_T + 0.07, 0, 2.985, 0, buildMatHqL);
+    bdBox(det, 3.04, 0.095, WALL_T + 0.07, 0, H - 0.015, 0, buildMatHqL);
     // Slim gold crest rail along the cap; never a plate spanning the room.
-    const crest = bdBox(det, 2.4, 0.035, 0.07, 0, 3.045, 0, buildMatHqGold);
+    const crest = bdBox(det, 2.4, 0.035, 0.07, 0, t === 'half_wall' ? H - 0.02 : 3.045, 0, buildMatHqGold);
     return;
   }
   if (t === 'floor_sq' || t === 'floor_tri') {
@@ -1117,6 +1140,7 @@ function buildLodPrimitive(tier, d) {
   if (t === 'foundation_sq') add(BUILD_CELL, d.top - d.bottom, BUILD_CELL, d.cx, (d.top + d.bottom) / 2, d.cz, d.yaw);
   else if (t === 'foundation_tri') { const m = new THREE.Mesh(TRI_GEO, mat); m.scale.set(1, d.top - d.bottom, 1); m.position.set(d.x, d.bottom, d.z); m.rotation.y = -d.yaw; m.userData.buildLod = true; m.layers.set(1); g.add(m); }
   else if (t === 'wall') add(BUILD_CELL, WALL_H, WALL_T, d.mid[0], d.base + WALL_H / 2, d.mid[1], d.yaw);
+  else if (t === 'half_wall') add(BUILD_CELL, HALF_WALL_HEIGHT, WALL_T, d.mid[0], d.base + HALF_WALL_HEIGHT / 2, d.mid[1], d.yaw);
   else if (t === 'wall_window' || t === 'wall_doorway') {
     // Far wall stand-in: one flat body plus a darker opening notch is not worth
     // a mesh — a single full-cell thin slab reads as the wall from 40+ m.
@@ -1278,8 +1302,11 @@ function pieceName(type) {
 const STABILITY_SOURCE_VOLTAGE = 100;
 const STABILITY_MIN_VOLTAGE = 25;
 const STABILITY_SOURCE_CONDUCTANCE = 20.0;
-const STABILITY_LINK = { wall: 0.95, wall_window: 0.90, wall_doorway: 0.88, floor_sq: 0.90, floor_tri: 0.80, stairs: 0.85, l_stairs: 0.82, u_stairs: 0.80 };
-const STABILITY_LOAD = { wall: 0.050, wall_window: 0.055, wall_doorway: 0.060, floor_sq: 0.024, floor_tri: 0.012, stairs: 0.055, l_stairs: 0.065, u_stairs: 0.075 };
+// Half Wall uses the same link/load as a full wall (shared contract with
+// server/base-blueprints.js stabilityReport so blueprint validation and
+// in-game stability agree).
+const STABILITY_LINK = { wall: 0.95, wall_window: 0.90, wall_doorway: 0.88, half_wall: 0.95, floor_sq: 0.90, floor_tri: 0.80, stairs: 0.85, l_stairs: 0.82, u_stairs: 0.80 };
+const STABILITY_LOAD = { wall: 0.050, wall_window: 0.055, wall_doorway: 0.060, half_wall: 0.050, floor_sq: 0.024, floor_tri: 0.012, stairs: 0.055, l_stairs: 0.065, u_stairs: 0.075 };
 let stabilitySolving = false;
 
 function stabilityLink(type) { return STABILITY_LINK[type] || 1; }

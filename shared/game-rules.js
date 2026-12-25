@@ -49,7 +49,7 @@
     code_lock: { name: 'Code Lock', stack: MAX_STACK, category: 'deployable' },
     // Deployable respawn bed: owned by its placer, 5 min cooldown, pickable.
     sleeping_bag: { name: 'Sleeping Bag', stack: MAX_STACK, category: 'deployable' },
-    // Foundation/floor-only protection structure: 50 m build-authorization
+    // Foundation/floor-only protection structure: 30 m build-authorization
     // radius, never pickable with the Hammer.
     tool_cupboard: { name: 'Tool Cupboard', stack: MAX_STACK, category: 'deployable' },
     stone: { name: 'Stone', stack: MAX_STACK },
@@ -102,6 +102,10 @@
   const CRAFT_RECIPES = [
     { id: 'furnace', category: 'items', label: 'Furnace', outId: 'furnace', outCount: 1, cost: { stone: 200, wood: 100 }, timeMs: CRAFT_DEFAULT_TIME_MS },
     { id: 'sleeping_bag', category: 'items', label: 'Sleeping Bag', outId: 'sleeping_bag', outCount: 1, cost: { cloth: 30 }, timeMs: CRAFT_DEFAULT_TIME_MS },
+    // Chests are ordinary items in the Items tab (the grid is the same); kept
+    // next to the other placeable storage/craftables rather than Construction.
+    { id: 'chest', category: 'items', label: 'Chest', outId: 'chest', outCount: 1, cost: { wood: 250 }, timeMs: CRAFT_DEFAULT_TIME_MS },
+    { id: 'small_chest', category: 'items', label: 'Small Chest', outId: 'small_chest', outCount: 1, cost: { wood: 100 }, timeMs: CRAFT_DEFAULT_TIME_MS },
     { id: 'axe', category: 'tools', label: 'Axe', outId: 'axe', outCount: 1, cost: { wood: 100, metal: 75 }, timeMs: CRAFT_DEFAULT_TIME_MS },
     { id: 'pickaxe', category: 'tools', label: 'Pickaxe', outId: 'pickaxe', outCount: 1, cost: { wood: 100, metal: 125 }, timeMs: CRAFT_DEFAULT_TIME_MS },
     { id: 'rock', category: 'tools', label: 'Rock', outId: 'rock', outCount: 1, cost: { stone: 10 }, timeMs: CRAFT_DEFAULT_TIME_MS },
@@ -118,14 +122,15 @@
     { id: 'door', category: 'construction', label: 'Wood Door', outId: 'door', outCount: 1, cost: { wood: 300 }, timeMs: CRAFT_DEFAULT_TIME_MS },
     { id: 'metal_door', category: 'construction', label: 'Metal Door', outId: 'metal_door', outCount: 1, cost: { metal: 250 }, timeMs: CRAFT_DEFAULT_TIME_MS },
     { id: 'armored_door', category: 'construction', label: 'Armored Door', outId: 'armored_door', outCount: 1, cost: { high_quality_metal: 25 }, timeMs: CRAFT_DEFAULT_TIME_MS },
-    { id: 'chest', category: 'construction', label: 'Chest', outId: 'chest', outCount: 1, cost: { wood: 250 }, timeMs: CRAFT_DEFAULT_TIME_MS },
-    { id: 'small_chest', category: 'construction', label: 'Small Chest', outId: 'small_chest', outCount: 1, cost: { wood: 100 }, timeMs: CRAFT_DEFAULT_TIME_MS },
     { id: 'tool_cupboard', category: 'construction', label: 'Tool Cupboard', outId: 'tool_cupboard', outCount: 1, cost: { wood: 1000 }, timeMs: CRAFT_DEFAULT_TIME_MS },
     { id: 'gunpowder', category: 'ammo', label: 'Gunpowder', outId: 'gunpowder', outCount: 1, cost: { sulfur: 20, charcoal: 30 }, timeMs: CRAFT_DEFAULT_TIME_MS },
     { id: '9mm', category: 'ammo', label: '9mm', outId: '9mm_bullets', outCount: 4, cost: { gunpowder: 5, metal: 10 }, timeMs: CRAFT_DEFAULT_TIME_MS },
     { id: 'rifle_ammo', category: 'ammo', label: 'Rifle Ammo', outId: 'rifle_bullets', outCount: 3, cost: { gunpowder: 5, metal: 10 }, timeMs: CRAFT_DEFAULT_TIME_MS },
+    // Arrows come in pairs: one craft yields 2 physical arrows for 25 wood + 10 stone.
+    { id: 'arrow', category: 'ammo', label: 'Arrow', outId: 'arrow', outCount: 2, cost: { wood: 25, stone: 10 }, timeMs: CRAFT_DEFAULT_TIME_MS },
     { id: 'rifle', category: 'weapons', label: 'Rifle', outId: 'rifle', outCount: 1, cost: { metal: 475, high_quality_metal: 5 }, timeMs: CRAFT_DEFAULT_TIME_MS },
     { id: 'uzi', category: 'weapons', label: 'Uzi', outId: 'uzi', outCount: 1, cost: { metal: 200, high_quality_metal: 10 }, timeMs: CRAFT_DEFAULT_TIME_MS },
+    { id: 'bow', category: 'weapons', label: 'Bow', outId: 'bow', outCount: 1, cost: { wood: 200, cloth: 50 }, timeMs: CRAFT_DEFAULT_TIME_MS },
     { id: 'bandage', category: 'medical', label: 'Bandage', outId: 'bandage', outCount: 1, cost: { cloth: 5 }, timeMs: CRAFT_DEFAULT_TIME_MS },
     { id: 'c4', category: 'weapons', label: 'C4', outId: 'c4', outCount: 1, cost: { gunpowder: 2000 }, timeMs: CRAFT_DEFAULT_TIME_MS },
   ];
@@ -174,8 +179,9 @@
   const BERRY_WATER_RESTORE = 5;
   // Slice C shared need thresholds (hunger/water 0..100). These are decision
   // thresholds for bots and the inspectable survival policy, not a second
-  // economy: eating still consumes one real Berry for the same +5/+5 above and
-  // there is still no private starvation/dehydration damage in the shared rules.
+  // economy: eating still consumes one real Berry for the same +5/+5 above.
+  // Zero-need health drain is the shared owner rule below, not a private
+  // starvation/dehydration economy.
   const SURVIVAL_POLICY = Object.freeze({ lowNeedEnter: 35, lowNeedExit: 60, foodSearchEnter: 55, berryReserve: 2 });
   const BERRY_SLICES_PER_BUSH = 6;
   // Slice D owner decision: only 1 in 10 wild bushes bear berries; the rest
@@ -187,6 +193,61 @@
     return Number.isFinite(i) && i >= 0 && i % 10 === 0;
   }
   const SURVIVAL_RATES = Object.freeze({ normalPerMinute: 1, sprintPerMinute: 10 });
+  // ---- Zero-need exposure (owner rule) --------------------------------------
+  // Once hunger OR water is exhausted (<= 0) the player loses exactly 1 health
+  // per second in total until death. Having both at zero still costs 1 hp/s,
+  // never 2. Damage goes through the normal health/death path; it is capped at
+  // the remaining health so health never drops below zero. The client survival
+  // stage and the authoritative bot tick both call these helpers so the rate,
+  // the exposure timing and the death cause stay one shared rule.
+  const ZERO_NEED_DRAIN_PER_SECOND = 1;
+  // Accumulating 1 hp/s across many small frames can leave float dust like
+  // 1e-12 health instead of exactly 0 after the lethal second. Any damage that
+  // would leave at most this much health is applied in full, so death lands on
+  // the deterministic 100 s boundary instead of one frame later.
+  const ZERO_NEED_DRAIN_EPSILON = 1e-6;
+  function zeroNeedOut(hunger, water) {
+    const h = Number(hunger), w = Number(water);
+    return { hunger: Number.isFinite(h) && h <= 0, water: Number.isFinite(w) && w <= 0 };
+  }
+  function zeroNeedActive(hunger, water) {
+    const o = zeroNeedOut(hunger, water);
+    return o.hunger || o.water;
+  }
+  // Clean death cause: one empty need names itself; both empty is 'exposure'.
+  function zeroNeedDeathCause(hunger, water) {
+    const o = zeroNeedOut(hunger, water);
+    if (o.hunger && o.water) return 'exposure';
+    if (o.hunger) return 'starvation';
+    if (o.water) return 'dehydration';
+    return null;
+  }
+  // Health damage for `seconds` of exposure at the current needs: 0 while both
+  // needs are positive, otherwise min(remaining health, 1 hp/s total * seconds).
+  function zeroNeedDrain(hunger, water, health, seconds) {
+    const hp = Number(health), sec = Number(seconds);
+    if (!Number.isFinite(hp) || hp <= 0 || !Number.isFinite(sec) || sec <= 0) return 0;
+    if (!zeroNeedActive(hunger, water)) return 0;
+    const raw = ZERO_NEED_DRAIN_PER_SECOND * sec;
+    return raw >= hp - ZERO_NEED_DRAIN_EPSILON ? hp : raw;
+  }
+  // Seconds of a step during which a need is already at zero, given the
+  // pre-step values and the need depletion rate in points/second. When both
+  // needs start positive, exposure starts the moment the first one reaches 0,
+  // so one coarse deterministic advance(S) equals a trail of tiny ticks.
+  function zeroNeedExposureSeconds(hungerBefore, waterBefore, needDrainPerSecond, seconds) {
+    const sec = Math.max(0, Number(seconds) || 0);
+    if (!(sec > 0)) return 0;
+    const h = Number(hungerBefore), w = Number(waterBefore), rate = Number(needDrainPerSecond);
+    if ((Number.isFinite(h) && h <= 0) || (Number.isFinite(w) && w <= 0)) return sec;
+    if (!Number.isFinite(rate) || rate <= 0) return 0;
+    const positive = [];
+    if (Number.isFinite(h) && h > 0) positive.push(h);
+    if (Number.isFinite(w) && w > 0) positive.push(w);
+    if (!positive.length) return sec;
+    const hitAt = Math.min(...positive) / rate;
+    return hitAt >= sec ? 0 : sec - hitAt;
+  }
   // ---- Locomotion: the owner client's Shift+forward sprint ---------------
   // client/stages/01-foundation.js: WALK_SPEED = 3.64, RUN_SPEED = WALK_SPEED
   // * 1.6 = 5.824 m/s; client/stages/06-player-input-physics.js switches to it
@@ -293,10 +354,28 @@
   const SLEEPING_BAG_RADIUS = 100;
   const SLEEPING_BAG_NAME_MAX = 24;
   const SLEEPING_BAG_DEFAULT_NAME = 'Sleeping Bag';
-  // Tool Cupboard: 50 m protection radius; placements must stay at least
-  // 100 m apart centre-to-centre (equal to two 50 m circles touching).
-  const TOOL_CUPBOARD_RADIUS = 50;
-  const TOOL_CUPBOARD_MIN_SEPARATION = 100;
+  // Tool Cupboard: 30 m protection radius; placements must stay at least
+  // 60 m apart centre-to-centre (equal to two 30 m circles touching).
+  const TOOL_CUPBOARD_RADIUS = 30;
+  const TOOL_CUPBOARD_MIN_SEPARATION = 60;
+  // ---- Fall damage (owner rule) ---------------------------------------------
+  // One wall height is 3 m. A fall of up to 3 m (1 wall) is safe; 15 m (5 wall
+  // heights) or more deals the lethal 100 damage; between them damage is a
+  // straight line: 6 m = 25, 9 m = 50, 12 m = 75. Never more than 100.
+  const FALL_DAMAGE_SAFE_HEIGHT = 3;
+  const FALL_DAMAGE_LETHAL_HEIGHT = 15;
+  const FALL_DAMAGE_MAX = 100;
+  // Float-dust tolerance at the two exact boundaries: a real 3 m drop must deal
+  // exactly 0 and a real 15 m drop must be exactly lethal even when the
+  // measured drop differs by a few ULPs.
+  const FALL_DAMAGE_EPSILON = 1e-9;
+  const FALL_DAMAGE = Object.freeze({ safeHeight: FALL_DAMAGE_SAFE_HEIGHT, lethalHeight: FALL_DAMAGE_LETHAL_HEIGHT, maxDamage: FALL_DAMAGE_MAX });
+  function fallDamageForDrop(dropHeight) {
+    const drop = Number(dropHeight);
+    if (Number.isNaN(drop) || drop <= FALL_DAMAGE_SAFE_HEIGHT + FALL_DAMAGE_EPSILON) return 0;
+    if (drop >= FALL_DAMAGE_LETHAL_HEIGHT - FALL_DAMAGE_EPSILON) return FALL_DAMAGE_MAX;
+    return FALL_DAMAGE_MAX * (drop - FALL_DAMAGE_SAFE_HEIGHT) / (FALL_DAMAGE_LETHAL_HEIGHT - FALL_DAMAGE_SAFE_HEIGHT);
+  }
   // Shared deployable dimensions (metres): client collision/model and server
   // placement checks read the same footprint/height values.
   const DEPLOYABLE_DIMS = Object.freeze({
@@ -324,6 +403,8 @@
     RESOURCE_NODE_HITS, RESOURCE_TYPES, TREE_WOOD_TOTAL, TREE_WOOD_PER_HIT,
     LOG_WOOD_PER_HIT, TREE_HITS, LOG_HITS, LOG_WOOD_TOTAL, HEMP_REWARD, BANDAGE_APPLY_MS, BANDAGE_HEAL, C4_FUSE_MS,
     BERRY_REGROW_MS, BERRY_EAT_MS, BERRY_HUNGER_RESTORE, BERRY_WATER_RESTORE, BERRY_SLICES_PER_BUSH, berryBushBearsFruit, SURVIVAL_POLICY, SURVIVAL_RATES,
+    ZERO_NEED_DRAIN_PER_SECOND, zeroNeedActive, zeroNeedDeathCause, zeroNeedDrain, zeroNeedExposureSeconds,
+    FALL_DAMAGE, FALL_DAMAGE_SAFE_HEIGHT, FALL_DAMAGE_LETHAL_HEIGHT, FALL_DAMAGE_MAX, fallDamageForDrop,
     SPRINT_SPEED_MULTIPLIER, SPRINT_HUNGER_PERCENT, canSprint, sprintSpeed, SWING_CFG, TOOL_ATTACKS, TOOL_ATTACK_REACH, TOOL_ATTACK_INTERVAL_MS, GUN_SPECS,
     TOOL_TABLE, toolDef, toolCanHarvest, toolSwingInterval, toolYieldTotal, toolYieldForHit,
     STARTER_KIT, STARTER_KIT_REVISION, STARTER_HOTBAR_START, starterInventory,

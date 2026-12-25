@@ -67,10 +67,12 @@ function buildSlots() {
       el.appendChild(pie); reloadPieEls.push(pie);
     }
     el.addEventListener('mousedown', (e) => {
-      if (e.button !== 0) return;
+      if (e.button !== 0 && e.button !== 1) return;
       e.preventDefault();
-      if (i >= HOTBAR_START) selectHotbar(i - HOTBAR_START);
-      if ((invOpen || furnaceOpen || backpackOpen || chestOpen) && inv[i]) startDrag(i);
+      // Drag, middle-click half-split and shift-click auto-transfer all share
+      // the stage 09 handler (ghost-at-click, merge rules and container
+      // transfers live beside the rest of the drag/drop code).
+      handleInventorySlotMouseDown(i, e);
     });
     (i < HOTBAR_START ? upperEl : hotbarEl).appendChild(el);
     slotEls.push(el);
@@ -165,6 +167,16 @@ const CHAT_CLIENT_MAX = 300;
 // intact instead of being cut at the send limit.
 const CHAT_DISPLAY_MAX = 1600;
 const CHAT_CLIENT_HISTORY = 100;
+// A new message only pulls the log down when the reader is already at (or
+// within a few pixels of) the bottom. Scrolled-up history stays put while new
+// messages arrive; reopening chat returns to the newest line.
+const CHAT_SCROLL_BOTTOM_EPSILON = 12;
+const CHAT_SCROLL_PAGE_MIN = 40;
+
+function chatLogAtBottom() {
+  if (!chatLogEl) return true;
+  return chatLogEl.scrollHeight - chatLogEl.scrollTop - chatLogEl.clientHeight <= CHAT_SCROLL_BOTTOM_EPSILON;
+}
 
 function updateChatVisibility() {
   const visible = started || chatOpen || chatMessages.length > 0;
@@ -197,9 +209,14 @@ function addChatMessage(raw) {
   body.className = 'chat-text';
   body.textContent = rec.text;
   line.appendChild(name); line.appendChild(body);
+  // Decide "follow the newest line" from the position BEFORE this message is
+  // appended; a reader scrolled up keeps their place when new lines arrive.
+  const followBottom = chatLogAtBottom();
+  const prevScrollTop = chatLogEl.scrollTop;
   chatLogEl.appendChild(line);
   while (chatLogEl.children.length > CHAT_CLIENT_HISTORY) chatLogEl.removeChild(chatLogEl.firstChild);
-  chatLogEl.scrollTop = chatLogEl.scrollHeight;
+  if (followBottom) chatLogEl.scrollTop = chatLogEl.scrollHeight;
+  else chatLogEl.scrollTop = prevScrollTop;
   updateChatVisibility();
   return rec;
 }
@@ -220,6 +237,9 @@ function openChat() {
   chatEl.classList.add('open');
   if (typeof updateGiveAutocomplete === 'function') updateGiveAutocomplete();
   updateChatVisibility();
+  // Opening chat always starts at the newest message; scrolling up from here
+  // is preserved while the chat stays open.
+  chatLogEl.scrollTop = chatLogEl.scrollHeight;
   if (document.pointerLockElement && document.exitPointerLock) document.exitPointerLock();
   locked = false;
   syncOverlay();
@@ -252,6 +272,24 @@ function sendChatMessage() {
   }
   closeChat(true); // sending always hands the hidden cursor straight back to camera control
   return true;
+}
+
+// Wheel containment while chat is open: wheeling over the log scrolls it
+// directly (line/page delta modes converted to pixels) and the event is
+// consumed at the chat box, so camera/build wheel handlers behind it never
+// fire. Wheeling over the composer or empty chat padding is swallowed too.
+if (chatEl) {
+  chatEl.addEventListener('wheel', (e) => {
+    if (!chatOpen) return;
+    e.stopPropagation();
+    if (e.cancelable) e.preventDefault();
+    const overLog = !!(e.target && e.target.closest && e.target.closest('#chat-log'));
+    if (!overLog || !chatLogEl) return;
+    let delta = Number(e.deltaY) || 0;
+    if (e.deltaMode === 1) delta *= 16; // DOM_DELTA_LINE
+    else if (e.deltaMode === 2) delta *= Math.max(1, chatLogEl.clientHeight); // DOM_DELTA_PAGE
+    if (delta) chatLogEl.scrollTop += delta;
+  }, { passive: false });
 }
 
 function syncOverlay() {
@@ -451,6 +489,9 @@ function vitalsSnapshot() {
 function deathMessageFor(cause) {
   switch (String(cause || '').toLowerCase()) {
     case 'fall': case 'fall_damage': return 'The fall was too much.';
+    case 'starvation': return 'You starved.';
+    case 'dehydration': return 'You died of thirst.';
+    case 'exposure': return 'Hunger and thirst claimed you.';
     case 'arrow': return 'An arrow found its mark.';
     case 'rifle': case 'uzi': case 'gunshot': return 'A shot found its mark.';
     case 'headshot': return 'A shot found its mark.';
@@ -463,17 +504,24 @@ function deathMessageFor(cause) {
 // non-finite amounts and anything arriving after death, clamps health at zero,
 // flashes/updates the HUD, and streams the new vitals to the shared room. It
 // returns the amount actually applied so damage callers can log/reproduce it.
-function damagePlayer(amount, cause = 'damage') {
+// Optional third argument: { flash, sync }. Continuous zero-need drain passes
+// { flash: false, sync: false } so it does not retrigger the hit flash or send
+// a state packet every frame; the regular 20 Hz player:state stream still
+// carries the falling health. Single events (falls, hits, zaps) keep the
+// default flash + immediate sync.
+function damagePlayer(amount, cause = 'damage', options = null) {
   const n = Number(amount);
   if (playerDead) return { ok: false, applied: 0, health, dead: true, reason: 'dead' };
   if (!Number.isFinite(n) || n <= 0) return { ok: false, applied: 0, health, dead: false, reason: 'invalid' };
+  const flash = !(options && options.flash === false);
+  const sync = !(options && options.sync === false);
   const applied = Math.min(health, n);
   health = Math.max(0, health - applied);
   const label = typeof cause === 'string' && cause.trim() ? cause.trim().slice(0, 64) : 'damage';
   lastDamage = { amount: applied, cause: label, at: Date.now() };
-  renderVitals(true);
+  renderVitals(flash);
   if (health <= 0) enterDeath(label);
-  else if (MP && !applyingRemote) MP.syncNow();
+  else if (sync && MP && !applyingRemote) MP.syncNow();
   return { ok: true, applied, health, dead: playerDead };
 }
 
@@ -485,6 +533,7 @@ function enterDeath(cause) {
   playerDead = true;
   health = 0;
   deathCause = typeof cause === 'string' && cause.trim() ? cause.trim().slice(0, 64) : 'damage';
+  if (typeof resetFallTracking === 'function') resetFallTracking();
   for (const k in keys) keys[k] = false;
   altHeld = false; altSnapT = 0; playerSprinting = false;
   ladderLaunch = false; ladderJumpLatch = false; ladderJumpTicks = 0;
@@ -546,6 +595,10 @@ function applyRespawnLocal(spawn) {
   playerDead = false;
   health = MAX_HEALTH; hunger = MAX_HUNGER; waterLevel = MAX_WATER;
   lastDamage = null; deathCause = '';
+  // A fresh character starts grounded with no fall in progress and no lingering
+  // zero-need exposure state; the next survival tick sees 100/100 and is safe.
+  if (typeof resetFallTracking === 'function') resetFallTracking();
+  if (typeof resetSurvivalTransient === 'function') resetSurvivalTransient();
   document.body.classList.remove('player-dead');
   if (deathEl) { deathEl.classList.remove('open'); deathEl.setAttribute('aria-hidden', 'true'); }
   try { if (respawnBtn) respawnBtn.blur(); } catch (e) { /* ignore */ }
@@ -803,6 +856,19 @@ document.addEventListener('keydown', (e) => {
     // The focused #chat-input receives ordinary typed characters. Only the
     // chat controls are handled here; the game hotbar/movement stay inert.
     if (e.isComposing || e.keyCode === 229) return; // IME composition owns Enter
+    // Keyboard scrolling of the open chat log: PageUp/PageDown step a page
+    // (never less than 40 px), Home/End jump to oldest/newest. Arrow keys and
+    // the caret inside the composer are untouched.
+    if (e.code === 'PageUp' || e.code === 'PageDown' || e.code === 'Home' || e.code === 'End') {
+      e.preventDefault();
+      if (e.code === 'Home') chatLogEl.scrollTop = 0;
+      else if (e.code === 'End') chatLogEl.scrollTop = chatLogEl.scrollHeight;
+      else {
+        const page = Math.max(CHAT_SCROLL_PAGE_MIN, chatLogEl.clientHeight - 32);
+        chatLogEl.scrollTop += (e.code === 'PageDown' ? 1 : -1) * page;
+      }
+      return;
+    }
     if (e.code === 'Enter' || e.code === 'NumpadEnter') {
       e.preventDefault();
       if (!e.repeat) sendChatMessage();

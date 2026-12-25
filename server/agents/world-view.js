@@ -460,14 +460,16 @@ class WorldView {
       const d = rec && rec.d;
       // Free-standing wall pieces are opaque. Doorways have their own
       // deployable leaf below; windows are treated as opaque wall panes.
-      if (!d || (rec.type !== 'wall' && rec.type !== 'wall_window')) continue;
+      // Half walls are solid to their cap: the height-banded rect test blocks
+      // sight below the cap and lets it pass over the top.
+      if (!d || !pieces.isWallType(rec.type) || rec.type === 'wall_doorway') continue;
       const mx = finite(d.mid ? d.mid[0] : d.cx) ? Number(d.mid ? d.mid[0] : d.cx) : Number(d.x);
       const mz = finite(d.mid ? d.mid[1] : d.cz) ? Number(d.mid ? d.mid[1] : d.cz) : Number(d.z);
       const yaw = Number(d.yaw) || 0;
       walls.push({ uid: rec.uid, x: mx, z: mz, cs: Math.cos(yaw), sn: Math.sin(yaw),
         halfX: finite(d.halfWidth) ? Number(d.halfWidth) : 1.5,
         base: finite(d.base) ? Number(d.base) : Number(d.minY) || 0,
-        top: finite(d.top) ? Number(d.top) : Number(d.maxY) || (Number(d.base || 0) + 3) });
+        top: finite(d.top) ? Number(d.top) : Number(d.maxY) || (Number(d.base || 0) + pieces.pieceHeight(rec.type)) });
     }
     const doors = [];
     for (const rec of this.room.world.deployables.values()) {

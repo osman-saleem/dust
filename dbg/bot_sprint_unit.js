@@ -9,7 +9,9 @@
 //   - the only cost is the existing player survival rate: hunger AND water
 //     drain at SURVIVAL_RATES.sprintPerMinute (10/min) while the authoritative
 //     `sprinting` flag is on instead of 1/min; there is no stamina pool, no
-//     extra hunger cost and no invented starvation damage.
+//     extra hunger cost. Owner zero-need rule (item 8): once hunger OR water is
+//     at 0 the bot also loses 1 hp/s total until death (shared zeroNeedDrain);
+//     sprinting itself never deals damage, but a bot already at 0 needs can die.
 // All server-owned locomotion goes through three movers: the shared
 // TerrainWalker (workers/scouts/raiders/tactics/defence/walkto/construction),
 // the legacy arena NavigationRuntime, and AgentRuntime fixed routes. This probe
@@ -152,8 +154,8 @@ const statesOf = (r, id) => r.messages.filter((m) => m.t === 'player:state' && m
       { hi: hiMoving.length, at: atMoving.length, hiLast: hiMoving.at(-1) && hiMoving.at(-1).state, atLast: atMoving.at(-1) && atMoving.at(-1).state });
 
     // ---------------------------------------------------------------------
-    // S3. Threshold crossing during a long trip: sprint -> walk at 20, the
-    // player survival cost (10/min vs 1/min hunger+water) and no starvation.
+    // S3. Threshold crossing during a long trip: sprint -> walk at 20 and the
+    // player survival cost (10/min vs 1/min hunger+water); needs stay > 0 here.
     // ---------------------------------------------------------------------
     {
       const r = boot('sprint_crossing');
@@ -194,7 +196,7 @@ const statesOf = (r, id) => r.messages.filter((m) => m.t === 'player:state' && m
         near(hungerDelta, 1.45, 1e-6) && near(p.water, startWater - hungerDelta, 1e-9) &&
         !Object.prototype.hasOwnProperty.call(p, 'stamina'),
         { hunger: p.hunger, water: p.water, hungerDelta, waterDelta, expected: '0.5 sprint + 0.95 normal = ~1.45' });
-      check('S3d sprinting does not starve or hurt the bot: health stayed 100, alive stayed true, hunger ended at exactly 19.05 (never below 19%), the sprint portion stopped at 20 and there is no starvation damage path',
+      check('S3d sprinting itself does not hurt the bot: both needs stay above zero (hunger ends at exactly 19.05), so zero-need exposure never triggers; health stayed 100 and alive stayed true',
         p.health === 100 && p.alive === true && minHunger > 19.0 && near(p.hunger, 19.05, 1e-6),
         { health: p.health, alive: p.alive, minHunger, hunger: p.hunger });
     }
@@ -502,7 +504,7 @@ const statesOf = (r, id) => r.messages.filter((m) => m.t === 'player:state' && m
     }
 
     // ---------------------------------------------------------------------
-    // S9. Death, low hunger clamping and absence of starvation damage.
+    // S9. Death, low hunger clamping and the owner zero-need drain rule.
     // ---------------------------------------------------------------------
     {
       const r = boot('sprint_death');
@@ -540,8 +542,8 @@ const statesOf = (r, id) => r.messages.filter((m) => m.t === 'player:state' && m
         if (rec.player.moving) { movedTicks++; if (!near(rec.player.speed, BASE, 1e-9)) badSpeed++; }
       }
       const p = rec.player;
-      check('S9b a starving-hungry bot (0.4% hunger) never sprints and never takes starvation damage: walks the full 140 m at 2.8 m/s, hunger clamps to exactly 0 (never negative), water keeps draining at the normal 1/min rate for the whole 50 s trip (~99.167), health stays 100 and the bot stays alive to the goal',
-        res.ok && !anySprint && minHunger === 0 && p.hunger === 0 && near(p.water, 100 - ticks * DT / 60, 1e-9) && p.health === 100 && p.alive === true && badSpeed === 0 && movedTicks >= 495 &&
+      check('S9b a starving-hungry bot (0.4% hunger) never sprints and loses health only while a need is at zero: walks the full 140 m at 2.8 m/s, hunger clamps to exactly 0 (never negative) at the end of tick 240, water keeps draining at the normal 1/min rate for the whole 50 s trip (~99.167), the remaining 260 ticks at zero hunger drain 1 hp/s total (26.0), so health ends at 74.0 and the bot is still alive at the goal',
+        res.ok && !anySprint && minHunger === 0 && p.hunger === 0 && near(p.water, 100 - ticks * DT / 60, 1e-9) && near(p.health, 74, 1e-6) && p.alive === true && badSpeed === 0 && movedTicks >= 495 &&
         !r.agents.terrainWalker.isWalking('bot-low') && near(p.x, 100, 1e-9) && p.moving === false && p.sprinting === false && p.speed === 0,
         { ticks, anySprint, minHunger, hunger: p.hunger, water: p.water, health: p.health, alive: p.alive, movedTicks, badSpeed, pos: [p.x, p.y, p.z] });
     }

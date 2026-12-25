@@ -2,7 +2,7 @@
 // shared/game-rules.js: in the browser it installs DustBuildingPieces on
 // globalThis (and merges the same helpers into globalThis.DustRules); on the
 // server require() returns the object. This is the ONE source of truth for the
-// 10 structural piece ids, their cost multipliers, the four tiers and the C4
+// 11 structural piece ids, their cost multipliers, the four tiers and the C4
 // threshold tables. Presentation (Three materials/builders) stays in the client.
 (function installDustBuildingPieces(root, factory) {
   'use strict';
@@ -30,6 +30,10 @@
   // on these keys (the same value as `id`) and NEVER on the tier for physics.
   // `detailKey`/`lodKey` are derived by helpers below so every tier maps to a
   // distinct high-detail visual builder while all tiers share one far LOD key.
+  // Wall-family heights come from shared constants so the Half Wall is exactly
+  // half a wall everywhere (placement, colliders, nav, rendering, blueprints).
+  const WALL_HEIGHT = 3;                   // wall height in metres
+  const HALF_WALL_HEIGHT = WALL_HEIGHT / 2; // 1.5 m: Half Wall is just a wall at half height
   const PIECES = Object.freeze([
     Object.freeze({ id: 'foundation_sq', name: 'Square Foundation', desc: 'Every structure starts on a solid base.', multiplier: 1, shape: 'foundation_sq', builder: 'foundation_sq', lod: 'foundation_sq' }),
     Object.freeze({ id: 'foundation_tri', name: 'Triangle Foundation', desc: 'A wedge for angled corners.', multiplier: 0.5, shape: 'foundation_tri', builder: 'foundation_tri', lod: 'foundation_tri' }),
@@ -41,6 +45,10 @@
     Object.freeze({ id: 'stairs', name: 'Stairs', desc: 'A straight flight between levels.', multiplier: 0.5, shape: 'stairs', builder: 'stairs', lod: 'stairs' }),
     Object.freeze({ id: 'l_stairs', name: 'L Stairs', desc: 'Turns a corner, climbing off a floor.', multiplier: 0.5, shape: 'l_stairs', builder: 'l_stairs', lod: 'l_stairs' }),
     Object.freeze({ id: 'u_stairs', name: 'U Stairs', desc: 'Doubles back, climbing off a floor.', multiplier: 0.5, shape: 'u_stairs', builder: 'u_stairs', lod: 'u_stairs' }),
+    // Added at the END so radial wedges, upgrade ordering and serialized
+    // indices of the original ten pieces never move. Wall-family piece with
+    // the same 1x cost multiplier as a full wall, but only half as tall.
+    Object.freeze({ id: 'half_wall', name: 'Half Wall', desc: 'A waist-high wall for rails and cover.', multiplier: 1, shape: 'wall', builder: 'half_wall', lod: 'half_wall', height: HALF_WALL_HEIGHT }),
   ]);
   const PIECE_BY_ID = Object.freeze(Object.fromEntries(PIECES.map((p) => [p.id, p])));
   const TIER_BY_ID = Object.freeze(Object.fromEntries(TIERS.map((t) => [t.id, t])));
@@ -48,6 +56,10 @@
   // predicate so every door check (placement, locks, nav gates, C4) sees all 3.
   const DOOR_TYPES = Object.freeze(['door', 'metal_door', 'armored_door']);
   const DOOR_C4_HITS = Object.freeze({ door: 1, metal_door: 1, armored_door: 2 });
+  // Every wall-family piece shares the wall placement/collider/nav profile and
+  // the wall module width/thickness. The Half Wall is a wall at half height;
+  // read the height through pieceHeight() (or the descriptor's base/top).
+  const WALL_TYPES = Object.freeze(['wall', 'wall_window', 'wall_doorway', 'half_wall']);
   // Far visual level swap distance in metres (purely visual; tunable).
   const BUILD_LOD_DISTANCE = 40;
 
@@ -55,7 +67,6 @@
   // Shared verbatim by the browser placement code (client/stages/10) and the
   // authoritative server (server/agents/actions.js, server/room.js, base
   // generation). Values mirror the building module; never duplicate them.
-  const WALL_HEIGHT = 3;                   // wall height in metres
   const FOUNDATION_STEP = WALL_HEIGHT / 2; // 1.5 m: one half-wall up/down step between snapped foundations
   const FOUNDATION_RISE = 0.3;             // free foundation top = local terrain max + this
   const FOUNDATION_SINK = 0.6;             // skirt depth below the lowest local ground
@@ -226,8 +237,15 @@
   function buildC4Hits(tier) { const t = tierDef(normalizeTier(tier)); return t ? t.c4Hits : 0; }
   function doorC4Hits(type) { return isDoorType(type) ? DOOR_C4_HITS[type] : 0; }
   function isDoorType(type) { return typeof type === 'string' && DOOR_TYPES.indexOf(type) >= 0; }
+  function isWallType(type) { return typeof type === 'string' && WALL_TYPES.indexOf(type) >= 0; }
+  // Height of one piece module: full wall family = WALL_HEIGHT, Half Wall =
+  // HALF_WALL_HEIGHT. Non-wall pieces fall back to the wall module height.
+  function pieceHeight(pieceId) {
+    const p = pieceDef(pieceId);
+    return p && p.height > 0 ? p.height : WALL_HEIGHT;
+  }
   // Distinct high-detail builder key per piece x tier (40 keys), and one
-  // shared far-LOD builder key per piece (10 keys, reused by all four tiers).
+  // shared far-LOD builder key per piece (11 keys, reused by all four tiers).
   function detailBuilderKey(pieceId, tier) {
     const t = normalizeTier(tier);
     if (!isStructuralPiece(pieceId)) return null;
@@ -248,6 +266,7 @@
       if (!(p.multiplier > 0)) errors.push(p.id + ' missing multiplier');
       if (!p.shape) errors.push(p.id + ' missing canonical shape/collision profile');
       if (!p.lod) errors.push(p.id + ' missing LOD builder key');
+      if (p.height !== undefined && !(p.height > 0)) errors.push(p.id + ' invalid height');
       for (const t of TIERS) {
         const amount = t.baseCost * (p.multiplier || DEFAULT_PIECE_MULTIPLIER);
         if (!Number.isInteger(amount) || amount <= 0) errors.push(p.id + '@' + t.id + ' non-integer cost ' + amount);
@@ -261,12 +280,12 @@
 
   return Object.freeze({
     DEFAULT_PIECE_MULTIPLIER, DEFAULT_TIER, TIERS, PIECES, PIECE_BY_ID, TIER_BY_ID,
-    DOOR_TYPES, DOOR_C4_HITS, BUILD_LOD_DISTANCE,
-    WALL_HEIGHT, FOUNDATION_STEP, FOUNDATION_RISE, FOUNDATION_SINK, FOUNDATION_MAX_SLOPE,
+    DOOR_TYPES, DOOR_C4_HITS, WALL_TYPES, BUILD_LOD_DISTANCE,
+    WALL_HEIGHT, HALF_WALL_HEIGHT, FOUNDATION_STEP, FOUNDATION_RISE, FOUNDATION_SINK, FOUNDATION_MAX_SLOPE,
     FOUNDATION_MAX_ABOVE_GROUND, FOUNDATION_LEVEL_EPS, NEAR_FOUNDATION_RANGE,
     pieceDef, tierDef, tierById, isStructuralPiece, isStructuralTier, normalizeTier, tierIndex,
     pieceMultiplier, buildCostAmount, buildCost, upgradeCost, buildC4Hits,
-    isDoorType, doorC4Hits, detailBuilderKey, lodBuilderKey, validateManifest,
+    isDoorType, doorC4Hits, isWallType, pieceHeight, detailBuilderKey, lodBuilderKey, validateManifest,
     foundationTerrainFit, foundationFitChecks, foundationSnapReason, foundationNeighbors, foundationTopRule,
   });
 });

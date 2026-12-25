@@ -56,11 +56,14 @@ try {
     stylesSeen.length === 4 && [1, 2, 3].every((n) => storeysSeen.includes(n)) && shapesSeen.includes('rect') && shapesSeen.includes('ell') && shapesSeen.includes('tee') &&
     survey.some((x) => x.entrances.some((e) => e.kind === 'airlock')) && survey.some((x) => x.entrances.length > 1) && survey.some((x) => x.style === 'shed' && x.entrances[0].kind === 'door'),
     { stylesSeen, shapesSeen, storeysSeen });
-  check('all 120 generated blueprints are v2 bot-eligible and pass the independent validator; required doors, furnace, chest, Sleeping Bag and Tool Cupboard exist, >= 2 ground tiles, and at least one optional slot is offered',
+  check('all 120 generated blueprints are v2 bot-eligible and pass the independent validator; required doors, >= 2 required furnaces (not just optional spots), chest, Sleeping Bag and Tool Cupboard exist, every base carries roof-edge half_wall parapets, >= 2 ground tiles, and roomy (multi-storey or larger single-storey) layouts still offer optional slots',
     validationAll.every((v) => v.ok) && survey.every((x) => x.slots.filter((s) => s.required && s.accepts.includes('door')).length >= 1 &&
-      x.slots.some((s) => s.required && s.accepts.includes('furnace')) && x.slots.some((s) => s.required && s.accepts.includes('chest')) &&
+      x.slots.filter((s) => s.required && s.accepts.includes('furnace')).length >= 2 && x.parts.filter((p) => p.type === 'half_wall').length >= 8 &&
+      x.slots.some((s) => s.required && s.accepts.includes('chest')) &&
       x.slots.some((s) => s.required && s.accepts.includes('sleeping_bag')) && x.slots.some((s) => s.required && s.accepts.includes('tool_cupboard')) &&
-      x.slots.some((s) => !s.required && s.initial === 'empty') && x.version === bp.BLUEPRINT_VERSION && bp.isBotEligibleBlueprint(x) && bp.validateBlueprint(x).stats.tiles >= 2),
+      x.rules && x.rules.multiFurnace === true && x.rules.requiredFurnaces >= 2 && x.version === bp.BLUEPRINT_VERSION && bp.isBotEligibleBlueprint(x) && bp.validateBlueprint(x).stats.tiles >= 2) &&
+    survey.filter((x) => x.storeys > 1).every((x) => x.slots.some((s) => !s.required && s.initial === 'empty')) &&
+    survey.some((x) => x.slots.some((s) => !s.required && s.initial === 'empty')),
     validationAll.filter((v) => !v.ok).slice(0, 3));
   const statsFor = (style) => bp.validateBlueprint(bp.generateBlueprint({ style, seed: 'stats-' + style }));
   check('style promises hold: shed is a single storey, townhouse is two storeys, tower has three storeys with two staircases; every piece is a real game type',
@@ -152,10 +155,10 @@ try {
   bad = clone(good); bad.parts = bad.parts.filter((p) => p.role !== 'stairs'); bad.parts.forEach((p, i) => p.nid = i + 1);
   errs = errorsOf(bad); check('validator rejects a two-storey target with its staircase removed (upper floor becomes unreachable)', !bp.validateBlueprint(bad).ok && /disconnected|unreachable|reference|support|stair/.test(errs), errs);
   bad = clone(good); { const s = bad.slots.find((s) => s.required && s.accepts.includes('furnace')); s.required = false; s.initial = 'empty'; }
-  errs = errorsOf(bad); check('validator requires a mandatory furnace; an empty optional furnace spot does not satisfy it', !bp.validateBlueprint(bad).ok && /required furnace/.test(errs), errs);
+  errs = errorsOf(bad); check('validator requires the mandatory furnace count: turning one of a generated base\'s required furnaces into an empty optional spot leaves only 1 required furnace and is rejected (optional furnace spots never satisfy the requirement)', !bp.validateBlueprint(bad).ok && /at least 2 required furnaces/.test(errs), errs);
   bad = clone(good); bad.parts[2].type = 'magic_wall';
   errs = errorsOf(bad); check('validator rejects invented building-piece types', !bp.validateBlueprint(bad).ok && /unknown piece type/.test(errs), errs);
-  const small = bp.generateBlueprint({ style: 'shed', seed: 'shed3' }), blocked = clone(small), opt = blocked.slots.find((s) => !s.required), chamber = blocked.parts.find((p) => p.role === 'foundation' && p.grid.cell[0] === 0 && p.grid.cell[1] === 0);
+  const blocked = clone(good), opt = blocked.slots.find((s) => !s.required), chamber = blocked.parts.find((p) => p.role === 'foundation' && p.grid.cell[0] === 0 && p.grid.cell[1] === 0);
   opt.access = { storey: 0, cell: [0, 0] }; opt.pose = { hostPartId: chamber.id, x: 0, z: -1.5, base: 0, yaw: 0 };
   errs = errorsOf(blocked); check('validator rejects an optional deployable placed in the airlock/outside doorway: even though other floor tiles stay connected, the entrance no longer opens onto reachable space', !bp.validateBlueprint(blocked).ok && /entrance doorway|no reachable approach|disconnected/.test(errs), errs);
   const unsupported = clone(good); unsupported.parts.find((p) => p.role === 'stairs').support.partId = 'missing-part';
@@ -232,7 +235,7 @@ try {
   rough.handleOp(carol, { op: 'chat:send', text: '/basegen townhouse townhouse1', target: [roughTarget.x, roughTarget.y, roughTarget.z] });
   reply = carol.sent.filter((m) => m.t === 'chat' && m.system).pop();
   const roughInstall = rough.baseBlueprints[0], roughFoundations = roughInstall ? roughInstall.buildUids.slice(0, roughInstall.blueprint.parts.filter((p) => p.role === 'foundation').length).map((u) => rough.world.builds.get(u)) : [];
-  check('on the uneven slope that used to be refused, /basegen townhouse now fits a real rotated larger building with individual terrain-following foundation skirts instead of falling back to a 1x1 hut', reply && /^Generated Two-storey townhouse \[townhouse, seed "townhouse1#3"\]/.test(reply.text) && rough.world.builds.size === 71 && rough.world.deployables.size === 6 && rough.baseBlueprints.length === 1 &&
+  check('on the uneven slope that used to be refused, /basegen townhouse now fits a real rotated larger building with individual terrain-following foundation skirts instead of falling back to a 1x1 hut', reply && /^Generated Two-storey townhouse \[townhouse, seed "townhouse1#3"\]/.test(reply.text) && rough.world.builds.size === 83 && rough.world.deployables.size === 7 && rough.baseBlueprints.length === 1 &&
     roughInstall.blueprint.style === 'townhouse' && roughInstall.blueprint.storeys === 2 && roughInstall.blueprint.layout === undefined && bp.validateBlueprint(roughInstall.blueprint).ok && rough.chatLog.length === 1 &&
     roughFoundations.length === 16 && roughFoundations.every((f) => f.d.top === roughInstall.origin.baseY && f.d.bottom <= f.d.top - 0.9) && Math.min(...roughFoundations.map((f) => f.d.bottom)) < roughInstall.origin.baseY - 1.5, { reply, builds: rough.world.builds.size, deploys: rough.world.deployables.size, origin: roughInstall && roughInstall.origin, bottoms: roughFoundations.map((f) => f.d.bottom) });
   // Same larger-on-slope behaviour on the naturally sloping spawn hillside,
@@ -243,7 +246,7 @@ try {
   slopeRoom.handleOp(dave, { op: 'chat:send', text: '/basegen tower steep-test', target: [slopeTarget.x, slopeTarget.y, slopeTarget.z] });
   reply = dave.sent.filter((m) => m.t === 'chat' && m.system).pop(); const slopeInstall = slopeRoom.baseBlueprints[0];
   const slopeFoundations = slopeInstall ? slopeInstall.buildUids.slice(0, slopeInstall.blueprint.parts.filter((p) => p.role === 'foundation').length).map((u) => slopeRoom.world.builds.get(u)) : [];
-  check('on the steep spawn hillside /basegen tower places without refusing and chooses a 42-piece rotated lodge rather than a hut: terrain selects the uphill-facing yaw, slides the anchor along the aim to stay off the player, and gives foundations deep terrain-following skirts', reply && /^Generated L-shaped lodge \[lodge, seed "steep-test#3"\]/.test(reply.text) && /anchor moved 4\.5 m along your aim/.test(reply.text) && slopeRoom.world.builds.size === 42 && slopeRoom.world.deployables.size === 6 && slopeInstall && slopeInstall.blueprint.style === 'lodge' && slopeInstall.blueprint.parts.length === 42 && slopeInstall.origin.yaw !== 0 &&
+  check('on the steep spawn hillside /basegen tower places without refusing and chooses a 58-piece rotated lodge (16 roof half-wall parapets + 2 required furnaces) rather than a hut: terrain selects the uphill-facing yaw, slides the anchor along the aim to stay off the player, and gives foundations deep terrain-following skirts', reply && /^Generated L-shaped lodge \[lodge, seed "steep-test#3"\]/.test(reply.text) && /anchor moved 4\.5 m along your aim/.test(reply.text) && slopeRoom.world.builds.size === 58 && slopeRoom.world.deployables.size === 7 && slopeInstall && slopeInstall.blueprint.style === 'lodge' && slopeInstall.blueprint.parts.length === 58 && slopeInstall.blueprint.parts.filter((p) => p.type === 'half_wall').length === 16 && slopeInstall.blueprint.slots.filter((s) => s.required && s.accepts.includes('furnace')).length === 2 && slopeInstall.origin.yaw !== 0 &&
     Math.abs(slopeInstall.origin.z - (slopeTarget.z - 4.5)) < 1e-9 && slopeFoundations.length === 12 && slopeFoundations.some((f) => f.d.bottom < slopeInstall.origin.baseY - 1.5) && slopeFoundations.every((f) => f.d.bottom <= f.d.top - 0.9), { reply, origin: slopeInstall && slopeInstall.origin, bottoms: slopeFoundations.map((f) => f.d.bottom) });
   const saved = r.exportState();
   check('placed build/deployable records and installation metadata are part of the ordinary persistent room export', saved.baseBlueprints.length === 1 && saved.baseBlueprints[0].owner === install.owner && saved.builds.length === install.buildUids.length && saved.deployables.length === install.deployUids.length && saved.baseBlueprints[0].blueprint.schema === bp.BLUEPRINT_SCHEMA, { savedbp: saved.baseBlueprints.length, builds: saved.builds.length, deploys: saved.deployables.length });
@@ -271,9 +274,105 @@ try {
     check('/basegen hut still works as the sandbox-only 1x1 template (never accepted as a bot target)', hreply && /^Generated Compact hut \[hut, seed "sandbox1"\]/.test(hreply.text) && hr.world.builds.size === 6 && hr.world.deployables.size === 3 && !bp.isBotEligibleBlueprint(hr.baseBlueprints[0].blueprint), { reply: hreply && hreply.text, b: hr.world.builds.size, d: hr.world.deployables.size });
   }
 
+  // ---- feedback items 3 + 6: multiple furnaces, half-wall roof parapets ----
+  {
+    const fCount = (x) => x.slots.filter((s) => s.required && s.accepts.includes('furnace')).length;
+    const gen1 = ['shed', 'lodge', 'townhouse', 'tower'].map((style) => bp.generateBlueprint({ style, seed: 'furnace-' + style }));
+    const t4 = bp.generateBlueprint({ style: 'townhouse', seed: 'townhouse1', crewSize: 4 });
+    const t8 = bp.generateBlueprint({ style: 'townhouse', seed: 'townhouse1', crewSize: 8 });
+    const t12 = bp.generateBlueprint({ style: 'townhouse', seed: 'townhouse1', crewSize: 12 });
+    const tw16 = bp.generateBlueprint({ style: 'tower', seed: 'tower1', crewSize: 16 });
+    const s4 = bp.generateBlueprint({ style: 'shed', seed: 'furnace-shed-4', crewSize: 4 });
+    const s8 = bp.generateBlueprint({ style: 'shed', seed: 'furnace-shed-8', crewSize: 8 });
+    const sf = (x) => x.slots.filter((s) => s.required && s.accepts.includes('furnace'));
+    const groundDistinct = (x) => { const cells = sf(x).map((s) => s.access && s.access.storey === 0 && Array.isArray(s.access.cell) ? s.access.cell.join(',') : null); return cells.every(Boolean) && new Set(cells).size === cells.length; };
+    const compactF = bp.generateBlueprint({ style: 'compact', seed: 'compact-unit' });
+    check('owner item 3 furnace policy: every generated multi-tile base requires >= 2 real ground-floor furnaces (on distinct free tiles), never satisfied by optional spots; the count scales with the crew (townhouse: 2 solo, 3 for crew 4, 4 for crew 8, 5 for crew 12; tower crew 16 = 6; shed crew 4 = 3, crew 8 = 4) and is recorded in rules.requiredFurnaces; the compact 1x2 template stays the explicit 1-furnace minimum',
+      gen1.every((x) => fCount(x) === 2 && x.rules.requiredFurnaces === 2 && groundDistinct(x) && bp.validateBlueprint(x).ok) &&
+      fCount(t4) === 3 && fCount(t8) === 4 && fCount(t12) === 5 && fCount(tw16) === 6 && fCount(s4) === 3 && fCount(s8) === 4 &&
+      [t4, t8, t12, tw16, s4, s8].every((x) => x.rules.multiFurnace === true && x.rules.requiredFurnaces === fCount(x) && groundDistinct(x) && bp.validateBlueprint(x).ok && bp.isBotEligibleBlueprint(x)) &&
+      bp.desiredRequiredFurnaces(1) === 2 && bp.desiredRequiredFurnaces(3) === 2 && bp.desiredRequiredFurnaces(4) === 3 && bp.desiredRequiredFurnaces(16) === 6 &&
+      fCount(compactF) === 1 && compactF.parts.every((p) => p.type !== 'half_wall') && compactF.rules.multiFurnace === undefined,
+      { gen1: gen1.map((x) => ({ style: x.style, f: fCount(x) })), t4: fCount(t4), t8: fCount(t8), t12: fCount(t12), tw16: fCount(tw16), s4: fCount(s4), s8: fCount(s8), compactF: fCount(compactF) });
+
+    // Generated half walls: a 1.5 m roof-edge parapet ring on every base.
+    const H = bp.HALF_WALL_HEIGHT;
+    const hwOk = (x) => {
+      const v = bp.validateBlueprint(x), hws = x.parts.filter((p) => p.type === 'half_wall');
+      if (!v.ok || hws.length < 8 || v.stats.counts.halfWalls !== hws.length || v.stats.halfWalls !== hws.length) return false;
+      if (x.parts.filter((p) => p.role === 'wall').length !== v.stats.counts.walls) return false; // half walls are not counted as full walls
+      const roofs = x.parts.filter((p) => p.role === 'slab' && p.slabRole === 'roof' && p.storey === x.storeys);
+      const stab = bp.stabilityReport(x);
+      for (const p of hws) {
+        const host = x.parts.find((q) => q.id === p.support.partId);
+        if (p.role !== 'half_wall' || p.storey !== x.storeys || !host || host.role !== 'slab' || host.slabRole !== 'roof' || host.storey !== x.storeys || host.grid.cell.join(',') !== p.grid.cell.join(',')) return false;
+        if (p.support.kind !== 'edge' || p.support.edge !== p.grid.edge || p.d.e !== p.grid.edge || p.d.sup !== host.nid || p.d.fid !== undefined) return false;
+        if (Math.abs(p.d.base - host.d.maxY) > 1e-9 || Math.abs(p.d.top - (p.d.base + H)) > 1e-9 || Math.abs(p.d.top - p.d.maxY) > 1e-9 || Math.abs(p.d.minY - p.d.base) > 1e-9) return false;
+        if (!(Math.abs(H - 1.5) < 1e-9) || !roofs.some((r) => r.id === host.id)) return false;
+        if (!(stab.find((r) => r.id === p.id).stability > 0)) return false;
+        // Outer edge only: no roof tile beyond this edge at the top roof level.
+        const [dc, dr] = { 0: [0, 1], 1: [1, 0], 2: [0, -1], 3: [-1, 0] }[p.grid.edge];
+        if (roofs.some((r) => r.grid.cell[0] === p.grid.cell[0] + dc && r.grid.cell[1] === p.grid.cell[1] + dr)) return false;
+      }
+      return true;
+    };
+    check('owner item 6 half-wall generation: every generated base (all 120 survey blueprints + crew-scaled ones) carries a roof-edge ring of real half_wall parts (1.5 m tall, base = its roof slab top, top = base + 1.5 m, hosted on that roof slab edge, on outer roof edges only, role half_wall / never counted as a sealing wall) and every parapet is structurally stable',
+      survey.every(hwOk) && [t4, t8, s4, s8, tw16].every(hwOk) && hwOk(good),
+      { failed: survey.filter((x) => !hwOk(x)).slice(0, 2).map((x) => ({ style: x.style, shape: x.shape, hw: x.parts.filter((p) => p.type === 'half_wall').length, errors: bp.validateBlueprint(x).errors.slice(0, 4) })) });
+
+    // Materialization: half walls become ordinary world build records with
+    // earlier host refs; compact/hut stay free of them; legacy saves without
+    // the new flag keep validating.
+    const hy = bp.generateBlueprint({ style: 'townhouse', seed: 'house-half' });
+    const hmat = bp.materializeBlueprint(hy, { x: 5, z: 7, yaw: 0.35, baseY: 31, owner: 'half-mat' });
+    const halfBuilds = hmat.builds.filter((b) => b.type === 'half_wall'), byNidH = new Map(hmat.builds.map((b) => [b.nid, b]));
+    const halfRefs = halfBuilds.every((b) => { const host = byNidH.get(b.d.sup); return !!host && host.nid < b.nid && host.type === 'floor_sq' && Math.abs(b.d.base - host.d.top) < 1e-9 && Math.abs(b.d.top - host.d.top - H) < 1e-9 && b.d.type === 'half_wall' && Array.isArray(b.d.poly); });
+    const finH = (v) => { if (typeof v === 'number') return Number.isFinite(v); if (Array.isArray(v)) return v.every(finH); if (v && typeof v === 'object') return Object.values(v).every(finH); return true; };
+    check('materializing a generated base stamps every half_wall parapet as an ordinary owned build record (finite descriptor, host nid earlier than its own, base/top on the roof slab) and install.buildUids covers them; compact/hut blueprints contain none',
+      halfBuilds.length === hy.parts.filter((p) => p.type === 'half_wall').length && halfBuilds.length >= 8 && halfRefs && halfBuilds.every((b) => finH(b.d) && hmat.install.buildUids.includes(b.uid)) &&
+      hmat.builds.length === hy.parts.length && bp.validateBlueprint(hy).stats.counts.halfWalls === halfBuilds.length &&
+      bp.generateHutBlueprint('x').parts.every((p) => p.type !== 'half_wall') && compactF.parts.every((p) => p.type !== 'half_wall') && bp.validateBlueprint(compactF).stats.counts.halfWalls === 0,
+      { halfBuilds: halfBuilds.length, parts: hy.parts.length, bad: halfBuilds.filter((b) => !byNidH.get(b.d.sup) || byNidH.get(b.d.sup).nid >= b.nid).slice(0, 2) });
+
+    // Validator catches tampered parapets and the legacy v2 save path stays open.
+    let hwBad = clone(good); { const h = hwBad.parts.find((p) => p.type === 'half_wall'); h.d.base += 0.5; h.d.top += 0.5; h.d.minY += 0.5; h.d.maxY += 0.5; }
+    let hwErrs = errorsOf(hwBad);
+    const hwHeights = !bp.validateBlueprint(hwBad).ok && /half wall transform\/heights bad/.test(hwErrs);
+    hwBad = clone(good); { hwBad.parts.find((p) => p.type === 'half_wall').boundary = true; }
+    hwErrs = errorsOf(hwBad);
+    const hwBoundary = !bp.validateBlueprint(hwBad).ok && /half wall cannot be a boundary wall/.test(hwErrs);
+    // Move a parapet onto an interior roof edge (neighbour roof tile exists).
+    hwBad = clone(good); {
+      const roofs = hwBad.parts.filter((p) => p.type === 'floor_sq' && p.slabRole === 'roof');
+      let moved = false;
+      for (const p of hwBad.parts.filter((q) => q.type === 'half_wall')) {
+        for (let e = 0; e < 4 && !moved; e++) {
+          const [dc, dr] = { 0: [0, 1], 1: [1, 0], 2: [0, -1], 3: [-1, 0] }[e];
+          if (!roofs.some((r) => r.grid.cell[0] === p.grid.cell[0] + dc && r.grid.cell[1] === p.grid.cell[1] + dr)) continue;
+          const E = bp.polyEdges(bp.foundationPoly('foundation_sq', p.grid.cell[0] * 3, -(p.grid.cell[1] + 0.5) * 3, 0))[e];
+          p.grid.edge = e; p.d.e = e; p.d.mid = E.mid.slice(); p.d.cx = E.mid[0]; p.d.cz = E.mid[1]; p.d.yaw = E.wallYaw; p.d.poly = bp.edgeRect(E.mid, E.wallYaw);
+          p.support.edge = e; moved = true;
+        }
+      }
+      if (!moved) throw new Error('no roof tile with an interior roof edge in fixture');
+    }
+    hwErrs = errorsOf(hwBad);
+    const hwInterior = !bp.validateBlueprint(hwBad).ok && /half wall must sit on an outer footprint edge/.test(hwErrs);
+    check('validator rejects tampered half walls: a parapet lifted off its roof slab (wrong base/top), one marked as a boundary/sealing wall, and one moved onto an interior roof edge above another roof tile',
+      hwHeights && hwBoundary && hwInterior, { hwHeights, hwBoundary, hwInterior, errs: hwErrs.slice(0, 4) });
+    // Old v2 saves (pre-feedback) had one furnace and no half walls: still
+    // readable/eligible when they carry no multiFurnace flag.
+    const oldV2 = clone(good);
+    delete oldV2.rules.multiFurnace; delete oldV2.rules.requiredFurnaces; delete oldV2.rules.crewSize;
+    oldV2.slots = oldV2.slots.filter((s) => s.id !== 'furnace-required-2');
+    check('backward compatibility: an old v2 generated save with a single required furnace and no multiFurnace flag (and no half walls, like pre-feedback saves) still validates and stays bot-eligible for restore',
+      bp.validateBlueprint(oldV2).ok && bp.isBotEligibleBlueprint(oldV2) && bp.validateBlueprint(good).ok && good.slots.some((s) => s.id === 'furnace-required-2'),
+      { errs: bp.validateBlueprint(oldV2).errors.slice(0, 4) });
+  }
+
   // ---- standalone validator reports useful summary --------------------------
   const finalStats = goodCheck.stats;
-  check('validator summary reports storeys/styles, required vs optional counts (incl. Sleeping Bag + Tool Cupboard), tiles, door/airlock/entrance counts and minimum structural stability', goodCheck.ok && finalStats.required.doors === finalStats.counts.doorways && finalStats.required.doors >= 2 && finalStats.required.furnaces === 1 && finalStats.required.chests === 1 && finalStats.required.sleepingBags === 1 && finalStats.required.toolCupboards === 1 && finalStats.tiles >= 2 && finalStats.optional > 0 && finalStats.airlocks >= 1 && finalStats.minimumStability > 0 && typeof finalStats.minimumStability === 'number', finalStats);
+  check('validator summary reports storeys/styles, required vs optional counts (incl. 2 required furnaces, Sleeping Bag + Tool Cupboard), half-wall count, tiles, door/airlock/entrance counts and minimum structural stability', goodCheck.ok && finalStats.required.doors === finalStats.counts.doorways && finalStats.required.doors >= 2 && finalStats.required.furnaces === 2 && finalStats.required.chests === 1 && finalStats.required.sleepingBags === 1 && finalStats.required.toolCupboards === 1 && finalStats.tiles >= 2 && finalStats.optional > 0 && finalStats.airlocks >= 1 && finalStats.counts.halfWalls === 12 && finalStats.minimumStability > 0 && typeof finalStats.minimumStability === 'number', finalStats);
 } catch (e) {
   console.error(e && e.stack || e);
   checks.push(false);

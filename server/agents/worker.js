@@ -17,6 +17,8 @@ const interior = require('./interior');
 
 const { ITEMS, toolCanHarvest } = rules;
 const isDoorType = pieces.isDoorType;
+const isWallType = pieces.isWallType;
+const pieceHeight = pieces.pieceHeight;
 const MAX_STEPS = 64;
 const MAX_REPEATS = 1000;
 const DEFAULT_SPEED = 2.4;
@@ -146,10 +148,19 @@ function normalizeSteps(raw) {
         if (src.hostStep !== undefined) { const hs = Math.floor(Number(src.hostStep)); if (!Number.isInteger(hs) || hs < 0 || hs >= i) return { ok: false, reason: 'bad_host_step', index: i }; step.hostStep = hs; }
         else if (typeof src.hostUid === 'string' && src.hostUid) step.hostUid = src.hostUid;
         else return { ok: false, reason: 'bad_host_step', index: i };
-        if (piece === 'wall' || piece === 'wall_window' || piece === 'wall_doorway') {
-          const edge = Math.floor(Number(src.edge));
-          if (!Number.isInteger(edge) || edge < 0 || edge > 16) return { ok: false, reason: 'bad_build_edge', index: i };
-          step.edge = edge;
+        if (isWallType(piece)) {
+          // Edge-hosted walls carry an edge socket. A wall-family piece stacked
+          // straight on an existing wall/half-wall top omits edge (hostUid or
+          // hostStep names that wall); buildLayout resolves the stack.
+          if (src.edge !== undefined && src.edge !== null) {
+            const edge = Math.floor(Number(src.edge));
+            if (!Number.isInteger(edge) || edge < 0 || edge > 16) return { ok: false, reason: 'bad_build_edge', index: i };
+            step.edge = edge;
+          }
+          // Wall-family parapet hosted on a roof slab: the builder stands on
+          // the walking storey BELOW the roof (the roof top itself is not an
+          // approach surface); buildLayout lowers standY by one wall storey.
+          if (src.roof === true) step.roof = true;
         } else if (piece === 'floor_sq' || piece === 'floor_tri') {
           if (!Number.isFinite(Number(src.x)) || !Number.isFinite(Number(src.z))) return { ok: false, reason: 'bad_build_position', index: i };
           step.x = Number(src.x); step.z = Number(src.z); step.yaw = Number.isFinite(Number(src.yaw)) ? Number(src.yaw) : 0;
@@ -198,20 +209,43 @@ function buildLayout(step, host, p) {
       avoidPoly: foundationPoly(step.piece, step.x, step.z, step.yaw), avoidMargin: BUILD_STANCE_MARGIN };
   }
   if (!host || !host.d || !Array.isArray(host.d.poly)) return null;
-  const wall = step.piece === 'wall' || step.piece === 'wall_window' || step.piece === 'wall_doorway';
+  const wall = isWallType(step.piece);
   const slab = step.piece === 'floor_sq' || step.piece === 'floor_tri';
     if (wall) {
+      const H = pieceHeight(step.piece); // 3 m wall family; 1.5 m Half Wall
+      // Wall-top stack (wall or Half Wall on a wall/half-wall top): same line
+      // as the host, base at its top, no edge socket. Matches
+      // ActionRuntime._buildGeometry and client computePlacement.
+      if (isWallType(host.type)) {
+        const hd = host.d;
+        const mid = Array.isArray(hd.mid) && hd.mid.length >= 2 ? [Number(hd.mid[0]), Number(hd.mid[1])]
+          : [Number(hd.cx != null ? hd.cx : hd.x), Number(hd.cz != null ? hd.cz : hd.z)];
+        if (!mid.every(Number.isFinite)) return null;
+        const yaw = Number.isFinite(Number(hd.yaw)) ? Number(hd.yaw) : 0;
+        const base = Number(hd.top), top = base + H;
+        if (!Number.isFinite(base) || !(top > base)) return null;
+        const descriptor = { type: step.piece, sup: host.nid, mid: mid.slice(), cx: mid[0], cz: mid[1], yaw, base, top, poly: edgeRect(mid, yaw), minY: base, maxY: top };
+        return { tx: mid[0], tz: mid[1], point: [mid[0], base - 1, mid[1]], standY: base,
+          params: { piece: step.piece, hostUid: host.uid }, avoidPoly: descriptor.poly, avoidMargin: BUILD_STANCE_MARGIN };
+      }
       const E = polyEdges(host.d.poly)[step.edge]; if (!E) return null;
-      const descriptor = { type: step.piece, e: step.edge, mid: E.mid.slice(), cx: E.mid[0], cz: E.mid[1], yaw: E.wallYaw, base: host.d.top, top: host.d.top + 3, poly: edgeRect(E.mid, E.wallYaw) };
-      return { tx: E.mid[0], tz: E.mid[1], point: [E.mid[0], host.d.top - 1, E.mid[1]], standY: Number(host.d.top),
+      const descriptor = { type: step.piece, e: step.edge, mid: E.mid.slice(), cx: E.mid[0], cz: E.mid[1], yaw: E.wallYaw, base: host.d.top, top: host.d.top + H, poly: edgeRect(E.mid, E.wallYaw), minY: host.d.top, maxY: host.d.top + H };
+      // Roof-hosted wall-family (e.g. a Half Wall parapet around the top roof
+      // slab): the roof top itself is not a walkable approach surface for the
+      // builder. Stand on the storey below it (ground floor for a single-storey
+      // hull, top floor for a multi-storey one); the action point stays at the
+      // real wall position, which is within reach from that stance.
+      const roofHost = step.roof === true || host.slabRole === 'roof' || (host.d && host.d.slabRole === 'roof');
+      const standY = roofHost ? Number(host.d.top) - pieceHeight('wall') : Number(host.d.top);
+      return { tx: E.mid[0], tz: E.mid[1], point: [E.mid[0], host.d.top - 1, E.mid[1]], standY,
         params: { piece: step.piece, hostUid: host.uid, edge: step.edge },
         // A builder already standing on this future wall line must step to a
         // clear stance first; otherwise the wall would be built through it.
         avoidPoly: descriptor.poly, avoidMargin: BUILD_STANCE_MARGIN };
   }
   if (slab) {
-    const anchorWall = host.type === 'wall' || host.type === 'wall_window' || host.type === 'wall_doorway';
-    const top = anchorWall ? Number(host.d.top) : Number(host.d.top) + 3;
+    const anchorWall = isWallType(host.type);
+    const top = anchorWall ? Number(host.d.top) : Number(host.d.top) + pieceHeight(host.type);
     // A wall-top anchored slab (upper storeys) is built from the floor below
     // the anchor wall; a ground slab is built from its support top.
     return { tx: step.x, tz: step.z, point: [step.x, top - 0.2, step.z], standY: anchorWall ? Number(host.d.base) : Number(host.d.top),

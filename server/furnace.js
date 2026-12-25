@@ -71,6 +71,56 @@ function takeFurnaceOre(f, id) {
   }
   return false;
 }
+// ---- dual-slot ore loading -------------------------------------------------
+// The furnace has TWO independent ore slots and the simulation smelts every
+// ore kind present in either slot (furnaceOreCount sums both; takeFurnaceOre
+// drains slot 0 then slot 1). A single loadFurnace step without an explicit
+// slot only ever touches slot 0, so bots used to fill half the furnace. These
+// pure helpers turn one desired ore load into explicit slot-0 / slot-1
+// assignments against the real furnace state:
+//  - a slot holding a DIFFERENT ore is unavailable (never silently mix kinds);
+//  - a slot already holding the SAME ore is topped up first;
+//  - when both slots can take this ore and the load has >= 2 items it is split
+//    as evenly as possible so BOTH slots are physically used (100 -> 50 + 50,
+//    200 -> 100 + 100); an odd load puts the extra item in slot 0;
+//  - a single item uses whichever slot can hold it.
+// Smelting the same kind from both slots is identical to one slot (the ore
+// count is summed and progress is per kind), and two different kinds sharing
+// the furnace still accrue the same total burn seconds, so dual loading is
+// never slower than single-slot loading.
+function furnaceOreSlotCaps(f, itemId) {
+  const ore = f && Array.isArray(f.ore) ? f.ore : [];
+  return [0, 1].map((i) => {
+    const s = ore[i];
+    if (s && s.id !== itemId) return 0;
+    return Math.max(0, MAX_STACK - (s ? Math.max(0, Math.floor(Number(s.count) || 0)) : 0));
+  });
+}
+function furnaceOreLoadCapacity(f, itemId) {
+  const caps = furnaceOreSlotCaps(f, itemId);
+  return caps[0] + caps[1];
+}
+function planFurnaceOreLoads(f, itemId, countRaw) {
+  const count = Math.floor(Number(countRaw));
+  if (!FURNACE_ORE_KINDS.includes(itemId)) return { ok: false, reason: 'bad_furnace_item', loads: [], capacity: 0 };
+  if (!Number.isSafeInteger(count) || count <= 0) return { ok: false, reason: 'bad_count', loads: [], capacity: 0 };
+  const [cap0, cap1] = furnaceOreSlotCaps(f, itemId);
+  const capacity = cap0 + cap1;
+  if (count > capacity) return { ok: false, reason: 'no_space', loads: [], capacity };
+  let a = 0, b = 0;
+  if (cap0 > 0 && cap1 > 0 && count >= 2) {
+    a = Math.min(cap0, Math.max(1, Math.ceil(count / 2)));
+    // If the remainder cannot fit in slot 1, shift the overflow back to slot 0.
+    if (count - a > cap1) a = Math.min(cap0, count - cap1);
+    b = count - a;
+  } else if (cap0 >= count) a = count;
+  else if (cap1 >= count) b = count;
+  else { a = Math.min(cap0, count); b = count - a; }
+  const loads = [];
+  if (a > 0) loads.push({ slot: 0, itemId, count: a });
+  if (b > 0) loads.push({ slot: 1, itemId, count: b });
+  return { ok: true, loads, capacity };
+}
 function furnaceSecondsOfFuel(f) { return Math.max(0, f.fuel.count) / FURNACE_WOOD_PER_SECOND; }
 
 // Mirrors main.js simulateFurnace exactly so smelting continues while every
@@ -120,4 +170,4 @@ function simulateFurnace(f, seconds) {
   return f;
 }
 
-module.exports = { normalizeFurnaceState, cloneFurnaceState, furnaceOreCount, furnaceOutputFree, furnaceOutputCanAccept, addFurnaceOutput, takeFurnaceOre, furnaceSecondsOfFuel, simulateFurnace };
+module.exports = { normalizeFurnaceState, cloneFurnaceState, furnaceOreCount, furnaceOutputFree, furnaceOutputCanAccept, addFurnaceOutput, takeFurnaceOre, furnaceOreSlotCaps, furnaceOreLoadCapacity, planFurnaceOreLoads, furnaceSecondsOfFuel, simulateFurnace };

@@ -15,7 +15,9 @@ const { handleChatCommand } = require('../server/commands');
   try {
     // Deterministic command authority.
     const room = new Room('commands_unit_' + Date.now()); clearInterval(room.timer);
-    const c = { id: 'pcmdunit0001', name: 'Admin', color: '#9dd8ff', guestId: 'pcmdunit0001', guestName: 'Admin', guestColor: '#9dd8ff', tokenRequested: '', requestedName: '', sent: [], room: null, send(m) { this.sent.push(m); } };
+    // Slash commands are operator-only: a host-local loopback address gives the
+    // fixture's profile the operator default (same as a real host browser).
+    const c = { id: 'pcmdunit0001', name: 'Admin', color: '#9dd8ff', guestId: 'pcmdunit0001', guestName: 'Admin', guestColor: '#9dd8ff', remoteAddress: '127.0.0.1', tokenRequested: '', requestedName: '', sent: [], room: null, send(m) { this.sent.push(m); } };
     room.join(c); c.sent.length = 0;
     const gx = 5, gz = 0, gy = terrain.sampleTerrain(gx, gz), py = terrain.sampleTerrain(0, 0);
     c.player.x = 0; c.player.y = py; c.player.z = 0; c.player.health = 100; c.player.alive = true; c.player.ready = true;

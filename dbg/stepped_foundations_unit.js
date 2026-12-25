@@ -487,16 +487,19 @@ const cellKey = (c, r) => c + ',' + r;
   const flatValid = blueprints.validateBlueprint(flatTemplate);
   const flatFs = flatTemplate.parts.filter((p) => p.role === 'foundation'), flatSlabs = flatTemplate.parts.filter((p) => p.role === 'slab');
   const flatWalls = flatTemplate.parts.filter((p) => p.role === 'wall');
+  const flatHalf = flatTemplate.parts.filter((p) => p.type === 'half_wall');
   const P0 = { x: 0, z: 0, yaw: 0 };
   const plan = blueprints.planSteppedBlueprint(flatTemplate, P0, hill2);
-  check('planSteppedBlueprint succeeds on a synthetic slope (shed seed "stepped-test", yaw 0): ok, stepped blueprint produced, baseY finite, flat template untouched (no levels, same parts)',
-    flatValid.ok && flatTemplate.levels === undefined && flatFs.length === 9 && flatSlabs.length === 9 && flatWalls.length === 12 && flatTemplate.parts.length === 30 &&
-    plan.ok === true && plan.blueprint && plan.blueprint !== flatTemplate && flatTemplate.levels === undefined && flatTemplate.parts.length === 30 &&
-    Number.isFinite(plan.baseY) && plan.blueprint.stepped === true && plan.blueprint.levels && plan.blueprint.levels.step === P.FOUNDATION_STEP,
-    { flatValid: flatValid.ok, planOk: plan.ok, reason: plan.reason, detail: plan.detail, counts: { fs: flatFs.length, slabs: flatSlabs.length, walls: flatWalls.length } });
+  check('planSteppedBlueprint succeeds on a synthetic slope (shed seed "stepped-test", yaw 0): ok, stepped blueprint with REAL half-wall steps produced (not an all-level-0 map), baseY finite, flat template untouched (no levels, same 42 parts incl. 12 full walls + 12 roof half-wall parapets)',
+    flatValid.ok && flatTemplate.levels === undefined && flatFs.length === 9 && flatSlabs.length === 9 && flatWalls.length === 12 && flatHalf.length === 12 && flatTemplate.parts.length === 42 &&
+    plan.ok === true && plan.blueprint && plan.blueprint !== flatTemplate && flatTemplate.levels === undefined && flatTemplate.parts.length === 42 &&
+    plan.blueprint.parts.length === 45 && plan.blueprint.parts.filter((p) => p.type === 'half_wall').length === 12 &&
+    Number.isFinite(plan.baseY) && plan.blueprint.stepped === true && plan.blueprint.levels && plan.blueprint.levels.step === P.FOUNDATION_STEP && plan.blueprint.levels.max >= 1,
+    { flatValid: flatValid.ok, planOk: plan.ok, reason: plan.reason, detail: plan.detail, counts: { fs: flatFs.length, slabs: flatSlabs.length, walls: flatWalls.length, halfWalls: flatHalf.length, parts: flatTemplate.parts.length } });
   if (!plan.ok) { console.log('\n' + fails + ' FAILURES ' + (total - fails) + '/' + total); process.exit(1); }
   const s = plan.blueprint, levelMap = s.levels.foundation;
   const fs = s.parts.filter((p) => p.role === 'foundation'), slabs = s.parts.filter((p) => p.role === 'slab'), walls = s.parts.filter((p) => p.role === 'wall'), stepWalls = walls.filter((w) => w.stepWall === true);
+  const halfWalls = s.parts.filter((p) => p.type === 'half_wall');
   const byId = new Map(s.parts.map((p) => [p.id, p])), byCell = new Map(fs.map((f) => [cellKey(f.grid.cell[0], f.grid.cell[1]), f]));
   const fTop = (f) => f.d.top;
   const levels = fs.map((f) => levelMap[f.id]);
@@ -705,16 +708,18 @@ const cellKey = (c, r) => c + ',' + r;
   const baseY = rs.ok ? rs.baseY : plan.baseY;
   const mat = blueprints.materializeBlueprint(s, { x: 0, z: 0, yaw: 0, baseY, owner: 'btest', now: 1000 });
   const matByPart = new Map(mat.builds.map((b) => [b.blueprintPartId, b]));
-  const badMatF = [], badMatW = [], badMatS = [];
+  const badMatF = [], badMatW = [], badMatS = [], badMatH = [];
   for (const f of fs) { const b = matByPart.get(f.id); if (!b) { badMatF.push({ id: f.id, why: 'missing' }); continue; } const k = levelMap[f.id]; const expectTop = baseY + k * P.FOUNDATION_STEP; if (!(near(b.d.top, expectTop, 1e-9) && near(b.d.maxY, expectTop, 1e-9) && near(b.d.bottom, expectTop - 1.5, 1e-9) && near(b.d.minY, b.d.bottom, 1e-9) && b.d.top !== b.d.bottom)) badMatF.push({ id: f.id, top: b.d.top, expectTop }); }
   for (const w of walls) { const b = matByPart.get(w.id); if (!b || !(near(b.d.base, baseY + w.d.base, 1e-9) && near(b.d.top, baseY + w.d.top, 1e-9) && near(b.d.minY, b.d.base, 1e-9) && near(b.d.maxY, b.d.top, 1e-9))) badMatW.push({ id: w.id, got: b && [b.d.base, b.d.top], want: [baseY + w.d.base, baseY + w.d.top] }); }
+  for (const h of halfWalls) { const b = matByPart.get(h.id); if (!b || b.type !== 'half_wall' || !(near(b.d.base, baseY + h.d.base, 1e-9) && near(b.d.top, baseY + h.d.top, 1e-9) && near(b.d.top, b.d.base + 1.5, 1e-9) && near(b.d.minY, b.d.base, 1e-9) && near(b.d.maxY, b.d.top, 1e-9))) badMatH.push({ id: h.id, got: b && [b.d.base, b.d.top], want: [baseY + h.d.base, baseY + h.d.top] }); }
   for (const q of slabs) { const b = matByPart.get(q.id); if (!b || !(near(b.d.top, baseY + q.d.top, 1e-9) && near(b.d.maxY, b.d.top, 1e-9) && near(b.d.minY, b.d.top - 0.2, 1e-9))) badMatS.push({ id: q.id, got: b && b.d.top, want: baseY + q.d.top }); }
   const matTops = mat.builds.filter((b) => b.type === 'foundation_sq').map((b) => +b.d.top.toFixed(6)).sort((a, b) => a - b);
-  check('materializeBlueprint: every build gets its absolute stepped height — foundations at baseY + k*1.5 with bottom top-1.5; walls base/top at absolute foundation top + 0/3; roof slabs at absolute foundation top + 3; real materialized tops still differ by 1.5 m',
-    mat.builds.length === s.parts.length && mat.builds.length === 33 && badMatF.length === 0 && badMatW.length === 0 && badMatS.length === 0 &&
+  check('materializeBlueprint: every build gets its absolute stepped height — foundations at baseY + k*1.5 with bottom top-1.5; full walls base/top at absolute foundation top + 0/3; roof slabs at absolute foundation top + 3; the 12 roof half-wall parapets at their shifted roof-slab top + 0/1.5; real materialized foundation tops still differ by 1.5 m',
+    mat.builds.length === s.parts.length && mat.builds.length === 45 && badMatF.length === 0 && badMatW.length === 0 && badMatS.length === 0 && badMatH.length === 0 && halfWalls.length === 12 &&
+    halfWalls.every((h) => h.role === 'half_wall' && h.storey === 1 && near(h.d.top, h.d.base + 1.5, 1e-9)) &&
     near(matTops[0], baseY) && near(matTops[matTops.length - 1], baseY + 1.5) && [...new Set(matTops)].length === 2 &&
     mat.install && near(mat.install.origin.baseY, baseY) && JSON.stringify(mat.install.blueprint.parts) === JSON.stringify(s.parts),
-    { badMatF, badMatW, badMatS, matTops: [...new Set(matTops)], baseY: baseY, parts: mat.builds.length });
+    { badMatF, badMatW, badMatS, badMatH, matTops: [...new Set(matTops)], baseY: baseY, parts: mat.builds.length });
 
   // worldGeometry + deployable bases.
   const geo = blueprints.worldGeometry(s, P0);
@@ -730,8 +735,8 @@ const cellKey = (c, r) => c + ',' + r;
     const want = host.d.base !== undefined ? host.d.base : host.d.top;
     if (!(near(d.data.base, want, 1e-9) && near(d.data.base, (s.slots.find((sl) => sl.id === d.blueprintSlotId).pose.base) + baseY, 1e-9))) deployBaseBad.push({ uid: d.uid, type: d.type, base: d.data.base, want });
   }
-  check('deployables materialize on their own level: every door sits at its host wall base, every furnace/chest/sleeping bag/tool cupboard at its host slab top (absolute), and deployable bases span both levels',
-    mat.deployables.length === 6 && deployBaseBad.length === 0 && new Set(mat.deployables.map((d) => +d.data.base.toFixed(6))).size === 2,
+  check('deployables materialize on their own level: every door sits at its host wall base, both required furnaces/chest/sleeping bag/tool cupboard at their host slab top (absolute), the 2 furnaces are distinct real deployables, and deployable bases span both levels',
+    mat.deployables.length === 7 && mat.deployables.filter((d) => d.type === 'furnace').length === 2 && deployBaseBad.length === 0 && new Set(mat.deployables.map((d) => +d.data.base.toFixed(6))).size === 2,
     { deployBaseBad, bases: mat.deployables.map((d) => ({ type: d.type, base: d.data.base })) });
 
   // /basegen through the real command on the synthetic hill (patched terrain sampler).
@@ -745,7 +750,11 @@ const cellKey = (c, r) => c + ',' + r;
     c.player.x = px; c.player.z = pz; c.player.y = hill2(px, pz); c.player.alive = true; c.player.health = 100;
     const ty = hill2(tx, tz), eye = [px, c.player.y + 1.7, pz], dx = tx - eye[0], dy = ty - eye[1], dz = tz - eye[2], dl = Math.hypot(dx, dy, dz);
     c.player.pitch = Math.asin(dy / dl); c.player.headYaw = Math.atan2(-dx, -dz); c.player.yaw = c.player.headYaw;
-    const res = commands.handleChatCommand(r, c, '/basegen shed bt-seed', { target: [tx, ty, tz] });
+    // Seed "stepped-test" is a 3x3 shed without an airlock: its 2 required
+    // furnaces + chest + sleeping bag + cupboard pack across the two level
+    // regions, so it really steps (1x6 high / 0x3 low + 3 step walls) instead
+    // of falling back to the sandbox shared level or an all-level-0 plan.
+    const res = commands.handleChatCommand(r, c, '/basegen shed stepped-test', { target: [tx, ty, tz] });
     const stamped = [...r.world.builds.values()], sfs = stamped.filter((b) => b.type === 'foundation_sq'), st = [...new Set(sfs.map((b) => +b.d.top.toFixed(6)))].sort((a, b) => a - b);
     const stampedBp = res.ok && res.blueprint, lev = stampedBp && stampedBp.levels && stampedBp.levels.foundation;
     const stAdjOk = (() => {
@@ -761,7 +770,7 @@ const cellKey = (c, r) => c + ',' + r;
     const stOrigin = res.ok && res.position;
     const sys = r.sent.filter((m) => m.t === 'chat' || m.t === 'chat:message' || m.t === 'system').map((m) => m.text || (m.message && m.message.text) || '').join('\n');
     const resMsg = res.message || '';
-    check('real /basegen shed bt-seed on the synthetic hill (authoritative Room command): ok, terrainFit "stepped-levels", stamped world has 9 foundations on 2 half-wall lattice tops (baseY and baseY+1.5), 33 builds + 6 deployables, adjacent diffs 0/1.5, reply reports stepped levels/step walls/door per region',
+    check('real /basegen shed stepped-test on the synthetic hill (authoritative Room command): ok, terrainFit "stepped-levels", stamped world has 9 foundations on 2 half-wall lattice tops (baseY and baseY+1.5), 45 builds (12 roof half-wall parapets + 3 step walls) + 7 deployables (2 furnaces), adjacent diffs 0/1.5, reply reports stepped levels/step walls/door per region',
       res.ok === true && res.command === 'basegen' && res.terrainFit === 'stepped-levels' && stampedBp && stampedBp.levels && lev && sfs.length === 9 &&
       st.length === 2 && near(st[1] - st[0], P.FOUNDATION_STEP, 1e-6) && near(st[0], stOrigin.y, 1e-6) &&
       sfs.every((b) => {
@@ -773,8 +782,10 @@ const cellKey = (c, r) => c + ',' + r;
         return Number.isInteger(k) && near(b.d.top, stOrigin.y + k * P.FOUNDATION_STEP, 1e-6) && near(b.d.maxY, b.d.top, 1e-6) &&
           fit.ok && near(b.d.bottom, fit.low - P.FOUNDATION_SINK, 1e-6) && near(b.d.minY, b.d.bottom, 1e-6) && b.d.bottom < fit.low && b.d.bottom < b.d.top;
       }) &&
-      stamped.length === 33 && r.world.deployables.size === 6 && r.baseBlueprints.length === 1 && r.baseBlueprints[0].origin.baseY === stOrigin.y &&
-      stamped.every((b) => r.sent.some((m) => m.t === 'build:add' && m.uid === b.uid)) && r.sent.filter((m) => m.t === 'deploy:add').length === 6 &&
+      stamped.length === 45 && r.world.deployables.size === 7 && r.baseBlueprints.length === 1 && r.baseBlueprints[0].origin.baseY === stOrigin.y &&
+      stamped.filter((b) => b.type === 'half_wall').length === 12 && stamped.filter((b) => ['wall', 'wall_window', 'wall_doorway'].includes(b.type)).length === 15 && stampedBp.parts.filter((p) => p.stepWall === true).length === 3 &&
+      [...r.world.deployables.values()].filter((d) => d.type === 'furnace').length === 2 &&
+      stamped.every((b) => r.sent.some((m) => m.t === 'build:add' && m.uid === b.uid)) && r.sent.filter((m) => m.t === 'deploy:add').length === 7 &&
       stAdjOk && /stepped across 2 half-wall levels/.test(resMsg) && /step walls/.test(resMsg) && /door into every level-region/.test(resMsg) &&
       blueprints.validateBlueprint(stampedBp).ok === true,
       { ok: res.ok, terrainFit: res.terrainFit, reason: res.reason, pos: stOrigin, tops: st, builds: stamped.length, deploys: r.world.deployables.size, msg: resMsg.slice(0, 260), sys: sys.slice(0, 120), adj: stAdjOk });

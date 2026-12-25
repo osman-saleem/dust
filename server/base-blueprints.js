@@ -37,6 +37,10 @@ const SANDBOX_ONLY_STYLES = Object.freeze(['hut']);
 // they produce against the geometry the client needs to render and collide.
 const CELL = 3;
 const WALL_H = 3;
+// Half Wall: a wall-like 1.5 m structural piece (shared manifest height). It
+// is an open-air railing/parapet here: hosted on a roof-slab edge, never part
+// of the sealed wall ring and never a doorway/window.
+const HALF_WALL_H = Number(pieces.HALF_WALL_HEIGHT) || (typeof pieces.pieceHeight === 'function' ? Number(pieces.pieceHeight('half_wall')) : 0) || 1.5;
 const WALL_T = 0.25;
 const FLOOR_T = 0.2;
 const FOUND_RISE = 0.3;
@@ -50,9 +54,23 @@ const ST_TREAD = ST_RISE;
 const MAX_PARTS = 500;
 
 const PIECE_TYPES = new Set(pieces.PIECES.map((p) => p.id));
-const WALL_TYPES = new Set(['wall', 'wall_window', 'wall_doorway']);
+// Full walls seal a storey and may carry doors/windows. Half walls are the
+// separate roof-edge railing family (role 'half_wall'): both are wall-family
+// pieces for rendering/collision/nav, but only full walls enclose rooms.
+const FULL_WALL_TYPES = new Set(['wall', 'wall_window', 'wall_doorway']);
+const HALF_WALL_TYPES = new Set(['half_wall']);
+const WALL_FAMILY_TYPES = new Set([...FULL_WALL_TYPES, ...HALF_WALL_TYPES]);
 const FLOOR_TYPES = new Set(['floor_sq', 'floor_tri']);
 const DEPLOY_TYPES = new Set([...pieces.DOOR_TYPES, 'furnace', 'chest', 'small_chest', 'sleeping_bag', 'tool_cupboard']);
+// Furnace policy (owner feedback item 3): every generated multi-tile base
+// requires at least two furnaces, scaling with the crew the base is for
+// (2 for crews 1-3, 3 for 4-7, 4 for 8-11, 5 for 12-15, 6 for 16) and clamped
+// by how many the chosen footprint can really pack. The compact 1x2 template
+// stays the explicit 1-furnace, 1x2 minimum for solo/duo teams only; /basegen
+// (sandbox) keeps offering it, bot build selection refuses it for teams 3+.
+const MIN_REQUIRED_FURNACES = 2;
+const MAX_REQUIRED_FURNACES = 6;
+const FURNACE_CREW_STEP = 4;
 // Reserved occupancy radius used by the whole-tile generator. The compact 1x2
 // template uses explicit poses and validates the real oriented footprints
 // (see deployBox/boxesOverlap below).
@@ -247,12 +265,17 @@ function subRectangles(set, minW, minH, minArea, maxArea) {
   return out;
 }
 
-function makeShell(style, rng) {
+function makeShell(style, rng, crewSize = 1) {
   const pick = (arr) => arr[Math.floor(rng() * arr.length)];
   const ri = (lo, hi) => lo + Math.floor(rng() * (hi - lo + 1));
   const chance = (p) => rng() < p;
   if (style === 'shed') {
-    const w = ri(2, 3), d = ri(2, 3);
+    // Solo/small crews keep the classic 2-3 tile shed footprint. A crew of 4+
+    // wants extra required furnaces (see requiredFurnaceCount), which a 3x3
+    // single-storey room cannot hold together with the rest of the package,
+    // so larger crews draw 3-4 tile sheds.
+    const big = Math.floor(Math.max(1, Math.min(16, Number(crewSize) || 1)) / FURNACE_CREW_STEP) >= 1;
+    const w = big ? ri(3, 4) : ri(2, 3), d = big ? ri(3, 4) : ri(2, 3);
     const airlock = d >= 2 && chance(0.25);
     const raw = rectCells(0, w - 1, 0, d - 1);
     const entry = airlock ? 0 : ri(0, w - 1);
@@ -301,8 +324,69 @@ function stairEntryDelta(yaw) { const q = ((Math.round(yaw / (Math.PI / 2)) % 4)
 const FAMILY_WEIGHTS = [['shed', 0.20], ['lodge', 0.30], ['townhouse', 0.30], ['tower', 0.20]];
 function chooseStyle(rng) { let x = rng(); for (const [name, weight] of FAMILY_WEIGHTS) { if (x < weight) return name; x -= weight; } return 'lodge'; }
 
-function buildCandidate(style, rng) {
-  const shell = makeShell(style, rng);
+// Required furnace count for a crew: 2 solo/small, +1 per started group of 4
+// crew members, capped at 6. `capacity` is the most the chosen footprint can
+// actually pack on its ground floor (see maxWholeTileFurniture); the result is
+// never more than that (but never below the 2-furnace generated minimum).
+function desiredRequiredFurnaces(crewSize) {
+  const crew = Math.max(1, Math.min(16, Math.floor(Number(crewSize) || 1)));
+  return Math.max(MIN_REQUIRED_FURNACES, Math.min(MAX_REQUIRED_FURNACES, MIN_REQUIRED_FURNACES + Math.floor(crew / FURNACE_CREW_STEP)));
+}
+
+// Maximum whole-tile furniture count a set of ground tiles can hold under the
+// same walk model furnitureIssues() validates: choose which of the usable
+// ground tiles stay free walking space (plus the door/entry tiles in
+// `walkBase`), require those walking tiles to stay one connected component,
+// and require every furniture tile to have an orthogonally adjacent walking
+// tile to approach it from. Everything not kept as walking space is furniture.
+// Exhaustive over subsets (<= 15 free tiles) and memo-free, called once per
+// candidate so the generator can scale furnaces to a crew without ever
+// proposing a packing its own validator would refuse.
+function maxWholeTileFurniture(cellsSet, freeCells, walkBase) {
+  const freeKeys = [];
+  for (const cell of freeCells || []) {
+    const k = cellKey(cell[0], cell[1]);
+    if (cellsSet.has(k) && !freeKeys.includes(k)) freeKeys.push(k);
+  }
+  if (!freeKeys.length) return 0;
+  const base = (walkBase ? [...walkBase] : []).filter((k) => cellsSet.has(k));
+  if (!base.length) return 0;
+  const adjs = new Map();
+  for (const k of cellsSet) {
+    const [c, r] = parseCellKey(k);
+    adjs.set(k, Object.values(NEXT_EDGE).map(([dc, dr]) => cellKey(c + dc, r + dr)).filter((nk) => cellsSet.has(nk)));
+  }
+  const seed = base[0];
+  const walk = new Set(base);
+  const feasible = () => {
+    const seen = new Set([seed]), q = [seed];
+    while (q.length) { const cur = q.pop(); for (const nk of adjs.get(cur) || []) if (walk.has(nk) && !seen.has(nk)) { seen.add(nk); q.push(nk); } }
+    if (seen.size !== walk.size) return false;
+    for (const k of freeKeys) {
+      if (walk.has(k)) continue;
+      let ok = false;
+      for (const nk of adjs.get(k) || []) if (walk.has(nk)) { ok = true; break; }
+      if (!ok) return false;
+    }
+    return true;
+  };
+  const choose = (start, left) => {
+    if (left === 0) return feasible();
+    for (let i = start; i <= freeKeys.length - left; i++) {
+      const k = freeKeys[i]; walk.add(k);
+      if (choose(i + 1, left - 1)) return true;
+      walk.delete(k);
+    }
+    return false;
+  };
+  for (let extraWalk = 0; extraWalk <= freeKeys.length; extraWalk++) if (choose(0, extraWalk)) return freeKeys.length - extraWalk;
+  return 0;
+}
+
+function buildCandidate(style, rng, crewSize = 1) {
+  const crew = Math.max(1, Math.min(16, Math.floor(Number(crewSize) || 1)));
+  const wantFurnaces = desiredRequiredFurnaces(crew);
+  const shell = makeShell(style, rng, crew);
   const A = shell.A.map((s) => s); // already shifted
   const N = A.length;
   const pick = (arr) => arr[Math.floor(rng() * arr.length)];
@@ -496,6 +580,30 @@ function buildCandidate(style, rng) {
     }
   }
 
+  // ---- roof-edge Half Wall parapets (owner feedback item 6).
+  // Every OUTER edge of the top roof gets a real 1.5 m half_wall hosted on that
+  // roof slab's edge: a railing/parapet ring around the roof, with the same
+  // edge socket as a full wall but base = roof top, top = base + 1.5 m. They
+  // are role 'half_wall' (never part of the sealed wall ring, no doorway or
+  // window, no door slot): the walkable storeys and the route model are
+  // untouched. Registered after all roofs so the host nid precedes the
+  // parapet; the build order raises them last from the storey under the roof
+  // (worker buildLayout gets `roof: true` from ConstructionRuntime).
+  for (const [c, r] of sortedCells(A[N - 1])) {
+    const host = slabFor(N, [c, r]);
+    if (!host) throw new Error('roof parapet lacks its roof slab');
+    const E = polyEdges(host.d.poly);
+    for (let e = 0; e < 4; e++) {
+      const [dc, dr] = NEXT_EDGE[e];
+      if (inSet(A[N - 1], c + dc, r + dr)) continue; // inner roof edge, not exposed
+      const edge = E[e], base = host.d.maxY, top = base + HALF_WALL_H;
+      const d = { type: 'half_wall', sup: host.nid, e, mid: edge.mid.slice(), cx: edge.mid[0], cz: edge.mid[1], yaw: edge.wallYaw,
+        base, top, poly: edgeRect(edge.mid, edge.wallYaw), minY: base, maxY: top };
+      addPart({ id: `half_wall:${N}:${cellId(c, r)}:e${e}`, role: 'half_wall', type: 'half_wall', storey: N, room: 'roof', grid: { cell: [c, r], edge: e },
+        support: { partId: host.id, kind: 'edge', edge: e }, d });
+    }
+  }
+
   // ---- door slots: every doorway gets exactly one required door.
   const doors = [];
   for (const req of doorRequests) {
@@ -548,23 +656,58 @@ function buildCandidate(style, rng) {
     if (why.length) { lastFurnitureError = why[0]; slots.pop(); usedFurnitureCells.delete(level + ':' + cellKey(cell[0], cell[1])); return false; }
     return true;
   };
-  // Required furniture: ground-floor furnace (utility), chest (storage, any
-  // storey), Sleeping Bag (rest, any storey) and ground-floor Tool Cupboard
-  // (protection). A backtracking search over the free tiles finds a valid
-  // whole-tile packing even on narrow shapes like the T-shaped lodge, where a
-  // purely greedy order can paint itself into a disconnected corner.
-  const requiredPlan = [
-    { id: 'furnace-required-1', category: 'utility', accepts: UTILITY_KINDS.slice(), levels: [0] },
+  // Required furniture: MULTIPLE ground-floor furnaces (utility; >= 2, scaled
+  // with the crew and clamped to what this footprint can pack), chest
+  // (storage, any storey), Sleeping Bag (rest, any storey) and ground-floor
+  // Tool Cupboard (protection). A backtracking search over the free tiles finds
+  // a valid whole-tile packing even on narrow shapes like the T-shaped lodge,
+  // where a purely greedy order can paint itself into a disconnected corner.
+  let groundCapacity = 0;
+  {
+    const freeGround = freeFurnitureCells(0);
+    const freeKeys = new Set(freeGround.map(([c, r]) => cellKey(c, r)));
+    const walkBase = new Set();
+    for (const [c, r] of sortedCells(A[0])) {
+      const k = cellKey(c, r);
+      if (freeKeys.has(k) || roleOfNormalNode(0, c, r) !== 'normal') continue; // furniture, stair seat or opening
+      walkBase.add(k);
+    }
+    groundCapacity = maxWholeTileFurniture(A[0], freeGround, walkBase);
+  }
+  // Furnaces only fit on the ground floor. On a single-storey base the chest,
+  // bag and cupboard compete for the same tiles (3 more); on a multi-storey
+  // base only the cupboard is pinned to the ground while chest/bag can move
+  // upstairs. Optional spots are offered only when tiles are left over.
+  const maxFurnaces = Math.max(MIN_REQUIRED_FURNACES, N > 1 ? groundCapacity - 1 : groundCapacity - 3);
+  const furnaceCount = Math.min(wantFurnaces, maxFurnaces);
+  const requiredPlan = [];
+  for (let i = 0; i < furnaceCount; i++) requiredPlan.push({ id: 'furnace-required-' + (i + 1), category: 'utility', accepts: UTILITY_KINDS.slice(), levels: [0] });
+  requiredPlan.push(
     { id: 'chest-required-1', category: 'storage', accepts: ['chest'], levels: Array.from({ length: N }, (_, l) => l) },
     { id: 'sleeping-bag-required-1', category: 'rest', accepts: REST_KINDS.slice(), levels: Array.from({ length: N }, (_, l) => l) },
     { id: 'tool-cupboard-required-1', category: 'protection', accepts: PROTECTION_KINDS.slice(), levels: [0] },
-  ];
+  );
+  // Identical furnaces are placed in footprint order with a non-decreasing
+  // cursor so permutations of the same tile set are explored once. Other
+  // slots keep the shuffled full search.
+  const groundFurnitureOrder = freeFurnitureCells(0).slice();
+  const furnacePos = [];
   const tryRequired = (idx) => {
     if (idx >= requiredPlan.length) return true;
     const spec = requiredPlan[idx];
-    const candidates = [];
-    for (const l of spec.levels) { if (l >= N) continue; for (const cell of shuffle(freeFurnitureCells(l))) candidates.push([l, cell]); }
-    for (const [l, cell] of candidates) {
+    const isFurnace = idx < furnaceCount;
+    let candidates = [];
+    if (isFurnace) {
+      const minPos = idx === 0 ? 0 : (furnacePos[idx - 1] === undefined ? 0 : furnacePos[idx - 1] + 1);
+      for (let p = minPos; p < groundFurnitureOrder.length; p++) {
+        const cell = groundFurnitureOrder[p];
+        if (!usedFurnitureCells.has('0:' + cellKey(cell[0], cell[1]))) candidates.push([0, cell, p]);
+      }
+    } else {
+      for (const l of spec.levels) { if (l >= N) continue; for (const cell of shuffle(freeFurnitureCells(l))) candidates.push([l, cell, -1]); }
+    }
+    for (const [l, cell, pos] of candidates) {
+      if (isFurnace) furnacePos[idx] = pos;
       if (!tryFurniture(l, cell, spec.category, spec.accepts.slice(), spec.id)) continue;
       const ok = tryRequired(idx + 1);
       if (ok) return true;
@@ -572,6 +715,7 @@ function buildCandidate(style, rng) {
       slots.pop();
       usedFurnitureCells.delete(l + ':' + cellKey(cell[0], cell[1]));
     }
+    if (isFurnace) furnacePos[idx] = undefined;
     return false;
   };
   if (!tryRequired(0)) throw new Error('no required furniture packing: ' + lastFurnitureError);
@@ -594,7 +738,9 @@ function buildCandidate(style, rng) {
       break;
     }
   }
-  if (storageCount + utilityCount < 1) throw new Error('no optional deployable spot fits this layout');
+  // Optional spots are a best effort: a small/tight footprint (or one packed
+  // with the required extra furnaces) may legitimately have none. Existing
+  // optional spots are still validated as though all of them are filled.
 
   // ---- names for the functional spaces (useful to a future planner)
   const spaceBuckets = new Map();
@@ -651,7 +797,7 @@ function buildCandidate(style, rng) {
     storeys: N, footprint: { minX, maxX, minZ, maxZ, width: maxX - minX, depth: maxZ - minZ },
     bounds: { minX, maxX, minY: 0, maxY: N * WALL_H, minZ, maxZ },
     parts, slots, entrances, spaces, expansionPorts,
-    rules: { realPiecesOnly: true, sealedStoreys: true, doorsOpenForRoutes: true, optionalSlotsValidatedWhenFull: true },
+    rules: { realPiecesOnly: true, sealedStoreys: true, doorsOpenForRoutes: true, optionalSlotsValidatedWhenFull: true, multiFurnace: true, requiredFurnaces: furnaceCount, crewSize: crew },
   };
   const validation = validateBlueprint(blueprint);
   if (!validation.ok) { const e = new Error('invalid candidate: ' + validation.errors[0]); e.validation = validation; e.blueprint = blueprint; throw e; }
@@ -741,7 +887,7 @@ function validateSingleRoomHut(blueprint) {
   }
   const stats = { ok: errors.length === 0, style: 'hut', shape: 'single-room', storeys: 1, parts: expected.parts.length, doors: 1, entrances: 1, airlocks: 0,
     required: { doors: 1, furnaces: 1, chests: 1, sleepingBags: 0, toolCupboards: 0, total: 3 }, optional: 0, optionalStorage: 0, optionalUtility: 0, tiles: 1,
-    counts: { foundations: 1, walls: 4, doorways: 1, floors: 0, roofs: 1, stairs: 0, windows: 0 }, minimumStability: stability ? Math.min(...stability.filter((r) => r.type !== 'foundation_sq').map((r) => r.stability)) : null };
+    counts: { foundations: 1, walls: 4, halfWalls: 0, doorways: 1, floors: 0, roofs: 1, stairs: 0, windows: 0 }, minimumStability: stability ? Math.min(...stability.filter((r) => r.type !== 'foundation_sq').map((r) => r.stability)) : null };
   return { ok: errors.length === 0, errors, stats };
 }
 
@@ -916,10 +1062,27 @@ function planCrewBagPoses(blueprint, count) {
     const d = p.d;
     let polys = null, band = null;
     if (p.role === 'foundation') { polys = [d.poly]; band = [Number.isFinite(Number(d.bottom)) ? Number(d.bottom) : -FOUNDATION_DEPTH, Number(d.top) || 0]; }
-    else if (p.role === 'wall') { polys = [d.poly]; band = [Number(d.base) || 0, Number(d.top) || WALL_H]; }
+    else if (p.role === 'wall' || p.role === 'half_wall') { polys = [d.poly]; band = [Number(d.base) || 0, Number(d.top) || WALL_H]; }
     else if (p.role === 'slab') { polys = [d.poly]; band = [(Number(d.top) || 0) - FLOOR_T, Number(d.top) || 0]; }
     else if (p.role === 'stairs') { polys = Array.isArray(d.polys) && d.polys.length ? d.polys : null; band = [Number(d.base) || 0, Number.isFinite(Number(d.maxY)) ? Number(d.maxY) : (Number(d.base) || 0) + WALL_H]; }
     if (polys && polys.every((q) => Array.isArray(q) && q.length >= 3)) solids.push({ polys, band });
+  }
+  // Doorway keep-out corridors for extra crew bags on GENERATED bases: an
+  // extra bag dropped on the entry tile (which has no required furniture) would
+  // sit in the doorway and block every bot from entering. Reserve a 1.8 m wide
+  // corridor through each real door (both sides, 1.6 m deep, same storey). The
+  // compact template's explicit poses already leave a tested aisle, so it is
+  // left untouched.
+  const doorKeepOuts = [];
+  if (blueprint.style !== 'compact' && blueprint.style !== 'hut') {
+    for (const slot of blueprint.slots) {
+      if (!slot || !slot.pose || !Array.isArray(slot.accepts) || !slot.accepts.includes('door')) continue;
+      const host = blueprint.parts.find((p) => p.id === slot.pose.hostPartId);
+      if (!host || !host.grid || !Number.isInteger(host.grid.edge)) continue;
+      const [dc, dr] = NEXT_EDGE[host.grid.edge], nx = dc, nz = -dr;
+      doorKeepOuts.push({ base: Number(slot.pose.base) || 0,
+        box: { x: Number(slot.pose.x), z: Number(slot.pose.z), yaw: Math.atan2(nx, nz), hx: 0.9, hz: 1.6 } });
+    }
   }
   const hosts = [];
   for (const p of blueprint.parts) {
@@ -936,12 +1099,13 @@ function planCrewBagPoses(blueprint, count) {
     const full = orientedFootprint(x, z, yaw, bag.width, bag.depth);
     for (const pt of full) if (!pointInPoly(pt[0], pt[1], host.poly)) return false;
     const base = host.top, top = base + bag.height;
+    const box = { x, z, yaw, hx: bag.width / 2, hz: bag.depth / 2 };
+    for (const k of doorKeepOuts) { if (Math.abs(base - k.base) <= 0.01 && boxesOverlap(box, k.box, 0.04)) return false; }
     const inner = orientedFootprint(x, z, yaw, bag.width - 2 * INSET, bag.depth - 2 * INSET);
     for (const s of solids) {
       if (s.band[1] <= base + 0.002 || s.band[0] >= top - 0.002) continue;
       for (const poly of s.polys) if (convexPolysOverlap(inner, poly)) return false;
     }
-    const box = { x, z, yaw, hx: bag.width / 2, hz: bag.depth / 2 };
     for (const o of occupied) {
       if (o.base >= top - 0.002 || o.base + o.height <= base + 0.002) continue;
       if (o.shape === 'box' && boxesOverlap(box, o.box, 0.04)) return false;
@@ -1114,10 +1278,11 @@ function validateCompactBlueprint(blueprint) {
       }
     }
   }
-  const counts = { foundations: 0, walls: 0, doorways: 0, floors: 0, roofs: 0, stairs: 0, windows: 0 };
+  const counts = { foundations: 0, walls: 0, halfWalls: 0, doorways: 0, floors: 0, roofs: 0, stairs: 0, windows: 0 };
   for (const p of expected.parts) {
     if (p.type === 'foundation_sq') counts.foundations++;
-    if (WALL_TYPES.has(p.type)) { counts.walls++; if (p.type === 'wall_doorway') counts.doorways++; if (p.type === 'wall_window') counts.windows++; }
+    if (FULL_WALL_TYPES.has(p.type)) { counts.walls++; if (p.type === 'wall_doorway') counts.doorways++; if (p.type === 'wall_window') counts.windows++; }
+    if (HALF_WALL_TYPES.has(p.type)) counts.halfWalls++;
     if (FLOOR_TYPES.has(p.type)) { if (p.slabRole === 'floor') counts.floors++; else counts.roofs++; }
   }
   const required = expected.slots.filter((s) => s.required), optional = expected.slots.filter((s) => !s.required);
@@ -1137,6 +1302,10 @@ function generateBlueprint(options = {}) {
   if (!STYLES.includes(style)) throw new Error('Unknown base style "' + style + '". Use ' + STYLES.join(', ') + '.');
   const rawSeed = opts.seed === undefined || opts.seed === null || opts.seed === '' ? String(Date.now()) + ':' + Math.random() : String(opts.seed);
   if (rawSeed.length > 80) throw new Error('Seed is too long (maximum 80 characters).');
+  // Crew the base is generated for: drives the required furnace count (>= 2,
+  // scaling with the crew, clamped to the footprint). /basegen and the tests
+  // call without it (crew 1 -> 2 furnaces).
+  const crewSize = Math.max(1, Math.min(16, Math.floor(Number(opts.crewSize) || 1)));
   if (style === 'hut') return generateHutBlueprint(rawSeed);
   if (style === 'compact') return generateCompactBlueprint(rawSeed);
   const rng = makeRng(seedHash(rawSeed));
@@ -1144,7 +1313,7 @@ function generateBlueprint(options = {}) {
   let lastError = null;
   for (let attempt = 0; attempt < 240; attempt++) {
     try {
-      const made = buildCandidate(chosen, rng);
+      const made = buildCandidate(chosen, rng, crewSize);
       const blueprint = made.blueprint;
       blueprint.seed = rawSeed;
       // Set after validation so stable ids and equality do not depend on its
@@ -1304,8 +1473,10 @@ function shareEdgeBoundary(a, b) {
 // check. A blueprint must stand on its own, not merely pass inventory checks.
 function stabilityReport(blueprint) {
   const parts = blueprint.parts, n = parts.length;
-  const link = { wall: .95, wall_window: .90, wall_doorway: .88, floor_sq: .90, floor_tri: .80, stairs: .85, l_stairs: .82, u_stairs: .80 };
-  const load = { wall: .05, wall_window: .055, wall_doorway: .06, floor_sq: .024, floor_tri: .012, stairs: .055, l_stairs: .065, u_stairs: .075 };
+  // Half Wall shares the full wall's link/load contract (client stage 11 and
+  // the generator use the same numbers so blueprint stability == in-game).
+  const link = { wall: .95, wall_window: .90, wall_doorway: .88, half_wall: .95, floor_sq: .90, floor_tri: .80, stairs: .85, l_stairs: .82, u_stairs: .80 };
+  const load = { wall: .05, wall_window: .055, wall_doorway: .06, half_wall: .050, floor_sq: .024, floor_tri: .012, stairs: .055, l_stairs: .065, u_stairs: .075 };
   const adj = Array.from({ length: n }, () => new Map());
   const addEdge = (i, j, g) => { if (i === j || i < 0 || j < 0 || i >= n || j >= n || !(g > 0)) return; if (!adj[i].has(j) || adj[i].get(j) < g) { adj[i].set(j, g); adj[j].set(i, g); } };
   for (let i = 0; i < n; i++) for (const ref of [parts[i].d.sup, parts[i].d.fid, parts[i].d.snapFloor]) {
@@ -1392,6 +1563,8 @@ function validateBlueprint(blueprint) {
   const slabs = Array.from({ length: N + 1 }, () => new Map());
   const floors = Array.from({ length: N }, () => new Set());
   const walls = Array.from({ length: N }, () => new Map());
+  const halfWallParts = [];
+  const halfWallKeys = new Set();
   const stairs = [];
   // Open stairwells are the seat tiles of staircases arriving at a storey.
   // Those tiles have no slab and are not floor nodes.
@@ -1421,13 +1594,45 @@ function validateBlueprint(blueprint) {
       if (!baseCheck(d.poly, foundationPoly('foundation_sq', d.x, d.z, 0))) err('slab footprint mismatch for ' + p.id);
       { const slabTop = baseOfCell(c, r) + l * WALL_H; if (!near(d.top, slabTop) || !near(d.maxY, d.top) || !near(d.minY, d.top - FLOOR_T)) err('slab height bad for ' + p.id); }
       if (l === 1) refsOk(p, 'foundation_sq', 'foundation');
-      else { refsOk(p, undefined, 'wall_top_anchor'); if (!WALL_TYPES.has(byId.get(p.support.partId).type) || byId.get(p.support.partId).storey !== l - 1) err('slab anchor must be a wall of the storey below for ' + p.id); }
+      else { refsOk(p, undefined, 'wall_top_anchor'); if (!FULL_WALL_TYPES.has(byId.get(p.support.partId).type) || byId.get(p.support.partId).storey !== l - 1) err('slab anchor must be a wall of the storey below for ' + p.id); }
       if (p.role !== 'slab' || !['floor', 'roof'].includes(p.slabRole)) err('bad slabRole for ' + p.id);
       if (p.slabRole === 'floor') { if (l >= N) err('extra floor role above top for ' + p.id); else addCell(floors[l], c, r); }
       if (l < N && openings[l].has(cellKey(c, r))) err('stairwell opening is covered by a slab at level ' + l + ' ' + c + ',' + r);
       if (slabs[l].has(cellKey(c, r))) err('duplicate slab at level ' + l + ' ' + c + ',' + r);
       slabs[l].set(cellKey(c, r), p);
-    } else if (WALL_TYPES.has(p.type)) {
+    } else if (HALF_WALL_TYPES.has(p.type)) {
+      // Half Wall parapet/railing: a 1.5 m wall-family piece hosted on an edge
+      // of a foundation (storey 0) or a floor/roof slab (storey l), never a
+      // full wall, never a doorway and never sealing a room. Its roof-edge
+      // placement is outer-perimeter checked after the tile model is rebuilt.
+      const l = p.storey;
+      if (p.role !== 'half_wall') err('bad half wall role for ' + p.id);
+      if (!Number.isInteger(l) || l < 0 || l > N) { err('bad half wall storey for ' + p.id); continue; }
+      if (p.boundary === true) err('half wall cannot be a boundary wall for ' + p.id);
+      if (!Number.isInteger(p.grid.edge) || p.grid.edge < 0 || p.grid.edge > 3) { err('bad half wall edge for ' + p.id); continue; }
+      const e = p.grid.edge, key = l + '|' + c + ',' + r + '|' + e;
+      if (halfWallKeys.has(key)) err('duplicate half wall on one edge for ' + p.id);
+      halfWallKeys.add(key);
+      const sup = p.support;
+      if (!sup || !byId.has(sup.partId) || sup.kind !== 'edge' || sup.edge !== e) { err('half wall support wrong for ' + p.id); continue; }
+      const host = byId.get(sup.partId);
+      // Edge host: the foundation at storey 0 or the floor/roof slab at this
+      // storey (the generated roof parapet). Wall-top stacks are not part of
+      // the generated blueprint model and are refused here.
+      const hostType = l === 0 ? 'foundation_sq' : 'floor_sq';
+      if (host.type !== hostType || host.storey !== l) { err('half wall must be hosted on a ' + hostType + ' edge at its storey for ' + p.id); continue; }
+      if (l === 0) { if (d.fid !== host.nid || d.sup !== undefined) err('ground half wall descriptor reference bad for ' + p.id); }
+      else { if (d.sup !== host.nid || d.fid !== undefined) err('slab half wall descriptor reference bad for ' + p.id); }
+      const base = baseOfCell(c, r) + l * WALL_H, top = base + HALF_WALL_H;
+      const E = polyEdges(foundationPoly('foundation_sq', c * CELL, -(r + 0.5) * CELL, 0))[e];
+      if (!near(d.e, e) || !near(d.cx, E.mid[0]) || !near(d.cz, E.mid[1]) || !near(d.yaw, E.wallYaw) || !near(d.base, base) || !near(d.top, top) || !near(d.minY, base) || !near(d.maxY, top)) err('half wall transform/heights bad for ' + p.id);
+      if (!Array.isArray(d.mid) || !near(d.mid[0], E.mid[0]) || !near(d.mid[1], E.mid[1])) err('half wall midpoint bad for ' + p.id);
+      if (!baseCheck(d.poly, edgeRect(E.mid, E.wallYaw))) err('half wall footprint bad for ' + p.id);
+      if (l > 0 && slabs[l].get(cellKey(c, r)) !== host) err('half wall host is not the slab at its cell for ' + p.id);
+      if (l === 0 && slabs[0].get(cellKey(c, r)) !== host) err('half wall host is not the foundation at its cell for ' + p.id);
+      if (walls[l] && walls[l].has(c + ',' + r + '|' + e)) err('half wall occupies a full wall edge for ' + p.id);
+      halfWallParts.push(p);
+    } else if (FULL_WALL_TYPES.has(p.type)) {
       const l = p.storey; if (!Number.isInteger(l) || l < 0 || l >= N) { err('bad wall storey for ' + p.id); continue; }
       if (!Number.isInteger(p.grid.edge) || p.grid.edge < 0 || p.grid.edge > 3) { err('bad wall edge for ' + p.id); continue; }
       const e = p.grid.edge;
@@ -1493,6 +1698,15 @@ function validateBlueprint(blueprint) {
     if (!inSet(floors[l], entry[0], entry[1]) || inSet(openings[l], entry[0], entry[1])) err('stair lower entry is not ordinary reachable floor for ' + p.id);
     if (!inSet(floors[to], exit[0], exit[1]) || inSet(openings[to], exit[0], exit[1]) || (exit[0] === seat[0] && exit[1] === seat[1])) err('stair top exit has no adjacent upper floor slab for ' + p.id);
   }
+  // Half Wall parapets are OPEN-AIR railings on the OUTER perimeter: the edge
+  // they sit on must be exposed at their storey (no slab/roof/foundation tile
+  // beyond it) and it must not coincide with a full wall socket.
+  for (const p of halfWallParts) {
+    const [c, r] = p.grid.cell, e = p.grid.edge, l = p.storey, [dc, dr] = NEXT_EDGE[e];
+    if (slabs[l].has(cellKey(c + dc, r + dr))) err('half wall must sit on an outer footprint edge for ' + p.id);
+    if (l === 0 && inSet(floors[0], c + dc, r + dr)) err('ground half wall must sit on an outer footprint edge for ' + p.id);
+    if (walls[l] && walls[l].has((c + dc) + ',' + (r + dr) + '|' + ((e + 2) % 4))) err('half wall overlaps the other side of a full wall edge for ' + p.id);
+  }
   // Boundary walls seal every enclosed tile, except real doorways. Doorways
   // may only occur where a real door is installed, and partitions may not
   // accidentally open an edge.
@@ -1528,6 +1742,12 @@ function validateBlueprint(blueprint) {
   if (requiredTypes('door') < 1) err('at least one required door is needed');
   if (requiredTypes('furnace') < 1) err('at least one required furnace is needed');
   if (requiredTypes('chest') + requiredTypes('small_chest') < 1) err('at least one required chest is needed');
+  // Generated multi-tile bases declare rules.multiFurnace and must really
+  // REQUIRE >= 2 furnaces; optional spots cannot satisfy the requirement. Old
+  // v2 saves without the flag (and v1 legacy bases) still validate unchanged.
+  if (!legacyV1 && blueprint.rules && blueprint.rules.multiFurnace === true && requiredTypes('furnace') < MIN_REQUIRED_FURNACES) {
+    err('a generated multi-furnace base must have at least ' + MIN_REQUIRED_FURNACES + ' required furnaces');
+  }
   if (!legacyV1) {
     if (requiredTypes('sleeping_bag') < 1) err('at least one required sleeping bag is needed');
     if (requiredTypes('tool_cupboard') < 1) err('at least one required tool cupboard is needed');
@@ -1646,10 +1866,11 @@ function validateBlueprint(blueprint) {
     for (const row of stability) if (!(row.stability > 0)) err('unstable piece ' + row.id + ' (' + row.stability + '%)');
   }
   // Summary
-  const counts = { foundations: 0, walls: 0, doorways: 0, floors: 0, roofs: 0, stairs: 0, windows: 0 };
+  const counts = { foundations: 0, walls: 0, halfWalls: 0, doorways: 0, floors: 0, roofs: 0, stairs: 0, windows: 0 };
   for (const p of parts) {
     if (p.type === 'foundation_sq') counts.foundations++;
-    if (WALL_TYPES.has(p.type)) { counts.walls++; if (p.type === 'wall_doorway') counts.doorways++; if (p.type === 'wall_window') counts.windows++; }
+    if (FULL_WALL_TYPES.has(p.type)) { counts.walls++; if (p.type === 'wall_doorway') counts.doorways++; if (p.type === 'wall_window') counts.windows++; }
+    if (HALF_WALL_TYPES.has(p.type)) counts.halfWalls++;
     if (FLOOR_TYPES.has(p.type)) { if (p.slabRole === 'floor') counts.floors++; else counts.roofs++; }
     if (p.type === 'l_stairs' || p.type === 'u_stairs') counts.stairs++;
   }
@@ -1657,7 +1878,7 @@ function validateBlueprint(blueprint) {
     airlocks: Array.isArray(blueprint.entrances) ? blueprint.entrances.filter((e) => e.kind === 'airlock').length : 0,
     required: { doors: requiredTypes('door'), furnaces: requiredTypes('furnace'), chests: requiredTypes('chest') + requiredTypes('small_chest'), sleepingBags: requiredTypes('sleeping_bag'), toolCupboards: requiredTypes('tool_cupboard'), total: required.length },
     optional: optional.length, optionalStorage: optional.filter((s) => s.category === 'storage').length, optionalUtility: optional.filter((s) => s.category === 'utility').length,
-    tiles: counts.foundations, counts, minimumStability: stability ? Math.min(...stability.filter((r) => r.type !== 'foundation_sq').map((r) => r.stability)) : null };
+    tiles: counts.foundations, halfWalls: counts.halfWalls, counts, minimumStability: stability ? Math.min(...stability.filter((r) => r.type !== 'foundation_sq').map((r) => r.stability)) : null };
   return { ok: errors.length === 0, errors, stats };
 }
 function baseCheck(actual, expected) {
@@ -1819,7 +2040,11 @@ function applySteppedLevels(blueprint, levels) {
     const base = k * S;
     if (p.role === 'foundation') {
       p.d.top = base; p.d.maxY = base; p.d.bottom = base - FOUNDATION_DEPTH; p.d.minY = p.d.bottom;
-    } else if (WALL_TYPES.has(p.type)) {
+    } else if (HALF_WALL_TYPES.has(p.type)) {
+      // Roof-edge parapets ride their host roof slab: the same per-tile
+      // k*1.5 m shift moves the host (storey 1 roof) and the half wall.
+      p.d.base += base; p.d.top += base; p.d.minY = p.d.base; p.d.maxY = p.d.top;
+    } else if (FULL_WALL_TYPES.has(p.type)) {
       if (p.storey !== 0) return null; // stepped bases are single-storey layouts
       p.d.base = base; p.d.top = base + WALL_H; p.d.minY = base; p.d.maxY = p.d.top;
     } else if (FLOOR_TYPES.has(p.type)) {
@@ -2195,6 +2420,11 @@ function planSteppedBlueprint(blueprint, placement, heightAt) {
   candidates.sort((a, b) => b.freeCount - a.freeCount || a.fill - b.fill || b.baseY - a.baseY);
   const failures = [];
   for (const cand of candidates) {
+    // A "stepped" plan with every foundation on the same level is not stepped
+    // at all: that is the flat shared-level rule's job (and the old legacy
+    // fallback for sandbox /basegen). Never label an all-level-0 map as a
+    // stepped half-wall plan; require at least one real 1.5 m step.
+    if (cand.ms.every((m) => m === 0)) { failures.push({ baseY: cand.baseY, stage: 'flat_levels' }); continue; }
     const levels = {}, tops = {}, installed = [], order = [];
     const pending = fs.map((f, j) => ({ ...f, level: cand.ms[j], top: cand.baseY + cand.ms[j] * S }));
     for (const f of pending) { levels[f.id] = f.level; tops[f.id] = f.top; }
@@ -2437,6 +2667,8 @@ function restoreInstall(raw) {
 }
 
 module.exports = { BLUEPRINT_SCHEMA, BLUEPRINT_VERSION, LEGACY_BLUEPRINT_VERSION, STYLES, BOT_STYLES, SANDBOX_ONLY_STYLES, PIECE_TYPES, FURNITURE_RADIUS, STORAGE_KINDS, UTILITY_KINDS, REST_KINDS, PROTECTION_KINDS,
+  FULL_WALL_TYPES, HALF_WALL_TYPES, WALL_FAMILY_TYPES, HALF_WALL_HEIGHT: HALF_WALL_H, MIN_REQUIRED_FURNACES, MAX_REQUIRED_FURNACES,
+  desiredRequiredFurnaces, maxWholeTileFurniture,
   COMPACT_LAYOUT, COMPACT_POSES, COMPACT_ENTRY_STANCE, COMPACT_INTERIOR_STANCE,
   generateBlueprint, generateHutBlueprint, generateCompactBlueprint, fitSingleRoomHutToTerrain, validateBlueprint, validateBotBlueprint, isBotEligibleBlueprint, materializeBlueprint, worldGeometry, installedSummary, availableSlots, restoreInstall,
   deployBox, boxesOverlap, boxCorners, pointBoxDistance,
