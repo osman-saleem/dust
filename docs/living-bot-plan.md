@@ -763,6 +763,17 @@ group home site still operator-aimed, C4 is deliberately expensive, exact
 enemy base coordinates still require real LOS (only the coarse direction is
 granted), and persistent factions/traits/richer history remain Slice F.
 
+**Owner follow-up (2026-12-25, `feature/bot-player-combat`):** armed
+`TacticalRuntime` fighters and active defenders also engage real human players.
+Humans join neutral and were therefore outside the original team-only enemy
+scan; `WorldView.hostiles()` now adds visible, alive, ready humans (same-team
+humans excluded), while `enemies()` keeps its team-relation-only contract.
+Ordinary unarmed workers still do not attack on sight. Reaction/aim error,
+real ammo, bot gun obstruction and the human death/respawn path are unchanged;
+a killed human creates no bot-only death drops, loot pickup job or strategy
+kill count. See README "Bots also shoot real human players" for verification
+and boundaries.
+
 ### Slice F — Organic variety and living-world hardening
 
 **Goal:** make differences between groups and individuals persistent,

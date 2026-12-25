@@ -4908,6 +4908,76 @@ work it was doing.
   the only defender orphaned the target chest and a following raid failed
   `loot_container_gone`. This also keeps a base when its builder dies.
 
+### Bots also shoot real human players (2026-12-25, `feature/bot-player-combat`)
+
+Owner follow-up: *"do bots shoot me/other real players too? they should"*.
+Before this follow-up armed bots only selected enemy-team players through
+`WorldView.enemies()`. Real humans join with no `teamId` (relation `neutral`),
+so bots returned fire only after being hit (Slice D `forcedThreatId` / hit
+metadata) and never acquired an unprovoked human. Now:
+
+- **Combat-target perception.** `WorldView.hostiles()` is
+  `enemies(actorId, { includeHumans: true })`: the same live, range- and
+  LOS-checked scan, plus real (non-bot) players who are alive and have
+  reported `player:state` (`ready === true`). Humans who share the actor's
+  non-neutral team are skipped. `enemies()` and `snapshot().enemies` keep
+  their original team-relation-only contract; knowledge/belief code is
+  unchanged.
+- **Who opens fire.** `TacticalRuntime._sees` uses `hostiles()`, so every
+  registered fighter shoots visible real humans on sight: auto-team members
+  after the armament goal, mission/raid/demo squad fighters and active
+  defenders. `DefenseRuntime` uses `hostiles()` for sighting/active defence
+  too. Unprovoked ordinary workers are unchanged: they stay non-aggressive
+  until armament makes them fighters, or until real damage/a trusted callout
+  starts a defence state (tool-only bots still do not attack on sight).
+  Reaction delay, deterministic aim error, flinch/suppression, real
+  Uzi/rifle/bow ammo and cadence, `gunWorldObstruction` for bot rounds, the
+  authoritative hit, `player:hit` and human death/respawn all stay on the
+  existing paths; only the target set grew.
+- **Protections preserved.** Unready humans (still joining) and dead humans
+  are not acquired; range, terrain, built walls and closed doors hide people
+  exactly as they hide enemy-team bots. A same-team human is not targeted and
+  bot gunfire still passes friendly bodies. If a human hits a bot first, the
+  existing hit-driven response/`forcedThreatId` path applies even if the bot
+  is not yet a registered fighter.
+- **Human death is not bot death.** Killing a real player uses the normal
+  human death path: the record stays in `world.players` for respawn, the HUD
+  gets the replicated `gun:fire` + `serverHit` `player:hit` and enters death
+  with the real cause. No bot-only `combat:bot_killed`, death drops, loot
+  assignment or `/strategy` kill count is invented for humans; bots do not
+  auto-loot human inventories (there are no bot death drops to pick up).
+- **Verification.** New `node dbg/bot_human_combat_unit.js` — **14/14**
+  deterministic checks: `hostiles()` vs `enemies()` (ready, unready, dead,
+  same-team, out-of-range, neutral bot, wall occlusion); an armed registered
+  fighter in a room with no enemy-team bot acquires and kills a real joined
+  human who never attacked it (8 real Uzi hits, 100→86→…→2→0 HP, 8 spent
+  magazine rounds, `serverHit` broadcasts, attacker blue/target neutral);
+  same-team human safe; unready human ignored then killed once ready; wall
+  blocks targeting until removed; and the real post-base armament path
+  (ordinary auto team withdraws/equips its Uzi and registers as attack-order
+  fighter first) then kills a real human in view. New
+  `node dbg/bot_human_combat_browser.js` — **4/4** real-Edge checks on an
+  ephemeral server: a real browser page joins neutral, the real Uzi fighter
+  kills it in 8 hits, its own `__island.vitals` goes to `health 0`, `dead`,
+  `deathCause 'uzi'`, the page renders the gun-firing bot, and there are zero
+  console/page errors. Fixture repairs only (no assertion weakened):
+  `campaign_unit.js` and `showcase_commands_unit.js` chat-only observers are
+  now `ready:false` so the bot-vs-bot probes are not also live human targets;
+  `agents_browser.js` clears the blue scout's unclaimed death drop before
+  spawning the red gunner (a pre-existing failure on `1f220c2`: the item-9
+  loot runtime assigned the newly spawned red bot the nearby drop, so the
+  manual gunshot returned `busy`; now 17/17).
+- **Boundaries.** Humans remain neutral in the relation model (there is no
+  `/team` for humans); every bot team therefore treats a real player as a
+  hostile target, including the operator. There is no safe zone, no
+  faction-specific diplomacy and no bot raid targeting of human-owned bases;
+  auto loot/`Combat: kills` counts remain bot-kill-only. `slice_e_browser.js`
+  (not a required-suite probe, unchanged since the first Slice E work) is
+  stale after item 9's armament-first order: its two-member fixture engages
+  the red defender while arming and runs short of ammo for the raid package;
+  it is not claimed green by this follow-up. The required Edge suite and all
+  unit probes are green (see `todo-progress.md`).
+
 ### Bot owner hardening: per-bot bags, door locks, player parity and 10-bot performance (2026-12-24)
 
 Implemented on the same `feature/bot-slice-e` branch after the owner's trial

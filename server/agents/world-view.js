@@ -731,7 +731,13 @@ class WorldView {
   stations(actorId, options = {}) { return this._category(actorId, 'stations', options); }
   doors(actorId, options = {}) { return this._category(actorId, 'doors', options); }
   nearbyPlayers(actorId, options = {}) { return this._category(actorId, 'players', options); }
-  // Live hostile-player perception only. The old category convenience built a
+  // Live combat-target perception. With `includeHumans` (used through
+  // hostiles() below), real human players are valid targets even though they
+  // have no team id: an ordinary human joins as neutral. A human who shares
+  // the actor's non-neutral team is still protected, and an unready human
+  // (still loading in) is never a target. Without the option this remains the
+  // original team-relation-only enemy scan.
+  // The old category convenience built a
   // complete eight-category snapshot (every nearby resource/tree/hemp/berry,
   // container, station and door, including terrain LOS and detached memory
   // copies) just to filter `players` for enemies; the defence runtime asks for
@@ -744,10 +750,12 @@ class WorldView {
     const key = String(actorId), actor = this.room.world.players.get(key);
     if (!actor) return null;
     if (options.includePlayers === false) return [];
+    const includeHumans = options.includeHumans === true;
     // relationOf only reports 'enemy' when both sides have a real team; a
-    // neutral actor (or a room with no hostile team) has no enemies at all.
+    // neutral actor (or a room with no hostile team) has no team enemies.
+    // Real human players are the exception when explicitly requested.
     const a = actor.teamId && actor.teamId !== 'neutral' ? actor.teamId : null;
-    if (!a) return [];
+    if (!a && !includeHumans) return [];
     const now = Number(this.clock());
     const radius = options.radius === undefined ? this.perceptionRange : clampNum(options.radius, 0, MAX_RANGE, this.perceptionRange);
     const r2 = radius * radius;
@@ -760,9 +768,14 @@ class WorldView {
     for (const p of this.room.world.players.values()) {
       if (p.id === actor.id) continue;
       const b = p.teamId && p.teamId !== 'neutral' ? p.teamId : null;
-      if (!b || b === a) continue;
+      const human = includeHumans && !p.isBot;
+      // Team-relation enemies keep their existing rules. Real humans are
+      // valid targets unless they belong to this bot's own team.
+      if (!human && (!b || b === a)) continue;
+      if (human && a && b === a) continue;
       if (playersOnly && !playersOnly.includes(p.id)) continue;
       if (p.alive === false || !(p.health > 0)) continue;
+      if (human && p.ready !== true) continue;
       const tx = Number(p.x), ty = Number(p.y) + 1.1, tz = Number(p.z);
       const hdx = tx - ax, hdz = tz - az, dy = ty - actor.y;
       if (hdx * hdx + dy * dy + hdz * hdz > r2) continue;
@@ -773,11 +786,15 @@ class WorldView {
       const data = this._player(p, actor, now);
       data.observedAt = now;
       const rec = this._finish(data, true, now, seen.distance, null);
-      if (rec.alive && rec.relation === 'enemy') out.push(rec);
+      if (rec.alive && (rec.relation === 'enemy' || (human && !(a && b === a)))) out.push(rec);
     }
     out.sort((x, y) => x.distance - y.distance || keyLess(String(x.key), String(y.key)));
     return out;
   }
+  // Who a bot may actually shoot: ordinary enemy-team players plus visible,
+  // alive, ready real human players. Used by TacticalRuntime and
+  // DefenseRuntime; enemies() keeps its team-relation-only perception contract.
+  hostiles(actorId, options = {}) { return this.enemies(actorId, { ...options, includeHumans: true }); }
 
   // Remembered facts only. recall() never refreshes: every returned entry is
   // marked remembered/stale with the timestamp of its last actual perception.
