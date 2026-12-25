@@ -309,19 +309,50 @@ class ActionRuntime {
     return { rec };
   }
 
+  // Slice D.5 work crews: crew mates may build onto each other's pieces.
+  // Ownership still belongs to the bot that performed the action, so this is
+  // only true when both ids are on the same construction crew.
+  _sameBuildCrew(a, b) {
+    const idA = String(a), idB = String(b);
+    if (idA === idB) return true;
+    const constructions = this.runtime && this.runtime.constructions;
+    return !!(constructions && typeof constructions.sameCrew === 'function' && constructions.sameCrew(idA, idB));
+  }
   _ownedBuild(rec, raw) {
     const w = this.room.world;
     if (raw && typeof raw === 'object') return this._ownedBuild(rec, raw.uid || raw.nid);
     if (typeof raw === 'string' && w.builds.has(raw)) {
       const b = w.builds.get(raw);
-      return b && b.owner === rec.id ? b : null;
+      return b && this._sameBuildCrew(rec.id, b.owner) ? b : null;
     }
     const nid = Number(raw);
     if (Number.isSafeInteger(nid) && nid > 0) {
       const b = w.builds.get(`${rec.id}:b${nid}`);
       if (b && b.owner === rec.id) return b;
+      // Each bot has its own nid sequence; a numeric host reference may name a
+      // crew mate's build. Accept it only when one crew-owned build matches.
+      let found = null;
+      for (const q of w.builds.values()) {
+        if (!q || q.nid !== nid || !this._sameBuildCrew(rec.id, q.owner)) continue;
+        if (found) return null;
+        found = q;
+      }
+      return found;
     }
     return null;
+  }
+  // A wall edge is identified by its actual world geometry, not only by the
+  // per-owner nid namespace: two crew mates' foundations both start at nid 1,
+  // so comparing raw fid/sup across owners would falsely mark unrelated walls
+  // as occupying the same edge. The edge midpoint + base level is unique.
+  _edgeOccupied(rec, host, geo) {
+    if (!geo || !geo.E) return false;
+    for (const b of this.room.world.builds.values()) {
+      if (!b || !b.d || !this._sameBuildCrew(rec.id, b.owner) || b.d.e !== geo.edge) continue;
+      if (Math.abs(Number(b.d.cx) - geo.E.mid[0]) <= 0.05 && Math.abs(Number(b.d.cz) - geo.E.mid[1]) <= 0.05 &&
+          Math.abs(Number(b.d.base) - Number(host.d.top)) <= 0.05) return true;
+    }
+    return false;
   }
 
   start(botId, type, params = {}) {
@@ -927,10 +958,7 @@ class ActionRuntime {
     let point;
     if (piece === 'wall' || piece === 'wall_window' || piece === 'wall_doorway') {
       point = [geo.E.mid[0], host.d.top - 1, geo.E.mid[1]];
-      for (const b of w.builds.values()) {
-        // fid/sup/e are only unique within one owner's build namespace.
-        if (b.owner === rec.id && b.d && (b.d.fid === host.nid || b.d.sup === host.nid) && b.d.e === geo.edge) return { ok: false, reason: 'edge_occupied' };
-      }
+      if (this._edgeOccupied(rec, host, geo)) return { ok: false, reason: 'edge_occupied' };
     } else if (piece === 'floor_sq' || piece === 'floor_tri') {
       point = [geo.x, geo.top - 0.2, geo.z];
       for (const b of w.builds.values()) {
@@ -982,11 +1010,11 @@ class ActionRuntime {
       return { ok: true, result: { uid, nid, type: d.piece, top, bottom, consumed: { ...cost } } };
     }
     const host = w.builds.get(d.hostUid);
-    if (!host || host.nid !== d.hostNid || host.owner !== rec.id) return { ok: false, reason: 'unknown_host' };
+    if (!host || host.nid !== d.hostNid || !this._sameBuildCrew(rec.id, host.owner)) return { ok: false, reason: 'unknown_host' };
     if (piece === 'wall' || piece === 'wall_window' || piece === 'wall_doorway') {
       const geo = this._buildGeometry(piece, host, act.params, p);
       if (geo.error) return { ok: false, reason: geo.error };
-      for (const b of w.builds.values()) if (b.owner === rec.id && b.d && (b.d.fid === host.nid || b.d.sup === host.nid) && b.d.e === geo.edge) return { ok: false, reason: 'edge_occupied' };
+      if (this._edgeOccupied(rec, host, geo)) return { ok: false, reason: 'edge_occupied' };
       d.descriptor = geo.descriptor;
     } else if (piece === 'floor_sq' || piece === 'floor_tri') {
       const geo = this._buildGeometry(piece, host, act.params, p);
@@ -1094,7 +1122,7 @@ class ActionRuntime {
     const gate = typeof this.room._cupboardGate === 'function' ? this.room._cupboardGate(rec.id, d.x, d.z) : null;
     if (gate) return { ok: false, reason: gate };
     const host = d.hostUid ? w.builds.get(d.hostUid) : null;
-    if (d.hostUid && (!host || host.nid !== d.hostNid || host.owner !== rec.id)) return { ok: false, reason: 'unknown_host' };
+    if (d.hostUid && (!host || host.nid !== d.hostNid || !this._sameBuildCrew(rec.id, host.owner))) return { ok: false, reason: 'unknown_host' };
     if (isDoorType(d.type) && (!host || host.type !== 'wall_doorway')) return { ok: false, reason: 'invalid_support' };
     if (!isDoorType(d.type) && d.type !== 'sleeping_bag' && !host) return { ok: false, reason: 'invalid_support' };
     if (d.type === 'tool_cupboard') {

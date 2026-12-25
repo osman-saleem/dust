@@ -160,6 +160,10 @@ const chatEl = document.getElementById('chat');
 const chatLogEl = document.getElementById('chat-log');
 const chatInputEl = document.getElementById('chat-input');
 const CHAT_CLIENT_MAX = 300;
+// Outgoing player chat stays capped at 300, but read-only system replies such
+// as /buildstatus carry live ledgers/crew state and must reach the observer
+// intact instead of being cut at the send limit.
+const CHAT_DISPLAY_MAX = 1600;
 const CHAT_CLIENT_HISTORY = 100;
 
 function updateChatVisibility() {
@@ -171,7 +175,7 @@ function updateChatVisibility() {
 
 function addChatMessage(raw) {
   if (!raw || typeof raw.text !== 'string') return null;
-  const text = raw.text.trim().slice(0, CHAT_CLIENT_MAX);
+  const text = raw.text.trim().slice(0, CHAT_DISPLAY_MAX);
   if (!text) return null;
   const id = raw.id !== undefined && raw.id !== null ? raw.id : 'local-' + (++chatLocalSeq);
   if (chatMessages.some((m) => m.id === id)) return null;

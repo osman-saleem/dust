@@ -330,6 +330,7 @@ back to gameplay as with ordinary chat):
 /spawnnode [stone|metal|sulfur|high_quality_metal]   spawn an ore node where you look
 /spawntree [pine|birch|maple|spruce]                 spawn a real tree where you look
 /spawnhemp                                           spawn a hemp bush where you look
+/groupbuild [compact|shed|lodge|townhouse|tower|auto] [seed]   make ALL free ordinary starter bots one work crew and build a base where you look (no nearby resources required; they explore, find and bootstrap)
 /noclip                                               toggle collision-free 3D flying
 /kickbots                                             remove every bot from the server
 /squad [squadId] <attack|hold|retreat>               set real tactical squad orders (tactics-enabled rooms)
@@ -4325,6 +4326,156 @@ merged to `master` yet**.
   existing TacticalRuntime ammo/magazine conventions (first magazine comes
   from the carried weapon; reloads consume real reserve ammo); no raids,
   scouting strategy or group variety yet (E/F).
+
+### Bot Slice D.5 — work crews and island resource discovery (owner trial, 2026-12-24)
+
+Implemented on branch `feature/bot-work-crews`, stacked on
+`feature/bot-slice-d`; **neither branch is merged to `master` yet**.
+
+Owner request after trying Slice D: spawn a bunch of ordinary bots and have
+them go out, explore, find their own resources and build **together** on bases,
+without resources already sitting beside the site and without one bot doing
+all the work.
+
+- **`/groupbuild [compact|shed|lodge|townhouse|tower|auto] [seed]`**
+  (operator, aimed at open dry ground) creates one `origin:'groupbuild'`
+  ConstructionRuntime site for **all free ordinary `Rock + Torch` starter
+  bots** (up to 16; the nearest becomes the lead/owner in `site.crew`). Bots
+  already in another active/paused crew, tactical fighters and bots busy with
+  another worker/action are skipped. Active `/explore` searches/gathers are
+  yielded: discovery cancels only its own search/gather runs and releases their
+  target claims. Unlike `/buildrequest`, **no tree, ore or hemp is required
+  near the site** and the site has no source list; nearby scenery is still
+  registered as world truth/blockers for terrain fit. Every member immediately
+  observes the world truth in their own 32 m LOS after the command.
+- **Real crew construction.** `site.crew` is persisted and used by
+  `ConstructionRuntime` reconciliation: builds and deployables owned by any
+  crew member count toward the single site; `stock` = installed site chest(s)
+  plus all living crew inventories. Every member first bootstraps their **own**
+  `build_plan + Stone Axe + Stone Pickaxe` with the rock (17 rock tree hits and
+  6 rock stone-node hits each), then any idle member can claim ready work
+  orders concurrently. Claim keys guard each part/slot/recipe/smelts and
+  knowledge claims guard raw targets; a per-member `gapsByBot` drives
+  `search_for_<item>` exploration without one member's gap blocking another.
+  `ActionRuntime` lets a crew member build/place onto a teammate's host while
+  ownership stays with the actor; wall edge occupancy is compared by real
+  world geometry rather than colliding per-owner nids. Each member
+  self-authorizes at the Tool Cupboard. `blueprintDemand(blueprint, crewSize)`
+  includes one reusable plan + stone-tool bootstrap kit per member.
+  Client replication resolves cross-owner nids by real geometry for build
+  parents (`fid`/`sup`/`snapFloor`) and deployable hosts, so a door, chest,
+  furnace or Tool Cupboard placed by one crew member on another member's
+  wall/slab renders and links correctly (only sleeping bags on bare ground are
+  host-less). Without this, a crew's multi-owner pieces would be invisible to
+  observers or attached to the wrong support.
+  `/buildstatus` shows `Crew (N): ... [lead] ...`, crew-carried stock and
+  per-member bootstrap state/Snapshot `crewInfo`; `/buildstop` cancels every
+  member's claim and any construction-triggered discovery search; resume
+  re-dispatches. Mid-build export → fresh Room restore keeps the crew and
+  ownership and the same site finishes.
+- **Island resource discovery through the existing client.** The browser
+  streams deterministic scenery around every living bot as `scenery:sync`
+  (`client/stages/17-loop-multiplayer.js`): real trees, resource nodes, hemp
+  and fruit-bearing berry bushes within 72 m of the bot; first send then only
+  after a >16 m move or 15 s refresh, bounded rows. `Room.receiveScenerySync`
+  validates the named living bot and proximity, then admits each row via
+  `WorldView.add*` into `room.world` and its catalog as **world truth only**.
+  Bots still learn solely from their own 32 m LOS `WorldView.snapshot` (or
+  trusted team callouts); no bot reads the world catalog as a map.
+  `WorldView.snapshot` now cheaply bbox-skips far catalog rows. `scenery:sync`
+  is a quiet op (normal autosave, no per-sync urgent save); admitted rows
+  persist like other world truth and rebuild catalogs after restore. With empty
+  room catalogs and no client, bots simply have nothing to find; once a client
+  streams around them they can walk out of the originally registered scene,
+  discover resources, and return to build. The client also routes
+  `/groupbuild` through the existing strict ground aim + nearby scene payload.
+  Incoming system replies are displayed up to 1600 characters (outgoing player
+  chat stays capped at 300), so the longer crew `/buildstatus` ledger reaches
+  the observer intact in the chat log.
+- **Verification.** `node dbg/work_crews_unit.js` **10/10 ALL PASS**, exit 0 —
+  `/groupbuild` help/refusal, all-four crew formation with active `/explore`
+  yield, no near resources and empty catalogs at command time, far-resource
+  discovery from only a simulated 72 m bot-centred client stream,
+  per-member 17/6 bootstrap, concurrent multi-owner compact build
+  (10/10 pieces, 5/5 deployables) with mid-build export/restore, per-owner
+  crew/outsider authorization, `/buildstatus`, streaming-vs-knowledge
+  boundary, `/buildstop`/resume, busy-bot skip. Real-Edge
+  `node dbg/work_crews_browser.js` **4/4 ALL PASS**, exit 0 (in-process
+  ephemeral server, real terrain, real client): `scenery:sync` messages/rows for
+  the four bots reached the server, which admitted real trees/nodes/hemp;
+  typed `/groupbuild compact crew-browser` built the 10-piece + 5-deployable
+  compact bunk in a few minutes with all four crew members claiming
+  orders, two different crew members owning final pieces and all four owning
+  orders; page rendered 10 pieces + all 5 deployables (small chest, furnace,
+  Tool Cupboard, sleeping bag, closed door) + 4 remote bots with valid
+  cross-owner parent refs and positive stability, zero page errors; typed
+  `/buildstatus` showed the full crew/complete ledger. Screenshot inspected:
+  `.qwen/work_crews_browser.png` (real night-time bunk, four crew roster/BOT
+  WORK cards, full status text). Existing focused
+  regressions on the new tree: `construction_b_unit` **25/25**,
+  `building_tiers_unit` **38/38**, `slice_c_unit` **19/19**,
+  `slice_d_unit` **15/15**, `world_view_unit` **22/22**, `actions_unit`
+  **61/61**, `worker_unit` **31/31**, `chat_commands_unit` **17/17**.
+  Full unit sweep on the new tree: **53/53 `dbg/*_unit.js` exit 0, zero FAIL
+  lines** (adds `work_crews_unit` to the previous 52).
+  Required browser suite on an own isolated port-8171 server
+  (`DUST_STATE_FILE=.qwen/work-crews-required-state.json`,
+  `BASE_URL=http://localhost:8171`): `task1_hq_metal` **14/14**,
+  `task2_item_models` **37/37**, `task3_furnace` **72/72**,
+  `task13_multiplayer` **40/40** = **163/163**, all exit 0; own server
+  stopped and port confirmed closed. The owner's 8021 server/state was never
+  touched. After the owner-trial deadlock fix below, `node
+  dbg/crew_unstick_unit.js` **6/6**, the full unit sweep **54/54**, and a fresh
+  real-Edge `node dbg/work_crews_browser.js` **4/4** all re-ran green; the
+  required suite re-ran **163/163** (14/14, 37/37, 72/72, 40/40) on an
+  isolated port-8171 server, which was then stopped and confirmed closed.
+- **Boundaries.** `/buildrequest` remains the single-builder path; crew members
+  are excluded from a second assignment. Site location is still operator-aimed
+  (not autonomous site selection). The crew is a construction-site group, not
+  a persistent faction or settlement brain; all members are full builders (no
+  job classes). Client streaming gives the server physical truth around bots,
+  not a bot omniscient map; there is no server-side procedural whole-island
+  catalog and no new runtime dependency. `/buildstop` pauses but there is still
+  no chat `/buildresume` (existing `room.resumeConstructionSite` resumes).
+  Scouting, strategy, raids, individual traits and home defence remain Slice
+  E/F.
+- **Owner-trial deadlock fix: stale recalls aimed inside the remembered node
+  (2026-12-24 evening).** In the owner's first 4-bot lodge trial the crew
+  finished 13 foundations + the site chest, then all four showed
+  `Stalled — goal_blocked` at `search_for_stone` (stock wood 9170, stone 164;
+  still needed stone 36 + cloth 30). Cause: construction asked discovery to
+  explore for stone; `_exploreGoal` preferred the nearest **stale** sighting
+  (the nearly-depleted `stone-416`, last seen ~10 minutes earlier) and issued
+  `goto` to the resource's exact remembered `(x,z)`. With the live client's
+  obstacle overlay, that centre sits inside the node's own collider and the
+  layered navigator correctly answers `goal_blocked`. `_searchTick` recorded
+  the failure under `explore:recall:<key>`, a key `_exploreGoal` never checked,
+  and `tick()` asked again on the very next tick: ~25 failed starts/second/bot,
+  over 10,000 attempts each, zero movement and a `worker:task` storm. The
+  familiar workaround (moving stock into the chest) only helped when it covered
+  the raw shortfall and cleared the `search_for_stone` gap; it did not fix the
+  loop. The live bots only started moving again at **17:39:57**, when the stale
+  record hit its 15-minute knowledge TTL and recall fell back to random rings;
+  the live run then finished by itself (48/48 pieces + 6/6 deployables,
+  17:46:31).
+  **Fix (`server/agents/discovery.js`):** stale-recall trips now pick a
+  reachable stand-off around the remembered point through the existing
+  `activities.chooseApproach` (which tests the real overlay/body fit), walk
+  there, and let ordinary 32 m LOS perception refresh or invalidate the record
+  — no omniscient target read, no rules change. A failed trip is recorded
+  against the sighting's own `resource:*`/`tree:*`/`hemp:*` key, so `recall`
+  and `candidates` skip it, and every failed explore waits a 2 s retry backoff
+  (`nextExploreAt`) before another start; timeouts use the same key. Ring
+  fallback goals also pass through `chooseApproach` (a blocked random wish is
+  rejected instead of handed to the walker). Covered by
+  `dbg/crew_unstick_unit.js` **6/6** and a replay of the captured 17:38:44
+  deadlock state under the patched code: four bots walked to the reachable
+  stand-off immediately, refreshed the stone sighting through their own
+  perception at 22 s, claimed stone/cloth at 34.5 s, installed the first new
+  piece at 90.4 s and completed 48/48 pieces + 6/6 deployables in a simulated
+  158 s with 0 explore failures (3,004 `worker:task` messages total, versus
+  960 in 4 s in the loop). The owner's running 8021 process/state was not
+  modified or restarted.
 
 ## Persistent world state
 

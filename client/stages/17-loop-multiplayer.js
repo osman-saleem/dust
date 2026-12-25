@@ -33,6 +33,11 @@ function createGameMultiplayer() {
     lastLoadoutKey: '', loadoutTimer: 0,
     navSyncSeq: 0, navBaseColliders: null, navCircleCache: new WeakMap(), navSyncLast: null,
     navSyncTimer: 0, navSyncSig: null, navSyncCount: 0,
+    // Slice D.5: stream deterministic scenery around living bots to the server
+    // as world truth. This is NOT bot knowledge: bots still have to perceive
+    // and remember it through their own 32 m LOS WorldView snapshots.
+    sceneryTimer: 0, sceneryLast: new Map(),
+    sceneryStats: { syncs: 0, rows: 0, lastAt: 0 },
     // Compact nav catalog cache: rebuilt ONLY when the collider list changed
     // (add/remove hooks set navDirty) or a /walkto explicitly forces a sync.
     // The old code walked every scenery collider, rebuilt arrays and hashed the
@@ -507,6 +512,78 @@ function createGameMultiplayer() {
     for (let k = fallingLogs.length - 1; k >= 0; k--) if (fallingLogs[k].c === c) fallingLogs.splice(k, 1);
   }
 
+  // All already-applied peer builds whose owner-local nid equals nid. Crew
+  // mates each have their own nid sequence, so several pieces can match.
+  function peerBuildCandidates(nid) {
+    const out = [], seen = new Set();
+    for (const map of S.peerBuilds.values()) {
+      if (!map || !map.has(nid)) continue;
+      const localId = map.get(nid);
+      if (seen.has(localId)) continue;
+      seen.add(localId);
+      const p = BUILD.pieces.find((q) => q.id === localId);
+      if (p) out.push(p);
+    }
+    return out;
+  }
+  function polyPointDistance(poly, x, z) {
+    if (!Array.isArray(poly) || poly.length < 3) return Infinity;
+    if (pointInPoly([x, z], poly)) return 0;
+    const q = closestOnPoly(poly, x, z);
+    return Math.hypot(x - q[0], z - q[1]);
+  }
+  // Slice D.5 cross-crew descriptors: a wall/floor/stairs built by one member on
+  // a host owned by another references the HOST OWNER'S nid. Owner-local
+  // remapping alone can point at a same-numbered piece from the wrong crew
+  // member (or leave a raw number that matches an unrelated local id). Pick the
+  // referenced build by real geometry (level + containing footprint/edge),
+  // falling back to the actor's own namespace for legacy single-owner pieces.
+  function resolveRemoteBuildRef(nid, child, field, ownerMap) {
+    const cands = peerBuildCandidates(nid);
+    if (!cands.length) return null;
+    if (cands.length === 1) return cands[0].id;
+    const d = child || {};
+    const isWall = /^wall/.test(child.type);
+    const isFloor = child.type === 'floor_sq' || child.type === 'floor_tri';
+    const isStairs = /stairs$/.test(child.type);
+    const floorBase = ['foundation_sq', 'foundation_tri', 'floor_sq', 'floor_tri'];
+    const score = (p) => {
+      const pd = p.d || {};
+      if (field === 'snapFloor') {
+        if (!/^wall/.test(p.type) || !isFloor) return null;
+        if (Math.abs((Number(pd.top) || 0) - (Number(d.top) || 0)) > 0.2) return null;
+        const mx = Number(pd.mid ? pd.mid[0] : pd.cx), mz = Number(pd.mid ? pd.mid[1] : pd.cz);
+        return Math.hypot(mx - Number(d.cx != null ? d.cx : d.x), mz - Number(d.cz != null ? d.cz : d.z));
+      }
+      if (isWall) {
+        if (!floorBase.includes(p.type)) return null;
+        if (Math.abs((Number(pd.top) || 0) - (Number(d.base) || 0)) > 0.2) return null;
+        const mx = Number(d.mid ? d.mid[0] : d.cx), mz = Number(d.mid ? d.mid[1] : d.cz);
+        return polyPointDistance(pd.poly, mx, mz);
+      }
+      if (isFloor) {
+        if (!floorBase.includes(p.type)) return null;
+        if (Math.abs((Number(pd.top) || 0) - ((Number(d.top) || 0) - WALL_H)) > 0.25) return null;
+        const bx = Number(d.cx != null ? d.cx : d.x), bz = Number(d.cz != null ? d.cz : d.z);
+        if (polyPointDistance(pd.poly, bx, bz) <= 0.5) return 0;
+        if (Array.isArray(d.poly) && Array.isArray(pd.poly) && polysOverlap(d.poly, pd.poly)) return 0.05;
+        return null;
+      }
+      if (isStairs) {
+        if (!floorBase.includes(p.type)) return null;
+        if (Math.abs((Number(pd.top) || 0) - (Number(d.base) || 0)) > 0.2) return null;
+        const bx = Number(d.cx != null ? d.cx : d.x), bz = Number(d.cz != null ? d.cz : d.z);
+        return polyPointDistance(pd.poly, bx, bz);
+      }
+      return null;
+    };
+    let best = null, bd = Infinity;
+    for (const p of cands) { const s = score(p); if (s == null || !Number.isFinite(s)) continue; if (s < bd) { bd = s; best = p; } }
+    if (best && bd <= 4.5) return best.id;
+    if (ownerMap && ownerMap.has(nid)) return ownerMap.get(nid);
+    return cands[0].id;
+  }
+
   function applyRemoteBuildAdd(msg, allowOwn) {
     if (!msg || !msg.uid || (msg.owner === S.id && !allowOwn)) return;
     if (BUILD.pieces.some((p) => p.netUid === msg.uid)) return;
@@ -516,13 +593,17 @@ function createGameMultiplayer() {
     const d = JSON.parse(JSON.stringify(msg.d));
     const localId = BUILD.nextId++;
     peer.set(msg.nid, localId);
-    const remap = (v) => (v == null ? v : (peer.has(v) ? peer.get(v) : v));
     d.id = localId; d.type = msg.type || d.type;
     // Missing tier on old saves/snapshots defaults to Wood.
     d.tier = normalizeTier(msg.tier != null ? msg.tier : d.tier);
-    if (d.fid != null) d.fid = remap(d.fid);
-    if (d.sup != null) d.sup = remap(d.sup);
-    if (d.snapFloor != null) d.snapFloor = remap(d.snapFloor);
+    const remapRef = (v, field) => {
+      if (v == null) return v;
+      const resolved = resolveRemoteBuildRef(v, d, field, peer);
+      return resolved != null ? resolved : v;
+    };
+    if (d.fid != null) d.fid = remapRef(d.fid, 'fid');
+    if (d.sup != null) d.sup = remapRef(d.sup, 'sup');
+    if (d.snapFloor != null) d.snapFloor = remapRef(d.snapFloor, 'snapFloor');
     const piece = {
       type: d.type, id: localId, tier: d.tier, fid: d.fid, yaw: d.yaw, e: d.e, poly: d.poly,
       minY: d.minY, maxY: d.maxY, d, group: new THREE.Group(), meshes: [], colliders: [], floors: [],
@@ -562,14 +643,60 @@ function createGameMultiplayer() {
     withRemoteApply(() => removePiece(p));
   }
 
+  // Resolve the client-local host build for a remote deployable. A deployable
+  // can be placed by one bot on a host owned by another crew mate, so owner-
+  // local nids are not enough: a crew can have several builds with the same
+  // nid (one per owner). First collect every build with this nid across all
+  // peer namespaces, then choose the one that actually holds the deployable
+  // (wall midpoint for doors; containing foundation/floor at the same level for
+  // furniture and bags). This keeps single-builder placement unchanged while
+  // rendering cross-crew pieces.
+  function resolveRemoteHostId(data, type, owner) {
+    const nid = data && data.hostNid != null ? data.hostNid : null;
+    if (nid == null) return null;
+    const cands = peerBuildCandidates(nid);
+    if (!cands.length) return null;
+    const bx = Number(data.x), bz = Number(data.z), base = Number(data.base);
+    if (isDoorType(type)) {
+      let best = null, bestD = Infinity;
+      for (const p of cands) {
+        if (p.type !== 'wall_doorway' || !p.d) continue;
+        const mx = Number(p.d.mid ? p.d.mid[0] : p.d.cx), mz = Number(p.d.mid ? p.d.mid[1] : p.d.cz);
+        const dd = Math.hypot(mx - bx, mz - bz);
+        if (dd < bestD) { bestD = dd; best = p; }
+      }
+      if (best && bestD <= 0.6) return best.id;
+    } else {
+      for (const p of cands) {
+        const d = p.d || {};
+        if (!['foundation_sq', 'foundation_tri', 'floor_sq', 'floor_tri'].includes(p.type)) continue;
+        if (Math.abs((Number(d.top) || 0) - base) > 0.15) continue;
+        if (Array.isArray(d.poly)) {
+          try { if (pointInPoly([bx, bz], d.poly)) return p.id; } catch (e) { /* fall through to distance */ }
+        }
+      }
+      let best = null, bestD = Infinity;
+      for (const p of cands) {
+        const d = p.d || {};
+        if (!['foundation_sq', 'foundation_tri', 'floor_sq', 'floor_tri'].includes(p.type)) continue;
+        if (Math.abs((Number(d.top) || 0) - base) > 0.15) continue;
+        const cx = Number(d.cx != null ? d.cx : d.x), cz = Number(d.cz != null ? d.cz : d.z);
+        const dd = Math.hypot(cx - bx, cz - bz);
+        if (dd < bestD) { bestD = dd; best = p; }
+      }
+      if (best && bestD <= 4.5) return best.id;
+    }
+    const own = S.peerBuilds.get(owner);
+    return own && own.has(nid) ? own.get(nid) : (cands.length === 1 ? cands[0].id : null);
+  }
+
   function applyRemoteDeployAdd(msg, instant, allowOwn) {
     if (!msg || !msg.uid || (msg.owner === S.id && !allowOwn)) return;
     if (findDeployByNet(msg.uid)) return;
     let peerDeploy = S.peerDeploys.get(msg.owner);
     if (!peerDeploy) { peerDeploy = new Map(); S.peerDeploys.set(msg.owner, peerDeploy); }
-    const peerBuild = S.peerBuilds.get(msg.owner) || new Map();
     const data = msg.data || {};
-    const hostId = peerBuild.has(data.hostNid) ? peerBuild.get(data.hostNid) : null;
+    const hostId = resolveRemoteHostId(data, msg.type, msg.owner);
     // A sleeping bag may be placed directly on the ground (no host build), so
     // host-less replicas are accepted for it; a Tool Cupboard sits on a slab.
     if (hostId == null && msg.type !== 'sleeping_bag') return;
@@ -1090,6 +1217,7 @@ function createGameMultiplayer() {
     resetChatHistory(msg.chat || []);
     resetWorkerTasks(msg.tasks || []);
     S.localSeq = 1; S.peerBuilds.clear(); S.peerDeploys.clear(); clearRemotePlayers();
+    S.sceneryLast.clear(); S.sceneryTimer = 0;
     resetDynamicWorld();
     timeOfDay = ((Number(msg.clock && msg.clock.timeOfDay) || 0) % 1 + 1) % 1;
     for (const p of msg.players || []) {
@@ -1911,6 +2039,61 @@ function createGameMultiplayer() {
     S.navSyncLast = { seq, total: circles.length, parts, sig, at: performance.now() };
     return S.navSyncLast;
   }
+  // Slice D.5: bots explore beyond whatever was rendered near the operator's
+  // aim point. The client already holds the whole deterministic island scene,
+  // so stream the real rows around each living bot (72 m radius, re-sent only
+  // after a 16 m move or 15 s) as WORLD truth. The server owns admission and
+  // bots still learn only via their own perception/callouts.
+  const SCENERY_SYNC_RADIUS = 72;
+  const SCENERY_SYNC_INTERVAL = 2.0;
+  const SCENERY_SYNC_MOVE = 16;
+  const SCENERY_SYNC_REFRESH_MS = 15000;
+  const SCENERY_SYNC_LIMITS = { trees: 500, resources: 160, hemp: 160, berries: 120 };
+  function sceneryRowsAround(x, z) {
+    const r2 = SCENERY_SYNC_RADIUS * SCENERY_SYNC_RADIUS;
+    const near = (ox, oz) => { const dx = ox - x, dz = oz - z; return dx * dx + dz * dz <= r2; };
+    const out = { resources: [], trees: [], hemp: [], berries: [] };
+    for (const n of resourceNodes || []) {
+      if (!n || n.alive === false || !near(n.x, n.z)) continue;
+      out.resources.push({ id: n.id, type: n.type, x: n.x, y: n.y, z: n.z, radius: n.radius, scale: n.scale });
+    }
+    for (const t of trees || []) {
+      if (!t || t.state !== 'alive' || t.netIndex == null || !t.base || !near(t.base.x, t.base.z)) continue;
+      out.trees.push({ index: t.netIndex, x: t.base.x, y: t.base.y, z: t.base.z, radius: t.col && t.col.r || 1, species: t.sp });
+    }
+    for (const b of (typeof hempBushes !== 'undefined' ? hempBushes : []) || []) {
+      if (!b || b.alive === false || !near(b.x, b.z)) continue;
+      out.hemp.push({ id: b.id, x: b.x, y: b.y, z: b.z, radius: b.radius, scale: b.scale, yaw: b.yaw, variant: b.variant });
+    }
+    for (const b of (typeof berryBushes !== 'undefined' ? berryBushes : []) || []) {
+      if (!b || !b.entry || !near(b.entry.x, b.entry.z)) continue;
+      const e = b.entry;
+      out.berries.push({ id: b.id, x: e.x, y: e.y, z: e.z, radius: 0.55 * (e.scale || 1), scale: e.scale || 1, yaw: e.yaw || 0 });
+    }
+    for (const k of Object.keys(out)) if (out[k].length > SCENERY_SYNC_LIMITS[k]) out[k].length = SCENERY_SYNC_LIMITS[k];
+    return out;
+  }
+  function syncBotSceneryNow(force = false) {
+    if (!client.online || !S.online) return 0;
+    const now = performance.now();
+    let sent = 0;
+    for (const r of S.players.values()) {
+      if (!r || !r.isBot || !r.alive || !r.hasState) continue;
+      const p = r.target || r.display;
+      if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.z)) continue;
+      const last = S.sceneryLast.get(r.id);
+      if (!force && last && now - last.at < SCENERY_SYNC_REFRESH_MS && Math.hypot(p.x - last.x, p.z - last.z) < SCENERY_SYNC_MOVE) continue;
+      const rows = sceneryRowsAround(p.x, p.z);
+      const ok = client.op('scenery:sync', { botId: r.id, radius: SCENERY_SYNC_RADIUS, ...rows });
+      if (ok === false) continue;
+      S.sceneryLast.set(r.id, { x: +p.x.toFixed(2), z: +p.z.toFixed(2), at: now });
+      sent++;
+      S.sceneryStats.rows += rows.trees.length + rows.resources.length + rows.hemp.length + rows.berries.length;
+    }
+    if (sent) { S.sceneryStats.syncs += sent; S.sceneryStats.lastAt = Date.now(); }
+    return sent;
+  }
+
   function sendChat(text) {
     if (!client.online) return false;
     const raw = String(text == null ? '' : text).slice(0, CHAT_CLIENT_MAX);
@@ -1918,7 +2101,7 @@ function createGameMultiplayer() {
     // /spawnbot needs a real world-space look-ray hit. screenToGround's normal
     // build-aim fallback would invent a point when looking at the sky, so use
     // strict mode: no hit simply sends no target and the server explains why.
-    if (/^\/(?:spawnbot|spawnnode|spawntree|spawnhemp|tactics|basegen|base|mission|campaign|walkto|buildrequest|buildstatus|explore)(?:\s|$)/i.test(raw.trim())) {
+    if (/^\/(?:spawnbot|spawnnode|spawntree|spawnhemp|tactics|basegen|base|mission|campaign|walkto|buildrequest|groupbuild|buildstatus|explore)(?:\s|$)/i.test(raw.trim())) {
       // /walkto aims at the surface really under the crosshair (real building
       // meshes first: a ground-floor slab inside a roofed hut, a stair tread,
       // or open ground); the other commands keep the strict height-field hit.
@@ -1927,11 +2110,11 @@ function createGameMultiplayer() {
         : screenToGround(window.innerWidth / 2, window.innerHeight / 2, { strict: true });
       if (hit) payload.target = [+hit.x.toFixed(4), +hit.y.toFixed(4), +hit.z.toFixed(4)];
     }
-    if (/^\/(?:work|buildrequest|buildstatus|explore)(?:\s|$)/i.test(raw.trim())) {
+    if (/^\/(?:work|buildrequest|groupbuild|buildstatus|explore)(?:\s|$)/i.test(raw.trim())) {
       const hit = screenToGround(window.innerWidth / 2, window.innerHeight / 2, { strict: true });
       if (hit) {
         payload.target = [+hit.x.toFixed(4), +hit.y.toFixed(4), +hit.z.toFixed(4)];
-        const buildRequestScene = /^\/(?:buildrequest|buildstatus|explore)(?:\s|$)/i.test(raw.trim());
+        const buildRequestScene = /^\/(?:buildrequest|groupbuild|buildstatus|explore)(?:\s|$)/i.test(raw.trim());
         const resourceRadius = buildRequestScene ? 56 : 22, treeRadius = buildRequestScene ? 64 : 42;
         // The rendered deterministic scenery is the catalog source for a
         // construction request/status refresh. Only nearby physical identities/
@@ -2009,6 +2192,9 @@ function createGameMultiplayer() {
       // out only when a real collider footprint was added/changed/removed.
       S.navSyncTimer -= dt;
       if (S.navSyncTimer <= 0) { S.navSyncTimer = 0.5; syncNavObstaclesNow(); }
+      // Bot-centred world-truth scenery stream (Slice D.5).
+      S.sceneryTimer -= dt;
+      if (S.sceneryTimer <= 0) { S.sceneryTimer = SCENERY_SYNC_INTERVAL; syncBotSceneryNow(false); }
       const now = performance.now();
       for (const rec of dropped) {
         if (rec.remote || rec.sleeping || !rec.netUid) continue;
@@ -2055,12 +2241,14 @@ function createGameMultiplayer() {
     },
     get remoteArrows() { return [...S.remoteArrows.values()]; },
     get botTasks() { return [...S.tasks.values()].map((t) => JSON.parse(JSON.stringify(t))); },
+    get scenerySync() { return { ...S.sceneryStats, radius: SCENERY_SYNC_RADIUS, bots: [...S.sceneryLast.entries()].map(([id, v]) => ({ id, ...v })), totals: { trees: trees.length, resources: resourceNodes.length, hemp: (typeof hempBushes !== 'undefined' ? hempBushes.length : 0), berries: (typeof berryBushes !== 'undefined' ? berryBushes.length : 0) } }; },
     get stats() { return { localDropUpdates: S.localDropUpdates, lastSendAt: S.lastSendAt, status: client.status, navSync: S.navSyncLast ? { ...S.navSyncLast } : null, navSyncCount: S.navSyncCount, navSyncStats: { ...S.navStats, dirty: !!S.navDirty, catalogSig: S.navCatalogSig, colliders: colliders.length }, lastBuildReject: S.lastBuildReject || null, lastUpgradeReject: S.lastUpgradeReject || null, lastDeployReject: S.lastDeployReject || null, lastPickupReject: S.lastPickupReject || null, lastBagReject: S.lastBagReject || null, lastCupboardReject: S.lastCupboardReject || null, lastInventorySet: S.lastInventorySet || null, lastBuildTierEvent: lastBuildTierEvent ? { ...lastBuildTierEvent } : null }; },
     get chat() { return { open: chatOpen, messages: chatMessages.map((m) => ({ ...m })), input: chatInputEl ? chatInputEl.value : '' }; },
     client,
     update,
     syncNow: sendPlayerStateNow,
     syncLoadoutNow,
+    syncBotSceneryNow,
     publishPlayerHit, publishGunFire, notifyRespawn, publishDeath, publishBackpackSet,
     playerCanCarryArrow, isPlayerPresent, capturePlayerEmbed,
     publishBuildAdd, publishBuildRemove, publishBuildUpgrade, publishDeployAdd, publishDeployRemove, publishDoor, publishFurnace, publishChest,

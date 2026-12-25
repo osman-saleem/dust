@@ -1,6 +1,6 @@
 # Dust living bots: post-navigation integration plan
 
-**Status:** Slice A landed on `master` (`e55804c`, 2026-12-22); its temporary commands were removed after review. Slice B, its retrofit + [`BASE_GAME_PREREQUISITES_HANDOFF.md`](../BASE_GAME_PREREQUISITES_HANDOFF.md), the harvest world-truth fix and **Slice C** are merged to `master` (through `2bc4e28`). **Slice D is implemented for owner trial** on `feature/bot-slice-d`: universal threat perception, authoritative tool melee, tool-only early defence and armed auto-defence through the existing TacticalRuntime, plus self-directed chest hauling and the owner's 1-in-10 berry bushes. Slices E–F remain proposed.
+**Status:** Slice A landed on `master` (`e55804c`, 2026-12-22); its temporary commands were removed after review. Slice B, its retrofit + [`BASE_GAME_PREREQUISITES_HANDOFF.md`](../BASE_GAME_PREREQUISITES_HANDOFF.md), the harvest world-truth fix and **Slice C** are merged to `master` (through `2bc4e28`). **Slice D is implemented for owner trial** on `feature/bot-slice-d`: universal threat perception, authoritative tool melee, tool-only early defence and armed auto-defence through the existing TacticalRuntime, plus self-directed chest hauling and the owner's 1-in-10 berry bushes. **Slice D.5 (work crews + island resource discovery, owner-requested before E)** is implemented for owner trial on `feature/bot-work-crews`, stacked on `feature/bot-slice-d`. Slices E–F remain proposed.
 **Baseline:** `f242914` (2026-12-22), after terrain/building navigation, physical bot
 collision, door traversal and bot gravity landed  
 **Read with:** [`README.md`](../README.md), [`server/README.md`](../server/README.md), and
@@ -587,6 +587,83 @@ WorkerRunner `deposit` path; and `berryBushBearsFruit(index)` makes only every
 10th deterministic bush bear berries (client renders normal foliage only for
 the other nine, `WorldView.addBerry` rejects non-fruit indices). `/knowledge`
 now also prints `defending (...)` / `auto-armed defender (...)` state.
+
+### Slice D.5 — Work crews and island resource discovery (owner-requested pre-E addition)
+
+**Why:** before E (scouting/raids), spawned ordinary bots must be able to work
+as a group on a base, go out across the island to find their own resources and
+build together, without resources being placed beside the site or one bot doing
+everything alone. This is a direct owner request after the Slice D trial.
+
+**Goal:** spawn several ordinary bots, point at open ground and issue one crew
+build; the crew starts from `Rock + Torch`, finds food/resources/wood/stone/
+hemp where they really are, bootstraps, and physically builds one real base
+together.
+
+**Implementation state (owner trial, 2026-12-24, branch `feature/bot-work-crews`, stacked on `feature/bot-slice-d`):**
+
+- **`/groupbuild [style] [seed]`** creates one ConstructionRuntime site with
+  `origin:'groupbuild'` and a persisted `crew` (up to 16 free ordinary
+  `Rock + Torch` bots; nearest to the aimed site is the lead/owner). Bots
+  already in another active/paused crew, tactical fighters and bots busy with
+  another worker/action are skipped; active `/explore` searches/gathers are
+  yielded. Unlike `/buildrequest`, the site requires **no tree, ore or hemp
+  nearby** and never gets a source list; the aimed nearby scene is still
+  registered as world truth/blockers.
+- **True crew construction.** All living crew members reconcile from the same
+  site: builds/deployables owned by any crew member count; stock is installed
+  site chests plus all living crew inventories. Every member first bootstraps
+  their own `build_plan + Stone Axe + Stone Pickaxe` with the rock (17 rock
+  tree hits and 6 rock stone-node hits each), then any idle member can claim
+  ready work orders concurrently. Per-key claims guard parts/slots/recipes and
+  knowledge claims guard raw targets. `ActionRuntime` allows a crew member to
+  build/place onto another member's host while ownership remains with the actor
+  (edge occupancy is compared by real world geometry, not colliding per-owner
+  nids); client replication also resolves cross-owner build parent refs and
+  deployable hosts by real geometry so every crew-owned piece renders/links
+  correctly. Each member self-authorizes at the Tool Cupboard. `/buildstatus`
+  lists the crew, lead, per-member bootstrap and carried stock; `/buildstop`
+  cancels all crew claims and any construction-triggered discovery search;
+  resume re-dispatches. Export/restore preserves the crew and ownership.
+- **Client scenery stream as world truth.** The browser now sends
+  `scenery:sync` for every living bot: real deterministic trees, resource
+  nodes, hemp and fruit-bearing berries within 72 m (2 s timer; resend after a
+  16 m move or 15 s; bounded rows). `Room.receiveScenerySync` validates the
+  living bot and proximity, then admits rows through `WorldView.add*` into
+  `room.world` + its catalog as WORLD truth only. Bots still learn only from
+  their own 32 m LOS `WorldView.snapshot` observations or trusted team callouts;
+  perception range and knowledge rules are unchanged. A crew can therefore
+  start on a resource-free pad, walk outward, discover real resources and
+  bootstrap; no omniscient map is handed to bots.
+- **Owner-trial deadlock fix (2026-12-24 evening): stale recall no longer aims
+  inside the remembered node.** A crew waiting on `search_for_stone` recalled
+  a stale stone sighting and sent `goto` to its exact centre; with the live
+  obstacle overlay that centre is inside the node's own collider, so navigation
+  answered `goal_blocked`. The failed-trip entry used a key the recall path
+  never read, and the explore was restarted on the next tick (~25 failed
+  starts/second/bot) until the 15-minute record TTL expired. Discovery now
+  chooses a reachable stand-off around the stale point through the shared
+  `activities.chooseApproach`, refreshes the record through ordinary 32 m LOS
+  perception, records failure against the sighting's own key, backs off 2 s
+  before another explore start, and validates ring-fallback goals through the
+  same approach planner. The captured live deadlock state replays to a complete
+  48/48 + 6/6 base in a simulated 158 s under the fix; see the D.5 fix note in
+  `README.md` and `dbg/crew_unstick_unit.js`.
+- **Boundaries.** `/buildrequest` remains the single-builder path. The site
+  location is still chosen by the operator's aim (not autonomous site
+  selection), crews are construction groups on a site (not persistent factions
+  or settlement AI), all members are full builders (no separate jobs/classes),
+  and the stream only gives the server physical world truth around bots — no
+  client means only previously admitted/persisted truth exists. Scouting,
+  strategy, raids, group variety and home defence remain Slice E/F.
+
+**Verification:** `node dbg/work_crews_unit.js` **10/10**, full unit sweep
+**54/54** exit 0 zero FAIL lines (adds `dbg/crew_unstick_unit.js` **6/6** for
+the stale-recall deadlock fix), real-Edge `node dbg/work_crews_browser.js`
+**4/4**, required browser suite **163/163** on an own isolated server. The
+captured 17:38:44 deadlock snapshot replays to a complete 48/48 + 6/6 base in a
+simulated 158 s. Details and exact commands are in `README.md` and the
+append-only `todo-progress.md` entry.
 
 ### Slice E — Scouting, raid decisions and adaptive raids
 

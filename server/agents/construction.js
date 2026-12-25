@@ -14,8 +14,11 @@
 // installed chest(s). Blueprint labels are never trusted as progress. Claims
 // are short-lived JobBoard/WorkerRunner orders; derived paths are never saved.
 //
-// Scope: one builder/owner per site and known/provisioned raw sources. This is
-// not organic resource discovery, multi-builder ownership or a general planner.
+// Scope: one owner/lead per site; Slice D.5 lets a site carry a crew of ordinary
+// builders. Every crew member bootstraps their own stone tools + build plan,
+// then any of them may gather, craft, deliver, install or repair through the
+// same ledger. Owned pieces stay attributed to the bot that performed the
+// action; the crew is the shared build authorization.
 const rules = require('../../shared/game-rules');
 const pieces = require('../../shared/building-pieces');
 const config = require('../config');
@@ -33,6 +36,7 @@ const CHESTS = new Set(['chest', 'small_chest']);
 // the bootstrap phase and stay in the builder's inventory, never in the chest).
 const KEEP_CARRIED = new Set(['axe', 'pickaxe', 'rock', 'torch', 'stone_axe', 'stone_pickaxe', 'hammer', 'build_plan']);
 const BOOTSTRAP_TOOLS = ['stone_axe', 'stone_pickaxe'];
+const MAX_CREW = 16;
 const BOOTSTRAP_WOOD_TARGET = 420; // 200 + 200 tool heads + 20 build_plan
 const BOOTSTRAP_STONE_TARGET = 200; // 100 + 100 tool heads
 const BOOTSTRAP_ROCK_NODE_BASE = 1000; // stone node metal-tool total; rock yields 50%
@@ -166,8 +170,9 @@ function fitBlueprintToSite(blueprint, target, options = {}) {
 // (420 wood + 200 stone) -> craft & equip Stone Axe + Stone Pickaxe -> main
 // gathering at the stone 75% yield -> craft/install the full package (old
 // required pieces + Sleeping Bag 30 cloth + Tool Cupboard 1000 wood).
-function blueprintDemand(blueprint) {
-  const wanted = { build_plan: 1, stone_axe: 1, stone_pickaxe: 1 };
+function blueprintDemand(blueprint, crewSize = 1) {
+  const crew = Math.max(1, Math.min(MAX_CREW, Math.floor(Number(crewSize) || 1)));
+  const wanted = { build_plan: crew, stone_axe: crew, stone_pickaxe: crew };
   for (const part of blueprint.parts) for (const [item, n] of Object.entries(pieces.buildCost(part.type, 'wood') || {})) wanted[item] = (wanted[item] || 0) + n;
   for (const slot of blueprint.slots) if (slot.required) { const t = validTargetType(slot); if (t) wanted[t] = (wanted[t] || 0) + 1; }
   const plan = new ProductionPlanner({ stock: {} }).plan(wanted);
@@ -198,7 +203,7 @@ function blueprintDemand(blueprint) {
     stone: { tool: TOOL_TIER.node, need: mainStoneNeed, hits: mainStoneHits, fullNodeYield: rules.toolYieldTotal(TOOL_TIER.node, BOOTSTRAP_ROCK_NODE_BASE) },
     cloth: { tool: null, need: clothNeed, hempPlants: Math.ceil(clothNeed / rules.HEMP_REWARD.count - 1e-9), perPlant: rules.HEMP_REWARD.count },
   };
-  return { items: wanted, rawNeeds, operations: plan.operations, gaps: plan.gaps, ok: plan.ok,
+  return { crewSize: crew, items: wanted, rawNeeds, operations: plan.operations, gaps: plan.gaps, ok: plan.ok,
     tools: { ...TOOL_TIER }, bootstrap, harvest,
     estimatedNodeHits: { bootstrap: { tree: bootWoodHits, stone: bootStoneHits }, main: plan.estimatedNodeHits } };
 }
@@ -214,6 +219,32 @@ class ConstructionRuntime {
   reset() { this.sites.clear(); this.nextSiteSeq = 1; this.stats = { sitesCreated: 0, sitesCompleted: 0, ordersStarted: 0, ordersDone: 0, ordersFailed: 0 }; }
   get(id) { return this.sites.get(String(id)) || null; }
   list() { return [...this.sites.values()]; }
+  _crewIds(site) { return Array.isArray(site && site.crew) && site.crew.length ? site.crew : [site.owner]; }
+  _crewSet(site) { return new Set(this._crewIds(site)); }
+  _crewRecs(site) {
+    const out = [];
+    for (const id of this._crewIds(site)) {
+      const rec = this.runtime.get(id);
+      if (rec && rec.player && rec.player.alive !== false && rec.player.health > 0) out.push(rec);
+    }
+    return out;
+  }
+  // ActionRuntime uses this to authorize building onto / placing on pieces
+  // owned by another member of the same crew. It is deliberately symmetric
+  // and site-scoped: bots in unrelated sites never share ownership.
+  sameCrew(a, b) {
+    const idA = String(a), idB = String(b);
+    if (idA === idB) return true;
+    for (const site of this.sites.values()) {
+      const ids = this._crewIds(site);
+      if (ids.includes(idA) && ids.includes(idB)) return true;
+    }
+    return false;
+  }
+  _hasClaimKey(site, key) {
+    for (const c of Object.values(site.ledger.claims || {})) if (c && c.key === key) return true;
+    return false;
+  }
 
   _event(site, type, data = {}) {
     site.ledger.events.push({ type, at: Date.now(), ...data });
@@ -221,7 +252,7 @@ class ConstructionRuntime {
   }
 
   _initLedger(site) {
-    site.ledger = { parts: {}, slots: {}, delivered: {}, carried: {}, stock: {}, claims: {}, navigationBlocks: {}, skipUntil: {},
+    site.ledger = { parts: {}, slots: {}, delivered: {}, carried: {}, stock: {}, claims: {}, gapsByBot: {}, navigationBlocks: {}, skipUntil: {},
       failures: [], events: [], required: null, remaining: null, lastError: null, reconciledAt: 0, removals: [], deliveredUid: null };
     for (const part of site.blueprint.parts) site.ledger.parts[part.id] = { state: 'planned', uid: null, type: part.type, role: part.role, storey: part.storey, everInstalled: false };
     for (const slot of site.blueprint.slots) if (slot.required) { const t = validTargetType(slot); site.ledger.slots[slot.id] = { state: 'planned', uid: null, type: t, role: slot.role || slot.category || 'slot', everInstalled: false }; }
@@ -286,6 +317,19 @@ class ConstructionRuntime {
     const rec = r.get(owner);
     if (!rec) return { ok: false, reason: 'unknown_owner' };
     if (rec.player.alive === false || !(rec.player.health > 0)) return { ok: false, reason: 'dead_owner' };
+    // Slice D.5 work crews. Every listed member must be a living bot; the
+    // owner is always included and leads the crew. The crew is fixed at
+    // creation (no late join), so every persisted claim/ownership answer is
+    // deterministic across restore.
+    let crew = Array.isArray(options.crew) ? [...new Set(options.crew.map((id) => String(id)).filter(Boolean))] : [];
+    if (!crew.length) crew = [owner];
+    if (!crew.includes(owner)) crew.unshift(owner);
+    if (crew.length > MAX_CREW) crew = [owner].concat(crew.filter((id) => id !== owner).slice(0, MAX_CREW - 1));
+    for (const id of crew) {
+      const c = r.get(id);
+      if (!c) return { ok: false, reason: 'unknown_crew_member', botId: id };
+      if (c.player.alive === false || !(c.player.health > 0)) return { ok: false, reason: 'dead_crew_member', botId: id };
+    }
     // A target may not be dropped on top of existing structures. Check only
     // footprint overlap with real builds; nothing is modified here.
     for (const part of blueprint.parts) {
@@ -310,7 +354,7 @@ class ConstructionRuntime {
     for (const rid of normalizedSources.resources) { const info = this.runtime.worldView.resourceCatalog.get(rid); if (info) sourceCatalog.resources.push(clone(info)); }
     for (const hid of normalizedSources.hemp) { const info = this.runtime.worldView.hempCatalog.get(hid); if (info) sourceCatalog.hemp.push(clone(info)); }
     const site = {
-      id, name, owner, blueprint, placement,
+      id, name, owner, crew, blueprint, placement,
       sources: normalizedSources, sourceCatalog, createdAt: Date.now(), updatedAt: Date.now(),
       legacy: false,
       status: 'active', paused: false, speed: Math.max(0.5, Math.min(8, Number(options.speed) || 2.8)),
@@ -324,9 +368,9 @@ class ConstructionRuntime {
     };
     this._initLedger(site);
     this.sites.set(id, site);
-    site.ledger.required = blueprintDemand(blueprint);
+    site.ledger.required = blueprintDemand(blueprint, crew.length);
     if (!room.agents.activities.enabled) room.enableActivities();
-    room.agents.record('construction:site_created', { siteId: id, owner, style: blueprint.style, seed: blueprint.seed, parts: blueprint.parts.length, requiredSlots: Object.keys(site.ledger.slots).length });
+    room.agents.record('construction:site_created', { siteId: id, owner, crew, style: blueprint.style, seed: blueprint.seed, parts: blueprint.parts.length, requiredSlots: Object.keys(site.ledger.slots).length });
     this.reconcile(site);
     this.reconcile(site);
     this.stats.sitesCreated++;
@@ -360,24 +404,27 @@ class ConstructionRuntime {
   }
   _siteChests(site) {
     const out = [];
+    const crewSet = this._crewSet(site);
     for (const slot of site.blueprint.slots) {
       if (!slot.required) continue;
       const type = validTargetType(slot); if (!CHESTS.has(type)) continue;
       const l = site.ledger.slots[slot.id]; if (!l || l.state !== 'installed' || !l.uid) continue;
       const rec = this.room.world.deployables.get(l.uid);
-      if (rec && rec.owner === site.owner && CHESTS.has(rec.type)) out.push({ uid: rec.uid, counts: storageCounts(rec) });
+      if (rec && crewSet.has(rec.owner) && CHESTS.has(rec.type)) out.push({ uid: rec.uid, counts: storageCounts(rec) });
     }
     return out;
   }
   reconcile(site) {
     const world = this.room.world, L = site.ledger, bp = site.blueprint, placement = site.placement;
-    const builds = [...world.builds.values()].filter((b) => b.owner === site.owner);
+    const crewSet = this._crewSet(site);
+    const crewRecs = this._crewRecs(site);
+    const builds = [...world.builds.values()].filter((b) => crewSet.has(b.owner));
     const usedB = new Set(), parts = {};
     for (const part of bp.parts) {
       const exp = blueprints.worldDescriptor(part, placement, placement.baseY);
       const old = L.parts[part.id] || { everInstalled: false };
       let uid = null;
-      if (old.uid) { const b = world.builds.get(old.uid); if (b && !usedB.has(b.uid) && b.owner === site.owner && b.type === part.type && this._matchPart(part, exp, b.d)) uid = b.uid; }
+      if (old.uid) { const b = world.builds.get(old.uid); if (b && !usedB.has(b.uid) && crewSet.has(b.owner) && b.type === part.type && this._matchPart(part, exp, b.d)) uid = b.uid; }
       if (!uid) for (const b of builds) { if (usedB.has(b.uid) || b.type !== part.type) continue; if (this._matchPart(part, exp, b.d)) { uid = b.uid; break; } }
       if (uid) usedB.add(uid);
       parts[part.id] = { state: uid ? 'installed' : 'planned', uid, type: part.type, role: part.role, storey: part.storey, everInstalled: !!(uid || old.everInstalled), supported: true };
@@ -391,13 +438,13 @@ class ConstructionRuntime {
     for (const part of bp.parts) { if (part.support && parts[part.id].state === 'installed' && parts[part.support.partId] && parts[part.support.partId].state !== 'installed') parts[part.id].supported = false; }
     L.parts = parts;
 
-    const deploys = [...world.deployables.values()].filter((d) => d.owner === site.owner);
+    const deploys = [...world.deployables.values()].filter((d) => crewSet.has(d.owner));
     const usedD = new Set(), slots = {};
     for (const slot of bp.slots) {
       if (!slot.required) continue;
       const exp = this._expectedSlot(site, slot), old = L.slots[slot.id] || { everInstalled: false };
       let uid = null;
-      if (old.uid) { const d = world.deployables.get(old.uid); if (d && !usedD.has(d.uid) && d.owner === site.owner && this._matchSlot(slot, exp, d)) uid = d.uid; }
+      if (old.uid) { const d = world.deployables.get(old.uid); if (d && !usedD.has(d.uid) && crewSet.has(d.owner) && this._matchSlot(slot, exp, d)) uid = d.uid; }
       if (!uid) for (const d of deploys) { if (usedD.has(d.uid)) continue; if (this._matchSlot(slot, exp, d)) { uid = d.uid; break; } }
       if (uid) usedD.add(uid);
       slots[slot.id] = { state: uid ? 'installed' : 'planned', uid, type: exp.type, role: slot.role || slot.category || 'slot', everInstalled: !!(uid || old.everInstalled) };
@@ -410,15 +457,21 @@ class ConstructionRuntime {
     L.slots = slots;
 
     // Delivered = physical stock in installed target chests. Carried = the
-    // builder's real inventory. Stock is their sum; nothing is virtual.
+    // living crew's real inventories. Stock is their sum; nothing is virtual.
     const delivered = {};
     for (const slot of bp.slots) {
       if (!slot.required || !CHESTS.has(validTargetType(slot))) continue;
       const l = L.slots[slot.id]; if (!l || l.state !== 'installed') continue;
-      const rec = world.deployables.get(l.uid); if (rec && rec.owner === site.owner) addCounts(delivered, storageCounts(rec));
+      const rec = world.deployables.get(l.uid); if (rec && crewSet.has(rec.owner)) addCounts(delivered, storageCounts(rec));
     }
     L.delivered = delivered;
-    L.carried = inventoryCounts(this.runtime.get(site.owner));
+    L.carriedBy = {};
+    L.carried = {};
+    for (const r of crewRecs) {
+      const counts = inventoryCounts(r);
+      L.carriedBy[r.id] = counts;
+      addCounts(L.carried, counts);
+    }
     L.stock = { ...L.delivered }; addCounts(L.stock, L.carried);
     const chests = this._siteChests(site);
     L.deliveredUid = chests.length ? chests[0].uid : null;
@@ -435,15 +488,18 @@ class ConstructionRuntime {
   // ---- demand + planning ---------------------------------------------------
   _wanted(site, options = {}) {
     const L = site.ledger, bp = site.blueprint, wanted = {};
-    // build_plan first so its craft operation is the first dependency-free op.
+    // Each living crew member keeps their own reusable build plan and crafted
+    // stone tools (bootstrap equipment, never deposited). Count the missing
+    // kits per member; build_plan first so its craft operation is the first
+    // dependency-free op for a fresh single-builder site.
+    const crew = options.empty ? [] : this._crewRecs(site);
+    const lanes = options.empty ? 1 : Math.max(1, crew.length);
     const planStock = options.empty ? 0 : ((L.stock && L.stock.build_plan) || 0);
-    if (options.forcePlan || planStock < 1) wanted.build_plan = 1;
-    // The two crafted stone tools are bootstrap equipment kept by the builder.
-    // Once carried they are stock (not wanted); if either is missing (fresh
-    // site or lost), the planner includes its 200 wood + 100 stone recipe.
+    const wantPlans = Math.max(options.forcePlan ? 1 : 0, lanes - planStock);
+    if (wantPlans > 0) wanted.build_plan = wantPlans;
     for (const tool of BOOTSTRAP_TOOLS) {
-      const carried = !options.empty && L.carried && L.carried[tool] > 0;
-      if (!carried) wanted[tool] = (wanted[tool] || 0) + 1;
+      const missing = options.empty ? 1 : crew.filter((r) => countInventory(r, tool) < 1).length;
+      if (missing > 0) wanted[tool] = (wanted[tool] || 0) + missing;
     }
     for (const part of bp.parts) {
       if (!options.empty && L.parts[part.id] && L.parts[part.id].state === 'installed') continue;
@@ -456,10 +512,10 @@ class ConstructionRuntime {
     }
     return wanted;
   }
-  _plan(site) {
+  _plan(site, rec = null) {
     const wanted = this._wanted(site, {});
-    const rec = this.runtime.get(site.owner);
-    const tools = { wood: pickWoodTool(rec), node: pickNodeTool(rec) };
+    const actor = rec || this.runtime.get(site.owner) || this._crewRecs(site)[0] || null;
+    const tools = { wood: pickWoodTool(actor), node: pickNodeTool(actor) };
     const planner = new ProductionPlanner({ stock: { ...site.ledger.stock }, tools });
     const plan = planner.plan(wanted);
     site.ledger.remaining = { items: wanted, rawNeeds: { ...plan.rawNeeds }, operations: clone(plan.operations), gaps: clone(plan.gaps), ok: plan.ok,
@@ -503,6 +559,7 @@ class ConstructionRuntime {
     return { ok: false, reason: pick && pick.reason || 'no_approach', blockedGates: pick && pick.blockedGates || [] };
   }
   _startOrder(site, rec, order) {
+    if (this._hasClaimKey(site, order.key)) return { ok: false, gap: 'claimed' };
     const board = this.runtime.jobs;
     const params = { siteId: site.id, kind: order.kind, key: order.key };
     const job = board.addJob({ type: 'construction', label: (site.name + ': ' + (order.label || order.kind)).slice(0, 100), priority: 30, plan: 'construction:' + site.id, params });
@@ -521,14 +578,14 @@ class ConstructionRuntime {
     return { ok: true, claimId: claimed.id };
   }
 
-  _monitor(site, rec) {
+  _monitor(site) {
     const board = this.runtime.jobs;
     for (const [id, claim] of Object.entries(site.ledger.claims)) {
       const job = board.get(id);
       if (!job) { delete site.ledger.claims[id]; this._event(site, 'claim_dropped', { claimId: id, key: claim.key }); continue; }
       if (job.status === 'done') { this._claimDone(site, claim, job); continue; }
       if (job.status === 'failed' || job.status === 'cancelled' || job.status === 'blocked') { this._claimFailed(site, claim, job, job.reason || job.status, null); continue; }
-      const task = this.room.botTask(job.assignee || site.owner);
+      const task = this.room.botTask(job.assignee || claim.botId || site.owner);
       if (!task || task.id !== job.runId) { board.fail(id, 'worker_task_lost'); this._claimFailed(site, claim, job, 'worker_task_lost', null); continue; }
       if (task.status === 'done') { board.complete(id, { runId: task.id, kind: claim.kind }); this._claimDone(site, claim, job); continue; }
       if (task.status === 'failed' || task.status === 'cancelled') { const reason = task.reason || task.status; board.fail(id, reason, { runId: task.id, detail: task.reasonDetail || null }); this._claimFailed(site, claim, job, reason, task); continue; }
@@ -550,16 +607,18 @@ class ConstructionRuntime {
     else if (claim.kind === 'smelt') site.stats.smelts++;
     else if (claim.kind === 'deliver') site.stats.deliveries++;
     else if (claim.kind === 'bootstrap_wood' || claim.kind === 'bootstrap_stone') {
-      const B = site.stats.bootstrap || (site.stats.bootstrap = { rockTreeHits: 0, rockStoneHits: 0, toolsCrafted: [], toolsEquipped: [], completedAt: null });
+      const { B, b } = this._bootStats(site, claim.botId || site.owner);
       const hits = (claim.meta && claim.meta.hits) || 0;
-      if (claim.kind === 'bootstrap_wood') B.rockTreeHits += hits; else B.rockStoneHits += hits;
+      if (claim.kind === 'bootstrap_wood') { B.rockTreeHits += hits; b.rockTreeHits += hits; } else { B.rockStoneHits += hits; b.rockStoneHits += hits; }
       this._event(site, claim.kind, { hits });
     } else if (claim.kind === 'bootstrap_craft') {
-      const B = site.stats.bootstrap || (site.stats.bootstrap = { rockTreeHits: 0, rockStoneHits: 0, toolsCrafted: [], toolsEquipped: [], completedAt: null });
+      const { B, b } = this._bootStats(site, claim.botId || site.owner);
       if (claim.meta && Array.isArray(claim.meta.tools)) {
         for (const t of claim.meta.tools) {
           if (!B.toolsCrafted.includes(t)) B.toolsCrafted.push(t);
           if (!B.toolsEquipped.includes(t)) B.toolsEquipped.push(t);
+          if (!b.toolsCrafted.includes(t)) b.toolsCrafted.push(t);
+          if (!b.toolsEquipped.includes(t)) b.toolsEquipped.push(t);
           this._event(site, 'bootstrap_tool_crafted', { tool: t });
         }
         this._event(site, 'bootstrap_tools_equipped', { tools: B.toolsEquipped.slice() });
@@ -601,9 +660,10 @@ class ConstructionRuntime {
     if (!l || l.state === 'installed') return null;
     const key = 'slot:' + slot.id;
     if ((L.skipUntil[key] || 0) > now) return null;
+    if (this._hasClaimKey(site, key)) return null;
     const host = L.parts[slot.pose.hostPartId];
     if (!host || host.state !== 'installed' || !host.uid) return null;
-    const hostRec = this.room.world.builds.get(host.uid); if (!hostRec || hostRec.owner !== site.owner) return null;
+    const hostRec = this.room.world.builds.get(host.uid); if (!hostRec || !this._crewSet(site).has(hostRec.owner)) return null;
     const type = validTargetType(slot);
     const wp = this._expectedSlot(site, slot);
     const withdraw = this._withdrawPlan(rec, { [type]: 1 }, chests);
@@ -644,6 +704,7 @@ class ConstructionRuntime {
     if (!l || l.state === 'installed') return null;
     const key = 'part:' + part.id;
     if ((L.skipUntil[key] || 0) > now) return null;
+    if (this._hasClaimKey(site, key)) return null;
     if (part.support) { const hs = L.parts[part.support.partId]; if (!hs || hs.state !== 'installed' || !hs.uid) return null; }
     if (countInventory(rec, 'build_plan') < 1 && ((L.stock && L.stock.build_plan) || 0) < 1) return null;
     const step = this._partBuildStep(site, part); if (!step) return null;
@@ -653,7 +714,7 @@ class ConstructionRuntime {
     const withdraw = this._withdrawPlan(rec, need, chests);
     if (!withdraw) return null;
     let host = null;
-    if (step.hostUid) { host = this.room.world.builds.get(step.hostUid); if (!host || host.owner !== site.owner) return null; }
+    if (step.hostUid) { host = this.room.world.builds.get(step.hostUid); if (!host || !this._crewSet(site).has(host.owner)) return null; }
     const layout = buildLayout(step, host, rec.player); if (!layout) return null;
     const pf = this._preflight(rec, layout.tx, layout.tz, layout.point, BUILD_REACH, 2.2, layout.standY, layout.avoidPoly ? { avoidPoly: layout.avoidPoly, avoidMargin: layout.avoidMargin } : {});
     if (!pf.ok) {
@@ -667,24 +728,29 @@ class ConstructionRuntime {
   _tryCraftOp(site, rec, op, chestUid, chests) {
     const recipe = rules.CRAFT_RECIPES.find((r) => r.id === op.recipeId);
     if (!recipe) return { ok: false, gap: 'unknown_recipe_' + op.recipeId };
+    const key = 'craft:' + op.recipeId;
+    if (this._hasClaimKey(site, key)) return null;
     const withdraw = this._withdrawPlan(rec, op.cost, chests);
     if (!withdraw) return null;
     const steps = [...withdraw.steps];
     for (let b = 0; b < op.batches; b++) steps.push({ type: 'action', action: 'craft', params: { recipeId: op.recipeId }, label: 'Craft ' + op.output + (op.batches > 1 ? ' ' + (b + 1) + '/' + op.batches : '') });
     if (chestUid) steps.push({ type: 'deposit', containerUid: chestUid, itemId: op.output, count: op.outputCount, label: 'Deliver ' + op.outputCount + ' ' + op.output });
-    return this._startOrder(site, rec, { kind: 'craft', key: 'craft:' + op.recipeId, label: 'Craft ' + op.outputCount + ' ' + op.output, steps });
+    return this._startOrder(site, rec, { kind: 'craft', key, label: 'Craft ' + op.outputCount + ' ' + op.output, steps });
   }
   _furnaceUid(site) {
+    const crewSet = this._crewSet(site);
     for (const slot of site.blueprint.slots) {
       if (!slot.required || validTargetType(slot) !== 'furnace') continue;
       const l = site.ledger.slots[slot.id]; if (!l || l.state !== 'installed' || !l.uid) continue;
       const rec = this.room.world.deployables.get(l.uid);
-      if (rec && rec.type === 'furnace' && rec.owner === site.owner) return l.uid;
+      if (rec && rec.type === 'furnace' && crewSet.has(rec.owner)) return l.uid;
     }
     return null;
   }
   _trySmeltOp(site, rec, op, chestUid, chests) {
     const furnaceUid = this._furnaceUid(site); if (!furnaceUid || !chestUid) return null;
+    const key = 'smelt:' + op.input + ':' + op.output;
+    if (this._hasClaimKey(site, key)) return null;
     const fuel = Math.ceil(Number(op.fuelWood) - 1e-9);
     const withdraw = this._withdrawPlan(rec, { [op.input]: op.batches, wood: fuel }, chests);
     if (!withdraw) return null;
@@ -697,7 +763,7 @@ class ConstructionRuntime {
       { type: 'unloadFurnace', furnaceUid, label: 'Unload furnace' },
       { type: 'deposit', containerUid: chestUid, itemId: op.output, count: op.outputCount, label: 'Deliver ' + op.outputCount + ' ' + op.output }];
     if (op.charcoalProduced > 0) steps.push({ type: 'deposit', containerUid: chestUid, itemId: 'charcoal', count: op.charcoalProduced, label: 'Deliver charcoal ' + op.charcoalProduced });
-    return this._startOrder(site, rec, { kind: 'smelt', key: 'smelt:' + op.input + ':' + op.output, label: 'Smelt ' + op.output, steps });
+    return this._startOrder(site, rec, { kind: 'smelt', key, label: 'Smelt ' + op.output, steps });
   }
   // ---- Slice B retrofit: rock-only bootstrap then stone-tool main gathering -
   // Every ordinary builder starts with only Rock + Torch. Before any base
@@ -715,6 +781,34 @@ class ConstructionRuntime {
     return { missingTools, hasPlan, woodNeed, stoneNeed,
       woodShort: Math.max(0, woodNeed - (inv.wood || 0)), stoneShort: Math.max(0, stoneNeed - (inv.stone || 0)),
       done: missingTools.length === 0 };
+  }
+  _bootStats(site, botId) {
+    const B = site.stats.bootstrap || (site.stats.bootstrap = { rockTreeHits: 0, rockStoneHits: 0, toolsCrafted: [], toolsEquipped: [], completedAt: null, byBot: {} });
+    if (!B.byBot || typeof B.byBot !== 'object') B.byBot = {};
+    const key = String(botId || site.owner);
+    let b = B.byBot[key];
+    if (!b) b = B.byBot[key] = { rockTreeHits: 0, rockStoneHits: 0, toolsCrafted: [], toolsEquipped: [], completedAt: null };
+    return { B, b, key };
+  }
+  _allBootstrapped(site) {
+    const crew = this._crewRecs(site);
+    return crew.length > 0 && crew.every((r) => this._bootstrapInfo(r).done);
+  }
+  _noteBootstrapComplete(site, rec) {
+    if (!this._bootstrapInfo(rec).done) return false;
+    const now = Date.now(), { B, b } = this._bootStats(site, rec.id);
+    for (const t of BOOTSTRAP_TOOLS) {
+      if (!B.toolsCrafted.includes(t)) B.toolsCrafted.push(t);
+      if (!B.toolsEquipped.includes(t)) B.toolsEquipped.push(t);
+    }
+    if (!b.completedAt) {
+      b.completedAt = now;
+      site.updatedAt = now;
+      this._event(site, 'bootstrap_complete', { botId: rec.id, tools: BOOTSTRAP_TOOLS.slice(), rockTreeHits: b.rockTreeHits, rockStoneHits: b.rockStoneHits });
+      this.runtime.record('construction:bootstrap_complete', { siteId: site.id, owner: site.owner, botId: rec.id, rockTreeHits: b.rockTreeHits, rockStoneHits: b.rockStoneHits });
+    }
+    if (this._allBootstrapped(site) && !B.completedAt) B.completedAt = now;
+    return true;
   }
   // Slice C: when no provisioned source is left, the builder may only use a
   // target it has actually perceived (knowledge) and must claim it before
@@ -808,16 +902,7 @@ class ConstructionRuntime {
   }
   _bootstrapDispatch(site, rec, now, chestUid) {
     const boot = this._bootstrapInfo(rec);
-    const S = site.stats.bootstrap || (site.stats.bootstrap = { rockTreeHits: 0, rockStoneHits: 0, toolsCrafted: [], toolsEquipped: [], completedAt: null });
-    if (boot.done) {
-      if (!S.completedAt) {
-        S.completedAt = Date.now(); S.toolsCrafted = BOOTSTRAP_TOOLS.slice(); S.toolsEquipped = BOOTSTRAP_TOOLS.slice();
-        site.updatedAt = Date.now();
-        this._event(site, 'bootstrap_complete', { tools: BOOTSTRAP_TOOLS.slice(), rockTreeHits: S.rockTreeHits, rockStoneHits: S.rockStoneHits });
-        this.runtime.record('construction:bootstrap_complete', { siteId: site.id, owner: site.owner, rockTreeHits: S.rockTreeHits, rockStoneHits: S.rockStoneHits });
-      }
-      return null;
-    }
+    if (boot.done) { this._noteBootstrapComplete(site, rec); return null; }
     if (boot.woodShort > 0) return this._tryBootstrapGather(site, rec, 'wood', boot.woodShort, chestUid);
     if (boot.stoneShort > 0) return this._tryBootstrapGather(site, rec, 'stone', boot.stoneShort, chestUid);
     if (!boot.hasPlan) {
@@ -842,7 +927,7 @@ class ConstructionRuntime {
     const missing = cover.find((c) => !this.room._cupboardAuthorized(c, rec.id));
     if (!missing) return null;
     const steps = [{ type: 'authorizeCupboard', cupboardUid: missing.uid, label: 'Authorize at Tool Cupboard' }];
-    return this._startOrder(site, rec, { kind: 'authorize_cupboard', key: 'authorize:' + missing.uid, label: 'Authorize at Tool Cupboard', steps });
+    return this._startOrder(site, rec, { kind: 'authorize_cupboard', key: 'authorize:' + missing.uid + ':' + rec.id, label: 'Authorize at Tool Cupboard', steps });
   }
 
   _tryGather(site, rec, plan, chestUid) {
@@ -964,7 +1049,7 @@ class ConstructionRuntime {
 
   _dispatch(site, rec) {
     const L = site.ledger, bp = site.blueprint, now = Date.now();
-    const plan = this._plan(site);
+    const plan = this._plan(site, rec);
     const chests = this._siteChests(site), chestUid = chests.length ? chests[0].uid : null;
     const requiredSlots = bp.slots.filter((s) => s.required);
     const storageSlots = requiredSlots.filter((s) => CHESTS.has(validTargetType(s)));
@@ -982,6 +1067,10 @@ class ConstructionRuntime {
     // self-authorization both precede every build/place order.
     const bootOrder = this._bootstrapDispatch(site, rec, now, chestUid);
     if (bootOrder) return bootOrder;
+    // A crew waits for every living member to finish their own rock -> stone
+    // tool bootstrap before any shared base work. This keeps the aggregate
+    // stock plan honest while each member gathers their own starter materials.
+    if (!this._allBootstrapped(site)) return { ok: false, gap: 'crew_bootstrapping' };
     const authOrder = this._authDispatch(site, rec);
     if (authOrder) return authOrder;
 
@@ -1012,7 +1101,7 @@ class ConstructionRuntime {
     // Priority 2: with a real site chest, deliver what the builder is carrying.
     if (chestUid) {
       const steps = this._deliverSteps(site, rec, chestUid);
-      if (steps && steps.length) return this._startOrder(site, rec, { kind: 'deliver', key: 'deliver:stock', label: 'Deliver carried materials', steps });
+      if (steps && steps.length) return this._startOrder(site, rec, { kind: 'deliver', key: 'deliver:stock:' + rec.id, label: 'Deliver carried materials', steps });
     }
 
     // Priority 3: bootstrap the required furnace (production station).
@@ -1073,14 +1162,14 @@ class ConstructionRuntime {
   tick() {
     if (!this.sites.size) return;
     for (const site of this.sites.values()) {
-      const rec = this.runtime.get(site.owner);
       this.reconcile(site);
       // Pre-retrofit (v1 / 1x1 hut / missing bag+cupboard) saved sites are
       // legacy records: kept for honest inspection only, paused, never
       // declared complete under the new package and never dispatched.
       if (site.legacy) { site.status = 'legacy'; site.paused = true; continue; }
-      if (!rec) { site.ledger.lastError = { reason: 'owner_missing', at: Date.now() }; continue; }
-      this._monitor(site, rec);
+      const crewRecs = this._crewRecs(site);
+      if (!crewRecs.length) { site.ledger.lastError = { reason: 'crew_missing', at: Date.now() }; continue; }
+      this._monitor(site);
       const complete = this._allInstalled(site);
       // A site is only declared complete once every physical piece is
       // installed AND the final order's WorkerRunner run has really ended.
@@ -1093,6 +1182,7 @@ class ConstructionRuntime {
           if (typeof this.room.changed === 'function') this.room.changed(true);
         }
         site.ledger.lastError = null;
+        site.ledger.gapsByBot = {};
         continue;
       }
       if (complete) continue; // final order finishing its recovery
@@ -1102,11 +1192,22 @@ class ConstructionRuntime {
         this.runtime.record('construction:reopened', { siteId: site.id, missingParts: Object.values(site.ledger.parts).filter((p) => p.state !== 'installed').map((p) => p.uid || p.type) });
       }
       if (site.status !== 'active' || site.paused) continue;
-      if (Object.keys(site.ledger.claims).length) continue;
-      if (rec.player.alive === false || !(rec.player.health > 0) || rec.player.onGround === false) continue;
-      if (this.runtime.actions.isBusy(rec.id) || this.runtime.worker.isActive(rec.id)) continue;
-      const res = this._dispatch(site, rec);
-      if (!res.ok) site.ledger.lastError = { gap: res.gap, at: Date.now() }; else site.ledger.lastError = null;
+      // Every idle living crew member may claim one concrete order this tick.
+      // Keys already in claims make concurrent dispatch mutually exclusive for
+      // a part, slot, recipe or known resource target.
+      for (const rec of crewRecs) {
+        if (rec.player.alive === false || !(rec.player.health > 0) || rec.player.onGround === false) continue;
+        if (this.runtime.actions.isBusy(rec.id) || this.runtime.worker.isActive(rec.id)) continue;
+        if (this.runtime.defense && typeof this.runtime.defense.isEngaged === 'function' && this.runtime.defense.isEngaged(rec.id)) continue;
+        const res = this._dispatch(site, rec);
+        if (res.ok) {
+          delete site.ledger.gapsByBot[rec.id];
+          site.ledger.lastError = null;
+        } else {
+          site.ledger.gapsByBot[rec.id] = { gap: res.gap, at: Date.now() };
+          site.ledger.lastError = { gap: res.gap, at: Date.now() };
+        }
+      }
     }
   }
 
@@ -1118,6 +1219,13 @@ class ConstructionRuntime {
       if (job && ['pending', 'ready', 'claimed', 'running'].includes(job.status)) board.cancel(id, reason);
       if (claim.botId && this.runtime.worker.isActive(claim.botId) && this.runtime.worker.isRunning(claim.botId)) this.room.botCancelTask(claim.botId, reason);
       delete site.ledger.claims[id];
+    }
+    // A crew member may be out on a discovery search triggered by a
+    // construction "search_for_<item>" gap. Pausing the site must stop that
+    // wandering too; yieldToCrew only cancels discovery-owned runs and never
+    // touches installed pieces, stock or unrelated worker jobs.
+    if (this.runtime.discovery && typeof this.runtime.discovery.yieldToCrew === 'function') {
+      try { this.runtime.discovery.yieldToCrew(this._crewIds(site), reason); } catch (e) { /* best-effort */ }
     }
     site.paused = true; site.status = site.legacy ? 'legacy' : 'paused'; site.updatedAt = Date.now();
     this._event(site, 'stopped', { reason });
@@ -1138,13 +1246,22 @@ class ConstructionRuntime {
     const parts = Object.entries(L.parts).map(([id, p]) => ({ id, type: p.type, role: p.role, storey: p.storey, state: p.state, uid: p.uid, supported: p.supported !== false }));
     const slots = Object.entries(L.slots).map(([id, s]) => ({ id, type: s.type, role: s.role, state: s.state, uid: s.uid }));
     const claims = Object.values(L.claims).map((c) => ({ ...c, jobStatus: (() => { const j = board.get(c.id); return j ? j.status : 'missing'; })() }));
+    const crewIds = this._crewIds(site);
+    const crewInfo = crewIds.map((id) => {
+      const r = this.runtime.get(id), boot = r ? this._bootstrapInfo(r) : null;
+      const carried = r ? inventoryCounts(r) : {};
+      return { id, name: r ? r.player.name : null, lead: id === site.owner, present: !!r,
+        alive: !!(r && r.player.alive !== false && r.player.health > 0),
+        bootstrapped: !!(boot && boot.done), missingTools: boot ? boot.missingTools : BOOTSTRAP_TOOLS.slice(),
+        carried, claims: claims.filter((c) => c.botId === id).map((c) => ({ id: c.id, kind: c.kind, key: c.key, label: c.label })) };
+    });
     return clone({ id: site.id, name: site.name, status: site.status, paused: site.paused, legacy: !!site.legacy, blueprintVersion: site.blueprint.version,
       bootstrap: site.stats.bootstrap || null,
-      owner: site.owner, origin: site.origin || 'direct', temporary: !!site.temporary, requestedBy: site.requestedBy || null, style: site.blueprint.style, seed: site.blueprint.seed, title: site.blueprint.title,
+      owner: site.owner, crew: crewIds, crewInfo, origin: site.origin || 'direct', temporary: !!site.temporary, requestedBy: site.requestedBy || null, style: site.blueprint.style, seed: site.blueprint.seed, title: site.blueprint.title,
       placement: site.placement, sources: site.sources, createdAt: site.createdAt, updatedAt: site.updatedAt, stats: site.stats,
       progress: { partsInstalled: parts.filter((p) => p.state === 'installed').length, partsTotal: parts.length, slotsInstalled: slots.filter((s) => s.state === 'installed').length, slotsTotal: slots.length },
-      ledger: { parts, slots, delivered: L.delivered, carried: L.carried, stock: L.stock, required: L.required, remaining: L.remaining, claims,
-        navigationBlocks: L.navigationBlocks, failures: L.failures.slice(-8), removals: L.removals, events: L.events.slice(-20), lastError: L.lastError, reconciledAt: L.reconciledAt } });
+      ledger: { parts, slots, delivered: L.delivered, carried: L.carried, carriedBy: L.carriedBy || {}, stock: L.stock, required: L.required, remaining: L.remaining, claims,
+        gapsByBot: L.gapsByBot || {}, navigationBlocks: L.navigationBlocks, failures: L.failures.slice(-8), removals: L.removals, events: L.events.slice(-20), lastError: L.lastError, reconciledAt: L.reconciledAt } });
   }
   describe(siteId) {
     const s = this.snapshot(siteId); if (!s) return null;
@@ -1158,11 +1275,17 @@ class ConstructionRuntime {
     const raw = s.ledger.remaining && s.ledger.remaining.rawNeeds ? Object.entries(s.ledger.remaining.rawNeeds).map(([k, v]) => k + ' ' + v).join(', ') : '';
     const ops = s.ledger.remaining && s.ledger.remaining.operations ? s.ledger.remaining.operations.map((o) => o.kind + ':' + (o.output || o.input)).slice(0, 6).join(' → ') : '';
     let text = 'Construction ' + s.id + ' [' + s.status + '] ' + s.style + ' "' + s.title + '" seed=' + s.seed + ': pieces ' + parts + ', deployables ' + slotsN + '. ';
-    text += 'Builder ' + s.owner + ' carries: ' + carried + '. Site chest stock (delivered): ' + delivered + '. ';
+    if (s.crew && s.crew.length > 1) {
+      text += 'Crew (' + s.crew.length + '): ' + s.crewInfo.map((c) => c.id + (c.lead ? ' [lead]' : '') + (c.alive ? '' : ' [down]') + (c.bootstrapped ? '' : ' [bootstrapping]')).join(', ') + '. ';
+      text += 'Crew carries: ' + carried + '. Site chest stock (delivered): ' + delivered + '. ';
+    } else {
+      text += 'Builder ' + s.owner + ' carries: ' + carried + '. Site chest stock (delivered): ' + delivered + '. ';
+    }
     if (claim) text += 'Current work order: ' + claim + '. ';
     else if (s.ledger.lastError) text += 'Waiting: ' + (s.ledger.lastError.gap || s.ledger.lastError.reason || '') + '. ';
     const boot = s.bootstrap;
     if (boot && !boot.completedAt) text += ' Bootstrap: rock-only gathering until Stone Axe + Stone Pickaxe are crafted and equipped (rock tree hits ' + boot.rockTreeHits + ', rock stone hits ' + boot.rockStoneHits + '). ';
+    else if (boot && s.crew && s.crew.length > 1) text += ' Bootstrap: all ' + s.crew.length + ' crew members crafted + equipped Stone Axe + Stone Pickaxe (total rock tree hits ' + boot.rockTreeHits + ', rock stone hits ' + boot.rockStoneHits + '). ';
     if (raw && s.status !== 'complete') text += 'Raw still to gather: ' + raw + '. ';
     if (ops && s.status !== 'complete') text += 'Production: ' + ops + '. ';
     const missing = s.ledger.parts.filter((p) => p.state !== 'installed').length;
@@ -1173,7 +1296,7 @@ class ConstructionRuntime {
   }
 
   exportState() {
-    return [...this.sites.values()].map((s) => ({ id: s.id, name: s.name, owner: s.owner, origin: s.origin || 'direct', temporary: !!s.temporary, requestedBy: s.requestedBy || null, legacy: !!s.legacy, blueprint: clone(s.blueprint), placement: { ...s.placement }, sources: clone(s.sources),
+    return [...this.sites.values()].map((s) => ({ id: s.id, name: s.name, owner: s.owner, crew: this._crewIds(s).slice(), origin: s.origin || 'direct', temporary: !!s.temporary, requestedBy: s.requestedBy || null, legacy: !!s.legacy, blueprint: clone(s.blueprint), placement: { ...s.placement }, sources: clone(s.sources),
       sourceCatalog: clone({ trees: (s.sourceCatalog && s.sourceCatalog.trees) || [], resources: (s.sourceCatalog && s.sourceCatalog.resources) || [], hemp: (s.sourceCatalog && s.sourceCatalog.hemp) || [] }),
       createdAt: s.createdAt, updatedAt: s.updatedAt, status: s.status, paused: s.paused, speed: s.speed, stats: clone(s.stats) }));
   }
@@ -1187,6 +1310,10 @@ class ConstructionRuntime {
       const p = r.placement || {}; const placement = { x: Number(p.x), z: Number(p.z), yaw: Number(p.yaw) || 0, baseY: Number(p.baseY) };
       if (![placement.x, placement.z, placement.yaw, placement.baseY].every(Number.isFinite)) continue;
       const owner = typeof r.owner === 'string' && this.runtime.get(r.owner) ? r.owner : null;
+      let crew = Array.isArray(r.crew) ? [...new Set(r.crew.map((id) => String(id)).filter((id) => !!this.runtime.get(id)))] : [];
+      if (owner && !crew.includes(owner)) crew.unshift(owner);
+      if (!crew.length && owner) crew = [owner];
+      if (crew.length > MAX_CREW) crew = crew.slice(0, MAX_CREW);
       const sourceCatalog = r.sourceCatalog && typeof r.sourceCatalog === 'object' ? clone(r.sourceCatalog) : { trees: [], resources: [], hemp: [] };
       if (!Array.isArray(sourceCatalog.trees)) sourceCatalog.trees = [];
       if (!Array.isArray(sourceCatalog.resources)) sourceCatalog.resources = [];
@@ -1199,7 +1326,7 @@ class ConstructionRuntime {
       const savedStats = r.stats && typeof r.stats === 'object' ? r.stats : {};
       const stats = { ordersStarted: 0, ordersDone: 0, ordersFailed: 0, gathers: 0, crafts: 0, smelts: 0, deliveries: 0, partsInstalled: 0, slotsInstalled: 0, removals: 0, reopened: 0, approachBlocks: 0, completedAt: null,
         ...savedStats, bootstrap: { rockTreeHits: 0, rockStoneHits: 0, toolsCrafted: [], toolsEquipped: [], completedAt: null, ...(savedStats.bootstrap && typeof savedStats.bootstrap === 'object' ? savedStats.bootstrap : {}) } };
-      const site = { id, name: String(r.name || id).slice(0, 80), owner: owner || String(r.owner || ''), blueprint: bp, placement,
+      const site = { id, name: String(r.name || id).slice(0, 80), owner: owner || crew[0] || String(r.owner || ''), crew, blueprint: bp, placement,
         sources: this.normalizeSources(r.sources, sourceCatalog), sourceCatalog, createdAt: Number(r.createdAt) || Date.now(), updatedAt: Number(r.updatedAt) || Date.now(),
         legacy,
         status: legacy ? 'legacy' : (r.status === 'complete' ? 'complete' : (r.paused ? 'paused' : 'active')),
@@ -1208,7 +1335,7 @@ class ConstructionRuntime {
         requestedBy: typeof r.requestedBy === 'string' && r.requestedBy ? r.requestedBy.slice(0, 64) : null,
         stats };
       this._initLedger(site);
-      site.ledger.required = blueprintDemand(bp);
+      site.ledger.required = blueprintDemand(bp, Math.max(1, crew.length));
       this.sites.set(id, site);
       const m = /^build-(\d+)$/.exec(id); if (m) this.nextSiteSeq = Math.max(this.nextSiteSeq, Number(m[1]) + 1);
       // Rebuild progress ONLY from real world records; saved ledger labels and
@@ -1221,4 +1348,4 @@ class ConstructionRuntime {
   }
 }
 
-module.exports = { ConstructionRuntime, fitBlueprintToSite, blueprintDemand, pointInPoly };
+module.exports = { ConstructionRuntime, fitBlueprintToSite, blueprintDemand, pointInPoly, MAX_CREW };
