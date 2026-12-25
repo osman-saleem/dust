@@ -13,6 +13,12 @@ const terrain = require('../../shared/terrain-height');
 const { TARGET_MAX_AGE_MS, RECORD_TTL_MS } = require('./knowledge');
 
 const POLICY = rules.SURVIVAL_POLICY || { lowNeedEnter: 35, lowNeedExit: 60, foodSearchEnter: 55, berryReserve: 2 };
+// An exploration trip is a real walk, not a retry timer. Failed searches are
+// failed trips too: back off before asking for another one so a rejected goal
+// can never restart/fail on every server tick (and spam worker:task updates).
+const EXPLORE_RETRY_MS = 2000;
+const EXPLORE_RECALL_LIMIT = 4;
+const EXPLORE_RECALL_STANDOFF = 1.8;
 function finite(n) { return Number.isFinite(Number(n)); }
 function hashText(s) { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0) / 4294967296; }
 function count(rec, id) { return rec.inventory.filter((s) => s && s.id === id).reduce((n, s) => n + s.count, 0); }
@@ -28,11 +34,12 @@ class DiscoveryRuntime {
     this.jobs = new Map();         // botId -> { runId, key, item } self-directed gather
     this.survival = new Map();     // botId -> { phase:'eat', actionId, resumeRunId, startedAt, eaten }
     this.lastObserve = new Map();
+    this.nextExploreAt = new Map(); // botId -> earliest ms for another search start
     this.nextSeq = 1;
     this.stats = { observes: 0, explores: 0, exploreFailures: 0, gatherJobs: 0, gatherJobsDone: 0, gatherJobsFailed: 0, haulJobs: 0, haulJobsDone: 0, haulJobsFailed: 0, preempts: 0, berriesEaten: 0, resumed: 0, decisions: 0 };
   }
   reset() {
-    this.autonomous.clear(); this.searches.clear(); this.jobs.clear(); this.survival.clear(); this.lastObserve.clear();
+    this.autonomous.clear(); this.searches.clear(); this.jobs.clear(); this.survival.clear(); this.lastObserve.clear(); this.nextExploreAt.clear();
     this.nextSeq = 1;
     this.stats = { observes: 0, explores: 0, exploreFailures: 0, gatherJobs: 0, gatherJobsDone: 0, gatherJobsFailed: 0, haulJobs: 0, haulJobsDone: 0, haulJobsFailed: 0, preempts: 0, berriesEaten: 0, resumed: 0, decisions: 0 };
   }
@@ -175,14 +182,34 @@ class DiscoveryRuntime {
   }
 
   // ---- exploration ----------------------------------------------------------
+  // A remembered item's (x,z) is the item's own centre, which sits inside its
+  // collider and is refused by the obstacle-aware navigator as goal_blocked.
+  // Choose a reachable standing point in the neighbourhood instead: arriving
+  // there is what lets perception refresh the record and the next tick decide
+  // whether the item is still there. The legacy non-shared arena keeps the raw
+  // point (it has no obstacle overlay and no approach planner).
+  _exploreStandPoint(rec, x, z, standoff) {
+    const acts = this.runtime.activities;
+    if (!acts || !acts.enabled) return { ok: true, x, z };
+    const pick = acts.chooseApproach(rec, x, z, [x, rec.player.y, z], 10, standoff, undefined, {});
+    if (!pick || !pick.ok) return { ok: false, reason: pick && pick.reason || 'no_approach' };
+    return { ok: true, x: pick.goal.x, z: pick.goal.z };
+  }
+
   _exploreGoal(rec, item) {
     const k = this.runtime.knowledge, id = rec.id;
     // Prefer a stale remembered location for the needed item: route there and
     // look again (an old sighting is a destination, never a live target).
     if (item) {
-      const old = k.recall(id, { item, maxAgeMs: RECORD_TTL_MS }).filter((r) => r.ageMs > TARGET_MAX_AGE_MS)
-        .sort((a, b) => Math.hypot(a.x - rec.player.x, a.z - rec.player.z) - Math.hypot(b.x - rec.player.x, b.z - rec.player.z))[0];
-      if (old) return { x: old.x, z: old.z, cell: 'recall:' + old.key, remembered: true };
+      const stale = k.recall(id, { item, maxAgeMs: RECORD_TTL_MS }).filter((r) => r.ageMs > TARGET_MAX_AGE_MS)
+        .sort((a, b) => Math.hypot(a.x - rec.player.x, a.z - rec.player.z) - Math.hypot(b.x - rec.player.x, b.z - rec.player.z));
+      // Try the nearest few. A point that cannot be approached is remembered
+      // against that sighting so the next tick does not plan it all over again.
+      for (const old of stale.slice(0, EXPLORE_RECALL_LIMIT)) {
+        const reach = this._exploreStandPoint(rec, old.x, old.z, EXPLORE_RECALL_STANDOFF);
+        if (reach.ok) return { x: reach.x, z: reach.z, cell: 'recall:' + old.key, remembered: true, failKey: old.key, lookAt: [old.x, old.z] };
+        k.fail(id, old.key, reach.reason || 'no_approach', 30000);
+      }
     }
     const seq = this.nextSeq++;
     const p = rec.player;
@@ -196,17 +223,29 @@ class DiscoveryRuntime {
       if (Math.abs(x) > 9000 || Math.abs(z) > 9000) continue;
       let hgt = NaN; try { hgt = Number(terrain.sampleTerrain(x, z)); } catch (e) { hgt = NaN; }
       if (!finite(hgt) || hgt <= 0.25) continue; // dry land only; never route into the sea
-      return { x, z, cell: 'ring:' + Math.round(x) + ',' + Math.round(z) };
+      // The pseudo-random point is only a wish. Let the shared navigator find
+      // a free, reachable standing point near it, instead of handing the walker
+      // a point inside a tree/node collider only to fail with goal_blocked.
+      const reach = this._exploreStandPoint(rec, x, z, 0.6);
+      if (!reach.ok) continue;
+      const cell = 'ring:' + Math.round(x) + ',' + Math.round(z);
+      return { x: reach.x, z: reach.z, cell, failKey: 'explore:' + cell };
     }
     return null;
   }
   _startExplore(rec, now, reason, item) {
     if (this.searches.has(rec.id)) return false;
+    if (now < (this.nextExploreAt.get(rec.id) || 0)) return false;
     if (this.runtime.actions.isBusy(rec.id) || this.runtime.worker.isActive(rec.id)) return false;
     const goal = this._exploreGoal(rec, item);
-    if (!goal) return false;
+    if (!goal) { this.nextExploreAt.set(rec.id, now + EXPLORE_RETRY_MS); return false; }
     const res = this.room.botRunScript(rec.id, { name: 'explore ' + (item || 'area'), speed: 2.4, steps: [{ type: 'goto', x: goal.x, z: goal.z }] });
-    if (!res || !res.ok) { this.stats.exploreFailures++; this.runtime.knowledge.fail(rec.id, 'explore:' + goal.cell, res && res.reason || 'explore_failed', 15000); return false; }
+    if (!res || !res.ok) {
+      this.stats.exploreFailures++;
+      this.runtime.knowledge.fail(rec.id, goal.failKey || ('explore:' + goal.cell), res && res.reason || 'explore_failed', 5000);
+      this.nextExploreAt.set(rec.id, now + EXPLORE_RETRY_MS);
+      return false;
+    }
     this.searches.set(rec.id, { runId: res.runId, goal, reason, item: item || null, startedAt: now, seq: this.nextSeq });
     this.stats.explores++;
     this.runtime.record('discovery:explore_started', { botId: rec.id, reason, item: item || null, goal: [goal.x, goal.z] });
@@ -217,12 +256,20 @@ class DiscoveryRuntime {
     if (!s) return false;
     const task = this.room.botTask(rec.id);
     if (task && task.id === s.runId && task.status === 'running') {
-      if (now - s.startedAt > 60000) { this.room.botCancelTask(rec.id, 'explore_timeout'); this.runtime.knowledge.fail(rec.id, 'explore:' + s.goal.cell, 'explore_timeout', 10000); this.searches.delete(rec.id); }
+      if (now - s.startedAt > 60000) {
+        this.room.botCancelTask(rec.id, 'explore_timeout');
+        this.runtime.knowledge.fail(rec.id, s.goal.failKey || ('explore:' + s.goal.cell), 'explore_timeout', 10000);
+        this.nextExploreAt.set(rec.id, now + EXPLORE_RETRY_MS);
+        this.searches.delete(rec.id);
+      }
       return true;
     }
     this.searches.delete(rec.id);
     this.runtime.knowledge.observe(rec.id);
-    if (!task || task.id !== s.runId || task.status !== 'done') this.runtime.knowledge.fail(rec.id, 'explore:' + s.goal.cell, task && task.reason || 'explore_failed', 5000);
+    if (!task || task.id !== s.runId || task.status !== 'done') {
+      this.runtime.knowledge.fail(rec.id, s.goal.failKey || ('explore:' + s.goal.cell), task && task.reason || 'explore_failed', 5000);
+      this.nextExploreAt.set(rec.id, now + EXPLORE_RETRY_MS);
+    }
     return false;
   }
 

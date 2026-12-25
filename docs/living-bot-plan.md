@@ -635,6 +635,20 @@ together.
   perception range and knowledge rules are unchanged. A crew can therefore
   start on a resource-free pad, walk outward, discover real resources and
   bootstrap; no omniscient map is handed to bots.
+- **Owner-trial deadlock fix (2026-12-24 evening): stale recall no longer aims
+  inside the remembered node.** A crew waiting on `search_for_stone` recalled
+  a stale stone sighting and sent `goto` to its exact centre; with the live
+  obstacle overlay that centre is inside the node's own collider, so navigation
+  answered `goal_blocked`. The failed-trip entry used a key the recall path
+  never read, and the explore was restarted on the next tick (~25 failed
+  starts/second/bot) until the 15-minute record TTL expired. Discovery now
+  chooses a reachable stand-off around the stale point through the shared
+  `activities.chooseApproach`, refreshes the record through ordinary 32 m LOS
+  perception, records failure against the sighting's own key, backs off 2 s
+  before another explore start, and validates ring-fallback goals through the
+  same approach planner. The captured live deadlock state replays to a complete
+  48/48 + 6/6 base in a simulated 158 s under the fix; see the D.5 fix note in
+  `README.md` and `dbg/crew_unstick_unit.js`.
 - **Boundaries.** `/buildrequest` remains the single-builder path. The site
   location is still chosen by the operator's aim (not autonomous site
   selection), crews are construction groups on a site (not persistent factions
@@ -644,10 +658,12 @@ together.
   strategy, raids, group variety and home defence remain Slice E/F.
 
 **Verification:** `node dbg/work_crews_unit.js` **10/10**, full unit sweep
-**53/53** exit 0 zero FAIL lines, real-Edge `node dbg/work_crews_browser.js`
-**4/4**, required browser suite **163/163** on an own isolated server. Details
-and exact commands are in `README.md` and the append-only `todo-progress.md`
-entry.
+**54/54** exit 0 zero FAIL lines (adds `dbg/crew_unstick_unit.js` **6/6** for
+the stale-recall deadlock fix), real-Edge `node dbg/work_crews_browser.js`
+**4/4**, required browser suite **163/163** on an own isolated server. The
+captured 17:38:44 deadlock snapshot replays to a complete 48/48 + 6/6 base in a
+simulated 158 s. Details and exact commands are in `README.md` and the
+append-only `todo-progress.md` entry.
 
 ### Slice E — Scouting, raid decisions and adaptive raids
 

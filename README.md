@@ -4424,7 +4424,11 @@ all the work.
   `task2_item_models` **37/37**, `task3_furnace` **72/72**,
   `task13_multiplayer` **40/40** = **163/163**, all exit 0; own server
   stopped and port confirmed closed. The owner's 8021 server/state was never
-  touched.
+  touched. After the owner-trial deadlock fix below, `node
+  dbg/crew_unstick_unit.js` **6/6**, the full unit sweep **54/54**, and a fresh
+  real-Edge `node dbg/work_crews_browser.js` **4/4** all re-ran green; the
+  required suite re-ran **163/163** (14/14, 37/37, 72/72, 40/40) on an
+  isolated port-8171 server, which was then stopped and confirmed closed.
 - **Boundaries.** `/buildrequest` remains the single-builder path; crew members
   are excluded from a second assignment. Site location is still operator-aimed
   (not autonomous site selection). The crew is a construction-site group, not
@@ -4435,6 +4439,43 @@ all the work.
   no chat `/buildresume` (existing `room.resumeConstructionSite` resumes).
   Scouting, strategy, raids, individual traits and home defence remain Slice
   E/F.
+- **Owner-trial deadlock fix: stale recalls aimed inside the remembered node
+  (2026-12-24 evening).** In the owner's first 4-bot lodge trial the crew
+  finished 13 foundations + the site chest, then all four showed
+  `Stalled — goal_blocked` at `search_for_stone` (stock wood 9170, stone 164;
+  still needed stone 36 + cloth 30). Cause: construction asked discovery to
+  explore for stone; `_exploreGoal` preferred the nearest **stale** sighting
+  (the nearly-depleted `stone-416`, last seen ~10 minutes earlier) and issued
+  `goto` to the resource's exact remembered `(x,z)`. With the live client's
+  obstacle overlay, that centre sits inside the node's own collider and the
+  layered navigator correctly answers `goal_blocked`. `_searchTick` recorded
+  the failure under `explore:recall:<key>`, a key `_exploreGoal` never checked,
+  and `tick()` asked again on the very next tick: ~25 failed starts/second/bot,
+  over 10,000 attempts each, zero movement and a `worker:task` storm. The
+  familiar workaround (moving stock into the chest) only helped when it covered
+  the raw shortfall and cleared the `search_for_stone` gap; it did not fix the
+  loop. The live bots only started moving again at **17:39:57**, when the stale
+  record hit its 15-minute knowledge TTL and recall fell back to random rings;
+  the live run then finished by itself (48/48 pieces + 6/6 deployables,
+  17:46:31).
+  **Fix (`server/agents/discovery.js`):** stale-recall trips now pick a
+  reachable stand-off around the remembered point through the existing
+  `activities.chooseApproach` (which tests the real overlay/body fit), walk
+  there, and let ordinary 32 m LOS perception refresh or invalidate the record
+  — no omniscient target read, no rules change. A failed trip is recorded
+  against the sighting's own `resource:*`/`tree:*`/`hemp:*` key, so `recall`
+  and `candidates` skip it, and every failed explore waits a 2 s retry backoff
+  (`nextExploreAt`) before another start; timeouts use the same key. Ring
+  fallback goals also pass through `chooseApproach` (a blocked random wish is
+  rejected instead of handed to the walker). Covered by
+  `dbg/crew_unstick_unit.js` **6/6** and a replay of the captured 17:38:44
+  deadlock state under the patched code: four bots walked to the reachable
+  stand-off immediately, refreshed the stone sighting through their own
+  perception at 22 s, claimed stone/cloth at 34.5 s, installed the first new
+  piece at 90.4 s and completed 48/48 pieces + 6/6 deployables in a simulated
+  158 s with 0 explore failures (3,004 `worker:task` messages total, versus
+  960 in 4 s in the loop). The owner's running 8021 process/state was not
+  modified or restarted.
 
 ## Persistent world state
 
