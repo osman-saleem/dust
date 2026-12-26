@@ -147,7 +147,7 @@ const BUILD = {
 {
   const [sx, , sz] = SPAWN;
   pos.set(sx, sampleTerrain(sx, sz), sz);
-  yaw = Math.atan2(sx - cabin.x, sz - cabin.z); // start facing the cabin
+  yaw = Math.atan2(sx - cabin.x, sz - cabin.z); // start facing the open spawn meadow (former cabin site)
   headYaw = yaw;
 }
 

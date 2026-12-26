@@ -7298,6 +7298,44 @@ trips (≥6 attempts; physical stock still equals delivered, stone/metal/ore/
 charcoal exact); B6b counts fresh gather attempts as completed gathers +
 cancelled trips whose carried wood is then really delivered.
 
+### Spawn cabin removed permanently (owner follow-up, 2026-12-25)
+
+Owner asked to remove the log cabin at the spawn permanently ("I don't need it
+any more") and start a fresh-state server with two 4-bot teams already moving
+along their progression. The cabin was purely a client-side procedural prop
+in `client/stages/03-cabin-ground-foliage.js`; it is now not built at all:
+
+- `const cabin` is only a deterministic terrain-selected **spawn anchor**
+  (`{x,z,yaw,cs,sn,plat,low,removed:true}`) used for initial/respawn facing and
+  the old coordinates used by spawn/clearing/debug code. There is no cabin
+  group/mesh, no materials, no fireplace/fire light, no foundation/platform
+  floor regions, no door/window/table/stool meshes, and no type-4 colliders
+  (live check: colliders 33029→32630, t4 391→**0**, floorRegions 316→**0**,
+  `cabin.fireLight`/`cabin.group` false).
+- The 30 m open spawn meadow (`cabinClears`, around the old anchor x234.62
+  z115.06) and scenery/respawn exclusions are kept so the player spawns in a
+  clean open clearing instead of inside dense forest. The spawn point itself is
+  unchanged (210.62, 96.45, 115.06); initial/respawn yaw still faces the open
+  meadow/old site.
+- `client/stages/10-building-placement.js`: the old log-cabin footprint veto
+  ("the cabin is here", `cabinPoly`) is removed. The old cabin site is ordinary
+  buildable ground now; verified by a real typed `/basegen hut` at (233.9,
+  93.4, 115.1) in a throwaway room (`Generated Compact hut ... Placed at
+  233.9, 93.4, 115.1`), with zero page/console errors.
+- Spawn screenshot with no cabin (open meadow/forest, HUD only):
+  `.qwen/live/shots/cabin-removed-spawn.png`; old-site hut check:
+  `.qwen/live/shots/cabin-old-site-build.png`.
+
+Fresh-state server started after wiping the worktree `.dust/state.json`;
+`/team_create 4 alpha` + `/team_create 4 bravo`, both `/teambuild <team> tower
+revamp-bench-v1` accepted as Stepped watchtower (115 pieces + 12 deployables),
+`/strategy auto alpha on` + `/strategy auto bravo on`. At 2026-12-25 20:00:28
+both sites were active with 4 live orders each and all eight bots moving
+(alpha at 588,234 staging → 588,208 target; bravo at 396,336 → 412,304;
+200.5 m between bases); server PID **125176** on 8021. This is the live state
+left for the owner to join and watch (owner state copy is fresh, not the
+previous trials).
+
 ### Verification (this round)
 
 - **Independent 6-bot tower benchmark** (`node dbg/crew_revamp_bench.js`,
