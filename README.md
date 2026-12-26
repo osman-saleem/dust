@@ -7385,7 +7385,8 @@ previous trials).
   `armament_idle_unit.js` **8/8**, `gather_reconcile_unit.js` **10/10**.
 - **Final full sequential `dbg/*_unit.js` sweep after all round-2 edits: 80/80
   probes exit 0, zero FAIL lines** (`.qwen/lead_sweep5/summary.txt` in the
-  worktree; includes the two new probes).
+  worktree; includes the two new probes). Re-run after the spawn-cabin removal:
+  **80/80 probes exit 0, zero FAIL lines** (`.qwen/lead_sweep6/summary.txt`).
 - Real **browser/Edge required suite was not run**: port 8021 and the owner's
   live server/state occupied the single shared slot throughout; no server we
   started was left running. The packed-furniture layouts were verified by

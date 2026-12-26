@@ -3616,3 +3616,82 @@ screenshots + `/buildstatus` + real server/world state). Residuals documented
 in README: real furnace `Wait for sulfur` stationary WORKING step; 5 bots on
 auto forage at the end of the post-completion window (hungry, moving, not
 DONE); alpha 46 s slower than trial 1 due smaller endgame wood batches.
+
+---
+
+## 2026-12-25 — Spawn cabin removed permanently + fresh-state live teams for owner
+
+**Branch/worktree:** `feature/bot-work-revamp`, `.qwen/worktrees/bot-work-revamp`.
+Commit **`f5e11da`** ("Remove the spawn log cabin permanently") + this ledger
+commit. Owner-trial only; primary untouched (owner's `shared/game-rules.js`
+tweak remains), `master` not merged/pushed.
+
+**Owner request:** remove the cabin from the spawn permanently ("I don't need
+it any more"), start a server on a fresh `state.json`, spawn two teams of 4 and
+get them going along their progressions; owner will join and watch.
+
+**Cabin removal (client-only procedural prop; no server/save schema change):**
+- `client/stages/03-cabin-ground-foliage.js`: the entire procedural cabin IIFE
+  (group/mesh, materials, stone foundation/platform & floorRegions, doorsteps,
+  log walls, roof, door/window, fireplace/fire light, table/stools/shelf,
+  collision boxes/circles, t4 cabin-boxes) is gone. `cabin` is now only the
+  deterministic terrain-selected **spawn anchor** `{x,z,yaw,cs,sn,plat,low,
+  removed:true}` used for initial/respawn facing and old clearing/debug
+  coordinates. No cabin geometry, platform, fire light or type-4 colliders are
+  built. `cabinClears` (30 m radius around old anchor x234.62 z115.06) is kept
+  as the **open spawn meadow** so the player spawns in an open clearing rather
+  than inside dense forest; scenery/respawn exclusions continue to use it.
+  Header/clearing comments updated; 06-player-input comment updated.
+- `client/stages/10-building-placement.js`: removed the old `cabinPoly` /
+  "the cabin is here" build-footprint veto; the old cabin site is ordinary
+  buildable ground.
+- Browser verification (headless Edge against live server, room `cabintest`):
+  before → after: colliders 33029→32630, type-4 cabin boxes 391→**0**,
+  floorRegions 316→**0**, `cabin.removed:true`, `cabin.group`/`cabin.fireLight`
+  false, player spawn unchanged (210.62,96.45,115.06), initial yaw -1.571
+  toward open meadow, zero page/console errors. Spawn screenshot with no cabin:
+  `.qwen/live/shots/cabin-removed-spawn.png`. Real typed `/basegen hut` at the
+  old site placed successfully (`Generated Compact hut ... Placed at 233.9,
+  93.4, 115.1`), proving the ban is gone; screenshot
+  `.qwen/live/shots/cabin-old-site-build.png`. The throwaway `cabintest` room
+  was wiped before the final fresh start.
+- **Clean full unit sweep after cabin removal: 80/80 probes exit 0, zero FAIL
+  lines** (`.qwen/lead_sweep6/summary.txt`), same 80 as round 2. `node --check`
+  on all three edited client stages OK. (The cabin is client-rendered, so unit
+  probes do not exercise its visuals; the live headless-Edge check above is the
+  evidence. Older `dbg/cabin.js` / browser probes that deliberately expect the
+  old cabin mesh/platform were not rewritten; `cabin` anchor name/fields are
+  kept so coordinate-based spawn/view code keeps working.)
+
+**Fresh server + live teams left for owner to watch:**
+- Trial-3 server PID 129056 stopped; its final state backed up to
+  `.qwen/revamp/state-trial3-final.json`; worktree `.dust/state.json` wiped;
+  fresh revamp server started **PID 125176** at 20:00:08 on 8021 from this
+  worktree (`state.json` created fresh, room `main`). Original owner state
+  backup remains `.qwen/revamp/state-before-wipe-1648.json`.
+- Setup via real typed commands in `main`: `/team_create 4 alpha` +
+  `/team_create 4 bravo`; `/teambuild alpha tower revamp-bench-v1` +
+  `/teambuild bravo tower revamp-bench-v1` (both accepted as Stepped
+  watchtower: 115 pieces + 12 required deployables); `/strategy auto alpha on`
+  + `/strategy auto bravo on`. Bases are **200.5 m apart**: alpha target
+  588,208 (staging 588,234; centre ~595.3,209.9), bravo target 412,304
+  (staging 396,336; centre ~419.3,305.9). Player can `/noclip` and fly
+  east/northeast; `/buildstatus build-1|build-2` and `/strategy status` work
+  from spawn.
+- **Keeper client:** Dust rooms stop their timer when empty, so a quiet
+  headless spectator stays connected as `LeadWatcher` (keeper PID **126576**,
+  script `.qwen/live/keeper.js`, log `.qwen/live/keeper.log`) — no chat, no
+  movement, no bot interference. It keeps `main` ticking so the teams progress
+  before/while the owner joins; owner can join normally as their own player.
+  Measured: at 20:01:49 parts 1/230; 20:03:49 parts 30, dep 3; 20:05:34 parts
+  **81/230**, dep 14, alpha orders 81/69/fail4, bravo 80/71/fail1, all eight
+  bots moving/working (hunger 66–82). Both towers and armament/strategy
+  progression continue live after this handoff. For the new client (no cabin),
+  refresh/hard-reload `http://localhost:8021` in the browser.
+- Evidence: `.qwen/live/shots/cabin-removed-spawn.png`,
+  `cabin-old-site-build.png`, `.qwen/live/keeper.log`.
+
+**Residuals:** spawn clearing deliberately remains as an open 30 m meadow;
+the debug field name `cabin` / `cabinClears` is retained for compatibility
+even though no cabin object exists; old cabin-specific visual browser probes
+are stale by design; characters spawn at the same point facing the old site.
