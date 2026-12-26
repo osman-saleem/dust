@@ -426,7 +426,7 @@ class ConstructionRuntime {
   }
 
   _initLedger(site) {
-    site.ledger = { parts: {}, slots: {}, delivered: {}, carried: {}, stock: {}, claims: {}, gapsByBot: {}, navigationBlocks: {}, skipUntil: {},
+    site.ledger = { parts: {}, slots: {}, delivered: {}, carried: {}, stock: {}, claims: {}, gapsByBot: {}, navigationBlocks: {}, skipUntil: {}, targetCooldown: {},
       failures: [], events: [], required: null, remaining: null, lastError: null, reconciledAt: 0, removals: [], deliveredUid: null,
       smelting: {}, reserved: {} };
     for (const part of site.blueprint.parts) site.ledger.parts[part.id] = { state: 'planned', uid: null, type: part.type, role: part.role, storey: part.storey, everInstalled: false };
@@ -852,7 +852,18 @@ class ConstructionRuntime {
         if (options.empty || !physicalDoor) wanted[def.type] = (wanted[def.type] || 0) + 1;
         // Real code_lock cost: needed whenever there is no lock hardware yet
         // (a mounted-but-unlocked lock only needs its code set by lock_door).
-        if (options.empty || !(rec && rec.data && rec.data.lock)) wanted.code_lock = (wanted.code_lock || 0) + 1;
+        // A door whose real lock_door order is ALREADY in flight has reserved
+        // its code_lock in that claim's withdraws; `_mainStock` subtracts that
+        // reservation, so counting the same code_lock as still wanted made the
+        // planner think the site was short and start a pointless extra
+        // smelt/gather-metal expedition while the three locks were being
+        // installed (live trial 2: alpha gathered 129 metal_ore + wood during
+        // the lock sweep). Skip the demand while the lock claim owns it; if the
+        // claim fails the demand immediately returns and the reserved item is
+        // released.
+        if ((options.empty || !(rec && rec.data && rec.data.lock)) && !(!options.empty && this._hasClaimKey(site, 'lock:' + def.id))) {
+          wanted.code_lock = (wanted.code_lock || 0) + 1;
+        }
         continue;
       }
       if (!options.empty && l && l.state === 'installed') continue;
@@ -1004,7 +1015,18 @@ class ConstructionRuntime {
     if (claim.kind === 'smelt' && claim.meta && claim.meta.smel && claim.meta.furnaceUid) delete site.ledger.smelting[claim.meta.furnaceUid];
     if (this.runtime.knowledge && claim.meta && Array.isArray(claim.meta.targets)) {
       const k = this.runtime.knowledge, owner = claim.botId || site.owner;
+      const atCd = Date.now();
+      const failDetail = task && task.reasonDetail ? task.reasonDetail : null;
+      const approachFail = APPROACH_REASONS.has(reason) || !!(failDetail && failDetail.phase === 'approach');
+      const cd = site.ledger.targetCooldown || (site.ledger.targetCooldown = {});
       for (const key of claim.meta.targets) {
+        // Remember the failed target at site level too: _gatherCandidates adds
+        // provisioned site.sources rows directly from the world view, so the
+        // per-bot knowledge cooldown alone was bypassed and a nearest tree
+        // that could not be reached/felled was retried by every bot in a tight
+        // loop (live trial 2: 56 retries in 22 s while the last wood was
+        // needed). Skip it for a while; other targets can be chosen.
+        cd[key] = Math.max(cd[key] || 0, atCd + (approachFail ? 20000 : 8000));
         if (!this._targetAlive(key)) k.markGone(owner, key, reason);
         else { k.fail(owner, key, reason, 15000); k.release(owner, key); }
       }
@@ -1027,6 +1049,81 @@ class ConstructionRuntime {
     site.updatedAt = at;
     this._event(site, 'order_failed', { claimId: claim.id, kind: claim.kind, key: claim.key, reason });
     this.runtime.record('construction:order_failed', { siteId: site.id, jobId: claim.id, kind: claim.kind, key: claim.key, reason });
+  }
+
+  // A gather claim is only useful while its raw material is still missing.
+  // Stock, deliveries and crafts change every tick; a claim that started as
+  // "gather 80 cloth" can become pointless while the bot is still walking to
+  // the first bush (the remaining raw need dropped to 20, then 0, as bags were
+  // crafted/delivered). Previously such claims ran to the last target, and the
+  // last sleeping bag stayed in the chest because its assigned placer was off
+  // foraging eight hemp sites. Re-check every in-flight gather against the
+  // CURRENT plan and cancel over-sized or no-longer-needed claims; the freed
+  // bot returns to Priority 2 (deliver carried stock), then dispatches again
+  // with a correctly sized batch. Partly harvested targets stay alive with
+  // their real health so the next batch can reuse them immediately.
+  _cancelGatherClaim(site, claim, reason = 'gather_need_covered') {
+    const L = site.ledger;
+    if (!L || !L.claims || !L.claims[claim.id]) return false;
+    const board = this.runtime.jobs;
+    const botId = claim.botId;
+    if (botId && this.runtime.worker && typeof this.runtime.worker.cancel === 'function' && this.runtime.worker.isActive(botId)) {
+      try { this.runtime.worker.cancel(botId, reason); } catch (e) { /* worker may already be finishing */ }
+    }
+    const job = board && typeof board.get === 'function' ? board.get(claim.id) : null;
+    if (job && ['pending', 'ready', 'claimed', 'running'].includes(job.status) && typeof board.cancel === 'function') {
+      try { board.cancel(claim.id, reason); } catch (e) { /* job already settled */ }
+    }
+    delete L.claims[claim.id];
+    if (this.runtime.knowledge && claim.meta && Array.isArray(claim.meta.targets)) {
+      const k = this.runtime.knowledge, owner = claim.botId || site.owner;
+      for (const key of claim.meta.targets) {
+        if (!this._targetAlive(key)) k.markGone(owner, key, reason);
+        else k.release(owner, key);
+      }
+    }
+    site._planCache = null;
+    // A cancelled over-sized/obsolete trip is neither a completed gather nor a
+    // failed order. Keep the historical started total consistent with the
+    // done+failed invariant tests rely on, and expose the cancellation count.
+    site.stats.ordersStarted = Math.max(0, (site.stats.ordersStarted || 0) - 1);
+    this.stats.ordersStarted = Math.max(0, (this.stats.ordersStarted || 0) - 1);
+    site.stats.ordersCancelled = (site.stats.ordersCancelled || 0) + 1;
+    this.stats.ordersCancelled = (this.stats.ordersCancelled || 0) + 1;
+    site.updatedAt = Date.now();
+    this._event(site, 'order_cancelled', { claimId: claim.id, kind: claim.kind, key: claim.key, reason });
+    this.runtime.record('construction:order_cancelled', { siteId: site.id, jobId: claim.id, kind: claim.kind, key: claim.key, reason });
+    return true;
+  }
+  _reconcileGatherClaims(site) {
+    const L = site.ledger;
+    const claims = Object.values(L.claims || {}).filter((c) => c && c.kind === 'gather' && c.meta && c.meta.rawItem && Array.isArray(c.meta.targets) && c.meta.targets.length);
+    if (!claims.length) return;
+    const raw = this._plan(site).rawNeeds || {};
+    const items = new Set(claims.map((c) => c.meta.rawItem));
+    for (const item of items) {
+      let remain = Number(raw[item] || 0);
+      const list = claims.filter((c) => c.meta.rawItem === item).sort((a, b) => (Number(a.at) || 0) - (Number(b.at) || 0) || String(a.id).localeCompare(String(b.id)));
+      for (const claim of list) {
+        const exp = Number(claim.meta.expectedYield) || 0;
+        const task = this.room.botTask(claim.botId);
+        // Leave paused/interrupted claims to the interruption flow, and let a
+        // bot that is already on the final deposit step finish delivering what
+        // it really carries (the inventory is then in the chest/stock).
+        if (claim.paused || (task && task.status === 'interrupted')) { remain = Math.max(0, remain - exp); continue; }
+        if (!task || ['done', 'failed', 'cancelled'].includes(task.status)) continue;
+        const delivering = task.status === 'running' && (task.stepType === 'deposit' || /^Deliver gathered/i.test(String(task.stepLabel || '')));
+        if (delivering) { remain = Math.max(0, remain - exp); continue; }
+        if (!(exp > 0)) continue;
+        if (remain <= 1e-6) { this._cancelGatherClaim(site, claim, 'gather_need_covered'); continue; }
+        // Overshoot smaller than one average target is unavoidable (you cannot
+        // chop 0.4 of a tree); more than that means the trip is stale/too big
+        // and the freed member should re-plan a right-sized batch.
+        const avgTarget = exp / Math.max(1, claim.meta.targets.length);
+        if (exp > remain + avgTarget + 1e-6) { this._cancelGatherClaim(site, claim, 'gather_need_covered'); continue; }
+        remain = Math.max(0, remain - exp);
+      }
+    }
   }
 
   // ---- dispatch: one concrete order from live state ------------------------
@@ -1666,6 +1763,8 @@ class ConstructionRuntime {
     const dist = (x, z) => Math.hypot(Number(x) - p.x, Number(z) - p.z);
     const add = (kind, key, info, knowledgeKey, x, y, z) => {
       if (!info || seen.has(key) || (!ignoreClaims && this._targetClaimed(site, key))) return;
+      const cooldown = site.ledger.targetCooldown;
+      if (cooldown && (cooldown[key] || 0) > Date.now()) return;
       if (info.alive === false) return;
       if (Number.isFinite(Number(info.health)) && !(Number(info.health) > 0)) return;
       seen.add(key);
@@ -1724,11 +1823,17 @@ class ConstructionRuntime {
     const view = this.runtime.worldView, k = this.runtime.knowledge;
     if (!view) return null;
     const tool = item === 'wood' ? pickWoodTool(rec) : (item === 'cloth' ? null : pickNodeTool(rec));
-    // Keep the first wood trips short so milestones land quickly: one tree
-    // before the first foundation exists, two trees while the entrance
-    // doorway/door is still missing, then full 6-tree batches for the long
-    // haul. A six-tree first trip would hide every foundation/door behind a
-    // ~100 s delivery even though the crew could already be building.
+    // Keep wood trips short throughout a live build. One tree before the first
+    // foundation, then at most two trees (1,500 wood) per trip. Six-tree
+    // batches let one member disappear for ~100 s, and when the first free
+    // member claimed all remaining trees the rest of the crew fell into
+    // low-priority explore/forage while the site stood still for over two
+    // minutes. Two-tree trips deliver frequently enough that the crew keeps
+    // raising walls between deliveries, and leave a sliver of need for the
+    // next free member to claim instead of one bot taking everything.
+    // Cloth is capped at three hemp plants (one sleeping bag worth): an
+    // eight-plant trip took a single member over five minutes in the live
+    // two-tower trial while the final bag sat crafted in the chest.
     const pivots = Object.values(site.ledger.parts || {});
     const anyFoundation = pivots.some((p) => p.role === 'foundation' && p.state === 'installed');
     const anyWall = pivots.some((p) => p.role === 'wall' && p.state === 'installed');
@@ -1737,7 +1842,7 @@ class ConstructionRuntime {
       : item === 'cloth' ? rules.HEMP_REWARD.count : 900;
     const earlyWood = item === 'wood' && (!anyFoundation || !anyWall || !anyDoor);
     const earlyCap = !anyFoundation ? 1 : 2;
-    const baseMax = item === 'wood' ? (earlyWood ? earlyCap : 6) : (item === 'cloth' ? 8 : 3);
+    const baseMax = item === 'wood' ? (earlyWood ? earlyCap : 2) : (item === 'cloth' ? 3 : 3);
     // Split a batch across the crew members who are currently free of any
     // construction claim. A single 6-tree trip when only 2,850 wood is missing
     // leaves five teammates idling for ~100 s; four one-tree trips finish it
@@ -2179,6 +2284,7 @@ class ConstructionRuntime {
       const crewRecs = this._crewRecs(site);
       if (!crewRecs.length) { site.ledger.lastError = { reason: 'crew_missing', at: Date.now() }; continue; }
       this._monitor(site);
+      if (site.status === 'active' && !site.paused) this._reconcileGatherClaims(site);
       this._syncSmelting(site);
       const complete = this._allInstalled(site);
       // A site is only declared complete once every physical piece is

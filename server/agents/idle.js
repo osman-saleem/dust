@@ -68,17 +68,38 @@ class IdleRecoveryRuntime {
   // site's *idle* crew member (no claim/worker run: a dispatch gap) is NOT
   // blocked here and may take low-priority auto work, which the next real
   // construction order pre-empts through WorkerRunner.start.
+  // Strategy-auto's post-base armament ledger (`strategy-armament-<team>`,
+  // plan name `<team> team armament`) is a BaseManager only so its bills get
+  // the ordinary production/gather supply contracts. Its workers have NOT
+  // been shown to conflict with low-priority universal idle work: the armament
+  // bills need metal/HQ/sulfur and sit blocked/queued while the team is hungry
+  // and unarmed. Such a manager therefore does NOT own its workers' idle tick
+  // (an armament worker with a real running job is already skipped by the
+  // worker.isActive gate before idle recovery runs; a ready armament order
+  // pre-empts the low-priority auto run through WorkerRunner.start). Ordinary
+  // campaign/armory managers keep the general ownership rule below.
+  _isStrategyArmamentManager(m) {
+    const plan = m && m.plan ? m.plan : null;
+    if (!plan) return false;
+    const planId = String(plan.id || (m && m.id) || '');
+    const planName = String(plan.name || '').trim();
+    return planId.startsWith('strategy-armament-') || /team armament$/i.test(planName);
+  }
   _ownedByBatchController(rec) {
     const id = rec.id;
     // BaseManager production crews are owned by their active bill plan: their
     // workers must wait for the manager's next gather/craft order, not wander
     // off on universal idle work (chopping the manager's remaining raw trees /
     // carrying its ore away broke independent campaign production). Once the
-    // manager is complete or stopped, normal idle work applies again.
+    // manager is complete or stopped, normal idle work applies again. The
+    // dedicated strategy armament manager is the one exception (see
+    // _isStrategyArmamentManager): its idle workers take universal idle work.
     const managers = this.runtime.baseManagers;
     if (managers) {
       for (const m of (managers.values ? managers.values() : [])) {
-        if (m && m.running !== false && !m.complete && m.plan && Array.isArray(m.plan.workers) && m.plan.workers.includes(id)) return true;
+        if (!m || m.running === false || m.complete || !m.plan || !Array.isArray(m.plan.workers) || !m.plan.workers.includes(id)) continue;
+        if (this._isStrategyArmamentManager(m)) continue;
+        return true;
       }
     }
     const missions = this.runtime.missions;

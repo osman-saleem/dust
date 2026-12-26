@@ -7138,6 +7138,166 @@ lodge. Explicit styles now try (1) the requested style player-legally,
 (so townhouse/tower keep their real stairs), and only then downgrade
 (3) other styles player-legally/legacy, then compact, then the sandbox hut.
 
+### Live two-team tower trial + follow-up fixes (round 2)
+
+After the first revamp commit (`05879e5`) was pushed, the owner asked for a
+real trial: wipe the state, start fresh, spawn **two teams of 4 about 200 m
+apart**, make both build **Tower**, turn `/strategy auto` on both, and watch.
+Three live trials were run on port 8021 from this worktree (state wiped
+between runs; original owner state backed up under `.qwen/revamp/`). Setup was
+identical each time: fresh worktree state; `/team_create 4 alpha` and
+`/team_create 4 bravo` on clear staging pads; both `/teambuild <team> tower
+revamp-bench-v1` accepted as **Stepped watchtower — tower, seed
+revamp-bench-v1, 115 pieces + 12 deployables** (not downgraded); bases
+**200.5 m apart**; `/strategy auto alpha on` / `bravo on`; rich 180 m window
+(~200 trees, 5–10 ore, 14–23 hemp). Evidence: `.qwen/live/trial1-*`,
+`.qwen/live/trial2-*`, `.qwen/live/trial3-*` and `shots*` in the worktree.
+
+**Trial 1 (pushed `05879e5`, before follow-up fixes).** Both towers completed:
+**alpha 12m 17s** (created 17:00:11 → complete 17:12:28), **bravo 15m 44s**
+(17:00:15 → 17:15:59); 115/115 parts + 12/12 deployables each; all three
+furnaces physically clustered on ONE foundation tile per base; 4 sleeping bags
+each; 3 doors per base closed/locked with the site code and all 4 crew
+authorized; three-storey towers; zero bots below floor level after foundations
+(near-base y min = floor top 49.42/49.48, max upper storeys), no deaths, health
+100, no low-need pre-emption. But the trial exposed four real defects, all
+fixed here:
+
+1. **Stale cloth gather blocked Bravo's completion for ~5 minutes.** bot-8
+   started `Gather 80 cloth (8 sites)` at 17:09:06 and kept foraging until
+   ~17:14:31 (**5m 22s**) after all four bags already existed (3 installed + 1
+   sitting in the chest). Because the last bag is owned by its assigned placer
+   (bot-8), the other three crew could not install it and fell into
+   `explore berries` / `explore area`; Bravo had all 115 pieces at 17:10:39 but
+   completed only at 17:15:59. Alpha's bot-3 was likewise sent on a pointless
+   `Gather 30 cloth (3 sites)` trip near the end.
+   **Fix:** `_reconcileGatherClaims(site)` + `_cancelGatherClaim` now run every
+   active-site tick after `_monitor`. They re-plan `rawNeeds`, and cancel
+   in-flight gather claims whose item is no longer needed (`remain <= 0`) or
+   whose expected yield exceeds the remaining need by more than one average
+   target (paused/interrupted claims and a bot already on the deposit step are
+   left alone). Cancelled trips release their knowledge targets (partly
+   harvested trees keep real health and can be re-picked), carried stock is
+   delivered by Priority 2, the freed bot re-dispatches a right-sized batch,
+   and `ordersCancelled` is tracked (net `ordersStarted` keeps
+   done+failed=started). This also lets a returning assigned placer install its
+   bag instead of foraging.
+2. **~2m 20s no-structure plateau while all 8 bots chopped huge wood batches.**
+   In trial 1 builds stayed at **46/230 from T+197 to T+337** (17:04:09→17:06:29)
+   while every bot was on `Gather 4500 wood (6 sites)` / cloth trips; then
+   47→157 in the next ~100 s. Not idle, but the base visibly stood still.
+   **Fix:** `_pickGatherBatch` caps — wood at **2 trees / 1,500 wood** after the
+   early phase (1 before first foundation, 2 while entrance missing), cloth at
+   **3 hemp / 30 cloth** (was 8 sites / 80 cloth), ore nodes at 3. Short trips
+   deliver frequently, leave a sliver of need for the next free member, and
+   keep builders supplied; the 6-tree all-hands batch / single-bot 8-hemp
+   marathon can no longer happen.
+3. **Post-completion armament idling at the yard (~4 minutes).** After alpha
+   completed at 17:12:28, its `strategy-armament-alpha` BaseManager stalled
+   with `uzi:blocked(containers busy)` / `9mm_bulletsx4:queued`; three alpha
+   bots showed **DONE** at the yard and one was on `Wait for sulfur`; all four
+   stood stationary near the chest from **17:14:26 to 17:18:21** (hunger
+   16.4–26.3), because `IdleRecoveryRuntime._ownedByBatchController` treated
+   every active BaseManager worker as owned and refused universal idle work.
+   **Fix:** `_isStrategyArmamentManager` (plan id `strategy-armament-*` or name
+   ending `team armament`) is exempted from ownership: an armament worker with
+   a running job is already skipped by `worker.isActive`, while a worker with
+   no job falls through to universal idle work (eat/forage/haul) and is
+   pre-empted when an armament order becomes ready. Ordinary BaseManagers
+   (campaign, armory) keep the original ownership rule. New probe
+   `dbg/armament_idle_unit.js` **8/8** (real room/strategy/armament manager:
+   idle member forages and eats while a 9mm bill is blocked; running armament
+   job untouched; ready job pre-empts low-priority auto; campaign control still
+   owns/park its idle member).
+4. **Free crew on low-priority `explore/forage` during active-site material
+   waits.** Reduced by the batch/reconcile fixes (no 3-bot 93s forage window);
+   remaining cases are short: when the last missing amount fits one partial
+   tree, one bot gathers while another free hungry bot takes a low-priority
+   berry search instead of standing idle. Documented as a residual, not an
+   idle state (HUD shows WORKING/foraging, not DONE at the yard).
+
+**Trial 2 (fixes 1–3, before the late-failure cooldown / lock-demand fixes).**
+Bravo finished **13m 14s** (17:36:59 → 17:50:13) — **2m 30s faster** than trial
+1, with no stale cloth trip and no bag stall; alpha finished **14m 43s**
+(17:36:56 → 17:51:38), slower than trial 1 because of the two late-stage issues
+below. Post-completion idle was gone: at trial end every bot had a running
+task — alpha's four were all on `alpha team armament · job-*`, six bots were
+moving on auto forage/armament returns, and two were on real `Wait for sulfur`
+furnace waits (alpha 2 and bravo 1, stationary at the furnace/yard as real
+smelt steps, not DONE). No bot stood at the yard marked DONE. Two more
+late-stage defects surfaced and were fixed:
+
+- **Alpha late failure storm (9 → 68 failed orders).** At T+630–652, while the
+  remaining wood need was small, a nearest gather target that could not be
+  reached/felled was retried by every free bot in a tight loop — 56 retries in
+  ~22 s — because `_gatherCandidates` adds provisioned `site.sources` rows from
+  the world view directly and bypassed the per-bot knowledge failure cooldown.
+  **Fix:** `ledger.targetCooldown` keyed by target key; `_claimFailed` sets
+  8 s (20 s for approach failures) and `_gatherCandidates` skips cooling
+  targets, so another target is chosen. Partly chopped targets stay reusable
+  after the cooldown.
+- **Extra smelt/gather-metal during the lock sweep.** While three `lock_door`
+  claims were in flight, `_wanted` still counted a `code_lock` for each
+  unlocked door while `_mainStock` subtracted the code_lock reserved by those
+  very claims, so the planner thought it was short and started a pointless
+  `Gather 129 metal_ore` + extra wood (and could start another smelt). **Fix:**
+  `_wanted` skips the `code_lock` demand for a door whose real
+  `lock:<slotId>` claim is already in flight; if that claim fails the demand
+  and reserved stock immediately return.
+
+**Trial 3 (final fixes: cooldown + lock-demand + all above).** Both teams
+completed within 29 s of each other and **all eight bots had real armament jobs
+immediately after completion** (no DONE-at-yard idle). Alpha: created 17:59:10
+→ complete 18:12:13 = **783 s (13m 03s)**; bravo: created 17:59:14 → complete
+18:12:42 = **808 s (13m 28s)**. Both towers 115/115 + 12/12, 3 locked doors
+with all 4 crew authorized, 3 furnaces clustered on one tile, 4 bags, three
+storeys. Both towers were finished together at 18:12:42 = **13m 32s after the
+first `/teambuild`**, vs **15m 48s** in trial 1 (2m 16s faster overall; bravo
+2m 16s faster than trial 1; alpha 46 s slower than trial 1 because the
+conservative 2-tree batches left less endgame surplus, but 1m 40s faster than
+trial 2 and the completion spread shrank from 3m 27s to 29 s).
+- Alpha: orders 204 started / 189 done / **11 failed** / 12 cancelled / 15
+  gathers; bravo: 200 / 188 / **8 failed** / 13 cancelled / 18 gathers. The
+  trial-2 late failure storm is gone (11 vs 68; no 56-retry burst), and no
+  `Gather 129/96 metal_ore` or extra smelt started while the three lock_door
+  orders were in flight (lock-demand fix). Cancelled over-sized gathers are
+  reported separately from failures; no stale cloth trip and no bag stall.
+- Post-completion: for the first ~1.5 minutes alpha's four members were all on
+  `alpha team armament · job-414..419`, bravo's four all on `bravo team
+  armament · job-429..433`, walking to real harvest/smelt/arm steps; no bot
+  stood at the yard marked DONE. After that first armament wave, at the end of
+  the 3-minute window all eight still had a running task: **alpha 2 and bravo
+  1 on a real `Wait for sulfur` furnace wait** (stationary at the furnace,
+  shown WORKING — a real smelt step, not DONE), **alpha 4 on armament `Return
+  to yard`** (moving 133 m), and the other five moving on low-priority `explore
+  berries` / `discover berries` (hunger 16–19). No bot was DONE at the yard;
+  the old pattern of 3 DONE + 1 wait for ~4 minutes did not recur.
+
+New regression probe `dbg/gather_reconcile_unit.js` — **10/10** (~12 s) — drives
+real `/team_create` + `/teambuild` crews through the live tick loop:
+- 4-crew shed (64 pieces + 10 deployables): 28 gather claims started, **16
+  cancelled live** (12 need-covered, 5 over-sized, 1 both; 3 cloth, 9 wood, 3
+  metal_ore, 1 stone), 12 completed normally; controls: 12 still-needed gathers
+  never cancelled; every cancelled case has a reconcile-time justification
+  (e.g., cloth 30 trip cancelled at raw cloth 0; wood 1500 trip cancelled with
+  remaining need 718 after an older 4500 claim, avg target 750); freed bots
+  either delivered carried stock on the same tick or re-dispatched a smaller
+  batch (1500/2-tree → 75/1-tree); every started gather obeys cloth≤3, wood≤2
+  trees, nodes≤3; chest/inventories equal ledger at all cancellation ticks and
+  completion; 64 owned builds + 10 owned deployables; all 4 bags placed by
+  their assigned placer.
+- 2-crew compact bag scenario: the assigned placer of the last bag is on a real
+  3-plant/30-cloth gather when raw cloth need hits 0 (both bags already crafted
+  and carried/held); the reconciler cancels that gather, the bot delivers its
+  carried cloth and installs its OWN bag 140 ticks later; zero hemp picks
+  after the cancel; 10/10 + 6/6 complete; physical stock == ledger.
+
+`construction_b_unit.js` B3c/B6b updated for the new batching semantics:
+B3c accepts short whole-tree surpluses and counts completed gathers + cancelled
+trips (≥6 attempts; physical stock still equals delivered, stone/metal/ore/
+charcoal exact); B6b counts fresh gather attempts as completed gathers +
+cancelled trips whose carried wood is then really delivered.
+
 ### Verification (this round)
 
 - **Independent 6-bot tower benchmark** (`node dbg/crew_revamp_bench.js`,
@@ -7146,9 +7306,19 @@ lodge. Explicit styles now try (1) the requested style player-legally,
   - baseline `5f5ed0a`: stuck at **16/115 parts, 1/14 slots, 0 walls/doors/
     locks/furnaces** after 10 sim min (16 foundations + chest only); two bots
     never found stone; 6 low-need pre-empts.
-  - revamp auto (180 m window), final committed code: **COMPLETE 115/115
+  - revamp auto (180 m window), round-1 commit `05879e5`: **COMPLETE 115/115
     parts, 14/14 slots at 541.3 s sim (33.8 s wall)**; earlier snapshots of the
     same code family completed at 592.5 s / 43.5 s and 623.0 s / 57.2 s.
+  - after the live-trial round-2 fixes (shorter wood/cloth batches, stale-gather
+    reconciliation, target cooldown, lock-demand fix, armament idle exemption):
+    **COMPLETE 115/115 parts, 14/14 slots at 553.8 s sim (9.23 min) / 41.1 s
+    wall** (wall measured while a live browser trial was running; the earlier
+    same-code run measured 35.9 s wall). All parts 511.5 s; 217 orders started /
+    207 done / 10 transient retries; **0 low-need pre-empts, 0 low-need ticks
+    below 20, 0 deaths, 100 health, truly idle 0.8 %**, 21 auto berry meals /
+    27 berries eaten. The new batching costs ~2 % sim time on the bench while
+    removing the live 2m20s plateau, 5m22s stale cloth trip and per-bot
+    6-tree/8-hemp disappearances.
     First foundation 39.0 s; all parts 503.4 s; three physical doors
     143.2/151.4/156.8 s (unlocked); all three furnaces on the **same**
     foundation tile by 128.2 s; code locks 507.5–531.8 s; all doors authorized
@@ -7173,9 +7343,11 @@ lodge. Explicit styles now try (1) the requested style player-legally,
   `bot_build_parity_unit.js` 46/46, `nav_interior_unit.js` 21/21,
   `terrain_navigation_unit.js` 11/11, `worker_unit.js` 31/31,
   `stepped_construction_e2e_unit.js` 5/5, `construction_b_unit.js` 25/25,
-  `campaign_unit.js` 13/13, `packed_furniture_placement_unit.js` 7/7.
-- **Final full sequential `dbg/*_unit.js` sweep after all edits: 78/78 probes
-  exit 0, zero FAIL lines** (`.qwen/lead_sweep3/summary.txt` in the worktree).
+  `campaign_unit.js` 13/13, `packed_furniture_placement_unit.js` 7/7,
+  `armament_idle_unit.js` **8/8**, `gather_reconcile_unit.js` **10/10**.
+- **Final full sequential `dbg/*_unit.js` sweep after all round-2 edits: 80/80
+  probes exit 0, zero FAIL lines** (`.qwen/lead_sweep5/summary.txt` in the
+  worktree; includes the two new probes).
 - Real **browser/Edge required suite was not run**: port 8021 and the owner's
   live server/state occupied the single shared slot throughout; no server we
   started was left running. The packed-furniture layouts were verified by
@@ -7184,8 +7356,9 @@ lodge. Explicit styles now try (1) the requested style player-legally,
 
 ### Known limits / follow-ups
 
-- A complete 6-bot 115-piece tower still takes ~10.4 sim minutes on the far
-  bench fixture; the 3-door/300-ore seed's 5-minute real smelt plus 115 build
+- A complete 6-bot 115-piece tower still takes ~9.2 sim minutes on the far
+  bench fixture (553.8 s after round-2 fixes); the 3-door/300-ore seed's
+  5-minute real smelt plus 115 build
   actions set a floor. First foundation/door/furnace are now 0.7/2.4/2.1
   minutes; the remaining wall time is mostly late local-graph rebuilds per
   structure/door revision.
@@ -7193,6 +7366,15 @@ lodge. Explicit styles now try (1) the requested style player-legally,
   **carried** berries at an idle boundary; there is no automatic
   chest-withdraw-and-eat order for a crew that never foraged. Bots no longer
   lose health at zero needs, so this is cosmetic/roleplay, not a stall.
+- Post-completion strategy-auto: idle armament workers now take low-priority
+  auto food/haul/gather instead of standing marked DONE (the 4-minute yard
+  idle from trial 1 is gone), but a worker on a real `Wait for sulfur` furnace
+  wait still stands at the furnace until that smelt step finishes, and auto
+  idle does not mine the metal/HQ/sulfur that blocked armament bills need.
+  At the end of both trial 2 and trial 3's post-completion windows all 8 bots
+  had a running task: 2 on real `Wait for sulfur` furnace waits, 1 on an
+  armament return, 5 moving on auto forage/search; none DONE or standing at
+  the yard idle.
 - Tool Cupboard authorization is one real walk per crew member once installed;
   optional storage slots and unfinished half-wall LOD/collision work are
   unchanged.
