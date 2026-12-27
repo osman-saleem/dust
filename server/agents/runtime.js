@@ -151,6 +151,7 @@ class AgentRuntime {
     this.tactics = null; // opt-in Phase 6 tactical runtime
     this.missions = null; // opt-in Phase 7 campaign / mission runtime
     this.pendingRespawns = new Map(); // dead bot id -> scheduled auto-respawn entry
+    this.lastBotDeaths = new Map(); // bot id -> last combat-death wall-clock ms (survives respawn; mission outcome evidence)
     this.nextRespawnSeq = 1;
     this.respawnDelayMs = BOT_RESPAWN_DELAY_MS;
     this.respawnStats = { scheduled: 0, materialized: 0, bag: 0, random: 0, failed: 0, walkHomeStarted: 0, walkHomeFailed: 0 };
@@ -262,6 +263,7 @@ class AgentRuntime {
       death: { x: Number(p.x) || 0, y: Number(p.y) || 0, z: Number(p.z) || 0 },
     };
     this.pendingRespawns.set(rec.id, entry);
+    this.lastBotDeaths.set(rec.id, now);
     this.respawnStats.scheduled++;
     this.record('bot:respawn_scheduled', { botId: rec.id, teamId: entry.teamId, respawnAt: entry.respawnAt, delayMs: delay, cause: entry.cause });
     return entry;
@@ -610,6 +612,7 @@ class AgentRuntime {
     }
     return { nextBotSeq: this.nextBotSeq, bots, constructions: this.constructions ? this.constructions.exportState() : [],
       respawns: [...this.pendingRespawns.values()], nextRespawnSeq: this.nextRespawnSeq,
+      lastBotDeaths: [...this.lastBotDeaths.entries()],
       knowledge: this.knowledge ? this.knowledge.exportState() : null, discovery: this.discovery ? this.discovery.exportState() : null,
       strategy: this.strategy ? this.strategy.exportState() : null };
   }
@@ -638,6 +641,7 @@ class AgentRuntime {
     if (this.tactics) { this.tactics.fighters.clear(); this.tactics.squads.clear(); }
     this.nextBotSeq = Math.max(1, Math.floor(clampNum(saved.nextBotSeq, 1, 1e9, 1)));
     this.pendingRespawns.clear();
+    this.lastBotDeaths.clear();
     this.nextRespawnSeq = Math.max(1, Math.floor(clampNum(saved.nextRespawnSeq, 1, 1e9, 1)));
     const list = Array.isArray(saved.bots) ? saved.bots.slice(0, MAX_BOTS) : [];
     for (const entry of list) {
@@ -683,13 +687,21 @@ class AgentRuntime {
         const respawnAt = Number(raw.respawnAt);
         const seq = Number.isSafeInteger(Number(raw.seq)) ? Number(raw.seq) : this.nextRespawnSeq++;
         this.nextRespawnSeq = Math.max(this.nextRespawnSeq, seq + 1);
+        const diedAt = Number.isFinite(Number(raw.diedAt)) ? Number(raw.diedAt) : Date.now();
         this.pendingRespawns.set(id, {
           seq, id, name, teamId, color: typeof raw.color === 'string' ? raw.color : colorForTeam(teamId),
-          diedAt: Number.isFinite(Number(raw.diedAt)) ? Number(raw.diedAt) : Date.now(),
+          diedAt,
           respawnAt: Number.isFinite(respawnAt) ? respawnAt : Date.now() + this.respawnDelayMs,
           cause: typeof raw.cause === 'string' ? raw.cause.slice(0, 32) : 'combat',
           death: raw.death && [raw.death.x, raw.death.y, raw.death.z].every((v) => Number.isFinite(Number(v))) ? { x: Number(raw.death.x), y: Number(raw.death.y), z: Number(raw.death.z) } : null,
         });
+        this.lastBotDeaths.set(id, diedAt);
+      }
+    }
+    if (Array.isArray(saved.lastBotDeaths)) {
+      for (const row of saved.lastBotDeaths.slice(-MAX_BOTS)) {
+        if (!Array.isArray(row) || typeof row[0] !== 'string' || !Number.isFinite(Number(row[1]))) continue;
+        if (!this.lastBotDeaths.has(row[0])) this.lastBotDeaths.set(row[0], Number(row[1]));
       }
     }
     if (this.knowledge) this.knowledge.restoreState(saved.knowledge);

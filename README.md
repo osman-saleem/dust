@@ -7624,10 +7624,12 @@ walk home. Implemented in `server/agents/runtime.js`, `server/room.js`,
   **`Respawn · walk home`** (speed 2.9) with one `goto` step to the home safe
   point. Home target precedence: the bot's own bag standing point even while
   cooling down -> a teammate's sleeping bag (same team, including another
-  pending respawn) -> the strategy group's base/home -> its construction
-  placement. It therefore physically walks across the island using the shared
-  navigation/doors path; on arrival the steward/armament/tactics layers take
-  over normally. No teleport home.
+  pending respawn) -> the strategy group's base/home -> any real team-owned
+  deployable (chest/furnace/cupboard) -> its construction placement -> its
+  last death position (so a mission/fixture bot with no bag/base still has a
+  real walk-home destination). It therefore physically walks across the island
+  using the shared navigation/doors path; on arrival the
+  steward/armament/tactics layers take over normally. No teleport home.
 - **Persistence:** `AgentRuntime.exportState` now includes `respawns` and
   `nextRespawnSeq`; `restoreState` re-queues valid pending entries whose bot is
   not alive. A due timestamp in the past materializes on the first tick; a
@@ -7671,8 +7673,26 @@ stock as it permits). Zero page/server errors.
   `bot_team_combat_unit` 27/27, `bot_human_combat_unit` 14/14,
   `bot_friendly_fire_unit` 4/4, `tactics_unit` 15/15, `tactics_defense_unit`
   6/6, `owner_feedback_bots_unit` 24/24 (zero FAIL).
-- Clean full `dbg/*_unit.js` sweep including the new probe recorded in ledger
-  as `lead_sweep10`.
+- `dbg/campaign_unit.js` F1 was updated for the new death contract: it now
+  asserts the real kill/loot/removal **and** the subsequent random respawn of
+  Red Sentinel (same id/name/team, full vitals, fresh crew kit, `Respawn ·
+  walk home` started) instead of the old permanent-death expectation; 13/13
+  PASS.
+- **Mission/raid outcome with respawning defenders:** the runtime keeps
+  `lastBotDeaths` (id → wall-clock death, surviving the respawn and persisted
+  in export/restore). Mission snapshots now annotate each defender with
+  `eliminated` (a real death at/after mission start) and `respawned`
+  (`eliminated && alive`). `_tickAssault` counts a defender eliminated if it
+  has a recorded death in the raid lead-up window (60 s before assault), so a
+  defender who died in the prompt skirmish/assault and already came back on
+  its 5 s respawn cannot keep the raid stuck in `assault` forever; its
+  respawned body still fights and can kill the looter. `/mission status` now
+  reports `red defenders neutralized X/N (Y alive now, auto-respawn
+  included)` instead of implying the current alive count is the mission
+  outcome. `mission_unit` S5/S7 and `slice_e_unit` E2c were updated to assert
+  the real kill + respawn + raid completion: mission 13/13, slice_e 24/24.
+  Clean full `dbg/*_unit.js` sweep including the new probe recorded in ledger
+  as `lead_sweep12`.
 - Live 8022 fixed-code server restarted with the backfilled state as PID
   **18816** (own server; owner's old process already gone), paused after the
   verification client closed. Opening http://localhost:8022 resumes the

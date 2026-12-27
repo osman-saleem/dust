@@ -788,9 +788,10 @@ const MISSION_PHASE_LINES = {
 function missionStatusText(m) {
   const blueAlive = m.squad.filter((s) => s.alive).length;
   const redAlive = m.objective.defenders.filter((d) => d.alive).length;
+  const redDown = m.objective.defenders.filter((d) => d.eliminated).length;
   return 'Mission "' + m.name + '" [' + m.id + ']: ' + m.status + ', phase ' + m.phase +
-    '. Blue squad ' + blueAlive + '/' + m.squad.length + ' alive; red defenders ' + redAlive + '/' + m.objective.defenders.length +
-    ' alive; wall ' + (m.objective.wallAlive ? 'standing' : 'destroyed') +
+    '. Blue squad ' + blueAlive + '/' + m.squad.length + ' alive; red defenders neutralized ' + redDown + '/' + m.objective.defenders.length +
+    ' (' + redAlive + ' alive now, auto-respawn included); wall ' + (m.objective.wallAlive ? 'standing' : 'destroyed') +
     (m.failureReason ? '; failure ' + m.failureReason : '') + '.';
 }
 

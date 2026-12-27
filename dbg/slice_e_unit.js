@@ -141,11 +141,11 @@ function count(rec, id) { return rec.inventory.filter((s) => s && s.id === id).r
       check('E2b the adaptive raid finishes the real mission phases and physically moves the observed container loot into the home chest',
         completed && mission.phase === 'complete' && targetItems.length === 0 && homeItems.includes('metal:20') && homeItems.includes('high_quality_metal:5'),
         { completed, phase: mission && mission.phase, failure: mission && mission.failureReason, homeItems, targetItems, history: mission && mission.history.slice(-8) });
-      check('E2c attackers withdrew and equipped real uzi/9mm from the chest; the target defender was killed through the real combat path',
+      check('E2c attackers withdrew and equipped real uzi/9mm from the chest; the target defender was killed through the real combat path and auto-respawned at a fresh body with the crew field kit',
         // Each attacker now keeps the uzi + 4 rounds from team armament and
         // withdraws a second uzi + 4 rounds as the raid strike package.
-        !r.agents.get('red-1') && count(r.agents.get('blue-1'), 'uzi') === 2 && count(r.agents.get('blue-1'), '9mm_bullets') === 8 && count(r.agents.get('blue-2'), 'uzi') === 2 && count(r.agents.get('blue-2'), '9mm_bullets') === 8,
-        { bots: [...r.agents.bots.values()].map((b) => ({ id: b.id, inv: b.inventory.filter(Boolean) })) });
+        (function(){ const redNow = r.agents.get('red-1'); const diedAt = Number(r.agents.lastBotDeaths && r.agents.lastBotDeaths.get('red-1')); const redInv = redNow ? redNow.inventory.filter(Boolean).map((q) => q.id + ':' + q.count) : []; return Number.isFinite(diedAt) && diedAt >= Number(mission.startedAt) - 60000 && !!redNow && redNow.player.alive === true && redNow.player.health === 100 && redInv.join(',').includes('rock:1') && redInv.join(',').includes('stone_pickaxe:1') && !redInv.some((s) => s.startsWith('uzi:')); })() && count(r.agents.get('blue-1'), 'uzi') === 2 && count(r.agents.get('blue-1'), '9mm_bullets') === 8 && count(r.agents.get('blue-2'), 'uzi') === 2 && count(r.agents.get('blue-2'), '9mm_bullets') === 8,
+        { bots: [...r.agents.bots.values()].map((b) => ({ id: b.id, inv: b.inventory.filter(Boolean) })), redDiedAt: r.agents.lastBotDeaths && r.agents.lastBotDeaths.get('red-1'), missionStartedAt: mission.startedAt, assaultAt: mission.assaultAt, respawnStats: r.agents.respawnStats });
       check('E2d raid history is inspectable with launch reason, phase changes and completion facts',
         s.groups.get('blue').history.some((h) => h.type === 'raid_launched') && s.groups.get('blue').history.some((h) => h.type === 'raid_phase' && h.phase === 'loot') && s.groups.get('blue').history.some((h) => h.type === 'raid_complete'),
         { history: s.groups.get('blue').history.slice(-12) });

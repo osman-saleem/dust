@@ -180,17 +180,17 @@ const LOOT = { high_quality_metal: 5, metal: 20 };
     check('S4 breach uses two real C4 charges: armed drops appear on the wall, the first explosion leaves it standing with c4Damage 1, the second destroys it; breacher spends both charges; 2 c4:explode broadcasts are for the wall (destroyed false then true); wall is gone',
       ev.armedC4 && ev.c4Damage1 && ev.bothChargesSpentUnderFire && explosions.length === 2 && explosions[0].targetUid === res1.wallUid && explosions[0].destroyed === false && explosions[1].targetUid === res1.wallUid && explosions[1].destroyed === true && finalWallGone && final.objective.wallAlive === false && [...r1.world.drops.values()].every((d) => !d.c4Armed),
       { armed: ev.armedC4, dmg1: ev.c4Damage1, spent: ev.bothChargesSpentUnderFire, explosions, wallGone: finalWallGone, drops: [...r1.world.drops.values()].length });
-    const blueAlive = final.squad.filter((s) => s.alive).length, redAlive = final.objective.defenders.filter((d) => d.alive).length;
-    check('S5 the assault is a real firefight: registered blue and red fighters both fire, real hits occur, both red defenders end dead (health 0) while the mission still has living blue raiders; tactics stats record shots/hits',
-      ev.blueShot && ev.redShot && final.objective.defenders.every((d) => !d.alive && d.health === 0) && redAlive === 0 && blueAlive >= 1 && r1.tactics.stats.shots > 0 && r1.tactics.stats.hits > 0,
-      { blueShot: ev.blueShot, redShot: ev.redShot, defenders: final.objective.defenders, blueAlive, shots: r1.tactics.stats.shots, hits: r1.tactics.stats.hits });
+    const blueAlive = final.squad.filter((s) => s.alive).length, redAlive = final.objective.defenders.filter((d) => d.alive).length, redDown = final.objective.defenders.filter((d) => d.eliminated).length, redRespawned = final.objective.defenders.filter((d) => d.respawned).length;
+    check('S5 the assault is a real firefight: registered blue and red fighters both fire, real hits occur, both red defenders are eliminated during the assault (real deaths/drops) and have auto-respawned with full health by mission end while the mission still has living blue raiders; tactics stats record shots/hits',
+      ev.blueShot && ev.redShot && redDown === 2 && redRespawned === 2 && final.objective.defenders.every((d) => d.eliminated === true && d.alive === true && d.health === 100 && d.respawned === true) && redAlive === 2 && blueAlive >= 1 && r1.tactics.stats.shots > 0 && r1.tactics.stats.hits > 0 && r1.agents.respawnStats.materialized >= 2,
+      { blueShot: ev.blueShot, redShot: ev.redShot, defenders: final.objective.defenders, redDown, redRespawned, blueAlive, respawnStats: r1.agents.respawnStats, shots: r1.tactics.stats.shots, hits: r1.tactics.stats.hits });
     check('S6 loot is carried home and deposited: the looter held high_quality_metal5+metal20 at the first returning tick with the red chest already empty; final blue chest is exactly high_quality_metal5+metal20, red chest is empty, and the loot is no longer in any raider inventory',
       ev.returnLootInHand && ev.returnLootInHand.looterId === blueLeaderId && /high_quality_metal:5/.test(ev.returnLootInHand.inv) && /metal:20/.test(ev.returnLootInHand.inv) && ev.returnLootInHand.redChest === '' &&
       stored(bc1) === 'high_quality_metal:5,metal:20' && stored(rc1) === '' && Object.keys(PACKAGE).every((id) => sum(bc1, id) === 0) && final.squad.every((s) => s.inventory.every((q) => q.id !== 'high_quality_metal' && q.id !== 'metal')) && final.objective.lootRemaining.every((l) => l.count === 0),
       { returning: ev.returnLootInHand, blueChest: stored(bc1), redChest: stored(rc1), finalInv: final.squad.map((s) => ({ name: s.name, inv: s.inventory })) });
     const st = commands.handleChatCommand(r1, c1, '/mission status');
-    check('S7 /mission status reports the completed campaign (status complete, phase complete, both defenders dead, wall destroyed)',
-      st.ok === true && st.status === 'complete' && st.phase === 'complete' && /complete/.test(st.message) && /red defenders 0\/2/.test(st.message) && /wall destroyed/.test(st.message), st);
+    check('S7 /mission status reports the completed campaign (status complete, phase complete, both defenders neutralized with auto-respawn noted, wall destroyed)',
+      st.ok === true && st.status === 'complete' && st.phase === 'complete' && /complete/.test(st.message) && /red defenders neutralized 2\/2/.test(st.message) && /2 alive now, auto-respawn included/.test(st.message) && /wall destroyed/.test(st.message), st);
 
     // F1 - failure path: losing the breacher fails cleanly and stays terminal.
     {
