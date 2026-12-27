@@ -2435,8 +2435,13 @@ class ConstructionRuntime {
       const p = r.placement || {}; const placement = { x: Number(p.x), z: Number(p.z), yaw: Number(p.yaw) || 0, baseY: Number(p.baseY) };
       if (![placement.x, placement.z, placement.yaw, placement.baseY].every(Number.isFinite)) continue;
       if (p.foundationBottoms && typeof p.foundationBottoms === 'object') placement.foundationBottoms = clone(p.foundationBottoms);
-      const owner = typeof r.owner === 'string' && this.runtime.get(r.owner) ? r.owner : null;
-      let crew = Array.isArray(r.crew) ? [...new Set(r.crew.map((id) => String(id)).filter((id) => !!this.runtime.get(id)))] : [];
+      // A dead bot with a pending auto-respawn is still a crew member: its
+      // builds/deployables remain owned by its stable id and must not be
+      // dropped from the ledger on restore (Room restores agents before
+      // constructions, before pending respawns are materialized on tick).
+      const knownCrew = (id) => !!this.runtime.get(id) || !!(this.runtime.pendingRespawns && this.runtime.pendingRespawns.has(id));
+      const owner = typeof r.owner === 'string' && knownCrew(r.owner) ? r.owner : null;
+      let crew = Array.isArray(r.crew) ? [...new Set(r.crew.map((id) => String(id)).filter(knownCrew))] : [];
       if (owner && !crew.includes(owner)) crew.unshift(owner);
       if (!crew.length && owner) crew = [owner];
       if (crew.length > MAX_CREW) crew = crew.slice(0, MAX_CREW);

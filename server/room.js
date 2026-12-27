@@ -1367,7 +1367,7 @@ class Room {
     const killed = !target.alive;
     this.agents.record('combat:hit', { attacker: actor.id, attackerTeam: botTeam, target: target.id, targetTeam, weapon, zone, damage: applied, health: target.health, alive: target.alive, killed });
     if (killed && target.isBot) {
-      this.removeBot(target.id, { dropItems: true, cause: 'combat' });
+      this.removeBot(target.id, { dropItems: true, cause: 'combat', respawn: true });
       const dropUids = [];
       for (const d of this.world.drops.values()) if (d && d.owner === target.id && String(d.uid).startsWith(target.id + ':death-')) dropUids.push(d.uid);
       this.agents.record('combat:bot_killed', { attacker: actor.id, attackerTeam: botTeam, victim: target.id, victimTeam: targetTeam, weapon, zone, dropUids });
@@ -1394,7 +1394,7 @@ class Room {
     const eye = [p.x, p.y + ARROW_EYE_HEIGHT, p.z], dx = target.x - eye[0], dy = target.y + 1.1 - eye[1], dz = target.z - eye[2], len = Math.hypot(dx, dy, dz) || 1;
     this.broadcast({ t: 'player:hit', attacker: actor.id, target: target.id, zone: 'body', damage: requested, applied, health: target.health, alive: target.alive,
       point: [target.x, target.y + 1.1, target.z], dir: [dx / len, dy / len, dz / len], weapon, serverHit: true, diedAt: target.diedAt || null });
-    if (!target.alive && target.isBot) this.removeBot(target.id, { dropItems: true, cause: 'combat' });
+    if (!target.alive && target.isBot) this.removeBot(target.id, { dropItems: true, cause: 'combat', respawn: true });
     return { ok: true, target: target.id, weapon, damage: requested, applied, health: target.health, alive: target.alive };
   }
 
@@ -2345,7 +2345,7 @@ class Room {
     // Bots are disposable server actors: a lethal human arrow/gun hit removes
     // their actor, inventory/actions and roster entry instead of leaving a
     // dead bot occupying a player slot forever. Human corpses/backpacks stay.
-    if (!target.alive && target.isBot) this.removeBot(target.id, { dropItems: true, cause: 'combat' });
+    if (!target.alive && target.isBot) this.removeBot(target.id, { dropItems: true, cause: 'combat', respawn: true });
   }
 
   commitArrowWorldStick(a, pending) {

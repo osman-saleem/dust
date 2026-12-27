@@ -33,6 +33,12 @@ const MAX_BOTS = 64;
 const MAX_ROUTE_POINTS = 64;
 const MAX_EVENTS = 200;
 const DEFAULT_SPEED = 2.4;
+// Bots auto-respawn at their own available sleeping bag; if they have none (or
+// every owned bag is on its 5-minute cooldown) they respawn at a random beach
+// and walk back to their team base. Death drops stay on the corpse; respawn is
+// a fresh crew field kit (weapons/ammo/resources are not duplicated).
+const BOT_RESPAWN_DELAY_MS = 5000;
+const BOT_RESPAWN_KIT = Object.freeze([{ id: 'rock', count: 1 }, { id: 'torch', count: 1 }, { id: 'stone_axe', count: 1 }, { id: 'stone_pickaxe', count: 1 }, { id: 'build_plan', count: 1 }]);
 const BOT_ID_RE = /^[A-Za-z0-9_-]{3,40}$/;
 // Held-item vocabulary for bots. Tools (rock/stone/metal tiers, hammer) and the
 // torch are ordinary held items; weapons stay for the tactical runtimes.
@@ -144,6 +150,10 @@ class AgentRuntime {
     this.baseManagers = new Map();
     this.tactics = null; // opt-in Phase 6 tactical runtime
     this.missions = null; // opt-in Phase 7 campaign / mission runtime
+    this.pendingRespawns = new Map(); // dead bot id -> scheduled auto-respawn entry
+    this.nextRespawnSeq = 1;
+    this.respawnDelayMs = BOT_RESPAWN_DELAY_MS;
+    this.respawnStats = { scheduled: 0, materialized: 0, bag: 0, random: 0, failed: 0, walkHomeStarted: 0, walkHomeFailed: 0 };
   }
 
   record(type, data = {}) {
@@ -237,7 +247,111 @@ class AgentRuntime {
     if (this.room.world.players.get(id) === rec.player) this.room.world.players.delete(id);
     this.record('remove', { botId: id, cause: options && options.cause || 'removed', dropped: dropped.length });
     this.room.broadcast({ t: 'player:leave', id, reason: 'removed_bot' });
+    if (options && options.respawn === true) this._scheduleBotRespawn(rec, options);
     return true;
+  }
+
+  // ---- Bot death -> automatic sleeping-bag / random-beach respawn ----------
+  _scheduleBotRespawn(rec, options = {}) {
+    const p = rec && rec.player; if (!p || this.pendingRespawns.has(rec.id)) return null;
+    const now = Date.now();
+    const delay = Number.isFinite(Number(options.respawnDelayMs)) ? Math.max(0, Number(options.respawnDelayMs)) : Math.max(0, Number(this.respawnDelayMs) || 0);
+    const entry = {
+      seq: this.nextRespawnSeq++, id: rec.id, name: p.name || rec.id, teamId: p.teamId || 'neutral', color: p.color || colorForTeam(p.teamId),
+      diedAt: now, respawnAt: now + delay, cause: String(options.cause || 'combat').slice(0, 32),
+      death: { x: Number(p.x) || 0, y: Number(p.y) || 0, z: Number(p.z) || 0 },
+    };
+    this.pendingRespawns.set(rec.id, entry);
+    this.respawnStats.scheduled++;
+    this.record('bot:respawn_scheduled', { botId: rec.id, teamId: entry.teamId, respawnAt: entry.respawnAt, delayMs: delay, cause: entry.cause });
+    return entry;
+  }
+
+  // A sleeping bag belongs to the dead bot's team if its owner is the bot, a
+  // current teammate, or another dead teammate whose respawn is pending.
+  // Used only to choose the "walk home" destination for random respawns.
+  _teamBagFor(entry) {
+    for (const d of this.room.world.deployables.values()) {
+      if (!d || d.type !== 'sleeping_bag') continue;
+      if (d.owner === entry.id) return d;
+      const owner = this.get(d.owner);
+      if (owner && String(owner.player.teamId || 'neutral') === String(entry.teamId)) return d;
+      const pending = this.pendingRespawns.get(d.owner);
+      if (pending && String(pending.teamId) === String(entry.teamId)) return d;
+    }
+    return null;
+  }
+
+  _botHomeTarget(entry) {
+    const room = this.room;
+    const bag = this._teamBagFor(entry);
+    if (bag && typeof room._bagRespawnPoint === 'function') {
+      const pt = room._bagRespawnPoint(bag);
+      if (pt && Number.isFinite(Number(pt.x)) && Number.isFinite(Number(pt.z))) return { x: Number(pt.x), y: Number.isFinite(Number(pt.y)) ? Number(pt.y) : undefined, z: Number(pt.z) };
+    }
+    const st = this.strategy;
+    const groups = st && st.groups;
+    const g = groups ? (typeof groups.get === 'function' ? groups.get(entry.teamId) : groups[entry.teamId]) : null;
+    if (g && g.base && Number.isFinite(Number(g.base.x)) && Number.isFinite(Number(g.base.z))) return { x: Number(g.base.x), y: Number.isFinite(Number(g.base.y)) ? Number(g.base.y) : undefined, z: Number(g.base.z) };
+    if (g && g.home && Number.isFinite(Number(g.home.x)) && Number.isFinite(Number(g.home.z))) return { x: Number(g.home.x), y: Number.isFinite(Number(g.home.y)) ? Number(g.home.y) : undefined, z: Number(g.home.z) };
+    const list = this.constructions && typeof this.constructions.list === 'function' ? this.constructions.list() : [];
+    for (const s of list) {
+      if (!s || !s.placement || !Number.isFinite(Number(s.placement.x)) || !Number.isFinite(Number(s.placement.z))) continue;
+      const crew = Array.isArray(s.crew) ? s.crew : [];
+      if (!crew.includes(entry.id)) continue;
+      return { x: Number(s.placement.x), y: Number.isFinite(Number(s.placement.baseY)) ? Number(s.placement.baseY) : undefined, z: Number(s.placement.z) };
+    }
+    return null;
+  }
+
+  _botRespawnLocation(entry, now) {
+    const room = this.room;
+    const bags = typeof room._ownedBags === 'function' ? room._ownedBags(entry.id) : [];
+    let bag = null;
+    for (const b of bags) {
+      const until = typeof room._bagCooldownUntil === 'function' ? room._bagCooldownUntil(b) : 0;
+      if (!(until > now)) { bag = b; break; }
+    }
+    if (bag) {
+      const pt = room._bagRespawnPoint(bag);
+      if (pt && Number.isFinite(Number(pt.x)) && Number.isFinite(Number(pt.z))) {
+        try { room._startBagCooldown(bag, now); } catch (e) { /* cooldown is best-effort here */ }
+        return { kind: 'bag', bagUid: bag.uid, x: Number(pt.x), y: Number.isFinite(Number(pt.y)) ? Number(pt.y) : 0, z: Number(pt.z), yaw: Number(pt.yaw) || 0, home: null };
+      }
+    }
+    // No owned available bag (none placed, destroyed, or all still on the
+    // 5-minute respawn cooldown): random beach spawn + walk home.
+    const pt = typeof room._pickBeachSpawn === 'function' ? room._pickBeachSpawn() : null;
+    const pos = pt && Number.isFinite(Number(pt.x)) ? pt : { x: 0, y: 0, z: 0 };
+    return { kind: 'random', bagUid: null, x: Number(pos.x) || 0, y: Number(pos.y) || 0, z: Number(pos.z) || 0, yaw: 0, home: this._botHomeTarget(entry) };
+  }
+
+  _processBotRespawns(now) {
+    if (!this.pendingRespawns.size) return;
+    for (const entry of [...this.pendingRespawns.values()]) {
+      if (now < entry.respawnAt) continue;
+      if (this.bots.has(entry.id) || this.room.world.players.has(entry.id)) { this.pendingRespawns.delete(entry.id); continue; }
+      let loc = null;
+      try { loc = this._botRespawnLocation(entry, now); } catch (e) { loc = null; }
+      if (!loc) { this.respawnStats.failed++; entry.respawnAt = now + 1000; continue; }
+      const kit = BOT_RESPAWN_KIT.map((s) => ({ ...s }));
+      const spawned = this.spawn({ id: entry.id, name: entry.name, teamId: entry.teamId, color: entry.color,
+        position: [loc.x, loc.y, loc.z], yaw: Number(loc.yaw) || 0, loadout: { tool: 'rock', items: kit } });
+      if (!spawned) { this.respawnStats.failed++; entry.respawnAt = now + 1000; continue; }
+      this.pendingRespawns.delete(entry.id);
+      this.respawnStats.materialized++;
+      this.respawnStats[loc.kind] = (this.respawnStats[loc.kind] || 0) + 1;
+      this.record('bot:respawned', { botId: entry.id, teamId: entry.teamId, kind: loc.kind, bagUid: loc.bagUid || null, position: [loc.x, loc.y, loc.z],
+        freshKit: kit.map((s) => s.id), round: this.respawnStats.materialized });
+      this.room.broadcast({ t: 'bot:respawn', id: entry.id, name: entry.name, teamId: entry.teamId, kind: loc.kind, bagUid: loc.bagUid || null, x: loc.x, y: loc.y, z: loc.z, at: now });
+      if (loc.kind === 'random') {
+        const home = loc.home;
+        const res = home ? this.room.botRunScript(entry.id, { name: 'Respawn · walk home', speed: 2.9,
+          steps: [{ type: 'goto', point: [Number(home.x) || 0, Number.isFinite(Number(home.y)) ? Number(home.y) : 0, Number(home.z) || 0], label: 'Walk home after random respawn' }] }) : null;
+        if (res && res.ok) { this.respawnStats.walkHomeStarted++; this.record('bot:respawn_walk_home', { botId: entry.id, runId: res.runId, home: home || null, round: this.respawnStats.materialized }); }
+        else { this.respawnStats.walkHomeFailed++; this.record('bot:respawn_walk_home_failed', { botId: entry.id, reason: res && res.reason || (home ? 'run_failed' : 'no_home_target'), round: this.respawnStats.materialized }); }
+      }
+    }
   }
 
   get(id) { return this.bots.get(String(id)) || null; }
@@ -329,6 +443,8 @@ class AgentRuntime {
   tick(now, dt) {
     // Bound one server step so an event-loop stall cannot teleport a walker.
     const elapsed = clampNum(dt, 0, 0.1, 0);
+    // Auto-respawn runs even when every bot is currently dead (empty runtime).
+    this._processBotRespawns(now);
     if (!this.bots.size) { if (this.missions) this.missions.tick(now, elapsed); if (this.constructions) this.constructions.tick(); return; }
     const world = this.room.world;
     // Action wind-ups/impacts/recovery share the authoritative Room clock.
@@ -478,6 +594,7 @@ class AgentRuntime {
       });
     }
     return { nextBotSeq: this.nextBotSeq, bots, constructions: this.constructions ? this.constructions.exportState() : [],
+      respawns: [...this.pendingRespawns.values()], nextRespawnSeq: this.nextRespawnSeq,
       knowledge: this.knowledge ? this.knowledge.exportState() : null, discovery: this.discovery ? this.discovery.exportState() : null,
       strategy: this.strategy ? this.strategy.exportState() : null };
   }
@@ -505,6 +622,8 @@ class AgentRuntime {
     if (this.terrainWalker) this.terrainWalker.reset();
     if (this.tactics) { this.tactics.fighters.clear(); this.tactics.squads.clear(); }
     this.nextBotSeq = Math.max(1, Math.floor(clampNum(saved.nextBotSeq, 1, 1e9, 1)));
+    this.pendingRespawns.clear();
+    this.nextRespawnSeq = Math.max(1, Math.floor(clampNum(saved.nextRespawnSeq, 1, 1e9, 1)));
     const list = Array.isArray(saved.bots) ? saved.bots.slice(0, MAX_BOTS) : [];
     for (const entry of list) {
       if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
@@ -535,6 +654,29 @@ class AgentRuntime {
     // records, so a restart never depends on a client list to target known
     // physical scenery (and an unserialized catalog row is not knowledge).
     this._restoreWorldViewCatalogs();
+    // Pending auto-respawns survive a server restart. A dead bot is not in
+    // `bots`; its entry carries the identity needed to re-materialize it. An
+    // entry whose bot is already alive is ignored; a due timestamp in the past
+    // respawns on the first tick (bag availability/cooldown is decided then).
+    if (Array.isArray(saved.respawns)) {
+      for (const raw of saved.respawns.slice(0, MAX_BOTS)) {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+        const id = typeof raw.id === 'string' ? raw.id : '';
+        if (!BOT_ID_RE.test(id) || this.bots.has(id) || this.pendingRespawns.has(id)) continue;
+        const teamId = teamIdOf(raw.teamId);
+        const name = cleanText(typeof raw.name === 'string' ? raw.name : '', 18, 'Bot');
+        const respawnAt = Number(raw.respawnAt);
+        const seq = Number.isSafeInteger(Number(raw.seq)) ? Number(raw.seq) : this.nextRespawnSeq++;
+        this.nextRespawnSeq = Math.max(this.nextRespawnSeq, seq + 1);
+        this.pendingRespawns.set(id, {
+          seq, id, name, teamId, color: typeof raw.color === 'string' ? raw.color : colorForTeam(teamId),
+          diedAt: Number.isFinite(Number(raw.diedAt)) ? Number(raw.diedAt) : Date.now(),
+          respawnAt: Number.isFinite(respawnAt) ? respawnAt : Date.now() + this.respawnDelayMs,
+          cause: typeof raw.cause === 'string' ? raw.cause.slice(0, 32) : 'combat',
+          death: raw.death && [raw.death.x, raw.death.y, raw.death.z].every((v) => Number.isFinite(Number(v))) ? { x: Number(raw.death.x), y: Number(raw.death.y), z: Number(raw.death.z) } : null,
+        });
+      }
+    }
     if (this.knowledge) this.knowledge.restoreState(saved.knowledge);
     if (this.discovery) this.discovery.restoreState(saved.discovery);
     if (this.strategy) this.strategy.restoreState(saved.strategy);

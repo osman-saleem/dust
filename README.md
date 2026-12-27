@@ -7580,6 +7580,104 @@ remains at the bravo base (~417,310). Watch from outside ~30 m or `/noclip`
 above the fight; changing human/bot hostility policy is a separate design
 decision and was not touched here.
 
+### Bot auto-respawn at sleeping bags / random beach + walk home (owner request, 2026-12-26 23:38)
+
+Owner: bots must respawn when they die — that is why the crew places sleeping
+bags; if a dead bot has no available bag it should spawn at a random point and
+walk home. Implemented in `server/agents/runtime.js`, `server/room.js`,
+`server/agents/construction.js`, with new probe `dbg/bot_respawn_unit.js`.
+
+**Death -> respawn lifecycle:**
+
+- All three lethal bot paths — gunfire `Room.fireGunFor`, melee
+  `Room.applyToolHit`, and arrow hits in `resolveServerArrowHit` — now call
+  `removeBot(target.id, { dropItems: true, cause: 'combat', respawn: true })`.
+  Ordinary/administrative removal (`/kickbots`, rollback, etc.) does **not**
+  respawn.
+- `AgentRuntime.remove` keeps the existing death behavior first: every carried
+  stack becomes a real physical drop at the body (`dropBotLoot`), the actor is
+  removed from bots/world/tactics, its worker/action/move runs are cancelled
+  and `player:leave` is broadcast. Then, only with `respawn: true`, it queues
+  `{seq,id,name,teamId,color,diedAt,respawnAt,cause,death}` in
+  `runtime.pendingRespawns` (default delay **5 s**, `respawnDelayMs`). The same
+  stable bot id/name/team/color are retained.
+- `AgentRuntime.tick(now)` calls `_processBotRespawns(now)` **before** the
+  empty-runtime early return, so even if every bot died the queue still fires.
+  A due entry is materialized with `runtime.spawn` using the same id/name/
+  team/color: full vitals (health/hunger/water 100), alive, on ground, and a
+  **fresh crew field kit** — Rock, Torch, stone axe, stone pickaxe, build plan
+  (Rock in hand). Weapons, ammo, ore, berries and other carried goods are NOT
+  duplicated; they remain in the death drops for looting. `bot:respawn` and
+  `bot:respawned` events/records carry kind, bag uid/position/fresh kit.
+- **Available owned sleeping bag -> respawn at the bag.** `_ownedBags(botId)`
+  finds the dead bot's own bags; the first whose `_bagCooldownUntil <= now` is
+  used. Its safe standing point comes from the existing `_bagRespawnPoint`
+  (same foundation/ground rule as human bag respawn), and the existing
+  server-owned **5-minute cooldown** is applied with `_startBagCooldown` (also
+  affecting same-owner bags within 100 m, exactly like a human bag respawn).
+  The bot reappears at its base bag without any walking.
+- **No own available bag (none placed, destroyed, or all owned bags still on
+  cooldown) -> random beach + walk home.** Uses the existing
+  server-authoritative `_pickBeachSpawn()` (dry low-slope shoreline, clear of
+  structures/nav obstacles/players, injectable RNG) and returns kind `random`.
+  Then it starts a real, normal-priority WorkerRunner script
+  **`Respawn · walk home`** (speed 2.9) with one `goto` step to the home safe
+  point. Home target precedence: the bot's own bag standing point even while
+  cooling down -> a teammate's sleeping bag (same team, including another
+  pending respawn) -> the strategy group's base/home -> its construction
+  placement. It therefore physically walks across the island using the shared
+  navigation/doors path; on arrival the steward/armament/tactics layers take
+  over normally. No teleport home.
+- **Persistence:** `AgentRuntime.exportState` now includes `respawns` and
+  `nextRespawnSeq`; `restoreState` re-queues valid pending entries whose bot is
+  not alive. A due timestamp in the past materializes on the first tick; a
+  server restart never drops a pending respawn.
+- **Complete-base crew retention fix:** `ConstructionRuntime.restoreState`
+  used to filter a site's `crew`/`owner` to bots currently in `runtime.bots`.
+  Because agents restore before constructions and before pending respawns
+  materialize, dead-but-respawning crew were dropped from the site, their
+  existing builds/deployables were no longer counted (`crewSet`), the ledger
+  collapsed (e.g. 86/115 parts, 10/12 slots), and the first tick reopened a
+  finished tower to rebuild pieces that already existed. `knownCrew` now also
+  accepts ids in `runtime.pendingRespawns`; restored pending crew keep their
+  ownership and the ledger reconciles to **115/115 parts + 12/12 slots,
+  complete, reopened 0** for both towers.
+
+**Live backfill for the two bots that died before this feature existed:**
+`bot-1` ("alpha 1") and `bot-5` ("bravo 1") already had their own sleeping bags
+at the alpha/bravo bases. A one-time ignored script
+`.qwen/live/backfill-respawns.js` added their pending respawn entries
+(identity/team from the frozen backup) to the paused live state; no new
+inventories were invented. On the first tick both materialized at their own
+bags: alpha 1 at (595,216) and bravo 1 at (419,311), both hunger/health 100
+with the fresh crew kit; both bags received the 5-minute cooldown. Live state
+then showed **8 bots, 230 builds, 24 deployables, both constructions
+complete/reopened 0**; armament reopened for the two unarmed returnees
+(`Arm bot-3 with uzi` / `Arm bot-1…`/`Arm bot-5…` pending via the ordinary
+armament ledger while the steward kept crafting gunpowder/ammo and tending
+furnaces). Zero page/server errors.
+
+**Verification:**
+
+- New `node dbg/bot_respawn_unit.js` -> **ALL PASS 10/10**:
+  loot/pending identity; bag respawn at same id/team with full vitals + fresh
+  kit (no duplicated uzi/ammo/ore); 5-minute bag cooldown applied; all-bag-
+  cooldown -> random beach + non-low-priority `Respawn · walk home` goto to
+  own bag home; random point dry/inside island; no-own-bag -> team bag home;
+  export/restore pending entry -> materializes at bag; plain removal never
+  schedules.
+- Existing targeted probes still green after the new death hook:
+  `bot_team_combat_unit` 27/27, `bot_human_combat_unit` 14/14,
+  `bot_friendly_fire_unit` 4/4, `tactics_unit` 15/15, `tactics_defense_unit`
+  6/6, `owner_feedback_bots_unit` 24/24 (zero FAIL).
+- Clean full `dbg/*_unit.js` sweep including the new probe recorded in ledger
+  as `lead_sweep10`.
+- Live 8022 fixed-code server restarted with the backfilled state as PID
+  **18816** (own server; owner's old process already gone), paused after the
+  verification client closed. Opening http://localhost:8022 resumes the
+  eight-bot state (alpha 1/bravo 1 just back at their bags; alpha 3 still
+  awaiting arm, bravo 1 waiting to be rearmed).
+
 ### Verification (this round)
 
 - **Independent 6-bot tower benchmark** (`node dbg/crew_revamp_bench.js`,
