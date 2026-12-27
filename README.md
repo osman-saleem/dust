@@ -7928,6 +7928,97 @@ is ~4x lighter, but per-bot worker approach planning, first-use door graph
 variants, startup warmup and the 50-bot scaling still need a dedicated load
 test before promising 50-bot zero-lag.
 
+### Bot direction thrash: gather-order churn + needless replans (owner follow-up, 2026-12-27 14:33)
+
+Owner: while watching the fresh two-team trial, a bot walked toward a tree, then
+switched and walked toward base, repeatedly changing direction every half
+second or so — "no reason that should happen".
+
+**Root causes found from live high-frequency samples + instrumented copy events:**
+
+1. **Over-sized gather claims were cancelled mid-walk.** Every crew wood trip
+   starts with an `equip` step and then walks to its tree(s).
+   `_reconcileGatherClaims` re-planned raw need every tick and cancelled a
+   gather whenever its expected yield became larger than `remaining + one
+   target`, or when need reached 0. Other crew depositing a few planks shrank
+   `remaining` constantly, so a bot already walking/chopping got its run
+   cancelled (`construction:order_cancelled`), turned back toward base,
+   received a new right-sized order, and turned around again. The fresh live
+   trial ended with **14 + 15 gather cancellations and 6 + 6 failed orders**.
+2. **Every scenery-catalog change replanned every walker.** The client collision
+   catalog changes whenever logs/trees are chopped or felled. `TerrainWalker`
+   treated every `catalogRevision` bump as a mandatory replan; a target that
+   became blocked produced `nav:terrain_failed replan_goal_blocked` →
+   `worker:step_failed` → `construction:order_failed` → a new gather order
+   (observed on bot-6: walked to chop → failure → restart `Gather 412 wood`
+   from `equip`).
+3. **Every new wall/roof piece replanned every gated walker.** `_routeStillValid`
+   rejected any route with a door gate; when a roof step had a gate, each piece
+   a teammate installed bumped `structureRevision` and forced a replan
+   (observed 130–455 ms replans). A builder working a roof target circled it
+   for ~5 s (bot-4: 48 heading changes >29°/25 s, 4 reversals) as replans kept
+   switching its approach/stance.
+
+**Fixes (master `ee7d493`):**
+
+- `server/agents/construction.js _reconcileGatherClaims`: an over-sized trip is
+  now right-sized **only while the bot is still at its start** (`task.stepType
+  === 'equip'`, before any walking/harvesting). Once the bot is walking to or
+  chopping/picking targets it is committed: it finishes and deposits real raw
+  stock (surplus stays in the site chest and reduces later trips). Cloth/no-tool
+  orders have no equip step and are never over-size-cancelled mid-walk.
+  Fully-covered needs (`remain <= 0`) still cancel stale trips, so the earlier
+  "assigned sleeper-bag placer forages 8 hemp plants while bag waits" bug
+  remains fixed.
+- `server/agents/terrain-navigation.js tickBot`: on a scenery-catalog change,
+  call `_routeStillValid` first; if the remaining legs, current body and goal
+  are still clear, just record the new `catalogRevision` and keep walking. Only
+  an actually invalidated route replans (`obstacle_catalog_changed`). Real
+  obstacles on the path/bot/goal still replan/escape (nav_obstacles 11/11).
+- `_routeStillValid`: gated routes are no longer rejected outright. It verifies
+  every gate door still exists/is a real door (removed gate → replan) and
+  ignores those gate panels in the body/segment/goal checks because the gate
+  state machine owns opening/crossing/closing them. Adding unrelated walls or
+  roof pieces no longer replans gated walkers or rebuilds their approach.
+  Door open/close still uses in-place `syncDoors` from the previous round.
+
+**Test contract updates (behaviour intentionally changed):**
+
+- `gather_reconcile_unit`: A6 physical-stock-at-cancel now snapshots chest and
+  crew inventories **at the instant the cancel event fires** (inside the
+  construction tick); later systems in the same game tick can move items after
+  reconcile, which produced a false post-tick mismatch for one of 12 cancels.
+  B3 bound for the freed bot installing its own bag relaxed 400 → 1100 ticks
+  (observed **883**): letting committed wood trips finish can delay the bag
+  install by a few short trips, but it is never stranded behind an 8-plant
+  forage (the original 5m+ defect). Both updated with comments.
+- `construction_b_unit` B3c: completed gather count bound `>=3` → `>=2` (the
+  compact run now finishes in 2 gather trips instead of re-issuing right-sized
+  trips; `gathers + cancelled >= 6` still holds). No material/conservation
+  assertion was weakened.
+
+**Verification:** `gather_reconcile_unit` 10/10, `construction_b_unit` 25/25,
+`nav_obstacles_unit` 11/11, `nav_interior_unit` 21/21, `crew_unstick_unit`
+6/6, `worker_unit` 31/31, `nav_perf_unit` 4/4, `owner_feedback_perf_unit` 7/7
+all pass. Full clean sweep after the fix recorded in ledger as `sweep18`.
+
+**Owner gunpowder yield committed (`ebeffcb`):** the primary working-tree
+`shared/game-rules.js` tweak was still uncommitted (gunpowder craft `outCount`
+1 → 10) and broke three yield-dependent probes when the full sweep ran in the
+primary. It is now committed to master with tests aligned to the real yield:
+`bill_gather` G3/I2 expect gunpowder10 in the chest; `bill_dependency` D2
+expects one 10-yield batch → gunpowder5 + rifle_bullets3 + sulfur_ore80 +
+charcoal1 + wood361, furnace sulfur20/charcoal31; `campaign` P3 minimum
+furnace sulfur 100 → 20. Those three now pass 6/6, 3/3, 13/13.
+
+**Live:** master `ee7d493` is running on 8021 as PID **15264** with the current
+world state preserved (8 bots, both towers already complete: 230 builds, 24
+deployables). The live trial reached completion before this fix deployed, so
+the reported walk was under the old code; the fix applies from the next gather/
+build/replan decisions onward. The owner's existing page reconnects
+automatically (hard-refresh Ctrl+F5 if not). A new fresh trial would be needed
+to watch the full gather/build phase under the fixed code.
+
 ### Verification (this round)
 
 - **Independent 6-bot tower benchmark** (`node dbg/crew_revamp_bench.js`,
