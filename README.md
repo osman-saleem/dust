@@ -7560,6 +7560,19 @@ min and exits on owner presence, and the room pauses when empty.
   from 0–10 to 27–68 for the bots that had eaten; the owner needs to refresh
   **http://localhost:8022** to reconnect (active tasks are not persisted, so
   the restart itself also clears the frozen runs).
+  Follow-up observation: at 23:04:52 all active tasks were `running` (none
+  interrupted/cancelled), hunger had reached 30–72 with the lead bot at 0 and
+  three furnaces on. By 23:06:44 **all six furnaces were on**, the last
+  hungry bot was eating (hunger 9), everyone else was 46–65 and sprinting.
+  With the freeze removed the two armed teams did resume their fight: alpha 1
+  (bot-1) was killed, then bravo 1 (bot-5, still on pickaxe); at 23:08:46 six
+  bots remained alive (alpha 2/3/4, bravo 2/3/4; hp 100/58/100 and
+  16/58/100), all hunger 46–75, two furnaces on. The unattended keeper was
+  then stopped (only it was connected) so the fight could not continue/whip
+  the rest with nobody watching; room is paused at that saved state until
+  the owner opens 8022. No respawn/ceasefire mechanic is part of this change;
+  if the owner wants to watch the economy without further PvP, add a clear
+  ceasefire/hold order or bot respawn as a separate follow-up.
 
 **Not changed:** armed bots still auto-defend against any real player inside
 their engagement band, including a neutral spectator — `Wanderer 4`'s backpack

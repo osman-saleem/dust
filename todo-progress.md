@@ -3825,3 +3825,30 @@ worktree to load the new code; fixed demo runs on8022 from a copy of the
 19:00:46 state. Previous 17 h stalled state remains backed up at
 `.qwen/revamp/state-17h-starved.json`.
 
+
+---
+
+## 2026-12-26 22:57 — All bots paused/cancelled in current action: combat stand-off + steward timeout fix
+
+**Code commit:** `63b3e08` ("Fix combat-paused worker freeze and steward timeout cancels") on `feature/bot-work-revamp` + this ledger commit. Owner-trial only; master/primary untouched.
+
+**Symptom (owner):** every bot appeared paused or cancelled in its current action. Live 8022 state at 22:57: all 6 furnaces off (`out of wood`, wood still in chests), alpha armed 4/4 uzi, bravo 3/4 + uzi in chest; alpha cluster ~600–608,278 vs bravo-3 bot-7 at 612,312 (28–36 m apart); bots stationary, hunger 0–10, hp100. Client botTasks: alpha2/3/4 + bravo2/4 `status: interrupted`, reason `combat:bot-7` / `combat:p0df3a58cd7`; bot-1 and bot-7 `status: cancelled`, reason `steward_timeout` (30 s). A fight had occurred: human `Wanderer 4` died at bravo base; backpack p0df3a58cd7 30 stacks at ~417,310.
+
+**Root causes:**
+1. TacticalRuntime stand-off: `_tryDefenseInterrupt` interrupted a working bot for any visible hostile within `sightRange` 36 m, but `attackRange` is 28 m and attack-order `tickBot` has no approach step beyond 28 m. Bots at 28–36 m were parked (`pausedWorker`) but could not fire. Contacts each tick refreshed `lastThreatAt`; squad call-out relay kept far-away bravo bots at base parked too (heardCallout never cleared while bot-7 kept seeing alphas). Edge case: horizontal 27.7 m across different floor heights is 3D 28.2 m > attackRange → interrupted under +0.5 but no shot; even exact-range test at 28.16 m froze bot-1 vs bot-7.
+2. `TeamStewardRuntime._monitor` timed out `interrupted` tasks like running ones, cancelling combat-paused food jobs as `steward_timeout` after 30 s/110 s. This removed the parked run TacticalRuntime needed to resume and showed cancelled actions.
+3. An out-of-ammo working bot in band stayed blocked in `_aimAndFire`/tickBot (true) forever with an active or parked run.
+
+**Fixes:**
+- `server/agents/steward.js` `_monitor`: `interrupted` WorkerRunner tasks are NEVER timed out/cancelled by steward (owned/parked by TacticalRuntime; resume/fail belongs to it). Only `running` jobs use steward timeout; done/failed/cancelled still release job normally.
+- `server/agents/tactics.js`:
+  * Both `_tryDefenseInterrupt` and `tickBot` filter hostiles to real firing band `distance <= attackRange + 2` (30 m); fire branch uses the same `dist <= attackRange + 2` tolerance (vertical/floor difference). Visible hostiles outside band no longer interrupt/park working bots; in-band pairs now actually shoot and resolve.
+  * A bot with a running/combat-paused work run (`holdingWorkRun`) ignores squad call-out relay contacts (only personal in-band sight interrupts it), so far allies at base are no longer held by a spotter's refreshed callouts. Idle/free fighters keep callout-response behavior.
+  * `_tryDefenseInterrupt` skips an empty-mag/no-reserve bot. A working bot that ends `out_of_ammo` with magazine 0 and no reserve disengages: clears enemies/target/callout/threat, status idle, restores work tool and resumes its job. Free/idle fighters keep original `out_of_ammo` contract (bow/fire-discipline tests unchanged).
+  * Existing post-combat reset resumes parked worker once target out of band/threat memory expires.
+
+**Verification:**
+- Targeted: tactics_unit 15/15, tactics_callout_help_unit 4/4, tactics_defense_unit 6/6, tactics_fire_discipline_unit 9/9, tactics_flanking_unit 3/3, armament_idle_unit 8/8 — zero FAIL (rerun after final tweak in sweep). Full `lead_sweep9`: **[SWEEP9_RESULT]**, summary `.qwen/lead_sweep9/summary.txt`.
+- Isolated recovery test on copy of frozen live state (`.qwen/live/recovery-test-state.json`, own server 8137): before fix 7/8 tasks interrupted/cancelled; after final fix no interrupted tasks at t11–t35, all eight on real jobs, 3–5 furnaces relit, hunger 27–82, zero page/console errors (`.qwen/live/recovery-probe3.log`; earlier probes recovery-probe*.log).
+- Live 8022: backed up frozen state to `.qwen/revamp/state-combat-freeze-2257.json` + keeper log; restarted own server with fix (PID12916, keeper PID18084; log `.qwen/live/keeper8022.log`). Owner refreshed (T3 humans=1); at 23:04:52: 3 furnaces on, bots eating/working (hunger mostly 30–72; alpha1 still 0 on an interrupted-to-running SW scout; bravo2 low 30/hp16), all active tasks running; no interrupted/cancelled tasks observed. Active tasks are not persisted, so restart clears frozen runs; owner should refresh http://localhost:8022 if disconnected. Latest tiny out-of-ammo-working patch is committed in 63b3e08; live server PID12916 was loaded immediately before it (it has the stand-off, callout and steward-timeout fixes; if a bot runs dry mid-fight it will engage the fixed code after next restart).
+- **Not changed:** armed bots still auto-defend against any real player inside the 30 m band; Wanderer4 backpack at ~417,310; watch from outside band or /noclip. Human/bot hostility policy intentionally untouched.
