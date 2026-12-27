@@ -170,6 +170,7 @@ function samplePath(wps, fn) {
       const base = origin.baseY, CLEAR = NWC.CLEAR;
       const start = { x: -221, y: terrain.sampleTerrain(-221, -129), z: -129 }, goalIn = { x: -221, z: -135.5 };
       const w = room.getNavWorld();
+      const doorRevBefore = w.doorRevision || 0, worldRevBefore = w.revision;
       const closedPlan = w.findPath(start, goalIn, { botId: 'bot-1' });
       const noAuto = w.findPath(start, goalIn, { botId: 'bot-1', autoDoors: false });
       // authoritative door state: open it (what a player's E interaction would send)
@@ -209,7 +210,7 @@ function samplePath(wps, fn) {
         closedPlan.ok === true && closedPlan.gates.length === 1 && closedPlan.structureAware === true && closedPlan.goal.level === 0 && Math.abs(closedPlan.goal.y - base) < 1e-9 &&
         noAuto.ok === false && open.ok === true && open.gates.length === 0 && open.structureAware === true && Math.abs(open.goal.y - base) < 1e-9 && open.goal.level === 0 && open.goal.terrain === false && !(open.goal.snapped > 0.3) &&
         insideSolid === 0 && doorwayCross > 0 && doorwayMaxLat <= 0.75 + 1e-6 && interiorSamples > 2 && floorWps.length >= 2 && floorYErr < 1e-6 && lastWp && lastWp.y === base && lastWp.z < -134.4 &&
-        minFurn >= CLEAR - 1e-6 && minWall >= CLEAR - 1e-6 && open.localWaypoints >= 2 && w2.revision === w.revision + 1 && w2.stats.solids === 10,
+        minFurn >= CLEAR - 1e-6 && minWall >= CLEAR - 1e-6 && open.localWaypoints >= 2 && w2 === w && w2.revision === worldRevBefore && w2.doorRevision === doorRevBefore + 1 && w2.stats.solids === 10,
         { closed: { ok: closedPlan.ok, gates: closedPlan.gates && closedPlan.gates.length, goal: closedPlan.goal }, noAuto: noAuto.reason, open: open.ok && { nodes: open.nodes, cost: open.cost, goal: open.goal, localWaypoints: open.localWaypoints, wps: open.waypoints }, insideSolid, doorwayCross, doorwayMaxLat, interiorSamples, minFurn, minWall, floorYErr });
     }
 

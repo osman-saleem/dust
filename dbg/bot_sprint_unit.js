@@ -9,9 +9,10 @@
 //   - the only cost is the existing player survival rate: hunger AND water
 //     drain at SURVIVAL_RATES.sprintPerMinute (10/min) while the authoritative
 //     `sprinting` flag is on instead of 1/min; there is no stamina pool, no
-//     extra hunger cost. Owner zero-need rule (item 8): once hunger OR water is
-//     at 0 the bot also loses 1 hp/s total until death (shared zeroNeedDrain);
-//     sprinting itself never deals damage, but a bot already at 0 needs can die.
+//     extra hunger cost. Owner revamp: server bots take NO zero-need health
+//     damage (the human client's 1 hp/s rule in shared zeroNeedDrain is
+//     unchanged), so a bot already at 0 hunger/water keeps its health and stays
+//     alive; it just walks (never sprints) and eats at its next idle boundary.
 // All server-owned locomotion goes through three movers: the shared
 // TerrainWalker (workers/scouts/raiders/tactics/defence/walkto/construction),
 // the legacy arena NavigationRuntime, and AgentRuntime fixed routes. This probe
@@ -504,7 +505,8 @@ const statesOf = (r, id) => r.messages.filter((m) => m.t === 'player:state' && m
     }
 
     // ---------------------------------------------------------------------
-    // S9. Death, low hunger clamping and the owner zero-need drain rule.
+    // S9. Death, low hunger clamping and the new bot zero-need policy:
+    // server bots clamp needs at 0 but take no zero-need health damage.
     // ---------------------------------------------------------------------
     {
       const r = boot('sprint_death');
@@ -542,8 +544,8 @@ const statesOf = (r, id) => r.messages.filter((m) => m.t === 'player:state' && m
         if (rec.player.moving) { movedTicks++; if (!near(rec.player.speed, BASE, 1e-9)) badSpeed++; }
       }
       const p = rec.player;
-      check('S9b a starving-hungry bot (0.4% hunger) never sprints and loses health only while a need is at zero: walks the full 140 m at 2.8 m/s, hunger clamps to exactly 0 (never negative) at the end of tick 240, water keeps draining at the normal 1/min rate for the whole 50 s trip (~99.167), the remaining 260 ticks at zero hunger drain 1 hp/s total (26.0), so health ends at 74.0 and the bot is still alive at the goal',
-        res.ok && !anySprint && minHunger === 0 && p.hunger === 0 && near(p.water, 100 - ticks * DT / 60, 1e-9) && near(p.health, 74, 1e-6) && p.alive === true && badSpeed === 0 && movedTicks >= 495 &&
+      check('S9b a starving-hungry bot (0.4% hunger) never sprints and takes NO zero-need health damage: walks the full 140 m at 2.8 m/s, hunger clamps to exactly 0 (never negative) at the end of tick 240, water keeps draining at the normal 1/min rate for the whole 50 s trip (~99.167), the remaining 260 ticks at zero hunger leave health at exactly 100 (previously 74 under the removed bot 1 hp/s drain), and the bot is still alive at the goal',
+        res.ok && !anySprint && minHunger === 0 && p.hunger === 0 && near(p.water, 100 - ticks * DT / 60, 1e-9) && p.health === 100 && p.alive === true && badSpeed === 0 && movedTicks >= 495 &&
         !r.agents.terrainWalker.isWalking('bot-low') && near(p.x, 100, 1e-9) && p.moving === false && p.sprinting === false && p.speed === 0,
         { ticks, anySprint, minHunger, hunger: p.hunger, water: p.water, health: p.health, alive: p.alive, movedTicks, badSpeed, pos: [p.x, p.y, p.z] });
     }

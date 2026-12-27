@@ -2147,29 +2147,33 @@ function createGameMultiplayer() {
       if (hit) {
         payload.target = [+hit.x.toFixed(4), +hit.y.toFixed(4), +hit.z.toFixed(4)];
         const buildRequestScene = /^\/(?:buildrequest|groupbuild|teambuild|buildstatus|explore)(?:\s|$)/i.test(raw.trim());
-        const resourceRadius = buildRequestScene ? 56 : 22, treeRadius = buildRequestScene ? 64 : 42;
+        // Build requests carry a wide provisioned world-truth window around
+        // the aimed site (the owner's bases can sit far from ore/hemp), so
+        // crews can plan batched trips to the nearest real sources instead of
+        // wandering blindly for a quarter of an hour before the first wall.
+        const resourceRadius = buildRequestScene ? 180 : 22, treeRadius = buildRequestScene ? 180 : 42;
         // The rendered deterministic scenery is the catalog source for a
         // construction request/status refresh. Only nearby physical identities/
         // locations are sent; the server validates/registers them and owns all
         // resulting state.
         const resources = resourceNodes.filter((n) => n.alive && Math.hypot(n.x - hit.x, n.z - hit.z) <= resourceRadius)
-          .sort((a, b) => Math.hypot(a.x - hit.x, a.z - hit.z) - Math.hypot(b.x - hit.x, b.z - hit.z)).slice(0, buildRequestScene ? 64 : 24)
+          .sort((a, b) => Math.hypot(a.x - hit.x, a.z - hit.z) - Math.hypot(b.x - hit.x, b.z - hit.z)).slice(0, buildRequestScene ? 128 : 24)
           .map((n) => ({ id: n.id, type: n.type, x: n.x, y: n.y, z: n.z, radius: n.radius, scale: n.scale }));
         const nearbyTrees = trees.filter((t) => t.state === 'alive' && Math.hypot(t.base.x - hit.x, t.base.z - hit.z) <= treeRadius)
-          .sort((a, b) => Math.hypot(a.base.x - hit.x, a.base.z - hit.z) - Math.hypot(b.base.x - hit.x, b.base.z - hit.z)).slice(0, buildRequestScene ? 96 : 64)
+          .sort((a, b) => Math.hypot(a.base.x - hit.x, a.base.z - hit.z) - Math.hypot(b.base.x - hit.x, b.base.z - hit.z)).slice(0, buildRequestScene ? 160 : 64)
           .map((t) => ({ index: t.netIndex, x: t.base.x, y: t.base.y, z: t.base.z, radius: t.col.r, species: t.sp }));
         // Hemp bushes are the real cloth source for Sleeping Bag / Torch
         // crafting in the retrofitted Slice B builder bootstrap (30 cloth).
         const nearbyHemp = (typeof hempBushes !== 'undefined' ? hempBushes : [])
           .filter((b) => b && b.alive !== false && Math.hypot(b.x - hit.x, b.z - hit.z) <= treeRadius)
-          .sort((a, b) => Math.hypot(a.x - hit.x, a.z - hit.z) - Math.hypot(b.x - hit.x, b.z - hit.z)).slice(0, buildRequestScene ? 48 : 16)
+          .sort((a, b) => Math.hypot(a.x - hit.x, a.z - hit.z) - Math.hypot(b.x - hit.x, b.z - hit.z)).slice(0, buildRequestScene ? 64 : 16)
           .map((b) => ({ id: b.id, x: b.x, y: b.y, z: b.z, radius: b.radius, scale: b.scale, yaw: b.yaw, variant: b.variant }));
         // Slice C: berry bushes are nearby rendered deterministic scenery too.
         // Only identity/position is registered as WORLD truth (not a bot
         // source list); bots must perceive a bush and remember it themselves.
         const nearbyBerries = (typeof berryBushes !== 'undefined' ? berryBushes : [])
           .filter((b) => b && b.entry && Math.hypot(b.entry.x - hit.x, b.entry.z - hit.z) <= treeRadius)
-          .sort((a, b) => Math.hypot(a.entry.x - hit.x, a.entry.z - hit.z) - Math.hypot(b.entry.x - hit.x, b.entry.z - hit.z)).slice(0, buildRequestScene ? 48 : 16)
+          .sort((a, b) => Math.hypot(a.entry.x - hit.x, a.entry.z - hit.z) - Math.hypot(b.entry.x - hit.x, b.entry.z - hit.z)).slice(0, buildRequestScene ? 64 : 16)
           .map((b) => ({ id: b.id, x: b.entry.x, y: b.entry.y, z: b.entry.z, radius: 0.55 * (b.entry.scale || 1), scale: b.entry.scale || 1, yaw: b.entry.yaw || 0 }));
         payload.scene = { resources, trees: nearbyTrees, hemp: nearbyHemp, berries: nearbyBerries };
       }

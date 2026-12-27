@@ -6,7 +6,7 @@ const util = require('./util');
 const furnace = require('./furnace');
 const combat = require('./combat');
 const { AgentRuntime } = require('./agents/runtime');
-const { NavWorld, navWorldSignature } = require('./agents/nav-world');
+const { NavWorld, navWorldSignature, navWorldGeometrySignature, navWorldDoorSignature } = require('./agents/nav-world');
 const { handleChatCommand, buildNavMeshMessage } = require('./commands');
 const baseBlueprints = require('./base-blueprints');
 const terrain = require('../shared/terrain-height');
@@ -220,6 +220,9 @@ class Room {
       profile.operator = hostLocal;
     }
     const p = profile.player;
+    // Noclip is a live inspection mode, never a persisted property of a
+    // reconnecting human: a fresh connection starts visible and vulnerable.
+    p.noclip = false;
     profile.equipment = sanitizeEquipment(profile.equipment);
     client.profile = profile;
     client.player = p;
@@ -332,6 +335,8 @@ class Room {
 
   leave(client) {
     if (!this.clients.has(client.id)) return;
+    if (client.player) client.player.noclip = false;
+    client.noclip = false;
     this.clients.delete(client.id);
     this.world.players.delete(client.id);
     if (client.profile) client.profile.lastSeenAt = Date.now();
@@ -501,6 +506,9 @@ class Room {
   }
 
   // ---- Sleeping bags: ownership, cooldowns, respawn projections -------------
+  // Noclip inspection protection applies only to real human players, never to
+  // bots. It gates every authoritative damage path and bot perception filters.
+  _isNoclipProtected(target) { return !!(target && target.isBot !== true && target.noclip === true); }
   _bagName(rec) {
     const raw = rec && rec.data && typeof rec.data.name === 'string' ? rec.data.name : '';
     return cleanText(raw, SLEEPING_BAG_NAME_MAX, SLEEPING_BAG_DEFAULT_NAME) || SLEEPING_BAG_DEFAULT_NAME;
@@ -1109,6 +1117,23 @@ class Room {
       }
     }
     if (circles.length !== total) return false;
+    // Clients periodically re-send the same static-collision catalog. Treat an
+    // identical ordered circle set as a no-op: do not bump the revision, do
+    // not throw away/rebuild the 30k-circle overlay (~100-160 ms synchronous),
+    // and do not make every walking bot replan for a world that did not change.
+    const prevCat = this.navObstacles;
+    if (prevCat && Array.isArray(prevCat.circles) && prevCat.circles.length === circles.length) {
+      let same = true;
+      for (let i = 0; i < circles.length; i++) {
+        const a = prevCat.circles[i], b = circles[i];
+        if (!a || a.x !== b.x || a.z !== b.z || a.r !== b.r) { same = false; break; }
+      }
+      if (same) {
+        prevCat.receivedAt = Date.now(); prevCat.source = c.id;
+        this.agents.record('nav:obstacles_unchanged', { from: c.id, count: circles.length, revision: prevCat.revision });
+        return true;
+      }
+    }
     this.navObstacles = { revision: this.navObstacles.revision + 1, circles, rawCount: total, receivedAt: Date.now(), source: c.id };
     this._terrainObstacleOverlay = null; this._terrainObstacleOverlayRevision = -1;
     this.agents.record('nav:obstacles_synced', { from: c.id, count: circles.length, revision: this.navObstacles.revision });
@@ -1170,18 +1195,60 @@ class Room {
   }
 
   // Layered local navigation derived from the live authoritative structure
-  // records. The signature covers build/deployable membership and door open /
-  // lock-authorization state; unchanged worlds reuse the cached NavWorld.
+  // records. Only build/deployable membership rebuilds the NavWorld (geometry
+  // is immutable once placed). Door open/lock state is applied in place via
+  // NavWorld.syncDoors(): it bumps the cheap doorRevision and invalidates
+  // state-dependent indexes/graph variants, but keeps the world, clusters and
+  // terrain/obstacle data. This avoids rebuilding the whole layered world and
+  // replanning every walker every time a bot opens or closes a door.
   getNavWorld() {
-    const sig = navWorldSignature(this);
-    if (this._navWorld && this._navWorldSig === sig) return this._navWorld;
-    this._navWorldRevision++;
-    const nav = this.agents.terrainWalker.navigatorFor();
-    const t0 = Date.now();
-    this._navWorld = new NavWorld(this, { navigator: nav, revision: this._navWorldRevision });
-    this._navWorldSig = sig;
-    this.agents.record('nav:world_built', { revision: this._navWorldRevision, ms: Date.now() - t0, ...this._navWorld.stats });
-    return this._navWorld;
+    if (this._inTick && this._tickNavWorld) return this._tickNavWorld;
+    const geo = navWorldGeometrySignature(this);
+    const doorSig = navWorldDoorSignature(this);
+    if (!this._navWorld || this._navWorldGeo !== geo) {
+      this._navWorldRevision++;
+      const nav = this.agents.terrainWalker.navigatorFor();
+      const t0 = Date.now();
+      const world = new NavWorld(this, { navigator: nav, revision: this._navWorldRevision });
+      this._navWorld = world;
+      this._navWorldGeo = geo;
+      this._navWorldDoorSig = doorSig;
+      this._navWorldSig = navWorldSignature(this);
+      this.agents.record('nav:world_built', { revision: this._navWorldRevision, ms: Date.now() - t0, ...world.stats });
+      if (this._inTick) this._tickNavWorld = world;
+      return world;
+    }
+    const world = this._navWorld;
+    if (this._navWorldDoorSig !== doorSig) {
+      world.syncDoors(this);
+      this._navWorldDoorSig = doorSig;
+      this._navWorldSig = navWorldSignature(this);
+    }
+    if (this._inTick) this._tickNavWorld = world;
+    return world;
+  }
+
+  // One-time cold-cache warmup after a room is restored (first client join).
+  // The layered context for each living bot's door signature is expensive to
+  // build on first use (~0.2-0.3 s per cluster); doing it lazily inside the
+  // first walker tick froze the page for seconds. Build them during room
+  // creation instead: gameplay ticks then start warm and smooth.
+  warmNavigation() {
+    try {
+      const walker = this.agents.terrainWalker, world = this.getNavWorld();
+      if (!world || typeof world._getContext !== 'function') return;
+      const seen = new Set();
+      for (const bot of this.agents.bots.values()) {
+        if (!bot || !bot.player || bot.player.alive === false || !(bot.player.health > 0)) continue;
+        const reserved = typeof walker._reservedDoorsFor === 'function' ? walker._reservedDoorsFor(bot.id) : null;
+        try { world._getContext(bot.id, true, reserved); } catch (e) { /* optional warmup */ }
+        seen.add(bot.id);
+      }
+      if (!seen.size) return;
+      // Non-auto-door variant (used by explicit openDoor/plantC4 actions) is
+      // shared across operability classes; build it once for an empty queue.
+      try { world._getContext(null, false, null); } catch (e) { /* optional warmup */ }
+    } catch (e) { /* optional warmup */ }
   }
 
   // A scripted controller asks the same room-owned gun action a human's
@@ -1270,7 +1337,13 @@ class Room {
     // receives player:respawned, so a health-0 player:state that was already
     // in flight would otherwise re-kill the fresh character on the server.
     const respawnGuard = !!(client.respawnGuardUntil && Date.now() < client.respawnGuardUntil);
-    if (!respawnGuard) {
+    if (this._isNoclipProtected(p)) {
+      // Noclip = invisibility + invincibility: ignore owner-reported damage,
+      // death and starvation/dehydration while flying. Vitals stay full and
+      // the room never enters the death state from a stale/damaging packet.
+      p.health = 100; p.hunger = 100; p.water = 100; p.alive = true; p.diedAt = null;
+      delete client.bandageUse;
+    } else if (!respawnGuard) {
       const wasAlive = p.health > 0;
       p.health = Math.min(p.health, clampNum(s.health, 0, 100, p.health));
       p.hunger = Math.min(p.hunger, clampNum(s.hunger, 0, 100, p.hunger));
@@ -1336,7 +1409,9 @@ class Room {
     // teammate. This is a hit-resolution exclusion only — aim, spread, ammo,
     // cadence and enemy damage are unchanged.
     const botTeam = p.isBot && p.teamId && p.teamId !== 'neutral' ? String(p.teamId) : null;
-    const ignoreFriendly = botTeam ? (target) => target.teamId && String(target.teamId) === botTeam : null;
+    // Noclip humans are invisible/invincible: bullets pass straight through
+    // them (no hit, no damage, no hit event). Same-team exclusion is unchanged.
+    const ignoreFriendly = (target) => this._isNoclipProtected(target) || !!(botTeam && target.teamId && String(target.teamId) === botTeam);
     const hit = sweepGunRayAgainstPlayers(this.world, actor.id, origin, dir, maxRange, ignoreFriendly);
     // Every accepted shot is replicated, including clean misses: observers
     // need the live shooter, muzzle flash, sound and white tracer. The end is
@@ -1367,7 +1442,7 @@ class Room {
     const killed = !target.alive;
     this.agents.record('combat:hit', { attacker: actor.id, attackerTeam: botTeam, target: target.id, targetTeam, weapon, zone, damage: applied, health: target.health, alive: target.alive, killed });
     if (killed && target.isBot) {
-      this.removeBot(target.id, { dropItems: true, cause: 'combat' });
+      this.removeBot(target.id, { dropItems: true, cause: 'combat', respawn: true });
       const dropUids = [];
       for (const d of this.world.drops.values()) if (d && d.owner === target.id && String(d.uid).startsWith(target.id + ':death-')) dropUids.push(d.uid);
       this.agents.record('combat:bot_killed', { attacker: actor.id, attackerTeam: botTeam, victim: target.id, victimTeam: targetTeam, weapon, zone, dropUids });
@@ -1386,6 +1461,7 @@ class Room {
     if (p.tool !== weapon) return { ok: false, reason: 'wrong_tool' };
     const target = this.world.players.get(String(targetId));
     if (!target || target.id === actor.id || target.alive === false || !(target.health > 0)) return { ok: false, reason: 'invalid_target' };
+    if (this._isNoclipProtected(target)) return { ok: false, reason: 'invulnerable' };
     const now = Date.now(), requested = spec.damage, applied = Math.min(target.health, requested);
     target.health = Math.max(0, target.health - requested);
     target.alive = target.health > 0;
@@ -1394,7 +1470,7 @@ class Room {
     const eye = [p.x, p.y + ARROW_EYE_HEIGHT, p.z], dx = target.x - eye[0], dy = target.y + 1.1 - eye[1], dz = target.z - eye[2], len = Math.hypot(dx, dy, dz) || 1;
     this.broadcast({ t: 'player:hit', attacker: actor.id, target: target.id, zone: 'body', damage: requested, applied, health: target.health, alive: target.alive,
       point: [target.x, target.y + 1.1, target.z], dir: [dx / len, dy / len, dz / len], weapon, serverHit: true, diedAt: target.diedAt || null });
-    if (!target.alive && target.isBot) this.removeBot(target.id, { dropItems: true, cause: 'combat' });
+    if (!target.alive && target.isBot) this.removeBot(target.id, { dropItems: true, cause: 'combat', respawn: true });
     return { ok: true, target: target.id, weapon, damage: requested, applied, health: target.health, alive: target.alive };
   }
 
@@ -1610,6 +1686,7 @@ class Room {
         // death. Only a server-dead player may leave a backpack; the room owns
         // the container record, its expiry (one hour), and empty-removal.
         const p = c.player;
+        if (this._isNoclipProtected(p)) return;
         if (p.alive || p.health > 0) return;
         if (c.deathBackpackId && w.backpacks.has(c.deathBackpackId)) return;
         const items = sanitizeInventory(msg.items);
@@ -2147,6 +2224,7 @@ class Room {
         // its HUD/death state from this authoritative event and everyone sees
         // the lock's brief electrical zap animation.
         const p = c.player;
+        if (this._isNoclipProtected(p)) return;
         if (!(p.health > 0)) return;
         const applied = Math.min(p.health, 10);
         p.health = Math.max(0, p.health - 10);
@@ -2313,6 +2391,8 @@ class Room {
     const w = this.world;
     const target = contact.target;
     if (!w.arrows.has(a.uid) || !target || !target.alive || target.health <= 0) return;
+    // A noclip human cannot be hit by arrows (invisible + invincible).
+    if (this._isNoclipProtected(target)) return;
     const zone = contact.zone === 'headshot' ? 'headshot' : 'body';
     const requested = zone === 'headshot' ? ARROW_DAMAGE_HEADSHOT : ARROW_DAMAGE_BODY;
     const applied = Math.min(target.health, requested);
@@ -2345,7 +2425,7 @@ class Room {
     // Bots are disposable server actors: a lethal human arrow/gun hit removes
     // their actor, inventory/actions and roster entry instead of leaving a
     // dead bot occupying a player slot forever. Human corpses/backpacks stay.
-    if (!target.alive && target.isBot) this.removeBot(target.id, { dropItems: true, cause: 'combat' });
+    if (!target.alive && target.isBot) this.removeBot(target.id, { dropItems: true, cause: 'combat', respawn: true });
   }
 
   commitArrowWorldStick(a, pending) {
@@ -2393,6 +2473,12 @@ class Room {
   }
 
   tick() {
+    // Nav lookups are made many times per tick (every walker/activity/strategy
+    // query). Resolve the layered world once per tick; direct calls outside a
+    // tick (commands/tests/probe callbacks between ticks) always re-check both
+    // geometry and door signatures.
+    this._inTick = true; this._tickNavWorld = null;
+    try {
     const now = Date.now();
     const dt = clampNum((now - this.lastTick) / 1000, 0, 1, 0);
     this.lastTick = now;
@@ -2479,6 +2565,7 @@ class Room {
     // Clock, furnace progress, arrows and backpack expiry all change on ticks.
     // With anyone online this marks the periodic snapshot dirty (not urgent).
     if (this.clients.size) this.changed(false);
+    } finally { this._inTick = false; this._tickNavWorld = null; }
   }
 
   // ---- Persistent state ---------------------------------------------------

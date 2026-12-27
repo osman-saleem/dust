@@ -6,6 +6,9 @@
 //  - generated bases carry multiple required furnaces scaled to the team and
 //    the command sizes the package for the crew (4-bot /groupbuild -> shed
 //    with 3 required furnaces + 12 roof half-wall parapets, 42 pieces);
+//  - dense furniture banks (owner revamp): the required furnaces sit 2-3 per
+//    shared ground foundation tile and chest + Sleeping Bag + Tool Cupboard
+//    share ONE storage tile (e.g. 6-bot tower: 3 furnaces on ONE tile);
 //  - real bot build orders for generated half-wall parapets are roof-hosted
 //    edge builds that run after their roof slab.
 // Fast, deterministic, no server/browser. Run from repo root:
@@ -162,6 +165,31 @@ try {
       fCount(site.blueprint) === 3 && hwCount(site.blueprint) === 12 && bp.validateBotBlueprint(site.blueprint).ok &&
       site.blueprint.parts.filter((p) => p.role === 'foundation').length > 2,
       { made: { ok: made.ok, count: teamBots.length, msg: made.message && made.message.slice(0, 220) }, built: { ok: built.ok, reason: built.reason, msg: built.message && built.message.slice(0, 360) }, style: site && site.blueprint.style, parts: site && site.blueprint.parts.length, crew: site && site.crew.length, furnaces: site && fCount(site.blueprint), hw: site && hwCount(site.blueprint), rules: site && site.blueprint.rules });
+    // Dense shared-tile packing (owner revamp: "a single furnace per foundation
+    // so goofy and so much wasted space"): the exact owner case must put all 3
+    // required furnaces on ONE ground foundation tile (not 3) at explicit real
+    // footprints, and pack chest + Sleeping Bag + Tool Cupboard on ONE storage
+    // tile. Same contract on the 4-bot 3x3 shed.
+    const bankInfo = (b) => {
+      if (!b) return null;
+      const fs = b.slots.filter((s) => s.required && s.accepts.includes('furnace'));
+      const cells = [...new Set(fs.map((s) => s.access && s.access.storey === 0 && Array.isArray(s.access.cell) ? s.access.cell.join(',') : null))];
+      const st = b.slots.find((s) => s.required && s.accepts.includes('chest'));
+      const bag = b.slots.find((s) => s.required && s.accepts.includes('sleeping_bag'));
+      const cup = b.slots.find((s) => s.required && s.accepts.includes('tool_cupboard'));
+      const sc = st && st.access && st.access.cell.join(',');
+      const hostCell = (s) => { const h = b.parts.find((p) => p.id === s.pose.hostPartId); return h && h.grid && h.grid.cell ? h.grid.cell.join(',') : null; };
+      const posesOk = fs.every((s) => s.packed === true && hostCell(s) === s.access.cell.join(',') && s.pose.hostPartId.startsWith('foundation:')) && new Set(fs.map((s) => s.pose.x.toFixed(3) + ',' + s.pose.z.toFixed(3))).size === fs.length;
+      const storageOk = !!st && !!bag && !!cup && st.packed === true && bag.packed === true && cup.packed === true &&
+        sc && sc !== cells[0] && [st, bag, cup].every((s) => s.access.storey === 0 && s.access.cell.join(',') === sc && hostCell(s) === sc);
+      return { fs: fs.length, cells, posesOk, storageOk, sc, packedRules: b.rules.packedFurniture === true && b.rules.maxFurnacesPerTile === 3 };
+    };
+    const towerBank = bankInfo(site && site.blueprint), shedBank = bankInfo(shedBp);
+    check('dense packing on the exact owner case (6-bot /teambuild 4 tower) and the 4-bot 3x3 shed: ALL 3 required furnaces share ONE ground foundation tile (not 3 separate furnace foundations) at distinct packed poses; chest + Sleeping Bag + Tool Cupboard share ONE storage tile; rules.packedFurniture / maxFurnacesPerTile declare the shared-tile contract and validateBlueprint accepts the real DEPLOY_SPECS footprints',
+      towerBank && towerBank.fs === 3 && towerBank.cells.length === 1 && towerBank.cells[0] !== null && towerBank.posesOk && towerBank.storageOk && towerBank.packedRules &&
+      shedBank && shedBank.fs === 3 && shedBank.cells.length === 1 && shedBank.cells[0] !== null && shedBank.posesOk && shedBank.storageOk && shedBank.packedRules &&
+      bp.validateBotBlueprint(site.blueprint).ok && bp.validateBotBlueprint(shedBp).ok,
+      { tower: towerBank, shed: shedBank });
   }
 
   // ---- 6. compact is excluded from auto/downgrade chains for teams 3+ ---------
@@ -231,5 +259,3 @@ try {
 const pass = checks.filter(Boolean).length;
 console.log((pass === checks.length ? 'ALL PASS ' : 'FAILED ') + pass + '/' + checks.length);
 process.exit(pass === checks.length ? 0 : 1);
-
-

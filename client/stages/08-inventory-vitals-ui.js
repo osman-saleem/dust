@@ -511,6 +511,9 @@ function deathMessageFor(cause) {
 // default flash + immediate sync.
 function damagePlayer(amount, cause = 'damage', options = null) {
   const n = Number(amount);
+  // /noclip is an invincible inspection mode: no damage source (hit, fall,
+  // zap, zero-need exposure, client-side debug call) can hurt the player.
+  if (typeof noclipEnabled !== 'undefined' && noclipEnabled) return { ok: false, applied: 0, health, dead: false, reason: 'noclip' };
   if (playerDead) return { ok: false, applied: 0, health, dead: true, reason: 'dead' };
   if (!Number.isFinite(n) || n <= 0) return { ok: false, applied: 0, health, dead: false, reason: 'invalid' };
   const flash = !(options && options.flash === false);

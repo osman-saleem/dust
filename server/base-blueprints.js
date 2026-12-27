@@ -71,9 +71,12 @@ const DEPLOY_TYPES = new Set([...pieces.DOOR_TYPES, 'furnace', 'chest', 'small_c
 const MIN_REQUIRED_FURNACES = 2;
 const MAX_REQUIRED_FURNACES = 6;
 const FURNACE_CREW_STEP = 4;
-// Reserved occupancy radius used by the whole-tile generator. The compact 1x2
-// template uses explicit poses and validates the real oriented footprints
-// (see deployBox/boxesOverlap below).
+// Reserved footprint radius metadata per deployable (`slot.footprint.radius` =
+// the largest accepted kind). Generated bases now place furniture with real
+// DEPLOY_SPECS footprints (see furnitureRealShapes/validateBlueprint) on shared
+// bank tiles; this radius stays as slot metadata and for the whole-tile centre
+// optional spots. The compact 1x2 template uses explicit poses and validates
+// the real oriented footprints (see deployBox/boxesOverlap below).
 const FURNITURE_RADIUS = Object.freeze({ chest: 0.75, small_chest: 0.5, furnace: 0.5, door: 0.3, metal_door: 0.3, armored_door: 0.3,
   sleeping_bag: Math.max(gameRules.DEPLOYABLE_DIMS.sleeping_bag.width, gameRules.DEPLOYABLE_DIMS.sleeping_bag.depth) / 2,
   tool_cupboard: Math.hypot(gameRules.DEPLOYABLE_DIMS.tool_cupboard.width, gameRules.DEPLOYABLE_DIMS.tool_cupboard.depth) / 2 });
@@ -86,6 +89,45 @@ const QUARTERS = Object.freeze([0, Math.PI / 2, Math.PI, Math.PI * 1.5]);
 // Edge indexes come from polyEdges() on an unrotated square foundation:
 // 0=-Z, 1=+X, 2=+Z, 3=-X. Grid row grows toward local -Z.
 const NEXT_EDGE = Object.freeze({ 0: [0, 1], 1: [1, 0], 2: [0, -1], 3: [-1, 0] });
+
+// ---- dense furniture banks (owner revamp: no lone furnace per foundation) ---
+// A generated base's furniture is packed onto a few shared "bank" tiles with
+// explicit poses (tile-local coordinates: origin = tile centre, +X = right,
+// +Z = front). The 0.25 m wall ring sits on the tile edge, so its inner faces
+// are at +-1.375 m: every pose below keeps the real DEPLOY_SPECS footprint
+// inside those faces and clear of the other pieces on the same tile.
+//
+// Furnace bank: two furnaces in the back corners + one in the front-centre
+// apex. Real furnace collider = 0.46 m circle (reserved radius 0.50 m):
+// back corners (-0.80,-0.80)/(0.80,-0.80) are 1.6 m apart, the apex (0,0.75)
+// is 1.744 m from each (>= 0.68 m between real circles) and the corners stay
+// 0.115 m inside the wall faces. A 2-furnace tile keeps the apex free for an
+// optional third furnace.
+//
+// Storage bank: Sleeping Bag along the left wall, Tool Cupboard rotated in the
+// middle, Chest rotated along the right wall. Real boxes (DEPLOY_SPECS):
+// bag x[-1.365,-0.415] z[-0.95,0.95]; cupboard x[-0.295,0.405] z[-0.575,0.575];
+// chest x[0.525,1.365] z[-0.75,0.75] -> >= 0.12 m gap between neighbours.
+const FURNACE_BANK_MAX = 3;
+const INNER_HALF = CELL / 2 - WALL_T / 2; // 1.375 m inner face of the wall ring
+const FURNACE_BANK_POSES = Object.freeze([
+  Object.freeze({ x: -0.80, z: -0.80, yaw: 0 }), // back-left corner
+  Object.freeze({ x: 0.80, z: -0.80, yaw: 0 }),  // back-right corner
+  Object.freeze({ x: 0, z: 0.75, yaw: 0 }),      // front-centre apex
+]);
+const STORAGE_BANK_POSES = Object.freeze({
+  sleeping_bag: Object.freeze({ x: -0.89, z: 0, yaw: 0 }),
+  tool_cupboard: Object.freeze({ x: 0.055, z: 0, yaw: Math.PI / 2 }),
+  chest: Object.freeze({ x: 0.945, z: 0, yaw: Math.PI / 2 }),
+});
+// Distribute K required furnaces over bank tiles, 2-3 per tile and never a
+// lone-furnace required tile: K<=3 -> [K]; 4 -> [2,2]; 5 -> [3,2]; 6 -> [3,3].
+function furnaceBankCounts(count) {
+  const k = Math.max(1, Math.min(MAX_REQUIRED_FURNACES, Math.floor(Number(count) || 1)));
+  if (k <= FURNACE_BANK_MAX) return [k];
+  if (k === 4) return [2, 2];
+  return [FURNACE_BANK_MAX, Math.min(FURNACE_BANK_MAX, k - FURNACE_BANK_MAX)];
+}
 
 const clone = (v) => JSON.parse(JSON.stringify(v));
 const cap = (n) => Math.round(n * 1e9) / 1e9;
@@ -270,12 +312,15 @@ function makeShell(style, rng, crewSize = 1) {
   const ri = (lo, hi) => lo + Math.floor(rng() * (hi - lo + 1));
   const chance = (p) => rng() < p;
   if (style === 'shed') {
-    // Solo/small crews keep the classic 2-3 tile shed footprint. A crew of 4+
-    // wants extra required furnaces (see requiredFurnaceCount), which a 3x3
-    // single-storey room cannot hold together with the rest of the package,
-    // so larger crews draw 3-4 tile sheds.
+    // Solo/small crews keep the classic 3x3 shed footprint (the generated
+    // shed family never shrinks below 9 ground tiles, even though the dense
+    // furniture banks would fit a 2x2 shell). A crew of 4+ draws 3-4 tile
+    // sheds for its extra required furnaces and crew living space.
     const big = Math.floor(Math.max(1, Math.min(16, Number(crewSize) || 1)) / FURNACE_CREW_STEP) >= 1;
-    const w = big ? ri(3, 4) : ri(2, 3), d = big ? ri(3, 4) : ri(2, 3);
+    // Non-big crews still burn the historical 2-3 draw and are pinned to 3 so
+    // every existing seeded shed keeps its exact walls/entrances/layout.
+    const roll = big ? () => ri(3, 4) : () => { ri(2, 3); return 3; };
+    const w = roll(), d = roll();
     const airlock = d >= 2 && chance(0.25);
     const raw = rectCells(0, w - 1, 0, d - 1);
     const entry = airlock ? 0 : ri(0, w - 1);
@@ -325,23 +370,23 @@ const FAMILY_WEIGHTS = [['shed', 0.20], ['lodge', 0.30], ['townhouse', 0.30], ['
 function chooseStyle(rng) { let x = rng(); for (const [name, weight] of FAMILY_WEIGHTS) { if (x < weight) return name; x -= weight; } return 'lodge'; }
 
 // Required furnace count for a crew: 2 solo/small, +1 per started group of 4
-// crew members, capped at 6. `capacity` is the most the chosen footprint can
-// actually pack on its ground floor (see maxWholeTileFurniture); the result is
-// never more than that (but never below the 2-furnace generated minimum).
+// crew members, capped at 6. The dense bank planner fits this many required
+// furnaces on 1-2 shared ground tiles (furnaceBankCounts) on every generated
+// footprint, so the count is no longer clamped by whole-tile capacity.
 function desiredRequiredFurnaces(crewSize) {
   const crew = Math.max(1, Math.min(16, Math.floor(Number(crewSize) || 1)));
   return Math.max(MIN_REQUIRED_FURNACES, Math.min(MAX_REQUIRED_FURNACES, MIN_REQUIRED_FURNACES + Math.floor(crew / FURNACE_CREW_STEP)));
 }
 
-// Maximum whole-tile furniture count a set of ground tiles can hold under the
-// same walk model furnitureIssues() validates: choose which of the usable
-// ground tiles stay free walking space (plus the door/entry tiles in
+// LEGACY whole-tile capacity helper (kept exported for older probes/comparison;
+// the dense bank generator no longer calls it and is not clamped by it).
+// Maximum one-piece-per-tile furniture count a set of ground tiles can hold
+// under the same walk model furnitureIssues() validates: choose which of the
+// usable ground tiles stay free walking space (plus the door/entry tiles in
 // `walkBase`), require those walking tiles to stay one connected component,
 // and require every furniture tile to have an orthogonally adjacent walking
 // tile to approach it from. Everything not kept as walking space is furniture.
-// Exhaustive over subsets (<= 15 free tiles) and memo-free, called once per
-// candidate so the generator can scale furnaces to a crew without ever
-// proposing a packing its own validator would refuse.
+// Exhaustive over subsets (<= 15 free tiles) and memo-free.
 function maxWholeTileFurniture(cellsSet, freeCells, walkBase) {
   const freeKeys = [];
   for (const cell of freeCells || []) {
@@ -615,8 +660,19 @@ function buildCandidate(style, rng, crewSize = 1) {
     doors.push({ slotId: id, ...req });
   }
 
-  // ---- furniture slots. One deployable per tile at the tile centre; the
-  // whole tile is reserved so paths never rely on squeezing around furniture.
+  // ---- dense furniture banks: planner ---------------------------------------
+  // Required furniture is packed onto a few shared tiles ("banks"):
+  //   - furnace bank tile(s): 2-3 furnaces at explicit poses (K required
+  //     furnaces -> [K] for K<=3, [2,2] for 4, [3,2] for 5, [3,3] for 6);
+  //   - one storage bank tile: Chest + Sleeping Bag + Tool Cupboard together.
+  // A tile referenced by any slot is blocked ONCE by the conservative route
+  // checker (furnitureIssues), including when several slots share it, and must
+  // keep at least one reachable orthogonally adjacent free tile to approach
+  // from. Every pose above is placeable from an adjacent free tile within the
+  // bots' 8 m placement reach, so nothing ever has to walk into a packed tile.
+  // A candidate assignment is feasible for the route checker based only on its
+  // set of bank tiles, so the search first picks a feasible set of tiles (rng
+  // shuffled), then stamps the real-footprint poses on them.
   const usedFurnitureCells = new Set();
   const slotById = (id) => slots.find((s) => s.id === id);
   const freeFurnitureCells = (level) => {
@@ -638,105 +694,101 @@ function buildCandidate(style, rng, crewSize = 1) {
     return 'normal';
   }
   const shuffle = (arr) => { for (let i = arr.length - 1; i > 0; i--) { const j = Math.floor(rng() * (i + 1)); [arr[i], arr[j]] = [arr[j], arr[i]]; } return arr; };
-  function addFurnitureSlot(level, cell, category, required, accepts, name) {
+  // One furniture slot at an explicit tile-local pose (dx, dz, yaw relative to
+  // the tile centre). localPose === null keeps the legacy whole-tile centre
+  // pose with a random quarter-turn yaw (used for optional spots only).
+  // `packed` marks a slot that shares its access tile with another furniture
+  // slot (the dense explicit-pose contract consumed by the scheduler).
+  function pushFurnitureSlot(level, cell, category, required, accepts, name, localPose, packed) {
     const support = level === 0 ? foundationFor(cell) : slabFor(level, cell);
-    const x = cell[0] * CELL, z = -(cell[1] + 0.5) * CELL;
+    const cx = cell[0] * CELL, cz = -(cell[1] + 0.5) * CELL;
+    const lp = localPose || { x: 0, z: 0, yaw: pick(QUARTERS) };
     const radius = Math.max(...accepts.map((k) => FURNITURE_RADIUS[k]));
-    const id = name;
-    slots.push({ id, category, required, initial: required ? 'installed' : 'empty', accepts: accepts.slice(), role: category, entranceId: null,
-      pose: { hostPartId: support.id, x, z, base: level * WALL_H, yaw: pick(QUARTERS) }, footprint: { radius }, access: { storey: level, cell: cell.slice() } });
+    slots.push({ id: name, category, required, initial: required ? 'installed' : 'empty', accepts: accepts.slice(), role: category, entranceId: null,
+      pose: { hostPartId: support.id, x: cap(cx + (Number(lp.x) || 0)), z: cap(cz + (Number(lp.z) || 0)), base: level * WALL_H, yaw: Number(lp.yaw) || 0 },
+      footprint: { radius }, access: { storey: level, cell: cell.slice() }, ...(packed ? { packed: true } : {}) });
     usedFurnitureCells.add(level + ':' + cellKey(cell[0], cell[1]));
   }
   // The route checker is defined below; building candidates call it to make
-  // sure their chosen furniture cannot pin a room shut.
-  let lastFurnitureError = '';
-  const tryFurniture = (level, cell, category, accepts, id) => {
-    addFurnitureSlot(level, cell, category, true, accepts, id);
-    const why = furnitureIssues({ A, N, stairs, wallMap, slots });
-    if (why.length) { lastFurnitureError = why[0]; slots.pop(); usedFurnitureCells.delete(level + ':' + cellKey(cell[0], cell[1])); return false; }
-    return true;
-  };
-  // Required furniture: MULTIPLE ground-floor furnaces (utility; >= 2, scaled
-  // with the crew and clamped to what this footprint can pack), chest
-  // (storage, any storey), Sleeping Bag (rest, any storey) and ground-floor
-  // Tool Cupboard (protection). A backtracking search over the free tiles finds
-  // a valid whole-tile packing even on narrow shapes like the T-shaped lodge,
-  // where a purely greedy order can paint itself into a disconnected corner.
-  let groundCapacity = 0;
-  {
-    const freeGround = freeFurnitureCells(0);
-    const freeKeys = new Set(freeGround.map(([c, r]) => cellKey(c, r)));
-    const walkBase = new Set();
-    for (const [c, r] of sortedCells(A[0])) {
-      const k = cellKey(c, r);
-      if (freeKeys.has(k) || roleOfNormalNode(0, c, r) !== 'normal') continue; // furniture, stair seat or opening
-      walkBase.add(k);
-    }
-    groundCapacity = maxWholeTileFurniture(A[0], freeGround, walkBase);
-  }
-  // Furnaces only fit on the ground floor. On a single-storey base the chest,
-  // bag and cupboard compete for the same tiles (3 more); on a multi-storey
-  // base only the cupboard is pinned to the ground while chest/bag can move
-  // upstairs. Optional spots are offered only when tiles are left over.
-  const maxFurnaces = Math.max(MIN_REQUIRED_FURNACES, N > 1 ? groundCapacity - 1 : groundCapacity - 3);
-  const furnaceCount = Math.min(wantFurnaces, maxFurnaces);
-  const requiredPlan = [];
-  for (let i = 0; i < furnaceCount; i++) requiredPlan.push({ id: 'furnace-required-' + (i + 1), category: 'utility', accepts: UTILITY_KINDS.slice(), levels: [0] });
-  requiredPlan.push(
-    { id: 'chest-required-1', category: 'storage', accepts: ['chest'], levels: Array.from({ length: N }, (_, l) => l) },
-    { id: 'sleeping-bag-required-1', category: 'rest', accepts: REST_KINDS.slice(), levels: Array.from({ length: N }, (_, l) => l) },
-    { id: 'tool-cupboard-required-1', category: 'protection', accepts: PROTECTION_KINDS.slice(), levels: [0] },
-  );
-  // Identical furnaces are placed in footprint order with a non-decreasing
-  // cursor so permutations of the same tile set are explored once. Other
-  // slots keep the shuffled full search.
-  const groundFurnitureOrder = freeFurnitureCells(0).slice();
-  const furnacePos = [];
-  const tryRequired = (idx) => {
-    if (idx >= requiredPlan.length) return true;
-    const spec = requiredPlan[idx];
-    const isFurnace = idx < furnaceCount;
-    let candidates = [];
-    if (isFurnace) {
-      const minPos = idx === 0 ? 0 : (furnacePos[idx - 1] === undefined ? 0 : furnacePos[idx - 1] + 1);
-      for (let p = minPos; p < groundFurnitureOrder.length; p++) {
-        const cell = groundFurnitureOrder[p];
-        if (!usedFurnitureCells.has('0:' + cellKey(cell[0], cell[1]))) candidates.push([0, cell, p]);
+  // sure their chosen furniture cannot pin a room shut. Poses do not affect
+  // it: a bank tile is reserved once no matter how many slots sit on it.
+  const routeOk = () => furnitureIssues({ A, N, stairs, wallMap, slots }).length === 0;
+  const bankTilesFeasible = (cells) => furnitureIssues({ A, N, stairs, wallMap,
+    slots: cells.map((cell, i) => ({ id: 'bank-probe-' + i, access: { storey: 0, cell: cell.slice() } })) }).length === 0;
+  // Required plan specs: furnace banks first (in furnace-required-1..K id
+  // order), then the single storage bank.
+  const bankSpecsFor = (want) => furnaceBankCounts(want).map((count) => ({ kind: 'furnace', count })).concat([{ kind: 'storage' }]);
+  let furnaceCount = 0;
+  let furnaceBankCountsUsed = [], furnaceBankTiles = [];
+  const groundCandidates = shuffle(freeFurnitureCells(0).slice());
+  for (let want = wantFurnaces; want >= MIN_REQUIRED_FURNACES && !furnaceCount; want--) {
+    const specs = bankSpecsFor(want);
+    // Enumerate feasible bank-tile assignments (spec order -> tile) over the
+    // shuffled candidate tiles; keep a bounded sample and let rng pick one so
+    // the layout varies by seed without ever proposing an invalid packing.
+    const feasible = [], usedTiles = [];
+    const assign = (idx) => {
+      if (feasible.length >= 48) return;
+      if (idx === specs.length) { if (bankTilesFeasible(usedTiles)) feasible.push(usedTiles.slice()); return; }
+      for (const cell of groundCandidates) {
+        if (usedTiles.some((u) => u[0] === cell[0] && u[1] === cell[1])) continue;
+        usedTiles.push(cell); assign(idx + 1); usedTiles.pop();
+        if (feasible.length >= 48) return;
       }
-    } else {
-      for (const l of spec.levels) { if (l >= N) continue; for (const cell of shuffle(freeFurnitureCells(l))) candidates.push([l, cell, -1]); }
+    };
+    assign(0);
+    if (!feasible.length) continue;
+    const chosen = feasible[Math.floor(rng() * feasible.length)];
+    const counts = furnaceBankCounts(want), bankTiles = chosen.slice(0, counts.length), storageTile = chosen[counts.length];
+    // Furnaces first (furnace-required-1..K), then Chest, Sleeping Bag, Tool
+    // Cupboard on the storage bank. This is also the bot install order: the
+    // storage bank's chest/bag/cupboard sequence is placeable from any single
+    // adjacent free side, and the furnace bank order works from any side too.
+    let fi = 0;
+    for (let b = 0; b < counts.length; b++) for (let i = 0; i < counts[b]; i++) {
+      fi++;
+      pushFurnitureSlot(0, bankTiles[b], 'utility', true, UTILITY_KINDS.slice(), 'furnace-required-' + fi, FURNACE_BANK_POSES[i], true);
     }
-    for (const [l, cell, pos] of candidates) {
-      if (isFurnace) furnacePos[idx] = pos;
-      if (!tryFurniture(l, cell, spec.category, spec.accepts.slice(), spec.id)) continue;
-      const ok = tryRequired(idx + 1);
-      if (ok) return true;
-      // Roll back this slot and try the next candidate tile.
-      slots.pop();
-      usedFurnitureCells.delete(l + ':' + cellKey(cell[0], cell[1]));
+    pushFurnitureSlot(0, storageTile, 'storage', true, ['chest'], 'chest-required-1', STORAGE_BANK_POSES.chest, true);
+    pushFurnitureSlot(0, storageTile, 'rest', true, REST_KINDS.slice(), 'sleeping-bag-required-1', STORAGE_BANK_POSES.sleeping_bag, true);
+    pushFurnitureSlot(0, storageTile, 'protection', true, PROTECTION_KINDS.slice(), 'tool-cupboard-required-1', STORAGE_BANK_POSES.tool_cupboard, true);
+    if (!routeOk()) {
+      // Should be impossible (the tile set was checked above); roll back and
+      // try the next want/footprint rather than emit an invalid candidate.
+      for (const s of slots.filter((q) => q.packed)) { usedFurnitureCells.delete(s.access.storey + ':' + cellKey(s.access.cell[0], s.access.cell[1])); }
+      while (slots.length && slots[slots.length - 1].packed) slots.pop();
+      continue;
     }
-    if (isFurnace) furnacePos[idx] = undefined;
-    return false;
-  };
-  if (!tryRequired(0)) throw new Error('no required furniture packing: ' + lastFurnitureError);
-  // Optional spots: empty initially, each accepts only sensible kinds. They
-  // are validated as though all of them are filled before any are offered.
-  let storageCount = 0, utilityCount = 0;
+    furnaceCount = want; furnaceBankCountsUsed = counts; furnaceBankTiles = bankTiles.map((c) => c.slice());
+  }
+  if (!furnaceCount) throw new Error('no required furniture packing');
+  // Optional furnace spots: the unused apex/corner positions of a furnace bank
+  // tile (never a new tile of their own), validated as though filled. They are
+  // the cheapest extras (the shared foundation is already there) so they are
+  // offered before any whole-tile optional storage spot.
+  let utilityCount = 0, storageCount = 0;
+  for (let b = 0; b < furnaceBankTiles.length && utilityCount < shell.optionalTarget; b++) {
+    for (let i = furnaceBankCountsUsed[b]; i < FURNACE_BANK_POSES.length && utilityCount < shell.optionalTarget; i++) {
+      if (storageCount + utilityCount >= shell.optionalTarget) break;
+      pushFurnitureSlot(0, furnaceBankTiles[b], 'utility', false, UTILITY_KINDS.slice(), 'furnace-optional-' + (utilityCount + 1), FURNACE_BANK_POSES[i], true);
+      if (!routeOk()) { slots.pop(); continue; }
+      utilityCount++;
+    }
+  }
+  // Optional storage spots: empty whole-tile centre poses on tiles that are
+  // still free (ground first, then upper storeys), validated as though filled
+  // so they can never disconnect the walkable area or pin a bank tile shut.
   const optionalCandidates = [];
-  for (let l = 0; l < N; l++) for (const cell of shuffle(freeFurnitureCells(l))) optionalCandidates.push([l, cell]);
+  for (let l = 0; l < N; l++) for (const cell of freeFurnitureCells(l)) optionalCandidates.push([l, cell]);
   shuffle(optionalCandidates);
   for (const [l, cell] of optionalCandidates) {
     if (storageCount + utilityCount >= shell.optionalTarget) break;
-    const preferUtility = l === 0 && chance(0.28);
-    const order = preferUtility ? ['utility', 'storage'] : ['storage', 'utility'];
-    for (const kind of order) {
-      if (kind === 'utility' && l !== 0) continue;
-      const id = kind === 'utility' ? 'furnace-optional-' + (utilityCount + 1) : 'storage-optional-' + (storageCount + 1);
-      if (!tryFurniture(l, cell, kind, kind === 'utility' ? UTILITY_KINDS.slice() : STORAGE_KINDS.slice(), id)) continue;
-      slots[slots.length - 1].required = false; slots[slots.length - 1].initial = 'empty';
-      if (kind === 'utility') utilityCount++; else storageCount++;
-      break;
+    pushFurnitureSlot(l, cell, 'storage', false, STORAGE_KINDS.slice(), 'storage-optional-' + (storageCount + 1), null, false);
+    if (!routeOk()) {
+      slots.pop(); usedFurnitureCells.delete(l + ':' + cellKey(cell[0], cell[1]));
+      continue;
     }
+    storageCount++;
   }
   // Optional spots are a best effort: a small/tight footprint (or one packed
   // with the required extra furnaces) may legitimately have none. Existing
@@ -797,7 +849,11 @@ function buildCandidate(style, rng, crewSize = 1) {
     storeys: N, footprint: { minX, maxX, minZ, maxZ, width: maxX - minX, depth: maxZ - minZ },
     bounds: { minX, maxX, minY: 0, maxY: N * WALL_H, minZ, maxZ },
     parts, slots, entrances, spaces, expansionPorts,
-    rules: { realPiecesOnly: true, sealedStoreys: true, doorsOpenForRoutes: true, optionalSlotsValidatedWhenFull: true, multiFurnace: true, requiredFurnaces: furnaceCount, crewSize: crew },
+    rules: { realPiecesOnly: true, sealedStoreys: true, doorsOpenForRoutes: true, optionalSlotsValidatedWhenFull: true, multiFurnace: true, requiredFurnaces: furnaceCount, crewSize: crew,
+      // Dense shared-tile furniture banks (owner revamp): required furnaces sit
+      // 2-3 per ground foundation tile; chest/bag/cupboard share one storage
+      // tile. `slot.packed === true` + `slot.access.cell` is the bank contract.
+      packedFurniture: true, maxFurnacesPerTile: FURNACE_BANK_MAX },
   };
   const validation = validateBlueprint(blueprint);
   if (!validation.ok) { const e = new Error('invalid candidate: ' + validation.errors[0]); e.validation = validation; e.blueprint = blueprint; throw e; }
@@ -971,6 +1027,48 @@ const DEPLOY_SPECS = Object.freeze({
   armored_door: Object.freeze({ shape: 'box', width: 1.42, depth: 0.09, height: 2.04, baseOffset: 0.03 }),
 });
 function deploySpec(type) { return DEPLOY_SPECS[type] || null; }
+// ---- real deployable footprints of a slot (dense-bank validation) -----------
+// Each non-door type a furniture slot accepts is checked at the slot's pose
+// with its REAL placement footprint (DEPLOY_SPECS: the same circle/box shapes
+// the client collides and ActionRuntime._placeSolidConflict validates): a
+// circle for a furnace, an oriented box for chest/small_chest/sleeping_bag/
+// tool_cupboard. A slot may share its access tile with other slots as long as
+// every accepted footprint fits inside the tile and the footprints do not
+// overlap each other.
+function furnitureRealShapes(slot) {
+  const out = [];
+  if (!slot || !slot.pose || !Array.isArray(slot.accepts)) return out;
+  const x = Number(slot.pose.x), z = Number(slot.pose.z), yaw = Number(slot.pose.yaw) || 0;
+  if (![x, z, yaw].every(Number.isFinite)) return out;
+  for (const t of slot.accepts) {
+    if (t === 'door' || t === 'metal_door' || t === 'armored_door') continue;
+    const sp = DEPLOY_SPECS[t];
+    if (!sp) continue;
+    if (sp.shape === 'circle') out.push({ type: t, shape: 'circle', x, z, r: sp.radius });
+    else out.push({ type: t, shape: 'box', box: { x, z, yaw, hx: sp.width / 2, hz: sp.depth / 2 } });
+  }
+  return out;
+}
+// Does a real footprint stay inside the tile's inner wall faces (+-INNER_HALF
+// around the tile centre)? This is the conservative form of _preparePlace's
+// support containment: inside the 0.25 m wall ring, not merely on the slab.
+function shapeInsideTile(shape, cx, cz, half = INNER_HALF) {
+  if (!shape) return false;
+  const eps = 1e-6;
+  if (shape.shape === 'circle') return Math.abs(shape.x - cx) + shape.r <= half + eps && Math.abs(shape.z - cz) + shape.r <= half + eps;
+  for (const [px, pz] of boxCorners(shape.box)) if (Math.abs(px - cx) > half + eps || Math.abs(pz - cz) > half + eps) return false;
+  return true;
+}
+// Real-footprint overlap between two accepted deployable shapes. The small
+// positive margin mirrors the clearance the placement action demands (box-vs-
+// box 3 cm there, 2 cm for every pair here), so a flush-but-clear packed bank
+// validates while touching/overlapping pieces are rejected.
+function furnitureShapesOverlap(a, b, margin = 0.02) {
+  if (a.shape === 'circle' && b.shape === 'circle') return Math.hypot(a.x - b.x, a.z - b.z) < a.r + b.r + margin - 1e-5;
+  if (a.shape === 'circle') return circleHitsOrientedBox(a.x, a.z, a.r, b.box, margin);
+  if (b.shape === 'circle') return circleHitsOrientedBox(b.x, b.z, b.r, a.box, margin);
+  return boxesOverlap(a.box, b.box, margin);
+}
 function orientedFootprint(x, z, yaw, width, depth) {
   const cs = Math.cos(yaw), sn = Math.sin(yaw), hx = width / 2, hz = depth / 2;
   return [[-hx, -hz], [hx, -hz], [hx, hz], [-hx, hz]].map(([lx, lz]) => [x + lx * cs + lz * sn, z - lx * sn + lz * cs]);
@@ -1711,6 +1809,7 @@ function validateBlueprint(blueprint) {
   // may only occur where a real door is installed, and partitions may not
   // accidentally open an edge.
   const slotIds = new Set();
+  const realShapesBySlot = new Map();
   for (const s of slots) {
     if (!s || typeof s.id !== 'string' || slotIds.has(s.id)) { err('duplicate/missing slot id'); continue; } slotIds.add(s.id);
     if (!['entrance', 'storage', 'utility', 'rest', 'protection'].includes(s.category)) err('bad slot category ' + s.id);
@@ -1729,11 +1828,38 @@ function validateBlueprint(blueprint) {
       if (s.category === 'rest' && !s.accepts.every((t) => REST_KINDS.includes(t))) err('rest slot accepts only sleeping bags: ' + s.id);
       if (s.category === 'protection' && (!s.accepts.every((t) => PROTECTION_KINDS.includes(t)) || s.access.storey !== 0)) err('protection slot accepts only a ground-floor tool cupboard: ' + s.id);
       const [c, r] = s.access.cell, level = s.access.storey;
-      if (!inSet(floors[level], c, r) || host.storey !== level || !near(s.pose.x, c * CELL) || !near(s.pose.z, -(r + 0.5) * CELL) || !near(s.pose.base, baseOfCell(c, r) + level * WALL_H)) err('furniture pose is not on its floor tile for ' + s.id);
+      const tileCx = c * CELL, tileCz = -(r + 0.5) * CELL;
+      const poseX = Number(s.pose.x), poseZ = Number(s.pose.z), poseYaw = Number(s.pose.yaw) || 0;
+      if (!inSet(floors[level], c, r) || host.storey !== level || host.grid.cell[0] !== c || host.grid.cell[1] !== r || !near(s.pose.base, baseOfCell(c, r) + level * WALL_H)) err('furniture pose is not on its floor tile for ' + s.id);
+      if (![poseX, poseZ, poseYaw].every(Number.isFinite)) err('furniture pose is not finite for ' + s.id);
       const radius = Math.max(...s.accepts.map((k) => FURNITURE_RADIUS[k] || 0));
       if (!near(s.footprint.radius, radius)) err('furniture reserved radius is not the largest accepted footprint for ' + s.id);
-      // Whole-tile reservation: the centre plus this radius stays on the slab.
+      // The reserved radius stays within one tile; the real geometry check
+      // below decides whether the actual pose fits (shared tiles are allowed).
       if (radius > CELL / 2) err('furniture footprint exceeds reserved tile for ' + s.id);
+      // Explicit / shared-tile poses: multiple slots may share an access tile,
+      // but every accepted deployable's REAL footprint must sit inside the
+      // tile's inner wall faces (+-1.375 m). Legacy whole-tile centre poses
+      // pass the same test, so old v2 saves and optional spots stay valid.
+      const shapes = furnitureRealShapes(s);
+      if (!shapes.length) err('furniture slot has no real footprint for ' + s.id);
+      for (const sh of shapes) if (!shapeInsideTile(sh, tileCx, tileCz)) err('furniture footprint leaves its tile for ' + s.id + ' (' + sh.type + ')');
+      realShapesBySlot.set(s, shapes);
+    }
+  }
+  // Furniture-vs-furniture real-footprint overlap. Generated banks share a
+  // tile; pieces on the same storey sit at the same base height, so compare
+  // every accepted real shape of every pair on that storey (furniture on
+  // different storeys is 3 m apart vertically and never overlaps).
+  {
+    const furnitureSlots = slots.filter((s) => s && s.pose && s.access && Array.isArray(s.access.cell) && !s.accepts.includes('door'));
+    for (let i = 0; i < furnitureSlots.length; i++) for (let j = i + 1; j < furnitureSlots.length; j++) {
+      const a = furnitureSlots[i], b = furnitureSlots[j];
+      if (a.access.storey !== b.access.storey) continue;
+      const sa = realShapesBySlot.get(a) || furnitureRealShapes(a), sb = realShapesBySlot.get(b) || furnitureRealShapes(b);
+      let hit = false;
+      for (const x of sa) for (const y of sb) if (furnitureShapesOverlap(x, y)) { hit = true; break; }
+      if (hit) err('furniture slots overlap their real footprints: ' + a.id + ' / ' + b.id);
     }
   }
   const required = slots.filter((s) => s.required);
@@ -2168,13 +2294,31 @@ function arrangeSteppedFurniture(bp) {
     if (!host || host.role !== 'foundation' || !host.grid || !Array.isArray(host.grid.cell)) continue;
     slots.push(s);
   }
-  if (slots.length > cellList.length - fixedDoorCells.size) return null;
-  const origCell = new Map(slots.map((s) => [s.id, keyOf(hostById.get(s.pose.hostPartId).grid.cell[0], hostById.get(s.pose.hostPartId).grid.cell[1])]));
-  const required = slots.filter((s) => s.required), optional = slots.filter((s) => !s.required);
-  const ordered = required.concat(optional);
+  // Group the ground slots into BANKS: slots that shared a tile in the flat
+  // template (dense packed banks) move together onto one tile, each pose
+  // keeping its offset from that tile's centre. A legacy whole-tile template is
+  // simply one slot per bank, so both layouts are handled by the same search.
+  const banks = [], bankByKey = new Map();
+  for (const s of slots) {
+    const host = hostById.get(s.pose.hostPartId);
+    const c = host.grid.cell[0], r = host.grid.cell[1], k = keyOf(c, r);
+    let bank = bankByKey.get(k);
+    if (!bank) {
+      bank = { id: banks.length, orig: k, required: false, slots: [], ox: c * CELL, oz: -(r + 0.5) * CELL };
+      bankByKey.set(k, bank); banks.push(bank);
+    }
+    bank.slots.push(s);
+    if (s.required) bank.required = true;
+  }
+  if (banks.length > cellList.length - fixedDoorCells.size) return null;
+  // Required banks first, then optional banks (which may be dropped).
+  const ordered = banks.filter((b) => b.required).concat(banks.filter((b) => !b.required));
+  const requiredBanks = ordered.filter((b) => b.required).length;
   // Every region needs at least one free tile, its fixed door tiles free, a
   // free boundary tile when it has no fixed door, connected free tiles, and a
-  // free walk-neighbour for every placed furniture tile.
+  // free walk-neighbour for every placed bank tile. Poses stay inside their
+  // tile (they only move by a whole-tile offset), so the real-footprint checks
+  // of validateBlueprint still hold after a bank moves.
   const feasible = (assign) => {
     const occupied = assign;
     for (const reg of regions) {
@@ -2200,47 +2344,71 @@ function arrangeSteppedFurniture(bp) {
     }
     return true;
   };
-  // Fast path: the generator's own placement already works for this split.
-  const current = new Map(); let currentOk = true;
-  for (const s of slots) { const k = origCell.get(s.id); if (!k || current.has(k)) { currentOk = false; break; } current.set(k, s.id); }
-  if (currentOk && feasible(current)) return bp;
-  const assign = new Map(); const dropped = [];
-  let nodes = 0; const MAX_NODES = 40000;
-  const place = (idx) => {
-    if (++nodes > MAX_NODES) return false;
-    if (idx >= ordered.length) return feasible(assign);
-    const slot = ordered[idx];
-    const orig = origCell.get(slot.id);
-    const cands = [];
-    if (orig && !assign.has(orig) && !fixedDoorCells.has(orig)) cands.push(orig);
-    for (const c of cellList) {
-      const k = keyOf(c[0], c[1]);
-      if (k === orig || assign.has(k) || fixedDoorCells.has(k)) continue;
-      cands.push(k);
-    }
-    for (const k of cands) {
-      assign.set(k, slot.id);
-      let ok = false;
-      if (feasible(assign)) ok = place(idx + 1);
-      if (ok) return true;
-      assign.delete(k);
-    }
-    // Optional spots are dropped rather than making the whole base unplaceable.
-    if (!slot.required) { dropped.push(slot.id); if (place(idx + 1)) return true; dropped.pop(); }
-    return false;
-  };
-  if (!place(0)) {
-    if (typeof globalThis !== 'undefined') globalThis.__dustSteppedArrange = { regions: regions.map((r) => r.join(' ')), required: required.map((s) => s.id), optional: optional.map((s) => s.id), fixedDoors: [...fixedDoorCells], boundary: [...boundaryWallCells], nodes };
+  const occupiedRegions = (assign) => { const out = new Set(); for (const k of assign.keys()) { const rg = regionOf.get(k); if (rg !== undefined) out.add(rg); } return out.size; };
+  // Spread the furniture over both rooms when the split allows it: at least
+  // two banks and at least two level-regions that can each hold a bank tile
+  // plus a free tile. (Otherwise a stepped base would leave one room empty.)
+  const regionCapable = regions.map((reg) => reg.filter((k) => !fixedDoorCells.has(k)).length);
+  const spreadTarget = requiredBanks >= 2 && regionCapable.filter((n) => n >= 2).length >= 2 ? 2 : 1;
+  // Fast path: the generator's own bank tiles already work for this split.
+  const current = new Map();
+  for (const b of ordered) current.set(b.orig, b.id);
+  if (feasible(current) && occupiedRegions(current) >= spreadTarget) return bp;
+  // Backtracking over bank -> tile assignments. Optional banks are dropped if
+  // they cannot be placed; required banks must all fit. Try the spread target
+  // first, then fall back to any feasible arrangement for odd splits.
+  let result = null, usedNodes = 0;
+  for (const minRegions of (spreadTarget > 1 ? [spreadTarget, 1] : [1])) {
+    const assign = new Map();
+    let nodes = 0; const MAX_NODES = 40000;
+    const place = (idx) => {
+      if (++nodes > MAX_NODES) return false;
+      if (idx >= ordered.length) return feasible(assign) && occupiedRegions(assign) >= minRegions;
+      const bank = ordered[idx];
+      const cands = [];
+      if (!fixedDoorCells.has(bank.orig) && !assign.has(bank.orig)) cands.push(bank.orig);
+      for (const c of cellList) {
+        const k = keyOf(c[0], c[1]);
+        if (k === bank.orig || assign.has(k) || fixedDoorCells.has(k)) continue;
+        cands.push(k);
+      }
+      for (const k of cands) {
+        assign.set(k, bank.id);
+        // Feasibility is monotone in occupied tiles: a partial arrangement
+        // that already breaks a region can never recover by adding banks.
+        let ok = false;
+        if (feasible(assign)) ok = place(idx + 1);
+        if (ok) return true;
+        assign.delete(k);
+      }
+      // Optional banks are dropped rather than making the whole base unplaceable.
+      if (!bank.required) { if (place(idx + 1)) return true; }
+      return false;
+    };
+    if (place(0)) { result = assign; usedNodes = nodes; break; }
+    usedNodes = nodes;
+    if (minRegions === 1) break;
+  }
+  if (!result) {
+    if (typeof globalThis !== 'undefined') globalThis.__dustSteppedArrange = { regions: regions.map((r) => r.join(' ')), banks: banks.map((b) => ({ cell: b.orig, slots: b.slots.map((s) => s.id), required: b.required })), fixedDoors: [...fixedDoorCells], boundary: [...boundaryWallCells], nodes: usedNodes };
     return null;
   }
-  for (const [k, id] of assign) {
-    const slot = slots.find((s) => s.id === id), host = byCell.get(k);
+  const bankById = new Map(banks.map((b) => [b.id, b]));
+  const keep = new Set();
+  for (const [k, bankId] of result) {
+    const bank = bankById.get(bankId), host = byCell.get(k);
     const [c, r] = k.split(',').map(Number);
-    slot.pose.hostPartId = host.id;
-    slot.pose.x = c * CELL; slot.pose.z = -(r + 0.5) * CELL; slot.pose.base = levelOf(c, r) * S;
-    slot.access = { storey: 0, cell: [c, r] };
+    const dx = c * CELL - bank.ox, dz = -(r + 0.5) * CELL - bank.oz;
+    for (const s of bank.slots) {
+      s.pose.hostPartId = host.id;
+      s.pose.x = cap(Number(s.pose.x) + dx); s.pose.z = cap(Number(s.pose.z) + dz);
+      s.pose.base = levelOf(c, r) * S;
+      s.access = { storey: 0, cell: [c, r] };
+      keep.add(s.id);
+    }
   }
-  if (dropped.length) bp.slots = bp.slots.filter((s) => !dropped.includes(s.id));
+  // Drop the slots of optional banks that could not be placed.
+  bp.slots = bp.slots.filter((s) => !slots.includes(s) || keep.has(s.id));
   return bp;
 }
 
@@ -2631,6 +2799,24 @@ function installedSummary(blueprint) {
   return parts.filter(Boolean).join(', ');
 }
 
+// Group furniture slots into the tiles they share ("banks"). Read-only helper
+// for scheduling/inspection: [{ storey, cell, slotIds, required, poses }].
+// A tile appears once; several slot ids mean several deployables are installed
+// on that one foundation, each at its own explicit slot.pose coordinates
+// (tile-local offset plus the tile centre). Doors are not furniture banks.
+function furnitureBanks(blueprint) {
+  const out = [], byKey = new Map();
+  for (const s of (blueprint && Array.isArray(blueprint.slots) ? blueprint.slots : [])) {
+    if (!s || !s.pose || !s.access || !Array.isArray(s.access.cell) || !Number.isInteger(s.access.storey)) continue;
+    if (Array.isArray(s.accepts) && s.accepts.includes('door')) continue;
+    const key = s.access.storey + ':' + cellKey(s.access.cell[0], s.access.cell[1]);
+    let b = byKey.get(key);
+    if (!b) { b = { storey: s.access.storey, cell: s.access.cell.slice(), slotIds: [], required: false, poses: [] }; byKey.set(key, b); out.push(b); }
+    b.slotIds.push(s.id); b.poses.push({ id: s.id, ...s.pose }); if (s.required) b.required = true;
+  }
+  return out;
+}
+
 // Small public read-only helper for a future resident/expansion planner.
 function availableSlots(install, world) {
   const blueprint = install && install.blueprint, origin = install && install.origin;
@@ -2669,6 +2855,8 @@ function restoreInstall(raw) {
 module.exports = { BLUEPRINT_SCHEMA, BLUEPRINT_VERSION, LEGACY_BLUEPRINT_VERSION, STYLES, BOT_STYLES, SANDBOX_ONLY_STYLES, PIECE_TYPES, FURNITURE_RADIUS, STORAGE_KINDS, UTILITY_KINDS, REST_KINDS, PROTECTION_KINDS,
   FULL_WALL_TYPES, HALF_WALL_TYPES, WALL_FAMILY_TYPES, HALF_WALL_HEIGHT: HALF_WALL_H, MIN_REQUIRED_FURNACES, MAX_REQUIRED_FURNACES,
   desiredRequiredFurnaces, maxWholeTileFurniture,
+  // Dense furniture banks: 2-3 furnaces per ground tile + shared storage tile.
+  FURNACE_BANK_MAX, FURNACE_BANK_POSES, STORAGE_BANK_POSES, INNER_HALF, furnaceBankCounts, furnitureBanks, furnitureRealShapes, shapeInsideTile, furnitureShapesOverlap,
   COMPACT_LAYOUT, COMPACT_POSES, COMPACT_ENTRY_STANCE, COMPACT_INTERIOR_STANCE,
   generateBlueprint, generateHutBlueprint, generateCompactBlueprint, fitSingleRoomHutToTerrain, validateBlueprint, validateBotBlueprint, isBotEligibleBlueprint, materializeBlueprint, worldGeometry, installedSummary, availableSlots, restoreInstall,
   deployBox, boxesOverlap, boxCorners, pointBoxDistance,

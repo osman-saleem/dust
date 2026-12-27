@@ -86,6 +86,12 @@ function createDustServer(options = {}) {
     if (options.demoBots) {
       try { installDemoBots(room); } catch (e) { console.error('[agents] could not install demo bots:', e && e.message); }
     }
+    // Warm the layered navigation contexts for restored bots once, before the
+    // first gameplay tick, instead of stalling the first walker tick(s) while
+    // A* lazily builds every cluster graph and door variant.
+    if (room.agents && room.agents.bots && room.agents.bots.size && typeof room.warmNavigation === 'function') {
+      try { room.warmNavigation(); } catch (e) { /* optional warmup */ }
+    }
     room.onEmpty = (emptyRoom) => {
       if (rooms.get(emptyRoom.name) !== emptyRoom) return;
       if (persistence) {

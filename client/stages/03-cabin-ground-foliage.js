@@ -1,17 +1,15 @@
 'use strict';
-// Dust client stage: Cabin, sampled terrain/ground helpers, solid prop-top helpers, and decorative ground foliage variety/scattering.
+// Dust client stage: spawn anchor/meadow (former spawn cabin permanently removed), sampled terrain/ground helpers, solid prop-top helpers, and decorative ground foliage variety/scattering.
 // Loaded in manifest order by client/boot.js as a classic script so stages share
 // the same global lexical environment. See client/README.md before editing.
-// ---------------- Cabin ----------------
-// A log cabin on a stone foundation, placed near the spawn point. The terrain
-// slopes everywhere, so the foundation is a box that sinks into the hill and
-// its top face becomes the flat platform the cabin sits on. The doorway
-// (local -Z) faces downhill so the step up onto the platform stays walkable,
-// with two stone stoops bridging any remainder. floorRegions + groundAt()
-// register the platform and stoops as real floor, so the player can walk in
-// through the open doorway (no door leaf, just the gap between the log ends).
-//
-// Local frame: origin at the cabin center, y = 0 at the platform top.
+// ---------------- Spawn anchor / open meadow ----------------
+// The procedural log cabin that used to sit near the spawn point has been
+// permanently removed. There is no cabin mesh, foundation/platform, fire
+// light, collision box, floor region, building ban or navigation obstacle any
+// more; the old site is plain walkable/buildable terrain inside a 30 m open
+// spawn clearing. `cabin` remains only as the deterministic anchor for that
+// clearing / initial facing so older spawn, respawn, clearing and debug code
+// keeps a stable coordinate. See the cabinClears() comment below.
 
 // Is (x,z) inside a floor region? Regions are oriented boxes unless they
 // carry a triangle footprint (f.tri: three CCW world points), in which case
@@ -195,15 +193,17 @@ const floorRegions = [];
 
 function cabinClears(x, z) {
   const dx = x - cabin.x, dz = z - cabin.z;
-  return dx * dx + dz * dz < 900; // scenery keeps off the cabin's clearing
+  return dx * dx + dz * dz < 900; // the 30 m open spawn meadow keeps its scenery clear
 }
 
+// The log cabin that used to stand at the spawn was removed permanently
+// (owner request 2026-12-25): no mesh, lights, colliders, floor regions,
+// platform, build-footprint ban or navigation obstacles are created here any
+// more. We keep only the deterministic, terrain-selected SPAWN anchor so the
+// initial player position/facing, the 30 m open spawn meadow (cabinClears) and
+// scenery/respawn exclusions stay stable. The old cabin site is ordinary open
+// ground the owner can walk across or build on.
 const cabin = (() => {
-  // --- Site: near spawn, on grass, with a walkable approach ---
-  // The doorway faces downhill, so the platform necessarily sits a step above
-  // the ground in front of it. Score each candidate by that actual step-up
-  // (measured at the bottom stoop) instead of by raw flatness, relaxing the
-  // gate in three passes so a buildable spot is always found if one exists.
   let site = null;
   for (let pass = 0; pass < 3 && !site; pass++) {
     const stepMax = pass === 0 ? 0.9 : pass === 1 ? 1.5 : Infinity;
@@ -215,253 +215,26 @@ const cabin = (() => {
         const e = 4;
         const gx = (sampleTerrain(cx + e, cz) - sampleTerrain(cx - e, cz)) / (2 * e);
         const gz = (sampleTerrain(cx, cz + e) - sampleTerrain(cx, cz - e)) / (2 * e);
-        if (Math.hypot(gx, gz) > 1.2) continue; // too steep to build on
-        // Platform top for this candidate, then the step-up at the stoop end.
+        if (Math.hypot(gx, gz) > 1.2) continue; // too steep
         const yawS = Math.atan2(gx, gz);
         const csS = Math.cos(yawS), snS = Math.sin(yawS);
-        let maxS = -Infinity;
+        let maxS = -Infinity, minS = Infinity;
         for (let ix = -9; ix <= 9; ix++) {
           for (let iz = -8; iz <= 8; iz++) {
             const lx = ix * 0.75, lz = iz * 0.75;
-            maxS = Math.max(maxS, sampleTerrain(cx + lx * csS + lz * snS, cz - lx * snS + lz * csS));
+            const h = sampleTerrain(cx + lx * csS + lz * snS, cz - lx * snS + lz * csS);
+            maxS = Math.max(maxS, h); minS = Math.min(minS, h);
           }
         }
         const step = (maxS + 0.35) + 0.06 - sampleTerrain(cx - snS * 7, cz - csS * 7);
         if (step > stepMax) continue;
-        site = { x: cx, z: cz, gx, gz };
+        site = { x: cx, z: cz, gx, gz, plat: maxS, low: minS };
       }
     }
   }
-  if (!site) site = { x: SPAWN[0] + 24, z: SPAWN[2], gx: 0, gz: 1 };
-
-  // Doorway faces the steepest downhill: the approach side gets the gentlest
-  // grade and the platform step stays small.
+  if (!site) site = { x: SPAWN[0] + 24, z: SPAWN[2], gx: 0, gz: 1, plat: sampleTerrain(SPAWN[0] + 24, SPAWN[2]), low: sampleTerrain(SPAWN[0] + 24, SPAWN[2]) };
   const yaw = Math.atan2(site.gx, site.gz);
-  const cs = Math.cos(yaw), sn = Math.sin(yaw);
-  const toWorld = (lx, lz) => [site.x + lx * cs + lz * sn, site.z - lx * sn + lz * cs];
-  const boxCol = (lx, lz, hx, hz) => {
-    const [wx, wz] = toWorld(lx, lz);
-    colliders.push({ t: 4, x: wx, z: wz, cs, sn, hx, hz });
-  };
-  const circleCol = (lx, lz, r) => {
-    const [wx, wz] = toWorld(lx, lz);
-    colliders.push({ t: 0, x: wx, z: wz, r });
-  };
-
-  // --- Dimensions (local frame) ---
-  const W = 9, D = 7;                    // cabin footprint
-  const LR = 0.26, LGAP = 0.52, NC = 5;  // log radius, course gap, courses
-  const WALL_X = W / 2 - LR, WALL_Z = D / 2 - LR;
-  const LOG_L = W + 2 * LR, SIDE_L = D + 2 * LR;
-  const EAVE = 0.06 + LR + (NC - 1) * LGAP + LR; // 2.66
-  const RISE = 2.2, OVER = 0.8, RIDGE = EAVE + RISE;
-  const DOOR_W = 1.8, DOOR_TOP = 2.14;   // doorway width / height
-  const FX = W / 2 + LR + 0.25, FZ = D / 2 + LR + 0.25; // foundation halves
-
-  // --- Foundation: box sunk into the slope, top = flat platform ---
-  let minH = Infinity, maxH = -Infinity;
-  for (let ix = -9; ix <= 9; ix++) {
-    for (let iz = -8; iz <= 8; iz++) {
-      const h = sampleTerrain(...toWorld(ix * 0.75, iz * 0.75));
-      minH = Math.min(minH, h); maxH = Math.max(maxH, h);
-    }
-  }
-  const PLAT = maxH + 0.35; // platform top (world Y)
-  const foundBot = minH - PLAT - 0.6; // box bottom, always under ground
-
-  const cabinG = new THREE.Group();
-  cabinG.position.set(site.x, PLAT, site.z);
-  cabinG.rotation.y = yaw;
-  scene.add(cabinG);
-
-  // --- Materials ---
-  const stoneMat = new THREE.MeshStandardMaterial({ color: 0x7d7a72, roughness: 1 });
-  const logA = new THREE.MeshStandardMaterial({ color: 0x8a6a48, roughness: 1 });
-  const logB = new THREE.MeshStandardMaterial({ color: 0x77593c, roughness: 1 });
-  const plankMat = new THREE.MeshStandardMaterial({ color: 0x9a7b52, roughness: 1 });
-  const plankDark = new THREE.MeshStandardMaterial({ color: 0x8a6d47, roughness: 1 });
-  const roofMat = new THREE.MeshStandardMaterial({ color: 0x5d4630, roughness: 1 });
-  const shingleA = new THREE.MeshStandardMaterial({ color: 0x6b5440, roughness: 1 });
-  const shingleB = new THREE.MeshStandardMaterial({ color: 0x523c28, roughness: 1 });
-  const darkMat = new THREE.MeshStandardMaterial({ color: 0x1c150f, roughness: 1 });
-  const glassMat = new THREE.MeshStandardMaterial({
-    color: 0xbfd8e8, roughness: 0.15, metalness: 0.1,
-    transparent: true, opacity: 0.32, side: THREE.DoubleSide
-  });
-  const tableMat = new THREE.MeshStandardMaterial({ color: 0x7a5c3a, roughness: 1 });
-  for (const m of [stoneMat, logA, logB, plankMat, plankDark, roofMat, shingleA, shingleB, darkMat, tableMat]) capFog(m);
-
-  // --- Foundation + entry stair ---
-  // The foundation is a box sunk into the slope with a flat platform on top.
-  // On the door side a stone stair is generated so it descends from the platform
-  // edge until it meets the natural ground, so the entry is always reachable on
-  // foot however steep the terrain is. Each tread top is registered as a floor
-  // region and rises stay within the walkable snap distance.
-  const found = new THREE.Mesh(new THREE.BoxGeometry(2 * FX, -foundBot, 2 * FZ), stoneMat);
-  found.position.set(0, foundBot / 2, 0);
-  cabinG.add(found);
-  const capStone = new THREE.Mesh(new THREE.BoxGeometry(2 * FX + 0.16, 0.14, 2 * FZ + 0.16), stoneMat);
-  capStone.position.set(0, -0.07, 0);
-  cabinG.add(capStone);
-  floorRegions.push({ cx: site.x, cz: site.z, cs, sn, ox: 0, oz: 0, hx: FX, hz: FZ, top: PLAT + 0.06 });
-
-  const ST_RISE = 0.30, ST_DEPTH = 0.42, ST_HW = 1.2; // tread rise, depth, half-width
-  const stairs = [];
-  for (let i = 1; i <= 40; i++) {
-    const top = -0.10 - (i - 1) * ST_RISE; // local Y; the group sits at PLAT
-    const zc = -(FZ + ST_DEPTH / 2 + (i - 1) * ST_DEPTH);
-    const t = sampleTerrain(...toWorld(0, zc));
-    if (i > 1 && PLAT + top - t <= 0.30) break; // ground reached: stop the stair
-    stairs.push({ top, zc, t });
-  }
-  // Land the bottom tread on the ground, then normalize rises upward so every
-  // step stays within the snap distance.
-  const lastStep = stairs[stairs.length - 1];
-  lastStep.top = lastStep.t - PLAT + 0.30;
-  for (let j = stairs.length - 2; j >= 0; j--) {
-    stairs[j].top = Math.min(stairs[j].top, stairs[j + 1].top + 0.55);
-  }
-  for (const s of stairs) {
-    const bot = Math.min(s.t - 0.4, foundBot); // embed each tread in the ground
-    const m = new THREE.Mesh(new THREE.BoxGeometry(2 * ST_HW, s.top - bot, ST_DEPTH), stoneMat);
-    m.position.set(0, (s.top + bot) / 2, s.zc);
-    cabinG.add(m);
-    floorRegions.push({ cx: site.x, cz: site.z, cs, sn, ox: 0, oz: s.zc, hx: ST_HW, hz: ST_DEPTH / 2, top: PLAT + s.top });
-  }
-
-  // --- Log walls ---
-  const logGeo = new THREE.CylinderGeometry(LR, LR, 1, 7);
-  const addLog = (mat, len, axis, x, y, z) => {
-    const m = new THREE.Mesh(logGeo, mat);
-    m.scale.set(1, len, 1);
-    if (axis === 'x') m.rotation.z = Math.PI / 2; else m.rotation.x = Math.PI / 2;
-    m.position.set(x, y, z);
-    cabinG.add(m);
-  };
-  for (let i = 0; i < NC; i++) {
-    const y = 0.06 + LR + i * LGAP;
-    const mat = i % 2 ? logB : logA;
-    // Front wall (-Z): the doorway cuts the lower courses, the top course
-    // spans the opening as a lintel.
-    if (i * LGAP + 2 * LR <= DOOR_TOP) {
-      const segL = LOG_L / 2 - DOOR_W / 2;
-      const cx = DOOR_W / 2 + segL / 2;
-      addLog(mat, segL, 'x', -cx, y, -WALL_Z);
-      addLog(mat, segL, 'x', cx, y, -WALL_Z);
-      boxCol(-(DOOR_W / 2 + segL / 2), -WALL_Z, segL / 2, LR + 0.05);
-      boxCol(DOOR_W / 2 + segL / 2, -WALL_Z, segL / 2, LR + 0.05);
-    } else {
-      addLog(mat, LOG_L, 'x', 0, y, -WALL_Z);
-    }
-    // Back wall (+Z), continuous.
-    addLog(mat, LOG_L, 'x', 0, y, WALL_Z);
-    boxCol(0, WALL_Z, LOG_L / 2, LR + 0.05);
-    // Side walls. The window opening cuts courses 1-3 of the +X wall.
-    addLog(mat, SIDE_L, 'z', -WALL_X, y, 0);
-    boxCol(-WALL_X, 0, LR + 0.05, SIDE_L / 2);
-    const winCut = i >= 1 && i <= 3;
-    if (winCut) {
-      const segL = SIDE_L / 2 - 0.6;
-      const cz = 0.6 + segL / 2;
-      addLog(mat, segL, 'z', WALL_X, y, -cz);
-      addLog(mat, segL, 'z', WALL_X, y, cz);
-    } else {
-      addLog(mat, SIDE_L, 'z', WALL_X, y, 0);
-    }
-    boxCol(WALL_X, 0, LR + 0.05, SIDE_L / 2);
-  }
-
-  // --- Window on the +X wall: frame, muntins, glass ---
-  const WIN_CY = 1.36, WIN_H = 1.56;
-  const frameMat = plankDark;
-  const addBox = (mat, w, h, d, x, y, z) => {
-    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
-    m.position.set(x, y, z);
-    cabinG.add(m);
-  };
-  addBox(frameMat, 0.1, 0.1, 1.44, 4.55, WIN_CY + WIN_H / 2 + 0.05, 0);
-  addBox(frameMat, 0.1, 0.1, 1.44, 4.55, WIN_CY - WIN_H / 2 - 0.05, 0);
-  addBox(frameMat, 0.1, WIN_H + 0.2, 0.1, 4.55, WIN_CY, -0.65);
-  addBox(frameMat, 0.1, WIN_H + 0.2, 0.1, 4.55, WIN_CY, 0.65);
-  addBox(frameMat, 0.06, WIN_H, 0.06, 4.56, WIN_CY, 0);
-  addBox(frameMat, 0.06, 0.06, 1.2, 4.56, WIN_CY, 0);
-  const glass = new THREE.Mesh(new THREE.PlaneGeometry(1.2, WIN_H), glassMat);
-  glass.rotation.y = Math.PI / 2;
-  glass.position.set(4.54, WIN_CY, 0);
-  cabinG.add(glass);
-
-  // --- Gable roof: two slabs + shingle courses + ridge cap ---
-  const SL = Math.hypot(D / 2 + OVER, RISE);
-  const ang = Math.atan2(RISE, D / 2 + OVER);
-  const slabGeo = new THREE.BoxGeometry(W + 1.6, 0.18, SL);
-  const stripGeo = new THREE.BoxGeometry(W + 1.6, 0.05, 0.72);
-  for (const s of [1, -1]) {
-    const g = new THREE.Group();
-    g.position.set(0, RIDGE - (SL / 2) * Math.sin(ang), s * (SL / 2) * Math.cos(ang));
-    g.rotation.x = s * ang;
-    g.add(new THREE.Mesh(slabGeo, roofMat));
-    for (let k = 0; k < 6; k++) {
-      const strip = new THREE.Mesh(stripGeo, k % 2 ? shingleB : shingleA);
-      strip.position.set(0, 0.115, -2.1 + k * 0.84);
-      g.add(strip);
-    }
-    cabinG.add(g);
-  }
-  addBox(roofMat, W + 1.7, 0.16, 0.55, 0, RIDGE + 0.12, 0);
-
-  // Gable infills closing the triangle between the slabs at each end.
-  const gShape = new THREE.Shape();
-  gShape.moveTo(-D / 2, EAVE - 0.25);
-  gShape.lineTo(D / 2, EAVE - 0.25);
-  gShape.lineTo(0, RIDGE + 0.02);
-  gShape.closePath();
-  const gGeo = new THREE.ExtrudeGeometry(gShape, { depth: 0.24, bevelEnabled: false });
-  for (const s of [1, -1]) {
-    const g = new THREE.Mesh(gGeo, plankMat);
-    g.rotation.y = s * Math.PI / 2;
-    g.position.set(s * (W / 2 - 0.02), 0, 0);
-    cabinG.add(g);
-  }
-
-  // --- Fireplace on the -X wall: hearth, mass, firebox, chimney ---
-  addBox(stoneMat, 1.3, 0.14, 2.3, -3.45, 0.07, -1.1);       // hearth
-  addBox(stoneMat, 0.9, 1.0, 1.9, -3.55, 0.64, -1.1);        // mass
-  addBox(darkMat, 0.3, 0.5, 0.85, -3.02, 0.45, -1.1);        // firebox mouth
-  const logGeoS = new THREE.CylinderGeometry(0.05, 0.05, 1, 5);
-  for (let k = 0; k < 2; k++) {
-    const l = new THREE.Mesh(logGeoS, logB);
-    l.rotation.x = Math.PI / 2;
-    l.scale.set(1, 0.55, 1);
-    l.position.set(-2.88 + k * 0.16, 0.19, -1.1 + (k - 0.5) * 0.3);
-    cabinG.add(l);
-  }
-  addBox(stoneMat, 0.55, 4.42, 0.55, -3.55, 3.35, -1.1);     // chimney
-  addBox(plankDark, 0.78, 0.14, 0.78, -3.55, 5.63, -1.1);    // chimney cap
-  boxCol(-3.55, -1.1, 0.45, 0.95);
-
-  // --- Interior: plank floor, table, stools, shelf ---
-  addBox(plankMat, 8.0, 0.06, 7.0, 0, 0.03, 0);
-  addBox(tableMat, 2.0, 0.09, 0.95, 1.9, 0.805, 1.7);
-  for (const [lx, lz] of [[-0.85, -0.35], [0.85, -0.35], [-0.85, 0.35], [0.85, 0.35]]) {
-    addBox(tableMat, 0.09, 0.7, 0.09, 1.9 + lx, 0.41, 1.7 + lz);
-  }
-  boxCol(1.9, 1.7, 1.0, 0.48);
-  const stoolGeo = new THREE.CylinderGeometry(0.22, 0.26, 0.45, 7);
-  for (const [sx, sz] of [[1.9, 2.6], [2.9, 0.9]]) {
-    const st = new THREE.Mesh(stoolGeo, tableMat);
-    st.position.set(sx, 0.285, sz);
-    cabinG.add(st);
-    circleCol(sx, sz, 0.26);
-  }
-  addBox(plankMat, 1.8, 0.06, 0.34, -1.6, 1.72, 2.8);
-  for (const lx of [-2.35, -0.85]) addBox(plankDark, 0.07, 0.18, 0.28, lx, 1.6, 2.82);
-
-  // --- Warm firelight ---
-  const fireLight = new THREE.PointLight(0xff9a4a, 2.4, 9, 1.8);
-  fireLight.position.set(-2.7, 0.8, -1.1);
-  cabinG.add(fireLight);
-
-  return { group: cabinG, x: site.x, z: site.z, yaw, cs, sn, plat: PLAT, fireLight };
+  return { x: site.x, z: site.z, yaw, cs: Math.cos(yaw), sn: Math.sin(yaw), plat: site.plat, low: site.low, removed: true };
 })();
 
 const treeRng = mulberry32(20251210);

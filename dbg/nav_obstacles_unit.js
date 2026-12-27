@@ -12,8 +12,8 @@
 //       route (obstacleAware false, 2 waypoints) and still arrives
 //   V1  bots drain hunger/water on real game time at the same normal rate as
 //       the owner client (1/min walking/idle), carry values in player:state,
-//       clamp at 0 and apply the shared owner zero-need drain (1 hp/s total
-//       while hunger or water is 0), persist across restore
+//       clamp at 0 without any zero-need health damage for server bots (the
+//       human client's 1 hp/s rule is unchanged), persist across restore
 // Run: node dbg/nav_obstacles_unit.js
 const { Room } = require('../server/room');
 const terrain = require('../shared/terrain-height');
@@ -184,10 +184,10 @@ function sendObstacleSnapshot(room, client, circles, seq) {
     check('V3 bot hunger/water persist across room export/restore instead of resetting to100, and resume draining from the restored values on subsequent ticks; still alive health100',
       restoredOk === true && rp && Math.abs(rp.hunger - (savedVitals.hunger - 1 / 60)) < 1e-6 && Math.abs(rp.water - (savedVitals.water - 1 / 60)) < 1e-6 && afterRestore.health === 100 && rp.alive === true,
       { restoredOk, savedVitals, afterRestore, rp: rp && { hunger: rp.hunger, water: rp.water, alive: rp.alive } });
-    // Clamp at zero, then the shared zero-need drain applies from the next tick.
+    // Clamp at zero: server bots take NO zero-need health damage.
     p.hunger = 0.01; p.water = 0.01; tickRoom(r, 10, 100); // 1 s -> normal drain 1/60=0.016667
-    check('V4 zero-need rules mirror the owner client: from hunger0.01 and water0.01, tick 6 of 10 brings both to 0 exactly at its end (never negative); the remaining 4 full ticks at zero drain 1 hp/s total = 0.4 health (both empty is still 1/s, not 2), so health is 99.6 and the bot stays alive',
-      p.hunger === 0 && p.water === 0 && Math.abs(p.health - 99.6) < 1e-9 && p.alive === true, { hunger: p.hunger, water: p.water, health: p.health, alive: p.alive });
+    check('V4 bot zero-need policy: from hunger0.01 and water0.01, tick 6 of 10 brings both to 0 exactly at its end (never negative); the remaining 4 full ticks at zero deal no health damage to the server bot (previously 1 hp/s -> 99.6), so health stays exactly 100 and the bot stays alive',
+      p.hunger === 0 && p.water === 0 && p.health === 100 && p.alive === true, { hunger: p.hunger, water: p.water, health: p.health, alive: p.alive });
   } catch (e) { check('probe completed without unexpected exception', false, e.stack || e); }
   for (const r of rooms) { try { clearInterval(r.timer); } catch (e) {} }
   const failed = checks.filter((x) => !x).length;

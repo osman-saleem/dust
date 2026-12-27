@@ -90,3 +90,46 @@ The browser probes use the flat dry location around world x=-221, z=-134 and fit
 - New style **`compact`** — the bot minimum and `/buildrequest`/`auto` fallback: an explicit 6 m × 3 m **1×2** “Compact bunk” (2 foundations in a row, perimeter walls with a doorway, 2 roof slabs, 5 required slots: door, small chest, furnace, **sleeping_bag**, **tool_cupboard**). `BOT_STYLES = ['auto','compact','shed','lodge','townhouse','tower']`; `auto` never selects `hut`; `isBotEligibleBlueprint` requires v2, ≥2 tiles/≥1×2, and both new required slots. Whole-tile generation for the larger styles now also emits required `sleeping_bag` (any storey) and `tool_cupboard` (ground floor) slots; `required` stats/summary include `sleepingBags`/`toolCupboards`.
 - Required package: old door/chest/furnace package **plus** Sleeping Bag (30 cloth from hemp) and Tool Cupboard (1000 wood, foundation/floor only). `materializeBlueprint` builds both for `/basegen` (sleeping bag stores `data.name`/`data.cooldownUntil`; cupboard stores `authorized: []`). `blueprintDemand` includes Stone Axe + Stone Pickaxe bootstrap (400 wood + 200 stone), a rock-only bootstrap harvest estimate and a real cloth/hemp path. Compact 1×2: raw **wood 3620 / stone 400 / cloth 30**; bootstrap 17 rock tree hits (425 wood) + 6 rock stone-node hits (214 stone); main gather 86 stone-axe tree hits (3195 wood), 4 stone-pickaxe node hits (186 stone), 3 hemp plants (30 cloth). Builders self-authorize on the cupboard they install (ActionRuntime `cupboard_authorize`/WorkerRunner `authorizeCupboard`) so later orders pass the 50 m gate; clearing authorization or removing a piece reopens work and is recovered.
 - `/basegen` verification: `node dbg/base_blueprints_unit.js` (43). `/buildrequest` verification: `node dbg/construction_b_unit.js` + real-Edge `dbg/construction_b_browser.js`. See README “Base-game prerequisites” and “Slice A/B retrofit”.
+
+
+## Dense furniture banks (owner revamp 2026-12-25)
+
+The earlier per-tile-centre reservation described above is still accepted for
+old saves and the compact/hut exact templates, but generated normal bases now
+pack furniture on shared tiles:
+
+- `slot.pose` is the exact final tile-local pose; `slot.access.cell` is the ONE
+  tile the piece is installed on, and several slots may share that access cell.
+  Shared slots carry `slot.packed: true`; `slot.footprint.radius` is kept for
+  compatibility. The scheduler still groups/installs by `slot.id` and exact
+  pose; `_tryInstallSlot` and the real `place` action are unchanged.
+- Furnace bank poses (tile centre origin, inner wall face ±1.375 m):
+  `(-0.80,-0.80)`, `(0.80,-0.80)`, `(0,0.75)`. K required furnaces are
+  distributed `[2]` for K=2, `[3]` for K=3, `[2,2]` for K=4, `[3,2]` for K=5,
+  `[3,3]` for K=6 — one bank tile for K≤3, two for K=4..6. `rules.requiredFurnaces`
+  is the crew-scaled desired count (2/3/4/5/6 for crews 1–3/4–7/8–11/12–15/16),
+  no longer clamped by whole-tile capacity. Optional leftover furnace positions
+  are added on the same bank tile before whole-tile optional storage spots.
+- Storage bank (one tile): chest `(0.945,0,yaw π/2)`, sleeping bag
+  `(-0.89,0,yaw 0)`, Tool Cupboard `(0.055,0,yaw π/2)`; slot order chest → bag
+  → cupboard. Crew-scaled extra bags still use `planCrewBagPoses` (now with more
+  free tiles).
+- Validation: a pose need not be the tile centre, but its host must be the
+  access tile, every accepted type's real `DEPLOY_SPECS` footprint must lie
+  inside the inner faces (±1.375 m), and furniture slots on one storey must not
+  overlap (2 cm margin). Conservative route blocking still treats each access
+  tile as occupied once and requires an adjacent reachable free tile per slot.
+  Whole-tile centre poses remain valid for backward compatibility.
+- Stepped blueprints: `arrangeSteppedFurniture` moves packed banks as units so
+  relative poses survive `/basegen` slope planning.
+- Exports: `FURNACE_BANK_MAX`, `INNER_HALF`, `FURNACE_BANK_POSES`,
+  `STORAGE_BANK_POSES`, `furnaceBankCounts`, `furnitureBanks(bp)`,
+  `furnitureRealShapes`, `shapeInsideTile`, `furnitureShapesOverlap`.
+  `maxWholeTileFurniture` stays exported as a legacy capacity helper only.
+- Evidence: `dbg/base_blueprints_unit.js` (50/50), `owner_feedback_basegen_unit.js`
+  (11/11; 6-bot tower/4-bot shed put all 3 required furnaces on ONE ground tile
+  and chest+bag+cupboard on ONE storage tile), `stepped_foundations_unit.js`
+  (59/59), real WorkerRunner/ActionRuntime packed placement probe (7/7 layouts
+  including 3 furnaces on one tile with only one free neighbour and tower
+  crew16 6 furnaces across two tiles). Bench host-tile check confirmed all 3
+  tower furnaces on `foundation:c3r2` and storage+bag+cupboard on `foundation:c3r1`.

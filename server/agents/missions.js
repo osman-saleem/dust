@@ -443,7 +443,18 @@ class MissionController {
       this.agentRuntime.record('mission:assault', { missionId: this.id, wallUid: this.objective.wallUid, defenders: this.objective.defenderIds.slice() });
     }
     if (!this._livingSquad().length) { this._fail('squad_wiped'); return; }
-    const defendersAlive = this.objective.defenderIds.filter((id) => this._alive(id));
+    // Bots auto-respawn 5 s after death. A defender who was really taken down
+    // during the raid engagement (including the pre-launch scout skirmish that
+    // prompted the raid) must not keep the mission stuck in `assault` forever
+    // just because its replacement body is already back on its feet. Count a
+    // defender eliminated if it has a recorded death in the raid lead-up
+    // window (60 s before assault began). Its respawned body still fights
+    // normally and the raid's looter can still be killed by it.
+    const eliminatedSince = (id) => {
+      const at = Number(this.agentRuntime.lastBotDeaths && this.agentRuntime.lastBotDeaths.get(id));
+      return Number.isFinite(at) && at >= (Number(this.assaultAt || this.startedAt) || 0) - 60000;
+    };
+    const defendersAlive = this.objective.defenderIds.filter((id) => this._alive(id) && !eliminatedSince(id));
     if (!defendersAlive.length) {
       this.agentRuntime.record('mission:objective_secured', { missionId: this.id, blueAlive: this._livingSquad().map((m) => m.botId), casualties: this.squad.filter((m) => !this._alive(m.botId)).map((m) => m.botId) });
       this._transition('loot', 'defenders_eliminated');
@@ -515,7 +526,18 @@ class MissionController {
         tool: p ? p.tool : null, magazine: st ? st.magazine : null, order: st ? st.order : null, tacticalStatus: st ? st.status : null,
         inventory: rec ? rec.inventory.filter(Boolean).map((s) => ({ id: s.id, count: s.count })) : [] };
     });
-    const defenders = this.objective.defenderIds.map((id) => { const rec = this.agentRuntime.get(id); const p = rec && rec.player; return { botId: id, alive: !!(p && p.alive !== false && p.health > 0), health: p ? p.health : 0 }; });
+    const defenders = this.objective.defenderIds.map((id) => {
+      const rec = this.agentRuntime.get(id), p = rec && rec.player;
+      const alive = !!(p && p.alive !== false && p.health > 0);
+      // Bots auto-respawn now, so "alive at mission end" no longer means the
+      // defender was never taken down. `eliminated` records a real death at
+      // or after mission start (persistent lastBotDeaths survives respawn);
+      // `respawned` marks an eliminated defender that is already back on its
+      // feet by the time this snapshot is read.
+      const deathAt = Number(this.agentRuntime.lastBotDeaths && this.agentRuntime.lastBotDeaths.get(id));
+      const eliminated = !alive || (Number.isFinite(deathAt) && deathAt >= (Number(this.startedAt) || 0));
+      return { botId: id, alive, health: p ? p.health : 0, eliminated: !!eliminated, respawned: !!(eliminated && alive) };
+    });
     const targetKnown = this.objective.targetKnown !== false;
     const objective = { ...this.objective, targetKnown,
       wallAlive: !!(targetKnown && this.objective.wallUid && this.room.world.builds.has(this.objective.wallUid)),

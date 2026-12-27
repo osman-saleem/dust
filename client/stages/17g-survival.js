@@ -39,6 +39,8 @@ let lastZeroNeed = null; // most recent tick that applied zero-need damage
 function updateSurvival(dt, forcedSprint = null) {
   if (forcedSprint === null && (!started || playerDead)) return false;
   if (playerDead) return false;
+  // Invincible noclip inspection freezes hunger/water and skips exposure.
+  if (typeof noclipEnabled !== 'undefined' && noclipEnabled) return false;
   const sec = Math.max(0, Number(dt) || 0);
   if (!(sec > 0)) return false;
   const sprinting = forcedSprint === null ? !!playerSprinting : !!forcedSprint;

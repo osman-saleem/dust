@@ -15,7 +15,12 @@ const STATE_FORMAT = 'dust-state';
 const STATE_VERSION = 3;
 const DEFAULT_STATE_FILE = path.join(ROOT, '.dust', 'state.json');
 const DEFAULT_AUTOSAVE_MS = 15000;
-const DEFAULT_DEBOUNCE_MS = 500;
+// Bot work continuously marks the world dirty (deposits, crafts, moves). A
+// 500 ms trailing save plus pretty-printed 1.5+ MB state serialization +
+// fsync every ~0.5-1 s was a steady synchronous stall even with 8 bots.
+// Debounce urgent saves to 2.5 s (still far below the 15 s autosave, and
+// shutdown/Ctrl+C always flushes); callers/tests can override debounceMs.
+const DEFAULT_DEBOUNCE_MS = 2500;
 
 function isPlainObject(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }
 function clone(v) { return JSON.parse(JSON.stringify(v)); }
@@ -118,7 +123,10 @@ function atomicWriteJson(file, value) {
   const dir = path.dirname(file);
   fs.mkdirSync(dir, { recursive: true });
   const tmp = path.join(dir, '.' + path.basename(file) + '.' + process.pid + '.' + (++tmpSeq) + '.tmp');
-  const text = JSON.stringify(value, null, 2) + '\n';
+  // Compact JSON: parsed by every reader (old and new); pretty-printing the
+  // large world state cost significant main-thread time and disk bytes on
+  // every save without changing data.
+  const text = JSON.stringify(value) + '\n';
   let fd = null;
   try {
     fd = fs.openSync(tmp, 'w');

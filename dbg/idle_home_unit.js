@@ -1,9 +1,13 @@
 'use strict';
-// Idle recovery probe (item 4): when a bot has finished its task and no
-// controller has more work, it walks home through the real door/navigator and
-// ends up inside its base near the team chest instead of standing where the
-// task ended. Bots already at home stay there; bots with no home are left
-// alone. Run: node dbg/idle_home_unit.js
+// Idle recovery probe (item 4 + owner revamp): when a bot has finished its
+// task and no controller has more work, it walks home through the real
+// door/navigator and ends up inside its base near the team chest instead of
+// standing where the task ended. Bots already at home stay there. These
+// fixtures have NO harvestable scenery at all, so universal idle work finds
+// truly nothing to do and the original home fallback still applies (a world
+// with real resources gives idle bots food/gather work first, covered by
+// owner_feedback_bots_unit). Bots with no home are never moved.
+// Run: node dbg/idle_home_unit.js
 const { Room } = require('../server/room');
 const { TerrainNavigator } = require('../server/agents/terrain-navigation');
 const baseBlueprints = require('../server/base-blueprints');
@@ -128,16 +132,21 @@ function idleState(r, id) { return r.agents.idle.describe(id); }
         { st, pos: [bot.player.x, bot.player.y, bot.player.z], events: ev.filter((e) => e.type.startsWith('idle:')).map((e) => e.type) });
     }
 
-    // D — a bot with no home (no own-team chest/base) is never moved by idle
-    // recovery; ordinary arena/route/test bots keep their existing behavior.
+    // D — a bot with no home (no own-team chest/base) and an empty world is
+    // never moved by idle recovery; ordinary arena/route/test bots keep their
+    // existing behavior. Its state may be the short auto_idle probe grace (no
+    // self-directed work exists to start), never a home walk or a worker run.
     {
       const r = mk('idle_home_none');
       const bot = spawn(r, 'nomad', 'green', 7, FLAT, 4);
       const before = [bot.player.x, bot.player.z];
       for (let i = 0; i < 30; i++) step(r, 100);
-      check('D1 a bot with no home is left exactly where it is (no invented home, no movement)',
-        idleState(r, 'nomad') === null && Math.hypot(bot.player.x - before[0], bot.player.z - before[1]) < 1e-9 && !r.agents.worker.isActive('nomad'),
-        { state: idleState(r, 'nomad'), pos: [bot.player.x, bot.player.z], before });
+      const dState = idleState(r, 'nomad');
+      check('D1 a bot with no home and an empty world is left exactly where it is: no invented home, no movement, no worker run, no home walk and no self-directed job/search (only the transient auto_idle probe grace may be recorded)',
+        (dState === null || dState.status === 'auto_idle' || dState.status === 'auto_wait') && Math.hypot(bot.player.x - before[0], bot.player.z - before[1]) < 1e-9 &&
+        !r.agents.worker.isActive('nomad') && r.agents.discovery.jobs.size === 0 && r.agents.discovery.searches.size === 0 &&
+        !r.agents.events.some((e) => e.botId === 'nomad' && /^idle:(return_home|auto_work)/.test(e.type)),
+        { state: dState, pos: [bot.player.x, bot.player.z], before, jobs: [...r.agents.discovery.jobs.keys()], searches: [...r.agents.discovery.searches.keys()] });
     }
 
     // E — real work always wins over the fallback: a normal worker script

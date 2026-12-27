@@ -679,6 +679,9 @@ class WorldView {
     if (includePlayers) {
       for (const p of this.room.world.players.values()) {
         if (!includeSelf && p.id === actor.id) continue;
+        // /noclip humans are invisible to bot perception (snapshots, nearby
+        // players, knowledge, scouting targets and combat scans).
+        if (!p.isBot && p.noclip === true) continue;
         if (playersOnly && !playersOnly.includes(p.id)) continue;
         const tx = Number(p.x), tz = Number(p.z);
         const dx = tx - ax, dz = tz - az;
@@ -769,6 +772,8 @@ class WorldView {
     let plan = null;
     for (const p of this.room.world.players.values()) {
       if (p.id === actor.id) continue;
+      // Invisible to bots while the human is in /noclip inspection flight.
+      if (!p.isBot && p.noclip === true) continue;
       const b = p.teamId && p.teamId !== 'neutral' ? p.teamId : null;
       const human = includeHumans && !p.isBot;
       // Team-relation enemies keep their existing rules. Real humans are

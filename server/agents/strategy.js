@@ -466,7 +466,7 @@ class StrategyRuntime {
       }
       // Other living players: defenders/patrols/evidence of occupation.
       for (const q of w.players.values()) {
-        if (!q || q.id === rec.id || q.alive === false || !(Number(q.health) > 0)) continue;
+        if (!q || q.id === rec.id || q.alive === false || !(Number(q.health) > 0) || q.noclip === true) continue;
         const qTeam = String(q.teamId || 'neutral'); if (qTeam === 'neutral' || qTeam === pTeam) continue;
         const dx = Number(q.x) - p.x, dz = Number(q.z) - p.z; if (dx * dx + dz * dz > r2) continue;
         if (!view.canSee(rec.id, { x: Number(q.x), y: Number(q.y) + 1.1, z: Number(q.z) }, sight)) continue;

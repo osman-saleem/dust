@@ -158,6 +158,19 @@ const billsLine = (snap) => snap ? snap.bills.map((b) => b.id + ':' + b.status).
             redRemove: r.agents.events.filter((e) => e.type === 'remove' && e.botId === redId).slice(-1)[0] || null,
           };
         }
+        // Bot respawn contract (2026-12-26): Red Sentinel has no sleeping bag
+        // in this fixture, so after the 5 s delay it must rejoin at a random
+        // beach point (same id/name/team) with full vitals and fresh crew kit,
+        // walking home via the real WorkerRunner goto script. Capture the
+        // event promptly because the 200-event ring may evict it later.
+        if (evidence.kill && !evidence.respawn) {
+          const rs = r.agents.events.filter((e) => e.type === 'bot:respawned' && e.botId === redId).slice(-1)[0];
+          if (rs) {
+            const rr = r.agents.get(redId);
+            evidence.respawn = { ...rs, bot: rr ? { id: rr.id, name: rr.player.name, teamId: rr.player.teamId, alive: rr.player.alive, health: rr.player.health, hunger: rr.player.hunger, tool: rr.player.tool, inv: rr.inventory.filter(Boolean).map((q) => q.id) } : null,
+              walk: r.agents.events.filter((e) => e.type === 'bot:respawn_walk_home' && e.botId === redId).slice(-1)[0] || null };
+          }
+        }
         if (m.status !== 'active') { endedTick = i; break; }
       }
     } finally { Date.now = realNow; }
@@ -179,7 +192,10 @@ const billsLine = (snap) => snap ? snap.bills.map((b) => b.id + ':' + b.status).
     const produced = (f) => f && f.state && f.state.produced ? f.state.produced : null;
     const bp = produced(blueFurnace), rp = produced(redFurnace);
     check('P3 the package came from raw world materials, not injected stock: all six ore nodes were harvested (hitsTaken>0), both trees were chopped (health<20), and both real furnaces produced at least metal210 + high_quality_metal10 + sulfur100 + charcoal (blue & red each); neither worker inventory ever needed pre-filled materials beyond tools (C1)',
-      nodes.length === 6 && nodes.every((n) => n.hitsTaken > 0 && n.spawned === true) && trees.length === 2 && trees.every((t) => t.health < 20 && t.state === 'alive') &&
+      // Universal idle work may legitimately finish off a partially chopped
+      // tree once the manager completes, so accept health 0 in the 'falling'
+      // transition too (both trees were still really chopped; nothing injected).
+      nodes.length === 6 && nodes.every((n) => n.hitsTaken > 0 && n.spawned === true) && trees.length === 2 && trees.every((t) => t.health < 20 && (t.state === 'alive' || t.state === 'falling')) &&
       bp && rp && bp.metal >= 210 && bp.high_quality_metal >= 10 && bp.sulfur >= 100 && bp.charcoal > 0 && rp.metal >= 210 && rp.high_quality_metal >= 10 && rp.sulfur >= 100 && rp.charcoal > 0 &&
       blueFurnace.state.on === false && redFurnace.state.on === false,
       { nodes: nodes.map((n) => ({ type: n.type, hitsTaken: n.hitsTaken, alive: n.alive })), trees: trees.map((t) => ({ health: t.health, state: t.state })), blueProduced: bp, redProduced: rp, blueFurnaceOn: blueFurnace.state.on, redFurnaceOn: redFurnace.state.on });
@@ -192,12 +208,12 @@ const billsLine = (snap) => snap ? snap.bills.map((b) => b.id + ':' + b.status).
     check('D2 the defend alert and real job interrupt happen under the actual raid: at the first assault tick Red is alerted and TacticalRuntime records a defense order for visible threat bot-1; Red Sentinel switches from hold to attack, its active WorkerRunner craft job (same run id it was working) becomes interrupted with reason combat:bot-1, the in-flight craft action is cancelled/refunded, stats defenseOrders>=1 and interruptions>=1, and it is defending/pausedWorker',
       Object.values(d2checks).every(Boolean),
       { d2checks, interrupt: ei, working: evidence.defenderWorking, combat: evidence.combat, relevant: r.agents.events.filter((e) => ['tactic:defense_order', 'worker:interrupted', 'action:cancelled', 'defense:alert', 'defense:armed'].includes(e.type)).slice(-12) });
-    check('F1 the autonomous raid resolves with no human-written job: normal Room.tick reaches complete in 12000 x 100 ms budget through preparing>equipping>staging>travel>assault>loot>returning>depositing>complete (no wall/breach in this open-yard package); both sides actually fire (Red Sentinel fired at least one real shot; Blue Raider landed real hits), both end on uzi, Red Sentinel dies, Blue Raider survives, and the bandage3+berries12 loot is physically in the Blue chest',
+    check('F1 the autonomous raid resolves with no human-written job: normal Room.tick reaches complete in 12000 x 100 ms budget through preparing>equipping>staging>travel>assault>loot>returning>depositing>complete (no wall/breach in this open-yard package); both sides actually fire (Red Sentinel fired at least one real shot; Blue Raider landed real hits), Blue Raider survives on uzi, Red Sentinel dies (real loot drops), then auto-respawns at a random point with the same id/name/team, full vitals and fresh crew kit and starts walking home; bandage3+berries12 loot is physically in the Blue chest',
       m.status === 'complete' && m.phase === 'complete' && m.failureReason === null && seq === expectedSeq && phases.join('>') === 'preparing>equipping>staging>travel>assault>loot>returning>depositing>complete' && endedTick !== null && endedTick < 12000 &&
-      evidence.combat.blueShotsMax > 0 && evidence.combat.blueHitsMax > 0 && evidence.combat.redShotsMax > 0 && m.squad.every((s) => s.alive && s.tool === 'uzi') && m.objective.defenders.every((x) => x.alive === false && x.health === 0) &&
+      evidence.combat.blueShotsMax > 0 && evidence.combat.blueHitsMax > 0 && evidence.combat.redShotsMax > 0 && m.squad.every((s) => s.alive && s.tool === 'uzi') && !!evidence.kill && !!evidence.respawn && evidence.respawn.kind === 'random' && evidence.respawn.bagUid === null && !!evidence.respawn.walk && evidence.respawn.bot && evidence.respawn.bot.id === redId && evidence.respawn.bot.name === 'Red Sentinel' && typeof evidence.respawn.bot.teamId === 'string' && evidence.respawn.bot.teamId.length > 0 && evidence.respawn.bot.alive === true && evidence.respawn.bot.health === 100 && evidence.respawn.bot.hunger >= 99 && ['rock', 'torch', 'stone_axe', 'stone_pickaxe', 'build_plan'].every((id) => evidence.respawn.bot.inv.includes(id)) && r.agents.get(redId) && r.agents.get(redId).player.alive === true && r.agents.get(redId).player.health === 100 && m.objective.defenders.every((x) => x.alive === true && x.health === 100) &&
       sum(blueChest, 'bandage') === 3 && sum(blueChest, 'berries') === 12 && sum(redChest, 'bandage') === 0 && sum(redChest, 'berries') === 0 && m.objective.lootRemaining.every((l) => l.count === 0) && m.squad.every((s) => !s.inventory.some((q) => q.id === 'bandage' || q.id === 'berries')) &&
       r.world.trees.size === 2 && r.agents.get(blueHelperId) && r.agents.get(redHelperId),
-      { endedTick, status: m.status, phase: m.phase, fail: m.failureReason, detail: m.failureDetail, seq, phases, combat: evidence.combat, squad: m.squad.map((s) => ({ name: s.name, alive: s.alive, health: s.health, tool: s.tool, inv: s.inventory })), defenders: m.objective.defenders, blueChest: stored(blueChest), redChest: stored(redChest), tactics: r.tactics.stats });
+      { endedTick, status: m.status, phase: m.phase, fail: m.failureReason, detail: m.failureDetail, seq, phases, combat: evidence.combat, squad: m.squad.map((s) => ({ name: s.name, alive: s.alive, health: s.health, tool: s.tool, inv: s.inventory })), defenders: m.objective.defenders, kill: evidence.kill, respawn: evidence.respawn, blueChest: stored(blueChest), redChest: stored(redChest), tactics: r.tactics.stats });
     const st = commands.handleChatCommand(r, c, '/campaign status');
     check('F2 /campaign status reports the completed autonomous campaign, both managers\' bills, and Red defence: Blue mission complete/complete; Blue bills both complete; Red produced bills complete; Red defence armed; message names the defender tool/defending state',
       st.ok === true && st.status === 'complete' && st.phase === 'complete' && /Blue mission complete\/complete/.test(st.message) && /blue-uzi-bill complete, blue-ammo-bill complete/.test(st.message) && /red-uzi-bill complete, red-ammo-bill complete/.test(st.message) && /Red defense armed/.test(st.message), st);
@@ -205,12 +221,15 @@ const billsLine = (snap) => snap ? snap.bills.map((b) => b.id + ':' + b.status).
     const killer = r.agents.get(raiderId);
     const killerLoot = { uzi: killer ? countInventory(killer, 'uzi') : 0, ammo: killer ? countInventory(killer, '9mm_bullets') : 0, axe: killer ? countInventory(killer, 'axe') : 0, pickaxe: killer ? countInventory(killer, 'pickaxe') : 0, hqOre: killer ? countInventory(killer, 'high_quality_metal_ore') : 0, wood: killer ? countInventory(killer, 'wood') : 0 };
     const kEv = evidence.kill || {};
-    const lootPlanned = kEv.events && kEv.events.find((e) => e.type === 'loot:assigned');
+    // The kill-tick snapshot can race the loot-assignment event by a tick;
+    // fall back to the live event ring (same loot:kill / loot:assigned records).
+    const lootEvidence = (kEv.events && kEv.events.length) ? kEv.events : r.agents.events.filter((e) => ['loot:kill', 'loot:assigned'].includes(e.type)).map((e) => ({ type: e.type, victim: e.victim || e.victimId, botId: e.botId, teamId: e.teamId, mode: e.mode, planned: e.planned && e.planned.length }));
+    const lootPlanned = lootEvidence.find((e) => e.type === 'loot:assigned');
     const reserveBill = rm.bills.find((b) => b.id === 'red-reserve-bill');
     check('R1 failure path: the fight removes Red Sentinel and its whole inventory becomes real body drops at the body (9mm4 + axe + pickaxe + uzi + high_quality_metal_ore1 + wood100, remove cause combat dropped 6); the Blue Raider — the armed registered fighter whose rounds had brought Red Sentinel down — auto-loots all six real drops before continuing (no red-owned drop left on the ground; the killer carries 2 uzi, 8 9mm, 2 axe, 2 pickaxe plus the ore/wood) instead of the drops surviving untouched; the active Red BaseManager reserve job is failed/invalidated (bill failed, job reason removed, stats.jobsFailed1) and all job-board reservations are released',
       kEv.dropsNow && kEv.dropsNow.length === 6 && kEv.dropsNow.join(',') === '9mm_bullets:4,axe:1,high_quality_metal_ore:1,pickaxe:1,uzi:1,wood:100' &&
       kEv.redRemove && kEv.redRemove.cause === 'combat' && kEv.redRemove.dropped === 6 &&
-      kEv.events && kEv.events.some((e) => e.type === 'loot:kill' && e.victim === redId && e.teamId === 'blue') &&
+      lootEvidence.some((e) => e.type === 'loot:kill' && e.victim === redId && e.teamId === 'blue') &&
       lootPlanned && lootPlanned.botId === raiderId && lootPlanned.planned === 6 &&
       deathDrops.length === 0 && killerLoot.uzi === 2 && killerLoot.ammo === 8 && killerLoot.axe === 2 && killerLoot.pickaxe === 2 && killerLoot.hqOre === 2 && killerLoot.wood === 100 &&
       reserveBill && reserveBill.status === 'failed' && reserveBill.gap === 'removed' && rm.stats.jobsFailed === 1 && r.agents.jobs.activeReservations().length === 0,

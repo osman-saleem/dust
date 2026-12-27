@@ -6723,6 +6723,9 @@ simultaneous smelting, output/charcoal and a real 200-ore bill in
   **6** for 16 (clamped by the chosen footprint's real whole-tile packing
   capacity). Compact remains the explicit 1×2, 10-piece, 1-furnace, 5-required
   -slot minimum for solo/duo teams only; the sandbox hut is unchanged.
+  **Superseded by the 2026-12-25 revamp below:** furnaces now pack 2–3 per
+  shared foundation bank (one tile for 3 furnaces), and storage shares a tile;
+  the crew-scaled count is no longer footprint-clamped.
 - `/buildrequest` uses the living bots on the assigned builder's team;
   `/groupbuild` uses the crew count; `/teambuild` / `team:<id>` uses
   `max(crew count, living bots on that team)`. For team size **>= 3** explicit
@@ -6740,6 +6743,10 @@ simultaneous smelting, output/charcoal and a real 200-ore bill in
   so a failed larger fit silently fell all the way back to a 2×1 bunk.
 
 ### 4. Bots gather food
+
+**Superseded by the 2026-12-25 revamp below: working bots are never pre-empted
+for low needs; food is boundary eating plus idle/auto work, and bots no longer
+take zero-need damage.**
 
 Discovery's survival state machine now handles working bots as well as idle
 ones. At `min(hunger, water) <= 35` (and not in combat/defence) a bot safely
@@ -6831,6 +6838,10 @@ produce drop 0. Real-Edge physics drops 3/6/9/12/15/60 m verified in
 replicates to observers); debug hook `__island.survival.fall`.
 
 ### 10. Idle bots under strategy auto take real work
+
+**Superseded by the 2026-12-25 revamp below: idle self-directed work is
+universal (no strategy-auto/armament gate, no 3 s grace); see the revamp's
+food/idle section.**
 
 Once a team's armament is complete and there is no close hostile contact /
 active scout / defence / mission / construction / tactical ownership, an idle
@@ -6952,3 +6963,1052 @@ server with a huge debounce/autosave interval, changes the clock, runs
   one legacy furnace non-modal Space/close step is stale; `task65_commands` is
   24/24 with its stale operator fixture fixed; some older browser probes assume
   the old 20-stack legacy kit.
+
+
+---
+
+## Owner revamp round (2026-12-25, `feature/bot-work-revamp`)
+
+The owner rejected the previous round's live behaviour: six-bot towers took an
+hour, many bots sat on "work complete"/`low_need`, two crews never finished a
+door/lock, and one furnace sat alone on each foundation tile. The branch is for
+**owner trial**; primary was not edited. This section supersedes the previous
+round's statements about pre-emption (§4), strategy-auto-only idle work (§10)
+and one-furnace-per-tile packing (§3).
+
+### What the frozen live state showed
+
+From a read-only copy of the running state (~62–64 min in): two 6-bot tower
+crews; `build-1` 39/115 parts and `build-2` 114/115 parts, **zero doors and zero
+locks** in the whole world; six furnaces on six separate foundation tiles;
+most bots 100–500 m from base at hunger 0–59. The old scheduler (a) gathered
+the **entire** 22,870-wood bill before raising a wall, one target per round
+trip; (b) built all 115 parts before installing a door and put smelting/locks
+last; (c) smelted on ONE furnace with a waiting bot while three furnaces stood
+idle; (d) pre-empted workers at low need and sent them on long berry searches;
+(e) reserved a whole 3×3 foundation per piece of furniture; and (f) only sent
+the client's 56/64 m scene window for `/teambuild` — both live bases had zero
+ore/hemp rows and build-1's nearest metal/stone/hemp were 124–166 m away, so
+bots spent the first quarter-hour wandering in search.
+
+### 1. Incremental, crew-first construction scheduler (`server/agents/construction.js`)
+
+- **No raw hoarding.** Bots build/craft/smelt from stock already in the chest
+  first and gather only when no ready order is affordable. A **hard foundation
+  gate** still requires every foundation before any wall (an already-built wall
+  on a missing neighbour's edge permanently overlapped that foundation — the
+  old 114/115 dead-end).
+- **Early entrance.** Doorway walls sort first; the real door is crafted and
+  hung **unlocked** as soon as its doorway stands (bench: three physical doors
+  at 143/151/157 s). The Tool Cupboard is installed after the ground-storey
+  walls, before upper storeys/roofs.
+- **Crew field kit.** `/groupbuild` and `/teambuild` issue each crew member
+  missing `stone_axe` + `stone_pickaxe` + reusable `build_plan` from the crew
+  locker at site start (no free items for `/buildrequest` solo builders or
+  combat bots, who still do the real rock-only bootstrap). First workers are
+  productive on tick 1 instead of spending 100–140 s each on bootstrap.
+- **Batch gathering.** Nearest-first batches chain several `chopTree` /
+  `gather` / `pickHemp` steps with one deposit: up to 6 trees, 8 hemp plants or
+  3 nodes. Before any foundation exists, wood trips are one tree; until the
+  entrance door is hung, two trees; then full batches. Batch size is split
+  fairly across currently-free crew (a 2,850-wood remainder is four one-tree
+  trips, not one 6-tree trip with five idle teammates).
+- **Material lanes.** Idle gatherers spread across metal → stone → cloth →
+  wood; once every lane has a claim, extras join the largest uncovered need
+  (wood). A single free worker (solo builder / mixed bootstrap crew) takes
+  wood first so the first foundation goes up immediately. If every known
+  target is already claimed, the bot gets a `waiting_for_<item>` gap instead of
+  exploring the island.
+- **Wide provisioned window.** Build commands now send and accept a 180 m
+  scene window (`client/stages/17-loop-multiplayer.js`, `server/commands.js`):
+  nearby trees, ore, hemp and berries are registered as real world truth and
+  passed as the site's nearest-first source list (with perception/search
+  fallback if a row is genuinely absent). This is what makes far-but-known
+  stone/metal/hemp reachable by planned batch trips instead of blind search.
+- **Claim reservations.** Every order records its planned chest withdrawals so
+  other members cannot promise the same wood/stone/metal twice; the planner
+  also subtracts reserved stock. Plan results are cached per tick and
+  invalidated when an order starts; preflight navigation blocks have a 5 s
+  cooldown instead of a per-tick approach-plan storm.
+
+### 2. Asynchronous, parallel smelting
+
+- The planner's pending smelt output is counted as pipeline stock, so it never
+  queues a second burn or extra ore trip for metal already coming.
+- A `smelt` order now only withdraws fuel + ore, loads both real ore slots
+  explicitly, lights the furnace and **releases the bot**; nobody waits five
+  minutes at a furnace. `smelt_collect` unloads and deposits finished output.
+- Smelting starts only once **all required furnaces are installed**, and the
+  whole remaining demand is split evenly across the installed furnaces (300
+  ore → 100/100/100; 200 → 67/67/66), so three furnaces finish together
+  instead of one furnace hogging a 15-minute solo burn. `_syncSmelting`
+  reconstructs in-flight pipeline state after restore.
+
+### 3. Real doors, real locks, no stranded crew
+
+- Doors are usable immediately (unlocked) while the build runs. The real code
+  locks are installed in the final sweep, after all parts and non-door slots
+  are in place and the `code_lock` items exist (metal was already smelting from
+  ~minute 2). Locking the outer door mid-build stranded outside bots and
+  produced `door_locked`/`door_out_of_range` retry loops; the final sweep keeps
+  deliveries working and still ends with every door locked to the crew code
+  and every living member on its real `authorize_door` list.
+- Door lock/authorize/placement stances no longer require standing at the
+  plinth height: outside terrain is ~0.3 m below the foundation, so the old
+  surface check rejected every outside approach on real ground. Worker and
+  scheduler door approaches now accept either side.
+
+### 4. Dense furniture — no more one-furnace-per-foundation
+
+`server/base-blueprints.js` now packs generated normal bases:
+
+- **Furnace bank:** 3 furnaces on ONE foundation tile at `(-0.80,-0.80)`,
+  `(0.80,-0.80)`, `(0,0.75)`; K=2 uses two on one tile; 4–6 use two bank tiles
+  (2+2 / 3+2 / 3+3). 6-bot tower = 3 furnaces on one tile (bench confirmed all
+  three physically hosted by `foundation:c3r2`). Optional leftover apex/corner
+  positions become optional furnaces on the same tile.
+- **Storage bank:** chest + sleeping bag + Tool Cupboard share ONE tile at
+  `(0.945,0)`, `(-0.89,0)`, `(0.055,0)`; optional storage spots remain
+  whole-tile extras that the crew scheduler does not build.
+- Validation now checks real `DEPLOY_SPECS` footprints inside the tile's inner
+  faces (±1.375 m), pairwise non-overlap, shared `slot.access.cell`, and keeps
+  old whole-tile centre poses valid. `slot.packed`, `rules.packedFurniture`,
+  `rules.maxFurnacesPerTile=3`, `furnitureBanks()` and `arrangeSteppedFurniture`
+  moving banks as units are the new contract. Hut/compact exact templates are
+  untouched. `dbg/packed_furniture_placement_unit.js` (real WorkerRunner +
+  ActionRuntime) placed 7/7 packed layouts
+  (shed 3-on-one, shed 4 across 2 tiles, townhouse solo/crew12, tower crew16
+  6 furnaces on 2 tiles, lodge) from reachable free tiles with zero failures.
+
+### 5. No low-need pauses, no idle sitting
+
+- **Removed** Discovery's working-bot survival pre-emption state machine and
+  **removed bot zero-need health damage/death** (human players still lose
+  1 hp/s at zero hunger/water through the unchanged client rule). Bots keep
+  hunger/water drain and eat/forage behaviour.
+- Boundary eating: idle bots with carried berries eat them quickly through the
+  authoritative `eat` action (`discovery.quickEat`, hysteresis to 60). At
+  order boundaries the bot is never interrupted mid-order.
+- **Universal idle work:** `IdleRecoveryRuntime` no longer gates on strategy
+  auto/armament or a 3 s grace. Any truly idle bot (completed site, non-auto
+  team, ordinary bot, or an active-site crew member with no claim) takes the
+  same low-priority, pre-emptible work: eat → forage/bounded local berry search
+  when hungry → haul surplus to its/team chest (active crews only near the
+  site) → gather wood/stone/cloth near the anchor → bounded work scan → home
+  only when nothing. Active crew with a live claim stays owned by the site.
+  Food search is allowed a wider local ring (to ~46 m) so hungry idle bots
+  actually reach the nearest bush instead of repeating a futile 22 m scan.
+  Active **BaseManager** workers are owned by their running plan (they wait
+  for the manager's next gather/craft order instead of chopping the remaining
+  campaign trees or carrying its ore away); once the manager completes,
+  normal idle work applies. A bot on an active `/walkto` is left alone until
+  the route ends (idle work must not replace the terrain walker underneath a
+  navigation probe/user walk).
+- Result in the final bench: **0 low_need pre-empts, 0 low-need bot-ticks, 0
+  deaths, 100 health**, hunger/water minima 41.2+, 16 auto berry meals (20
+  berries eaten), truly idle 0.9 %, and low-priority idle work fills gaps.
+
+### 6. Navigation/planning performance (`server/agents/activities.js`, `nav-world.js`, `terrain-navigation.js`)
+
+- `chooseApproach` tries nearest bearing first, unoccupied stances first,
+  accepts the first near-straight valid stance (else best of two), pre-filters
+  reach, and memoises exact paths for 6 s within a world/overlay revision.
+- `nav-world.findPath`: static component prefilter skips disconnected goal
+  choices before A*; terrain components are computed once per navigator;
+  per-door-signature context sharing; cell-indexed goal snapping;
+  `requireGoalY` skips wrong-storey goals; faster A* heuristic/buffers; faster
+  local graph build. `terrain-navigation` skips full replans for
+  structure-only revisions when the remaining route/doors are still valid.
+  `findPath` also recovers a planning origin a few centimetres off the layered
+  graph at a doorway threshold (snap to the nearest real same-storey free node
+  within 1.8 m, never teleport the body) — this removes the `start_blocked`
+  loop when a builder stands in the doorway of the packed 3×3 shed and tries
+  to collect its furnaces.
+- Probe on the real 6-bot tower fixture: pristine cold approach 82.8 s / 384
+  `findPath` → 0.19–0.31 s / 162 cold, 2–4 ms warm. Reference parity 9/9.
+  Remaining hotspot (follow-up): local-graph/ctx rebuild per structure or
+  door-state revision; caching graphs across door toggles is the next lever.
+
+### 7. Explicit `/basegen` style is honoured before downgrade
+
+Dense furniture made stepped single-storey fits succeed more often, which
+turned an explicit `/basegen townhouse` on a slope into a single-storey stepped
+lodge. Explicit styles now try (1) the requested style player-legally,
+(2) the same requested style on the historical shared-level-with-skirts fit
+(so townhouse/tower keep their real stairs), and only then downgrade
+(3) other styles player-legally/legacy, then compact, then the sandbox hut.
+
+### Live two-team tower trial + follow-up fixes (round 2)
+
+After the first revamp commit (`05879e5`) was pushed, the owner asked for a
+real trial: wipe the state, start fresh, spawn **two teams of 4 about 200 m
+apart**, make both build **Tower**, turn `/strategy auto` on both, and watch.
+Three live trials were run on port 8021 from this worktree (state wiped
+between runs; original owner state backed up under `.qwen/revamp/`). Setup was
+identical each time: fresh worktree state; `/team_create 4 alpha` and
+`/team_create 4 bravo` on clear staging pads; both `/teambuild <team> tower
+revamp-bench-v1` accepted as **Stepped watchtower — tower, seed
+revamp-bench-v1, 115 pieces + 12 deployables** (not downgraded); bases
+**200.5 m apart**; `/strategy auto alpha on` / `bravo on`; rich 180 m window
+(~200 trees, 5–10 ore, 14–23 hemp). Evidence: `.qwen/live/trial1-*`,
+`.qwen/live/trial2-*`, `.qwen/live/trial3-*` and `shots*` in the worktree.
+
+**Trial 1 (pushed `05879e5`, before follow-up fixes).** Both towers completed:
+**alpha 12m 17s** (created 17:00:11 → complete 17:12:28), **bravo 15m 44s**
+(17:00:15 → 17:15:59); 115/115 parts + 12/12 deployables each; all three
+furnaces physically clustered on ONE foundation tile per base; 4 sleeping bags
+each; 3 doors per base closed/locked with the site code and all 4 crew
+authorized; three-storey towers; zero bots below floor level after foundations
+(near-base y min = floor top 49.42/49.48, max upper storeys), no deaths, health
+100, no low-need pre-emption. But the trial exposed four real defects, all
+fixed here:
+
+1. **Stale cloth gather blocked Bravo's completion for ~5 minutes.** bot-8
+   started `Gather 80 cloth (8 sites)` at 17:09:06 and kept foraging until
+   ~17:14:31 (**5m 22s**) after all four bags already existed (3 installed + 1
+   sitting in the chest). Because the last bag is owned by its assigned placer
+   (bot-8), the other three crew could not install it and fell into
+   `explore berries` / `explore area`; Bravo had all 115 pieces at 17:10:39 but
+   completed only at 17:15:59. Alpha's bot-3 was likewise sent on a pointless
+   `Gather 30 cloth (3 sites)` trip near the end.
+   **Fix:** `_reconcileGatherClaims(site)` + `_cancelGatherClaim` now run every
+   active-site tick after `_monitor`. They re-plan `rawNeeds`, and cancel
+   in-flight gather claims whose item is no longer needed (`remain <= 0`) or
+   whose expected yield exceeds the remaining need by more than one average
+   target (paused/interrupted claims and a bot already on the deposit step are
+   left alone). Cancelled trips release their knowledge targets (partly
+   harvested trees keep real health and can be re-picked), carried stock is
+   delivered by Priority 2, the freed bot re-dispatches a right-sized batch,
+   and `ordersCancelled` is tracked (net `ordersStarted` keeps
+   done+failed=started). This also lets a returning assigned placer install its
+   bag instead of foraging.
+2. **~2m 20s no-structure plateau while all 8 bots chopped huge wood batches.**
+   In trial 1 builds stayed at **46/230 from T+197 to T+337** (17:04:09→17:06:29)
+   while every bot was on `Gather 4500 wood (6 sites)` / cloth trips; then
+   47→157 in the next ~100 s. Not idle, but the base visibly stood still.
+   **Fix:** `_pickGatherBatch` caps — wood at **2 trees / 1,500 wood** after the
+   early phase (1 before first foundation, 2 while entrance missing), cloth at
+   **3 hemp / 30 cloth** (was 8 sites / 80 cloth), ore nodes at 3. Short trips
+   deliver frequently, leave a sliver of need for the next free member, and
+   keep builders supplied; the 6-tree all-hands batch / single-bot 8-hemp
+   marathon can no longer happen.
+3. **Post-completion armament idling at the yard (~4 minutes).** After alpha
+   completed at 17:12:28, its `strategy-armament-alpha` BaseManager stalled
+   with `uzi:blocked(containers busy)` / `9mm_bulletsx4:queued`; three alpha
+   bots showed **DONE** at the yard and one was on `Wait for sulfur`; all four
+   stood stationary near the chest from **17:14:26 to 17:18:21** (hunger
+   16.4–26.3), because `IdleRecoveryRuntime._ownedByBatchController` treated
+   every active BaseManager worker as owned and refused universal idle work.
+   **Fix:** `_isStrategyArmamentManager` (plan id `strategy-armament-*` or name
+   ending `team armament`) is exempted from ownership: an armament worker with
+   a running job is already skipped by `worker.isActive`, while a worker with
+   no job falls through to universal idle work (eat/forage/haul) and is
+   pre-empted when an armament order becomes ready. Ordinary BaseManagers
+   (campaign, armory) keep the original ownership rule. New probe
+   `dbg/armament_idle_unit.js` **8/8** (real room/strategy/armament manager:
+   idle member forages and eats while a 9mm bill is blocked; running armament
+   job untouched; ready job pre-empts low-priority auto; campaign control still
+   owns/park its idle member).
+4. **Free crew on low-priority `explore/forage` during active-site material
+   waits.** Reduced by the batch/reconcile fixes (no 3-bot 93s forage window);
+   remaining cases are short: when the last missing amount fits one partial
+   tree, one bot gathers while another free hungry bot takes a low-priority
+   berry search instead of standing idle. Documented as a residual, not an
+   idle state (HUD shows WORKING/foraging, not DONE at the yard).
+
+**Trial 2 (fixes 1–3, before the late-failure cooldown / lock-demand fixes).**
+Bravo finished **13m 14s** (17:36:59 → 17:50:13) — **2m 30s faster** than trial
+1, with no stale cloth trip and no bag stall; alpha finished **14m 43s**
+(17:36:56 → 17:51:38), slower than trial 1 because of the two late-stage issues
+below. Post-completion idle was gone: at trial end every bot had a running
+task — alpha's four were all on `alpha team armament · job-*`, six bots were
+moving on auto forage/armament returns, and two were on real `Wait for sulfur`
+furnace waits (alpha 2 and bravo 1, stationary at the furnace/yard as real
+smelt steps, not DONE). No bot stood at the yard marked DONE. Two more
+late-stage defects surfaced and were fixed:
+
+- **Alpha late failure storm (9 → 68 failed orders).** At T+630–652, while the
+  remaining wood need was small, a nearest gather target that could not be
+  reached/felled was retried by every free bot in a tight loop — 56 retries in
+  ~22 s — because `_gatherCandidates` adds provisioned `site.sources` rows from
+  the world view directly and bypassed the per-bot knowledge failure cooldown.
+  **Fix:** `ledger.targetCooldown` keyed by target key; `_claimFailed` sets
+  8 s (20 s for approach failures) and `_gatherCandidates` skips cooling
+  targets, so another target is chosen. Partly chopped targets stay reusable
+  after the cooldown.
+- **Extra smelt/gather-metal during the lock sweep.** While three `lock_door`
+  claims were in flight, `_wanted` still counted a `code_lock` for each
+  unlocked door while `_mainStock` subtracted the code_lock reserved by those
+  very claims, so the planner thought it was short and started a pointless
+  `Gather 129 metal_ore` + extra wood (and could start another smelt). **Fix:**
+  `_wanted` skips the `code_lock` demand for a door whose real
+  `lock:<slotId>` claim is already in flight; if that claim fails the demand
+  and reserved stock immediately return.
+
+**Trial 3 (final fixes: cooldown + lock-demand + all above).** Both teams
+completed within 29 s of each other and **all eight bots had real armament jobs
+immediately after completion** (no DONE-at-yard idle). Alpha: created 17:59:10
+→ complete 18:12:13 = **783 s (13m 03s)**; bravo: created 17:59:14 → complete
+18:12:42 = **808 s (13m 28s)**. Both towers 115/115 + 12/12, 3 locked doors
+with all 4 crew authorized, 3 furnaces clustered on one tile, 4 bags, three
+storeys. Both towers were finished together at 18:12:42 = **13m 32s after the
+first `/teambuild`**, vs **15m 48s** in trial 1 (2m 16s faster overall; bravo
+2m 16s faster than trial 1; alpha 46 s slower than trial 1 because the
+conservative 2-tree batches left less endgame surplus, but 1m 40s faster than
+trial 2 and the completion spread shrank from 3m 27s to 29 s).
+- Alpha: orders 204 started / 189 done / **11 failed** / 12 cancelled / 15
+  gathers; bravo: 200 / 188 / **8 failed** / 13 cancelled / 18 gathers. The
+  trial-2 late failure storm is gone (11 vs 68; no 56-retry burst), and no
+  `Gather 129/96 metal_ore` or extra smelt started while the three lock_door
+  orders were in flight (lock-demand fix). Cancelled over-sized gathers are
+  reported separately from failures; no stale cloth trip and no bag stall.
+- Post-completion: for the first ~1.5 minutes alpha's four members were all on
+  `alpha team armament · job-414..419`, bravo's four all on `bravo team
+  armament · job-429..433`, walking to real harvest/smelt/arm steps; no bot
+  stood at the yard marked DONE. After that first armament wave, at the end of
+  the 3-minute window all eight still had a running task: **alpha 2 and bravo
+  1 on a real `Wait for sulfur` furnace wait** (stationary at the furnace,
+  shown WORKING — a real smelt step, not DONE), **alpha 4 on armament `Return
+  to yard`** (moving 133 m), and the other five moving on low-priority `explore
+  berries` / `discover berries` (hunger 16–19). No bot was DONE at the yard;
+  the old pattern of 3 DONE + 1 wait for ~4 minutes did not recur.
+
+New regression probe `dbg/gather_reconcile_unit.js` — **10/10** (~12 s) — drives
+real `/team_create` + `/teambuild` crews through the live tick loop:
+- 4-crew shed (64 pieces + 10 deployables): 28 gather claims started, **16
+  cancelled live** (12 need-covered, 5 over-sized, 1 both; 3 cloth, 9 wood, 3
+  metal_ore, 1 stone), 12 completed normally; controls: 12 still-needed gathers
+  never cancelled; every cancelled case has a reconcile-time justification
+  (e.g., cloth 30 trip cancelled at raw cloth 0; wood 1500 trip cancelled with
+  remaining need 718 after an older 4500 claim, avg target 750); freed bots
+  either delivered carried stock on the same tick or re-dispatched a smaller
+  batch (1500/2-tree → 75/1-tree); every started gather obeys cloth≤3, wood≤2
+  trees, nodes≤3; chest/inventories equal ledger at all cancellation ticks and
+  completion; 64 owned builds + 10 owned deployables; all 4 bags placed by
+  their assigned placer.
+- 2-crew compact bag scenario: the assigned placer of the last bag is on a real
+  3-plant/30-cloth gather when raw cloth need hits 0 (both bags already crafted
+  and carried/held); the reconciler cancels that gather, the bot delivers its
+  carried cloth and installs its OWN bag 140 ticks later; zero hemp picks
+  after the cancel; 10/10 + 6/6 complete; physical stock == ledger.
+
+`construction_b_unit.js` B3c/B6b updated for the new batching semantics:
+B3c accepts short whole-tree surpluses and counts completed gathers + cancelled
+trips (≥6 attempts; physical stock still equals delivered, stone/metal/ore/
+charcoal exact); B6b counts fresh gather attempts as completed gathers +
+cancelled trips whose carried wood is then really delivered.
+
+### Spawn cabin removed permanently (owner follow-up, 2026-12-25)
+
+Owner asked to remove the log cabin at the spawn permanently ("I don't need it
+any more") and start a fresh-state server with two 4-bot teams already moving
+along their progression. The cabin was purely a client-side procedural prop
+in `client/stages/03-cabin-ground-foliage.js`; it is now not built at all:
+
+- `const cabin` is only a deterministic terrain-selected **spawn anchor**
+  (`{x,z,yaw,cs,sn,plat,low,removed:true}`) used for initial/respawn facing and
+  the old coordinates used by spawn/clearing/debug code. There is no cabin
+  group/mesh, no materials, no fireplace/fire light, no foundation/platform
+  floor regions, no door/window/table/stool meshes, and no type-4 colliders
+  (live check: colliders 33029→32630, t4 391→**0**, floorRegions 316→**0**,
+  `cabin.fireLight`/`cabin.group` false).
+- The 30 m open spawn meadow (`cabinClears`, around the old anchor x234.62
+  z115.06) and scenery/respawn exclusions are kept so the player spawns in a
+  clean open clearing instead of inside dense forest. The spawn point itself is
+  unchanged (210.62, 96.45, 115.06); initial/respawn yaw still faces the open
+  meadow/old site.
+- `client/stages/10-building-placement.js`: the old log-cabin footprint veto
+  ("the cabin is here", `cabinPoly`) is removed. The old cabin site is ordinary
+  buildable ground now; verified by a real typed `/basegen hut` at (233.9,
+  93.4, 115.1) in a throwaway room (`Generated Compact hut ... Placed at
+  233.9, 93.4, 115.1`), with zero page/console errors.
+- Spawn screenshot with no cabin (open meadow/forest, HUD only):
+  `.qwen/live/shots/cabin-removed-spawn.png`; old-site hut check:
+  `.qwen/live/shots/cabin-old-site-build.png`.
+
+Fresh-state server started after wiping the worktree `.dust/state.json`;
+`/team_create 4 alpha` + `/team_create 4 bravo`, both `/teambuild <team> tower
+revamp-bench-v1` accepted as Stepped watchtower (115 pieces + 12 deployables),
+`/strategy auto alpha on` + `/strategy auto bravo on`. At 2026-12-25 20:00:28
+both sites were active with 4 live orders each and all eight bots moving
+(alpha at 588,234 staging → 588,208 target; bravo at 396,336 → 412,304;
+200.5 m between bases); server PID **125176** on 8021. This is the live state
+left for the owner to join and watch (owner state copy is fresh, not the
+previous trials).
+
+### Post-build TeamSteward: always-on needs-driven job board (owner follow-up, 2026-12-26)
+
+Owner feedback after the cabins were removed: once a tower was complete, team
+alpha wandered, every furnace sat cold/empty, bots walked instead of sprinting
+(hungry), and there was no mechanism that kept putting "get the furnaces
+running / get ore / get wood / get food / craft guns" jobs onto a board for any
+idle bot to take. Root causes found in the live room: the armament
+BaseManager is an order-driven ledger with one bill at a time on one shared
+chest and one long smelt-and-wait job per bill; after the order phase it
+stopped covering all raw needs (metal ore only), left every other furnace
+unused, and the automatic food search could wander far while bots starved.
+
+**New runtime:** `server/agents/steward.js` (`TeamStewardRuntime`, attached as
+`room.agents.steward`, ticked after `strategy` and before missions /
+constructions / discovery). It is enabled per non-neutral team that has opted
+into strategy (`group.enabled || group.auto`), owns a real chest + furnaces,
+and has a completed construction site crewed by its members. Pure construction
+fixtures and non-auto teams are untouched. It watches real world state every
+tick and posts **short claimable jobs** that any free team member can receive;
+it never moves items, fills a furnace directly, or mutates stock. Jobs are
+ordinary WorkerRunner scripts over the real actions.
+
+**What the board constantly creates (highest priority first):**
+
+- **Food (per hungry/thirsty free bot, hunger/water < 60):** eat carried
+  berries up to 80; otherwise choose a real ripe bush in the local base area
+  (<=160 m from the team chest, preferring more ripe slices and less travel
+  from the bot), `pickBerry` the available slices, then one real `eat` step
+  per berry until restored. Eat to 80 gives a buffer so bots stay above the
+  >20 sprint gate; once fed they visibly sprint to the next job. Uses the
+  authoritative berry picked timestamps/regrowth, never sends a starving bot
+  across the island for one lone far berry; if every local bush is empty the
+  bot waits/eats carried food and retries. Observed: hungry bots (19-52) were
+  eating within seconds of joining; most reached 58-79 and sprinted to their
+  next job, while bots still on a gather trip kept working and were fed as
+  soon as it finished; one navigation-blocked bush failed over to the next
+  local bush with zero stuck bots.
+- **Bring home carried stock:** any free bot carrying wood / metal_ore /
+  sulfur_ore / HQ ore / metal / HQ metal / sulfur / charcoal / gunpowder
+  deposits every carried stack into the base chest (`deliver`), so old gather
+  trips and failed withdrawals are not stranded in inventories.
+- **Furnace tending (all owned furnaces, not one):** for every furnace that is
+  off and not already claimed: if output slots hold charcoal/metal/sulfur/HQ
+  metal, first post **Collect furnace outputs** (`unloadFurnace` + real
+  deposits for every output kind present); if it still holds ore, post
+  **Relight** (withdraw wood, load fuel, operate on); otherwise post **Get
+  furnace running** (withdraw fuel wood + ore from the chest, load the real
+  dual ore slots via shared `furnace.planFurnaceOreLoads`, then light it). The
+  worker does **not** wait for the burn: the job ends right after lighting,
+  so that bot goes back to food/gather/craft while the furnace simulates.
+  Ore priority follows the gun bottleneck: HQ ore (uzi) → sulfur ore
+  (gunpowder/ammo) → metal ore; chunks are capped (metal 60, sulfur 24, HQ 20)
+  with 1.15x fuel + 8 wood margin; all three furnaces per team can burn
+  concurrently. Jobs reserve their furnace and withdrawn wood/ore so two bots
+  cannot double-load or empty the same chest.
+- **Gather raw materials:** targets only real full/alive nodes and trees from
+  the live worldView catalog, nearest to the base, each reserved to one job.
+  Metal nodes yield metal_ore + the rare HQ ore with the real stone pickaxe
+  yield (`gather` 14 hits + deposits of the actual rewards); sulfur nodes yield
+  sulfur_ore; trees yield wood (`chopTree` 20 hits with stone axe). Concurrent
+  metal trips are capped at two per team (counted across **in-flight** jobs,
+  not re-posted every tick — this was a tested bug: six bots were all sent to
+  metal and nobody chopped wood), sulfur at one, wood at one normally and two
+  when wood <110. If wood falls low, wood jobs outrank metal; the demo saw
+  wood recover 8→659 and stay stocked while furnaces burned.
+- **Craft guns / ammo / intermediates:** from real chest stock minus active-job
+  reservations, posting short craft jobs that withdraw the real ingredients,
+  run the real timed `craft` action per batch, and deposit the product:
+  gunpowder (sulfur20 + charcoal30 per batch, target needed for missing ammo),
+  9mm bullets (gunpowder5 + metal10 → 4 bullets, up to 4 batches), and uzi
+  (metal200 + HQ metal10, up to one per job). Team targets are 4 uzi + 16 9mm
+  total counted across chest **and** member inventories, so armed bots do not
+  trigger over-crafting. Successful entries in the isolated real-server tests:
+  `Craft 4 9mm` and `Craft 2 Gunpowder` completed via the real action (a wrong recipe-id
+  bug, `9mm_bullets` vs recipe id `9mm`, was caught in the stressed run and
+  fixed; a timeout on a far-away crafter was raised to 90 s + 8 s/batch).
+- **Armament ledger stays for readiness/arming only:** when the steward is
+  enabled, the armament BaseManager is created with `plan.passive = true`
+  (`BaseManager.tick` records/checks nothing and claims no jobs); `armament`
+  still computes readiness/missing from live chest stock and runs its real
+  withdraw/equip arming scripts once the chest holds uzi + matching ammo.
+  This removes the competing one-bill-at-a-time manager jobs without changing
+  the arming contract or any non-steward tests.
+
+**Fairness/claiming:** the steward never interrupts real work (construction,
+armament, scout, raid, defence, anything non-low-priority); it may preempt
+only WorkerRunner low-priority auto search/return-home, exactly like other
+real work. Every tick it first feeds hungry free bots, then delivers carried
+stock, then fills the remaining free bots from the needs list (collect > craft
+uzi > light furnace > craft ammo/gunpowder > deliver/gather wood/metal/sulfur).
+For craft/furnace/collect it prefers the free bot nearest the base; for gather
+the nearest free bot to the node. Each job is monitored by its WorkerRunner
+runId and released on done/failed/cancelled/timeout; failures back off per
+target (5 s → 120 s exponential) and never spin. `/jobs [teamId]` (operator
+chat) prints the live steward jobs, stats, recent outcomes and per-team
+stock/needs; `room.agents.steward.snapshot()` is the structured form.
+
+**Verification evidence:**
+
+- `node --check` clean for `steward.js`, `runtime.js`, `base-manager.js`,
+  `armament.js`, `commands.js`.
+- Isolated real-server tests on `.qwen/live/steward-test-state.json` (a copy of
+  the owner's mid-run state; port 8137, own state file, never touched the
+  live room) drove the stressed state from all-cold/all-empty with bots at
+  hunger 2-19 to: all three alpha and all three bravo furnaces burning ore;
+  outputs collected (metal 0→180, charcoal/HQ collected); wood 8→659;
+  delivered metal/gunpowder/sulfur/HQ; completed real crafts for gunpowder
+  and 4×9mm; bots fed to 60-75 and sprinting. Zero page/console errors. Logs:
+  `.qwen/live/steward-test*probe.log`, screenshots not applicable (server-side
+  only; no client change).
+- **Fixed demo for the owner on separate port:** copied the owner's 19:00:46
+  live state to `.qwen/live/steward-live-state.json` and started fixed-code
+  server **PID 20980 on http://localhost:8022** (the owner's own 8021 server
+  PID 2008 was started by the owner and was left untouched per the workflow
+  rule). On that copy: all furnaces were off/empty and bots hunger 19-52 at
+  start; after ~2 min feeding + steward jobs, fed bots were hunger 57-73 and
+  sprinting, two bravo gatherers were still working at 35-39 and next in the
+  food queue, alpha had two metal furnaces burning plus an HQ batch and a
+  collected output, all three bravo furnaces were smelting metal, chest stocks
+  were updated from real deposits, `/jobs alpha` showed 23 created / 14 done /
+  1 failed (`replan_goal_blocked`, retried), and zero client errors. At
+  ~19:07 the copy had wood back to 905, metal outputs (60 each) waiting in
+  bravo's three furnaces for collection, alpha HQ smelting and ammo/gunpowder
+  stocks moving, with no bot below hunger 42. A short
+  bounded keeper (PID 28168, `keeper8022.js`) keeps **8022** ticking for up to
+  20 min and auto-exits 20 s after a real player joins; it does not chat or
+  move. To apply the fix on 8021, stop the old server process and restart
+  `node server.js 8021` from this worktree (latest `.dust/state.json`).
+- **Unit sweep:** first full run after adding the steward was 79/80; the only
+  failure was `construction_b_unit.js` (4 checks) because the steward
+  activated on completed construction fixtures without a strategy group and
+  moved builders during walkability checks. `teamEnabled` now requires the
+  team's strategy group to be enabled/auto; rerun `node dbg/construction_b_unit.js`
+  → **ALL PASS 25/25**, zero FAIL lines. A clean full sweep after that gate is
+  recorded in the ledger (`lead_sweep8`).
+
+**Known limits / honest residuals:** uzi production is HQ-ore-limited: ordinary
+metal nodes give one HQ ore per full 14-hit harvest with a stone pickaxe, and
+the live synced world catalog contains no rare `high_quality_metal` nodes yet;
+expect the first uzi after ~10 full metal-node trips (two gatherers at a time),
+with ammo/gunpowder/metal stocking up sooner. C4/raid packages are not part of
+the steward (only the 4-uzi/16-ammo armament); auto scouting still happens for
+bots not claimed by jobs. A full-autonomy audit after many hours was not run;
+unlike the earlier unattended keeper, the fixed demo's keeper is capped at 20
+min and exits on owner presence, and the room pauses when empty.
+
+### Combat pause / cancelled-task freeze fix (owner follow-up, 2026-12-26 22:57)
+
+**Report:** every bot appeared "paused or cancelled" in its current action.
+
+**Live diagnosis (8022 copy at 22:57):**
+- Both teams were now fully armed (alpha 4/4 uzi; bravo 3/4 + one uzi in the
+  chest) and all six furnaces were off with `stopReason: out of wood` though
+  the chests still held wood — the workers never got to light them.
+- Client `botTasks` showed the freeze directly: alpha 2/3/4 and bravo 2/4 had
+  `status: interrupted`, `reason: combat:bot-7` / `combat:p0df3a58cd7`; bot-1
+  and bot-7 had `status: cancelled`, `reason: steward_timeout` after 30 s.
+  Everything was stationary at hunger 0–10 (alpha 1-4, bravo 2-4), hp 100.
+- Positions: alpha cluster around 600–608,278 and bravo-3 (bot-7) at 612,312 —
+  horizontal distance **28–36 m**. TacticalRuntime's default `sightRange` is
+  36 m but `attackRange` is 28 m. `_tryDefenseInterrupt` interrupted any
+  working bot that merely *saw* a hostile inside 36 m, set `pausedWorker`, and
+  `tickBot` had no approach step for an attack-order target beyond 28 m: it
+  froze in reacting/holding/engaged without firing. Contacts refreshed
+  `lastThreatAt` every tick, and the squad call-out relay kept even far-away
+  bravo bots (at their base, 190 m away) from resuming their parked runs.
+- `TeamStewardRuntime._monitor()` treated `interrupted` like a running job and
+  cancelled it with `steward_timeout` once the food-job deadline passed —
+  turning combat-paused tasks into `cancelled: steward_timeout` and removing
+  the run that TacticalRuntime was supposed to resume.
+- A fight had also occurred: human `Wanderer 4` died at the bravo base
+  (`backpack p0df3a58cd7` with 30 stacks at ~417,310); bravo 2/4 were
+  interrupted by `combat:p0df3a58cd7`. Armed bots auto-engage human players
+  inside their weapon band (existing TacticalRuntime policy — unchanged here).
+
+**Fixes:**
+
+1. `server/agents/steward.js` `_monitor()`: a WorkerRunner task with status
+   `interrupted` is **never timed out or cancelled by the steward**; it is a
+   parked combat/defence run owned by TacticalRuntime and will be resumed or
+   failed by it. Only genuinely `running` jobs keep the steward timeout.
+   Done/failed/cancelled tasks still release the job normally.
+2. `server/agents/tactics.js`:
+   - Attack engagement now uses the real firing band with a small vertical
+     tolerance: in-range hostiles are `distance <= attackRange + 2` (30 m) in
+     both `_tryDefenseInterrupt` and `tickBot`; the fire branch fires at that
+     same `dist <= attackRange + 2`. A 27.7 m horizontal pair on different
+     floor heights (3-D distance 28.2 m) used to be interrupted under the old
+     `+0.5`/exact checks yet refused a shot; they now shoot and resolve.
+     Visible hostiles outside the weapon band no longer park a working bot.
+   - A bot with a running or combat-paused work run ignores **squad call-out
+     relay** contacts (it already keeps working unless it personally sees a
+     target in band). Idle/free fighters still respond to call-outs exactly as
+     before; only parked workers were being held hostage by a far spotter
+     constantly refreshing the call-out.
+   - If a paused worker is truly out of ammo (magazine 0 and no reserve), it
+     disengages: clears target/callout/threat, returns to idle, restores its
+     work tool and resumes its suspended job. A free/idle fighter's
+     `out_of_ammo` combat contract is unchanged (bow/fire-discipline probes
+     still pass).
+   - Once a target leaves the band / combat memory expires, the existing
+     reset block clears `pausedWorker` and resumes the original work run.
+
+**Verification:**
+- Targeted post-fix probes: `tactics_unit` 15/15, `tactics_callout_help_unit`
+  4/4, `tactics_defense_unit` 6/6, `tactics_fire_discipline_unit` 9/9,
+  `tactics_flanking_unit` 3/3, `armament_idle_unit` 8/8, all zero FAIL.
+  Clean full `dbg/*_unit.js` sweep after these edits is recorded in the ledger
+  (`lead_sweep9`).
+- Isolated recovery test on a fresh copy of the frozen 22:57 live state
+  (`.qwen/live/recovery-test-state.json`, own port 8137, new code): before the
+  fix 7/8 tasks were interrupted/cancelled; after the final fix **no task is
+  interrupted at t11–t35**, all eight bots hold real jobs (food, bring home,
+  furnace light, collect, gather), 3–5 furnaces relight, hunger climbs from
+  0–10 to 27–82, zero page/console errors. See
+  `.qwen/live/recovery-probe3.log`.
+- Live 8022 (our server, state `.qwen/live/steward-live-state.json`) was
+  restarted with the fix as PID **12916** at 23:02:50 after backing up the
+  frozen state to `.qwen/revamp/state-combat-freeze-2257.json`; keeper PID
+  18084 keeps it ticking until the owner refreshes/human joins (auto-exit
+  20 s). At 23:03:34 three furnaces were already on and hunger had climbed
+  from 0–10 to 27–68 for the bots that had eaten; the owner needs to refresh
+  **http://localhost:8022** to reconnect (active tasks are not persisted, so
+  the restart itself also clears the frozen runs).
+  Follow-up observation: at 23:04:52 all active tasks were `running` (none
+  interrupted/cancelled), hunger had reached 30–72 with the lead bot at 0 and
+  three furnaces on. By 23:06:44 **all six furnaces were on**, the last
+  hungry bot was eating (hunger 9), everyone else was 46–65 and sprinting.
+  With the freeze removed the two armed teams did resume their fight: alpha 1
+  (bot-1) was killed, then bravo 1 (bot-5, still on pickaxe); at 23:08:46 six
+  bots remained alive (alpha 2/3/4, bravo 2/3/4; hp 100/58/100 and
+  16/58/100), all hunger 46–75, two furnaces on. The unattended keeper was
+  then stopped (only it was connected) so the fight could not continue/whip
+  the rest with nobody watching; room is paused at that saved state until
+  the owner opens 8022. No respawn/ceasefire mechanic is part of this change;
+  if the owner wants to watch the economy without further PvP, add a clear
+  ceasefire/hold order or bot respawn as a separate follow-up.
+
+**Not changed:** armed bots still auto-defend against any real player inside
+their engagement band, including a neutral spectator — `Wanderer 4`'s backpack
+remains at the bravo base (~417,310). Watch from outside ~30 m or `/noclip`
+above the fight; changing human/bot hostility policy is a separate design
+decision and was not touched here.
+
+### Bot auto-respawn at sleeping bags / random beach + walk home (owner request, 2026-12-26 23:38)
+
+Owner: bots must respawn when they die — that is why the crew places sleeping
+bags; if a dead bot has no available bag it should spawn at a random point and
+walk home. Implemented in `server/agents/runtime.js`, `server/room.js`,
+`server/agents/construction.js`, with new probe `dbg/bot_respawn_unit.js`.
+
+**Death -> respawn lifecycle:**
+
+- All three lethal bot paths — gunfire `Room.fireGunFor`, melee
+  `Room.applyToolHit`, and arrow hits in `resolveServerArrowHit` — now call
+  `removeBot(target.id, { dropItems: true, cause: 'combat', respawn: true })`.
+  Ordinary/administrative removal (`/kickbots`, rollback, etc.) does **not**
+  respawn.
+- `AgentRuntime.remove` keeps the existing death behavior first: every carried
+  stack becomes a real physical drop at the body (`dropBotLoot`), the actor is
+  removed from bots/world/tactics, its worker/action/move runs are cancelled
+  and `player:leave` is broadcast. Then, only with `respawn: true`, it queues
+  `{seq,id,name,teamId,color,diedAt,respawnAt,cause,death}` in
+  `runtime.pendingRespawns` (default delay **5 s**, `respawnDelayMs`). The same
+  stable bot id/name/team/color are retained.
+- `AgentRuntime.tick(now)` calls `_processBotRespawns(now)` **before** the
+  empty-runtime early return, so even if every bot died the queue still fires.
+  A due entry is materialized with `runtime.spawn` using the same id/name/
+  team/color: full vitals (health/hunger/water 100), alive, on ground, and a
+  **fresh crew field kit** — Rock, Torch, stone axe, stone pickaxe, build plan
+  (Rock in hand). Weapons, ammo, ore, berries and other carried goods are NOT
+  duplicated; they remain in the death drops for looting. `bot:respawn` and
+  `bot:respawned` events/records carry kind, bag uid/position/fresh kit.
+- **Available owned sleeping bag -> respawn at the bag.** `_ownedBags(botId)`
+  finds the dead bot's own bags; the first whose `_bagCooldownUntil <= now` is
+  used. Its safe standing point comes from the existing `_bagRespawnPoint`
+  (same foundation/ground rule as human bag respawn), and the existing
+  server-owned **5-minute cooldown** is applied with `_startBagCooldown` (also
+  affecting same-owner bags within 100 m, exactly like a human bag respawn).
+  The bot reappears at its base bag without any walking.
+- **No own available bag (none placed, destroyed, or all owned bags still on
+  cooldown) -> random beach + walk home.** Uses the existing
+  server-authoritative `_pickBeachSpawn()` (dry low-slope shoreline, clear of
+  structures/nav obstacles/players, injectable RNG) and returns kind `random`.
+  Then it starts a real, normal-priority WorkerRunner script
+  **`Respawn · walk home`** (speed 2.9) with one `goto` step to the home safe
+  point. Home target precedence: the bot's own bag standing point even while
+  cooling down -> a teammate's sleeping bag (same team, including another
+  pending respawn) -> the strategy group's base/home -> any real team-owned
+  deployable (chest/furnace/cupboard) -> its construction placement -> its
+  last death position (so a mission/fixture bot with no bag/base still has a
+  real walk-home destination). It therefore physically walks across the island
+  using the shared navigation/doors path; on arrival the
+  steward/armament/tactics layers take over normally. No teleport home.
+- **Persistence:** `AgentRuntime.exportState` now includes `respawns` and
+  `nextRespawnSeq`; `restoreState` re-queues valid pending entries whose bot is
+  not alive. A due timestamp in the past materializes on the first tick; a
+  server restart never drops a pending respawn.
+- **Complete-base crew retention fix:** `ConstructionRuntime.restoreState`
+  used to filter a site's `crew`/`owner` to bots currently in `runtime.bots`.
+  Because agents restore before constructions and before pending respawns
+  materialize, dead-but-respawning crew were dropped from the site, their
+  existing builds/deployables were no longer counted (`crewSet`), the ledger
+  collapsed (e.g. 86/115 parts, 10/12 slots), and the first tick reopened a
+  finished tower to rebuild pieces that already existed. `knownCrew` now also
+  accepts ids in `runtime.pendingRespawns`; restored pending crew keep their
+  ownership and the ledger reconciles to **115/115 parts + 12/12 slots,
+  complete, reopened 0** for both towers.
+
+**Live backfill for the two bots that died before this feature existed:**
+`bot-1` ("alpha 1") and `bot-5` ("bravo 1") already had their own sleeping bags
+at the alpha/bravo bases. A one-time ignored script
+`.qwen/live/backfill-respawns.js` added their pending respawn entries
+(identity/team from the frozen backup) to the paused live state; no new
+inventories were invented. On the first tick both materialized at their own
+bags: alpha 1 at (595,216) and bravo 1 at (419,311), both hunger/health 100
+with the fresh crew kit; both bags received the 5-minute cooldown. Live state
+then showed **8 bots, 230 builds, 24 deployables, both constructions
+complete/reopened 0**; armament reopened for the unarmed returnees through the
+ordinary ledger (the check captured `Arm bot-3 with uzi` running and the
+steward crafting gunpowder/ammo, lighting a furnace and chopping wood while
+alpha/bravo managers rebuilt readiness; returned bots are rearmed from chest
+stock as it permits). Zero page/server errors.
+
+**Verification:**
+
+- New `node dbg/bot_respawn_unit.js` -> **ALL PASS 10/10**:
+  loot/pending identity; bag respawn at same id/team with full vitals + fresh
+  kit (no duplicated uzi/ammo/ore); 5-minute bag cooldown applied; all-bag-
+  cooldown -> random beach + non-low-priority `Respawn · walk home` goto to
+  own bag home; random point dry/inside island; no-own-bag -> team bag home;
+  export/restore pending entry -> materializes at bag; plain removal never
+  schedules.
+- Existing targeted probes still green after the new death hook:
+  `bot_team_combat_unit` 27/27, `bot_human_combat_unit` 14/14,
+  `bot_friendly_fire_unit` 4/4, `tactics_unit` 15/15, `tactics_defense_unit`
+  6/6, `owner_feedback_bots_unit` 24/24 (zero FAIL).
+- `dbg/campaign_unit.js` F1 was updated for the new death contract: it now
+  asserts the real kill/loot/removal **and** the subsequent random respawn of
+  Red Sentinel (same id/name/team, full vitals, fresh crew kit, `Respawn ·
+  walk home` started) instead of the old permanent-death expectation; 13/13
+  PASS.
+- **Mission/raid outcome with respawning defenders:** the runtime keeps
+  `lastBotDeaths` (id → wall-clock death, surviving the respawn and persisted
+  in export/restore). Mission snapshots now annotate each defender with
+  `eliminated` (a real death at/after mission start) and `respawned`
+  (`eliminated && alive`). `_tickAssault` counts a defender eliminated if it
+  has a recorded death in the raid lead-up window (60 s before assault), so a
+  defender who died in the prompt skirmish/assault and already came back on
+  its 5 s respawn cannot keep the raid stuck in `assault` forever; its
+  respawned body still fights and can kill the looter. `/mission status` now
+  reports `red defenders neutralized X/N (Y alive now, auto-respawn
+  included)` instead of implying the current alive count is the mission
+  outcome. `mission_unit` S5/S7 and `slice_e_unit` E2c were updated to assert
+  the real kill + respawn + raid completion: mission 13/13, slice_e 24/24.
+  Clean full `dbg/*_unit.js` sweep including the new probe recorded in ledger
+  as `lead_sweep12`.
+- Live 8022 fixed-code server restarted with the backfilled state as PID
+  **18816** (own server; owner's old process already gone), paused after the
+  verification client closed. Opening http://localhost:8022 resumes the
+  eight-bot state (alpha 1/bravo 1 just back at their bags; alpha 3 still
+  awaiting arm, bravo 1 waiting to be rearmed).
+
+### /noclip inspection protection: invisible to bots + invincible (owner request, 2026-12-27 13:21)
+
+Owner: while in `/noclip` the human must be invisible to bots and invincible.
+
+**Server (`server/commands.js`, `server/room.js`, bot perception runtimes):**
+
+- `/noclip` now owns an explicit server-side human flag `player.noclip` (alongside
+  `client.noclip`). Turning it ON while alive restores full health/hunger/water
+  (100), clears `diedAt`/last-hit metadata, broadcasts the updated
+  `player:state` (so every bot's WorldView sees the flag) and sends the normal
+  `t:'noclip'` packet; the operator message says the player is invisible to
+  bots and invincible. Turning it OFF clears the flag and restores normal
+  visibility/vulnerability; the message says bots can see and hurt again.
+  The flag is never persisted: `attachProfile` sets `p.noclip=false` for every
+  fresh/reconnecting connection and `leave` clears it on the profile/client, so
+  a reconnect always starts visible and vulnerable. Only humans can be
+  protected (`_isNoclipProtected` requires `isBot !== true`).
+- **Invincible (authoritative paths):**
+  * `Room.fireGunFor`: the hit-sweep ignore predicate excludes noclip humans,
+    so bot/human bullets pass straight through with no hit, no `player:hit`
+    and no damage; same-team exclusion unchanged.
+  * `Room.applyToolHit`: returns `{ok:false, reason:'invulnerable'}` without
+    HP change or hit broadcast.
+  * `Room.resolveServerArrowHit`: returns before damage/embed for a protected
+    target.
+  * wrong-code lock zap (`lock:authorize`) returns before the 10-damage zap;
+    `player:death` is ignored while protected.
+  * `playerState` owner-state sync: while `p.noclip` it ignores owner-reported
+    damage/death/need drain and pins health/hunger/water to 100, alive true,
+    diedAt null (so stale in-flight hit packets or zero-need packets cannot
+    kill the inspector). Turning noclip off returns to the ordinary sync rules.
+  * Client (`08-inventory-vitals-ui.js`, `17g-survival.js`, `17h-commands.js`):
+    `damagePlayer()` returns `{ok:false, applied:0, reason:'noclip'}` for every
+    source (hit/fall/zap/exposure/debug); `updateSurvival()` skips drain and
+    zero-need exposure while noclip; `setNoclip(true)` fills health/hunger/water
+    to 100 and syncs immediately. So the local HUD cannot die or starve while
+    flying. Existing fall tracking is already reset by the noclip physics
+    branch.
+- **Invisible to bots (perception/combat):**
+  * `WorldView.enemies()` skips non-bot players with `noclip === true`, which
+    covers `hostiles()` for TacticalRuntime + DefenseRuntime; the full
+    `snapshot()` player scan (and thus `nearbyPlayers`, player knowledge and
+    scouting observations) skips them too.
+  * `TacticalRuntime._sees` forced-threat branch skips noclip humans; `observe`
+    ignores damage whose attacker is a noclip human (marks it handled so it
+    never becomes a target/contact/alert even if the inspector shoots a bot).
+  * `DefenseRuntime.observe` treats a noclip attacker as unseen (handled, no
+    threat/threat alert/auto-arm); `tickBot`'s attacker fallback skips noclip.
+  * `StrategyRuntime` player-sight loop skips noclip players (covers enemy-team
+    humans too). Bots therefore do not perceive, target, shoot, call out or
+    raise defense alerts for the inspector; existing targets go stale through
+    the normal threat-memory expiry. Other human players still see the
+    inspector; bots' respawn, missions and steward behavior are unchanged.
+
+**Verification:**
+
+- New `dbg/noclip_unit.js` -> **ALL PASS 10/10**: baseline bot sees ready human
+  (hostiles + nearbyPlayers); `/noclip` sets flag/full vitals/broadcasts
+  `player:state` + noclip packet + message; hostiles/snapshot hide the human;
+  a real bot gun shot at the exact body is accepted but `hit:false` with no
+  damage; authoritative melee returns `invulnerable`; hostile `player:state`
+  (health 3, hunger/water 0) is ignored (stays 100/alive); toggling off makes
+  the human visible again; state-sync/melee damage works again after off;
+  leaving while noclip clears the flag; same-token reconnect gets
+  `player.noclip=false`.
+- Headless-Edge browser check on an isolated copy server (port 8137; live
+  state untouched): `/noclip` typed in chat -> HUD vitals 100, survival frozen
+  (simulated seconds stopped); warped to (421,307) within **4 m of bravo 1**
+  at the bravo base and stood there 3.5 s -> health/hunger/water remained 100
+  and unchanged, all eight bots kept ordinary Steward WORKING jobs (no combat
+  tasks/alerts); `damagePlayer(999,'probe')` returned
+  `{ok:false, applied:0, reason:'noclip'}` and health stayed 100; typing
+  `/noclip` again restored normal hunger drain. Zero page/server errors.
+  Screenshot `.qwen/live/shots/noclip-hud.png` shows the full-vitals HUD,
+  "Noclip enabled ... invisible to bots and invincible", and bravo bots
+  WORKING at 2-7 m.
+- Clean full `dbg/*_unit.js` sweep including `noclip_unit.js`: recorded in
+  ledger as `lead_sweep13` (see summary `.qwen/lead_sweep13/summary.txt`).
+- Live 8022 was restarted with the latest server/client code as PID
+  **24648** (own server; state preserved: 8 bots, both towers complete,
+  paused until the owner opens http://localhost:8022). Owner should hard
+  refresh (Ctrl+F5) to load the client-side noclip changes.
+
+### Bot movement smoothness + server performance (owner report, 2026-12-27 13:39)
+
+Owner: bots walk a little, turn around, walk another way, jitter constantly and
+feel unfocused; movement is laggy with only 8 bots, and 50 bots per map must
+eventually run without lag. "optimize the game now".
+
+**Measured root causes (instrumented copy of the owner's live state, 8 bots,
+headless client; CPU/heap/tick instrumentation in `.qwen/live/*harness.js`):**
+
+1. **Every door open/close rebuilt the whole layered NavWorld and replanned
+   every walker.** `navWorldSignature` included door open/lock state, so each
+   door swing created a new `NavWorld` + obstacle/cluster caches and bumped
+   `world.revision`; `_routeStillValid` rejects any gated route, so all bots
+   whose route touched any door replanned from scratch (250-330 ms A* each).
+   In a 34 s run there were **14 `nav:world_built` events and 35
+   `nav:terrain_replanned` events**; bots reversing mid-route and global
+   hitches were this storm (e.g. alpha 4: 13 direction flips >69 deg in
+   13.3 s, speeds 1.2-2.75 m/s instead of ~4.8).
+2. **Periodic identical obstacle-catalog re-sync**: the owner client re-sends
+   ~32,634 raw static collision circles; every resend bumped `navObstacles.
+   revision`, rebuilt the ~100-160 ms overlay and made all walkers replan even
+   though the catalog was unchanged (hitch at t~30 s on every cycle).
+3. **Completed construction sites fully reconciled every 50 ms tick**: 2
+   complete towers matched every blueprint part against every owned build
+   (plus stock/ledger rebuilds) — ~1.8 s CPU / 72 s even though nothing
+   changed.
+4. **Urgent persistence saved every ~1 s**: 70 `exportState`+`flush` calls in
+   72 s, pretty-printing 1.5+ MB with synchronous fsync; ~3.4 s CPU plus IO
+   stalls.
+5. **Lazy cold navigation caches** built on the first walker tick after join
+   (terrain grid ~0.9 s, four cluster graphs ~0.87 s, overlay ~0.1 s) froze
+   the first seconds of play.
+
+**Fixes:**
+
+- **NavWorld geometry vs door state split (`nav-world.js`, `room.js`):**
+  `navWorldGeometrySignature` covers only build/deployable membership (rebuild
+  only on real geometry add/remove); `navWorldDoorSignature` covers door
+  open/lock/authorization. Existing `navWorldSignature` still combines both
+  for callers/tests. `NavWorld.syncDoors(room)` updates door objects in place,
+  invalidates only the solid index + allowed-node cache, and bumps a new
+  cheap `doorRevision`; the world instance, clusters, terrain and overlay
+  stay. `_graphCache` already keys local graphs by live passable/open door
+  combination, so closed/open variants are built once and reused across
+  swings; contexts are reused by their door signature.
+  `_replan`/initial walk state track `doorRevision`. In `TerrainWalker.
+  tickBot`, a door-only change never replans a route with gates (its own gate
+  state machine opens/adopts/closes doors; other bots' swings no longer move
+  it); a non-gated route only replans if the closed panel actually blocks
+  its remaining legs (`door_changed`). Structural geometry add/remove still
+  bumps `world.revision`, rebuilds the NavWorld and behaves exactly as before.
+  `getNavWorld` is resolved once per room tick (`_inTick`/`_tickNavWorld`);
+  direct calls outside ticks re-check signatures so commands/tests see
+  changes immediately.
+- **Obstacle resync dedupe (`room.js receiveNavObstaclePart`):** an identical
+  ordered circle set is now a no-op (`revision` unchanged, overlay kept,
+  `nav:obstacles_unchanged` event, no walker replan); a genuinely changed
+  catalog still bumps revision, rebuilds the overlay and replans as tested.
+- **Complete-site fast path (`construction.js tick`):** an intact `complete`
+  site is verified in O(parts) via `world.builds.get(uid)` + deployable/door
+  checks (missing uid, type drift, lost lock/code, lost crew authorization or
+  changed authorized list) and skips full reconcile/monitor/smelting; any
+  drift falls through to the original full reconcile, so reopen/rebuild
+  behavior and immediate B6 detection are unchanged.
+- **Persistence (`persistence.js`):** default urgent-save debounce 500 ms ->
+  2500 ms (15 s autosave and explicit shutdown/Ctrl+C flush unchanged;
+  `debounceMs` overrides still honoured) and compact JSON instead of
+  pretty-printed state (same parsed document, ~half the bytes).
+- **Warmup:** the CLI warms the immutable terrain grid after listen (best
+  effort, `server.js`); `app.js getOrCreateRoom` calls `room.
+  warmNavigation()` for restored living bots before the first tick, building
+  every bot's layered context + shared non-auto-door variant during join
+  instead of stalling gameplay ticks. First-use open-door graph variants and
+  first approach candidates can still cost tens of ms (no claim of zero).
+
+**Before/after measurements (same class of state, 8 bots, 72 s instrumented
+copy run unless noted):**
+
+| metric | before | after |
+|---|---|---|
+| `room.tick` total / count / avg | 20.7 s / 977 / 21.2 ms | **6.75 s / 1209 / 5.59 ms** |
+| `terrainWalker.tickBot` total | 15.17 s | **1.54 s** |
+| `activities.tickBot` total | 16.79 s | **4.00 s** |
+| `constructions.tick` total | 1.83 s | **0.105 s** |
+| `constructions.reconcile` calls / total | 1958 / 1.80 s | **4 / 8 ms** |
+| `persistence.flush` saves / total | 70 / 2.18 s | **26 / 0.715 s** |
+| `room.exportState` total | 1.24 s | **0.47 s** |
+| `room.getNavWorld` total | 0.30 s | **0.045 s** |
+| RSS start -> end | 46 -> 1177 MB | **46 -> 605 MB** |
+| max event-loop lag | 19.4 s | **5.9 s** (startup/join warmup) |
+
+Events probe (34 s copy): **`nav:world_built` 14 -> 1**; `nav:terrain_replanned`
+**35 -> 7** while the same 7 door opens + 7 closes happened with **zero**
+door-caused replans; remaining replans are real plan starts / one genuine
+catalog change. Spike probe: the periodic t~30 s catalog hitch and per-door
+250-330 ms replans are gone; remaining slow calls are join warmup, first-use
+open-door graph variants (~130-270 ms once) and occasional approach-candidate
+pairs (~26 ms A* each).
+
+**Movement on the optimized copy (headless client sampling at 5 Hz for 13 s
+on our 8022 with a fresh copy of the owner's 13:58 state):** 4 of 8 bots had
+**zero direction reversals >69 deg** and moved steadily at 4.45-4.85 m/s
+(alpha 2, alpha 4, bravo 1, bravo 3); the other four had 1-3 reversals, each
+at a real task completion / explore -> discovered-berry transition (alpha 1
+finished delivery then went exploring; alpha 3 explore -> furnace job; bravo
+2 rapid furnace-base jobs; bravo 4 finished food then fetched metal). No
+collisions or door-induced turnarounds. Server CPU during that probe was ~26% of one core
+(6.39 s over 24.4 s including launch/warm), RSS 331 MB — owner's old 8021
+process had been ~51% core / 1.25 GB after 8 min. Task names were held for
+the whole sample by 4 of 8 bots; the remaining churn is Steward's short
+furnace/deposit jobs near a base (job stickiness/batching is a possible
+follow-up, not changed here).
+
+**Verification:**
+
+- Updated `dbg/nav_interior_unit.js` I2: opening the door now asserts the
+  *same* NavWorld instance, unchanged `revision`, `doorRevision = before+1`,
+  same solids and valid open route (previous expectation of `revision+1` was
+  exactly the rebuild bug); **21/21 PASS**.
+- New `dbg/nav_perf_unit.js`: door open/close updates in place with no
+  rebuild and cached closed/open graph variants reused; identical obstacle
+  re-sync is a no-op; changed catalog still rebuilds; **ALL PASS 4/4**.
+- `dbg/owner_feedback_perf_unit.js` door battery updated for in-place sync:
+  same NavWorld/revision + `doorRevision+1`, and the door-signature memo still
+  re-queries `findPath` with identical valid picks; **7/7 PASS**.
+- `construction_b_unit` 25/25, `persistence_unit` 27/27, `nav_obstacles_unit`
+  11/11, `building_tiers_unit` 38/38, `crew_unstick_unit` 6/6 all pass.
+- Full clean unit sweep including the new probe recorded in ledger as
+  `lead_sweep16` (`.qwen/lead_sweep16/summary.txt`; sweep15 ran before the
+  `owner_feedback_perf_unit` stale-expectation update: 82 pass + that single
+  test, fixed here).
+- Our 8022 was restarted with this optimized build and a **fresh copy of the
+  owner's 13:58 world state** as PID 21576 (state `.qwen/live/steward-live-
+  state.json`; 8 bots, 234 builds, 25 deployables). The owner's 8021 server
+  was NOT touched and is still running PID 6876; stop it (or restart it in
+  the worktree) to run this build on 8021, or open http://localhost:8022
+  instead — do not run both against different copies and expect continuity.
+
+**Scope / honest limits:** all measurements are 8 bots; the target of **50
+bots without lag is not yet validated**. Major hitch classes (per-door world
+rebuild/replan storm, periodic identical catalog rebuild/replan, complete-site
+reconcile every tick, ~1 s persistence stalls) are removed and per-tick work
+is ~4x lighter, but per-bot worker approach planning, first-use door graph
+variants, startup warmup and the 50-bot scaling still need a dedicated load
+test before promising 50-bot zero-lag.
+
+### Verification (this round)
+
+- **Independent 6-bot tower benchmark** (`node dbg/crew_revamp_bench.js`,
+  fixed seed, far-ish resources, `/team_create 6 4` + `/teambuild 4 tower`,
+  100 ms fake ticks):
+  - baseline `5f5ed0a`: stuck at **16/115 parts, 1/14 slots, 0 walls/doors/
+    locks/furnaces** after 10 sim min (16 foundations + chest only); two bots
+    never found stone; 6 low-need pre-empts.
+  - revamp auto (180 m window), round-1 commit `05879e5`: **COMPLETE 115/115
+    parts, 14/14 slots at 541.3 s sim (33.8 s wall)**; earlier snapshots of the
+    same code family completed at 592.5 s / 43.5 s and 623.0 s / 57.2 s.
+  - after the live-trial round-2 fixes (shorter wood/cloth batches, stale-gather
+    reconciliation, target cooldown, lock-demand fix, armament idle exemption):
+    **COMPLETE 115/115 parts, 14/14 slots at 553.8 s sim (9.23 min) / 41.1 s
+    wall** (wall measured while a live browser trial was running; the earlier
+    same-code run measured 35.9 s wall). All parts 511.5 s; 217 orders started /
+    207 done / 10 transient retries; **0 low-need pre-empts, 0 low-need ticks
+    below 20, 0 deaths, 100 health, truly idle 0.8 %**, 21 auto berry meals /
+    27 berries eaten. The new batching costs ~2 % sim time on the bench while
+    removing the live 2m20s plateau, 5m22s stale cloth trip and per-bot
+    6-tree/8-hemp disappearances.
+    First foundation 39.0 s; all parts 503.4 s; three physical doors
+    143.2/151.4/156.8 s (unlocked); all three furnaces on the **same**
+    foundation tile by 128.2 s; code locks 507.5–531.8 s; all doors authorized
+    541.2 s. **0 low-need pre-empts, 0 low-need bot-ticks, hunger/water
+    minima 41.2+, 0 deaths, 100 health, truly idle 0.9 %**; 16 automatic berry
+    meals / 20 berries eaten at idle boundaries (hungry idle bots now forage
+    known bushes within ~46–52 m of the site). Orders 218 started / 208 done /
+    10 transient retries; 0 open claims.
+  - old 56/64 m window control: also completes but **994.5 s sim** (first
+    foundation 155.5 s, first door 248.4 s) — the wider window saves ~37 % sim
+    time and lands the first foundation 4× sooner.
+  - JSON/logs: `.qwen/bench_runs/lead-final.json` and `revamp-auto.json`
+    (worktree), `.qwen/revamp_final.log`, `.qwen/bench_runs/revamp-oldscene.json`; harness
+    `dbg/crew_revamp_bench.js` (not part of the `*_unit.js` sweep).
+- New/updated probes: `owner_feedback_perf_unit.js` (approach probe, 9/9 with
+  `--reference`), `owner_feedback_basegen_unit.js` 11/11,
+  `base_blueprints_unit.js` 50/50, `stepped_foundations_unit.js` 59/59,
+  `owner_feedback_bots_unit.js` 24/24, `owner_feedback_survival_unit.js` 32/32,
+  `idle_home_unit.js` 9/9, `slice_c_unit.js` 21/21, `work_crews_unit.js`
+  11/11, `bootstrap_parallel_unit.js` (BP1c/BP3c allow ≤2 transient route
+  retries while still requiring the complete site and zero leftover claims),
+  `bot_build_parity_unit.js` 46/46, `nav_interior_unit.js` 21/21,
+  `terrain_navigation_unit.js` 11/11, `worker_unit.js` 31/31,
+  `stepped_construction_e2e_unit.js` 5/5, `construction_b_unit.js` 25/25,
+  `campaign_unit.js` 13/13, `packed_furniture_placement_unit.js` 7/7,
+  `armament_idle_unit.js` **8/8**, `gather_reconcile_unit.js` **10/10**.
+- **Final full sequential `dbg/*_unit.js` sweep after all round-2 edits: 80/80
+  probes exit 0, zero FAIL lines** (`.qwen/lead_sweep5/summary.txt` in the
+  worktree; includes the two new probes). Re-run after the spawn-cabin removal:
+  **80/80 probes exit 0, zero FAIL lines** (`.qwen/lead_sweep6/summary.txt`).
+- Real **browser/Edge required suite was not run**: port 8021 and the owner's
+  live server/state occupied the single shared slot throughout; no server we
+  started was left running. The packed-furniture layouts were verified by
+  blueprint validation + `packed_furniture_placement_unit.js` 7/7 + bench
+  host-tile checks, not by a fresh screenshot.
+
+### Known limits / follow-ups
+
+- A complete 6-bot 115-piece tower still takes ~9.2 sim minutes on the far
+  bench fixture (553.8 s after round-2 fixes); the 3-door/300-ore seed's
+  5-minute real smelt plus 115 build
+  actions set a floor. First foundation/door/furnace are now 0.7/2.4/2.1
+  minutes; the remaining wall time is mostly late local-graph rebuilds per
+  structure/door revision.
+- Idle food search now reaches nearby bushes, but bots still only eat
+  **carried** berries at an idle boundary; there is no automatic
+  chest-withdraw-and-eat order for a crew that never foraged. Bots no longer
+  lose health at zero needs, so this is cosmetic/roleplay, not a stall.
+- Post-completion strategy-auto: idle armament workers now take low-priority
+  auto food/haul/gather instead of standing marked DONE (the 4-minute yard
+  idle from trial 1 is gone), but a worker on a real `Wait for sulfur` furnace
+  wait still stands at the furnace until that smelt step finishes, and auto
+  idle does not mine the metal/HQ/sulfur that blocked armament bills need.
+  At the end of both trial 2 and trial 3's post-completion windows all 8 bots
+  had a running task: 2 on real `Wait for sulfur` furnace waits, 1 on an
+  armament return, 5 moving on auto forage/search; none DONE or standing at
+  the yard idle.
+- Tool Cupboard authorization is one real walk per crew member once installed;
+  optional storage slots and unfinished half-wall LOD/collision work are
+  unchanged.
+- `nav_interior_unit` I13 regression was traced to explicit `/basegen
+  townhouse` being downgraded to a stepped single-storey lodge; fixed by the
+  explicit-style ordering above (not by weakening the test).

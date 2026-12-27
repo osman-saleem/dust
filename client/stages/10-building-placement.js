@@ -976,13 +976,8 @@ function conflictReason(d) {
       if (hit) return 'a rock formation is here';
     }
   }
-  {
-    const hx = 4.9, hz = 3.9; // cabin footprint + margin
-    const cabinPoly = [[-hx, -hz], [hx, -hz], [hx, hz], [-hx, hz]].map(([lx, lz]) =>
-      [cabin.x + lx * cabin.cs + lz * cabin.sn, cabin.z - lx * cabin.sn + lz * cabin.cs]);
-    for (const q of polysOf(d))
-      if (polysOverlap(q, cabinPoly)) return 'the cabin is here';
-  }
+  // (The old spawn-cabin footprint ban was removed with the cabin itself:
+  // its site is ordinary open ground that players may build on.)
   // Floor slabs are ceilings you build overhead as much as decks you stand
   // on, so standing under one is never a conflict.
   if (!IS_FLOOR(d.type)) {

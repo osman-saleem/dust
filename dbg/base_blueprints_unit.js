@@ -164,6 +164,56 @@ try {
   const unsupported = clone(good); unsupported.parts.find((p) => p.role === 'stairs').support.partId = 'missing-part';
   errs = errorsOf(unsupported); check('validator checks support references, not just the visible piece list', !bp.validateBlueprint(unsupported).ok && /support/.test(errs), errs);
 
+  // ---- dense shared-tile validation: packed poses + legacy whole-tile poses ----
+  {
+    const packed = bp.generateBlueprint({ style: 'shed', seed: 'crew-far#22', crewSize: 4 });
+    const pf = packed.slots.filter((s) => s.required && s.accepts.includes('furnace'));
+    const ft = pf[0].access.cell, fTile = { x: ft[0] * 3, z: -(ft[1] + 0.5) * 3 };
+    // Positive: 3 required furnaces share ONE ground tile with explicit packed
+    // poses and validate against their real 0.46 m circles.
+    const bankOk = pf.length === 3 && pf.every((s) => s.access.cell.join(',') === ft.join(',') && s.packed === true) && bp.validateBlueprint(packed).ok;
+    // Tamper 1: slide furnace-required-2 towards its back-left neighbour -> the
+    // real circles overlap (distance 0.85 < 0.92 m).
+    let badP = clone(packed); { badP.slots.find((q) => q.id === 'furnace-required-2').pose.x -= 0.75; }
+    const e1 = errorsOf(badP);
+    // Tamper 2: push the apex furnace through the front inner wall face: centre
+    // z 0.75 -> 1.05, + 0.46 radius = 1.51 m > 1.375 m.
+    badP = clone(packed); { badP.slots.find((q) => q.id === 'furnace-required-3').pose.z += 0.3; }
+    const e2 = errorsOf(badP);
+    // Tamper 3: slide the chest onto the Tool Cupboard's pose -> the two real
+    // boxes overlap on the shared storage tile.
+    badP = clone(packed); { const c = badP.slots.find((q) => q.id === 'chest-required-1'), cup = badP.slots.find((q) => q.id === 'tool-cupboard-required-1'); c.pose.x = cup.pose.x; c.pose.z = cup.pose.z; c.pose.yaw = cup.pose.yaw; }
+    const e3 = errorsOf(badP);
+    // Tamper 4: drop the Sleeping Bag onto the furnace bank tile centre -> its
+    // real box overlaps the back-corner furnaces.
+    badP = clone(packed); { const bag = badP.slots.find((q) => q.id === 'sleeping-bag-required-1'); bag.pose.hostPartId = pf[0].pose.hostPartId; bag.pose.x = fTile.x; bag.pose.z = fTile.z; bag.pose.yaw = 0; bag.access = { storey: 0, cell: ft.slice() }; }
+    const e4 = errorsOf(badP);
+    check('dense shared-tile validation: 3 required furnaces share ONE ground tile (packed explicit poses) and validate; a tampered packed pose that overlaps a neighbour furnace, leaves the tile through the wall line, slides the chest onto the cupboard or drops the bag onto the furnace bank is rejected by the real DEPLOY_SPECS footprint checks',
+      bankOk && /furniture slots overlap their real footprints/.test(e1) && /furniture footprint leaves its tile/.test(e2) && /furniture slots overlap their real footprints/.test(e3) && /furniture slots overlap their real footprints/.test(e4),
+      { bankOk, e1, e2, e3, e4 });
+
+    // Backward compatibility: a legacy whole-tile generated layout (one
+    // required piece per distinct tile, pose at the tile centre, no packed
+    // flags/rules) still validates unchanged after the pose relaxation.
+    const legacy = clone(good); legacy.slots = legacy.slots.filter((s) => s.required);
+    // Distinct tiles avoiding the airlock entry (0,0), the stair low entry
+    // (2,0) and the side-door tile (3,3); every blocked tile keeps a free
+    // orthogonal neighbour and the free tiles stay connected.
+    const seats = { 'furnace-required-1': [1, 3], 'furnace-required-2': [2, 3], 'chest-required-1': [1, 2], 'sleeping-bag-required-1': [2, 2], 'tool-cupboard-required-1': [2, 1] };
+    for (const s of legacy.slots) {
+      if (!s.access) continue;
+      const [c, r] = seats[s.id];
+      const host = legacy.parts.find((p) => p.role === 'foundation' && p.grid.cell[0] === c && p.grid.cell[1] === r);
+      s.pose = { hostPartId: host.id, x: c * 3, z: -(r + 0.5) * 3, base: 0, yaw: 0 };
+      s.access = { storey: 0, cell: [c, r] };
+      delete s.packed;
+    }
+    delete legacy.rules.packedFurniture; delete legacy.rules.maxFurnacesPerTile;
+    const lv = bp.validateBlueprint(legacy);
+    check('backward compatibility: a legacy whole-tile generated layout (one required piece per distinct tile at the tile centre, no packed flags) still validates unchanged after the shared-tile relaxation',
+      lv.ok === true, { ok: lv.ok, errors: lv.errors.slice(0, 6) });
+  }
+
   // ---- materialization ------------------------------------------------------
   const place = { x: -221, z: -134, yaw: 0.63, baseY: 222.4 }, made = bp.materializeBlueprint(good, { ...place, owner: 'materialized-test' });
   const requiredSlots = good.slots.filter((s) => s.required), optionalSlots = good.slots.filter((s) => !s.required);
@@ -190,7 +240,10 @@ try {
   check('placing/rotating preserves piece distances and foundation top datum', Math.abs(distWorld - distLocal) < 1e-6 && a.d.top === place.baseY && a.d.maxY === place.baseY && a.d.bottom < a.d.top,
     { distWorld, distLocal, top: a.d.top });
   const fakeWorld = { deployables: new Map(made.deployables.map((d) => [d.uid, clone(d)])) };
-  const open0 = bp.availableSlots(made.install, fakeWorld), choice = open0[0], at = bp.transformXZ(choice.pose.x, choice.pose.z, made.install.origin);
+  // Pick an optional STORAGE spot for the fake chest (optional furnace spots
+  // may come first now that leftover apex positions of a furnace bank tile are
+  // offered as optional extras before whole-tile storage spots).
+  const open0 = bp.availableSlots(made.install, fakeWorld), choice = open0.find((s) => s.accepts.includes('chest')) || open0[0], at = bp.transformXZ(choice.pose.x, choice.pose.z, made.install.origin);
   fakeWorld.deployables.set('later:chest', { type: choice.accepts.includes('chest') ? 'chest' : 'small_chest', data: { x: at[0], z: at[1], base: choice.pose.base + place.baseY } });
   const open1 = bp.availableSlots(made.install, fakeWorld);
   check('availableSlots lists every empty optional spot, then omits a spot filled by a matching real deployable', open0.length === optionalSlots.length && open1.length === open0.length - 1 && !open1.some((s) => s.id === choice.id) && made.install.openSlots.length === optionalSlots.length, { open0: open0.length, open1: open1.length, choice: choice.id });
@@ -285,15 +338,37 @@ try {
     const s4 = bp.generateBlueprint({ style: 'shed', seed: 'furnace-shed-4', crewSize: 4 });
     const s8 = bp.generateBlueprint({ style: 'shed', seed: 'furnace-shed-8', crewSize: 8 });
     const sf = (x) => x.slots.filter((s) => s.required && s.accepts.includes('furnace'));
-    const groundDistinct = (x) => { const cells = sf(x).map((s) => s.access && s.access.storey === 0 && Array.isArray(s.access.cell) ? s.access.cell.join(',') : null); return cells.every(Boolean) && new Set(cells).size === cells.length; };
+    // Dense shared-tile contract (owner revamp): required furnaces are packed
+    // 2-3 per ground foundation tile (one furnace bank tile for K<=3, two for
+    // K=4..6, never a lone-furnace required tile), and required chest + Sleeping
+    // Bag + Tool Cupboard all share ONE storage foundation tile. `packed` slots
+    // carry explicit poses validated against real DEPLOY_SPECS footprints.
+    const furnaceTiles = (x) => [...new Set(sf(x).map((s) => s.access && s.access.storey === 0 && Array.isArray(s.access.cell) ? s.access.cell.join(',') : null))];
+    const banked = (x) => {
+      const fs = sf(x), tiles = furnaceTiles(x);
+      if (fs.length < 2 || tiles.some((t) => t === null)) return false;
+      const per = tiles.map((t) => fs.filter((s) => s.access.cell.join(',') === t).length);
+      const expectTiles = fs.length <= 3 ? 1 : 2;
+      const storage = x.slots.find((s) => s.required && s.accepts.includes('chest'));
+      const bag = x.slots.find((s) => s.required && s.accepts.includes('sleeping_bag'));
+      const cup = x.slots.find((s) => s.required && s.accepts.includes('tool_cupboard'));
+      const st = storage && storage.access && storage.access.cell.join(',');
+      return per.every((n) => n >= 2 && n <= 3) && tiles.length === expectTiles && fs.every((s) => s.packed === true && s.access.storey === 0 && s.pose.hostPartId.startsWith('foundation:')) &&
+        !!storage && !!bag && !!cup && !!st && bag.access.cell.join(',') === st && cup.access.cell.join(',') === st &&
+        storage.packed === true && bag.packed === true && cup.packed === true && storage.access.storey === 0 &&
+        x.rules.packedFurniture === true && x.rules.maxFurnacesPerTile === bp.FURNACE_BANK_MAX &&
+        bp.furnitureBanks(x).filter((b) => b.required).length === expectTiles + 1 && bp.validateBlueprint(x).ok;
+    };
     const compactF = bp.generateBlueprint({ style: 'compact', seed: 'compact-unit' });
-    check('owner item 3 furnace policy: every generated multi-tile base requires >= 2 real ground-floor furnaces (on distinct free tiles), never satisfied by optional spots; the count scales with the crew (townhouse: 2 solo, 3 for crew 4, 4 for crew 8, 5 for crew 12; tower crew 16 = 6; shed crew 4 = 3, crew 8 = 4) and is recorded in rules.requiredFurnaces; the compact 1x2 template stays the explicit 1-furnace minimum',
-      gen1.every((x) => fCount(x) === 2 && x.rules.requiredFurnaces === 2 && groundDistinct(x) && bp.validateBlueprint(x).ok) &&
+    check('owner item 3 + dense-bank furnace policy: every generated multi-tile base requires >= 2 real ground-floor furnaces, never satisfied by optional spots; the count scales with the crew (townhouse: 2 solo, 3 for crew 4, 4 for crew 8, 5 for crew 12; tower crew 16 = 6; shed crew 4 = 3, crew 8 = 4) and is recorded in rules.requiredFurnaces; required furnaces are PACKED 2-3 per shared ground foundation tile (1 furnace bank tile for K<=3, 2 for K=4..6; never a lone-furnace required tile; 3 furnaces on one tile for K=3), chest + Sleeping Bag + Tool Cupboard share ONE storage foundation tile, rules.packedFurniture/maxFurnacesPerTile declare the contract, and the compact 1x2 template stays the explicit 1-furnace minimum',
+      gen1.every((x) => fCount(x) === 2 && x.rules.requiredFurnaces === 2 && banked(x)) &&
       fCount(t4) === 3 && fCount(t8) === 4 && fCount(t12) === 5 && fCount(tw16) === 6 && fCount(s4) === 3 && fCount(s8) === 4 &&
-      [t4, t8, t12, tw16, s4, s8].every((x) => x.rules.multiFurnace === true && x.rules.requiredFurnaces === fCount(x) && groundDistinct(x) && bp.validateBlueprint(x).ok && bp.isBotEligibleBlueprint(x)) &&
+      furnaceTiles(t4).length === 1 && furnaceTiles(s4).length === 1 && furnaceTiles(tw16).length === 2 && furnaceTiles(t8).length === 2 && furnaceTiles(s8).length === 2 &&
+      [t4, t8, t12, tw16, s4, s8].every((x) => x.rules.multiFurnace === true && x.rules.requiredFurnaces === fCount(x) && banked(x) && bp.isBotEligibleBlueprint(x)) &&
       bp.desiredRequiredFurnaces(1) === 2 && bp.desiredRequiredFurnaces(3) === 2 && bp.desiredRequiredFurnaces(4) === 3 && bp.desiredRequiredFurnaces(16) === 6 &&
-      fCount(compactF) === 1 && compactF.parts.every((p) => p.type !== 'half_wall') && compactF.rules.multiFurnace === undefined,
-      { gen1: gen1.map((x) => ({ style: x.style, f: fCount(x) })), t4: fCount(t4), t8: fCount(t8), t12: fCount(t12), tw16: fCount(tw16), s4: fCount(s4), s8: fCount(s8), compactF: fCount(compactF) });
+      fCount(compactF) === 1 && compactF.parts.every((p) => p.type !== 'half_wall') && compactF.rules.multiFurnace === undefined && compactF.rules.packedFurniture === undefined &&
+      bp.furnitureBanks(compactF).length === 2 && compactF.slots.every((s) => s.packed === undefined),
+      { gen1: gen1.map((x) => ({ style: x.style, f: fCount(x), tiles: furnaceTiles(x), banked: banked(x) })), t4: { f: fCount(t4), tiles: furnaceTiles(t4) }, t8: { f: fCount(t8), tiles: furnaceTiles(t8) }, t12: { f: fCount(t12), tiles: furnaceTiles(t12) }, tw16: { f: fCount(tw16), tiles: furnaceTiles(tw16) }, s4: { f: fCount(s4), tiles: furnaceTiles(s4) }, s8: { f: fCount(s8), tiles: furnaceTiles(s8) }, compactF: fCount(compactF) });
 
     // Generated half walls: a 1.5 m roof-edge parapet ring on every base.
     const H = bp.HALF_WALL_HEIGHT;

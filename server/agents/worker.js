@@ -927,7 +927,10 @@ class WorkerRunner {
     if (!door || !isDoorType(door.type)) return this._failStep(ctx, rec, step, 'unknown_door');
     if (door.data.open) { syncDoorGates(this.room); return this._completeStep(ctx, rec, step, { uid: door.uid, open: true, alreadyOpen: true }); }
     const d = door.data, point = [Number(d.x), Number(d.base) + 1, Number(d.z)];
-    const ap = this._approach(ctx, rec, step, Number(d.x), Number(d.z), point, DOOR_REACH, 1.7, ctx.run.speed, dt, Number(d.base));
+    // A doorway stance may be on the foundation/floor inside OR on the lower
+    // terrain just outside; requiring the plinth height rejects every outside
+    // approach on real (non-flat) ground and strands locked doors forever.
+    const ap = this._approach(ctx, rec, step, Number(d.x), Number(d.z), point, DOOR_REACH, 1.7, ctx.run.speed, dt, undefined);
     if (ap.failed || ap.wait) return true;
     if (!ctx.aimed) { this.room.botAimAt(rec.id, point); ctx.aimed = true; }
     const res = this._startAction(ctx, rec, 'open_door', { uid: door.uid, open: true });
@@ -1036,7 +1039,7 @@ class WorkerRunner {
     // sits on the top surface of its foundation/floor host.
     const door = isDoorType(step.kind);
     let point, standY;
-    if (door) { point = [Number(host.d.cx), Number(host.d.base) + 1, Number(host.d.cz)]; standY = Number(host.d.base); }
+    if (door) { point = [Number(host.d.cx), Number(host.d.base) + 1, Number(host.d.cz)]; standY = undefined; }
     else if (groundBag) { standY = groundY; point = [step.x, standY + 0.5, step.z]; }
     else { point = [step.x, Number(host.d.top) + 0.5, step.z]; standY = step.roof === true ? undefined : Number(host.d.top); }
     // The worker's own body is solid for placement too (client body radius
@@ -1113,7 +1116,7 @@ class WorkerRunner {
     const door = this.room.world.deployables.get(String(uid || ''));
     if (!door || !isDoorType(door.type)) return this._failStep(ctx, rec, step, 'unknown_door');
     const d = door.data || {}, point = [Number(d.x), Number(d.base) + 1, Number(d.z)];
-    const ap = this._approach(ctx, rec, step, Number(d.x), Number(d.z), point, DOOR_REACH, 1.7, ctx.run.speed, dt, Number(d.base));
+    const ap = this._approach(ctx, rec, step, Number(d.x), Number(d.z), point, DOOR_REACH, 1.7, ctx.run.speed, dt, undefined);
     if (ap.failed || ap.wait) return true;
     if (!ctx.aimed) { this.room.botAimAt(rec.id, point); ctx.aimed = true; }
     const res = this._startAction(ctx, rec, step.action, params);
