@@ -172,8 +172,15 @@ class TacticalRuntime {
     if (st.order !== 'attack' || st.defending || st.pausedWorker) return false;
     const ctx = this.runtime.worker.active.get(rec.id);
     if (!ctx || ctx.run.status !== 'running') return false;
-    const enemies = this._sees(st, rec);
+    // Only interrupt real work when the threat is inside the weapon's actual
+    // attack range. Previously any hostile inside sightRange (36 m) parked a
+    // worker even though the bot cannot fire past attackRange (28 m): two
+    // armed teams at ~34 m froze each other mid-meal forever (and far allies
+    // were parked by squad call-outs from the stand-off). Visible-but-out-of-
+    // range enemies leave workers alone; they engage once actually in range.
+    const enemies = this._sees(st, rec).filter((e) => e.distance <= st.attackRange + 2);
     if (!enemies.length) return false;
+    if (st.magazine <= 0 && !(countInventory(rec, this._specFor(st.weapon).ammoId) > 0)) return false;
     const threat = enemies.find((x) => x.id === st.targetId) || enemies[0];
     const int = this.runtime.worker.interrupt(rec.id, 'combat:' + threat.id);
     if (!int.ok) return false;
@@ -375,17 +382,38 @@ class TacticalRuntime {
       if (task && task.id === st.breachRunId && task.status === 'done') { st.status = 'breach_complete'; st.breachRunId = null; return false; }
       if (task && task.id === st.breachRunId && ['failed', 'cancelled'].includes(task.status)) { st.status = 'breach_failed'; st.breachError = task.reason || task.status; st.breachRunId = null; return true; }
     }
-    const board = this.squad(st.squadId), enemies = this._sees(st, rec);
+    const board = this.squad(st.squadId);
+    // Attack decisions use the real weapon range. A hostile merely visible
+    // beyond attackRange must not freeze a worker or feed a permanent
+    // "engaged/holding" no-fire stand-off.
+    let enemies = this._sees(st, rec).filter((e) => e.distance <= st.attackRange + 2);
+    const workerCtx = this.runtime.worker && this.runtime.worker.active ? this.runtime.worker.active.get(rec.id) : null;
+    const holdingWorkRun = st.pausedWorker || !!(workerCtx && (workerCtx.run.status === 'running' || workerCtx.run.status === 'interrupted'));
+    // A working bot whose weapon is truly empty cannot win a stand-off: give
+    // its work back to it rather than leaving it frozen/blocked forever. This
+    // covers both a combat-paused run and a run that was still "running" when
+    // the last round went out and the bot ended dry in front of an enemy.
+    // (Idle/free fighters keep the existing out_of_ammo combat contract.)
+    if (holdingWorkRun && st.status === 'out_of_ammo' && st.magazine <= 0
+        && !(countInventory(rec, this._specFor(st.weapon).ammoId) > 0)) {
+      enemies = []; st.targetId = null; st.heardCallout = false; st.lastThreatAt = 0; st.status = 'idle';
+    }
     // Slice D auto-defence: an ordinary working bot that picks a carried gun to
     // answer a threat returns to its previous tool when clear (restored below)
     // and re-equips the real weapon here on a later threat.
     if (st.autoDefense && enemies.length && p.tool !== st.weapon && countInventory(rec, st.weapon) > 0) this._equipWeaponForCombat(rec, st);
     if (enemies.length && st.order !== 'hold') {
       const e = enemies.find((x) => x.id === st.targetId) || enemies[0]; this._contact(board, st, e.id, now); st.heardCallout = false;
-    } else if (!enemies.length) {
+    } else if (!enemies.length && !holdingWorkRun) {
+      // Idle/ordered bots still respond to squad call-outs. A bot with a real
+      // (running or combat-paused) work run keeps working unless it personally
+      // sees a threat inside attack range; far call-outs must not hold its
+      // parked run hostage indefinitely while the spotter keeps refreshing.
       const calls = board.contactsFresh(now).filter((c) => c.sourceId !== rec.id && c.targetId !== rec.id);
       if (calls.length) { const c = calls[calls.length - 1]; st.targetId = c.targetId; st.lastSeen = { x: c.x, y: c.y, z: c.z }; st.lastThreatAt = Math.max(st.lastThreatAt || 0, c.at); st.heardCallout = true; if (st.status === 'idle') st.status = 'alerted'; }
       else if (st.heardCallout) st.heardCallout = false;
+    } else if (!enemies.length && holdingWorkRun && st.heardCallout) {
+      st.heardCallout = false;
     }
     // Take/keep cover when hurt; otherwise retreat away from the threat when badly hurt.
     const target = st.targetId ? this.room.world.players.get(st.targetId) : null;
@@ -440,7 +468,11 @@ class TacticalRuntime {
     if (enemies.length && target && (st.order === 'attack' || (st.order === 'breach' && st.pausedWorker))) {
       if (now < (st.reactAt || 0)) { st.status = 'reacting'; return true; }
       const dist = Math.hypot(target.x - p.x, target.y - p.y, target.z - p.z);
-      if (dist <= st.attackRange) { st.status = 'engaged'; this._aimAndFire(st, rec, target, now); return true; }
+      // Small vertical/terrain tolerance: attackRange is the engagement band,
+      // the real weapon accepts shots far beyond it. Without this a 27.7 m
+      // horizontal pair on different floor heights was interrupted but never
+      // allowed to fire, freezing both workers indefinitely.
+      if (dist <= st.attackRange + 2) { st.status = 'engaged'; this._aimAndFire(st, rec, target, now); return true; }
     }
     if (st.status === 'holding' && st.order === 'attack') { st.status = 'engaged'; return true; }
     // Combat finished/forgotten: only now resume suspended work. WorkerRunner

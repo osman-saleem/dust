@@ -185,7 +185,16 @@ class TeamStewardRuntime {
         this._record(job, 'failed', { reason: 'worker_task_lost', botPresent: !!rec });
         continue;
       }
-      if (task.status === 'running' || task.status === 'interrupted') {
+      if (task.status === 'interrupted') {
+        // Combat/defence suspended this WorkerRunner run on purpose. The
+        // claimant (TacticalRuntime) owns the parked run and will resume it
+        // when the threat clears; the steward must NOT cancel it as a stale
+        // job while the bot is fighting/standing guard. (Previously a 30 s
+        // food timeout turned combat-paused jobs into cancelled:steward_timeout
+        // and left bots with no run to resume.)
+        continue;
+      }
+      if (task.status === 'running') {
         if (now - job.startedAt > (job.timeoutMs || JOB_TIMEOUT_MS)) {
           try { this.room.botCancelTask(job.workerId, 'steward_timeout'); } catch (e) { /* ignore */ }
           this._record(job, 'failed', { reason: 'timeout' });

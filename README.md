@@ -7482,6 +7482,91 @@ bots not claimed by jobs. A full-autonomy audit after many hours was not run;
 unlike the earlier unattended keeper, the fixed demo's keeper is capped at 20
 min and exits on owner presence, and the room pauses when empty.
 
+### Combat pause / cancelled-task freeze fix (owner follow-up, 2026-12-26 22:57)
+
+**Report:** every bot appeared "paused or cancelled" in its current action.
+
+**Live diagnosis (8022 copy at 22:57):**
+- Both teams were now fully armed (alpha 4/4 uzi; bravo 3/4 + one uzi in the
+  chest) and all six furnaces were off with `stopReason: out of wood` though
+  the chests still held wood — the workers never got to light them.
+- Client `botTasks` showed the freeze directly: alpha 2/3/4 and bravo 2/4 had
+  `status: interrupted`, `reason: combat:bot-7` / `combat:p0df3a58cd7`; bot-1
+  and bot-7 had `status: cancelled`, `reason: steward_timeout` after 30 s.
+  Everything was stationary at hunger 0–10 (alpha 1-4, bravo 2-4), hp 100.
+- Positions: alpha cluster around 600–608,278 and bravo-3 (bot-7) at 612,312 —
+  horizontal distance **28–36 m**. TacticalRuntime's default `sightRange` is
+  36 m but `attackRange` is 28 m. `_tryDefenseInterrupt` interrupted any
+  working bot that merely *saw* a hostile inside 36 m, set `pausedWorker`, and
+  `tickBot` had no approach step for an attack-order target beyond 28 m: it
+  froze in reacting/holding/engaged without firing. Contacts refreshed
+  `lastThreatAt` every tick, and the squad call-out relay kept even far-away
+  bravo bots (at their base, 190 m away) from resuming their parked runs.
+- `TeamStewardRuntime._monitor()` treated `interrupted` like a running job and
+  cancelled it with `steward_timeout` once the food-job deadline passed —
+  turning combat-paused tasks into `cancelled: steward_timeout` and removing
+  the run that TacticalRuntime was supposed to resume.
+- A fight had also occurred: human `Wanderer 4` died at the bravo base
+  (`backpack p0df3a58cd7` with 30 stacks at ~417,310); bravo 2/4 were
+  interrupted by `combat:p0df3a58cd7`. Armed bots auto-engage human players
+  inside their weapon band (existing TacticalRuntime policy — unchanged here).
+
+**Fixes:**
+
+1. `server/agents/steward.js` `_monitor()`: a WorkerRunner task with status
+   `interrupted` is **never timed out or cancelled by the steward**; it is a
+   parked combat/defence run owned by TacticalRuntime and will be resumed or
+   failed by it. Only genuinely `running` jobs keep the steward timeout.
+   Done/failed/cancelled tasks still release the job normally.
+2. `server/agents/tactics.js`:
+   - Attack engagement now uses the real firing band with a small vertical
+     tolerance: in-range hostiles are `distance <= attackRange + 2` (30 m) in
+     both `_tryDefenseInterrupt` and `tickBot`; the fire branch fires at that
+     same `dist <= attackRange + 2`. A 27.7 m horizontal pair on different
+     floor heights (3-D distance 28.2 m) used to be interrupted under the old
+     `+0.5`/exact checks yet refused a shot; they now shoot and resolve.
+     Visible hostiles outside the weapon band no longer park a working bot.
+   - A bot with a running or combat-paused work run ignores **squad call-out
+     relay** contacts (it already keeps working unless it personally sees a
+     target in band). Idle/free fighters still respond to call-outs exactly as
+     before; only parked workers were being held hostage by a far spotter
+     constantly refreshing the call-out.
+   - If a paused worker is truly out of ammo (magazine 0 and no reserve), it
+     disengages: clears target/callout/threat, returns to idle, restores its
+     work tool and resumes its suspended job. A free/idle fighter's
+     `out_of_ammo` combat contract is unchanged (bow/fire-discipline probes
+     still pass).
+   - Once a target leaves the band / combat memory expires, the existing
+     reset block clears `pausedWorker` and resumes the original work run.
+
+**Verification:**
+- Targeted post-fix probes: `tactics_unit` 15/15, `tactics_callout_help_unit`
+  4/4, `tactics_defense_unit` 6/6, `tactics_fire_discipline_unit` 9/9,
+  `tactics_flanking_unit` 3/3, `armament_idle_unit` 8/8, all zero FAIL.
+  Clean full `dbg/*_unit.js` sweep after these edits is recorded in the ledger
+  (`lead_sweep9`).
+- Isolated recovery test on a fresh copy of the frozen 22:57 live state
+  (`.qwen/live/recovery-test-state.json`, own port 8137, new code): before the
+  fix 7/8 tasks were interrupted/cancelled; after the final fix **no task is
+  interrupted at t11–t35**, all eight bots hold real jobs (food, bring home,
+  furnace light, collect, gather), 3–5 furnaces relight, hunger climbs from
+  0–10 to 27–82, zero page/console errors. See
+  `.qwen/live/recovery-probe3.log`.
+- Live 8022 (our server, state `.qwen/live/steward-live-state.json`) was
+  restarted with the fix as PID **12916** at 23:02:50 after backing up the
+  frozen state to `.qwen/revamp/state-combat-freeze-2257.json`; keeper PID
+  18084 keeps it ticking until the owner refreshes/human joins (auto-exit
+  20 s). At 23:03:34 three furnaces were already on and hunger had climbed
+  from 0–10 to 27–68 for the bots that had eaten; the owner needs to refresh
+  **http://localhost:8022** to reconnect (active tasks are not persisted, so
+  the restart itself also clears the frozen runs).
+
+**Not changed:** armed bots still auto-defend against any real player inside
+their engagement band, including a neutral spectator — `Wanderer 4`'s backpack
+remains at the bravo base (~417,310). Watch from outside ~30 m or `/noclip`
+above the fight; changing human/bot hostility policy is a separate design
+decision and was not touched here.
+
 ### Verification (this round)
 
 - **Independent 6-bot tower benchmark** (`node dbg/crew_revamp_bench.js`,
