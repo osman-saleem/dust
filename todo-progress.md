@@ -3882,3 +3882,33 @@ worktree to load the new code; fixed demo runs on8022 from a copy of the
 - Existing combat/behavior probes: bot_team_combat_unit 27/27, bot_human_combat_unit 14/14, bot_friendly_fire_unit 4/4, tactics_unit 15/15, tactics_defense_unit 6/6, owner_feedback_bots_unit 24/24; campaign_unit F1 updated for respawn contract -> **13/13 PASS** (asserts real kill/drops, random respawn same id/name/team, full vitals, fresh kit, walk-home started; old permanent-death expectation obsolete).
 - Isolated backfill test on copy (port8137, own state): 8 bots, both constructions complete reopened0, no Crew build tasks; returnees at bags; zero errors (`.qwen/live/respawn-probe2.log`).
 - **Raid/mission outcome with respawning defenders (commit 58f15e1):** `lastBotDeaths` (id->death ms, survives respawn, persisted) backs new mission defender fields `eliminated` (real death at/after mission start) / `respawned` (eliminated && alive). `_tickAssault` treats a defender as neutralized when it has a recorded death in the raid lead-up window (assaultAt-60s), so a defender killed in the pre-launch skirmish or assault that already returned on its 5s respawn cannot leave an adaptive raid stuck forever in assault; the respawned body still fights and can kill the looter. `/mission status` now reports `red defenders neutralized X/N (Y alive now, auto-respawn included)`. Updated `dbg/mission_unit.js` S5/S7 (13/13 PASS) and `dbg/slice_e_unit.js` E2c (24/24 PASS); campaign_unit F1 13/13 PASS. Clean full `dbg/*_unit.js` sweep after all edits including bot_respawn_unit: ****81/81 probes exit 0, zero FAIL lines****, summary `.qwen/lead_sweep12/summary.txt`.
+
+---
+
+## 2026-12-27 13:21 — /noclip inspection protection: invisible to bots + invincible
+
+**Owner request:** "when im in /noclip i should be invisible to bots and invincible".
+
+**Code commit:** `a36444d` ("Make /noclip invisibility and invincibility server-authoritative") + this ledger commit. Files: server/commands.js, server/room.js, server/agents/{world-view,tactics,defense,strategy}.js, client/stages/{08-inventory-vitals-ui,17g-survival,17h-commands}.js, new dbg/noclip_unit.js, README. On feature/bot-work-revamp; master/primary untouched.
+
+**Server flag & lifecycle:** `/noclip` now sets both `client.noclip` and `player.noclip`; enabling while alive fills health/hunger/water 100, clears diedAt/lastHitBy/lastHitAt, broadcasts `player:state` with noclip true (bots read live world player), sends t:'noclip' and message "You are invisible to bots and invincible." Disabling clears the flag and restores normal visibility/vulnerability with message "bots can see and hurt you again." `attachProfile` sets p.noclip=false for every fresh connection and `leave` clears it on profile/client, so noclip is never persisted across reconnect/profile restore. `Room._isNoclipProtected(target)` requires `target.isBot !== true && target.noclip === true` (bots can never become protected).
+
+**Invincible (server authoritative):**
+- `Room.fireGunFor`: hit-sweep ignore predicate excludes noclip humans → bullets pass through (shot accepted/hit:false, no player:hit, no damage). Same-team exclusion unchanged.
+- `Room.applyToolHit`: returns `{ok:false,reason:'invulnerable'}` with no HP/hit event.
+- `Room.resolveServerArrowHit`: returns before damage/embed for protected target.
+- `lock:authorize` wrong-code 10-damage zap returns before damaging a protected player; `player:death` ignored while protected.
+- `Room.playerState` owner sync: while p.noclip, ignore owner-reported lower health/hunger/water/death; pin health/hunger/water 100, alive true, diedAt null. Disabling returns ordinary sync (stale hit packets can't kill inspector).
+- Client: `damagePlayer()` returns `{ok:false,applied:0,reason:'noclip'}` for every source; `updateSurvival()` skips hunger/water drain and zero-need exposure; `setNoclip(true)` fills vitals 100, renderVitals + MP.syncNow. HUD cannot die/starve in flight; existing physics branch resets fall tracking.
+
+**Invisible to bots:**
+- `WorldView.enemies()` skips non-bot players with noclip true → `hostiles()` (TacticalRuntime + DefenseRuntime) excludes; full `snapshot()` player scan skips → nearbyPlayers/knowledge/scouting observations exclude.
+- Tactics `_sees` forcedThreat branch skips noclip; `observe` ignores damage whose attacker is a noclip human (marks handled → no contact/alert/target even if inspector shoots a bot).
+- Defense `observe` treats noclip attacker as unseen (handled, no threat/alert/auto-arm); `tickBot` attacker fallback skips noclip.
+- Strategy player-sight loop skips noclip (covers enemy-team humans). Bots don't perceive/target/shoot/callout the inspector; existing targets expire by normal threat memory. Other humans still see them; bot respawn/missions/steward unchanged.
+
+**Verification:**
+- `node dbg/noclip_unit.js` — **ALL PASS 10/10**: baseline human visible in hostiles + nearbyPlayers; /noclip sets flag/full vitals/broadcast/packet/message; hostiles + snapshot hide human; real bot uzi shot at exact body accepted hit:false no damage; melee invulnerable; state-sync health3/hunger0/water0 ignored (stays100 alive); toggle off restores visibility; state-sync + melee damage work again after off; leave while noclip clears flag; same-token reconnect gets noclip false.
+- Headless-Edge browser on isolated copy server port 8137 (own state file; live untouched): typed /noclip in chat → vitals100, survival simulated seconds frozen; warped to (421,307) within **4m of bravo 1** at bravo base, stood 3.5s → health/hunger/water100 unchanged; all 8 bot tasks ordinary Steward WORKING (no combat/alert); `damagePlayer(999,'probe')` returned `{ok:false,applied:0,health:100,dead:false,reason:'noclip'}`; typing /noclip again resumed hunger drain; zero page/server errors. Screenshot `.qwen/live/shots/noclip-hud.png` inspected: full-vitals HUD, noclip message "invisible to bots and invincible", bravo bots WORKING at 2–7m. Log `.qwen/live/` test server stopped after.
+- Live 8022 restarted with latest server/client code as PID **24648** (own server; paused state preserved: 8 bots alive, 230 builds, 24 deployables, both constructions complete reopened0, pending respawns0; state backup `.qwen/live/steward-live-state-pre-noclip.bak.json`). Owner should hard refresh (Ctrl+F5) http://localhost:8022 to load the client noclip changes; owner not connected at handoff, room paused without keeper.
+- Clean full `dbg/*_unit.js` sweep including noclip_unit: ****82/82 probes exit 0, zero FAIL lines****, summary `.qwen/lead_sweep13/summary.txt`.
