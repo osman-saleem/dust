@@ -77,8 +77,8 @@ function drive(r, m, max = 4000) { let n = 0; while (n < max && !m.complete) { r
         { bills: b0.bills, jobs: b0.jobs, items: stored(box) });
       box.state.items.push({ id: 'sulfur', count: 20 }, { id: 'charcoal', count: 30 });
       drive(r, m); const snap = m.snapshot(); const task = r.botTask('crafter'); const job = snap.jobs[0];
-      check('D2 once real sulfur 20 + charcoal 30 sit in the chest the same bill plans one gunpowder craft, withdraws both intermediates, runs the 5 s craft and deposits gunpowder 1 (ore/wood untouched)',
-        m.complete && snap.jobs.length === 1 && job.type === 'craft_bill' && job.status === 'done' && job.params.ops.length === 1 && job.params.ops[0].recipeId === 'gunpowder' && job.params.ops[0].cost.sulfur === 20 && job.params.ops[0].cost.charcoal === 30 && itemCount(box, 'gunpowder') === 1 && stored(box) === 'gunpowder:1,sulfur_ore:40,wood:200' && task.steps.map((s) => s.type).join(',') === 'withdraw,withdraw,action,deposit' && task.steps[2].result.outId === 'gunpowder',
+      check('D2 once real sulfur 20 + charcoal 30 sit in the chest the same bill plans one gunpowder craft, withdraws both intermediates, runs the 5 s craft and deposits gunpowder 10 (one craft batch yields 10; ore/wood untouched)',
+        m.complete && snap.jobs.length === 1 && job.type === 'craft_bill' && job.status === 'done' && job.params.ops.length === 1 && job.params.ops[0].recipeId === 'gunpowder' && job.params.ops[0].cost.sulfur === 20 && job.params.ops[0].cost.charcoal === 30 && itemCount(box, 'gunpowder') === 10 && stored(box) === 'gunpowder:10,sulfur_ore:40,wood:200' && task.steps.map((s) => s.type).join(',') === 'withdraw,withdraw,action,deposit' && task.steps[2].result.outId === 'gunpowder',
         { job: job && { type: job.type, status: job.status, ops: job.params.ops }, items: stored(box), steps: task.steps.map((s) => ({ type: s.type, action: s.action, status: s.status })) });
     }
     // E — human steals the reserved ingredient before the withdraw; the real worker fails, the bill reopens, then recovers when stock returns.

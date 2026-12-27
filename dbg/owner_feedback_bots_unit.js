@@ -192,8 +192,11 @@ function fillChest(chest, stacks) {
       }
       for (let k = 0; k < 20; k++) step(r, 100);
       const task = r.botTask('blue-1'), ev = r.agents.events.filter((e) => e.botId === 'blue-1').map((e) => e.type);
-      check('D4 a mid-crossing re-plan (catalog revision changed while the open-door gate was held) keeps the close obligation: nav:terrain_replanned happens, the door is closed behind the bot, the lease is released and the walk still arrives inside',
-        bumped && task && task.status === 'done' && ev.includes('nav:terrain_replanned') && base.door.data.open === false &&
+      // Anti-oscillation contract: a scenery-catalog bump while the bot is mid-
+      // crossing an already-open gate no longer replans a still-valid route;
+      // the close obligation is carried by the gate itself and still honoured.
+      check('D4 a mid-crossing catalog revision with a still-valid open-door route no longer forces a replan: the gate keeps its close obligation, the door is closed behind the bot, the lease is released and the walk still arrives inside',
+        bumped && task && task.status === 'done' && !ev.includes('nav:terrain_replanned') && base.door.data.open === false &&
         r.agents.terrainWalker.doorLeasesSnapshot().length === 0 &&
         ev.includes('nav:door_adopted_open') && ev.includes('nav:door_closed') &&
         interior.isPointInside(r, chest, { x: bot.player.x, y: bot.player.y, z: bot.player.z }),
