@@ -3912,3 +3912,44 @@ worktree to load the new code; fixed demo runs on8022 from a copy of the
 - Headless-Edge browser on isolated copy server port 8137 (own state file; live untouched): typed /noclip in chat → vitals100, survival simulated seconds frozen; warped to (421,307) within **4m of bravo 1** at bravo base, stood 3.5s → health/hunger/water100 unchanged; all 8 bot tasks ordinary Steward WORKING (no combat/alert); `damagePlayer(999,'probe')` returned `{ok:false,applied:0,health:100,dead:false,reason:'noclip'}`; typing /noclip again resumed hunger drain; zero page/server errors. Screenshot `.qwen/live/shots/noclip-hud.png` inspected: full-vitals HUD, noclip message "invisible to bots and invincible", bravo bots WORKING at 2–7m. Log `.qwen/live/` test server stopped after.
 - Live 8022 restarted with latest server/client code as PID **24648** (own server; paused state preserved: 8 bots alive, 230 builds, 24 deployables, both constructions complete reopened0, pending respawns0; state backup `.qwen/live/steward-live-state-pre-noclip.bak.json`). Owner should hard refresh (Ctrl+F5) http://localhost:8022 to load the client noclip changes; owner not connected at handoff, room paused without keeper.
 - Clean full `dbg/*_unit.js` sweep including noclip_unit: ****82/82 probes exit 0, zero FAIL lines****, summary `.qwen/lead_sweep13/summary.txt`.
+
+---
+
+## 2026-12-27 13:39 — Bot movement jitter / focus + server performance optimization
+
+**Owner report:** bots constantly walk a little, turn around, walk another way, jitter; feel unfocused. Movement very laggy with only 8 bots; target is ~50 bots per map with no lag. "optimize the game now".
+
+**Code commit:** `c827082` ("Eliminate bot nav replan storms and per-tick waste; fix movement jitter") + this ledger commit. Files: server/agents/nav-world.js, server/agents/terrain-navigation.js, server/agents/construction.js, server/room.js, server/persistence.js, server/app.js, server.js, dbg/nav_interior_unit.js, new dbg/nav_perf_unit.js, README. On feature/bot-work-revamp; master/primary untouched.
+
+**Measured root causes (instrumented copy of owner live state, 8 bots + headless client; harnesses `.qwen/live/{timing,events,sizes,spike}-harness.js`):**
+1. Every door open/close rebuilt the entire NavWorld (signature included door open/lock) and bumped world.revision; `_routeStillValid` rejects any gated route, so every bot whose route used any door replanned (250–330 ms A* each). 34 s probe: **14 nav:world_built + 35 nav:terrain_replanned**. Bots reversed mid-route; owner sample alpha4 had 13 direction flips >69° in13.3s and speeds1.2–2.75 m/s vs4.85.
+2. Owner client re-sends ~32,634 static collision circles periodically; identical resync bumped navObstacles.revision, rebuilt ~100–160 ms overlay and replanned every walker (~30 s periodic hitch).
+3. Completed sites fully reconciled every 50 ms tick: 1.83 s CPU/72 s for 2 complete towers (O(parts×builds) matching + ledger/stock rebuild), even when nothing changed.
+4. Persistence saved urgently every ~1 s: 70 export+flush in72 s (2.18 s flush +1.24 s export), pretty JSON + fsync stalls.
+5. Cold nav caches built lazily on first walker tick after join: terrain grid ~0.9 s + cluster graphs ~0.87 s + overlay ~0.1 s.
+
+**Fixes in c827082:**
+- NavWorld geometry signature (build/deploy uid+type only) split from door signature. `NavWorld.syncDoors(room)` updates door open/lock/auth objects in place, nulls only `_solidIdx`/`_allowedCache`, bumps `doorRevision`; same world/clusters/terrain/overlay. Graph cache already keyed by passable/open door combo → closed/open variants built once and reused across swings; `_ctxCache` reused by door signature. Room.getNavWorld rebuilds only on geometry membership changes, syncs doors otherwise; cached once per room tick (`_inTick/_tickNavWorld`), direct calls outside tick re-check signatures.
+- TerrainWalker tracks `doorRevision`; door-only changes never replan a gated route (its gate state machine handles own doors/adoption/closing); non-gated route replans only if closed panel actually blocks remaining legs (`door_changed`). Structural add/remove still bumps world.revision/rebuilds/behaves as before; `_replan` + initial walk state record doorRevision.
+- receiveNavObstaclePart: identical ordered circle set = no-op (revision/overlay unchanged, `nav:obstacles_unchanged`, no replan); genuinely changed catalog still bumps revision/rebuilds/replans.
+- Construction tick: intact `complete` sites verified in O(parts) via builds/deployables Map lookups + door lock/code/crew authorization checks; skip reconcile/monitor/smelting; any drift falls through to original full reconcile (B6 immediate reopen intact).
+- Persistence: DEFAULT_DEBOUNCE_MS 500→2500 (autosave15 s/shutdown flush unchanged; debounceMs override honored); compact JSON instead of pretty (same parsed doc, ~half bytes).
+- Warmup: CLI warms TerrainNavigator after listen; app.getOrCreateRoom calls room.warmNavigation() (per living bot autoDoors ctx + shared non-auto ctx) before gameplay ticks.
+
+**Before → after (72 s instrumented copy, 8 bots + headless client):**
+- room.tick: 20.7 s / 977 ticks / 21.2 ms avg → **6.75 s / 1209 / 5.59 ms** (~3x less CPU, ~17 Hz vs ~13.6 Hz).
+- terrainWalker.tickBot: 15.17 s → **1.54 s**; activities.tickBot: 16.79 s → **4.00 s**.
+- constructions.tick: 1.83 s → **0.105 s**; reconcile calls1958/1.80 s → **4/8 ms**.
+- persistence.flush: 70/2.18 s → **26/0.715 s**; exportState 1.24 s → **0.47 s**; getNavWorld0.30 s → **0.045 s**.
+- RSS 46→1177 MB → **46→605 MB**; max event-loop lag19.4 s → **5.9 s** (startup/join warmup, not steady play).
+- Events 34 s: nav:world_built **14→1**, nav:terrain_replanned **35→7**, with 7 door opens +7 closes and **zero door-caused replans**.
+- Spike harness after fixes: periodic t~30 s catalog hitch gone; remaining slow calls = join warmup (terrain grid ~0.9 s only when CLI warmup not used, contexts ~0.8 s), first-use open-door graph variants ~130–270 ms once, occasional approach candidate pairs (~26 ms A* each; e.g. t22.9 worker96 ms / room tick98 ms). No claim of zero spikes.
+- Optimized-copy movement (headless 5 Hz/13 s on our 8022 with fresh copy of owner 13:58 state): 4/8 bots **zero reversals >69°** at4.45–4.85 m/s (alpha2, alpha4, bravo1, bravo3); others1–3 reversals each only at task completion/explore→berry transitions (alpha1 2, alpha3 3, bravo2 1, bravo4 1); no collision/door turnarounds. Server CPU ~26% one core during probe (6.39 s/24.4 s incl startup) vs owner old 8021 ~51% core/1.25 GB after8 min; RSS331 MB at probe end. 4/8 bots held same task name whole sample; residual rapid job handoffs are Steward's short furnace/deposit jobs near base (job stickiness/batching NOT changed; follow-up).
+
+**Verification:**
+- `dbg/nav_interior_unit.js` I2 updated: opening door asserts same world, unchanged revision, doorRevision+1, cached variants; **21/21 PASS**. (Old revision+1 expectation was the rebuild bug.)
+- New `dbg/nav_perf_unit.js`: in-place door sync, closed/open graph cache reuse, identical obstacle sync no-op, changed catalog still rebuilds; **ALL PASS 4/4**.
+- `owner_feedback_perf_unit.js` (approach battery) had asserted opening a door builds a new world; updated to the intentional in-place contract (same world/revision, doorRevision+1, door-signature memo still misses ? findPath re-queried, valid picks): **7/7 PASS**. `construction_b_unit`25/25, `persistence_unit`27/27, `nav_obstacles_unit`11/11, `building_tiers_unit`38/38, `crew_unstick_unit`6/6 all pass.
+- Sweep15 (before the perf-probe expectation update): 82 pass / 1 fail = only `owner_feedback_perf_unit` stale new-world assertion, fixed in commit `7dd9fce`. Full clean unit sweep after that fix, including new probe: ****83/83 probes exit 0, zero FAIL lines****, summary `.qwen/lead_sweep16/summary.txt`.
+- Deployed our own 8022 with optimized build + **fresh copy of owner's 13:58 world state** as PID **21576** (`.qwen/live/steward-live-state.json`; 8 bots, 234 builds, 25 deployables); owner's 8021 server PID6876 untouched and still running. Owner should stop 8021 (or restart it in the worktree) to run this build on 8021, or open http://localhost:8022 instead; do not run both copies expecting continuity. Client refresh Ctrl+F5.
+- **Honest scope:** 50-bot no-lag target is NOT yet validated. Major hitch classes removed and per-tick CPU ~3–4x lighter; per-bot worker approach planning, first-use open-door graph variants, startup warmup and 50-bot scaling need a dedicated 50-bot load test before promising zero lag. Task switching at furnace base (short Steward jobs) remains possible follow-up.

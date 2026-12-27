@@ -7904,10 +7904,15 @@ follow-up, not changed here).
 - New `dbg/nav_perf_unit.js`: door open/close updates in place with no
   rebuild and cached closed/open graph variants reused; identical obstacle
   re-sync is a no-op; changed catalog still rebuilds; **ALL PASS 4/4**.
+- `dbg/owner_feedback_perf_unit.js` door battery updated for in-place sync:
+  same NavWorld/revision + `doorRevision+1`, and the door-signature memo still
+  re-queries `findPath` with identical valid picks; **7/7 PASS**.
 - `construction_b_unit` 25/25, `persistence_unit` 27/27, `nav_obstacles_unit`
   11/11, `building_tiers_unit` 38/38, `crew_unstick_unit` 6/6 all pass.
 - Full clean unit sweep including the new probe recorded in ledger as
-  `lead_sweep15` (`.qwen/lead_sweep15/summary.txt`).
+  `lead_sweep16` (`.qwen/lead_sweep16/summary.txt`; sweep15 ran before the
+  `owner_feedback_perf_unit` stale-expectation update: 82 pass + that single
+  test, fixed here).
 - Our 8022 was restarted with this optimized build and a **fresh copy of the
   owner's 13:58 world state** as PID 21576 (state `.qwen/live/steward-live-
   state.json`; 8 bots, 234 builds, 25 deployables). The owner's 8021 server
