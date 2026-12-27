@@ -123,7 +123,7 @@
     { id: 'metal_door', category: 'construction', label: 'Metal Door', outId: 'metal_door', outCount: 1, cost: { metal: 250 }, timeMs: CRAFT_DEFAULT_TIME_MS },
     { id: 'armored_door', category: 'construction', label: 'Armored Door', outId: 'armored_door', outCount: 1, cost: { high_quality_metal: 25 }, timeMs: CRAFT_DEFAULT_TIME_MS },
     { id: 'tool_cupboard', category: 'construction', label: 'Tool Cupboard', outId: 'tool_cupboard', outCount: 1, cost: { wood: 1000 }, timeMs: CRAFT_DEFAULT_TIME_MS },
-    { id: 'gunpowder', category: 'ammo', label: 'Gunpowder', outId: 'gunpowder', outCount: 1, cost: { sulfur: 20, charcoal: 30 }, timeMs: CRAFT_DEFAULT_TIME_MS },
+    { id: 'gunpowder', category: 'ammo', label: 'Gunpowder', outId: 'gunpowder', outCount: 10, cost: { sulfur: 20, charcoal: 30 }, timeMs: CRAFT_DEFAULT_TIME_MS },
     { id: '9mm', category: 'ammo', label: '9mm', outId: '9mm_bullets', outCount: 4, cost: { gunpowder: 5, metal: 10 }, timeMs: CRAFT_DEFAULT_TIME_MS },
     { id: 'rifle_ammo', category: 'ammo', label: 'Rifle Ammo', outId: 'rifle_bullets', outCount: 3, cost: { gunpowder: 5, metal: 10 }, timeMs: CRAFT_DEFAULT_TIME_MS },
     // Arrows come in pairs: one craft yields 2 physical arrows for 25 wood + 10 stone.

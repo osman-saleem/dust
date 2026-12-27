@@ -191,12 +191,12 @@ const billsLine = (snap) => snap ? snap.bills.map((b) => b.id + ':' + b.status).
     const nodes = [...r.world.resources.values()], trees = [...r.world.trees.values()];
     const produced = (f) => f && f.state && f.state.produced ? f.state.produced : null;
     const bp = produced(blueFurnace), rp = produced(redFurnace);
-    check('P3 the package came from raw world materials, not injected stock: all six ore nodes were harvested (hitsTaken>0), both trees were chopped (health<20), and both real furnaces produced at least metal210 + high_quality_metal10 + sulfur100 + charcoal (blue & red each); neither worker inventory ever needed pre-filled materials beyond tools (C1)',
+    check('P3 the package came from raw world materials, not injected stock: all six ore nodes were harvested (hitsTaken>0), both trees were chopped (health<20), and both real furnaces produced at least metal210 + high_quality_metal10 + sulfur20 + charcoal (blue & red each); neither worker inventory ever needed pre-filled materials beyond tools (C1)',
       // Universal idle work may legitimately finish off a partially chopped
       // tree once the manager completes, so accept health 0 in the 'falling'
       // transition too (both trees were still really chopped; nothing injected).
       nodes.length === 6 && nodes.every((n) => n.hitsTaken > 0 && n.spawned === true) && trees.length === 2 && trees.every((t) => t.health < 20 && (t.state === 'alive' || t.state === 'falling')) &&
-      bp && rp && bp.metal >= 210 && bp.high_quality_metal >= 10 && bp.sulfur >= 100 && bp.charcoal > 0 && rp.metal >= 210 && rp.high_quality_metal >= 10 && rp.sulfur >= 100 && rp.charcoal > 0 &&
+      bp && rp && bp.metal >= 210 && bp.high_quality_metal >= 10 && bp.sulfur >= 20 && bp.charcoal > 0 && rp.metal >= 210 && rp.high_quality_metal >= 10 && rp.sulfur >= 20 && rp.charcoal > 0 &&
       blueFurnace.state.on === false && redFurnace.state.on === false,
       { nodes: nodes.map((n) => ({ type: n.type, hitsTaken: n.hitsTaken, alive: n.alive })), trees: trees.map((t) => ({ health: t.health, state: t.state })), blueProduced: bp, redProduced: rp, blueFurnaceOn: blueFurnace.state.on, redFurnaceOn: redFurnace.state.on });
     check('D1 Red arms its defender from the Red-produced stock: Red Sentinel ends arming with a real uzi + 9mm_bullets x4 in inventory and tool uzi, is registered on red squad, and stands on hold; the Red BaseManager then adds a real build_plan x5 reserve bill and dispatches that same bot on a real running craft_bill WorkerRunner job while armed',
