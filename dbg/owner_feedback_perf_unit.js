@@ -333,15 +333,16 @@ function main() {
   const expS = { ...summarize(expired, 'after TTL (+7s)'), paths: expiredQueries };
   printSummary(expS);
 
-  // ---- 5. door state change: new NavWorld -> memo reset --------------------
+  // ---- 5. door state change: in-place NavWorld sync -> doorSig memo reset --
   advance(TICK_MS);
   const door = [...env.room.world.deployables.values()].find((d) => d.type === 'door');
+  const doorRevBefore = world0.doorRevision || 0, worldRevBefore = world0.revision;
   if (door) door.data.open = true;
   const world1 = env.room.getNavWorld();
   const beforeChanged = world1.stats.queries;
   const changed = runBattery(env, BOT_INDEXES, targets);
   const changedQueries = world1.stats.queries - beforeChanged;
-  const chS = { ...summarize(changed, 'after door open (new world)'), paths: changedQueries };
+  const chS = { ...summarize(changed, 'after door open (in-place door sync)'), paths: changedQueries };
   printSummary(chS);
 
   // ---- 6. validate every pick from every pass ------------------------------
@@ -366,10 +367,11 @@ function main() {
   const expSame = samePicks(cold.results, expired.results);
   const warmHits = acts.stats.approachPathHits - stats0.approachPathHits;
   const changedNewWorld = world1 !== world0;
+  const doorSyncedInPlace = world1 === world0 && world1.revision === worldRevBefore && world1.doorRevision === doorRevBefore + 1;
   if (!BASELINE_REPORT) {
     check('warm repeat returns identical stances for every (bot,target) with zero nav-world.findPath queries (path memo hit)', warmSame && warmQueries === 0, { warmSame, warmQueries, warmHits });
     check('after the memo TTL expires the same stances are recomputed (real findPath queries > 0) and are still identical', expSame && expiredQueries > 0, { expSame, expiredQueries });
-    check('opening a real door builds a new NavWorld and resets the memo: the next battery really queries findPath again and all picks stay valid', changedNewWorld && changedQueries > 0, { changedNewWorld, changedQueries });
+    check('opening a real door syncs door state in place (same NavWorld/revision, doorRevision+1): the door-signature memo changes so the next battery really queries findPath again and all picks stay valid', doorSyncedInPlace && changedQueries > 0, { changedNewWorld, doorSyncedInPlace, changedQueries, doorRevision: world1.doorRevision, worldRevision: world1.revision });
     const coldPaths = coldS.paths;
     const okResults = cold.results.filter((r) => r.pick.ok);
     const okPaths = okResults.reduce((n, r) => n + r.pathCalls, 0);
