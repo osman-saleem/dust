@@ -112,7 +112,7 @@ class TacticalRuntime {
     // visible target even when their team relation is neutral (ordinary human).
     if (st.forcedThreatId && !out.some((e) => e.id === st.forcedThreatId)) {
       const p = this.room.world.players.get(String(st.forcedThreatId));
-      if (p && p.alive !== false && p.health > 0 && Math.abs(p.y - rec.player.y) < 8 && this.runtime.worldView.canSee(rec.id, { x: p.x, y: p.y + 1.1, z: p.z }, st.sightRange)) {
+      if (p && p.noclip !== true && p.alive !== false && p.health > 0 && Math.abs(p.y - rec.player.y) < 8 && this.runtime.worldView.canSee(rec.id, { x: p.x, y: p.y + 1.1, z: p.z }, st.sightRange)) {
         out.push({ id: p.id, x: p.x, y: p.y, z: p.z, health: p.health, alive: true, visible: true, distance: Math.hypot(p.x - rec.player.x, p.y - rec.player.y, p.z - rec.player.z) });
         out.sort((a, b) => a.distance - b.distance);
       }
@@ -132,6 +132,10 @@ class TacticalRuntime {
     const st = this.fighters.get(rec.id); if (!st) return;
     this.nowValue = now; const p = rec.player; if (p.alive === false || !(p.health > 0)) return;
     const board = this.squad(st.squadId);
+    // A /noclip human is invisible: even if they shoot a bot, the hit does not
+    // create a target/contact/alert for a player the bot cannot perceive.
+    const hitAttacker = p.lastHitBy ? this.room.world.players.get(String(p.lastHitBy)) : null;
+    if (hitAttacker && hitAttacker.isBot !== true && hitAttacker.noclip === true) st.lastHitAt = Math.max(st.lastHitAt || 0, p.lastHitAt || 0);
     if (p.lastHitBy && p.lastHitAt && p.lastHitAt > st.lastHitAt && p.lastHitBy !== rec.id) {
       // Damage-sensitive aim flinch: the real health drop sizes a short window
       // in which this fighter's deterministic shot error is scaled up.

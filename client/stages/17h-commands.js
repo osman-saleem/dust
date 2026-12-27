@@ -14,7 +14,16 @@ function findTreeByNetIndex(i) {
 }
 function setNoclip(on) {
   noclipEnabled = !!on;
-  if (noclipEnabled) { vel.set(0, 0, 0); onGround = false; landPause = 0; ladderLaunch = false; ladderJumpLatch = false; playerSprinting = false; }
+  if (noclipEnabled) {
+    vel.set(0, 0, 0); onGround = false; landPause = 0; ladderLaunch = false; ladderJumpLatch = false; playerSprinting = false;
+    // Invincible inspection: full vitals while flying; survival/damage code is
+    // also gated on noclipEnabled (no drain, no exposure, no hits, no falls).
+    if (!playerDead) {
+      health = 100; hunger = 100; waterLevel = 100;
+      if (typeof renderVitals === 'function') renderVitals(false);
+      if (typeof MP === 'object' && MP && typeof MP.syncNow === 'function') MP.syncNow();
+    }
+  }
   document.body.classList.toggle('noclip', noclipEnabled);
   return noclipEnabled;
 }

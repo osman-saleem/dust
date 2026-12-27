@@ -2416,7 +2416,19 @@ function handleChatCommand(room, client, text, payload = {}) {
   if (command === 'role') return squadRoleCommand(room, client, args);
   if (command === 'noclip') {
     client.noclip = !client.noclip;
-    const message = 'Noclip ' + (client.noclip ? 'enabled - WASD fly horizontally, Space/Ctrl up/down, Shift faster.' : 'disabled.');
+    // Server-owned inspection protection: while noclip is ON the human is
+    // hidden from every bot perception/combat scan and takes no damage. Full
+    // vitals stop zero-need/death while flying; turning it off restores normal
+    // visibility/vulnerability (not retroactive damage).
+    const p = client.player;
+    if (p) {
+      p.noclip = !!client.noclip;
+      if (p.noclip && p.alive !== false && p.health > 0) {
+        p.health = 100; p.hunger = 100; p.water = 100; p.diedAt = null; p.lastHitBy = null; p.lastHitAt = 0;
+      }
+      room.broadcast({ t: 'player:state', state: { ...p } });
+    }
+    const message = 'Noclip ' + (client.noclip ? 'enabled - WASD fly horizontally, Space/Ctrl up/down, Shift faster. You are invisible to bots and invincible.' : 'disabled - bots can see and hurt you again.');
     client.send({ t: 'noclip', enabled: !!client.noclip });
     systemMessage(room, client, message);
     room.agents.record('command:noclip', { by: client.id, enabled: !!client.noclip });

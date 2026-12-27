@@ -220,6 +220,9 @@ class Room {
       profile.operator = hostLocal;
     }
     const p = profile.player;
+    // Noclip is a live inspection mode, never a persisted property of a
+    // reconnecting human: a fresh connection starts visible and vulnerable.
+    p.noclip = false;
     profile.equipment = sanitizeEquipment(profile.equipment);
     client.profile = profile;
     client.player = p;
@@ -332,6 +335,8 @@ class Room {
 
   leave(client) {
     if (!this.clients.has(client.id)) return;
+    if (client.player) client.player.noclip = false;
+    client.noclip = false;
     this.clients.delete(client.id);
     this.world.players.delete(client.id);
     if (client.profile) client.profile.lastSeenAt = Date.now();
@@ -501,6 +506,9 @@ class Room {
   }
 
   // ---- Sleeping bags: ownership, cooldowns, respawn projections -------------
+  // Noclip inspection protection applies only to real human players, never to
+  // bots. It gates every authoritative damage path and bot perception filters.
+  _isNoclipProtected(target) { return !!(target && target.isBot !== true && target.noclip === true); }
   _bagName(rec) {
     const raw = rec && rec.data && typeof rec.data.name === 'string' ? rec.data.name : '';
     return cleanText(raw, SLEEPING_BAG_NAME_MAX, SLEEPING_BAG_DEFAULT_NAME) || SLEEPING_BAG_DEFAULT_NAME;
@@ -1270,7 +1278,13 @@ class Room {
     // receives player:respawned, so a health-0 player:state that was already
     // in flight would otherwise re-kill the fresh character on the server.
     const respawnGuard = !!(client.respawnGuardUntil && Date.now() < client.respawnGuardUntil);
-    if (!respawnGuard) {
+    if (this._isNoclipProtected(p)) {
+      // Noclip = invisibility + invincibility: ignore owner-reported damage,
+      // death and starvation/dehydration while flying. Vitals stay full and
+      // the room never enters the death state from a stale/damaging packet.
+      p.health = 100; p.hunger = 100; p.water = 100; p.alive = true; p.diedAt = null;
+      delete client.bandageUse;
+    } else if (!respawnGuard) {
       const wasAlive = p.health > 0;
       p.health = Math.min(p.health, clampNum(s.health, 0, 100, p.health));
       p.hunger = Math.min(p.hunger, clampNum(s.hunger, 0, 100, p.hunger));
@@ -1336,7 +1350,9 @@ class Room {
     // teammate. This is a hit-resolution exclusion only — aim, spread, ammo,
     // cadence and enemy damage are unchanged.
     const botTeam = p.isBot && p.teamId && p.teamId !== 'neutral' ? String(p.teamId) : null;
-    const ignoreFriendly = botTeam ? (target) => target.teamId && String(target.teamId) === botTeam : null;
+    // Noclip humans are invisible/invincible: bullets pass straight through
+    // them (no hit, no damage, no hit event). Same-team exclusion is unchanged.
+    const ignoreFriendly = (target) => this._isNoclipProtected(target) || !!(botTeam && target.teamId && String(target.teamId) === botTeam);
     const hit = sweepGunRayAgainstPlayers(this.world, actor.id, origin, dir, maxRange, ignoreFriendly);
     // Every accepted shot is replicated, including clean misses: observers
     // need the live shooter, muzzle flash, sound and white tracer. The end is
@@ -1386,6 +1402,7 @@ class Room {
     if (p.tool !== weapon) return { ok: false, reason: 'wrong_tool' };
     const target = this.world.players.get(String(targetId));
     if (!target || target.id === actor.id || target.alive === false || !(target.health > 0)) return { ok: false, reason: 'invalid_target' };
+    if (this._isNoclipProtected(target)) return { ok: false, reason: 'invulnerable' };
     const now = Date.now(), requested = spec.damage, applied = Math.min(target.health, requested);
     target.health = Math.max(0, target.health - requested);
     target.alive = target.health > 0;
@@ -1610,6 +1627,7 @@ class Room {
         // death. Only a server-dead player may leave a backpack; the room owns
         // the container record, its expiry (one hour), and empty-removal.
         const p = c.player;
+        if (this._isNoclipProtected(p)) return;
         if (p.alive || p.health > 0) return;
         if (c.deathBackpackId && w.backpacks.has(c.deathBackpackId)) return;
         const items = sanitizeInventory(msg.items);
@@ -2147,6 +2165,7 @@ class Room {
         // its HUD/death state from this authoritative event and everyone sees
         // the lock's brief electrical zap animation.
         const p = c.player;
+        if (this._isNoclipProtected(p)) return;
         if (!(p.health > 0)) return;
         const applied = Math.min(p.health, 10);
         p.health = Math.max(0, p.health - 10);
@@ -2313,6 +2332,8 @@ class Room {
     const w = this.world;
     const target = contact.target;
     if (!w.arrows.has(a.uid) || !target || !target.alive || target.health <= 0) return;
+    // A noclip human cannot be hit by arrows (invisible + invincible).
+    if (this._isNoclipProtected(target)) return;
     const zone = contact.zone === 'headshot' ? 'headshot' : 'body';
     const requested = zone === 'headshot' ? ARROW_DAMAGE_HEADSHOT : ARROW_DAMAGE_BODY;
     const applied = Math.min(target.health, requested);

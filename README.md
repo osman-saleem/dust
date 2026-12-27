@@ -7699,6 +7699,89 @@ stock as it permits). Zero page/server errors.
   eight-bot state (alpha 1/bravo 1 just back at their bags; alpha 3 still
   awaiting arm, bravo 1 waiting to be rearmed).
 
+### /noclip inspection protection: invisible to bots + invincible (owner request, 2026-12-27 13:21)
+
+Owner: while in `/noclip` the human must be invisible to bots and invincible.
+
+**Server (`server/commands.js`, `server/room.js`, bot perception runtimes):**
+
+- `/noclip` now owns an explicit server-side human flag `player.noclip` (alongside
+  `client.noclip`). Turning it ON while alive restores full health/hunger/water
+  (100), clears `diedAt`/last-hit metadata, broadcasts the updated
+  `player:state` (so every bot's WorldView sees the flag) and sends the normal
+  `t:'noclip'` packet; the operator message says the player is invisible to
+  bots and invincible. Turning it OFF clears the flag and restores normal
+  visibility/vulnerability; the message says bots can see and hurt again.
+  The flag is never persisted: `attachProfile` sets `p.noclip=false` for every
+  fresh/reconnecting connection and `leave` clears it on the profile/client, so
+  a reconnect always starts visible and vulnerable. Only humans can be
+  protected (`_isNoclipProtected` requires `isBot !== true`).
+- **Invincible (authoritative paths):**
+  * `Room.fireGunFor`: the hit-sweep ignore predicate excludes noclip humans,
+    so bot/human bullets pass straight through with no hit, no `player:hit`
+    and no damage; same-team exclusion unchanged.
+  * `Room.applyToolHit`: returns `{ok:false, reason:'invulnerable'}` without
+    HP change or hit broadcast.
+  * `Room.resolveServerArrowHit`: returns before damage/embed for a protected
+    target.
+  * wrong-code lock zap (`lock:authorize`) returns before the 10-damage zap;
+    `player:death` is ignored while protected.
+  * `playerState` owner-state sync: while `p.noclip` it ignores owner-reported
+    damage/death/need drain and pins health/hunger/water to 100, alive true,
+    diedAt null (so stale in-flight hit packets or zero-need packets cannot
+    kill the inspector). Turning noclip off returns to the ordinary sync rules.
+  * Client (`08-inventory-vitals-ui.js`, `17g-survival.js`, `17h-commands.js`):
+    `damagePlayer()` returns `{ok:false, applied:0, reason:'noclip'}` for every
+    source (hit/fall/zap/exposure/debug); `updateSurvival()` skips drain and
+    zero-need exposure while noclip; `setNoclip(true)` fills health/hunger/water
+    to 100 and syncs immediately. So the local HUD cannot die or starve while
+    flying. Existing fall tracking is already reset by the noclip physics
+    branch.
+- **Invisible to bots (perception/combat):**
+  * `WorldView.enemies()` skips non-bot players with `noclip === true`, which
+    covers `hostiles()` for TacticalRuntime + DefenseRuntime; the full
+    `snapshot()` player scan (and thus `nearbyPlayers`, player knowledge and
+    scouting observations) skips them too.
+  * `TacticalRuntime._sees` forced-threat branch skips noclip humans; `observe`
+    ignores damage whose attacker is a noclip human (marks it handled so it
+    never becomes a target/contact/alert even if the inspector shoots a bot).
+  * `DefenseRuntime.observe` treats a noclip attacker as unseen (handled, no
+    threat/threat alert/auto-arm); `tickBot`'s attacker fallback skips noclip.
+  * `StrategyRuntime` player-sight loop skips noclip players (covers enemy-team
+    humans too). Bots therefore do not perceive, target, shoot, call out or
+    raise defense alerts for the inspector; existing targets go stale through
+    the normal threat-memory expiry. Other human players still see the
+    inspector; bots' respawn, missions and steward behavior are unchanged.
+
+**Verification:**
+
+- New `dbg/noclip_unit.js` -> **ALL PASS 10/10**: baseline bot sees ready human
+  (hostiles + nearbyPlayers); `/noclip` sets flag/full vitals/broadcasts
+  `player:state` + noclip packet + message; hostiles/snapshot hide the human;
+  a real bot gun shot at the exact body is accepted but `hit:false` with no
+  damage; authoritative melee returns `invulnerable`; hostile `player:state`
+  (health 3, hunger/water 0) is ignored (stays 100/alive); toggling off makes
+  the human visible again; state-sync/melee damage works again after off;
+  leaving while noclip clears the flag; same-token reconnect gets
+  `player.noclip=false`.
+- Headless-Edge browser check on an isolated copy server (port 8137; live
+  state untouched): `/noclip` typed in chat -> HUD vitals 100, survival frozen
+  (simulated seconds stopped); warped to (421,307) within **4 m of bravo 1**
+  at the bravo base and stood there 3.5 s -> health/hunger/water remained 100
+  and unchanged, all eight bots kept ordinary Steward WORKING jobs (no combat
+  tasks/alerts); `damagePlayer(999,'probe')` returned
+  `{ok:false, applied:0, reason:'noclip'}` and health stayed 100; typing
+  `/noclip` again restored normal hunger drain. Zero page/server errors.
+  Screenshot `.qwen/live/shots/noclip-hud.png` shows the full-vitals HUD,
+  "Noclip enabled ... invisible to bots and invincible", and bravo bots
+  WORKING at 2-7 m.
+- Clean full `dbg/*_unit.js` sweep including `noclip_unit.js`: recorded in
+  ledger as `lead_sweep13` (see summary `.qwen/lead_sweep13/summary.txt`).
+- Live 8022 was restarted with the latest server/client code as PID
+  **24648** (own server; state preserved: 8 bots, both towers complete,
+  paused until the owner opens http://localhost:8022). Owner should hard
+  refresh (Ctrl+F5) to load the client-side noclip changes.
+
 ### Verification (this round)
 
 - **Independent 6-bot tower benchmark** (`node dbg/crew_revamp_bench.js`,

@@ -149,7 +149,11 @@ class DefenseRuntime {
     const handledHitAt = Math.max((s && s.lastHitAt) || 0, this.handledHits.get(id) || 0);
     if (p.lastHitBy && p.lastHitAt && p.lastHitBy !== id && p.lastHitAt > handledHitAt) {
       const attacker = this.room.world.players.get(String(p.lastHitBy));
-      if (attacker && attacker.alive !== false && attacker.health > 0) {
+      if (attacker && attacker.isBot !== true && attacker.noclip === true) {
+        // /noclip humans are invisible: damage from one never becomes a
+        // target/alert for a bot that cannot perceive that player.
+        this.handledHits.set(id, p.lastHitAt);
+      } else if (attacker && attacker.alive !== false && attacker.health > 0) {
         if (!threat) { threat = { id: attacker.id, x: attacker.x, y: attacker.y, z: attacker.z }; threatSource = 'hit'; }
         if (!s) s = this._newState(id);
         s.lastHitAt = p.lastHitAt; s.lastSeen = { x: attacker.x, y: attacker.y, z: attacker.z }; s.lastSeenAt = now;
@@ -268,7 +272,7 @@ class DefenseRuntime {
       // A real human attacker is usually neutral in the team relation model;
       // once they have actually hit this bot they are still a visible threat.
       const attacker = this.room.world.players.get(String(s.threatId));
-      if (attacker && attacker.alive !== false && attacker.health > 0 && this.runtime.worldView.canSee(rec.id, { x: attacker.x, y: attacker.y + 1.1, z: attacker.z }, this.config.sightRange)) {
+      if (attacker && attacker.isBot !== true && attacker.noclip === true) { /* invisible /noclip human */ } else if (attacker && attacker.alive !== false && attacker.health > 0 && this.runtime.worldView.canSee(rec.id, { x: attacker.x, y: attacker.y + 1.1, z: attacker.z }, this.config.sightRange)) {
         target = { id: attacker.id, x: attacker.x, y: attacker.y, z: attacker.z, distance: Math.hypot(attacker.x - p.x, attacker.z - p.z) };
       }
     }
