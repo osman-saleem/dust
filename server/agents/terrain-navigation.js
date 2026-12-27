@@ -752,10 +752,25 @@ class TerrainWalker {
   // walls and removed floors are replanned exactly as before).
   _routeStillValid(rec, state, world, overlay) {
     if (!world || !state || !state.structureAware) return false;
-    if (state.gates && state.gates.length) return false;
+    // Gated routes stay valid across unrelated structural changes too. The
+    // gate state machine owns opening/crossing/closing these doors, so their
+    // closed panels must not count as blockers here; otherwise every new wall
+    // or roof piece placed by a teammate forced every gated walker to replan
+    // (and builders working at height visibly circled their target as each
+    // replan picked a new approach/stance). A removed gate door still fails
+    // this check and replans normally.
+    let ignoreDoors = null;
+    if (state.gates && state.gates.length) {
+      ignoreDoors = new Set();
+      for (const g of state.gates) {
+        const d = g && g.uid ? this.room.world.deployables.get(g.uid) : null;
+        if (!d || !isDoorType(d.type)) return false;
+        ignoreDoors.add(g.uid);
+      }
+    }
     const p = rec.player;
     if (typeof world.resolveBody === 'function') {
-      const here = world.resolveBody(p.x, p.z, p.y, { radius: BOT_BODY_RADIUS, overlay });
+      const here = world.resolveBody(p.x, p.z, p.y, { radius: BOT_BODY_RADIUS, overlay, ...(ignoreDoors ? { ignoreDoors } : {}) });
       if (here && here.hit) return false;
     }
     const wps = state.waypoints || [];
@@ -764,7 +779,7 @@ class TerrainWalker {
       const wp = wps[i];
       if (!wp || !Number.isFinite(wp.x) || !Number.isFinite(wp.z)) return false;
       if (typeof world.segmentBlocked === 'function') {
-        try { if (world.segmentBlocked(prev, wp, { radius: BOT_BODY_RADIUS, overlay, step: 0.35 })) return false; } catch (e) { return false; }
+        try { if (world.segmentBlocked(prev, wp, { radius: BOT_BODY_RADIUS, overlay, step: 0.35, ...(ignoreDoors ? { ignoreDoors } : {}) })) return false; } catch (e) { return false; }
       }
       if (!wp.terrain && Number.isFinite(wp.y)) {
         if (typeof world.supportAtOrBelow !== 'function') return false;
@@ -776,7 +791,7 @@ class TerrainWalker {
     const g = state.goal;
     if (!g || !Number.isFinite(g.x) || !Number.isFinite(g.z)) return false;
     if (Number.isFinite(g.y) && typeof world.resolveBody === 'function') {
-      const fit = world.resolveBody(g.x, g.z, g.y, { radius: BOT_BODY_RADIUS, overlay });
+      const fit = world.resolveBody(g.x, g.z, g.y, { radius: BOT_BODY_RADIUS, overlay, ...(ignoreDoors ? { ignoreDoors } : {}) });
       if (fit && fit.hit) return false;
     }
     return true;
@@ -1143,7 +1158,16 @@ class TerrainWalker {
     if (structureChanged || catalogChanged || doorChanged) {
       const cause = structureChanged ? 'structure_changed' : (catalogChanged ? 'obstacle_catalog_changed' : 'door_changed');
       const gatedRoute = !!(state.gates && state.gates.length);
-      if (doorChanged && (gatedRoute || this._routeStillValid(rec, state, world, overlay))) {
+      // Scenery catalog changes come from the live client collision catalog:
+      // felling/chopping a tree or moving a log changes it constantly while a
+      // crew works. Replanning every walker for every such change made bots
+      // reverse direction on routes that were still perfectly walkable. Only
+      // replan when the remaining route/body/goal actually stopped being
+      // valid; otherwise just record the new revision and keep walking.
+      if (catalogChanged && !structureChanged && this._routeStillValid(rec, state, world, overlay)) {
+        state.catalogRevision = catalogRevision;
+        state.doorRevision = doorRevision;
+      } else if (!catalogChanged && doorChanged && (gatedRoute || this._routeStillValid(rec, state, world, overlay))) {
         state.doorRevision = doorRevision;
       } else if (structureChanged && state.catalogRevision === catalogRevision && this._routeStillValid(rec, state, world, overlay)) {
         state.structureRevision = structureRevision;

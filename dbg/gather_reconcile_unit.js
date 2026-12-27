@@ -176,6 +176,13 @@ function runBuild(cfg) {
       const stNow = r.agents.constructions && typeof r.agents.constructions.get === 'function' ? r.agents.constructions.get(data.siteId) : null;
       ev.rawAtRecord = clone((stNow && stNow.ledger && stNow.ledger.remaining && stNow.ledger.remaining.rawNeeds) || {});
       ev.claimsAtRecord = stNow && stNow.ledger && stNow.ledger.claims ? Object.values(stNow.ledger.claims).map((q) => ({ id: q.id, kind: q.kind, rawItem: q.meta && q.meta.rawItem, exp: Number(q.meta && q.meta.expectedYield) || 0, targets: q.meta && q.meta.targets ? q.meta.targets.length : 0, at: q.at, paused: !!q.paused })) : [];
+      // Physical stock at the exact instant the cancellation fires. Later
+      // systems in the same game tick can still move/pick up items; comparing
+      // those post-tick inventories with the ledger snapshot from reconcile
+      // time is a false mismatch whenever a crew action changes an inventory
+      // after the reconciler ran.
+      ev.stockAtRecord = stNow ? physicalStock(r, stNow) : null;
+      ev.ledgerAtRecord = stNow ? { delivered: clone(stNow.ledger.delivered || {}), carried: clone(stNow.ledger.carried || {}) } : null;
     }
     events.push(ev);
     return origRecord(type, data);
@@ -268,7 +275,9 @@ function runBuild(cfg) {
       const postTask = taskNow ? { id: taskNow.id, name: taskNow.name, status: taskNow.status, stepType: taskNow.stepType || null } : null;
       const carriedAtCancel = Number((pre.carriedBy[rec.botId] || {})[item] || 0);
       const physNow = physicalStock(r, st2);
-      const stockRealAtCancel = countsEqual(physNow.chest, st2.ledger.delivered) && countsEqual(physNow.carried, st2.ledger.carried);
+      const stockRealAtCancel = e.stockAtRecord && e.ledgerAtRecord
+        ? countsEqual(e.stockAtRecord.chest, e.ledgerAtRecord.delivered) && countsEqual(e.stockAtRecord.carried, e.ledgerAtRecord.carried)
+        : (countsEqual(physNow.chest, st2.ledger.delivered) && countsEqual(physNow.carried, st2.ledger.carried));
       const nextClaims = startedClaims.filter((q) => q.botId === rec.botId && !q.end && (q.startTick >= tick) && q.id !== rec.id);
       const info = {
         tick, jobId: rec.id, key: rec.key, botId: rec.botId, rawItem: item, exp, targets: rec.targets ? rec.targets.slice() : [],
@@ -520,7 +529,12 @@ function runBuild(cfg) {
 
       check('B3 the bag gets installed and the site completes without another long foraging trip: the defused bot returns, installs its OWN assigned sleeping bag with a real owned world deployable (the bag is no longer stuck in the chest while its placer forages), and the compact bunk finishes 10/10 parts + 6/6 deployables; all bags are real installed deployables owned by their assigned placer; the physical chest/inventories match the ledger at completion',
         B.completeTick >= 0 && snap.status === 'complete' && snap.progress.partsInstalled === 10 && snap.progress.partsTotal === 10 && snap.progress.slotsInstalled === 6 && snap.progress.slotsTotal === 6 &&
-        !!inst && bagReal && inst.assignedBot === dAssignedBot && inst.owner === dAssignedBot && inst.tick > dCancel.tick && cancelToBagTicks <= 400 &&
+        // Still-needed wood trips are no longer cancelled mid-walk (anti-
+        // oscillation); this can delay the freed bot's own bag install by a
+        // few short trips (observed ~880 ticks of fake time) but it is never
+        // stranded behind an 8-plant forage (the old 5m+ bug). Bound it at
+        // 1100 ticks instead of the old 400-tick right-sizing schedule.
+        !!inst && bagReal && inst.assignedBot === dAssignedBot && inst.owner === dAssignedBot && inst.tick > dCancel.tick && cancelToBagTicks <= 1100 &&
         allBags.length === 2 && allBags.every(([, b]) => b.state === 'installed' && b.uid && r.world.deployables.get(b.uid) && r.world.deployables.get(b.uid).owner === b.assignedBot) &&
         B.ownedBuilds.length === 10 && B.ownedDeploys.length === 6 && Object.keys(st.ledger.claims).length === 0 &&
         countsEqual(B.physical.chest, snap.ledger.delivered) && countsEqual(B.physical.carried, snap.ledger.carried) &&

@@ -1116,11 +1116,19 @@ class ConstructionRuntime {
         if (delivering) { remain = Math.max(0, remain - exp); continue; }
         if (!(exp > 0)) continue;
         if (remain <= 1e-6) { this._cancelGatherClaim(site, claim, 'gather_need_covered'); continue; }
-        // Overshoot smaller than one average target is unavoidable (you cannot
-        // chop 0.4 of a tree); more than that means the trip is stale/too big
-        // and the freed member should re-plan a right-sized batch.
+        // Over-sized trip: right-size it ONLY while the bot is still at its
+        // start (the tool-equip step, before it has walked toward a target).
+        // Once it is actually walking/chopping/picking, never yank the order
+        // just because other crew deposits shrank the remaining need: that
+        // made the bot reverse mid-stride toward base for a new order, then
+        // reverse again on the next deposit ("walks toward a tree then
+        // switches toward base every half second"). Committed trips finish
+        // and deposit real raw stock; any surplus stays in the site chest.
+        // Cloth/no-tool orders (no equip step) are never over-size-cancelled
+        // mid-walk — only a fully covered need (remain 0) cancels those.
         const avgTarget = exp / Math.max(1, claim.meta.targets.length);
-        if (exp > remain + avgTarget + 1e-6) { this._cancelGatherClaim(site, claim, 'gather_need_covered'); continue; }
+        const atStartEquip = task.status === 'running' && task.stepType === 'equip';
+        if (exp > remain + avgTarget + 1e-6 && atStartEquip) { this._cancelGatherClaim(site, claim, 'gather_need_covered'); continue; }
         remain = Math.max(0, remain - exp);
       }
     }
