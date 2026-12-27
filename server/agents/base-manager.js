@@ -27,6 +27,10 @@ class BaseManager {
   constructor(room, runtime, plan, options = {}) {
     this.room = room; this.runtime = runtime; this.board = options.board || runtime.jobs || new JobBoard(options);
     this.id = ''; this.plan = null; this.running = false; this.complete = false; this.startedAt = null; this.completedAt = null;
+    // A passive ledger (used by the armament runtime when the post-build TeamSteward
+    // owns day-to-day production) records live stock targets/bills/readiness but
+    // never claims jobs or moves workers itself.
+    this.passive = !!(plan && plan.passive === true);
     this.failures = new Map(); this.cycle = 0; this.lastError = null;
     this.bills = new Map(); this.buildOrders = new Map();
     this.stats = { jobsCreated: 0, jobsCompleted: 0, jobsFailed: 0, stockRemoved: 0, complete: 0, billsCompleted: 0, buildsCompleted: 0 };
@@ -637,6 +641,7 @@ class BaseManager {
   }
   tick() {
     if (!this.running) return;
+    if (this.passive) { this.board.refresh(); return; }
     this.board.refresh(); this._monitor();
     const snap = this.stock(), active = this._activeJobs();
     const billsDone = [...this.bills.values()].every((b) => b.status === 'complete');

@@ -207,7 +207,11 @@ class ArmamentRuntime {
       const items = {}; for (const r of reqItems) items[r.itemId] = r.count;
       const plan = { id: managerId, name: group.teamId + ' team armament', priority: 35, workers: this.strategy.members(group.teamId).map((r) => r.id),
         targets: [{ containerUid: chestUid, items }], bills: [], sources: this.strategy._knowledgeSources(group), furnaceUid: furnaceUid || undefined,
-        returnStand: group.home ? { x: group.home.x, z: group.home.z } : undefined, batchHits: 4, speed: 2.8, ttlMs: 60000, maxAttempts: 3 };
+        returnStand: group.home ? { x: group.home.x, z: group.home.z } : undefined, batchHits: 4, speed: 2.8, ttlMs: 60000, maxAttempts: 3,
+        // Once a team has a finished base, the TeamSteward posts all production
+        // jobs (furnaces, gathering, crafting). The armament ledger stays live
+        // for readiness/arming but does not post competing BaseManager jobs.
+        passive: !!(this.runtime.steward && this.runtime.steward.teamEnabled(group.teamId)) };
       try { manager = this.room.createBaseManager(plan); } catch (e) { arm.ready = false; arm.lastGap = 'armament_create_failed'; arm.missing = reqItems; return; }
       arm.managerId = managerId; arm.lastMergeAt = 0; arm.lastSourcesKey = undefined; arm.lastStockKey = null; arm.lastProgressAt = now;
       this.stats.managers++;

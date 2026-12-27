@@ -23,6 +23,7 @@ const { KnowledgeRuntime } = require('./knowledge');
 const { DiscoveryRuntime } = require('./discovery');
 const { DefenseRuntime } = require('./defense');
 const { StrategyRuntime } = require('./strategy');
+const { TeamStewardRuntime } = require('./steward');
 const { IdleRecoveryRuntime } = require('./idle');
 const { moveSpeed } = require('../hunger');
 const rules = require('../../shared/game-rules');
@@ -137,6 +138,7 @@ class AgentRuntime {
     this.discovery = new DiscoveryRuntime(this); // Slice C exploration, utility work choice, survival pre-emption
     this.defense = new DefenseRuntime(this); // Slice D universal threat perception + tool-only early defence
     this.strategy = new StrategyRuntime(this); // Slice E group beliefs, scouting, strategy, adaptive raids
+    this.steward = new TeamStewardRuntime(this); // post-build needs-driven team job board (food, furnaces, guns, gather)
     this.idle = new IdleRecoveryRuntime(this); // post-task fallback: walk home when no controller has work
     this.knowledgeSeed = 0;
     this.baseManagers = new Map();
@@ -343,6 +345,12 @@ class AgentRuntime {
     // managers and before mission phase machines, so an adaptive raid can
     // replan into the same tick and a mission can still advance afterwards.
     if (this.strategy) this.strategy.tick();
+    // Post-build team steward: turns live deficits into short claimable jobs
+    // (feed hungry members, keep every furnace loaded/lit and collected,
+    // gather ore/wood, craft gunpowder/ammo/uzi). It runs after strategy so
+    // armament's arming scripts get first claim on a free bot, and before the
+    // idle/discovery layers so real jobs always beat wandering.
+    if (this.steward) this.steward.tick();
     // Phase 7 campaigns evaluate real stock and advance their current phase
     // before the bots below run the scripts/orders they just started.
     if (this.missions) this.missions.tick(now, elapsed);
@@ -490,6 +498,7 @@ class AgentRuntime {
     if (this.discovery) this.discovery.reset();
     if (this.defense) this.defense.reset();
     if (this.strategy) this.strategy.reset();
+    if (this.steward) this.steward.reset();
     if (this.idle) this.idle.reset();
     this.baseManagers.clear();
     if (this.missions) this.missions.reset();

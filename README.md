@@ -7336,6 +7336,152 @@ both sites were active with 4 live orders each and all eight bots moving
 left for the owner to join and watch (owner state copy is fresh, not the
 previous trials).
 
+### Post-build TeamSteward: always-on needs-driven job board (owner follow-up, 2026-12-26)
+
+Owner feedback after the cabins were removed: once a tower was complete, team
+alpha wandered, every furnace sat cold/empty, bots walked instead of sprinting
+(hungry), and there was no mechanism that kept putting "get the furnaces
+running / get ore / get wood / get food / craft guns" jobs onto a board for any
+idle bot to take. Root causes found in the live room: the armament
+BaseManager is an order-driven ledger with one bill at a time on one shared
+chest and one long smelt-and-wait job per bill; after the order phase it
+stopped covering all raw needs (metal ore only), left every other furnace
+unused, and the automatic food search could wander far while bots starved.
+
+**New runtime:** `server/agents/steward.js` (`TeamStewardRuntime`, attached as
+`room.agents.steward`, ticked after `strategy` and before missions /
+constructions / discovery). It is enabled per non-neutral team that has opted
+into strategy (`group.enabled || group.auto`), owns a real chest + furnaces,
+and has a completed construction site crewed by its members. Pure construction
+fixtures and non-auto teams are untouched. It watches real world state every
+tick and posts **short claimable jobs** that any free team member can receive;
+it never moves items, fills a furnace directly, or mutates stock. Jobs are
+ordinary WorkerRunner scripts over the real actions.
+
+**What the board constantly creates (highest priority first):**
+
+- **Food (per hungry/thirsty free bot, hunger/water < 60):** eat carried
+  berries up to 80; otherwise choose a real ripe bush in the local base area
+  (<=160 m from the team chest, preferring more ripe slices and less travel
+  from the bot), `pickBerry` the available slices, then one real `eat` step
+  per berry until restored. Eat to 80 gives a buffer so bots stay above the
+  >20 sprint gate; once fed they visibly sprint to the next job. Uses the
+  authoritative berry picked timestamps/regrowth, never sends a starving bot
+  across the island for one lone far berry; if every local bush is empty the
+  bot waits/eats carried food and retries. Observed: hungry bots (19-52) were
+  eating within seconds of joining; most reached 58-79 and sprinted to their
+  next job, while bots still on a gather trip kept working and were fed as
+  soon as it finished; one navigation-blocked bush failed over to the next
+  local bush with zero stuck bots.
+- **Bring home carried stock:** any free bot carrying wood / metal_ore /
+  sulfur_ore / HQ ore / metal / HQ metal / sulfur / charcoal / gunpowder
+  deposits every carried stack into the base chest (`deliver`), so old gather
+  trips and failed withdrawals are not stranded in inventories.
+- **Furnace tending (all owned furnaces, not one):** for every furnace that is
+  off and not already claimed: if output slots hold charcoal/metal/sulfur/HQ
+  metal, first post **Collect furnace outputs** (`unloadFurnace` + real
+  deposits for every output kind present); if it still holds ore, post
+  **Relight** (withdraw wood, load fuel, operate on); otherwise post **Get
+  furnace running** (withdraw fuel wood + ore from the chest, load the real
+  dual ore slots via shared `furnace.planFurnaceOreLoads`, then light it). The
+  worker does **not** wait for the burn: the job ends right after lighting,
+  so that bot goes back to food/gather/craft while the furnace simulates.
+  Ore priority follows the gun bottleneck: HQ ore (uzi) → sulfur ore
+  (gunpowder/ammo) → metal ore; chunks are capped (metal 60, sulfur 24, HQ 20)
+  with 1.15x fuel + 8 wood margin; all three furnaces per team can burn
+  concurrently. Jobs reserve their furnace and withdrawn wood/ore so two bots
+  cannot double-load or empty the same chest.
+- **Gather raw materials:** targets only real full/alive nodes and trees from
+  the live worldView catalog, nearest to the base, each reserved to one job.
+  Metal nodes yield metal_ore + the rare HQ ore with the real stone pickaxe
+  yield (`gather` 14 hits + deposits of the actual rewards); sulfur nodes yield
+  sulfur_ore; trees yield wood (`chopTree` 20 hits with stone axe). Concurrent
+  metal trips are capped at two per team (counted across **in-flight** jobs,
+  not re-posted every tick — this was a tested bug: six bots were all sent to
+  metal and nobody chopped wood), sulfur at one, wood at one normally and two
+  when wood <110. If wood falls low, wood jobs outrank metal; the demo saw
+  wood recover 8→659 and stay stocked while furnaces burned.
+- **Craft guns / ammo / intermediates:** from real chest stock minus active-job
+  reservations, posting short craft jobs that withdraw the real ingredients,
+  run the real timed `craft` action per batch, and deposit the product:
+  gunpowder (sulfur20 + charcoal30 per batch, target needed for missing ammo),
+  9mm bullets (gunpowder5 + metal10 → 4 bullets, up to 4 batches), and uzi
+  (metal200 + HQ metal10, up to one per job). Team targets are 4 uzi + 16 9mm
+  total counted across chest **and** member inventories, so armed bots do not
+  trigger over-crafting. Successful entries in the isolated real-server tests:
+  `Craft 4 9mm` and `Craft 2 Gunpowder` completed via the real action (a wrong recipe-id
+  bug, `9mm_bullets` vs recipe id `9mm`, was caught in the stressed run and
+  fixed; a timeout on a far-away crafter was raised to 90 s + 8 s/batch).
+- **Armament ledger stays for readiness/arming only:** when the steward is
+  enabled, the armament BaseManager is created with `plan.passive = true`
+  (`BaseManager.tick` records/checks nothing and claims no jobs); `armament`
+  still computes readiness/missing from live chest stock and runs its real
+  withdraw/equip arming scripts once the chest holds uzi + matching ammo.
+  This removes the competing one-bill-at-a-time manager jobs without changing
+  the arming contract or any non-steward tests.
+
+**Fairness/claiming:** the steward never interrupts real work (construction,
+armament, scout, raid, defence, anything non-low-priority); it may preempt
+only WorkerRunner low-priority auto search/return-home, exactly like other
+real work. Every tick it first feeds hungry free bots, then delivers carried
+stock, then fills the remaining free bots from the needs list (collect > craft
+uzi > light furnace > craft ammo/gunpowder > deliver/gather wood/metal/sulfur).
+For craft/furnace/collect it prefers the free bot nearest the base; for gather
+the nearest free bot to the node. Each job is monitored by its WorkerRunner
+runId and released on done/failed/cancelled/timeout; failures back off per
+target (5 s → 120 s exponential) and never spin. `/jobs [teamId]` (operator
+chat) prints the live steward jobs, stats, recent outcomes and per-team
+stock/needs; `room.agents.steward.snapshot()` is the structured form.
+
+**Verification evidence:**
+
+- `node --check` clean for `steward.js`, `runtime.js`, `base-manager.js`,
+  `armament.js`, `commands.js`.
+- Isolated real-server tests on `.qwen/live/steward-test-state.json` (a copy of
+  the owner's mid-run state; port 8137, own state file, never touched the
+  live room) drove the stressed state from all-cold/all-empty with bots at
+  hunger 2-19 to: all three alpha and all three bravo furnaces burning ore;
+  outputs collected (metal 0→180, charcoal/HQ collected); wood 8→659;
+  delivered metal/gunpowder/sulfur/HQ; completed real crafts for gunpowder
+  and 4×9mm; bots fed to 60-75 and sprinting. Zero page/console errors. Logs:
+  `.qwen/live/steward-test*probe.log`, screenshots not applicable (server-side
+  only; no client change).
+- **Fixed demo for the owner on separate port:** copied the owner's 19:00:46
+  live state to `.qwen/live/steward-live-state.json` and started fixed-code
+  server **PID 20980 on http://localhost:8022** (the owner's own 8021 server
+  PID 2008 was started by the owner and was left untouched per the workflow
+  rule). On that copy: all furnaces were off/empty and bots hunger 19-52 at
+  start; after ~2 min feeding + steward jobs, fed bots were hunger 57-73 and
+  sprinting, two bravo gatherers were still working at 35-39 and next in the
+  food queue, alpha had two metal furnaces burning plus an HQ batch and a
+  collected output, all three bravo furnaces were smelting metal, chest stocks
+  were updated from real deposits, `/jobs alpha` showed 23 created / 14 done /
+  1 failed (`replan_goal_blocked`, retried), and zero client errors. At
+  ~19:07 the copy had wood back to 905, metal outputs (60 each) waiting in
+  bravo's three furnaces for collection, alpha HQ smelting and ammo/gunpowder
+  stocks moving, with no bot below hunger 42. A short
+  bounded keeper (PID 28168, `keeper8022.js`) keeps **8022** ticking for up to
+  20 min and auto-exits 20 s after a real player joins; it does not chat or
+  move. To apply the fix on 8021, stop the old server process and restart
+  `node server.js 8021` from this worktree (latest `.dust/state.json`).
+- **Unit sweep:** first full run after adding the steward was 79/80; the only
+  failure was `construction_b_unit.js` (4 checks) because the steward
+  activated on completed construction fixtures without a strategy group and
+  moved builders during walkability checks. `teamEnabled` now requires the
+  team's strategy group to be enabled/auto; rerun `node dbg/construction_b_unit.js`
+  → **ALL PASS 25/25**, zero FAIL lines. A clean full sweep after that gate is
+  recorded in the ledger (`lead_sweep8`).
+
+**Known limits / honest residuals:** uzi production is HQ-ore-limited: ordinary
+metal nodes give one HQ ore per full 14-hit harvest with a stone pickaxe, and
+the live synced world catalog contains no rare `high_quality_metal` nodes yet;
+expect the first uzi after ~10 full metal-node trips (two gatherers at a time),
+with ammo/gunpowder/metal stocking up sooner. C4/raid packages are not part of
+the steward (only the 4-uzi/16-ammo armament); auto scouting still happens for
+bots not claimed by jobs. A full-autonomy audit after many hours was not run;
+unlike the earlier unattended keeper, the fixed demo's keeper is capped at 20
+min and exits on owner presence, and the room pauses when empty.
+
 ### Verification (this round)
 
 - **Independent 6-bot tower benchmark** (`node dbg/crew_revamp_bench.js`,
