@@ -8000,7 +8000,7 @@ second or so — "no reason that should happen".
 **Verification:** `gather_reconcile_unit` 10/10, `construction_b_unit` 25/25,
 `nav_obstacles_unit` 11/11, `nav_interior_unit` 21/21, `crew_unstick_unit`
 6/6, `worker_unit` 31/31, `nav_perf_unit` 4/4, `owner_feedback_perf_unit` 7/7
-all pass. Full clean sweep after the fix recorded in ledger as `sweep18`.
+all pass. Full clean sweep after the fix recorded in ledger as `sweep19`.
 
 **Owner gunpowder yield committed (`ebeffcb`):** the primary working-tree
 `shared/game-rules.js` tweak was still uncommitted (gunpowder craft `outCount`
@@ -8010,6 +8010,18 @@ primary. It is now committed to master with tests aligned to the real yield:
 expects one 10-yield batch → gunpowder5 + rifle_bullets3 + sulfur_ore80 +
 charcoal1 + wood361, furnace sulfur20/charcoal31; `campaign` P3 minimum
 furnace sulfur 100 → 20. Those three now pass 6/6, 3/3, 13/13.
+The same yield-10 alignment was applied to `craft_bill` D2 (gunpowder10
+deposited), `cross_container` B2 (gunpowder10), `production` C4/ammo raw
+demands (4000 sulfur_ore / 200 batches; 20 sulfur_ore), `raid_package` R2/R4
+(34-step bill, gunpowder5 + bullets3 + raw surplus, sulfur20/metal10/
+charcoal31, two crafts), `showcase_commands` Q4 (gunpowder5 + sulfur_ore80 +
+wood361, sulfur20/charcoal31) and `smelt_bill` B3 (gunpowder10).
+`owner_feedback_bots` D4 now asserts the anti-oscillation contract: a catalog
+bump during an already-open gated crossing does NOT replan a still-valid route,
+while the gate still closes the door, releases its lease and arrives inside.
+All aligned probes pass standalone (craft_bill 10/10, cross_container 4/4,
+owner_feedback_bots 24/24, production 11/11, raid_package 5/5,
+showcase_commands 11/11, smelt_bill 10/10).
 
 **Live:** master `ee7d493` is running on 8021 as PID **15264** with the current
 world state preserved (8 bots, both towers already complete: 230 builds, 24
