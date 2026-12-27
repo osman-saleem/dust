@@ -7652,10 +7652,11 @@ inventories were invented. On the first tick both materialized at their own
 bags: alpha 1 at (595,216) and bravo 1 at (419,311), both hunger/health 100
 with the fresh crew kit; both bags received the 5-minute cooldown. Live state
 then showed **8 bots, 230 builds, 24 deployables, both constructions
-complete/reopened 0**; armament reopened for the two unarmed returnees
-(`Arm bot-3 with uzi` / `Arm bot-1…`/`Arm bot-5…` pending via the ordinary
-armament ledger while the steward kept crafting gunpowder/ammo and tending
-furnaces). Zero page/server errors.
+complete/reopened 0**; armament reopened for the unarmed returnees through the
+ordinary ledger (the check captured `Arm bot-3 with uzi` running and the
+steward crafting gunpowder/ammo, lighting a furnace and chopping wood while
+alpha/bravo managers rebuilt readiness; returned bots are rearmed from chest
+stock as it permits). Zero page/server errors.
 
 **Verification:**
 

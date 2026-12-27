@@ -294,6 +294,18 @@ class AgentRuntime {
     const g = groups ? (typeof groups.get === 'function' ? groups.get(entry.teamId) : groups[entry.teamId]) : null;
     if (g && g.base && Number.isFinite(Number(g.base.x)) && Number.isFinite(Number(g.base.z))) return { x: Number(g.base.x), y: Number.isFinite(Number(g.base.y)) ? Number(g.base.y) : undefined, z: Number(g.base.z) };
     if (g && g.home && Number.isFinite(Number(g.home.x)) && Number.isFinite(Number(g.home.z))) return { x: Number(g.home.x), y: Number.isFinite(Number(g.home.y)) ? Number(g.home.y) : undefined, z: Number(g.home.z) };
+    // No sleeping bag / strategy base (e.g. mission/yard bots): any real
+    // deployable owned by a teammate is still a home anchor (chest, furnace,
+    // cupboard, ...).
+    for (const d of this.room.world.deployables.values()) {
+      if (!d || !d.data) continue;
+      const owner = this.get(d.owner);
+      const pending = this.pendingRespawns.get(d.owner);
+      const sameTeam = (owner && String(owner.player.teamId || 'neutral') === String(entry.teamId)) || (pending && String(pending.teamId) === String(entry.teamId));
+      if (!sameTeam) continue;
+      const x = Number(d.data.x), z = Number(d.data.z);
+      if (Number.isFinite(x) && Number.isFinite(z)) return { x, y: Number.isFinite(Number(d.data.base)) ? Number(d.data.base) : undefined, z };
+    }
     const list = this.constructions && typeof this.constructions.list === 'function' ? this.constructions.list() : [];
     for (const s of list) {
       if (!s || !s.placement || !Number.isFinite(Number(s.placement.x)) || !Number.isFinite(Number(s.placement.z))) continue;
@@ -301,6 +313,9 @@ class AgentRuntime {
       if (!crew.includes(entry.id)) continue;
       return { x: Number(s.placement.x), y: Number.isFinite(Number(s.placement.baseY)) ? Number(s.placement.baseY) : undefined, z: Number(s.placement.z) };
     }
+    // Last resort: walk back toward where the bot fell (its last known home
+    // ground) so "random spawn -> walk home" is always a real route.
+    if (entry.death && Number.isFinite(Number(entry.death.x)) && Number.isFinite(Number(entry.death.z))) return { x: Number(entry.death.x), y: Number.isFinite(Number(entry.death.y)) ? Number(entry.death.y) : undefined, z: Number(entry.death.z) };
     return null;
   }
 
