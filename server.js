@@ -34,6 +34,10 @@ if (require.main === module) {
   server.listen(port, '0.0.0.0', () => {
     console.log(`Dust multiplayer server running at http://localhost:${port}/`);
     console.log(`Open the same URL on other devices on your network to play in the shared world.`);
+    // Build the immutable terrain navigation grid (~0.7-0.9 s, one-time) while
+    // the server is idle instead of on the first bot tick after the owner
+    // opens the page. Best-effort: failures here never affect startup.
+    setTimeout(() => { try { require('./server/agents/terrain-navigation').getTerrainNavigator(); } catch (e) { /* optional warmup */ } }, 0);
     if (demoBots) console.log('Demo bots enabled: Blue Scout and Red Runner will appear in front of the first player in each room.');
     const store = server.dustPersistence;
     if (store && store.enabled) {

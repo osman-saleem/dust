@@ -709,7 +709,7 @@ class TerrainWalker {
       startedAt: Date.now(), cost: path.cost, nodes: path.nodes, rawNodes: path.rawNodes, expanded: path.expanded || 0, planMs: path.planMs || 0, gridStep: path.gridStep || nav.step,
       obstacleAware: !!overlay, obstacleCircles: overlay ? overlay.count : 0, obstacleRevision: overlay ? overlay.revision : 0, overlayBuildMs: overlay ? overlay.buildMs : 0,
       catalogRevision, replans: 0,
-      structureAware: !!path.structureAware, structureRevision: world ? world.revision : 0, localNodes: path.localNodes || 0, localWaypoints: path.localWaypoints || 0,
+      structureAware: !!path.structureAware, structureRevision: world ? world.revision : 0, doorRevision: world && Number.isFinite(world.doorRevision) ? world.doorRevision : 0, localNodes: path.localNodes || 0, localWaypoints: path.localWaypoints || 0,
       gates, gateCount: gates.length, doorsOpened: 0, doorsClosed: 0, phase: 'walking', doorWait: null, autoDoors: planOptions.autoDoors !== false,
       doorPolicy, doorLeaseTtlMs, gateWaitUid: null, doorsLeftOpen: 0, doorQueueMs: 0,
       collisionRadius: BOT_BODY_RADIUS, collisionHits: 0, collisionReplans: 0, collisionChecks: 0, collisionBlockedMs: 0, checkedWaypointIndex: -1 };
@@ -887,6 +887,7 @@ class TerrainWalker {
     state.obstacleAware = !!overlay; state.obstacleCircles = overlay ? overlay.count : 0; state.obstacleRevision = overlay ? overlay.revision : 0; state.overlayBuildMs = overlay ? overlay.buildMs : 0;
     state.catalogRevision = this.room.navObstacles ? this.room.navObstacles.revision : 0;
     state.structureAware = !!next.structureAware; state.structureRevision = world ? world.revision : 0;
+    state.doorRevision = world && Number.isFinite(world.doorRevision) ? world.doorRevision : 0;
     state.localNodes = next.localNodes || 0; state.localWaypoints = next.localWaypoints || 0;
     state.gates = gates; state.gateCount = gates.length; state.phase = 'walking'; state.doorWait = null; state.gateWaitUid = null;
     state.checkedWaypointIndex = -1; state.collisionBlockedMs = 0;
@@ -942,7 +943,7 @@ class TerrainWalker {
       const g = (state.gates || []).find((x) => x.uid === wait.uid && (x.stage === 'opening' || x.stage === 'closing'));
       if (g) g.stage = stage;
       if (wait.kind === 'close') this._releaseDoorLease(wait.uid, id, null, 'closed');
-      const w = this._world(); if (w) state.structureRevision = w.revision;
+      const w = this._world(); if (w) { state.structureRevision = w.revision; state.doorRevision = Number.isFinite(w.doorRevision) ? w.doorRevision : 0; }
     };
 
     if (wait.kind === 'open') {
@@ -1131,10 +1132,22 @@ class TerrainWalker {
     const world = this._world();
     const structureRevision = world ? world.revision : 0;
     const structureChanged = state.structureRevision !== undefined && state.structureRevision !== structureRevision;
-    if (structureChanged || state.catalogRevision !== catalogRevision) {
-      const cause = structureChanged ? 'structure_changed' : 'obstacle_catalog_changed';
-      if (structureChanged && state.catalogRevision === catalogRevision && this._routeStillValid(rec, state, world, overlay)) {
+    const doorRevision = world && Number.isFinite(world.doorRevision) ? world.doorRevision : 0;
+    const catalogChanged = state.catalogRevision !== catalogRevision;
+    // Door open/close is a cheap in-place state change on the same NavWorld:
+    // it is NOT a structural geometry change. Bots whose route has gates let
+    // their own door state machine open/adopt/close the doors they need, so
+    // another bot's door swing must never replan them. Non-gated routes only
+    // replan if the closed panel now actually blocks their remaining legs.
+    const doorChanged = !structureChanged && !catalogChanged && state.doorRevision !== undefined && state.doorRevision !== doorRevision;
+    if (structureChanged || catalogChanged || doorChanged) {
+      const cause = structureChanged ? 'structure_changed' : (catalogChanged ? 'obstacle_catalog_changed' : 'door_changed');
+      const gatedRoute = !!(state.gates && state.gates.length);
+      if (doorChanged && (gatedRoute || this._routeStillValid(rec, state, world, overlay))) {
+        state.doorRevision = doorRevision;
+      } else if (structureChanged && state.catalogRevision === catalogRevision && this._routeStillValid(rec, state, world, overlay)) {
         state.structureRevision = structureRevision;
+        state.doorRevision = doorRevision;
         // The route (and its gates, normally none) still holds in the new
         // world: no replan needed for this structural change.
       } else {

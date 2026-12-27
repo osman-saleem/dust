@@ -2274,7 +2274,46 @@ class ConstructionRuntime {
   tick() {
     this._tickSeq++;
     if (!this.sites.size) return;
+    const world = this.room.world;
     for (const site of this.sites.values()) {
+      // ---- cheap complete-site verification --------------------------------
+      // A finished site still owns its physical parts and crew-locked doors.
+      // Full reconcile() matches every blueprint part against every owned
+      // build (O(parts*builds)) and rebuilds ledger/stock objects, which made
+      // completed bases the hottest per-tick work even though nothing changed.
+      // Verify the installed uids in O(parts) with Map lookups instead; fall
+      // through to the full reconcile only when something really disappeared,
+      // a door lock lost its code/crew authorization, or a crew member died.
+      if (site.status === 'complete' && !site.legacy && !site.paused) {
+        const L = site.ledger;
+        let intact = true;
+        for (const id of Object.keys(L.parts)) {
+          const part = L.parts[id];
+          if (!part || part.state !== 'installed' || !part.uid || !part.supported) { intact = false; break; }
+          const b = world.builds.get(part.uid);
+          if (!b || b.type !== part.type) { intact = false; break; }
+        }
+        if (intact) {
+          let livingIds = null;
+          for (const id of Object.keys(L.slots)) {
+            const slot = L.slots[id];
+            if (!slot || slot.state !== 'installed' || !slot.uid || slot.crewAuthorized === false) { intact = false; break; }
+            const d = world.deployables.get(slot.uid);
+            if (!d) { intact = false; break; }
+            const lock = d.data && d.data.lock;
+            if (slot.locked === true || slot.type === 'door') {
+              // Crew-locked door: code, lock and full living-crew authorization
+              // are part of completeness. Any drift goes through reconcile.
+              if (!(lock && lock.locked === true && String(lock.code) === site.lockCode)) { intact = false; break; }
+              if (!livingIds) livingIds = this._crewRecs(site).map((r) => r.id);
+              const auth = Array.isArray(lock.authorized) ? lock.authorized : [];
+              if (livingIds.some((cid) => !auth.includes(cid))) { intact = false; break; }
+              if (Array.isArray(slot.lockAuthorized) && slot.lockAuthorized.slice().sort().join(',') !== auth.slice().sort().join(',')) { intact = false; break; }
+            }
+          }
+        }
+        if (intact) { L.lastError = null; continue; }
+      }
       site._planCache = null;
       this.reconcile(site);
       // Pre-retrofit (v1 / 1x1 hut / missing bag+cupboard) saved sites are

@@ -391,6 +391,7 @@ class NavWorld {
     }
     this.doors = [];
     for (const c of this.clusters) for (const d of c.doors) { d.clusterId = c.id; this.doors.push(d); }
+    for (const d of this.doors) d._syncKey = (d.open ? 'O' : 'C') + '|' + (d.lock ? (d.lock.locked ? 'L' : 'U') + ':' + d.lock.authorized.join(',') : 'N');
     // Real furnace deployables are modelled above as exact local furniture
     // blockers (circle r 0.46 + local CLEAR). The live client scenery catalog
     // also reports EVERY furnace collider as a type-0 circle (inflated by the
@@ -413,6 +414,38 @@ class NavWorld {
     this.stats = { pieces: this.pieces.length, clusters: this.clusters.length, skippedClusters: this.skippedClusters, unsupported: this.unsupported.length, surfaces: 0, solids: 0, doors: this.doors.length, buildMs: Date.now() - t0 };
     for (const c of this.clusters) { this.stats.surfaces += c.surfaces.length; this.stats.solids += c.solids.length; }
     this.stats.queries = 0; this.stats.failed = 0;
+    this.doorRevision = 0;
+  }
+
+  // Refresh door open/lock state in place from the live world. Structural
+  // geometry (pieces, clusters, surfaces, solids) is unchanged, so the
+  // NavWorld instance and the expensive obstacle/terrain indexes stay valid.
+  // The local graph cache is keyed by each cluster's live passable/open door
+  // combination, so opening/closing a door only builds that one variant once;
+  // the collision solid index is rebuilt lazily without its closed panels.
+  syncDoors(room) {
+    const w = room && room.world; if (!w) return false;
+    let changed = false;
+    const fmt = (open, lock) => (open ? 'O' : 'C') + '|' + (lock ? (lock.locked ? 'L' : 'U') + ':' + lock.authorized.join(',') : 'N');
+    for (const d of this.doors) {
+      const rec = w.deployables.get(d.uid); if (!rec) continue;
+      const data = rec.data || {}, l = data.lock;
+      const open = !!data.open;
+      const lock = l && typeof l === 'object' ? { locked: !!l.locked, authorized: Array.isArray(l.authorized) ? l.authorized.slice() : [] } : null;
+      const key = fmt(open, lock);
+      if (d._syncKey === key) continue;
+      d.open = open; d.lock = lock; d._syncKey = key; changed = true;
+    }
+    if (changed) {
+      // Closed-door blocker shapes and the allowed-node mask are state
+      // dependent. Context caches keep their own door-signature keys, so they
+      // can be reused when a state repeats (e.g. the next bot opens the same
+      // door again) instead of rebuilding the whole world for every swing.
+      this._solidIdx = null;
+      this._allowedCache = null;
+      this.doorRevision = (this.doorRevision || 0) + 1;
+    }
+    return changed;
   }
 
   // ---- physical collision support (walking bots) ---------------------------
@@ -1745,25 +1778,36 @@ function buildLocalGraph(world, cluster, passableSet, reservedDoors = null) {
   return { clusterId: cluster.id, gx0, gz0, cols, rows, nodes, cellNodes, adj, connectorTerrain, connectorCost, terrainLinks, floorBase, maxStructuralY, buildMs: Date.now() - t0 };
 }
 
-// ---- change signature (cheap, called on walker ticks) ---------------------
+// ---- change signatures (cheap, called on walker ticks) ---------------------
 // Geometry of a placed build/piece is immutable after add; adds/removes change
-// the uid lists. Door open state + lock authorization change passability, so
-// they are part of the signature too (furnace/chest contents are not).
-function navWorldSignature(room) {
+// the uid lists and require a fresh NavWorld. Door open/lock state only
+// changes passability: it is kept in a separate signature and applied in place
+// by NavWorld.syncDoors(). Rebuilding the whole layered world + obstacle
+// clusters + derived caches for every door open/close was causing repeated
+// multi-hundred-ms replan storms/stutter across every walking bot.
+function navWorldGeometrySignature(room) {
   const w = room && room.world; if (!w) return '';
   const parts = [];
   for (const rec of w.builds.values()) parts.push(rec.uid, rec.type);
   parts.push('#');
+  for (const rec of w.deployables.values()) parts.push(rec.uid, rec.type);
+  return parts.join('|');
+}
+function navWorldDoorSignature(room) {
+  const w = room && room.world; if (!w) return '';
+  const parts = [];
   for (const rec of w.deployables.values()) {
-    parts.push(rec.uid, rec.type);
-    if (isDoorType(rec.type)) {
-      const d = rec.data || {}, l = d.lock;
-      parts.push(d.open ? 'O' : 'C');
-      if (l) parts.push(l.locked ? 'L' : 'U', Array.isArray(l.authorized) ? l.authorized.join(',') : ''); else parts.push('N');
-    }
+    if (!isDoorType(rec.type)) continue;
+    const d = rec.data || {}, l = d.lock;
+    parts.push(rec.uid, d.open ? 'O' : 'C');
+    if (l) parts.push(l.locked ? 'L' : 'U', Array.isArray(l.authorized) ? l.authorized.join(',') : ''); else parts.push('N');
   }
   return parts.join('|');
 }
+function navWorldSignature(room) {
+  const geo = navWorldGeometrySignature(room);
+  return geo ? geo + '##' + navWorldDoorSignature(room) : '';
+}
 
-module.exports = { NavWorld, navWorldSignature, doorOperableBy, buildPieceGeometry, surfaceHeightAt, pointInPoly, blockerDist,
+module.exports = { NavWorld, navWorldSignature, navWorldGeometrySignature, navWorldDoorSignature, doorOperableBy, buildPieceGeometry, surfaceHeightAt, pointInPoly, blockerDist,
   _constants: { GRID, CLEAR, BOT_RADIUS, MARGIN, STEP_UP, BODY_H, MAX_CELLS, JOIN, CLOSE_MARGIN, DOOR_W, DOOR_PANEL_W } };

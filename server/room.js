@@ -6,7 +6,7 @@ const util = require('./util');
 const furnace = require('./furnace');
 const combat = require('./combat');
 const { AgentRuntime } = require('./agents/runtime');
-const { NavWorld, navWorldSignature } = require('./agents/nav-world');
+const { NavWorld, navWorldSignature, navWorldGeometrySignature, navWorldDoorSignature } = require('./agents/nav-world');
 const { handleChatCommand, buildNavMeshMessage } = require('./commands');
 const baseBlueprints = require('./base-blueprints');
 const terrain = require('../shared/terrain-height');
@@ -1117,6 +1117,23 @@ class Room {
       }
     }
     if (circles.length !== total) return false;
+    // Clients periodically re-send the same static-collision catalog. Treat an
+    // identical ordered circle set as a no-op: do not bump the revision, do
+    // not throw away/rebuild the 30k-circle overlay (~100-160 ms synchronous),
+    // and do not make every walking bot replan for a world that did not change.
+    const prevCat = this.navObstacles;
+    if (prevCat && Array.isArray(prevCat.circles) && prevCat.circles.length === circles.length) {
+      let same = true;
+      for (let i = 0; i < circles.length; i++) {
+        const a = prevCat.circles[i], b = circles[i];
+        if (!a || a.x !== b.x || a.z !== b.z || a.r !== b.r) { same = false; break; }
+      }
+      if (same) {
+        prevCat.receivedAt = Date.now(); prevCat.source = c.id;
+        this.agents.record('nav:obstacles_unchanged', { from: c.id, count: circles.length, revision: prevCat.revision });
+        return true;
+      }
+    }
     this.navObstacles = { revision: this.navObstacles.revision + 1, circles, rawCount: total, receivedAt: Date.now(), source: c.id };
     this._terrainObstacleOverlay = null; this._terrainObstacleOverlayRevision = -1;
     this.agents.record('nav:obstacles_synced', { from: c.id, count: circles.length, revision: this.navObstacles.revision });
@@ -1178,18 +1195,60 @@ class Room {
   }
 
   // Layered local navigation derived from the live authoritative structure
-  // records. The signature covers build/deployable membership and door open /
-  // lock-authorization state; unchanged worlds reuse the cached NavWorld.
+  // records. Only build/deployable membership rebuilds the NavWorld (geometry
+  // is immutable once placed). Door open/lock state is applied in place via
+  // NavWorld.syncDoors(): it bumps the cheap doorRevision and invalidates
+  // state-dependent indexes/graph variants, but keeps the world, clusters and
+  // terrain/obstacle data. This avoids rebuilding the whole layered world and
+  // replanning every walker every time a bot opens or closes a door.
   getNavWorld() {
-    const sig = navWorldSignature(this);
-    if (this._navWorld && this._navWorldSig === sig) return this._navWorld;
-    this._navWorldRevision++;
-    const nav = this.agents.terrainWalker.navigatorFor();
-    const t0 = Date.now();
-    this._navWorld = new NavWorld(this, { navigator: nav, revision: this._navWorldRevision });
-    this._navWorldSig = sig;
-    this.agents.record('nav:world_built', { revision: this._navWorldRevision, ms: Date.now() - t0, ...this._navWorld.stats });
-    return this._navWorld;
+    if (this._inTick && this._tickNavWorld) return this._tickNavWorld;
+    const geo = navWorldGeometrySignature(this);
+    const doorSig = navWorldDoorSignature(this);
+    if (!this._navWorld || this._navWorldGeo !== geo) {
+      this._navWorldRevision++;
+      const nav = this.agents.terrainWalker.navigatorFor();
+      const t0 = Date.now();
+      const world = new NavWorld(this, { navigator: nav, revision: this._navWorldRevision });
+      this._navWorld = world;
+      this._navWorldGeo = geo;
+      this._navWorldDoorSig = doorSig;
+      this._navWorldSig = navWorldSignature(this);
+      this.agents.record('nav:world_built', { revision: this._navWorldRevision, ms: Date.now() - t0, ...world.stats });
+      if (this._inTick) this._tickNavWorld = world;
+      return world;
+    }
+    const world = this._navWorld;
+    if (this._navWorldDoorSig !== doorSig) {
+      world.syncDoors(this);
+      this._navWorldDoorSig = doorSig;
+      this._navWorldSig = navWorldSignature(this);
+    }
+    if (this._inTick) this._tickNavWorld = world;
+    return world;
+  }
+
+  // One-time cold-cache warmup after a room is restored (first client join).
+  // The layered context for each living bot's door signature is expensive to
+  // build on first use (~0.2-0.3 s per cluster); doing it lazily inside the
+  // first walker tick froze the page for seconds. Build them during room
+  // creation instead: gameplay ticks then start warm and smooth.
+  warmNavigation() {
+    try {
+      const walker = this.agents.terrainWalker, world = this.getNavWorld();
+      if (!world || typeof world._getContext !== 'function') return;
+      const seen = new Set();
+      for (const bot of this.agents.bots.values()) {
+        if (!bot || !bot.player || bot.player.alive === false || !(bot.player.health > 0)) continue;
+        const reserved = typeof walker._reservedDoorsFor === 'function' ? walker._reservedDoorsFor(bot.id) : null;
+        try { world._getContext(bot.id, true, reserved); } catch (e) { /* optional warmup */ }
+        seen.add(bot.id);
+      }
+      if (!seen.size) return;
+      // Non-auto-door variant (used by explicit openDoor/plantC4 actions) is
+      // shared across operability classes; build it once for an empty queue.
+      try { world._getContext(null, false, null); } catch (e) { /* optional warmup */ }
+    } catch (e) { /* optional warmup */ }
   }
 
   // A scripted controller asks the same room-owned gun action a human's
@@ -2414,6 +2473,12 @@ class Room {
   }
 
   tick() {
+    // Nav lookups are made many times per tick (every walker/activity/strategy
+    // query). Resolve the layered world once per tick; direct calls outside a
+    // tick (commands/tests/probe callbacks between ticks) always re-check both
+    // geometry and door signatures.
+    this._inTick = true; this._tickNavWorld = null;
+    try {
     const now = Date.now();
     const dt = clampNum((now - this.lastTick) / 1000, 0, 1, 0);
     this.lastTick = now;
@@ -2500,6 +2565,7 @@ class Room {
     // Clock, furnace progress, arrows and backpack expiry all change on ticks.
     // With anyone online this marks the periodic snapshot dirty (not urgent).
     if (this.clients.size) this.changed(false);
+    } finally { this._inTick = false; this._tickNavWorld = null; }
   }
 
   // ---- Persistent state ---------------------------------------------------
